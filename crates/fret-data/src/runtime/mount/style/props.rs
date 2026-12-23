@@ -657,12 +657,7 @@ impl Projection<'_> {
             }
             BoxShadow => {
                 let limit = input.layer.map(|layer| layer.summary.max_blur_radius_dp);
-                let shadows = paint::box_shadows(
-                    value,
-                    self.units.density,
-                    self.units.view.root_font_size,
-                    limit,
-                );
+                let shadows = paint::box_shadows(value, self.units, limit);
                 if limit.is_some() {
                     let density = self.units.density.max(f32::MIN_POSITIVE);
                     for shadow in &shadows {
@@ -673,9 +668,7 @@ impl Projection<'_> {
                     }
                 }
                 if !shadows.is_empty() || self.style.decoration.is_some() {
-                    let paint = self.style.decoration.get_or_insert_default();
-                    paint.shadows.clear();
-                    paint.shadows.extend_from_slice(&shadows);
+                    self.style.decoration.get_or_insert_default().shadows = shadows;
                 }
             }
             ClipPath => self.style.clip_path = paint::clip_path(value, self.units.density),

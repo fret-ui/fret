@@ -2242,6 +2242,8 @@ impl TagSpec {
             }
         }
         if self.tag == "toast_viewport" {
+            // Physical authored item parts in declaration order, independent of
+            // queue order. Each unoccupied slot publishes "neutral".
             let key = "slot_tones".to_owned();
             outputs.insert(
                 key.clone(),

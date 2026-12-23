@@ -264,8 +264,7 @@ impl InlineIcon {
 
 pub(super) fn box_shadows(
     value: vm::ValueRef<'_>,
-    density: f32,
-    root_font: f32,
+    units: PixelUnits,
     limit_dp: Option<f32>,
 ) -> SmallVec<[BoxShadow; 4]> {
     // Mod lists carry the admission peak alongside the list. Always charge
@@ -279,12 +278,12 @@ pub(super) fn box_shadows(
     if value.is_list_or_tuple() {
         for index in 0..value.len().unwrap_or_default().min(shadows.inline_size()) {
             if let Some(layer) = value.field(index)
-                && let Some(shadow) = box_shadow(layer, density, root_font, limit_dp)
+                && let Some(shadow) = box_shadow(layer, units, limit_dp)
             {
                 shadows.push(shadow);
             }
         }
-    } else if let Some(shadow) = box_shadow(value, density, root_font, limit_dp) {
+    } else if let Some(shadow) = box_shadow(value, units, limit_dp) {
         shadows.push(shadow);
     }
     shadows
@@ -292,18 +291,11 @@ pub(super) fn box_shadows(
 
 fn box_shadow(
     value: vm::ValueRef<'_>,
-    density: f32,
-    root_font: f32,
+    units: PixelUnits,
     limit_dp: Option<f32>,
 ) -> Option<BoxShadow> {
-    use fret_core::layout::Length;
-
     // The compiler lowers shadow records to six fields in lexical name order.
-    let pixels = |slot| match value.field(slot)?.as_length()?.to_core(density)? {
-        Length::Px(px) => Some(px),
-        Length::Rem(rem) if limit_dp.is_none() => Some(rem * root_font),
-        _ => None,
-    };
+    let pixels = |slot| units.pixels(value.field(slot)?.as_length()?);
     let mut shadow = BoxShadow {
         blur: pixels(0)?.max(0.0),
         color: value.field(1)?.as_color()?,
@@ -312,6 +304,7 @@ fn box_shadow(
         spread: pixels(5)?,
     };
     if let Some(limit_dp) = limit_dp {
+        let density = units.density;
         let extent = 32.0 * density;
         shadow.blur = shadow.blur.min(limit_dp.min(64.0) * density);
         shadow.offset = shadow.offset.map(|px| px.clamp(-extent, extent));

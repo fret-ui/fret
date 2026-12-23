@@ -39,6 +39,8 @@ pub(crate) use crate::controls::meter::METER;
 const MESSAGE: PartId = PartId("message");
 const TOAST_ACTION: PartId = PartId("toast_action");
 const TOAST_DISMISS: PartId = PartId("toast_dismiss");
+/// One tone per physical authored `item` part in declaration order, with
+/// `"neutral"` for unoccupied slots and toasts without an explicit tone.
 pub(super) const SLOT_TONES: &str = "slot_tones";
 const TOAST_PARTS: [ControlPartSpec; 5] = [
     ControlPartSpec::new(ITEM.0, Count::OneOrMore),
@@ -826,16 +828,19 @@ impl Deck {
         Some((slot.index, self.queue.get(slot.index)?))
     }
 
+    pub(super) fn slot_tone(&self, node: NodeId) -> Option<&str> {
+        self.slots
+            .iter()
+            .find(|slot| slot.node == node)
+            .and_then(|slot| self.queue.get(slot.index))
+            .and_then(|entry| entry.tone.as_deref())
+    }
+
     fn sync_slot_tones(&mut self, nodes: &[NodeId]) -> bool {
         // The queue advances on dismissal, but surviving cards keep their authored nodes.
-        let tones = nodes.iter().map(|&node| {
-            self.slots
-                .iter()
-                .find(|slot| slot.node == node)
-                .and_then(|slot| self.queue.get(slot.index))
-                .and_then(|entry| entry.tone.as_deref())
-                .unwrap_or("neutral")
-        });
+        let tones = nodes
+            .iter()
+            .map(|&node| self.slot_tone(node).unwrap_or("neutral"));
         if self.slot_tones.as_list().is_some_and(|previous| {
             previous
                 .iter()

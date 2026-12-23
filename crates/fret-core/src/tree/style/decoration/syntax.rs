@@ -4,7 +4,7 @@ use fret_render::{
 };
 use smallvec::SmallVec;
 
-pub(super) fn box_shadows(text: &str) -> Option<SmallVec<[BoxShadow; 2]>> {
+pub(super) fn box_shadows(text: &str) -> Option<SmallVec<[BoxShadow; 4]>> {
     if text.trim() == "none" {
         return Some(SmallVec::new());
     }

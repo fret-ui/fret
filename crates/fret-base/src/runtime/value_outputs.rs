@@ -248,19 +248,20 @@ impl BaseRuntime {
             return;
         };
         if spec.tag == TOAST_VIEWPORT.tag && candidate.has_output(SLOT_TONES) {
-            let tones = candidate
+            let deck = candidate
                 .previous()
-                .and_then(|node| self.retained_controller_output(instance, node, SLOT_TONES))
-                .unwrap_or_else(|| {
-                    UiValue::List(
-                        candidate
-                            .bundle_parts()
-                            .filter(|part| part.is_part("item"))
-                            .map(|_| UiValue::from("neutral"))
-                            .collect(),
-                    )
-                });
-            edits.value(SLOT_TONES, tones);
+                .and_then(|node| self.mount_control(instance, node))
+                .filter(|&id| self.state(id).is_some_and(|control| !control.secret))
+                .and_then(|id| self.toast_deck(id));
+            let tones = candidate
+                .bundle_parts()
+                .filter(|part| part.is_part("item"))
+                .map(|item| {
+                    let tone = item.previous().and_then(|node| deck?.slot_tone(node));
+                    UiValue::from(tone.unwrap_or("neutral"))
+                })
+                .collect();
+            edits.value(SLOT_TONES, UiValue::List(tones));
         }
         let Some(port) = spec
             .value_port()

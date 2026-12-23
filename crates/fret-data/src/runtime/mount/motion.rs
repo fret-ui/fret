@@ -1004,15 +1004,10 @@ fn sample(
     use MotionProperty as P;
     let is_mod = mod_blur_limit.is_some();
     if let Some(inset) = shadow_inset(lane) {
-        let shadow = paint::box_shadows(
-            value,
-            units.density,
-            units.view.root_font_size,
-            mod_blur_limit,
-        )
-        .into_iter()
-        .find(|shadow| shadow.inset == inset)
-        .unwrap_or_default();
+        let shadow = paint::box_shadows(value, units, mod_blur_limit)
+            .into_iter()
+            .find(|shadow| shadow.inset == inset)
+            .unwrap_or_default();
         return Some(shadow_sample(lane, shadow));
     }
     if value.is_null() == Ok(true) {

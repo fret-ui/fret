@@ -59,16 +59,29 @@ pub(crate) fn project(
             }
             let value = &mut checked.dags[binding.dag as usize].root;
             let folded = tokens::fold(value.clone());
-            if resources::mod_property_cost(&checked.types, profile, &binding.name, &folded)
-                .is_none()
-            {
+            let normalized =
+                if binding.name == "box_shadow" && checked.types.list_elem(folded.ty).is_some() {
+                    checked
+                        .types
+                        .mod_shadow_list(profile, folded)
+                        .map(|(record, extra)| {
+                            let reserved = &mut checked.admission.offscreen_layers;
+                            *reserved = reserved.saturating_add(extra);
+                            record
+                        })
+                } else {
+                    resources::mod_property_cost(&checked.types, profile, &binding.name, &folded)
+                        .map(|_| folded)
+                };
+            let Some(folded) = normalized else {
                 diagnostics.push(CompilerDiagnostic::error(
                     "E613",
                     &program.modules[owner.module].path,
                     Some((binding.span, binding.end)),
                     format!("`{}` exceeds the Mod property bounds", binding.name),
                 ));
-            }
+                continue;
+            };
             if resources::mod_composite_property(&binding.name) {
                 *value = folded;
             }

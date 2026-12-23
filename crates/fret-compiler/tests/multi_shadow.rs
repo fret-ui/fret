@@ -1,4 +1,7 @@
+#[allow(dead_code)]
+mod support;
 use fret_compiler::{CompileOptions, CompileOutput, MemoryPackageFs, compile_package};
+use fret_loader::{BundleRole, SectionKind, StaticAdmissionSummary};
 
 fn compile(body: &str) -> CompileOutput {
     let mut fs = MemoryPackageFs::new();
@@ -67,6 +70,121 @@ fn typed_lists_require_shadow_records() {
             output.diagnostics.iter().any(|d| d.code == "E205"),
             "{fields}: {:#?}",
             output.diagnostics
+        );
+    }
+}
+
+#[test]
+fn six_field_typed_shadow_list_shares_coalesced_receiver() {
+    let output = compile(
+        r#"struct Layer { offset_y: Length, color: Color, inset: Bool, spread: Length, blur: Length, offset_x: Length }
+export component Main(primary: List<Layer>? = null, secondary: List<Layer>? = null, fallback: List<Layer> = [
+    { offset_y: 1px, color: #f00, inset: true, spread: 2px, blur: 3px, offset_x: 4px },
+    { offset_y: 5px, color: #00f, inset: false, spread: 6px, blur: 7px, offset_x: 8px },
+]) {
+    frame &panel(box_shadow: primary ?? (secondary ?? fallback))
+}"#,
+    );
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    let bundle = support::Bundle::verify(output.fretb.as_deref().unwrap(), BundleRole::App, None);
+    let dags = bundle.require_section(SectionKind::FlatExprDag);
+    let (_, ops_start) =
+        fret_loader::verify_flat_expr_dag_directory(dags, BundleRole::App).unwrap();
+    let (descriptors, _) = dags[16..ops_start].as_chunks::<16>();
+    let longest = descriptors
+        .iter()
+        .map(|desc| u16::from_le_bytes([desc[4], desc[5]]))
+        .max()
+        .unwrap();
+    assert!(longest < 100, "longest DAG has {longest} operations");
+}
+
+#[test]
+fn mod_counts_local_and_imported_shadow_keyframes_once_per_binding() {
+    let frames = r#"keyframes lift {
+        from { box_shadow: [{ color: #000, blur: 3dp }, { color: #fff, inset: true, blur: 7dp }] }
+        to { box_shadow: [{ color: #000, blur: 4dp }, { color: #fff }] }
+    }"#;
+    for imported in [false, true] {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "fret.toml",
+            "[workspace]
+members = ['host', 'motion', 'overlay']",
+        );
+        fs.insert_text(
+            "host/fret.toml",
+            "[package]
+name = 'host'
+version = '1.0.0'
+role = 'app'
+entry = 'src/main.fret'
+[exports]
+'.' = 'src/main.fret'",
+        );
+        fs.insert_text(
+            "host/src/main.fret",
+            "@fret(1)
+export component Main() { frame as export part panel: Skin<Paint, Composite, Motion> }",
+        );
+        fs.insert_text(
+            "motion/fret.toml",
+            "[package]
+name = 'motion'
+version = '1.0.0'
+role = 'library'
+[exports]
+'.' = 'src/main.fret'",
+        );
+        fs.insert_text(
+            "motion/src/main.fret",
+            format!(
+                "@fret(1)
+export {frames}
+export {}",
+                frames.replace("lift", "unused")
+            ),
+        );
+        fs.insert_text(
+            "overlay/fret.toml",
+            "[package]
+name = 'overlay'
+version = '1.0.0'
+role = 'mod'
+entry = 'src/main.fret'
+[mod]
+target = 'host'
+target_version = '>=1.0, <2.0'
+[dependencies]
+motion = { path = '../motion' }",
+        );
+        let declaration = if imported {
+            r#"import { lift } from "motion""#
+        } else {
+            frames
+        };
+        fs.insert_text(
+            "overlay/src/main.fret",
+            format!(
+                r#"@fret(1)
+{declaration}
+@mod override Main {{ part panel {{ @animation(frames: lift, track: "lift", duration: 100ms) }} }}"#
+            ),
+        );
+        let output = compile_package(&fs, "overlay", None, &CompileOptions::default());
+        let bytes = output
+            .fretb
+            .as_deref()
+            .unwrap_or_else(|| panic!("imported={imported}: {:#?}", output.diagnostics));
+        let bundle = support::Bundle::verify(bytes, BundleRole::Mod, None);
+        let summary = StaticAdmissionSummary::decode_48b(
+            bundle.require_section(SectionKind::StaticAdmission),
+            BundleRole::Mod,
+        )
+        .unwrap();
+        assert_eq!(
+            (summary.offscreen_layers, summary.max_blur_radius_dp),
+            (3, 7.)
         );
     }
 }

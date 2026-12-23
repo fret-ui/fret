@@ -373,6 +373,7 @@ struct Builder<'a> {
     constants: Vec<EncodedConstant>,
     sources: BTreeMap<(u8, u16, u16), u16>,
     const_regs: BTreeMap<EncodedConstant, Register>,
+    list_regs: Vec<(&'a Expr, Register)>,
     composite_regs: BTreeMap<(u16, u8, [u16; 3]), Register>,
 }
 
@@ -385,6 +386,7 @@ impl<'a> Builder<'a> {
             constants: Vec::new(),
             sources: BTreeMap::new(),
             const_regs: BTreeMap::new(),
+            list_regs: Vec::new(),
             composite_regs: BTreeMap::new(),
         }
     }
@@ -417,13 +419,26 @@ impl<'a> Builder<'a> {
         Ok(Register { index, ty })
     }
 
-    fn lower(&mut self, expr: &Expr, depth: usize) -> Result<Register, LoadError> {
+    fn lower(&mut self, expr: &'a Expr, depth: usize) -> Result<Register, LoadError> {
         if depth >= MAX_DAG_LEN {
             return Err(INVALID);
         }
         let ty = self.ty(expr)?;
+        // A bounded list projection reads the same receiver for each length
+        // check and the same element for each field. Only reuse dominating reads.
+        let cache = matches!(
+            expr.kind,
+            ExprKind::Index { .. }
+                | ExprKind::Unary {
+                    opcode: OP_LIST_LEN,
+                    ..
+                }
+        ) || self.types.kind(base(ty)) == Some(NominalTypeKind::List);
+        if cache && let Some((_, reg)) = self.list_regs.iter().rev().find(|(key, _)| *key == expr) {
+            return Ok(*reg);
+        }
         let depth = depth + 1;
-        match &expr.kind {
+        let result = match &expr.kind {
             ExprKind::Constant(value) => self.constant(ty, value),
             ExprKind::Load { opcode, a, b } => self.load(*opcode, *a, *b, ty),
             ExprKind::Unary {
@@ -555,7 +570,11 @@ impl<'a> Builder<'a> {
                 let value = self.lower(value, depth)?;
                 self.emit(OP_WRAP_SECRET, ty, [Reg(value), Imm(ty), ZERO])
             }
+        }?;
+        if cache {
+            self.list_regs.push((expr, result));
         }
+        Ok(result)
     }
 
     fn emit_composite(
@@ -734,8 +753,8 @@ impl<'a> Builder<'a> {
         &mut self,
         opcode: u8,
         mode: u16,
-        left: &Expr,
-        right: &Expr,
+        left: &'a Expr,
+        right: &'a Expr,
         ty: u16,
         depth: usize,
     ) -> Result<Register, LoadError> {
@@ -788,12 +807,14 @@ impl<'a> Builder<'a> {
         let branch = self.emit(OP_BRANCH_FALSE, TY_BOOL_ID, [Reg(condition), ZERO, ZERO])?;
         let saved_consts = self.const_regs.clone();
         let saved_composites = self.composite_regs.clone();
+        let list_scope = self.list_regs.len();
         let then_start = self.ops.len();
         let yes = yes(self)?;
         let mut yes = self.for_slot(yes, arm_ty)?;
         if self.ops.len() == then_start {
             yes = self.emit(OP_SELECT, yes.ty, [Reg(yes), Reg(yes), Reg(condition)])?;
         }
+        self.list_regs.truncate(list_scope);
         self.const_regs = saved_consts.clone();
         self.composite_regs = saved_composites.clone();
         let else_start = self.ops.len();
@@ -802,6 +823,7 @@ impl<'a> Builder<'a> {
         if self.ops.len() == else_start {
             no = self.emit(OP_SELECT, no.ty, [Reg(no), Reg(no), Reg(condition)])?;
         }
+        self.list_regs.truncate(list_scope);
         self.const_regs = saved_consts;
         self.composite_regs = saved_composites;
         let merged = merge_branch_types(yes.ty, no.ty).ok_or(INVALID)?;
@@ -865,8 +887,8 @@ impl<'a> Builder<'a> {
 
     fn coalesce(
         &mut self,
-        left: &Expr,
-        right: &Expr,
+        left: &'a Expr,
+        right: &'a Expr,
         ty: u16,
         depth: usize,
     ) -> Result<Register, LoadError> {
@@ -940,7 +962,7 @@ impl<'a> Builder<'a> {
     fn index(
         &mut self,
         receiver: Register,
-        index: &Expr,
+        index: &'a Expr,
         optional: bool,
         ty: u16,
         depth: usize,
@@ -987,7 +1009,7 @@ impl<'a> Builder<'a> {
     fn composite(
         &mut self,
         ty: u16,
-        slots: &[(u16, Expr)],
+        slots: &'a [(u16, Expr)],
         depth: usize,
     ) -> Result<Register, LoadError> {
         let comp = base(ty);
@@ -1040,7 +1062,7 @@ impl<'a> Builder<'a> {
         &mut self,
         ty: u16,
         variant: u16,
-        payload: Option<&Expr>,
+        payload: Option<&'a Expr>,
         depth: usize,
     ) -> Result<Register, LoadError> {
         let enum_ty = base(ty);
@@ -1064,7 +1086,7 @@ impl<'a> Builder<'a> {
 
     fn format(
         &mut self,
-        parts: &[(Expr, Option<u8>)],
+        parts: &'a [(Expr, Option<u8>)],
         ty: u16,
         depth: usize,
     ) -> Result<Register, LoadError> {
@@ -1091,7 +1113,7 @@ impl<'a> Builder<'a> {
         self.convert(value, ty)
     }
 
-    fn rich(&mut self, spans: &[Expr], ty: u16, depth: usize) -> Result<Register, LoadError> {
+    fn rich(&mut self, spans: &'a [Expr], ty: u16, depth: usize) -> Result<Register, LoadError> {
         let mut prefix = None;
         for spans in spans.chunks(2) {
             let first = self.lower(spans.first().ok_or(INVALID)?, depth)?;

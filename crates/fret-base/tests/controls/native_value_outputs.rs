@@ -5,6 +5,78 @@ use fret_core::{ChangeSource, SeatId, UiTree};
 use fret_data::{DataStore, UiValue, parse_blueprint};
 
 #[test]
+fn toast_slot_tones_follow_physical_cards_on_the_first_keyed_reload_frame() {
+    use fret_base::Toast;
+    let blueprint = |keys: &[&str]| {
+        use std::fmt::Write as _;
+        let mut source = String::from(
+            r#"@fret(1)
+export component Main() wraps headless::ToastViewport {
+    col &deck(key: "deck", visible_count: 2) {
+"#,
+        );
+        for (index, key) in keys.iter().enumerate() {
+            writeln!(
+                source,
+                r#"        row &{key}(key: "{key}") as export part item {{
+                text(&deck.slot_tones?.[{index}] ?? "missing")
+            }}"#
+            )
+            .unwrap();
+        }
+        source.push_str("    } }");
+        parse_blueprint(&source).unwrap()
+    };
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let mut mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            blueprint(&["a", "b", "c"]),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let root = find_by_key(&tree, &store, &mount, mount.root(), "deck").unwrap();
+    let deck = base.control(root).unwrap();
+    for tone in ["info", "danger"] {
+        base.push_toast_with_tone(&mut tree, deck, Toast::new(tone, None), tone)
+            .unwrap();
+    }
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let [a, b] = ["a", "b"].map(|key| find_by_key(&tree, &store, &mount, root, key).unwrap());
+    for keys in [
+        &["b", "a", "c"][..],
+        &["d", "b", "a", "c"],
+        &["d", "a", "b"],
+    ] {
+        base.reload(&mut tree, &mut store, &mut mount, blueprint(keys))
+            .unwrap();
+        for flush in [false, true] {
+            if flush {
+                base.flush(&mut tree, &mut store, &mut mount).unwrap();
+            }
+            for &key in keys {
+                let node = find_by_key(&tree, &store, &mount, root, key).unwrap();
+                let expected = match key {
+                    "a" => {
+                        assert_eq!(node, a);
+                        "info"
+                    }
+                    "b" => {
+                        assert_eq!(node, b);
+                        "danger"
+                    }
+                    _ => "neutral",
+                };
+                let text = tree.text_content(tree.children(node)[0]).unwrap();
+                assert_eq!(text.as_str(), expected, "{keys:?} {key} flushed={flush}");
+            }
+        }
+    }
+}
+
+#[test]
 fn toast_slot_tones_repaint_retained_cards_and_park_without_allocating() {
     use fret_base::{Toast, ToastOutcome};
     use fret_render::Color;

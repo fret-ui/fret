@@ -292,7 +292,9 @@ impl Checker<'_> {
         if self.mod_site(site) {
             let folded = tokens::fold(value.clone());
             if n == "box_shadow" && self.checked.types.list_elem(folded.ty).is_some() {
-                return self.mod_shadow_list(site, &node, folded);
+                // Normalize and charge only bindings retained by Mod projection,
+                // including keyframes declared in library dependencies.
+                return Some(folded);
             }
             if resources::mod_property_cost(&self.checked.types, self.profile, n, &folded).is_none()
             {
@@ -639,64 +641,6 @@ impl Checker<'_> {
         )
     }
 
-    fn mod_shadow_cost(&self, layers: &Expr) -> Option<(u16, f32)> {
-        // Alternatives are mutually exclusive. Sum the layers in each stack,
-        // then take the largest stack cost and radius across all alternatives.
-        let analysis = self.static_values();
-        let mut max_count = 0;
-        let mut peak = 0.0_f32;
-        for stack in analysis.origins(layers) {
-            let stack = stack?;
-            if stack.ty == TY_NULL_LITERAL {
-                continue;
-            }
-            let ExprKind::Composite { slots } = &stack.kind else {
-                return None;
-            };
-            let mut count = 0;
-            for (_, layer) in slots {
-                let mut layer_cost = 0;
-                for candidate in analysis.origins(layer) {
-                    let (cost, radius) = resources::mod_property_cost(
-                        &self.checked.types,
-                        self.profile,
-                        "box_shadow",
-                        candidate?,
-                    )?;
-                    layer_cost = layer_cost.max(cost);
-                    peak = peak.max(radius);
-                }
-                count += layer_cost;
-            }
-            max_count = max_count.max(count);
-        }
-        Some((max_count, peak))
-    }
-
-    fn mod_shadow_list(&mut self, site: Site, node: &SyntaxNode, layers: Expr) -> Option<Expr> {
-        // The v1 Mod admission reader charges one layer for a positive top-level
-        // blur slot. Retain that peak and reserve the additional layers here.
-        let Some((count, peak)) = self.mod_shadow_cost(&layers) else {
-            self.error(
-                site,
-                node,
-                "E613",
-                "box_shadow layer exceeds the Mod property bounds",
-            );
-            return None;
-        };
-        let reserved = &mut self.checked.admission.offscreen_layers;
-        *reserved = reserved.saturating_add(count.saturating_sub(1));
-        let blur = constant(TY_LENGTH_ID, length_bits(LEN_TAG_DP, peak));
-        self.finish_record(
-            site,
-            node,
-            None,
-            None,
-            BTreeMap::from([("blur".into(), blur), ("layers".into(), layers)]),
-        )
-    }
-
     fn shadow_expr(
         &mut self,
         site: Site,
@@ -973,6 +917,56 @@ impl Checker<'_> {
         } else {
             shadow
         })
+    }
+}
+
+impl Types {
+    /// Shadow lowering produces canonical records, lists, nulls and conditional
+    /// alternatives. Sum simultaneous layers and take the peak across alternatives.
+    fn mod_shadow_cost(&self, profile: &MountProfile, value: &Expr) -> Option<(u16, f32)> {
+        if let ExprKind::Branch { yes, no, .. } = &value.kind {
+            let (a, x) = self.mod_shadow_cost(profile, yes)?;
+            let (b, y) = self.mod_shadow_cost(profile, no)?;
+            return Some((a.max(b), x.max(y)));
+        }
+        if self.list_elem(value.ty).is_none() {
+            return resources::mod_property_cost(self, profile, "box_shadow", value);
+        }
+        let ExprKind::Composite { slots } = &value.kind else {
+            return None;
+        };
+        let mut count = 0;
+        let mut peak = 0.0_f32;
+        for (_, layer) in slots {
+            let (cost, radius) = self.mod_shadow_cost(profile, layer)?;
+            count += cost;
+            peak = peak.max(radius);
+        }
+        Some((count, peak))
+    }
+
+    pub(in crate::typecheck) fn mod_shadow_list(
+        &mut self,
+        profile: &MountProfile,
+        layers: Expr,
+    ) -> Option<(Expr, u16)> {
+        let (count, peak) = self.mod_shadow_cost(profile, &layers)?;
+        // The v1 admission reader charges one layer for a positive top-level
+        // blur slot. Reserve only the remaining layers at projection time.
+        let blur = constant(TY_LENGTH_ID, length_bits(LEN_TAG_DP, peak));
+        let ty = self
+            .anonymous(
+                NominalTypeKind::Struct,
+                vec![("blur".into(), blur.ty), ("layers".into(), layers.ty)],
+            )
+            .ok()?;
+        let record = Expr {
+            ty,
+            kind: ExprKind::Composite {
+                slots: vec![(0, blur), (1, layers)],
+            },
+        };
+        Some((record, count.saturating_sub(1)))
     }
 }
 

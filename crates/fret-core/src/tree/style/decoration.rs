@@ -180,7 +180,7 @@ pub(super) enum DecorationEdit {
     RingOffset(f32),
     BorderStyle(BorderStyle),
     BackgroundClip(BackgroundClip),
-    Shadows(SmallVec<[BoxShadow; 2]>),
+    Shadows(SmallVec<[BoxShadow; 4]>),
     Shadow(ShadowProperty, ShadowValue),
     Gradient(Option<Gradient>),
     GradientAngle(f32),

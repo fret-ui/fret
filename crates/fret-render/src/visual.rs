@@ -334,7 +334,7 @@ pub struct QuadDecoration {
     /// Straight linear color of the outer ring.
     pub ring_color: Color,
     /// Shadows in paint order. Only the first [`MAX_BOX_SHADOWS`] are rendered.
-    pub shadows: SmallVec<[BoxShadow; 2]>,
+    pub shadows: SmallVec<[BoxShadow; 4]>,
     /// Replaces the solid fill when present.
     pub gradient: Option<Gradient>,
     /// Replaces solid border colors when present.
