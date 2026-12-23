@@ -141,7 +141,7 @@ export component Fixture() {
         let red_at = |node, x, y| pixel_at(node, x, y)[0];
         assert!(red_at(mark, 17.0, stroke_y) > 170);
         let background = pixel_at(mark, 17.0, background_y);
-        for (channel, expected) in background.into_iter().zip([0x4F, 0x46, 0xE5, 255]) {
+        for (channel, expected) in background.into_iter().zip([0x18, 0x18, 0x1B, 255]) {
             assert!(
                 channel.abs_diff(expected) <= 3,
                 "checkbox fill: {background:?}"

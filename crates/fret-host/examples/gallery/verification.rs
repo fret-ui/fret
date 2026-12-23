@@ -211,7 +211,7 @@ pub(super) fn descendant_with_label(
     Err(format!("missing {label:?} under {root:?}").into())
 }
 
-fn modal(ui: &HostedSurface) -> Option<NodeId> {
+pub(super) fn modal(ui: &HostedSurface) -> Option<NodeId> {
     ui.tree
         .surface_layers(ui.root)
         .rfind(|layer| {

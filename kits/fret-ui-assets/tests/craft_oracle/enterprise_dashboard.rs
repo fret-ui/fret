@@ -174,7 +174,12 @@ fn enterprise_dashboard_command_shortcut_and_task_selection() {
     let command_open = ui.store.path(dashboard::COMMANDS_OPEN);
     assert!(ui.store.set(command_open, true.into()));
     ui.pump_until_settled().unwrap();
-    required_text(&ui, "Workspace commands");
+    let panel = only(&ui, Finder::Label("Workspace commands"));
+    assert!(
+        ui.tree
+            .visual_bounds(panel)
+            .is_some_and(|bounds| bounds.width > 200.0 && bounds.height > 100.0)
+    );
 }
 
 fn measure<const N: usize>(label: &str, mut tick: impl FnMut(), p95_budget: Duration) -> u64 {

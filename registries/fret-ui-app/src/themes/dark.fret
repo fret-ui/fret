@@ -16,7 +16,6 @@ export theme dark for AppTokens {
     }
     slider {
         track = #27272A
-        fill = #FAFAFA
     }
     text {
         primary = #FAFAFA
@@ -24,20 +23,14 @@ export theme dark for AppTokens {
         muted = #8E8E98
         disabled = #878790
         on_accent = #09090B
-        selection = #5B5BD6
-        on_selection = #FFFFFF
+        selection = #686872
     }
     accent {
         primary = #FAFAFA
         hover = #E4E4E7
         active = #D4D4D8
         subtle = #27272A
-        selection = #6365F0
-        selection_hover = #595BE2
-        selection_active = #4F46E5
-        selection_subtle = #222246
-        selection_mark = #818CF8
-        selection_on_solid = #6568CD
+        selection_on_solid = #74747E
     }
     // The renderer blends in linear light. Neutral inks keep the intended
     // 7%, 11%, 14% and 22% edges as quiet as white over Zinc in sRGB.
@@ -46,7 +39,7 @@ export theme dark for AppTokens {
         default = #7878801C
         input = #81818B24
         strong = #88889238
-        focus = #818CF8
+        focus = #A1A1AA
     }
     contrast {
         high = false

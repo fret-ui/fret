@@ -111,7 +111,9 @@ export component Switch(
                         ) - inset,
                     ),
                 ),
-                bg: high_contrast ? $AppTokens.text.muted : $AppTokens.text.on_selection,
+                bg: high_contrast ? $AppTokens.text.muted : (
+                    $AppTokens.surface.clip == .BorderBox ? $AppTokens.text.primary : $AppTokens.text.on_selection
+                ),
                 box_shadow: {
                     offset_y: 1dp,
                     blur: 2dp,
@@ -126,8 +128,8 @@ export component Switch(
                 @transition(prop: .x, duration: $AppTokens.motion.normal, curve: .ease_out) {
                 when high_contrast { box_shadow: null }
                 when .checked {
+                    bg: $AppTokens.text.on_selection
                     transform: { x: thumb_travel }
-                    when high_contrast { bg: $AppTokens.text.on_selection }
                 }
                 when .rtl && .checked { transform: { x: 0dp - thumb_travel } }
                 when .disabled { bg: $AppTokens.text.disabled }

@@ -11,7 +11,7 @@ import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
     let contrast = $AppTokens.contrast.high
-    bg: $AppTokens.text.on_selection
+    bg: $AppTokens.surface.clip == .BorderBox ? $AppTokens.accent.hover : $AppTokens.surface.raised
     border: { width: 1px, color: with_alpha($AppTokens.text.on_track, 0.14) }
     box_shadow: { offset_y: 1dp, blur: 3dp, color: with_alpha($AppTokens.shadow.overlay, 0.22) }
     when contrast || .high_contrast {

@@ -217,6 +217,13 @@ pub fn capture(directory: &Path) -> Result<()> {
         )
     };
     save(&scene, "enterprise-dark.png")?;
+    scene.click("command_palette_trigger")?;
+    save(&scene, "enterprise-command-palette.png")?;
+    scene.event(InputEvent::KeyDown {
+        stroke: fret_core::KeyStroke::logical(fret_core::KeyCode::Escape, Default::default()),
+        repeat: false,
+    })?;
+    scene.settle()?;
     scene.click("theme")?;
     if super::get(&scene.ui.store, "view.palette").as_i64() != Some(1) {
         return Err("expected light theme".into());

@@ -32,7 +32,7 @@ export tokens AppTokens as app {
     }
     slider {
         track: Color = #E4E4E7
-        fill: Color = #18181B
+        fill: Color = $app.accent.primary
     }
     text {
         primary: Color = #09090B
@@ -42,22 +42,22 @@ export tokens AppTokens as app {
         on_track: Color = #000000
         on_accent: Color = #FAFAFA
         placeholder: Color = $app.text.muted
-        selection: Color = #7275DB
+        selection: Color = #8A8A94
         caret: Color = $app.text.primary
-        on_selection: Color = #FFFFFF
+        on_selection: Color = $app.text.on_accent
     }
     accent {
         primary: Color = #18181B
         hover: Color = #27272A
         active: Color = #3F3F46
-        subtle: Color = #F4F4F5
+        subtle: Color = #EAEAEF
         brand: Color = $app.accent.primary
-        selection: Color = #4F46E5
-        selection_hover: Color = #4338CA
-        selection_active: Color = #3730A3
-        selection_subtle: Color = #EEF2FF
-        selection_mark: Color = #4F46E5
-        selection_on_solid: Color = #8585DB
+        selection: Color = $app.accent.primary
+        selection_hover: Color = $app.accent.hover
+        selection_active: Color = $app.accent.active
+        selection_subtle: Color = $app.accent.subtle
+        selection_mark: Color = $app.accent.primary
+        selection_on_solid: Color = #8A8A93
         solid_selected: Color = $app.accent.primary
     }
     border {
@@ -65,7 +65,7 @@ export tokens AppTokens as app {
         default: Color = #09090B1D
         input: Color = #09090B24
         strong: Color = #09090B3D
-        focus: Color = #4F46E5
+        focus: Color = #52525B
     }
     contrast {
         high: Bool = false

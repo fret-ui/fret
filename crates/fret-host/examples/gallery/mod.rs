@@ -2130,6 +2130,10 @@ fn verify_headless(
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
+    if dump_dir.is_some() {
+        // Offscreen single-frame captures do not present a follow-up frame to drain cold glyph uploads.
+        renderer.set_max_new_glyphs_per_frame(std::num::NonZeroU32::MAX);
+    }
     let screen = UiSurface::Offscreen {
         width: WINDOW_SIZE[0] as f32,
         height: WINDOW_SIZE[1] as f32,
@@ -2474,10 +2478,13 @@ fn verify_headless(
         }
         gallery.app.theme = GalleryTheme::Dark;
         step_headless(gallery, *id, ui, screen)?;
+        let base_layers = ui.tree.layers().paint_order().count();
         let dialog_trigger = verification::by_label(ui, "Edit project settings")?;
         click_node(gallery, *id, ui, dialog_trigger, screen)?;
         step_headless(gallery, *id, ui, screen)?;
-        if ui.tree.layers().paint_order().count() != 1 {
+        if ui.tree.layers().paint_order().count() != base_layers + 1
+            || verification::modal(ui).is_none()
+        {
             return Err("Dual Coexistence dialog-trigger did not open modal".into());
         }
         if let Some(dir) = &dump_dir {

@@ -5,18 +5,16 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, AppControl, CloseButtonSkin } from "./button.fret"
+import { AppTextSkin, AppControl, CloseButtonSkin, FocusSkin } from "./button.fret"
 
-import { FieldSkin } from "./field.fret"
+import { EditorInk } from "./field.fret"
 
 import { DialogPresentation } from "./dialog.fret"
-
-import { OptionSkin } from "./select.fret"
 
 import {
     modal_scrim,
     ElevatedSurfaceSkin,
-    OverlayTitleSkin,
+    InstantPressMotionSkin,
     ModalMotionSkin,
 } from "./overlay_motion.fret"
 
@@ -32,6 +30,44 @@ export struct CommandItem {
 // The fixed-window adapter uses the same scalable baseline as its authored row.
 const command_row_extent: Length = 4.25rem
 
+skin CommandOptionSkin {
+    ...InstantPressMotionSkin
+    ...FocusSkin
+    border: { width: 1px, color: #00000000 }
+    h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
+    pad_x: $AppTokens.space.sm
+    pad_y: $AppTokens.space.xs
+    gap: $AppTokens.space.sm
+    radius: $AppTokens.radius.xs
+    color: $AppTokens.text.primary
+    when .hover && !.disabled && !.selected { bg: $AppTokens.surface.hover }
+    when .selected { bg: $AppTokens.accent.selection_subtle }
+    when .active && !.disabled {
+        bg: $AppTokens.surface.hover
+        box_shadow: {
+            inset: true,
+            spread: 2px,
+            color: $AppTokens.contrast.high ? $AppTokens.border.strong : $AppTokens.border.subtle,
+        }
+        when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
+}
+
+skin CommandSearchSkin {
+    ...EditorInk
+    h: clamp($AppDensityTokens.control.height, .fit, 88dp)
+    pad_x: 0dp
+    pad_y: $AppTokens.space.xs
+    bg: #00000000
+    when .focused && !.disabled {
+        when $AppTokens.contrast.high || .high_contrast {
+            outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
+        }
+    }
+}
+
 component CommandRow(
     item: CommandItem,
     compact_secondary: Bool = false,
@@ -41,7 +77,7 @@ component CommandRow(
     let show_disabled_reason = item.disabled && item.disabled_reason != null
     row &option(
         w: 100%,
-        skin: OptionSkin,
+        skin: CommandOptionSkin,
         h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
         gap: $AppTokens.space.sm,
         align_y: .center,
@@ -99,16 +135,16 @@ component CommandRow(
                 hint,
                 pad_x: $AppTokens.space.xs,
                 pad_y: 2dp,
-                border: { width: 1px, color: $AppTokens.border.default },
+                border: { width: 1px, color: $AppTokens.border.subtle },
                 bg: $AppTokens.surface.elevated,
                 radius: $AppTokens.radius.xs,
                 text_style: $AppTokens.font.code,
-                color: $AppTokens.text.secondary,
+                color: $AppTokens.text.muted,
                 direction: .ltr,
                 font_size: $AppTokens.font.size_xs,
                 selectable: false,
             ) as export part shortcut: Skin<Paint, Typography> @visual_from(&option, .disabled) {
-                when container.w < 360dp { display: .none }
+                when hint == "" || container.w < 360dp { display: .none }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -116,7 +152,7 @@ component CommandRow(
 }
 
 component RegisteredCommandRow() {
-    row(w: 100%, skin: OptionSkin, align_y: .center, gap: $AppTokens.space.sm)
+    row(w: 100%, skin: CommandOptionSkin, align_y: .center, gap: $AppTokens.space.sm)
         as export part option: Skin<Paint, Typography>
         @container(axis: .inline) {
         text("", w: 1fr, truncate: true, selectable: false)
@@ -125,7 +161,7 @@ component RegisteredCommandRow() {
         }
         text(
             "",
-            color: $AppTokens.text.secondary,
+            color: $AppTokens.text.muted,
             direction: .ltr,
             font_size: $AppTokens.font.size_xs,
             selectable: false,
@@ -136,8 +172,17 @@ component RegisteredCommandRow() {
     }
 }
 
-skin CommandPaletteModalSkin {
+skin CommandPalettePanelSkin {
     ...ElevatedSurfaceSkin(elevation: .Modal)
+    pad: 0dp
+    gap: 0dp
+    radius: $AppTokens.radius.lg
+    border: { width: 1px, color: $AppTokens.border.default }
+    overflow: .clip
+}
+
+skin CommandPaletteModalSkin {
+    ...CommandPalettePanelSkin
     ...ModalMotionSkin
 }
 
@@ -168,8 +213,7 @@ component CommandPaletteSurface(
                 key: "command_palette_panel",
                 h: clamp(0dp, .fit, 1fr),
                 w: 100%,
-                skin: ElevatedSurfaceSkin(elevation: .Modal),
-                gap: $AppTokens.space.sm,
+                skin: CommandPalettePanelSkin,
                 a11y_label: title,
             ) as export part content: Skin<Paint, Typography> {
                 on dismiss => emit self::dismiss()
@@ -179,9 +223,8 @@ component CommandPaletteSurface(
             col(
                 key: "command_palette_panel",
                 h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)),
-                w: clamp(0dp, 416dp, max(0dp, 100vw - 24dp)),
+                w: clamp(0dp, 520dp, max(0dp, 100vw - 32dp)),
                 skin: CommandPaletteModalSkin,
-                gap: $AppTokens.space.sm,
                 a11y_label: title,
                 anchor: .center,
             ) as export part content: Skin<Paint, Typography> {
@@ -194,7 +237,6 @@ component CommandPaletteSurface(
 
 component CommandPalettePanel(
     inout query: String = "",
-    title: String,
     close_label: String,
     search_label: String,
     empty_label: String,
@@ -211,8 +253,25 @@ component CommandPalettePanel(
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
-    row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
-        text(title, w: 1fr, skin: OverlayTitleSkin, selectable: false)
+    row(
+        w: 100%,
+        h: clamp(44dp, .fit, .unbounded),
+        pad_x: $AppTokens.space.md,
+        pad_y: $AppTokens.space.xs,
+        gap: $AppTokens.space.sm,
+        align_y: .center,
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+    ) {
+        Icon(glyph: $Icons.search, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
+        text_input(
+            key: "command_palette_search",
+            w: 1fr,
+            skin: CommandSearchSkin,
+            value <=>? query using .change,
+            placeholder: search_label,
+            a11y_label: search_label,
+            autofocus: true,
+        ) as export part input: Skin<Paint, Typography>
         if show_close {
             frame(
                 key: "command_palette_close",
@@ -223,35 +282,42 @@ component CommandPalettePanel(
             }
         }
     }
-    text_input(
-        key: "command_palette_search",
-        w: 100%,
-        skin: FieldSkin,
-        value <=>? query using .change,
-        placeholder: search_label,
-        a11y_label: search_label,
-        autofocus: true,
-    ) as export part input: Skin<Paint, Typography>
     scroll_view(
         w: 100%,
         h: clamp(0dp, .fit, 480dp),
+        pad: 6dp,
+        gap: 2dp,
         axis: .y,
         overscroll: .contain,
         focusable: false,
     ) as export part results: Skin<Paint> {
         when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
         when 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
-        text(loading_label, role: .status, a11y_live: .polite, selectable: false)
-            as export part loading: Skin<Paint, Typography>
+        text(
+            loading_label,
+            pad_x: $AppTokens.space.sm,
+            pad_y: $AppTokens.space.sm,
+            role: .status,
+            a11y_live: .polite,
+            selectable: false,
+        ) as export part loading: Skin<Paint, Typography>
         text(
             error,
+            pad_x: $AppTokens.space.sm,
+            pad_y: $AppTokens.space.sm,
             role: .alert,
             color: $AppTokens.status.danger_ink,
             overflow_wrap: .anywhere,
             selectable: true,
         ) as export part failure: Skin<Paint, Typography>
-        text(empty_label, role: .status, color: $AppTokens.text.muted, selectable: false)
-            as export part empty: Skin<Paint, Typography>
+        text(
+            empty_label,
+            pad_x: $AppTokens.space.sm,
+            pad_y: $AppTokens.space.lg,
+            role: .status,
+            color: $AppTokens.text.muted,
+            selectable: false,
+        ) as export part empty: Skin<Paint, Typography>
         for candidate in active_adapters key 0 {
             if let window = candidate {
                 for item in @virtual(
@@ -296,7 +362,7 @@ export component CommandPalette(
     loading_label: String = t("fret-ui-app-loading"),
     error: String = "",
     results_revision: Int? = null,
-    placement_inset: Length = 0px,
+    placement_inset: Length = 56dp,
     results_height: Int = 288,
     show_close: Bool = false,
     show_footer_hints: Bool = true,
@@ -310,6 +376,7 @@ export component CommandPalette(
     let empty_items: List<CommandItem> = []
     let rows = items ?? empty_items
     let result_matches = matches ?? (query == "" ? rows : empty_items)
+    let effective_inset = min(placement_inset, max(12dp, $view.h / 8))
     CommandPaletteSurface(
         embedded: presentation == .Embedded,
         title: title,
@@ -320,7 +387,7 @@ export component CommandPalette(
         ...root,
         open <=>? open,
         query: query,
-        placement_inset: placement_inset,
+        placement_inset: effective_inset,
         presentation: presentation == .Embedded ? "embedded" : "modal",
         authored_results: virtualized || items != null || matches != null,
         scrim_color: scrim.color,
@@ -353,7 +420,6 @@ export component CommandPalette(
         fill panel {
             CommandPalettePanel(
                 query <=>? query,
-                title: title,
                 close_label: close_label,
                 search_label: search_label,
                 empty_label: empty_label,
@@ -398,12 +464,21 @@ export component CommandPalette(
                 fill footer {
                     slot footer {
                         if show_footer_hints && footer_hint != "" {
-                            text(
-                                footer_hint,
-                                color: $AppTokens.text.secondary,
-                                font_size: $AppTokens.font.size_xs,
-                                selectable: false,
-                            )
+                            row(
+                                w: 100%,
+                                pad_x: $AppTokens.space.md,
+                                pad_y: $AppTokens.space.sm,
+                                bg: $AppTokens.surface.raised,
+                                border_top: { width: 1px, color: $AppTokens.border.subtle },
+                                align_y: .center,
+                            ) {
+                                text(
+                                    footer_hint,
+                                    color: $AppTokens.text.muted,
+                                    font_size: $AppTokens.font.size_xs,
+                                    selectable: false,
+                                )
+                            }
                         }
                     }
                 }
