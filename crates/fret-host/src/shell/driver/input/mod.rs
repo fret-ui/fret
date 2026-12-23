@@ -5,6 +5,8 @@ mod dock_router;
 mod file_drop;
 mod modal_fence;
 mod surface_dispatch;
+#[cfg(target_os = "windows")]
+mod windows_ime;
 
 pub(super) use decode::{PendingRawRelease, RawReleaseWait};
 #[cfg(test)]
@@ -90,10 +92,29 @@ pub(in crate::session) enum InputStamp<'a> {
     Transfer(PhysicalPress),
     Scroll(NativeScroll),
     Ime(ImeSessionStamp),
+    #[cfg(target_os = "windows")]
+    WindowsIme(ImeSessionStamp, &'a crate::session::window::WindowsImeInput),
     FileDrop(&'a FileDropTarget),
 }
 
 impl InputStamp<'_> {
+    fn ime(self) -> Option<ImeSessionStamp> {
+        match self {
+            Self::Ime(stamp) => Some(stamp),
+            #[cfg(target_os = "windows")]
+            Self::WindowsIme(stamp, _) => Some(stamp),
+            _ => None,
+        }
+    }
+
+    fn has_input_event(self) -> bool {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::WindowsIme(_, edit) => edit.has_input_event(),
+            _ => true,
+        }
+    }
+
     fn for_press(press: Option<PhysicalPress>) -> Self {
         press.map_or(Self::Unstamped, |press| {
             Self::Pointer(press.device, Some(press))
@@ -317,6 +338,12 @@ impl<A: HostApp> Driver<A> {
         let Some(&id) = self.session.native.get(&native) else {
             return;
         };
+        #[cfg(target_os = "windows")]
+        if !matches!(event, WindowEvent::Focused(false)) {
+            self.drain_windows_ime(event_loop, id);
+        }
+        #[cfg(target_os = "windows")]
+        let _ime_busy = fret_platform_windows::defer_ime_locks();
         let now = Instant::now();
         let Some(window) = self
             .session
@@ -491,6 +518,8 @@ impl<A: HostApp> Driver<A> {
                 }
             }
             WindowEvent::Moved(position) => {
+                #[cfg(target_os = "windows")]
+                window.notify_windows_ime_moved();
                 notify_window_moved(&mut self.app, id, position, window.coordinates);
                 let (timer_due, timer_deadline) = super::redraw::window_control_timer(
                     id,
@@ -554,6 +583,8 @@ impl<A: HostApp> Driver<A> {
             WindowEvent::Occluded(occluded) => {
                 window.occluded = occluded && window.revealed;
                 if window.occluded {
+                    #[cfg(target_os = "windows")]
+                    window.invalidate_ime_area();
                     #[cfg(target_os = "windows")]
                     self.session.modal_redraw.schedule(&window.window, None);
                     #[cfg(feature = "backend-wgpu")]

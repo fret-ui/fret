@@ -638,6 +638,13 @@ impl crate::session::driver::Driver<()> {
                 > 0
         );
         let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+        #[cfg(target_os = "windows")]
+        driver
+            .session
+            .windows
+            .get_mut(&id)
+            .unwrap()
+            .use_synthetic_winit_ime();
         driver.native_test_event(events, id, WindowEvent::RedrawRequested);
         driver.native_test_event(events, id, WindowEvent::Focused(true));
 
@@ -777,6 +784,13 @@ impl crate::session::driver::Driver<()> {
             ])))
             .unwrap();
         let mut driver = Driver::open_native_test_window(session, App, events, proxy);
+        #[cfg(target_os = "windows")]
+        driver
+            .session
+            .windows
+            .get_mut(&PRIMARY)
+            .unwrap()
+            .use_synthetic_winit_ime();
         driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
         if driver.session.windows[&PRIMARY].active != Some(DOCUMENT) {
             let pane = driver

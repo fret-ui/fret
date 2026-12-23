@@ -12,6 +12,7 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 | --- | --- | --- |
 | [ADR-0001](./0001-hostless-runtime.md) | Host-Owned Platform Services | Accepted |
 | [ADR-0002](./0002-capability-placement.md) | Place Capabilities by Responsibility and Measured Cost | Accepted |
+| [ADR-0026](./0026-platform-adapter-layer-and-windows-tsf-ime.md) | Isolate Windows TSF and IMM32 in the Platform Adapter | Accepted |
 
 ## Language, State, and Resources
 

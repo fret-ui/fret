@@ -1427,6 +1427,7 @@ dependencies = [
  "fret-grid",
  "fret-inspector",
  "fret-loader",
+ "fret-platform-windows",
  "fret-render",
  "fret-syntax",
  "fret-table",
@@ -1481,6 +1482,14 @@ dependencies = [
 [[package]]
 name = "fret-loader"
 version = "0.1.0"
+
+[[package]]
+name = "fret-platform-windows"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "fret-render"

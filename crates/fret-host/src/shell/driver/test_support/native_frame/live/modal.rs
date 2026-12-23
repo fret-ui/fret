@@ -1205,6 +1205,13 @@ pub(super) fn semantic_flush_modal_retires_ime_in_the_same_wait(
         events,
         proxy,
     );
+    #[cfg(target_os = "windows")]
+    driver
+        .session
+        .windows
+        .get_mut(&PRIMARY)
+        .unwrap()
+        .use_synthetic_winit_ime();
     driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
     driver.native_test_command(
         events,

@@ -74,6 +74,7 @@ extraction, and semantic projection read the same retained tree incrementally.
 | Backend | [`fret-wgpu`](../crates/fret-wgpu), [`fret-cpu`](../crates/fret-cpu) | GPU recording and CPU rasterization of the same paint ABI. |
 | Semantics | [`fret-a11y`](../crates/fret-a11y) | Incremental AccessKit projection and semantic action routing. |
 | Host | [`fret-host`](../crates/fret-host) | Optional `winit` event loop and window seam, independent windows and popups, docking, clipboard, hot reload, and native accessibility adapters. |
+| Platform adapter | [`fret-platform-windows`](../platform/fret-platform-windows) | UI-thread Win32 integration for native TSF and direct IMM32 fallback. |
 
 `fret-core` encapsulates Taffy. Public APIs use `fret_core::Direction` and Fret's
 own layout types. The six v1 topologies project one `w` and one `h` sizing slot
@@ -88,6 +89,12 @@ Companion workspaces build on the root runtime.
   use the `@fret_ui` namespace and the manifest's export facade.
   [Registries](../registries/README.md) | [Source registry ADR](adr/0025-source-registries.md)
 - `fuzz/` holds stateful oracle fuzzing and the pinned regression corpus.
+
+The `platform/` layer houses OS-specific bindings used by the native host.
+`fret-host` links the Windows adapter through a Windows-only dependency and
+owns input admission, editor sessions, and presentation. The adapter owns TSF
+and IMM32 and exposes safe Rust operations. `ffi/` houses outward C ABI exports.
+[Platform adapter ADR](adr/0026-platform-adapter-layer-and-windows-tsf-ime.md)
 
 ## Presentation Modes
 

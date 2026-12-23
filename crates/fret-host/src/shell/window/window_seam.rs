@@ -4,22 +4,45 @@ use std::time::{Duration, Instant};
 use fret_core::LockOwner;
 use fret_core::{CursorIcon, SurfaceMapping, UiScalePolicy, UiScaleSnap, layout::Edges};
 use fret_render::UiSurface;
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-use winit::window::{ImeCapabilities, ImeEnableRequest, ImeSurroundingText};
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
+use winit::window::ImeSurroundingText;
+#[cfg(all(
+    not(target_os = "windows"),
+    any(feature = "backend-cpu", feature = "backend-wgpu", test)
+))]
+use winit::window::{ImeCapabilities, ImeEnableRequest};
+#[cfg(not(target_os = "windows"))]
 use winit::{
-    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
+    dpi::{LogicalPosition, LogicalSize},
+    window::{ImeRequest, ImeRequestData, ImeRequestError},
+};
+use winit::{
+    dpi::{PhysicalPosition, PhysicalSize},
     event_loop::{ActiveEventLoop, ControlFlow},
-    window::{CursorGrabMode, ImeRequest, ImeRequestData, ImeRequestError, Window},
+    window::{CursorGrabMode, Window},
 };
 
 use super::super::HostedSurface;
+#[cfg(any(test, not(target_os = "windows")))]
 use super::ime::ImeUpdate;
 use super::native_drop::{FileDrag, winit_file_drag};
 use super::pointer::PlatformPointer;
 use crate::records;
 
 // Winit's constructor accepts lengths strictly below its advertised limit.
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
 pub(super) const IME_SURROUNDING_MAX_BYTES: usize = ImeSurroundingText::MAX_TEXT_BYTES - 1;
 
 /// The native input and window operations required by a hosted surface.
@@ -49,8 +72,15 @@ pub(in crate::session) trait PlatformWindowSeam {
     fn warp_cursor(&self, _position: PhysicalPosition<f64>) -> bool {
         false
     }
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn supports_surrounding_text(&self) -> bool;
+    #[cfg(any(test, not(target_os = "windows")))]
     fn ime_update(&self, update: ImeUpdate) -> bool;
 
     #[cfg(test)]
@@ -118,7 +148,8 @@ impl PlatformWindowSeam for dyn Window + '_ {
         if let Some(hwnd) = win32_handle(self) {
             // An owned popup can receive keyboard focus without the non-client
             // activation message that winit uses to mark it focused.
-            return winsafe::HWND::GetFocus().is_some_and(|focused| focused.ptr() as isize == hwnd);
+            return winsafe::HWND::GetFocus()
+                .is_some_and(|focused| focused.ptr() as isize == hwnd.get());
         }
         self.has_focus()
     }
@@ -150,7 +181,13 @@ impl PlatformWindowSeam for dyn Window + '_ {
         self.set_cursor_position(position.into()).is_ok()
     }
 
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn supports_surrounding_text(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -164,6 +201,7 @@ impl PlatformWindowSeam for dyn Window + '_ {
         false
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn ime_update(&self, update: ImeUpdate) -> bool {
         let area = |[x, y, width, height]: [f64; 4]| {
             ImeRequestData::default().with_cursor_area(
@@ -214,6 +252,12 @@ impl PlatformWindowSeam for dyn Window + '_ {
             }
         };
         self.request_ime_update(request).is_ok()
+    }
+
+    #[cfg(all(test, target_os = "windows"))]
+    fn ime_update(&self, _update: ImeUpdate) -> bool {
+        // Live tests can explicitly run the winit event protocol with synthetic events.
+        true
     }
 }
 
@@ -299,20 +343,20 @@ pub(in crate::session) fn set_popup_transition_visibility(window: &dyn Window, v
 pub(in crate::session) fn set_popup_transition_visibility(_: &dyn Window, _: bool) {}
 
 #[cfg(target_os = "windows")]
-fn win32_handle(window: &dyn Window) -> Option<isize> {
+pub(super) fn win32_handle(window: &dyn Window) -> Option<std::num::NonZeroIsize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
         return None;
     };
-    Some(handle.hwnd.get())
+    Some(handle.hwnd)
 }
 
 #[cfg(target_os = "windows")]
 fn win32_window(window: &dyn Window) -> Option<winsafe::HWND> {
     use winsafe::{EnumThreadWindows, GetCurrentThreadId};
 
-    let handle = win32_handle(window)?;
+    let handle = win32_handle(window)?.get();
     let mut found = None;
     let _ = EnumThreadWindows(GetCurrentThreadId(), |hwnd| {
         if hwnd.ptr() as isize != handle {

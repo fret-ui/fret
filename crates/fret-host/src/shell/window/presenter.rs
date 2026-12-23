@@ -231,6 +231,8 @@ impl NativeWindow {
         self.inner_size = size;
         let pixels = clamped_pixels(size, limit.unwrap_or(u32::MAX));
         if self.coordinates.pixels != pixels {
+            #[cfg(target_os = "windows")]
+            self.invalidate_ime_area();
             self.coordinates.pixels = pixels;
             self.extracted = None;
             #[cfg(feature = "backend-wgpu")]

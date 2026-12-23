@@ -48,6 +48,10 @@ impl InputStamp<'_> {
     }
 
     pub(super) fn modal_cleanup(self, event: &mut InputEvent) -> bool {
+        #[cfg(target_os = "windows")]
+        if matches!(self, Self::WindowsIme(..)) {
+            return false;
+        }
         self.cancel_release(event) || modal_cleanup(event)
     }
 }
@@ -141,7 +145,7 @@ impl InputFence {
             .tree
             .seat_for_input(event, stamp.device().unwrap_or_default());
         let preedit = if matches!(event, InputEvent::ImePreedit { text, .. } if text.is_empty())
-            && !matches!(stamp, InputStamp::Ime(_))
+            && stamp.ime().is_none()
         {
             Some(ImeFocusStamp::capture(&ui.tree, seat)?)
         } else {
@@ -162,10 +166,9 @@ impl InputFence {
         stamp: InputStamp,
     ) -> bool {
         self.matches_tree(ui, event, stamp)
-            && match stamp {
-                InputStamp::Ime(ime) => window.matches_ime_session(ime, ui),
-                _ => true,
-            }
+            && stamp
+                .ime()
+                .is_none_or(|ime| window.matches_ime_session(ime, ui))
     }
 
     pub(in crate::session::driver) fn matches_tree(

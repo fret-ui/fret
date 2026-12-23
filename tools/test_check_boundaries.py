@@ -836,7 +836,8 @@ class SourcePackagingTests(unittest.TestCase):
         ])
 
     def test_package_root_and_exclusions_apply_to_every_publishable_family(self):
-        for family in ("crates", "kits", "ffi", "bridges"):
+        families = ("crates", "kits", "ffi", "bridges", "platform")
+        for family in families:
             self.write(f"{family}/sample/Cargo.toml", """[package]
 name = 'sample'
 exclude = ['/tests/', '/examples/', 'scratch/']
@@ -862,11 +863,11 @@ let sample = "include!(\"../../commented.rs\")";
         self.assertCountEqual(
             [(error.split(":")[0], int(error.split(":")[1])) for error in errors],
             [(f"{family}/sample/src/lib.rs", line)
-             for family in ("crates", "kits", "ffi", "bridges")
+             for family in families
              for line in (4, 5, 6, 7, 8, 9, 11)],
         )
-        self.assertEqual(sum("escapes the crate root" in error for error in errors), 8)
-        self.assertEqual(sum("enters an excluded path" in error for error in errors), 16)
+        self.assertEqual(sum("escapes the crate root" in error for error in errors), 2 * len(families))
+        self.assertEqual(sum("enters an excluded path" in error for error in errors), 4 * len(families))
 
     def test_inline_module_paths_resolve_in_the_modules_directory(self):
         self.write("crates/sample/Cargo.toml", "[package]\nname = 'sample'\nexclude = ['/examples/']\n")
@@ -1027,7 +1028,7 @@ mod inline { #[path = "../../../outside.rs"] mod nested_bad; }
         ])
 
     def test_cross_package_paths_fail_in_each_source_family(self):
-        families = ("crates", "kits", "bridges", "ffi", "examples", "fuzz")
+        families = ("crates", "kits", "bridges", "ffi", "platform", "examples", "fuzz")
         for family in families:
             self.write(f"{family}/suite/Cargo.toml", '[package]\nname = "suite"\npublish = false\n')
             self.write(f"{family}/suite/tests/scenario.rs", r'''#[cfg(test)]
@@ -1177,7 +1178,8 @@ class SatelliteBoundaryTests(unittest.TestCase):
         paths = (
             "registries/package/main.fret", "examples/demo/main.rs", "site/demos/demo.mjs",
             "benches/package/Cargo.toml", "editors/grammar/queries/highlights.scm",
-            "fuzz/fuzz_targets/parse.rs", ".agents/skills/demo/SKILL.md",
+            "fuzz/fuzz_targets/parse.rs", "platform/fret-platform-windows/src/lib.rs",
+            ".agents/skills/demo/SKILL.md",
         )
         retired_magic = "FRETB" + "2"
         expected = {self.write(path, retired_magic) for path in paths}
@@ -1236,13 +1238,13 @@ class SatelliteBoundaryTests(unittest.TestCase):
 
         targets = (
             "benches/demo/benches/grid.rs", "examples/nested/demo/src/main.rs",
-            "fuzz/fuzz_targets/layout.rs", "site/wasm-demos/build.rs",
+            "fuzz/fuzz_targets/layout.rs", "site/wasm-demos/build.rs", "platform/fret-platform-windows/src/lib.rs",
         )
         for path in targets:
             self.write(path, "// Production target.\nuse {taffy as solver};\n")
         manifests = (
             "benches/demo/Cargo.toml", "examples/nested/demo/Cargo.toml",
-            "fuzz/Cargo.toml", "site/wasm-demos/Cargo.toml",
+            "fuzz/Cargo.toml", "site/wasm-demos/Cargo.toml", "platform/fret-platform-windows/Cargo.toml",
         )
         for path in manifests:
             self.write(path, '[target."cfg(unix)".build-dependencies]\nsolver = { package = "taffy", version = "0.16" }\n')
@@ -1537,6 +1539,7 @@ class BoundaryReportTests(unittest.TestCase):
     def report(
         self, dependencies=None, resolved=None, manifests=None, package_paths=None, trees=None,
         *, offline="false", cargo_errors=None, rust_sources=None, library_sources=None, legacy_sources=None,
+        proc_macros=(),
     ):
         dependencies = dependencies or {}
         resolved = resolved or {}
@@ -1556,11 +1559,13 @@ class BoundaryReportTests(unittest.TestCase):
                 "fuzz/Cargo.toml": manifest,
                 "examples/settings-starter/Cargo.toml": manifest,
             }
+            if name == "fret-platform-windows" and manifest == "Cargo.toml":
+                paths[manifest] = "platform/fret-platform-windows/Cargo.toml"
             return {
                 "id": name,
                 "name": name,
                 "manifest_path": str(check_boundaries.ROOT / package_paths.get((manifest, name), paths[manifest])),
-                "targets": [],
+                "targets": [{"kind": ["proc-macro"]}] if name in proc_macros else [],
                 "dependencies": dependencies.get((manifest, name), dependencies.get(name, [])),
             }
 
@@ -1603,6 +1608,7 @@ class BoundaryReportTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, error.returncode, "", error.stderr)
 
         default_root_workspace = {
+            "lints": {"rust": {"unsafe_code": "forbid", "unsafe_op_in_unsafe_fn": "deny"}},
             "dependencies": {
                 "taffy": {
                     "version": "0.16",
@@ -1623,6 +1629,8 @@ class BoundaryReportTests(unittest.TestCase):
                     "workspace": default_root_workspace,
                     "lints": {"rust": {"unsafe_code": "forbid"}},
                 }
+            if relative == "platform/fret-platform-windows/Cargo.toml":
+                return {"lints": {"rust": {"unsafe_op_in_unsafe_fn": "deny"}}}
             return {
                 "workspace": {},
                 "lints": {"rust": {"unsafe_code": "forbid"}},
@@ -1865,6 +1873,147 @@ class BoundaryReportTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 1)
                 self.assertIn("third-party/fret-host/Cargo.toml: dockspace", stderr)
+
+    def test_host_and_adapter_accept_windows_target_dependencies(self):
+        target = 'cfg(target_os = "windows")'
+        status, _, stderr, _ = self.report(dependencies={
+            "fret-host": [{"name": "fret-platform-windows", "rename": "platform", "target": target}],
+            "fret-platform-windows": [
+                {"name": "windows", "target": target},
+                {"name": "windows-core", "rename": "win_core", "target": target},
+            ],
+        }, resolved={"Cargo.toml": {
+            "fret-host": [self.edge("fret-platform-windows", alias="platform", target=target)],
+            "fret-platform-windows": [self.edge("windows", target=target), self.edge("windows-core", target=target)],
+            "windows": [self.edge("windows-core")],
+            "windows-core": [self.edge("windows-implement")],
+        }}, proc_macros=("windows-implement",))
+        self.assertEqual(status, 0, stderr)
+
+    def test_adapter_dependency_requires_the_exact_windows_target_and_normal_kind(self):
+        windows = 'cfg(target_os = "windows")'
+        for kind, target in (
+            (None, None), (None, "cfg(windows)"), (None, "x86_64-pc-windows-msvc"),
+            (None, 'cfg(any(target_os = "windows", unix))'), ("build", windows), ("dev", windows),
+        ):
+            with self.subTest(kind=kind, target=target):
+                status, _, stderr, _ = self.report(dependencies={
+                    "fret-host": [{"name": "fret-platform-windows", "kind": kind, "target": target}],
+                })
+                self.assertEqual(status, 1)
+                self.assertIn(
+                    f"crates/fret-host/Cargo.toml: fret-platform-windows is only allowed as a normal {windows} dependency",
+                    stderr,
+                )
+
+    def test_only_the_host_manifest_can_depend_on_the_windows_adapter(self):
+        edge = {"name": "fret-platform-windows", "rename": "adapter", "target": 'cfg(target_os = "windows")'}
+        status, _, stderr, _ = self.report(
+            dependencies={
+                "fret-core": [edge],
+                "fret-driver": [{**edge, "kind": "dev"}],
+                "fret-lsp": [{**edge, "kind": "build"}],
+                ("fuzz/Cargo.toml", "fret-host"): [edge],
+            },
+            resolved={"fuzz/Cargo.toml": {"fret-fuzz": [self.edge("fret-host")]}},
+            package_paths={("fuzz/Cargo.toml", "fret-host"): "third-party/fret-host/Cargo.toml"},
+        )
+        self.assertEqual(status, 1)
+        for path in (
+            "crates/fret-core/Cargo.toml", "crates/fret-driver/Cargo.toml", "kits/fret-lsp/Cargo.toml",
+            "third-party/fret-host/Cargo.toml",
+        ):
+            self.assertIn(f"{path}: fret-platform-windows is only allowed", stderr)
+
+    def test_adapter_checks_dependencies_of_every_kind_and_target(self):
+        status, _, stderr, _ = self.report(dependencies={"fret-platform-windows": [
+            {"name": "fret-core", "kind": "dev"},
+            {"name": "serde", "kind": "dev"},
+            {"name": "windows-implement", "rename": "macros", "kind": "build"},
+            {"name": "windows"},
+            {"name": "windows-core", "kind": "dev", "target": "cfg(unix)"},
+        ]})
+        self.assertEqual(status, 1)
+        self.assertIn("fret-platform-windows: disallowed internal dependencies ['fret-core']", stderr)
+        self.assertIn("fret-platform-windows: forbidden external dependencies ['serde', 'windows-implement']", stderr)
+        for name in ("windows", "windows-core"):
+            self.assertIn(f'fret-platform-windows/Cargo.toml: {name} requires cfg(target_os = "windows")', stderr)
+
+    def test_adapter_requires_its_own_unsafe_operation_lint(self):
+        diagnostic = 'fret-platform-windows: expected local unsafe_op_in_unsafe_fn = "deny"'
+        for lints in ({}, {"workspace": True}, {"rust": {"unsafe_op_in_unsafe_fn": "warn"}}):
+            with self.subTest(lints=lints):
+                status, _, stderr, _ = self.report(manifests={
+                    "platform/fret-platform-windows/Cargo.toml": {"lints": lints},
+                })
+                self.assertEqual(status, 1)
+                self.assertIn(diagnostic, stderr)
+        status, _, stderr, _ = self.report(manifests={
+            "crates/fret-host/Cargo.toml": {"lints": {"rust": {"unsafe_op_in_unsafe_fn": "deny"}}},
+        })
+        self.assertEqual(status, 1)
+        self.assertIn('fret-host: expected unsafe_code = "forbid"', stderr)
+
+    def test_adapter_must_stay_in_platform_and_cannot_export_proc_macros(self):
+        misplaced = "crates/fret-platform-windows/Cargo.toml"
+        status, _, stderr, _ = self.report(
+            manifests={misplaced: {"lints": {"rust": {"unsafe_op_in_unsafe_fn": "deny"}}}},
+            package_paths={("Cargo.toml", "fret-platform-windows"): misplaced},
+            proc_macros=("fret-platform-windows",),
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("fret-platform-windows: expected platform/fret-platform-windows/Cargo.toml", stderr)
+        self.assertIn("fret-platform-windows: runtime crates cannot expose proc-macros", stderr)
+
+    def test_direct_proc_macros_are_rejected_by_package_name(self):
+        target = 'cfg(target_os = "windows")'
+        status, _, stderr, _ = self.report(
+            dependencies={
+                "fret-host": [{"name": "windows-implement", "rename": "macros", "kind": "dev", "target": target}],
+                "fret-data": [{"name": "windows-interface", "rename": "interfaces", "kind": "build", "target": target}],
+                "fret-lsp": [{"name": "helper-macros", "rename": "helper", "kind": "dev"}],
+            },
+            resolved={"kits/Cargo.toml": {"fret-lsp": [self.edge("helper-macros", "dev", alias="helper")]}},
+            proc_macros=("helper-macros",),
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("fret-host: forbidden direct proc-macro dependencies ['windows-implement']", stderr)
+        self.assertIn("fret-data: forbidden direct proc-macro dependencies ['windows-interface']", stderr)
+        self.assertIn("fret-lsp: forbidden direct proc-macro dependencies ['helper-macros']", stderr)
+
+    def test_driver_rejects_a_transitive_windows_adapter(self):
+        status, _, stderr, _ = self.report(resolved={"Cargo.toml": {
+            "fret-driver": [self.edge("helper", "dev")],
+            "helper": [self.edge("fret-platform-windows", alias="platform", target='cfg(target_os = "windows")')],
+        }})
+        self.assertEqual(status, 1)
+        self.assertIn(
+            "fret-driver: forbidden platform dependency chain: fret-driver -> helper -> fret-platform-windows", stderr,
+        )
+
+    def test_hostless_kit_cannot_reach_the_adapter_through_host(self):
+        windows = 'cfg(target_os = "windows")'
+        chain = "0 fret-fluent v1.0.0\n1 helper v1.0.0\n2 fret-host v1.0.0\n3 fret-platform-windows v1.0.0\n"
+        for helper_target in (windows, "cfg(unix)"):
+            with self.subTest(helper_target=helper_target):
+                trees = {("fret-fluent", "all"): chain}
+                if helper_target == windows:
+                    trees[("fret-fluent", "x86_64-pc-windows-msvc")] = chain
+                status, _, stderr, commands = self.report(resolved={"kits/Cargo.toml": {
+                    "fret-fluent": [self.edge("helper", target=helper_target)],
+                    "helper": [self.edge("fret-host")],
+                    "fret-host": [self.edge("fret-platform-windows", target=windows)],
+                }}, trees=trees)
+                if helper_target == windows:
+                    self.assertEqual(status, 1)
+                    self.assertIn("fret-fluent -> helper -> fret-host -> fret-platform-windows", stderr)
+                    self.assertTrue(any(
+                        cmd[1] == "tree" and "--all-features" in cmd
+                        and cmd[cmd.index("--package") + 1] == "fret-fluent"
+                        for cmd in commands
+                    ))
+                else:
+                    self.assertEqual(status, 0, stderr)
 
     def test_upstream_dockspace_chrome_companion_may_depend_on_dockspace(self):
         status, _, stderr, _ = self.report(
@@ -2169,7 +2318,7 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertEqual(status, 0, stderr)
 
     def test_minimal_closure_reports_build_and_target_edges_by_package_name(self):
-        for forbidden in ("winit", "wgpu-core", "accesskit_macos", "bevy_ecs", "godot-core"):
+        for forbidden in ("winit", "wgpu-core", "accesskit_macos", "bevy_ecs", "godot-core", "fret-platform-windows"):
             with self.subTest(forbidden=forbidden):
                 chain = f"0 fret-dockspace v1.0.0\n1 codec v1.0.0\n2 {forbidden} v1.0.0\n"
                 status, _, stderr, _ = self.report(resolved={"kits/Cargo.toml": {
@@ -2183,13 +2332,17 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertIn(f"fret-dockspace -> codec -> {forbidden}", stderr)
 
     def test_lsp_has_a_separate_denylist(self):
-        chain = "0 fret-lsp v1.0.0\n1 helper v1.0.0\n2 fret-cpu v1.0.0\n"
-        status, _, stderr, _ = self.report(resolved={"kits/Cargo.toml": {
-            "fret-lsp": [self.edge("helper")],
-            "helper": [self.edge("fret-cpu", "build")],
-        }}, trees={("fret-lsp", "all"): chain, ("fret-lsp", "x86_64-unknown-linux-gnu"): chain})
-        self.assertEqual(status, 1)
-        self.assertIn("fret-lsp -> helper -> fret-cpu", stderr)
+        for forbidden, target in (
+            ("fret-cpu", "x86_64-unknown-linux-gnu"), ("fret-platform-windows", "x86_64-pc-windows-msvc"),
+        ):
+            with self.subTest(forbidden=forbidden):
+                chain = f"0 fret-lsp v1.0.0\n1 helper v1.0.0\n2 {forbidden} v1.0.0\n"
+                status, _, stderr, _ = self.report(resolved={"kits/Cargo.toml": {
+                    "fret-lsp": [self.edge("helper")],
+                    "helper": [self.edge(forbidden, "build")],
+                }}, trees={("fret-lsp", "all"): chain, ("fret-lsp", target): chain})
+                self.assertEqual(status, 1)
+                self.assertIn(f"fret-lsp -> helper -> {forbidden}", stderr)
 
     def test_headless_tooling_has_no_transitive_png_codec(self):
         chain = "0 fret-tooling v1.0.0\n1 helper v1.0.0\n2 png v1.0.0\n"

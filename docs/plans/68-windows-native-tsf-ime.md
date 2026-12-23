@@ -1,8 +1,9 @@
 # Plan 68: Windows Native TSF (`ITfTextStoreACP`) + Lock-Free IMM32 Fallback (`platform/fret-platform-windows` → `fret-host`)
 
-**Status:** Planned  
+**Status:** Completed
+
 **Priority:** P1 (Fixes live Windows Weasel / 小狼毫 Rime `TextArea` freeze & upgrades Windows IME beyond IMM32/CUAS)  
-**Authoritative References:** [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0001](../adr/0001-hostless-runtime.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md)
+**Authoritative References:** [ADR-0026](../adr/0026-platform-adapter-layer-and-windows-tsf-ime.md), [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0001](../adr/0001-hostless-runtime.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md)
 
 ---
 
@@ -52,5 +53,5 @@ Live testing on Windows with **Weasel (小狼毫 Rime)** inside Gallery's multil
   - Route `Win32ImeEvent` cleanly through `NativeWindow::ime_event` preserving `ImeSessionStamp`, `ImeEscape` handoff, and zero-alloc `TextEditState` preedit invariants.
   - Ensure `WM_IME_*` fallback events from `winit` are ignored (no double-insert!) while TSF owns the HWND's `ITfDocumentMgr`.
 - **Governance & Boundaries**:
-  - Author ADR-0026 (`docs/adr/0026-platform-adapter-layer-and-windows-tsf-ime.md`), update `docs/architecture.md` with the `platform/` layer, and register `PLATFORM_FFI_CRATES = {"fret-platform-windows"}` in `tools/check_boundaries.py` (enforcing `unsafe_op_in_unsafe_fn = "deny"`, `fret-host`-only Windows target dependency, zero hostless leakage).
+  - ADR-0026 and the architecture map describe the platform adapter layer. The boundary checker registers the crate under `PLATFORM_ADAPTER_CRATES` and enforces its local unsafe lint and Windows-only host dependency.
   - Verify `cargo nextest` across root (`fret-host`, `fret-core`, `fret-platform-windows`), `wasm32-unknown-unknown`, `check_boundaries.py`, `check_docs.py`, and live Windows `TextArea` TSF/IMM32 smoke tests.

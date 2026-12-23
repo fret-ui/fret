@@ -5,30 +5,62 @@ use fret_core::{
     ChangeSource, ImePurpose, InputEvent, KeyCode, NodeId, OccupantId, SeatId, TreeId, Utf16Range,
     behaviors::Interaction, semantics::SemanticsFlags, text::DocRevision,
 };
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
 use fret_core::{ImeQuery, SurfaceMapping};
-use fret_driver::native::ImeHandoffSession;
+use fret_driver::native::{ImeHandoffSession, ImeWindowEvent};
 use winit::event::Ime;
 
 use super::super::{
     HostedSurface,
     input::{ime_input, native_ime_consumes_terminating_key},
 };
+#[cfg(any(test, not(target_os = "windows")))]
+use super::window_seam::PlatformWindowSeam;
 #[cfg(test)]
 use super::{CaretClock, SurfaceCoordinates};
-use super::{NativeWindow, PLATFORM_RETRY_DELAY, window_seam::PlatformWindowSeam};
+use super::{NativeWindow, PLATFORM_RETRY_DELAY};
 use crate::SurfaceId;
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
 use crate::{HostSessionDriver, PlatformEffect};
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub(in crate::session) use windows::WindowsImeInput;
 
 /// Candidate rectangles sent to the platform use window logical pixels.
 #[derive(Debug, PartialEq)]
 pub(in crate::session) enum ImeUpdate {
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     Enable([f64; 4]),
     Disable,
+    #[cfg(any(test, not(target_os = "windows")))]
     CursorArea([f64; 4]),
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     Surrounding {
         text: String,
         cursor: usize,
@@ -36,14 +68,26 @@ pub(in crate::session) enum ImeUpdate {
     },
 }
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
 #[derive(Clone, Copy)]
 struct ImeArea {
     physical: [f32; 4],
     dpi: f32,
 }
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
 impl ImeArea {
     fn window_logical(self) -> [f64; 4] {
         self.physical
@@ -88,7 +132,13 @@ struct SurroundingSnapshot {
 }
 
 impl SurroundingSnapshot {
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn new(stamp: ImeSessionStamp, ui: &HostedSurface) -> Option<Self> {
         let node = stamp.occupant.node;
         // The core editor owns the marked range through its commit or cancellation.
@@ -109,7 +159,13 @@ impl SurroundingSnapshot {
         })
     }
 
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn update(&self, ui: &HostedSurface) -> Option<ImeUpdate> {
         let draft = ui.tree.text_edit(self.stamp.occupant.node)?.draft();
         let anchor = if self.caret == self.selection.start {
@@ -196,13 +252,31 @@ impl ImeEscape {
     const HANDOFF: Duration = Duration::from_millis(120);
 
     fn observe(&mut self, target: ImeTarget, ime: &Ime, marked: bool, now: Instant, os: &str) {
-        if native_ime_consumes_terminating_key(os, ime)
-            || matches!(ime, Ime::Disabled)
-            || matches!(ime, Ime::Preedit(text, _) if !text.is_empty())
-        {
-            self.ending = None;
-        } else if marked && matches!(ime, Ime::Preedit(..) | Ime::Commit(_)) {
-            self.ending = Some((target, now + Self::HANDOFF));
+        if let Some(phase) = crate::session::native_ime_window_event(ime) {
+            self.observe_phase(
+                target,
+                phase,
+                marked,
+                now,
+                native_ime_consumes_terminating_key(os, ime),
+            );
+        }
+    }
+
+    fn observe_phase(
+        &mut self,
+        target: ImeTarget,
+        phase: ImeWindowEvent,
+        marked: bool,
+        now: Instant,
+        native_consumes_key: bool,
+    ) {
+        use ImeWindowEvent::*;
+        match phase {
+            _ if native_consumes_key => self.ending = None,
+            Disabled | Preedit => self.ending = None,
+            EmptyPreedit | Commit if marked => self.ending = Some((target, now + Self::HANDOFF)),
+            _ => {}
         }
     }
 
@@ -242,14 +316,30 @@ pub(super) struct ImeCache {
     target: Option<ImeTarget>,
     occupant: Option<OccupantId>,
     ime_session_epoch: u64,
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     last_sent_ime_area: Option<ImeArea>,
+    #[cfg(target_os = "windows")]
+    windows_area: Option<Option<fret_platform_windows::PhysicalRect>>,
+    #[cfg(target_os = "windows")]
+    tsf_document: Option<windows::TsfDocument>,
     surrounding: Option<SurroundingSnapshot>,
     escape: ImeEscape,
 }
 
 impl ImeCache {
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn sync_target(
         &mut self,
         target: Option<ImeTarget>,
@@ -272,7 +362,13 @@ impl ImeCache {
         self.sync_for_window(query, mapping, send);
     }
 
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn sync_for_window(
         &mut self,
         query: Option<ImeQuery>,
@@ -295,7 +391,13 @@ impl ImeCache {
         self.handoff.disable(|| send(ImeUpdate::Disable))
     }
 
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn sync(&mut self, query: Option<ImeQuery>, dpi: f32, mut send: impl FnMut(ImeUpdate) -> bool) {
         let Some(query) = query.filter(|query| query.purpose != ImePurpose::Password) else {
             self.retire(send);
@@ -344,7 +446,13 @@ impl ImeCache {
         }
     }
 
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn publish_surrounding(
         &mut self,
         surface: SurfaceId,
@@ -390,18 +498,28 @@ impl ImeCache {
     }
 
     fn invalidate_cursor_area(&mut self) -> bool {
-        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-        {
-            self.last_sent_ime_area.take().is_some()
-        }
-        #[cfg(not(any(test, feature = "backend-cpu", feature = "backend-wgpu")))]
-        false
+        let changed = false;
+        #[cfg(any(
+            test,
+            all(
+                not(target_os = "windows"),
+                any(feature = "backend-cpu", feature = "backend-wgpu")
+            )
+        ))]
+        let changed = self.last_sent_ime_area.take().is_some() || changed;
+        #[cfg(target_os = "windows")]
+        let changed = self.windows_area.take().is_some() || changed;
+        changed
     }
 
     fn accepts_event(&mut self, event: &Ime) -> bool {
         let Some(event) = crate::session::native_ime_window_event(event) else {
             return false;
         };
+        self.accepts_phase(event)
+    }
+
+    fn accepts_phase(&mut self, event: ImeWindowEvent) -> bool {
         if !self.handoff.admit(Some(self.target), event) {
             return false;
         }
@@ -422,11 +540,15 @@ impl ImeCache {
     }
 
     fn stamp(&self, surface: SurfaceId, ui: &HostedSurface) -> Option<ImeSessionStamp> {
+        self.handoff.owns(Some(self.target)).then_some(())?;
+        self.editor_stamp(surface, ui)
+    }
+
+    fn editor_stamp(&self, surface: SurfaceId, ui: &HostedSurface) -> Option<ImeSessionStamp> {
         let target = self.target?;
         let occupant = self.occupant?;
         let doc_revision = ui.tree.text_edit(target.node)?.doc_revision();
-        (self.handoff.owns(Some(self.target))
-            && occupant.node == target.node
+        (occupant.node == target.node
             && occupant.tree == target.tree
             && occupant.is_live_in(&ui.tree)
             && ImeTarget::current(surface, ui) == Some(target))
@@ -458,6 +580,10 @@ impl ImeCache {
         self.escape.ending = None;
         self.invalidate_cursor_area();
         self.surrounding = None;
+        #[cfg(target_os = "windows")]
+        {
+            self.tsf_document = None;
+        }
         self.confirm_disable(send);
     }
 
@@ -482,7 +608,13 @@ impl ImeCache {
         true
     }
 
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[cfg(any(
+        test,
+        all(
+            not(target_os = "windows"),
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
     fn settle_target(
         &mut self,
         active: Option<(SurfaceId, &HostedSurface)>,
@@ -592,7 +724,29 @@ impl NativeWindow {
         if self.ime.replacement_blocked() {
             return;
         }
-        let active = self.active.zip(ui.as_deref()).filter(|_| !self.retiring);
+        #[cfg(target_os = "windows")]
+        {
+            #[cfg(test)]
+            if self.fake_winit_ime {
+                self.settle_winit_ime(ui.as_deref(), text);
+                return;
+            }
+            self.settle_windows_ime(ui, text);
+        }
+        #[cfg(not(target_os = "windows"))]
+        self.settle_winit_ime(ui.as_deref(), text);
+    }
+
+    #[cfg(all(
+        any(feature = "backend-cpu", feature = "backend-wgpu"),
+        any(not(target_os = "windows"), test)
+    ))]
+    fn settle_winit_ime(
+        &mut self,
+        ui: Option<&HostedSurface>,
+        text: &mut fret_core::text::TextLayoutCache,
+    ) {
+        let active = self.active.zip(ui).filter(|_| !self.retiring);
         let query = active.and_then(|(surface, ui)| {
             let target = ImeTarget::current(surface, ui);
             ui.tree.ime_query(ui.root, text).and_then(|mut query| {
@@ -612,19 +766,46 @@ impl NativeWindow {
     }
 
     pub(in crate::session) fn validate_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
+        #[cfg(target_os = "windows")]
+        let _ime_busy = fret_platform_windows::defer_ime_locks();
         let active = self.active.zip(ui).filter(|_| !self.retiring);
+        #[cfg(target_os = "windows")]
+        self.invalidate_pending_windows_layout(
+            active.as_ref().map(|(surface, ui)| (*surface, &**ui)),
+        );
+        #[cfg(target_os = "windows")]
+        let platform = &mut self.windows_ime;
+        #[cfg(target_os = "windows")]
+        let disable = |_| {
+            platform
+                .as_mut()
+                .is_none_or(fret_platform_windows::WindowsIme::disable)
+        };
+        #[cfg(not(target_os = "windows"))]
         let window = &self.window;
-        if self
-            .ime
-            .validate_target(active, |update| window.ime_update(update))
-        {
+        #[cfg(not(target_os = "windows"))]
+        let disable = |update| window.ime_update(update);
+        if self.ime.validate_target(active, disable) {
             self.request_redraw();
         }
     }
 
     pub(in crate::session) fn invalidate_ime_session(&mut self) {
-        let window = &self.window;
-        self.ime.retire(|update| window.ime_update(update));
+        #[cfg(target_os = "windows")]
+        {
+            let _busy = fret_platform_windows::defer_ime_locks();
+            let platform = &mut self.windows_ime;
+            self.ime.retire(|_| {
+                platform
+                    .as_mut()
+                    .is_none_or(fret_platform_windows::WindowsIme::disable)
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let window = &self.window;
+            self.ime.retire(|update| window.ime_update(update));
+        }
     }
 
     pub(in crate::session) fn retire_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
@@ -635,6 +816,10 @@ impl NativeWindow {
     }
 
     pub(in crate::session) fn finish_ime_event_batch(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.ime.handoff.replacement_blocked() {
+            while self.pop_windows_ime().is_some() {}
+        }
         if self.ime.finish_event_batch() && self.active.is_some() {
             self.request_redraw();
         }
@@ -724,7 +909,19 @@ impl NativeWindow {
     }
 
     pub(in crate::session) fn invalidate_ime_area(&mut self) -> bool {
-        self.ime.invalidate_cursor_area()
+        let changed = self.ime.invalidate_cursor_area();
+        #[cfg(target_os = "windows")]
+        if let Some(platform) = self
+            .windows_ime
+            .as_mut()
+            .filter(|platform| platform.uses_tsf())
+        {
+            let _busy = fret_platform_windows::defer_ime_locks();
+            if platform.set_cursor_area(None) {
+                self.ime.windows_area = Some(None);
+            }
+        }
+        changed
     }
 }
 
@@ -744,7 +941,7 @@ mod ime_session_tests {
         editors_with_text("first")
     }
 
-    fn editors_with_text(first: &str) -> (HostedSurface, TextLayoutCache, [NodeId; 2]) {
+    pub(super) fn editors_with_text(first: &str) -> (HostedSurface, TextLayoutCache, [NodeId; 2]) {
         let mut tree = UiTree::new();
         let root = tree.spawn(NodeKind::Box, NodeStyle::default());
         let editors = [first, "second"].map(|label| {

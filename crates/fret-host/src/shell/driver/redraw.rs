@@ -1638,6 +1638,8 @@ impl<A: HostApp> Driver<A> {
         }
         self.commands(event_loop, commands);
         let blocked = self.session.modal_blocks_target(id, None);
+        #[cfg(target_os = "windows")]
+        let blocked = blocked || self.session.windows_ime_input_denied(id);
         let host = &mut self.session;
         if let Some(window) = live_window(&mut host.windows, id) {
             let mut ui = window
@@ -3188,6 +3190,8 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "windows")]
+        let ime_busy = fret_platform_windows::defer_ime_locks();
         self.resolve_exit(event_loop);
         self.flush_mouse_motion(event_loop);
         self.flush_dock_desktop_motion(event_loop);
@@ -3230,9 +3234,11 @@ impl<A: HostApp> Driver<A> {
         let modal = self.session.modal_input_lock();
         let mut blocked_ime = std::mem::take(&mut self.window_ids);
         blocked_ime.extend(self.session.windows.iter().filter_map(|(&id, window)| {
-            (!self.session.popup_route_is_live(id)
-                || modal.is_some_and(|lock| lock.blocks_target(&self.session, id, window.active)))
-            .then_some(id)
+            let blocked = !self.session.popup_route_is_live(id)
+                || modal.is_some_and(|lock| lock.blocks_target(&self.session, id, window.active));
+            #[cfg(target_os = "windows")]
+            let blocked = blocked || self.session.windows_ime_input_denied(id);
+            blocked.then_some(id)
         }));
         if dock_semantics_changed
             || self
@@ -3458,6 +3464,8 @@ impl<A: HostApp> Driver<A> {
                 deadline = deadline.into_iter().chain(ui.shortcut_deadline()).min();
             }
         }
+        #[cfg(target_os = "windows")]
+        drop(ime_busy);
         #[cfg(feature = "backend-wgpu")]
         if self.drain_timer_frames(|driver, native| {
             driver.route_window_event(

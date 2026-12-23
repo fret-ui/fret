@@ -1,0 +1,745 @@
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
+use std::rc::{Rc, Weak};
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::Ime::{
+    ATTR_TARGET_CONVERTED, ATTR_TARGET_NOTCONVERTED, CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT,
+    COMPOSITIONFORM, CPS_COMPLETE, GCS_COMPATTR, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC,
+    IACE_DEFAULT, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmAssociateContextEx,
+    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
+    ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowThreadProcessId, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_NCDESTROY,
+};
+
+use super::{PhysicalRect, Win32ImeEvent};
+
+const SUBCLASS_ID: usize = 0;
+
+thread_local! {
+    // Win32 receives no Rust pointer. In-flight callbacks upgrade a weak reference before
+    // dispatch can destroy the HWND or drop its adapter.
+    static SUBCLASSES: RefCell<BTreeMap<usize, Weak<WindowState>>> = const {
+        RefCell::new(BTreeMap::new())
+    };
+}
+
+pub(super) struct Imm32 {
+    state: Rc<WindowState>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activation {
+    Inactive,
+    Enabling,
+    Active,
+    Disabling,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Composition {
+    Idle,
+    Started,
+    Preedit,
+}
+
+struct WindowState {
+    hwnd: Cell<Option<HWND>>,
+    activation: Cell<Activation>,
+    composition: Cell<Composition>,
+    composition_revision: Cell<u64>,
+    caret: Cell<Option<POINT>>,
+    positioning: Cell<bool>,
+    events: RefCell<VecDeque<Win32ImeEvent>>,
+}
+
+impl Imm32 {
+    pub(super) fn new(hwnd: HWND) -> Option<Self> {
+        // SAFETY: These queries take only a handle value and no caller-owned output buffer.
+        if unsafe { GetWindowThreadProcessId(hwnd, None) != GetCurrentThreadId() } {
+            return None;
+        }
+        let state = Rc::new(WindowState {
+            hwnd: Cell::new(Some(hwnd)),
+            activation: Cell::new(Activation::Inactive),
+            composition: Cell::new(Composition::Idle),
+            composition_revision: Cell::new(0),
+            caret: Cell::new(None),
+            positioning: Cell::new(false),
+            events: RefCell::new(VecDeque::new()),
+        });
+        SUBCLASSES
+            .try_with(
+                |subclasses| match subclasses.borrow_mut().entry(hwnd.0.addr()) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(Rc::downgrade(&state));
+                        Some(())
+                    }
+                    Entry::Occupied(_) => None,
+                },
+            )
+            .ok()??;
+        // SAFETY: The HWND belongs to this thread. The static callback looks up its state
+        // on this same thread, and no data pointer is registered with Win32.
+        let installed = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
+        if !installed.as_bool() {
+            state.remove_subclass();
+            return None;
+        }
+        state.hwnd.get()?;
+        Some(Self { state })
+    }
+
+    pub(super) fn enable(&self, area: Option<PhysicalRect>) -> bool {
+        let state = &self.state;
+        let Some(hwnd) = state.hwnd.get() else {
+            return false;
+        };
+        let activation = state.activation.get();
+        if matches!(activation, Activation::Enabling | Activation::Disabling) {
+            return false;
+        }
+        state.caret.set(area.map(caret_point));
+        if activation == Activation::Inactive {
+            state.activation.set(Activation::Enabling);
+            // SAFETY: This live HWND belongs to this thread. IACE_DEFAULT associates
+            // the thread's default context and may dispatch IME messages synchronously.
+            let associated = unsafe { ImmAssociateContextEx(hwnd, HIMC::default(), IACE_DEFAULT) };
+            if state.hwnd.get().is_none() {
+                return false;
+            }
+            if !associated.as_bool() {
+                state.activation.set(Activation::Inactive);
+                state.cancel_composition();
+                return false;
+            }
+            state.activation.set(Activation::Active);
+        }
+        // Some IMEs only accept positioning once a composition starts. Remember the point
+        // for WM_IME_STARTCOMPOSITION and report whether the input context was enabled.
+        state.position_caret();
+        state.activation.get() == Activation::Active
+    }
+
+    pub(super) fn disable(&self) -> bool {
+        let state = &self.state;
+        let Some(hwnd) = state.hwnd.get() else {
+            return true;
+        };
+        match state.activation.get() {
+            Activation::Inactive => return true,
+            Activation::Active => state.activation.set(Activation::Disabling),
+            Activation::Enabling | Activation::Disabling => return false,
+        }
+        // The default HIMC is shared by windows on the thread. Complete only the focused
+        // window's composition, and keep capturing its result during the synchronous call.
+        if has_focus(hwnd)
+            && let Some(context) = state.context()
+            && has_focus(hwnd)
+        {
+            // SAFETY: The HIMC is held by the RAII guard for the still-focused HWND.
+            let _ = unsafe { ImmNotifyIME(context.himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0) };
+        }
+        if state.hwnd.get().is_none() {
+            return true;
+        }
+        // SAFETY: The HWND is still live on this thread. A null HIMC with flags 0
+        // disassociates only this window.
+        let disassociated = unsafe { ImmAssociateContextEx(hwnd, HIMC::default(), 0) };
+        if state.hwnd.get().is_none() {
+            return true;
+        }
+        if !disassociated.as_bool() {
+            state.activation.set(Activation::Active);
+            return false;
+        }
+        state.activation.set(Activation::Inactive);
+        state.cancel_composition();
+        true
+    }
+
+    pub(super) fn set_cursor_area(&self, area: PhysicalRect) -> bool {
+        if self.state.activation.get() != Activation::Active {
+            return false;
+        }
+        self.state.caret.set(Some(caret_point(area)));
+        self.state.position_caret()
+    }
+
+    pub(super) fn pop_event(&self) -> Option<Win32ImeEvent> {
+        self.state.events.borrow_mut().pop_front()
+    }
+}
+
+impl Drop for Imm32 {
+    fn drop(&mut self) {
+        self.disable();
+        self.state.remove_subclass();
+    }
+}
+
+impl WindowState {
+    fn remove_subclass(&self) {
+        let Some(hwnd) = self.hwnd.take() else {
+            return;
+        };
+        self.activation.set(Activation::Inactive);
+        self.events.borrow_mut().clear();
+        // SAFETY: This is the callback and ID used on the owning thread. Keep the lookup
+        // entry until removal returns so a nested call cannot replace it.
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
+        let _ = SUBCLASSES.try_with(|subclasses| subclasses.borrow_mut().remove(&hwnd.0.addr()));
+    }
+
+    fn position_caret(&self) -> bool {
+        let Some(point) = self.caret.get() else {
+            return false;
+        };
+        if self.positioning.replace(true) {
+            return false;
+        }
+        let positioned = self
+            .context()
+            .is_some_and(|context| context.position(point));
+        self.positioning.set(false);
+        positioned && self.can_position(point)
+    }
+
+    fn can_position(&self, point: POINT) -> bool {
+        matches!(
+            self.activation.get(),
+            Activation::Enabling | Activation::Active
+        ) && self.caret.get() == Some(point)
+    }
+
+    fn context(&self) -> Option<Context<'_>> {
+        let hwnd = self.hwnd.get()?;
+        // SAFETY: The subclass tracks destruction of this HWND on its owning thread.
+        let himc = unsafe { ImmGetContext(hwnd) };
+        if himc.is_invalid() {
+            return None;
+        }
+        let context = Context {
+            window: self,
+            hwnd,
+            himc,
+        };
+        self.hwnd.get()?;
+        Some(context)
+    }
+
+    fn enqueue(&self, events: impl IntoIterator<Item = Win32ImeEvent>) {
+        let Some(hwnd) = self.hwnd.get() else {
+            return;
+        };
+        let added = {
+            let mut queue = self.events.borrow_mut();
+            let previous_len = queue.len();
+            queue.extend(events);
+            queue.len() > previous_len
+        };
+        if added {
+            // SAFETY: The HWND is still live on this thread. With no rectangle or erasure,
+            // this schedules a WM_PAINT so winit wakes the host to drain the queue.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        }
+    }
+
+    fn advance_composition(&self) -> u64 {
+        let revision = self.composition_revision.get().wrapping_add(1);
+        self.composition_revision.set(revision);
+        revision
+    }
+
+    fn composition_is_current(&self, revision: u64) -> bool {
+        self.activation.get() != Activation::Inactive && self.composition_revision.get() == revision
+    }
+
+    fn start_composition(&self) {
+        self.advance_composition();
+        self.composition.set(Composition::Started);
+        self.enqueue([Win32ImeEvent::Enabled]);
+        if matches!(
+            self.activation.get(),
+            Activation::Enabling | Activation::Active
+        ) {
+            self.position_caret();
+        }
+    }
+
+    fn update_composition(&self, flags: u32) {
+        if self.composition.get() == Composition::Idle {
+            return;
+        }
+        let revision = self.advance_composition();
+        if flags == 0 {
+            self.enqueue([Win32ImeEvent::Preedit {
+                text: String::new(),
+                selection_utf8: None,
+                replacement_utf16: None,
+            }]);
+            return;
+        }
+        let Some(context) = self.context() else {
+            return;
+        };
+        let result = if flags & GCS_RESULTSTR.0 != 0 {
+            context.result()
+        } else {
+            None
+        };
+        let preedit = if flags & GCS_COMPSTR.0 != 0 && self.composition_is_current(revision) {
+            context.preedit()
+        } else {
+            None
+        };
+        drop(context);
+        // Native calls can synchronously supersede this message or destroy the window.
+        if !self.composition_is_current(revision) {
+            return;
+        }
+        if preedit.is_some() {
+            self.composition.set(Composition::Preedit);
+        } else if result.is_some() {
+            self.composition.set(Composition::Started);
+        }
+        // Google Japanese Input and ATOK can commit and start the next preedit together.
+        self.enqueue(result.map(Win32ImeEvent::Commit).into_iter().chain(preedit));
+    }
+
+    fn end_composition(&self) {
+        let previous = self.composition.replace(Composition::Idle);
+        if previous == Composition::Idle {
+            return;
+        }
+        let revision = self.advance_composition();
+        // Hangul IMEs can send WM_IME_COMPOSITION after END. Read the result now while
+        // a preedit is outstanding, and ignore the trailing update once idle.
+        let result = if previous == Composition::Preedit {
+            self.context().and_then(|context| context.result())
+        } else {
+            None
+        };
+        if self.composition_is_current(revision) {
+            self.enqueue(
+                result
+                    .map(Win32ImeEvent::Commit)
+                    .into_iter()
+                    .chain([Win32ImeEvent::Cancel]),
+            );
+        }
+    }
+
+    fn cancel_composition(&self) {
+        self.advance_composition();
+        if self.composition.replace(Composition::Idle) != Composition::Idle {
+            self.enqueue([Win32ImeEvent::Cancel]);
+        }
+    }
+}
+
+unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    mut lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if matches!(
+        message,
+        WM_NCDESTROY
+            | WM_IME_STARTCOMPOSITION
+            | WM_IME_COMPOSITION
+            | WM_IME_ENDCOMPOSITION
+            | WM_IME_SETCONTEXT
+            | WM_IME_CHAR
+    ) && let Some(state) = SUBCLASSES
+        .try_with(|subclasses| {
+            subclasses
+                .borrow()
+                .get(&hwnd.0.addr())
+                .and_then(Weak::upgrade)
+        })
+        .ok()
+        .flatten()
+    {
+        if message == WM_NCDESTROY {
+            state.remove_subclass();
+        } else if state.activation.get() != Activation::Inactive {
+            // winit gates IME events on capabilities set via its own IME request API.
+            // The fallback owns composition and leaves the native candidate UI available.
+            match message {
+                WM_IME_STARTCOMPOSITION => state.start_composition(),
+                WM_IME_COMPOSITION => {
+                    state.update_composition(lparam.0 as u32);
+                    return LRESULT(0);
+                }
+                WM_IME_ENDCOMPOSITION => state.end_composition(),
+                WM_IME_SETCONTEXT => lparam.0 &= !(ISC_SHOWUICOMPOSITIONWINDOW as isize),
+                // DefWindowProc would translate this into WM_CHAR after our commit.
+                WM_IME_CHAR => return LRESULT(0),
+                _ => {}
+            }
+            if state.hwnd.get().is_none() {
+                return LRESULT(0);
+            }
+        }
+    }
+    // SAFETY: The subclass helper invoked this callback with these message arguments.
+    // During WM_NCDESTROY it still permits forwarding after removing the subclass.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+fn has_focus(hwnd: HWND) -> bool {
+    // SAFETY: GetFocus takes no arguments and returns this UI thread's focused window.
+    unsafe { GetFocus() == hwnd }
+}
+
+fn caret_point(area: PhysicalRect) -> POINT {
+    POINT {
+        x: area.left,
+        y: area.top.midpoint(area.bottom),
+    }
+}
+
+struct Context<'a> {
+    window: &'a WindowState,
+    hwnd: HWND,
+    himc: HIMC,
+}
+
+impl Context<'_> {
+    fn position(&self, point: POINT) -> bool {
+        if !self.window.can_position(point) {
+            return false;
+        }
+        let composition = COMPOSITIONFORM {
+            dwStyle: CFS_POINT,
+            ptCurrentPos: point,
+            ..Default::default()
+        };
+        let candidate = CANDIDATEFORM {
+            dwStyle: CFS_CANDIDATEPOS,
+            ptCurrentPos: point,
+            ..Default::default()
+        };
+        // SAFETY: The HIMC was borrowed from the live HWND, and IMM reads a complete
+        // COMPOSITIONFORM for the duration of this call.
+        let composition_set = unsafe { ImmSetCompositionWindow(self.himc, &composition) };
+        if !self.window.can_position(point) {
+            return false;
+        }
+        // SAFETY: The HWND survived the first call, the HIMC is still borrowed,
+        // and IMM reads a complete CANDIDATEFORM for the duration of this call.
+        let candidate_set = unsafe { ImmSetCandidateWindow(self.himc, &candidate) };
+        composition_set.as_bool() && candidate_set.as_bool()
+    }
+
+    fn result(&self) -> Option<String> {
+        self.text(GCS_RESULTSTR).filter(|text| !text.is_empty())
+    }
+
+    fn preedit(&self) -> Option<Win32ImeEvent> {
+        let text = self.text(GCS_COMPSTR)?;
+        let selection_utf8 = self
+            .attributes()
+            .and_then(|attributes| targeted_range(&text, &attributes))
+            .or_else(|| {
+                let cursor = self.query(GCS_CURSORPOS, &mut [])?;
+                let byte = utf16_to_utf8_offset(&text, cursor);
+                Some((byte, byte))
+            });
+        Some(Win32ImeEvent::Preedit {
+            text,
+            selection_utf8,
+            replacement_utf16: None,
+        })
+    }
+
+    fn text(&self, index: IME_COMPOSITION_STRING) -> Option<String> {
+        let length = self.query(index, &mut [])?;
+        if length == 0 {
+            return Some(String::new());
+        }
+        if !length.is_multiple_of(2) {
+            return None;
+        }
+        let mut units = Vec::<u16>::new();
+        units.try_reserve_exact(length / 2).ok()?;
+        units.resize(length / 2, 0);
+        // SAFETY: u8 can view every initialized byte in the aligned u16 buffer.
+        // Any byte written into it leaves its u16 value valid.
+        let (_, bytes, _) = unsafe { units.align_to_mut::<u8>() };
+        let written = self.query(index, bytes)?;
+        if !written.is_multiple_of(2) {
+            return None;
+        }
+        String::from_utf16(units.get(..written / 2)?).ok()
+    }
+
+    fn attributes(&self) -> Option<Vec<u8>> {
+        let length = self.query(GCS_COMPATTR, &mut [])?;
+        let mut attributes = Vec::new();
+        if length == 0 {
+            return Some(attributes);
+        }
+        attributes.try_reserve_exact(length).ok()?;
+        attributes.resize(length, 0);
+        let written = self.query(GCS_COMPATTR, &mut attributes)?;
+        if written > length {
+            return None;
+        }
+        attributes.truncate(written);
+        Some(attributes)
+    }
+
+    fn query(&self, index: IME_COMPOSITION_STRING, bytes: &mut [u8]) -> Option<usize> {
+        self.window.hwnd.get()?;
+        let length = u32::try_from(bytes.len()).ok()?;
+        let buffer = (!bytes.is_empty()).then(|| bytes.as_mut_ptr().cast());
+        // SAFETY: The HIMC is held for a live window. When present, the buffer
+        // contains length writable bytes and stays alive until the call returns.
+        let value = unsafe { ImmGetCompositionStringW(self.himc, index, buffer, length) };
+        usize::try_from(value).ok()
+    }
+}
+
+impl Drop for Context<'_> {
+    fn drop(&mut self) {
+        // SAFETY: This releases exactly the pair acquired by ImmGetContext, once.
+        // Handles are passed as opaque values even if a nested message destroyed the HWND.
+        let _ = unsafe { ImmReleaseContext(self.hwnd, self.himc) };
+    }
+}
+
+fn targeted_range(text: &str, attributes: &[u8]) -> Option<(usize, usize)> {
+    let mut start = None;
+    let mut unit = 0;
+    for (byte, character) in text.char_indices() {
+        let Some(&attribute) = attributes.get(unit) else {
+            break;
+        };
+        let targeted = matches!(
+            u32::from(attribute),
+            ATTR_TARGET_CONVERTED | ATTR_TARGET_NOTCONVERTED
+        );
+        match (start, targeted) {
+            (None, true) => start = Some(byte),
+            (Some(start), false) => return Some((start, byte)),
+            _ => {}
+        }
+        unit += character.len_utf16();
+    }
+    start.map(|start| (start, text.len()))
+}
+
+fn utf16_to_utf8_offset(text: &str, mut units: usize) -> usize {
+    for (byte, character) in text.char_indices() {
+        if units < character.len_utf16() {
+            return byte;
+        }
+        units -= character.len_utf16();
+    }
+    text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::Ime::{ImmGetCandidateWindow, ImmGetCompositionWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, IsWindow, SendMessageW, WS_POPUP,
+    };
+    use windows::core::w;
+
+    const CARET: PhysicalRect = PhysicalRect {
+        left: 5,
+        top: 7,
+        right: 6,
+        bottom: 17,
+    };
+    const FORWARDED: LRESULT = LRESULT(12);
+    const DESTROY_ON_START: WPARAM = WPARAM(1);
+
+    #[test]
+    fn preedit_offsets_respect_surrogate_pairs() {
+        let preedit = "a😀界";
+        let attrs = [
+            0,
+            ATTR_TARGET_CONVERTED as u8,
+            ATTR_TARGET_CONVERTED as u8,
+            0,
+        ];
+        assert_eq!(targeted_range(preedit, &attrs), Some((1, 5)));
+        assert_eq!(
+            targeted_range(preedit, &[0, 0, 0, ATTR_TARGET_NOTCONVERTED as u8]),
+            Some((5, 8))
+        );
+        assert_eq!(targeted_range(preedit, &[0; 4]), None);
+        assert_eq!(utf16_to_utf8_offset(preedit, 2), 1);
+        assert_eq!(utf16_to_utf8_offset(preedit, 3), 5);
+        assert_eq!(utf16_to_utf8_offset(preedit, 30), 8);
+    }
+
+    #[test]
+    fn subclass_routes_composition_only_while_enabled() {
+        let window = TestWindow::new();
+        let ime = Imm32::new(window.0).expect("subclass attaches");
+        assert!(Imm32::new(window.0).is_none());
+        assert_eq!(
+            window.send(WM_IME_COMPOSITION, WPARAM(0), LPARAM(0)),
+            FORWARDED
+        );
+        assert_eq!(window.send(WM_IME_CHAR, WPARAM(65), LPARAM(0)), FORWARDED);
+        assert_eq!(ime.pop_event(), None);
+
+        assert!(ime.enable(None));
+        assert!(ime.disable());
+        assert!(ime.state.context().is_none());
+        assert!(ime.enable(None));
+        assert_eq!(ime.state.caret.get(), None);
+        assert!(ime.set_cursor_area(CARET));
+        {
+            let context = ime.state.context().expect("default context is associated");
+            let mut composition = COMPOSITIONFORM::default();
+            let mut candidate = CANDIDATEFORM::default();
+            // SAFETY: Both output forms are writable and the context guard is still live.
+            unsafe {
+                assert!(ImmGetCompositionWindow(context.himc, &mut composition).as_bool());
+                assert!(ImmGetCandidateWindow(context.himc, 0, &mut candidate).as_bool());
+            }
+            let expected = POINT { x: 5, y: 12 };
+            assert_eq!(composition.dwStyle, CFS_POINT);
+            assert_eq!(composition.ptCurrentPos, expected);
+            assert_eq!(candidate.dwStyle, CFS_CANDIDATEPOS);
+            assert_eq!(candidate.ptCurrentPos, expected);
+        }
+        window.send(WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+        assert_eq!(
+            window.send(WM_IME_COMPOSITION, WPARAM(0), LPARAM(0)),
+            LRESULT(0)
+        );
+        window.send(WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+        // A late composition update is consumed without emitting a second event.
+        window.send(
+            WM_IME_COMPOSITION,
+            WPARAM(0),
+            LPARAM(GCS_RESULTSTR.0 as isize),
+        );
+        assert_eq!(window.send(WM_IME_CHAR, WPARAM(65), LPARAM(0)), LRESULT(0));
+        assert_eq!(ime.pop_event(), Some(Win32ImeEvent::Enabled));
+        assert_eq!(
+            ime.pop_event(),
+            Some(Win32ImeEvent::Preedit {
+                text: String::new(),
+                selection_utf8: None,
+                replacement_utf16: None,
+            })
+        );
+        assert_eq!(ime.pop_event(), Some(Win32ImeEvent::Cancel));
+        assert_eq!(ime.pop_event(), None);
+
+        assert!(ime.disable());
+        assert_eq!(window.send(WM_IME_CHAR, WPARAM(65), LPARAM(0)), FORWARDED);
+        assert!(ime.state.context().is_none());
+        drop(ime);
+        // SAFETY: The HWND is still live on this thread. Removal reports whether the
+        // adapter left a registration for this callback and ID.
+        let removed = unsafe { RemoveWindowSubclass(window.0, Some(subclass_proc), SUBCLASS_ID) };
+        assert!(!removed.as_bool());
+    }
+
+    #[test]
+    fn subclass_handles_destruction_during_dispatch() {
+        let window = TestWindow::new();
+        let ime = Imm32::new(window.0).expect("subclass attaches");
+        assert!(ime.enable(Some(CARET)));
+        assert_eq!(
+            window.send(WM_IME_STARTCOMPOSITION, DESTROY_ON_START, LPARAM(0)),
+            LRESULT(1)
+        );
+        assert_eq!(ime.pop_event(), None);
+        assert!(!ime.set_cursor_area(CARET));
+        assert!(!ime.enable(Some(CARET)));
+        assert!(ime.disable());
+    }
+
+    struct TestWindow(HWND);
+
+    impl TestWindow {
+        fn new() -> Self {
+            // SAFETY: STATIC is a system window class. All arguments are values or
+            // static strings, and the window is hidden and owned by this test thread.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("STATIC"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    20,
+                    20,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("create hidden window");
+            let window = Self(hwnd);
+            // SAFETY: The HWND was created above on this thread. The callback is static
+            // and uses no borrowed reference data.
+            assert!(unsafe { SetWindowSubclass(hwnd, Some(probe_proc), 0, 0) }.as_bool());
+            window
+        }
+
+        fn send(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            // SAFETY: Each test sends only value parameters to its own live window.
+            unsafe { SendMessageW(self.0, message, Some(wparam), Some(lparam)) }
+        }
+    }
+
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            // SAFETY: The handle was created on this test thread. A test may already
+            // have destroyed it from the probe callback.
+            unsafe {
+                if IsWindow(Some(self.0)).as_bool() {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn probe_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        match message {
+            WM_IME_STARTCOMPOSITION if wparam == DESTROY_ON_START => {
+                // SAFETY: The callback is dispatching on the test window's owning thread.
+                LRESULT(unsafe { DestroyWindow(hwnd) }.is_ok() as isize)
+            }
+            WM_IME_CHAR | WM_IME_COMPOSITION | WM_IME_STARTCOMPOSITION | WM_IME_ENDCOMPOSITION => {
+                FORWARDED
+            }
+            _ => {
+                // SAFETY: These arguments were supplied by the subclass dispatch helper.
+                unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+            }
+        }
+    }
+}

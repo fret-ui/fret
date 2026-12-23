@@ -83,6 +83,8 @@ pub(super) use accessibility::{AccessibilityScroll, sample_accessibility_scroll}
 pub use continuous_grab::{ContinuousGrab, ContinuousGrabMode};
 use ime::ImeCache;
 pub(super) use ime::ImeSessionStamp;
+#[cfg(target_os = "windows")]
+pub(super) use ime::WindowsImeInput;
 pub(super) use lifecycle::window_attributes;
 use native_drop::FileDrag;
 pub(super) use native_drop::{native_drop_target, supports_desktop_hit};
@@ -157,6 +159,11 @@ records! {
     pub(super) struct NativeWindow {
         pub(super) popout_hook: Option<PopoutHitTestRegistration>,
         pub(super) accesskit: Adapter,
+        // The adapter detaches its document and subclass while the HWND is still alive.
+        #[cfg(target_os = "windows")]
+        windows_ime: Option<fret_platform_windows::WindowsIme>,
+        #[cfg(all(test, target_os = "windows"))]
+        fake_winit_ime: bool,
         pub(super) window: Arc<dyn Window>, inner_size: PhysicalSize<u32>,
         #[cfg(feature = "backend-wgpu")]
         pub(super) gpu: Option<WindowGpu>,
@@ -228,11 +235,18 @@ impl NativeWindow {
             environment.theme = options.theme.or(environment.theme);
             #[cfg(feature = "backend-wgpu")]
             let pacing = WindowPacing::new(window.as_ref(), Instant::now());
+            #[cfg(target_os = "windows")]
+            let windows_ime = window_seam::win32_handle(window.as_ref())
+                .and_then(fret_platform_windows::WindowsIme::new);
             Self {
                 environment, options,
                 environment_sync: EnvironmentSync::default(),
                 revealed: false, occluded: false,
                 focused,
+                #[cfg(target_os = "windows")]
+                windows_ime,
+                #[cfg(all(test, target_os = "windows"))]
+                fake_winit_ime: false,
                 window, inner_size, coordinates, accesskit,
                 #[cfg(feature = "backend-wgpu")]
                 gpu: None,
@@ -706,6 +720,7 @@ impl NativeWindow {
             PlatformEffect::SetCursor(cursor) => {
                 self.set_ui_cursor(cursor);
             }
+            #[cfg(not(target_os = "windows"))]
             PlatformEffect::SetImeCursorArea(area) => {
                 self.window.ime_update(ime::ImeUpdate::CursorArea(area));
             }

@@ -386,6 +386,8 @@ impl<A: HostApp> Driver<A> {
         stamp: InputStamp,
         now: Instant,
     ) -> InputResponse {
+        #[cfg(target_os = "windows")]
+        let _ime_busy = fret_platform_windows::defer_ime_locks();
         let blocked = self.session.modal_blocks_target(id, target);
         if blocked && !stamp.modal_cleanup(&mut event) {
             return InputResponse::default().with(|response| response.consumed = true);
@@ -557,6 +559,9 @@ impl<A: HostApp> Driver<A> {
                     && !matches!(stamp, InputStamp::FileDrop(target) if !target.is_current_in(ui))
             },
             |app, ui| {
+                if !stamp.has_input_event() {
+                    return false;
+                }
                 let intercepted =
                     app.intercept_input_for_device(surface, ui, device, &sample.event);
                 #[cfg(feature = "devtools")]
@@ -639,21 +644,31 @@ impl<A: HostApp> Driver<A> {
             return InputResponse::default().with(|response| response.consumed = true);
         }
         let mut clipboard_error = None;
-        let mut response = dispatch_stamped_input(ui, &event, origin, stamp, now, |write| {
-            let result = match write {
-                Some(text) => host.clipboard.set_text(text).map(|()| String::new()),
-                None => host
-                    .clipboard
-                    .get_text_limited(crate::session::clipboard::TEXT_INPUT_LIMIT),
-            };
-            match result {
-                Ok(text) => Some(text),
-                Err(error) => {
-                    clipboard_error = Some(error);
-                    None
+        let mut dispatch = |ui: &mut HostedSurface| {
+            dispatch_stamped_input(ui, &event, origin, stamp, now, |write| {
+                let result = match write {
+                    Some(text) => host.clipboard.set_text(text).map(|()| String::new()),
+                    None => host
+                        .clipboard
+                        .get_text_limited(crate::session::clipboard::TEXT_INPUT_LIMIT),
+                };
+                match result {
+                    Ok(text) => Some(text),
+                    Err(error) => {
+                        clipboard_error = Some(error);
+                        None
+                    }
                 }
-            }
-        });
+            })
+        };
+        #[cfg(target_os = "windows")]
+        let mut response = if let InputStamp::WindowsIme(_, edit) = stamp {
+            window.apply_windows_ime_input(ui, edit, &event, now)
+        } else {
+            dispatch(ui)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let mut response = dispatch(ui);
         if let Some(error) = clipboard_error {
             self.app.on_error(id, &error.to_string());
         }
@@ -695,7 +710,7 @@ impl<A: HostApp> Driver<A> {
         self.actions_for_surface_at(
             event_loop,
             (id, surface),
-            Some(&event),
+            stamp.has_input_event().then_some(&event),
             response,
             stamp.press(),
             now,
@@ -910,6 +925,15 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         ime: Ime,
     ) {
+        #[cfg(target_os = "windows")]
+        if self
+            .session
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.uses_tsf_ime())
+        {
+            return;
+        }
         if id == HostWindowId::PRIMARY
             && !matches!(ime, Ime::Disabled)
             && self

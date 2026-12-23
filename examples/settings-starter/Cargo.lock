@@ -1062,6 +1062,7 @@ dependencies = [
  "fret-data",
  "fret-dockspace",
  "fret-driver",
+ "fret-platform-windows",
  "fret-render",
  "fret-wgpu",
  "js-sys",
@@ -1094,6 +1095,14 @@ dependencies = [
 [[package]]
 name = "fret-loader"
 version = "0.1.0"
+
+[[package]]
+name = "fret-platform-windows"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "fret-render"

@@ -66,8 +66,9 @@ OFFICIAL_LIBRARY_FACADES = (
     ),
 )
 
+PUBLISHABLE_CRATE_ROOTS = ("crates", "kits", "ffi", "bridges", "platform")
 LEGACY_SOURCE_ROOTS = (
-    "crates", "kits", "ffi", "bridges", "docs", "tools", "registries", "examples",
+    *PUBLISHABLE_CRATE_ROOTS, "docs", "tools", "registries", "examples",
     "site", "benches", "editors", "fuzz", ".agents",
 )
 V1_DSL_ROOTS = (
@@ -80,9 +81,9 @@ V1_DSL_ROOTS = (
     "tools/packaged_smoke",
 )
 TAFFY_SCAN_ROOTS = (
-    "crates", "kits", "ffi", "bridges", "benches", "examples", "site/wasm-demos", "fuzz",
+    *PUBLISHABLE_CRATE_ROOTS, "benches", "examples", "site/wasm-demos", "fuzz",
 )
-MODULE_PATH_ROOTS = ("crates", "kits", "bridges", "ffi", "examples", "fuzz")
+MODULE_PATH_ROOTS = (*PUBLISHABLE_CRATE_ROOTS, "examples", "fuzz")
 SOURCE_SKIP_DIRS = {".git", "dist", "node_modules", "pkg", "repo-ref", "target"}
 
 # Match Cargo's terminal transport diagnostics, including causes from curl and Git.
@@ -119,6 +120,9 @@ class CargoQueries:
         return result.stdout
 
 
+PLATFORM_ADAPTER_CRATES = {"fret-platform-windows"}
+WINDOWS_TARGET = 'cfg(target_os = "windows")'
+
 ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
     "fret-syntax": set(),
     "fret-loader": set(),
@@ -134,6 +138,7 @@ ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
     "fret-wgpu": {"fret-render"},
     "fret-a11y": {"fret-core", "fret-render"},
     "fret-driver": {"fret-base", "fret-core", "fret-cpu", "fret-data", "fret-render", "fret-wgpu"},
+    "fret-platform-windows": set(),
     "fret-host": {
         "fret-a11y",
         "fret-base",
@@ -143,12 +148,13 @@ ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
         "fret-devtools",
         "fret-dockspace",
         "fret-driver",
+        "fret-platform-windows",
         "fret-render",
         "fret-wgpu",
     },
 }
 
-ALLOWED_INTERNAL_DEPS["fret"] = set(ALLOWED_INTERNAL_DEPS)
+ALLOWED_INTERNAL_DEPS["fret"] = set(ALLOWED_INTERNAL_DEPS) - PLATFORM_ADAPTER_CRATES
 
 KIT_DEPS: dict[str, set[str]] = {
     "fret-bindgen": {"fret-data"},
@@ -187,7 +193,7 @@ KIT_DEPS: dict[str, set[str]] = {
 PROC_MACRO_DEPS = {"syn", "quote", "proc-macro2"}
 HOST_DEPS = {
     "winit", "wgpu", "accesskit", "accesskit_winit", "accesskit_xplat", "notify", "arboard", "zbus",
-    "x11rb", "objc2", "objc2-app-kit", "windows", "windows-sys", "windows-registry",
+    "x11rb", "objc2", "objc2-app-kit", "windows", "windows-core", "windows-sys", "windows-registry",
     "wl-clipboard-rs", "clipboard-win", "wasm-bindgen", "web-sys", "softbuffer", "fonttide",
 }
 
@@ -235,6 +241,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
+    "fret-platform-windows": {"windows", "windows-core"},
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
     "fret-wgpu": {"bytemuck", "etagere", "png", "pollster", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
@@ -262,13 +269,13 @@ COMPILER_FREE_ROOTS = {
 }
 COMPILER_DEPS = {"fret-compiler", "fret-syntax", "toml"}
 ENGINE_FAMILIES = {"bevy", "godot", "gdnative"}
-LSP_FORBIDDEN = {"winit", "fret-host", "fret-driver", "fret-wgpu", "fret-cpu", "fret-a11y"}
+LSP_FORBIDDEN = {"winit", "fret-host", "fret-driver", "fret-wgpu", "fret-cpu", "fret-a11y"} | PLATFORM_ADAPTER_CRATES
 LSP_FORBIDDEN_FAMILIES = {"wgpu", "accesskit"}
 MINIMAL_FORBIDDEN = {
     "fret-host", "fret-driver", "fret-wgpu", "fret-a11y", "softbuffer", "raw-window-handle",
     "naga", "ash", "metal", "objc2-app-kit", "objc2-ui-kit", "objc2-metal", "glow",
     "arboard", "clipboard-win", "wl-clipboard-rs", "notify", "zbus", "fonttide",
-}
+} | PLATFORM_ADAPTER_CRATES
 MINIMAL_FORBIDDEN_FAMILIES = ENGINE_FAMILIES | LSP_FORBIDDEN_FAMILIES | {
     "winit", "vello", "glutin", "sdl2", "sdl3", "x11", "x11rb", "wayland", "smithay-client-toolkit",
 }
@@ -1428,6 +1435,22 @@ def check_dependency_policy(
             continue
         if dep in dependencies and path not in DOCKSPACE_OWNERS:
             errors.append(f"{path.as_posix()}: {dep} may only be declared by fret-host and fret-dockspace")
+
+
+def check_platform_adapter_dependencies(pkg: dict, errors: list[str]) -> None:
+    name = pkg["name"]
+    path = Path(pkg["manifest_path"])
+    location = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+    is_host = name == "fret-host" and path == ROOT / "crates/fret-host/Cargo.toml"
+    for dep in pkg["dependencies"]:
+        dependency = dep["name"]
+        windows_target = dep.get("target") == WINDOWS_TARGET
+        if dependency in PLATFORM_ADAPTER_CRATES and (not is_host or dep.get("kind") is not None or not windows_target):
+            errors.append(
+                f"{location}: {dependency} is only allowed as a normal {WINDOWS_TARGET} dependency of fret-host"
+            )
+        if name in PLATFORM_ADAPTER_CRATES and dependency in ALLOWED_EXTERNAL_DEPS[name] and not windows_target:
+            errors.append(f"{location}: {dependency} requires {WINDOWS_TARGET}")
 
 
 def check_patches(path: Path, manifest: dict, errors: list[str]) -> None:
@@ -4010,6 +4033,11 @@ def check_workspace(
     ))
     members = set(meta["workspace_members"])
     packages = {pkg["name"]: pkg for pkg in meta["packages"] if pkg["id"] in members}
+    # Windows binding macros remain indirect, even when Cargo omits an inactive package.
+    proc_macro_packages = {"windows-implement", "windows-interface"} | {
+        pkg["name"] for pkg in meta["packages"]
+        if any("proc-macro" in target["kind"] for target in pkg["targets"])
+    }
     for pkg in meta["packages"]:
         if pkg["id"] not in members:
             # Product lockfiles catch chrono when they enter resolution.
@@ -4020,6 +4048,7 @@ def check_workspace(
                 workspace_member=False,
                 package_name=pkg["name"],
             )
+            check_platform_adapter_dependencies(pkg, errors)
 
     unknown = sorted(set(packages) - set(allowed))
     if unknown:
@@ -4036,11 +4065,19 @@ def check_workspace(
         error_count = len(errors)
         check_facade(pkg, errors)
         path = Path(pkg["manifest_path"])
-        check_dependency_policy(path, {dep["name"] for dep in pkg["dependencies"]}, errors)
+        relative = path.relative_to(ROOT)
+        declared = {dep["name"] for dep in pkg["dependencies"]}
+        check_dependency_policy(path, declared, errors)
+        check_platform_adapter_dependencies(pkg, errors)
+        direct_proc_macros = declared & proc_macro_packages
+        if direct_proc_macros and relative.parts[0] in {"crates", "kits", "platform"}:
+            errors.append(f"{name}: forbidden direct proc-macro dependencies {sorted(direct_proc_macros)}")
+
+        include_dev = name in {"fret-driver", "fret-syntax", "fret-loader"} or name in PLATFORM_ADAPTER_CRATES
         dependencies = {
             dep["name"]
             for dep in pkg["dependencies"]
-            if dep.get("kind") != "dev" or name in {"fret-driver", "fret-syntax", "fret-loader"}
+            if include_dev or dep.get("kind") != "dev"
         }
         internal_deps = {dep for dep in dependencies if dep.startswith("fret-")}
         disallowed_internal = sorted(internal_deps - allowed.get(name, set()))
@@ -4072,19 +4109,31 @@ def check_workspace(
             errors.append(f"{name}: {headless_dep} must use its feature-free headless build")
         if name == "fret-driver":
             chain = resolved_dependency_chain(
-                meta, name, set(), DRIVER_FORBIDDEN_FAMILIES, include_root_dev=True,
+                meta, name, PLATFORM_ADAPTER_CRATES, DRIVER_FORBIDDEN_FAMILIES, include_root_dev=True,
             )
             if chain:
                 errors.append(f"{name}: forbidden platform dependency chain: {chain}")
+        elif name in HOSTLESS and resolved_dependency_chain(meta, name, PLATFORM_ADAPTER_CRATES, set()):
+            violation = confirmed_dependency_chain(
+                cargo, manifest, name, PLATFORM_ADAPTER_CRATES, set(), all_features=True,
+            )
+            if violation:
+                target, chain = violation
+                errors.append(f"{name}: forbidden hostless platform dependency chain for {target}: {chain}")
 
         package_manifest = root if path == root_path else read_manifest(path)
-        member_manifests[path.relative_to(ROOT)] = package_manifest
+        member_manifests[relative] = package_manifest
         if path != root_path:
-            check_patches(path.relative_to(ROOT), package_manifest, errors)
-        lints = package_manifest.get("lints", {})
-        if lints.get("workspace"):
-            lints = workspace_lints
-        if lints.get("rust", {}).get("unsafe_code") != "forbid":
+            check_patches(relative, package_manifest, errors)
+        local_lints = package_manifest.get("lints", {})
+        lints = workspace_lints if local_lints.get("workspace") else local_lints
+        if name in PLATFORM_ADAPTER_CRATES:
+            adapter_manifest = Path("platform", name, "Cargo.toml")
+            if relative != adapter_manifest:
+                errors.append(f"{name}: expected {adapter_manifest.as_posix()}")
+            if local_lints.get("workspace") or local_lints.get("rust", {}).get("unsafe_op_in_unsafe_fn") != "deny":
+                errors.append(f'{name}: expected local unsafe_op_in_unsafe_fn = "deny"')
+        elif lints.get("rust", {}).get("unsafe_code") != "forbid":
             errors.append(f'{name}: expected unsafe_code = "forbid"')
         if name in ALLOWED_INTERNAL_DEPS and any(
             "proc-macro" in target["kind"] for target in pkg["targets"]
@@ -4103,10 +4152,11 @@ def check_workspace(
 
 def first_dependency_chain(
     cargo: CargoQueries, manifest: str, root: str, target: str, forbidden: set[str], families: set[str],
-    *, edges: str = "normal,build",
+    *, edges: str = "normal,build", all_features: bool = False,
 ) -> str | None:
+    feature_flags = ["--all-features"] if all_features else []
     output = cargo.output(
-        "tree", "--locked", "--manifest-path", manifest, "--package", root,
+        "tree", "--locked", *feature_flags, "--manifest-path", manifest, "--package", root,
         "--edges", edges, "--target", target, "--prefix", "depth", "--format", " {p}",
     )
     chain: list[str] = []
@@ -4135,15 +4185,19 @@ def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[
 
 def confirmed_dependency_chain(
     cargo: CargoQueries, manifest: str, root: str, forbidden: set[str], families: set[str],
-    *, edges: str = "normal,build",
+    *, edges: str = "normal,build", all_features: bool = False,
 ) -> tuple[str, str] | None:
     # The all-target tree may combine edges from incompatible platforms. Confirm
     # on a concrete target, keeping Cargo's distinction between host and target.
-    if first_dependency_chain(cargo, manifest, root, "all", forbidden, families, edges=edges) is None:
+    if first_dependency_chain(
+        cargo, manifest, root, "all", forbidden, families, edges=edges, all_features=all_features,
+    ) is None:
         return None
     targets = subprocess.check_output(["rustc", "--print", "target-list"], cwd=ROOT, text=True)
     for target in dict.fromkeys((*CI_TARGETS, *targets.split())):
-        if chain := first_dependency_chain(cargo, manifest, root, target, forbidden, families, edges=edges):
+        if chain := first_dependency_chain(
+            cargo, manifest, root, target, forbidden, families, edges=edges, all_features=all_features,
+        ):
             return target, chain
     return None
 
@@ -5195,7 +5249,7 @@ def package_path_matches(relative: Path, patterns: list[str], *, directory: bool
 
 def check_src_packaging(errors: list[str], files: SourceFiles | None = None) -> None:
     files = files or SourceFiles()
-    for family in ("crates", "kits", "ffi", "bridges"):
+    for family in PUBLISHABLE_CRATE_ROOTS:
         for manifest in sorted((ROOT / family).glob("*/Cargo.toml")):
             package = read_manifest(manifest).get("package", {})
             if not package or package.get("publish", True) in (False, []):

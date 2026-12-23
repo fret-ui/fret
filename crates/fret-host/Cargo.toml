@@ -161,6 +161,7 @@ zbus = "6.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-win = "5.5"
+fret-platform-windows = { workspace = true }
 windows-registry = "0.101"
 winsafe = { version = "0.0.29", default-features = false, features = ["user", "shell"] }
 
