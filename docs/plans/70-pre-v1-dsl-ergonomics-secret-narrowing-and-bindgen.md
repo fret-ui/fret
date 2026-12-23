@@ -1,6 +1,6 @@
 # Plan 70: Pre-v1.0 DSL Ergonomics, `Secret` Leaf Narrowing, and `.fret`-First `fret-bindgen` Unification
 
-- **Status**: Planned (Queued after Plan 69)
+- **Status**: In Progress
 - **Goal**: Resolve every pre-v1.0 authoring, specification, and Rust host-binding friction point without compromising Fret's core invariants (zero-VM `.fretb`, steady-state `0 B` heap alloc, `O(1)` single-node style matching, `Secret<T>` firewall, fail-closed Mod sandboxing, and `ADR-0011` controlled settlement).
 
 ---
@@ -19,7 +19,7 @@
 | **D5** | Dynamic conditional-omit `inout` (`:?`) | **Rejected → Lint** | Preserves static `is_provided` non-interference; add `W_REDUNDANT_INOUT_SHADOW_STATE` lint instead. |
 | **D6** | `@high_contrast` theme flag fused into `.high_contrast` | **Adopted with layout invalidation** | 1-bit `ThemeScopeEntry::is_high_contrast`; nodes mutating layout/metrics under `when .high_contrast` mark `SUBTREE_USES_THEME_GEOM` and trigger `PAINT \| METRICS \| LAYOUT` on flip. |
 | **D7** | RTL `TextStyle::direction = TextDirection::Inherit` | **Adopted (Bugfix)** | Fixes `.start` alignment for Latin/numeric text inside RTL containers; keeps explicit `.auto` opt-in; deletes 5 `when .rtl { text_align: .right }` hacks. |
-| **S1** | `Secret<T>` Opaque Leaf Scalar Envelope narrowing | **Adopted** | Keep `Secret<String \| Int \| u64>` + `ContainsSecret(τ)` + AccessKit/`FRET_DRIVER`/log redaction + `.ftl` guard + `SubmitReceipt`; remove `Secret<Struct/List/Tuple>`, `Secret<T?>` (outer nullable `Secret<String>?` only), `Secret` arithmetic/equality, and `OP_WRAP_SECRET` monad algebra; clarify framebuffer vs data/semantics firewall in specs & `E501` quick-fix. |
+| **S1** | `Secret<T>` Option 2 Pragmatic Stop-Loss & Leaf Bindgen Surface | **Adopted (Option 2)** | Keep verified `0x04`/`0x0D` two-level taint checker & `OP_WRAP_SECRET` intact (avoiding constant-lifting/DAG churn at `0 B` public-type cost); upgrade compiler `E501` diagnostics with plain-language quick-fix guidance (`w: 120dp, truncate: true`); clarify data/semantics/telemetry firewall vs GPU framebuffer pixel rendering in specs; surface opaque leaf scalar `Secret<T>` / `SecretStr<'s>` + `SubmitReceipt` in `fret-bindgen`. |
 | **R1–R8** | `.fret`-First `fret-bindgen` Unification + `bus` Namespaces | **Adopted** | `export(package) bus Name { extern ...; action ... }` + qualified `PlaceExpr` (`::`); unified `HostBindableMount` + `SettleBackend` + linear `Edit<'s, P, C>` / `Settled<'s>` / composable `*Write<'s>` `WriteLens` (phase-checked **before** `target.clone()` so `Begin`/`Live`/`Cancel` stay `0 B` alloc!); `EntryPortDesc` per-instance ports; `@material` `#[repr(C, align(16))]` uniforms; `Secret<T>`/`SecretStr<'s>`; zero-alloc `resolve_token` + `TokenHandle`; `LiveMount`, `HostedSurface::parts_mut()`, `AppHost::with_mount`, `KeyedVecAdapter`; retire unused `#[derive(UiViewModel)]` and add `#[derive(UiCodec)]` with `TYPE_LAYOUT_HASH` for hostless domain kits. |
 
 ---
@@ -31,8 +31,8 @@
   - **Owned**: `crates/fret-core/src/text/**`, `crates/fret-core/src/tree/**` (theme invalidation flags), `crates/fret-data/src/runtime/theme/**`, `docs/{fret-language-spec,fret-pkg-abi-spec,contracts}.md` (`$view`/`$env` 18-slot sync with `ColorScheme?`, `grid_lanes` 7th topology sync).
 - **`P70-W1B` — `CONTROLLER_KEYWORDS` SSOT, Prelude Enums & `Length` Controller Props**:
   - **Owned**: `crates/fret-loader/src/schema/**`, `crates/fret-compiler/src/typecheck/prelude/**`, `crates/fret-base/src/controls/**` (descriptor property types), `kits/fret-tooling/src/**` (aligning schema consumers).
-- **`P70-W1C` — `Secret<T>` Opaque Leaf Scalar Envelope Narrowing**:
-  - **Owned**: `crates/fret-compiler/src/typecheck/secret*` & `expr/**` (Secret narrowing + clear `E501` quick-fix diagnostics), `crates/fret-loader/src/verify/**` (retire `OP_WRAP_SECRET` & double-nullable monad algebra while retaining `ContainsSecret(τ)` & `TAINT_OUTER_SECRET`), `crates/fret-data/src/vm/**`, `crates/fret-compiler/tests/**`, `crates/fret-loader/tests/**`, `fuzz/tests/corpus.rs` (update fixtures if any exercised deleted monad ops).
+- **`P70-W1C` — `Secret<T>` `E501` Quick-Fix UX & Leaf Ergonomics (Option 2 Stop-Loss)**:
+  - **Owned**: `crates/fret-compiler/src/typecheck/{body,expr,expr/prelude,resources}.rs`, `crates/fret-compiler/tests/integration/{secret,semantics}.rs` (keep hardened `OP_WRAP_SECRET` & `0x04`/`0x0D` verifier intact; add actionable plain-language `E501` quick-fix diagnostics explaining geometry-oracle boxing and firewall-vs-pixel semantics + leaf `Secret<T>` regression coverage).
 
 ### Tier 2: DSL Composition Sugar, `bus` Namespaces & Bounded Computation
 - **`P70-W2A` — Zero-New-Keyword Composition Sugar & `inout` Lint**:

@@ -212,7 +212,7 @@ In `0x06 RawTokenTables` each 12-byte theme header stores a name index (`u32` at
 | 4 | `safe_start: Length` | `pointer_coarse: Bool` |
 | 5 | `safe_end: Length` | `keyboard_inset_bottom: Length` |
 | 6 | `hud_scale: Number` | `prefers_reduced_transparency: Bool` |
-| 7 | `text_a11y_scale: Number` | `color_scheme: ColorScheme?` |
+| 7 | `text_a11y_scale: Number` | `color_scheme: ColorScheme?` (v1 wire: `String?`) |
 | 8 | `is_rtl: Bool` | `shortcut_uses_command: Bool` |
 
 `$env.color_scheme` is `.light`, `.dark` or `null`. Controller signatures use the named Prelude enums `AnchorSide`, `AnchorAlign`, `Placement`, `Orientation` and `ColorScheme`. Geometric distances carry `Length` units. Text defaults to `TextDirection::Inherit` for logical alignment. Explicit `TextDirection::Auto` selects first-strong detection.
@@ -1496,7 +1496,6 @@ pub fn verify_single_flat_expr_dag(
     nominal_kind_of: impl Fn(u16) -> Option<NominalTypeKind>, // Returns Some(kind) solely for non-null nominal TypeId (32..=32767)
     nominal_inherent_taint_of: impl Fn(u16) -> Option<u8>,
     unwrap_secret_of: impl Fn(u16) -> Option<u16>, // Returns Some(inner) solely for non-null SecretWrap(inner)
-    color_scheme_ty: u16, // Resolved non-null Prelude ColorScheme TypeId
     source_ty_of: impl Fn(u8, u16, u16) -> Option<u16>,
     child_ty_of: impl Fn(u8, u16, u16, u16) -> Option<u16>,
     infer_opcode_ty: impl Fn(u8, u8, bool, Option<u16>, Option<u16>, Option<u16>, u16, u16, u16) -> Option<u16>,
@@ -1705,7 +1704,7 @@ pub fn verify_single_flat_expr_dag(
                         (0, 0..=5) | (1, 5) => TY_LENGTH_ID,
                         (0, 6..=7) | (1, 0..=1) => TY_NUMBER_ID,
                         (0, 8) | (1, 2..=4 | 6 | 8) => TY_BOOL_ID,
-                        (1, 7) => color_scheme_ty | NULLABLE_TYPE_BIT,
+                        (1, 7) => TY_STRING_ID | NULLABLE_TYPE_BIT, // lowered to ColorScheme? in DSL
                         _ => return Err(LoadError::InvalidExprDagTopology),
                     };
                     if ty != expected { return Err(LoadError::InvalidExprDagTopology); }
