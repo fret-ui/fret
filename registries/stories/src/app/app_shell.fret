@@ -303,7 +303,14 @@ component ProjectSettings() {
         )
         if let date = release_date {
             if let calendar = release_calendar {
-                DatePicker(view: date, calendar_view: calendar, label: "Release date", h: .fit)
+                DatePicker(
+                    view: date,
+                    calendar_view: calendar,
+                    label: "Release date",
+                    h: .fit,
+                    color: $AppTokens.text.primary,
+                    text_style: $AppTokens.font.body,
+                )
             }
         }
         Button(label: "Save changes", size: .Sm, h: .fit) {

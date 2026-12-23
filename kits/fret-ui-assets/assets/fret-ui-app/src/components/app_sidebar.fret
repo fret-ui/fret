@@ -68,6 +68,7 @@ skin SidebarButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
         bg: $AppTokens.accent.selection_subtle
         border_color: $AppTokens.accent.selection
         box_shadow: null
+        when .hover && !.disabled { border_color: $AppTokens.accent.selection_hover }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed; box_shadow: null }
     when .focus_visible { box_shadow: null }

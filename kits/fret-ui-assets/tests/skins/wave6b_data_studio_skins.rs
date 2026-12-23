@@ -131,37 +131,52 @@ ScrollArea(orientation: .Both, visibility: "always", w: 180px, h: 96px) @theme(a
 
 #[test]
 fn combobox_option_keeps_its_active_indicator_during_pointer_press() {
-    let mut ui = mount(
-        r#"
-        import "@fret_ui/app/themes"
-        import "@fret_ui/app/core"
-        "#,
-        r#"Combobox(value: null, open: true, items: [{ id: 1u64, label: "Scene" }])"#,
-    );
-    press_key(&mut ui, KeyCode::Arrow(NavDirection::Down));
-    let option = part(&ui, "option");
-    let edge = |ui: &FretTester| {
-        ui.tree
-            .style(option)
-            .unwrap()
-            .decoration
-            .and_then(|decoration| {
-                decoration
-                    .shadows
-                    .iter()
-                    .find(|shadow| shadow.inset && shadow.spread > 0.0)
-                    .copied()
-            })
-    };
-    assert_eq!(ui.tree.state_attr(option, "data-active"), Some("true"));
-    let highlighted = edge(&ui).unwrap();
-    let rect = ui.tree.visual_bounds(option).unwrap();
-    let point = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
-    ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point));
-    settle(&mut ui);
-    assert!(ui.tree.pseudo_state(option).contains(PseudoState::ACTIVE));
-    assert_eq!(ui.tree.state_attr(option, "data-active"), Some("true"));
-    assert_eq!(edge(&ui).unwrap(), highlighted);
+    for theme in ["light", "dark", "high_contrast"] {
+        let mut ui = mount(
+            HC_APP,
+            &format!(
+                r#"col(w: 100%, h: 100%, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+                    Combobox(value: null, open: true, items: [{{ id: 1u64, label: "Scene" }}])
+                    frame(key: "palette", bg: $AppTokens.surface.pressed,
+                        color: $AppTokens.contrast.high ? $AppTokens.accent.selection : $AppTokens.accent.primary,
+                        border_color: $AppTokens.border.strong)
+                }}"#
+            ),
+        );
+        press_key(&mut ui, KeyCode::Arrow(NavDirection::Down));
+        let option = part(&ui, "option");
+        let palette = ui.tree.style(keyed(&ui, "palette")).unwrap();
+        let highlight = |ui: &FretTester| {
+            assert_eq!(ui.tree.state_attr(option, "data-active"), Some("true"));
+            let style = ui.tree.style(option).unwrap();
+            assert_eq!(style.border_inline_widths[0], Some(2.0));
+            let marker = style.border_inline_colors[0].expect("active start marker");
+            assert_eq!(marker, palette.text_color, "{theme}");
+            assert_eq!(marker.a, 1.0);
+            if theme == "high_contrast" {
+                assert_eq!(style.border_color, palette.border_color);
+                assert!(color_contrast(style.border_color, style.background) >= 3.0);
+            } else {
+                assert_eq!(style.border_color.a, 0.0);
+            }
+            assert!(color_contrast(marker, style.background) >= 3.0, "{theme}");
+            (marker, style.background)
+        };
+        let (marker, active) = highlight(&ui);
+        let rect = ui.tree.visual_bounds(option).unwrap();
+        let point = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point));
+        settle(&mut ui);
+        assert!(ui.tree.pseudo_state(option).contains(PseudoState::ACTIVE));
+        let (pressed_marker, pressed) = highlight(&ui);
+        crate::craft_harness::capture_fixture(&mut ui, &format!("combobox-pressed-{theme}.png"));
+        assert_eq!(pressed_marker, marker, "{theme}");
+        assert_eq!(pressed, palette.background, "{theme}");
+        assert_ne!(
+            pressed, active,
+            "{theme}: press needs immediate fill feedback"
+        );
+    }
 }
 
 #[test]

@@ -9,7 +9,7 @@ import { Button, CloseButtonSkin, AppControl } from "./button.fret"
 
 import { Kbd, ShortcutBinding, shortcut_keys } from "./kbd.fret"
 
-import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceBaseSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
 import { Spinner } from "./progress.fret"
 
@@ -46,7 +46,7 @@ component ToastCard(
         w: 100%,
         h: clamp(48dp, .fit, .unbounded),
         grid_row: row_index,
-        skin: ElevatedSurfaceSkin,
+        skin: ElevatedSurfaceBaseSkin,
         gap: $AppTokens.space.sm,
         align_y: .center,
         bg: status_tint(tone),
@@ -139,7 +139,7 @@ component ToastPanel(
 ) {
     row(
         w: 100%,
-        skin: ElevatedSurfaceSkin,
+        skin: ElevatedSurfaceBaseSkin,
         gap: $AppTokens.space.sm,
         bg: status_tint(tone),
         border_color: toast_border(tone),
@@ -226,7 +226,7 @@ export component Toast(
                             .BottomCenter => .bottom_center,
                             .BottomEnd => .bottom_end,
                         },
-                        skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+                        skin: [ElevatedSurfaceBaseSkin, PopupMotionSkin],
                     ) as export part panel = panel {
                         export part title = title
                         export part indicator = indicator

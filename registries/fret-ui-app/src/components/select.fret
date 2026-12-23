@@ -62,6 +62,8 @@ export(package) skin OptionSkin {
     ...InstantPressMotionSkin
     ...FocusSkin
     border: { width: 1px, color: #00000000 }
+    border_start_width: 2px
+    border_start_color: #00000000
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
@@ -74,7 +76,11 @@ export(package) skin OptionSkin {
     when .selected { bg: $AppTokens.accent.selection_subtle }
     when .active && !.disabled {
         bg: $AppTokens.accent.subtle
-        when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
+        border_start_color: $AppTokens.accent.primary
+        when $AppTokens.contrast.high || .high_contrast {
+            border_color: $AppTokens.border.strong
+            border_start_color: $AppTokens.accent.selection
+        }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
@@ -236,7 +242,7 @@ component SelectControl<K>(
     empty_label: String,
 ) wraps headless::Select {
     event dismiss()
-    let option_pad_x = $AppTokens.space.sm - $AppTokens.space.xs
+    let option_pad_x = max(0px, $AppTokens.space.sm - $AppTokens.space.xs - 2px)
     let results_limit = choice_results_limit(
         max_popup_height * 1dp,
         len(groups) > 0 && !virtualized,

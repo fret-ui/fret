@@ -605,28 +605,38 @@ fn focus_front_toast(ui: &mut FretTester, deck: ControlId) -> (NodeId, NodeId) {
 
 #[test]
 fn toast_viewport_repaints_each_retained_card_with_its_own_outcome() {
-    let mut ui = mount(
-        r#"@fret(1)
-import { ToastViewport } from "@fret_ui/app/core"
-import { AppTokens } from "@fret_ui/app/themes"
+    for (theme, preference) in [("light", false), ("high_contrast", false), ("light", true)] {
+        check_toast_outcomes(theme, preference);
+    }
+}
+
+fn check_toast_outcomes(theme: &str, preference: bool) {
+    let source = r#"@fret(1)
+import { Toast, ToastViewport } from "@fret_ui/app/core"
+import { AppTokens, light, high_contrast } from "@fret_ui/app/themes"
+
+extern expanded: Bool
 
 export component Main() {
-    col(w: 100%, h: 100%) {
-        ToastViewport(expanded: true)
+    col(w: 100%, h: 100%) @theme(apply: THEME) {
+        ToastViewport(expanded <=> expanded)
+        Toast(open: true, tone: .Success, title: "Completed")
         frame(key: "success", bg: $AppTokens.status.success_tint, color: $AppTokens.status.success_ink,
               border: { width: 1px, color: $AppTokens.status.success_border })
         frame(key: "danger", bg: $AppTokens.status.danger_tint, color: $AppTokens.status.danger_ink,
               border: { width: 1px, color: $AppTokens.status.danger_border })
-        frame(key: "info", bg: $AppTokens.status.info_tint,
+        frame(key: "info", bg: $AppTokens.status.info_tint, color: $AppTokens.status.info_ink,
               border: { width: 1px, color: $AppTokens.status.info_border })
-        frame(key: "warning", bg: $AppTokens.status.warning_tint,
+        frame(key: "warning", bg: $AppTokens.status.warning_tint, color: $AppTokens.status.warning_ink,
               border: { width: 1px, color: $AppTokens.status.warning_border })
     }
 }
-"#,
-        &[],
-    );
-    let deck = ui.base.control(node(&ui, "toast_viewport")).unwrap();
+"#.replace("THEME", theme);
+    let mut ui = mount_at(&source, &[("expanded", false.into())], super::SIZE, |env| {
+        env.high_contrast = preference;
+    });
+    let viewport = node(&ui, "toast_viewport");
+    let deck = ui.base.control(viewport).unwrap();
     let save = push_toast(&mut ui, deck, "Saving", None);
     let sync = push_toast(&mut ui, deck, "Syncing", None);
     ui.pump_until_settled().unwrap();
@@ -641,8 +651,49 @@ export component Main() {
         let style = ui.tree.style(node).unwrap();
         (style.background, style.border_color)
     };
+    let assert_tone = |ui: &FretTester, card, tone: &str| {
+        let reference = node(ui, tone);
+        assert_eq!(
+            paint(ui, card),
+            paint(ui, reference),
+            "{theme} {preference} {tone}"
+        );
+        let ink = ui.tree.style(reference).unwrap().text_color;
+        let [icon, label, ..] = ui.tree.children(card) else {
+            panic!("toast indicator and message");
+        };
+        assert_eq!(ui.tree.node_foreground(*icon), ink);
+        assert_eq!(ui.tree.style(*label).unwrap().text_color, ink);
+    };
+    let mount = ui.mounted().unwrap();
+    let panel = mount
+        .live_nodes()
+        .find(|&n| mount.part(n) == Some("panel"))
+        .unwrap();
+    assert_eq!(paint(&ui, panel), paint(&ui, node(&ui, "success")));
     let [first, second] = [save, sync].map(|id| card(&ui, id));
     let neutral = paint(&ui, first);
+    assert_eq!(paint(&ui, second), neutral);
+    assert_eq!(
+        ui.tree.state_attr(viewport, "data-state"),
+        Some("collapsed")
+    );
+    let back = ui
+        .base
+        .toast_presentations(deck)
+        .find(|entry| entry.id == sync)
+        .unwrap();
+    assert!(!back.interactive && back.peek_offset > 0.0);
+    set(&mut ui, "expanded", true);
+    ui.pump_until_settled().unwrap();
+    assert_eq!(ui.tree.state_attr(viewport, "data-state"), Some("expanded"));
+    assert_eq!([save, sync].map(|id| card(&ui, id)), [first, second]);
+    assert!(
+        ui.base
+            .toast_presentations(deck)
+            .all(|entry| entry.interactive && entry.peek_offset == 0.0)
+    );
+    assert_eq!(paint(&ui, first), neutral);
     assert_eq!(paint(&ui, second), neutral);
 
     for (id, outcome, message, retained, tone) in [
@@ -653,14 +704,7 @@ export component Main() {
         assert!(ui.base.settle_toast(&mut ui.tree, deck, id, outcome, toast));
         ui.pump_until_settled().unwrap();
         assert_eq!(card(&ui, id), retained);
-        let reference = node(&ui, tone);
-        assert_eq!(paint(&ui, retained), paint(&ui, reference));
-        let ink = ui.tree.style(reference).unwrap().text_color;
-        let [icon, label, ..] = ui.tree.children(retained) else {
-            panic!("toast indicator and message");
-        };
-        assert_eq!(ui.tree.node_foreground(*icon), ink);
-        assert_eq!(ui.tree.style(*label).unwrap().text_color, ink);
+        assert_tone(&ui, retained, tone);
         if id == save {
             assert_eq!(paint(&ui, second), neutral);
         }
@@ -679,13 +723,16 @@ export component Main() {
     });
     ui.pump_until_settled().unwrap();
     let third = card(&ui, info);
-    assert_eq!(paint(&ui, third), paint(&ui, node(&ui, "info")));
+    assert_tone(&ui, third, "info");
     assert!(ui.base.dismiss_toast(&mut ui.tree, deck, save));
     ui.pump_until_settled().unwrap();
     assert_eq!(card(&ui, warning), first);
-    assert_eq!(paint(&ui, first), paint(&ui, node(&ui, "warning")));
+    assert_eq!(card(&ui, sync), second);
+    assert_eq!(card(&ui, info), third);
+    assert_tone(&ui, first, "warning");
+    assert_tone(&ui, second, "danger");
+    assert_tone(&ui, third, "info");
     assert_eq!(paint(&ui, second), danger);
-    assert_eq!(paint(&ui, third), paint(&ui, node(&ui, "info")));
 }
 
 #[test]

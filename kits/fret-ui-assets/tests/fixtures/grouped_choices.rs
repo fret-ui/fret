@@ -99,18 +99,23 @@ pub fn mount(theme: &str, direction: Direction, scale: f32) -> FretTester {
         r#"Create "bir""#
     );
     let style = ui.tree.style(create).unwrap();
+    let marker = style.border_inline_colors[0].expect("active start marker");
+    assert_eq!(style.border_inline_widths[0], Some(2.0));
+    assert!(
+        marker.a > 0.0 && crate::craft_harness::color_contrast(marker, style.background) >= 3.0,
+        "{theme}: the active option needs a visible start marker"
+    );
     if theme == "high_contrast" {
         assert!(
             crate::craft_harness::color_contrast(style.border_color, style.background) >= 3.0,
             "{theme}: the active option needs a visible outline"
         );
-    } else {
-        assert!(
-            style.background.a > 0.0
-                && crate::craft_harness::color_contrast(style.text_color, style.background) >= 4.5,
-            "{theme}: the active option needs a filled highlight with readable text contrast"
-        );
     }
+    assert!(
+        style.background.a > 0.0
+            && crate::craft_harness::color_contrast(style.text_color, style.background) >= 4.5,
+        "{theme}: the active option needs a filled highlight with readable text contrast"
+    );
 
     for (label, position) in [
         ("Documents", "first"),
@@ -190,6 +195,9 @@ cpu_only! {
         ] {
             let mut ui = mount(theme, direction, scale);
             assert_layout_clean(&mut ui, SIZE, 1.0, theme);
+            if direction == Direction::Rtl {
+                crate::craft_harness::capture_fixture(&mut ui, "grouped-choices-rtl-2x.png");
+            }
             assert_drawlist_text_contrast_with_required(
                 &mut ui, SIZE, theme, theme == "high_contrast", scale * 16.0,
                 &["Documents", "Portable document", "Team", "Design system", r#"Create "bir""#],

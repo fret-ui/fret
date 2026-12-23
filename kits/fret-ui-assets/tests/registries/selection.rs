@@ -243,8 +243,33 @@ fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
         let draft = option(&ui, "Draft");
         let active_probe = ui.tree.find_by_key(ui.root(), "active_option_bg").unwrap();
         let expected_bg = ui.tree.style(active_probe).unwrap().background;
-        let active_bg = |ui: &FretTester, node| ui.tree.style(node).unwrap().background;
-        assert_ne!(active_bg(&ui, draft), expected_bg);
+        let high = option(&ui, "High");
+        let rows = [
+            balanced,
+            disabled,
+            draft,
+            option(&ui, "Fast"),
+            option(&ui, "Slow"),
+            high,
+        ];
+        let assert_active = |ui: &FretTester, active| {
+            for row in rows {
+                let style = ui.tree.style(row).unwrap();
+                assert_eq!(style.border_inline_widths[0], Some(2.0));
+                let marker = style.border_inline_colors[0].expect("logical-start border");
+                assert_eq!(style.border_color.a, 0.0, "no full outline");
+                if row == active {
+                    assert_eq!(style.background, expected_bg);
+                    assert_eq!(marker.a, 1.0);
+                    assert!(crate::craft_harness::color_contrast(marker, style.background) >= 3.0);
+                } else {
+                    // The committed selection shares the active fill, but never its marker.
+                    assert_eq!(style.background == expected_bg, row == balanced);
+                    assert_eq!(marker.a, 0.0, "stale active marker on {row:?}");
+                }
+            }
+        };
+        assert_active(&ui, balanced);
         key(
             &mut ui,
             KeyCode::Arrow(NavDirection::Down),
@@ -255,20 +280,18 @@ fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
             Some(draft)
         );
         ui.pump(Duration::ZERO).unwrap();
-        assert_eq!(active_bg(&ui, draft), expected_bg);
+        assert_active(&ui, draft);
         key(
             &mut ui,
             KeyCode::Character("h".into()),
             Modifiers::default(),
         );
-        let high = option(&ui, "High");
         assert_eq!(
             ui.tree.semantic_node(trigger).unwrap().active_descendant,
             Some(high)
         );
         ui.pump(Duration::ZERO).unwrap();
-        assert_ne!(active_bg(&ui, draft), expected_bg);
-        assert_eq!(active_bg(&ui, high), expected_bg);
+        assert_active(&ui, high);
         assert_eq!(ui.tree.focused(), Some(trigger));
         assert_eq!(ui.store.get(chosen).and_then(UiValue::as_u64), Some(3u64));
         assert!(ui.tree.scroll_offset(viewport)[1] > 0.0);

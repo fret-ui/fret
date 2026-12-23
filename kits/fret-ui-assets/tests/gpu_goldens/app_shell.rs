@@ -128,7 +128,16 @@ fn workbench() {
     ui.click(&button("Save changes"), true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     capture(&mut ui, "settings-dark", output.as_deref());
+    required_text(&ui, "Release date");
     required_text(&ui, "Reviewer saved");
+    assert_drawlist_text_contrast_with_required(
+        &mut ui,
+        SIZE,
+        "settings-dark",
+        false,
+        16.0,
+        &["Release date", "Reviewer saved"],
+    );
 }
 
 fn output_dir() -> Option<PathBuf> {
