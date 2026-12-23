@@ -1,0 +1,724 @@
+@fret(1)
+import {
+    Badge,
+    Button,
+    CommandItem,
+    CommandPalette,
+    Dialog,
+    IconButton,
+    Input,
+    Kbd,
+    Progress,
+    SearchInput,
+    Select,
+    Switch,
+    Tabs,
+} from "@fret_ui/app"
+
+import { AppTokens, dark, light, high_contrast } from "@fret_ui/app/themes"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+struct Task {
+    id: RowKey
+    code: String
+    title: String
+    status: String
+    team: String
+    priority: String
+    owner: String
+    initials: String
+    due: String
+}
+
+struct Sample {
+    id: RowKey,
+    height: Int
+}
+
+struct Metric {
+    id: RowKey,
+    label: String,
+    total: String,
+    samples: List<Sample>
+}
+
+extern readonly tasks: VirtualAdapter<Task> = "tasks.rows"
+
+extern readonly metrics: List<Metric> = "tasks.metrics"
+
+extern readonly count: String = "tasks.count"
+
+extern readonly selected: RowKey? = "tasks.selected"
+
+extern readonly current: String = "tasks.current"
+
+extern status: RowKey? = "tasks.status"
+
+extern team: RowKey? = "tasks.team"
+
+extern priority: RowKey? = "tasks.priority"
+
+extern search: String = "tasks.search"
+
+extern editing: Bool = "edit.open"
+
+extern assignee: RowKey? = "edit.assignee"
+
+extern title: String = "edit.title"
+
+extern readonly page: String = "nav.page"
+
+extern readonly back_enabled: Bool = "nav.back"
+
+extern readonly forward_enabled: Bool = "nav.forward"
+
+extern readonly pending: Bool = "nav.pending"
+
+extern readonly workspace: String = "settings.workspace"
+
+extern readonly dirty: Bool = "settings.dirty"
+
+extern name: String = "settings.name"
+
+extern notifications: Bool = "settings.notifications"
+
+extern channel: RowKey? = "settings.channel"
+
+extern readonly shortcut: String = "view.shortcut"
+
+extern readonly palette: Int = "view.palette"
+
+extern readonly rtl: Bool = "view.rtl"
+
+extern commands_open: Bool = "commands.open"
+
+extern query: String = "commands.query"
+
+extern readonly matches: List<CommandItem> = "commands.matches"
+
+action navigate(String) = "navigate"
+
+action pick(RowKey) = "pick"
+
+action filter_team(RowKey) = "team"
+
+action edit() = "edit"
+
+action save_task() = "save_task"
+
+action save_settings() = "save_settings"
+
+action cancel_leave() = "cancel_leave"
+
+action discard() = "discard"
+
+action commands() = "commands"
+
+action execute(RowKey) = "execute"
+
+action theme_next() = "theme_next"
+
+keymap WorkspaceKeys {
+    @shortcut("Primary+K", commands, allow_in_text_input: true)
+}
+
+skin Muted {
+    color: $AppTokens.text.secondary
+    font_size: $AppTokens.font.size_sm
+}
+
+skin Panel {
+    bg: $AppTokens.surface.raised
+    border: { width: 1px, color: $AppTokens.border.default }
+    radius: $AppTokens.radius.lg
+}
+
+skin Link(active: Bool) {
+    w: 100%
+    h: 36dp
+    pad_x: 10dp
+    gap: 10dp
+    align_y: .center
+    radius: $AppTokens.radius.sm
+    color: $AppTokens.text.secondary
+    when active { bg: $AppTokens.accent.selection_subtle; color: $AppTokens.text.primary }
+    when .hover && !active { bg: $AppTokens.surface.hover }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    when .focus_visible { outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus } }
+}
+
+component Nav(label: String, glyph: AssetRef<Icon>) wraps headless::Button {
+    row(
+        key: label,
+        skin: Link(active: page == label),
+        a11y_label: label,
+        aria_pressed: page == label,
+    ) as part trigger {
+        on click => emit navigate(label)
+        Icon(
+            glyph: glyph,
+            size: 16dp,
+            color: page == label ? $AppTokens.accent.selection_mark : $AppTokens.text.secondary,
+            a11y: .decorative,
+        )
+        text(label, truncate: true, font_weight: 520, selectable: false)
+    }
+}
+
+component TeamLink(id: RowKey, label: String, ink: Color) wraps headless::Button {
+    row(key: label, skin: Link(active: page == "Tasks" && team == id), a11y_label: label)
+        as part trigger {
+        on click => emit filter_team(id)
+        row(w: 16dp, align_x: .center) {
+            frame(size: 9dp, radius: $AppTokens.radius.badge_marker, bg: ink, a11y: .decorative)
+        }
+        text(label, truncate: true, selectable: false)
+    }
+}
+
+component Sidebar() {
+    col(
+        w: 208dp,
+        h: 100%,
+        pad_x: 14dp,
+        pad_y: 16dp,
+        gap: 4dp,
+        bg: $AppTokens.surface.raised,
+        border_end: { width: 1px, color: $AppTokens.border.subtle },
+        role: .navigation,
+        a11y_label: "Workspace",
+    ) {
+        row(w: 100%, pad_x: 6dp, gap: 10dp, align_y: .center) {
+            frame(size: 30dp, radius: $AppTokens.radius.md, bg: $AppTokens.accent.selection) {
+                Icon(
+                    glyph: $Icons.layers,
+                    size: 19dp,
+                    color: $AppTokens.status.info_on_solid,
+                    anchor: .center,
+                    a11y: .decorative,
+                )
+            }
+            text(
+                workspace,
+                w: 1fr,
+                text_align: rtl ? .end : .start,
+                truncate: true,
+                font_size: $AppTokens.font.size_lg,
+                font_weight: 670,
+                selectable: false,
+            )
+        }
+        spacer(24dp)
+        text("Workspace", skin: Muted, pad_start: 10dp, pad_y: 6dp, selectable: false)
+        Nav(label: "Tasks", glyph: $Icons.success)
+        Nav(label: "Analytics", glyph: $Icons.sliders)
+        Nav(label: "Settings", glyph: $Icons.settings)
+        spacer(16dp)
+        text("Teams", skin: Muted, pad_start: 10dp, pad_y: 6dp, selectable: false)
+        TeamLink(id: 2u64, label: "Platform", ink: $AppTokens.accent.selection_mark)
+        TeamLink(id: 3u64, label: "Product", ink: $AppTokens.status.info)
+        TeamLink(id: 4u64, label: "Design", ink: $AppTokens.status.warning)
+        frame(h: 1fr, w: 1dp, a11y: .decorative)
+        row(
+            w: 100%,
+            pad_x: 6dp,
+            pad_top: 16dp,
+            border_top: { width: 1px, color: $AppTokens.border.default },
+            align_y: .center,
+            gap: 10dp,
+        ) {
+            Avatar(initials: "MC")
+            col(gap: 2dp) {
+                text("Maya Chen", font_weight: 560, selectable: false)
+                text("Workspace admin", skin: Muted, selectable: false)
+            }
+        }
+    }
+}
+
+component Header() {
+    row(
+        w: 100%,
+        h: 58dp,
+        pad_x: 22dp,
+        align_y: .center,
+        gap: 8dp,
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+    ) {
+        IconButton(
+            key: "back",
+            icon: rtl ? $Icons.arrow_right : $Icons.arrow_left,
+            a11y_label: "Back",
+            size: .Sm,
+            disabled: !back_enabled,
+        ) {
+            on activate => emit navigate("Back")
+        }
+        IconButton(
+            key: "forward",
+            icon: rtl ? $Icons.arrow_left : $Icons.arrow_right,
+            a11y_label: "Forward",
+            size: .Sm,
+            disabled: !forward_enabled,
+        ) {
+            on activate => emit navigate("Forward")
+        }
+        frame(w: 1px, h: 16dp, bg: $AppTokens.border.default, a11y: .decorative)
+        text(workspace, skin: Muted, pad_start: 8dp, selectable: false)
+        Icon(
+            glyph: rtl ? $Icons.chevron_left : $Icons.chevron_right,
+            size: 13dp,
+            color: $AppTokens.text.muted,
+            a11y: .decorative,
+        )
+        text(page, font_weight: 530, selectable: false)
+        frame(w: 1fr, h: 1dp, a11y: .decorative)
+        CommandPalette(
+            w: .fit,
+            open <=> commands_open,
+            query <=> query,
+            matches: matches,
+            trigger_label: "Commands",
+            title: "Workspace commands",
+            placement_inset: 72dp,
+            results_height: 340,
+            show_close: true,
+        ) {
+            fill trigger {
+                Icon(
+                    glyph: $Icons.search,
+                    size: 15dp,
+                    color: $AppTokens.text.secondary,
+                    a11y: .decorative,
+                )
+                text("Commands", skin: Muted, selectable: false)
+                Kbd(label: shortcut)
+            }
+            on open => emit commands()
+            on select(id) => emit execute(id)
+            on dismiss => set commands_open = false
+        }
+        IconButton(key: "theme", icon: $Icons.light, a11y_label: "Cycle color theme") {
+            on activate => emit theme_next()
+        }
+    }
+}
+
+component Summary() {
+    grid(w: 100%, cols: [1fr, 1fr, 1fr, 1fr], gap: 12dp) {
+        for metric in metrics key metric.id {
+            let ink = metric.id == 1u64 ? $AppTokens.accent.selection_mark : metric.id == 2u64 ? $AppTokens.status.info : metric.id == 3u64 ? $AppTokens.status.danger : $AppTokens.status.success
+            col(w: 100%, skin: Panel, pad: 16dp, gap: 8dp) {
+                row(align_y: .center, gap: 7dp) {
+                    frame(size: 7dp, radius: $AppTokens.radius.full, bg: ink, a11y: .decorative)
+                    text(metric.label, skin: Muted, font_weight: 510, selectable: false)
+                }
+                row(w: 100%, align_y: .center) {
+                    text(
+                        metric.total,
+                        w: 1fr,
+                        text_align: rtl ? .end : .start,
+                        font_size: $AppTokens.font.size_3xl,
+                        font_weight: 640,
+                        font_numeric: .tabular,
+                        selectable: false,
+                    )
+                    row(h: 32dp, gap: 3dp, align_y: .end, a11y: .decorative) {
+                        for sample in metric.samples key sample.id {
+                            frame(
+                                w: 5dp,
+                                h: sample.height * 1dp,
+                                bg: ink,
+                                opacity: sample.id == 10u64 ? 1.0 : 0.52,
+                                radius: $AppTokens.radius.badge_marker,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Avatar(initials: String) {
+    let warm = initials == "JL" || initials == "AP"
+    let cool = initials == "SR" || initials == "NK"
+    row(
+        size: 26dp,
+        radius: $AppTokens.radius.full,
+        align_x: .center,
+        align_y: .center,
+        bg: warm ? $AppTokens.status.warning_tint : cool ? $AppTokens.status.info_tint : $AppTokens.accent.selection_subtle,
+    ) {
+        text(
+            initials,
+            truncate: true,
+            font_size: $AppTokens.font.size_2xs,
+            font_weight: 610,
+            color: warm ? $AppTokens.status.warning : cool ? $AppTokens.status.info : $AppTokens.accent.selection_mark,
+            selectable: false,
+        )
+    }
+}
+
+skin Columns {
+    w: 100%
+    pad_x: 16dp
+    gap: 12dp
+    align_y: .center
+    cols: [78dp, minmax(0dp, 1fr), 122dp, 154dp, 94dp, 82dp]
+}
+
+component PriorityMark(level: String) {
+    let ink = level == "High" ? $AppTokens.status.warning : $AppTokens.text.secondary
+    row(align_y: .center, gap: 8dp) {
+        row(align_y: .end, gap: 2dp, a11y: .decorative) {
+            frame(w: 3dp, h: 5dp, bg: ink)
+            frame(w: 3dp, h: 9dp, bg: level == "Low" ? $AppTokens.border.strong : ink)
+            frame(w: 3dp, h: 13dp, bg: level == "High" ? ink : $AppTokens.border.strong)
+        }
+        text(level, skin: Muted, selectable: false)
+    }
+}
+
+component TaskRow(task: Task) wraps headless::Button {
+    row(
+        w: 100%,
+        h: 3rem,
+        aria_pressed: selected == task.id,
+        a11y_label: task.title,
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+    ) as part trigger {
+        on click => emit pick(task.id)
+        when .hover { bg: $AppTokens.surface.hover }
+        when selected == task.id {
+            bg: $AppTokens.accent.selection_subtle;
+            box_shadow: { inset: true, spread: 1px, color: $AppTokens.accent.selection_mark }
+        }
+        when .pressed { bg: $AppTokens.surface.pressed }
+        when .focus_visible {
+            outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+        }
+        grid(skin: Columns, h: 100%, hit: .none) {
+            text(task.code, skin: Muted, font_numeric: .tabular, direction: .ltr, selectable: false)
+            text(
+                task.title,
+                w: 1fr,
+                text_align: rtl ? .end : .start,
+                truncate: true,
+                font_weight: 510,
+                selectable: false,
+            )
+            Badge(
+                label: task.status,
+                h: 22dp,
+                dot: true,
+                tone: match task.status {
+                    "In Progress" => .Info,
+                    "Blocked" => .Danger,
+                    "Done" => .Success,
+                    _ => .Neutral,
+                },
+            )
+            row(align_y: .center, gap: 8dp) {
+                Avatar(initials: task.initials)
+                text(task.owner, font_size: $AppTokens.font.size_sm, selectable: false)
+            }
+            PriorityMark(level: task.priority)
+            text(task.due, skin: Muted, selectable: false)
+        }
+    }
+}
+
+component WorkList() {
+    col(w: 100%, h: 1fr, skin: Panel, overflow: .clip, role: .table, a11y_label: "Tasks") {
+        grid(skin: [Columns, Muted], h: 36dp, bg: $AppTokens.surface.elevated, role: .row) {
+            text("ID", role: .columnheader, selectable: false)
+            text("Task", role: .columnheader, selectable: false)
+            text("Status", role: .columnheader, selectable: false)
+            text("Assignee", role: .columnheader, selectable: false)
+            text("Priority", role: .columnheader, selectable: false)
+            text("Due date", role: .columnheader, selectable: false)
+        }
+        if selected == null {
+            col(w: 100%, h: 1fr, align_x: .center, align_y: .center, gap: 12dp) {
+                text("No matching tasks", font_weight: 600, selectable: false)
+                Button(label: "Clear filters", variant: .Outline) {
+                    on activate => emit filter_team(1u64)
+                }
+            }
+        } else {
+            scroll_view &list(key: "task-list", w: 100%, h: 1fr, axis: .y, overscroll: .contain) {
+                for task in @virtual(tasks, extent: 3rem, capacity: 128, overscan: 4) {
+                    TaskRow(task: task)
+                }
+            }
+        }
+    }
+}
+
+component TasksPage() {
+    Summary()
+    row(w: 100%, gap: 10dp, align_y: .center) {
+        Tabs(
+            key: "tabs",
+            w: .fit,
+            label: "Status",
+            variant: .Underline,
+            selected <=> status,
+            items: [
+                { id: 1u64, label: "All" },
+                { id: 2u64, label: "In Progress" },
+                { id: 3u64, label: "Blocked" },
+                { id: 4u64, label: "Done" },
+            ],
+        )
+        frame(w: 1fr, h: 1dp, a11y: .decorative)
+        SearchInput(
+            key: "search",
+            w: 200dp,
+            query <=> search,
+            label: "Search tasks",
+            placeholder: "Search tasks",
+        )
+        Select(
+            key: "team",
+            label: "Team",
+            w: 134dp,
+            show_label: false,
+            value <=> team,
+            options: [
+                { id: 1u64, label: "All teams" },
+                { id: 2u64, label: "Platform" },
+                { id: 3u64, label: "Product" },
+                { id: 4u64, label: "Design" },
+            ],
+        )
+        Select(
+            key: "priority",
+            label: "Priority",
+            w: 142dp,
+            show_label: false,
+            value <=> priority,
+            options: [
+                { id: 1u64, label: "All priorities" },
+                { id: 2u64, label: "High" },
+                { id: 3u64, label: "Medium" },
+                { id: 4u64, label: "Low" },
+            ],
+        )
+    }
+    WorkList()
+}
+
+component Analytics() {
+    grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+        col(w: 100%, skin: Panel, pad: 24dp, gap: 16dp) {
+            text(
+                "Sprint velocity",
+                font_size: $AppTokens.font.size_xl,
+                font_weight: 600,
+                selectable: false,
+            )
+            text(
+                "84 points",
+                font_size: $AppTokens.font.size_3xl,
+                font_weight: 640,
+                selectable: false,
+            )
+            Progress(w: 100%, label: "Sprint 24", value: 84.0)
+            Progress(w: 100%, label: "Sprint 23", value: 76.0)
+            Progress(w: 100%, label: "Sprint 22", value: 68.0)
+            text("Target of 100 points per sprint", skin: Muted, selectable: false)
+        }
+        col(w: 100%, skin: Panel, pad: 24dp, gap: 16dp) {
+            text(
+                "Team workload",
+                font_size: $AppTokens.font.size_xl,
+                font_weight: 600,
+                selectable: false,
+            )
+            text(
+                "3 teams",
+                font_size: $AppTokens.font.size_3xl,
+                font_weight: 640,
+                selectable: false,
+            )
+            Progress(w: 100%, label: "Platform", value: 92.0)
+            Progress(w: 100%, label: "Product", value: 74.0)
+            Progress(w: 100%, label: "Design", value: 65.0)
+            text("Share of sprint capacity assigned", skin: Muted, selectable: false)
+        }
+    }
+    row(w: 100%, gap: 12dp, align_y: .center) {
+        text("Explore tasks", w: 1fr, font_weight: 560, selectable: false)
+        Button(key: "drill", variant: .Outline, label: "Platform") {
+            on activate => emit filter_team(2u64)
+        }
+        Button(variant: .Outline, label: "Product") {
+            on activate => emit filter_team(3u64)
+        }
+        Button(variant: .Outline, label: "Design") {
+            on activate => emit filter_team(4u64)
+        }
+    }
+}
+
+component Settings() {
+    col(w: 100%, skin: Panel, pad: 24dp, gap: 22dp) {
+        text("General", font_size: $AppTokens.font.size_xl, font_weight: 600, selectable: false)
+        Input(key: "workspace", label: "Workspace name", value <=> name, max_length: 24, w: 360dp)
+        Switch(
+            key: "notifications",
+            label: "Email notifications for task updates",
+            checked <=> notifications,
+        )
+        Select(
+            key: "channel",
+            label: "Release channel",
+            w: 360dp,
+            value <=> channel,
+            options: [
+                { id: 1u64, label: "Stable" },
+                { id: 2u64, label: "Preview" },
+                { id: 3u64, label: "Beta" },
+            ],
+        )
+        row(
+            w: 100%,
+            pad_top: 18dp,
+            border_top: { width: 1px, color: $AppTokens.border.default },
+            align_y: .center,
+        ) {
+            text(
+                dirty ? "Unsaved changes" : "All changes saved",
+                w: 1fr,
+                skin: Muted,
+                selectable: false,
+            )
+            Button(key: "save-settings", label: "Save changes", disabled: !dirty || name == "") {
+                on activate => emit save_settings()
+            }
+        }
+    }
+}
+
+component Editor() {
+    Dialog(
+        key: "editor",
+        attached: true,
+        w: 100%,
+        h: 100%,
+        open <=> editing,
+        title: "Edit task",
+        description: current,
+        show_cancel: true,
+        show_confirm: true,
+        confirm_label: "Save changes",
+    ) {
+        fill body {
+            col(w: 100%, h: .fit, gap: 16dp) {
+
+                Select(
+                    key: "assignee",
+                    w: 100%,
+                    label: "Assignee",
+                    value <=> assignee,
+                    options: [
+                        { id: 1u64, label: "Maya Chen" },
+                        { id: 2u64, label: "Jordan Lee" },
+                        { id: 3u64, label: "Avery Patel" },
+                        { id: 4u64, label: "Sam Rivera" },
+                        { id: 5u64, label: "Nora Kim" },
+                        { id: 6u64, label: "Leo Davis" },
+                    ],
+                )
+                Input(label: "Task title", value <=> title, max_length: 80)
+            }
+        }
+        on confirm => emit save_task()
+    }
+}
+
+component Confirmation() {
+    Dialog(
+        attached: true,
+        w: 0dp,
+        h: 0dp,
+        open: pending,
+        role: .AlertDialog,
+        title: "Discard changes?",
+        description: "Your workspace settings have unsaved changes. Leaving this page will discard them.",
+        request_close: true,
+        request_dismiss: true,
+        dismiss_on_backdrop: false,
+    ) {
+        on close => emit cancel_leave()
+        on dismiss => emit cancel_leave()
+        fill footer {
+            Button(key: "stay", label: "Cancel", variant: .Outline) {
+                on activate => emit cancel_leave()
+            }
+            Button(key: "discard", label: "Discard", variant: .DestructiveSolid) {
+                on activate => emit discard()
+            }
+        }
+    }
+}
+
+export component Dashboard() {
+    stack(
+        w: 100vw,
+        h: 100vh,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        direction: rtl ? .rtl : .ltr,
+    ) @theme(apply: palette == 1 ? light : palette == 2 ? high_contrast : dark) {
+        row(w: 100%, h: 100%) {
+            Sidebar()
+            col(w: 1fr, h: 100%) {
+                Header()
+                col(w: 100%, h: 1fr, pad: 26dp, pad_bottom: 16dp, gap: 20dp) {
+                    row(w: 100%, align_y: .center, gap: 12dp) {
+                        text(
+                            page,
+                            font_size: $AppTokens.font.size_3xl,
+                            font_weight: 660,
+                            selectable: false,
+                        )
+                        if page == "Tasks" {
+                            Badge(label: count, tone: .Neutral, pill: true)
+                            frame(w: 1fr, h: 1dp, a11y: .decorative)
+                            Button(key: "edit", label: "Edit task", disabled: selected == null) {
+                                fill prefix {
+                                    Icon(
+                                        glyph: $Icons.edit,
+                                        size: 15dp,
+                                        color: $AppTokens.text.on_accent,
+                                        a11y: .decorative,
+                                    )
+                                }
+                                on activate => emit edit()
+                            }
+                        }
+                    }
+                    if page == "Tasks" {
+                        TasksPage()
+                    } else if page == "Analytics" {
+                        Analytics()
+                    } else {
+                        Settings()
+                    }
+                }
+            }
+        }
+        if editing {
+            Editor()
+        }
+        if pending {
+            Confirmation()
+        }
+    }
+}
