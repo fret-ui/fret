@@ -27,6 +27,7 @@ export component GalleryCommandPalette(show_trigger: Bool = false) {
         open: palette_visible ?? false,
         items: [],
         matches: palette_results,
+        local_filter: true,
         results_height: 160,
         show_close: true,
         presentation: .Modal,

@@ -139,6 +139,7 @@ const STORIES: [Story; 28] = [
             "Switch",
             "Spinner",
             "Popover",
+            "TooltipProvider",
             "Tooltip",
             "Menu",
             "Sheet",

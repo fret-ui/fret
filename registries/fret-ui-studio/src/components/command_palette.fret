@@ -185,9 +185,7 @@ component StudioCommandResults(
     scroll_view &results(
         skin: StudioScrollViewportSkin,
         w: 1fr,
-        h: virtualized ? 176dp : clamp($StudioTokens.control.minimum_hit_extent, .fit, 220dp),
-        pad: $StudioTokens.space.xs,
-        gap: 2dp,
+        h: virtualized ? 176dp : clamp($StudioTokens.control.minimum_hit_extent, .fit, 176dp),
         axis: .y,
         overscroll: .contain,
         focusable: false,
@@ -396,7 +394,7 @@ export component CommandPalette(
                 export part option_label = option_label
                 export part shortcut = shortcut
                 on select(key) => emit self::select(key)
-                fill results {
+                fill results(relay: true) {
                     if let sections = groups {
                         for section in sections key section.id {
                             CommandGroup(heading: section.heading) as export part group = group {

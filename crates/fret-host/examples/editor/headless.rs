@@ -1376,26 +1376,33 @@ mod tests {
             .unwrap()
             .part(fret_base::PartId("results"))
             .unwrap();
-        let view = scene.tree.visual_bounds(results).unwrap();
-        let mut count = 0;
-        for &node in scene.tree.children(results) {
-            if let Some(bounds) = scene.tree.visual_bounds(node)
-                && let Some(visible) = view.intersection(bounds)
-            {
-                assert!(
-                    (visible.height - bounds.height).abs() < 0.1,
-                    "{view:?}, {bounds:?} {:?}",
-                    scene.tree.style(results).unwrap().h
-                );
-                count += 1;
+        let whole_visible_count = |ui: &HostedSurface| {
+            let view = ui.tree.visual_bounds(results).unwrap();
+            let mut count = 0;
+            for &node in ui.tree.children(results) {
+                if let Some(bounds) = ui.tree.visual_bounds(node)
+                    && let Some(visible) = view.intersection(bounds)
+                {
+                    assert!(
+                        (visible.height - bounds.height).abs() < 0.1,
+                        "{view:?}, {bounds:?} {:?}",
+                        ui.tree.style(results).unwrap().h
+                    );
+                    count += 1;
+                }
             }
-        }
+            count
+        };
+        let count = whole_visible_count(&scene);
         assert!(count >= 6);
         let original = scene.tree.style(results).unwrap().h;
         editor.scaled_frame(SCENE, &mut scene, SIZE, 2.0, 1.0)?;
+        assert!(whole_visible_count(&scene) < count);
+        editor.scaled_frame(SCENE, &mut scene, SIZE, 1.5, 1.0)?;
         assert_ne!(scene.tree.style(results).unwrap().h, original);
         editor.scaled_frame(SCENE, &mut scene, SIZE, 1.0, 1.0)?;
         assert_eq!(scene.tree.style(results).unwrap().h, original);
+        assert_eq!(whole_visible_count(&scene), count);
         Ok(())
     }
 

@@ -489,6 +489,7 @@ fn input_type(kind: &str, nullable: bool) -> String {
         "U64" => "u64",
         "Scalar" | "F64" => "Number",
         "Object" => "SkinRecord",
+        "Value" | "Any" => "String",
         kind => kind,
     };
     format!("{kind}{}", if nullable { "?" } else { "" })
@@ -503,7 +504,7 @@ fn sample_input(kind: &str, nullable: bool, tag: &TagDescriptor) -> Option<&'sta
         "u64" | "U64" | "RowKey" => "0u64",
         "Number" | "Scalar" | "F64" => "0.0",
         "Length" | "Size" => "0dp",
-        "String" => r#""""#,
+        "String" | "Value" | "Any" => r#""""#,
         _ if kind.starts_with("List<") => "[]",
         _ if kind.starts_with("Consensus<") => ".SameNull",
         "Object" => "{}",

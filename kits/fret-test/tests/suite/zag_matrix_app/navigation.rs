@@ -708,28 +708,40 @@ extern picked: RowKey?
         );
         assert!(ui.take_output().actions.is_empty());
         let selection = ui.tree.style(first).unwrap();
-        let selected = selection.background;
-        let border = selection.border_color;
         let backdrop = ui.tree.style(strip).unwrap().background;
-        if theme == "high_contrast" {
+        let selected = if theme == "high_contrast" {
+            let selected = selection.background;
+            let border = selection.border_color;
             assert!(selection.border_width >= 1. && border.a == 1.);
             assert!(contrast(border, backdrop) >= 3., "{theme} {component}");
             assert!(contrast(selected, backdrop) >= 3.);
+            selected
         } else {
             let (raised, primary) = match theme {
                 "light" => ("#ffffff", "#09090b"),
                 "dark" => ("#111113", "#fafafa"),
                 _ => unreachable!(),
             };
+            let pill_style = ui
+                .tree
+                .children(first)
+                .iter()
+                .filter_map(|&child| ui.tree.style(child))
+                .find(|style| {
+                    style.display != fret_core::layout::Display::None && style.background.a > 0.
+                })
+                .unwrap_or_else(|| selection.clone());
+            let selected = pill_style.background;
+            let border = pill_style.border_color;
             assert_eq!(selected, fret_render::Color::from_hex(raised).unwrap());
             assert_eq!(
                 selection.text_color,
                 fret_render::Color::from_hex(primary).unwrap()
             );
             assert_ne!(selected, backdrop);
-            assert!(selection.border_width >= 1. && border.a > 0.);
+            assert!(pill_style.border_width >= 1. && border.a > 0.);
             assert!(
-                selection.decoration.as_ref().is_some_and(|d| d
+                pill_style.decoration.as_ref().is_some_and(|d| d
                     .shadows
                     .iter()
                     .any(|s| !s.inset && s.color.a > 0. && s.blur > 0.)),
@@ -739,7 +751,8 @@ extern picked: RowKey?
                 selection.text_color,
                 ui.tree.style(second).unwrap().text_color
             );
-        }
+            selected
+        };
         assert!(contrast(selected, selection.text_color) >= 4.5);
         if tag == "tabs" {
             assert!(contrast(ui.tree.style(second).unwrap().border_color, backdrop) >= 3.0);

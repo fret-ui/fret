@@ -64,6 +64,7 @@ const MODULES: &[&str] = &[
     "components/password_input.fret",
     "components/pin_input.fret",
     "components/popover.fret",
+    "components/popup_chrome.fret",
     "components/progress.fret",
     "components/radio_group.fret",
     "components/rating.fret",
@@ -254,7 +255,7 @@ export component RegistryApp(contrast: Bool = false) {
                 Sheet(open <=> open) { text("Sheet content", selectable: true) }
                 Drawer(open <=> open) { text("Drawer content", selectable: true) }
                 Popover(open <=> open, title: "Details") { fill body { text("Popover content", selectable: true) } }
-                Tooltip(message: "Keyboard help")
+                TooltipProvider() { Tooltip(message: "Keyboard help") }
                 HoverCard(description: "Preview details") { text("More information", selectable: true) }
                 Menu(items: menu_items, selected: selected, open <=> maybe_open) {
                     on select(key) => set selected = key
@@ -353,7 +354,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 71);
+    assert_eq!(MODULES.len(), 72);
     assert_eq!(
         modules,
         MODULES

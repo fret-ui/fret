@@ -380,6 +380,10 @@ pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
             if reason != UiValue::Null {
                 fields.insert("shortcut".into(), reason);
             }
+            fields.insert("icon".into(), UiValue::Null);
+            fields.insert("keywords".into(), UiValue::Null);
+            fields.insert("always_visible".into(), false.into());
+            fields.insert("has_submenu".into(), false.into());
             UiValue::Object(Arc::new(fields))
         })
         .collect();
