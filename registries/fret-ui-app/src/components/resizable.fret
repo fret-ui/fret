@@ -17,28 +17,41 @@ export struct ResizablePanelSize {
     size: Number
 }
 
-skin ResizableDividerSkin {
-    bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.23)
+skin ResizableDividerSkin(quiet: Bool) {
+    bg: $AppTokens.border.default
     when $AppTokens.contrast.high || .high_contrast { bg: $AppTokens.text.secondary }
+    when quiet { bg: #00000000 }
     when .hover && !.disabled {
-        bg: $AppTokens.border.strong
+        bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.65)
         when $AppTokens.contrast.high || .high_contrast { bg: $AppTokens.text.primary }
     }
     when .active && !.disabled { bg: $AppTokens.accent.primary }
-    when .focus_visible { bg: $AppTokens.border.focus }
+    when .focus_visible {
+        bg: $AppTokens.border.focus
+        outline: { width: 1px, color: $AppTokens.border.focus }
+    }
 }
 
 skin ResizableGripSkin {
     radius: $AppTokens.radius.pill
-    bg: $AppTokens.surface.elevated
-    border: {
-        width: 1px,
-        color: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.23),
+    bg: $AppTokens.surface.raised
+    border: { width: 1px, color: $AppTokens.border.default }
+    box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
+    when .hover && !.disabled {
+        bg: $AppTokens.surface.hover;
+        border_color: $AppTokens.border.strong
     }
-    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.text.secondary }
-    when .hover && !.disabled { border_color: $AppTokens.border.strong }
-    when .active && !.disabled { border_color: $AppTokens.accent.primary }
+    when $AppTokens.contrast.high || .high_contrast {
+        border_color: $AppTokens.text.secondary
+        box_shadow: null
+    }
+    when .active && !.disabled {
+        bg: $AppTokens.surface.pressed;
+        border_color: $AppTokens.accent.primary;
+        box_shadow: null
+    }
     when .focus_visible {
+        box_shadow: null
         border_color: $AppTokens.border.focus
         outline: { width: 1px, offset: 1px, color: $AppTokens.border.focus }
     }
@@ -49,6 +62,8 @@ export component ResizableHandle(
     label: String = t("fret-ui-app-resize-panes"),
     vertical: Bool = false,
     panel_id: String = "resizable_handle",
+    with_handle: Bool = true,
+    quiet: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     stack &divider(
@@ -56,21 +71,31 @@ export component ResizableHandle(
         w: vertical ? 1fr : 1px,
         h: vertical ? 1px : 1fr,
         ...root,
-        skin: ResizableDividerSkin,
+        skin: ResizableDividerSkin(quiet: quiet),
         hit_slop: 5dp,
         cursor: vertical ? .row_resize : .col_resize,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
-        frame(
-            w: vertical ? 22dp : 8dp,
-            h: vertical ? 8dp : 22dp,
+        stack(
+            display: with_handle ? .auto : .none,
+            w: vertical ? 24dp : 9dp,
+            h: vertical ? 9dp : 24dp,
             anchor: .center,
             skin: ResizableGripSkin,
             a11y: .decorative,
             hit: .none,
         )
             @visual_from(&divider, .hover, .active, .focus_visible, .disabled)
-            as export part grip: Skin<Paint>
+            as export part grip: Skin<Paint> {
+            frame(
+                w: vertical ? 10dp : 1px,
+                h: vertical ? 1px : 10dp,
+                anchor: .center,
+                bg: $AppTokens.border.strong,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
     }
 }
 
@@ -89,6 +114,7 @@ export component ResizablePanelGroup(
     inout sizes: List<ResizablePanelSize> = [],
     orientation: ResizableOrientation = .Horizontal,
     step: Number = 10.0,
+    with_handle: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::ResizablePanelGroup {
     event resize(List<ResizablePanelSize>)
@@ -111,6 +137,7 @@ export component ResizablePanelGroup(
                     label: t("fret-ui-app-resize-panel", args: { panel: panels[index - 1].label }),
                     panel_id: spec.id,
                     vertical: vertical,
+                    with_handle: with_handle,
                 ) as export part handle = root
             }
             ResizablePanel(id: spec.id) as export part panel = root {

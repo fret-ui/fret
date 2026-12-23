@@ -11,6 +11,9 @@ use crate::{
     palette::{DUAL_SIZE, dual_registry},
 };
 
+#[path = "app_shell.rs"]
+mod app_shell_gpu;
+
 pub(super) fn path(name: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
 }

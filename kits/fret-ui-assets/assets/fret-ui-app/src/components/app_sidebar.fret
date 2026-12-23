@@ -7,7 +7,13 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { ResizableHandle } from "./resizable.fret"
 
-import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { SolidFocusSkin } from "./button.fret"
+
+import { InteractiveSurfaceMotionSkin, PopupMotionSkin } from "./overlay_motion.fret"
+
+import { PopupSurfaceSkin } from "./popup_chrome.fret"
+
+export enum AppSidebarVariant { Default, Inset }
 
 export struct AppSidebarItem {
     id: RowKey
@@ -21,27 +27,50 @@ skin SidebarLabelSkin {
     when .rtl { text_align: .right }
 }
 
+skin SidebarCanvasSkin(inset: Bool) {
+    when inset {
+        bg: $AppTokens.surface.raised
+        radius: $AppTokens.radius.lg
+        border: { width: 1px, color: $AppTokens.border.subtle }
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+            { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+            { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
+        ]
+        when $AppTokens.contrast.high || .high_contrast {
+            border_color: $AppTokens.border.default
+            box_shadow: null
+        }
+    }
+}
+
 skin SidebarButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
     h: clamp(app_target(coarse, 32dp), .fit, .unbounded)
     pad_x: compact ? 0dp : $AppTokens.space.sm
     pad_y: 4dp
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.sm
+    ...InteractiveSurfaceMotionSkin
+    ...SolidFocusSkin(inset: true)
+    radius: $AppTokens.radius.md
     border: { width: 1px, color: #00000000 }
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_sm
     line_height: 1.4x
+    when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when current {
-        bg: $AppTokens.accent.selection_subtle
+        bg: $AppTokens.surface.raised
+        border_color: $AppTokens.border.subtle
+        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
         font_weight: 600
+        when .hover && !.disabled { border_color: $AppTokens.border.default }
     }
     when current && ($AppTokens.contrast.high || .high_contrast) {
+        bg: $AppTokens.accent.selection_subtle
         border_color: $AppTokens.accent.selection
+        box_shadow: null
     }
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when current && .hover && !.disabled { border_color: $AppTokens.border.strong }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
-    when .focus_visible { border_color: $AppTokens.border.focus }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed; box_shadow: null }
+    when .focus_visible { box_shadow: null }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
@@ -80,7 +109,7 @@ component SidebarButton(
 }
 
 component SidebarHint(label: String, collapsed: Bool) wraps headless::Tooltip {
-    col &host(
+    col(
         w: 100%,
         h: .fit,
         trigger_wrapper: true,
@@ -88,23 +117,21 @@ component SidebarHint(label: String, collapsed: Bool) wraps headless::Tooltip {
         delay: 500ms,
         side: "right",
         align: "center",
-    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
-        row &anchor(w: 100%, h: .fit, hit: .passthrough) as part trigger {
+    ) {
+        row(w: 100%, h: .fit, hit: .passthrough) as part trigger {
             slot
         }
         text(
             label,
-            w: clamp(0dp, .fit, min(240dp, 100vw - 16dp)),
-            h: .fit,
-            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
-            pad: $AppTokens.space.sm,
+            w: clamp(0dp, .fit, min(240dp, max(0dp, 100vw - 16dp))),
+            h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+            skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin],
+            pad_x: $AppTokens.space.sm,
+            pad_y: $AppTokens.space.xs,
             overflow_wrap: .anywhere,
             hit: .none,
             selectable: false,
-        )
-            as part content
-            @portal(to: &host)
-            @anchor_to(&anchor, collision: .flip_shift, size: .fit_available)
+        ) as part content
     }
 }
 
@@ -119,9 +146,11 @@ export component AppSidebar(
     min_width: Number = 168.0,
     max_width: Number = 360.0,
     reset_width: Number = 240.0,
+    variant: AppSidebarVariant = .Default,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::SplitPane {
     event navigate(RowKey)
+    let inset = variant == .Inset
     let rail_width = ($env.pointer_coarse ? 60.0 : 48.0) * $view.hud_scale
     row(
         w: 1fr,
@@ -136,6 +165,7 @@ export component AppSidebar(
         max_first: collapsed ? rail_width : max_width,
         min_second: collapsed ? 0.0 : 128.0,
     ) as export part root: Skin<Paint> {
+        when inset { bg: $AppTokens.surface.base }
         col(
             key: "app_sidebar_navigation",
             w: 1fr,
@@ -143,7 +173,7 @@ export component AppSidebar(
             pad: 6dp,
             gap: 8dp,
             bg: $AppTokens.surface.base,
-            border_end: { width: collapsed ? 1px : 0px, color: $AppTokens.border.default },
+            border_end: { width: collapsed && !inset ? 1px : 0px, color: $AppTokens.border.default },
             text_style: $AppTokens.font.body,
             color: $AppTokens.text.primary,
             role: .navigation,
@@ -188,10 +218,30 @@ export component AppSidebar(
                 }
             }
         }
-        ResizableHandle(label: t("fret-ui-app-sidebar-resize"), display: collapsed ? .none : .auto)
-            as export part handle = root
-        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as export part second: Skin<Paint> {
-            slot
+        ResizableHandle(
+            label: t("fret-ui-app-sidebar-resize"),
+            display: collapsed ? .none : .auto,
+            with_handle: !inset,
+            quiet: inset,
+        ) as export part handle = root
+        col(
+            w: 1fr,
+            h: 1fr,
+            pad: inset ? $AppTokens.space.sm : 0dp,
+            overflow: .clip,
+            hit: .passthrough,
+        ) as export part second: Skin<Paint> {
+            col(
+                w: 100%,
+                h: 1fr,
+                key: "app_sidebar_canvas",
+                display: inset ? .auto : .contents,
+                skin: SidebarCanvasSkin(inset: inset),
+                overflow: .clip,
+                hit: .passthrough,
+            ) {
+                slot
+            }
         }
     }
 }

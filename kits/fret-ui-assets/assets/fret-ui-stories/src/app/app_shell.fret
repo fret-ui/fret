@@ -6,6 +6,17 @@ import {
     AppSidebar,
     AppSidebarItem,
     AppTokens,
+    Badge,
+    Breadcrumb,
+    Button,
+    CalendarView,
+    Combobox,
+    CommandPalette,
+    DatePicker,
+    DatePickerView,
+    Popover,
+    Switch,
+    Toast,
     Kbd,
     ResizablePanelGroup,
     ResizablePanelSpec,
@@ -23,15 +34,59 @@ const destinations: List<AppSidebarItem> = [
 ]
 
 const panels: List<ResizablePanelSpec> = [
-    { id: "files", label: "Files", default_size: 150, min_size: 108, max_size: 280 },
-    { id: "preview", label: "Preview", default_size: 320, min_size: 180 },
+    { id: "files", label: "Files", default_size: 168, min_size: 124, max_size: 240 },
+    { id: "preview", label: "Preview", default_size: 320, min_size: 216 },
     {
         id: "details",
         label: "Details",
-        default_size: 170,
-        min_size: 120,
-        max_size: 280,
+        default_size: 184,
+        min_size: 140,
+        max_size: 256,
         collapsible: true,
+    },
+]
+
+struct Document {
+    id: RowKey
+    name: String
+    title: String
+    summary: String
+    owner: String
+    updated: String
+}
+
+const documents: List<Document> = [
+    {
+        id: 1u64,
+        name: "Notes",
+        title: "Release notes",
+        summary: "Share saved views and pin filters.",
+        owner: "Maya Chen",
+        updated: "12 min ago",
+    },
+    {
+        id: 2u64,
+        name: "Brief",
+        title: "Project brief",
+        summary: "Give every team a shared view of its open work and upcoming releases.",
+        owner: "Luca Rossi",
+        updated: "28 min ago",
+    },
+    {
+        id: 3u64,
+        name: "Tests",
+        title: "Test plan",
+        summary: "Verify that guests can open a shared view but cannot edit its filters.",
+        owner: "Ana Costa",
+        updated: "1 hour ago",
+    },
+    {
+        id: 4u64,
+        name: "Launch",
+        title: "Launch plan",
+        summary: "Enable saved views for the pilot teams before the public release.",
+        owner: "Sam Park",
+        updated: "2 hours ago",
     },
 ]
 
@@ -39,6 +94,13 @@ skin PanelTitleSkin {
     color: $AppTokens.text.primary
     font_weight: 600
     font_size: $AppTokens.font.size_sm
+}
+
+skin PanelValueSkin {
+    color: $AppTokens.text.primary
+    font_weight: 500
+    font_size: $AppTokens.font.size_sm
+    when .rtl { text_align: .right }
 }
 
 skin PanelCopySkin {
@@ -49,10 +111,217 @@ skin PanelCopySkin {
     when .rtl { text_align: .right }
 }
 
-skin SelectedFileSkin {
-    color: $AppTokens.text.primary
-    text_align: .start
-    when .rtl { text_align: .right }
+computed large_text: Bool = 1rem > 20dp
+
+const weekdays: List<String> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+component Metric(
+    label: String,
+    value: String,
+    glyph: AssetRef<Icon>,
+    week: List<Length>,
+    ink: Color,
+) {
+    col(
+        w: 1fr,
+        h: .fit,
+        pad_x: $AppTokens.space.md,
+        pad_y: large_text ? $AppTokens.space.xs : $AppTokens.space.md,
+        gap: $AppTokens.space.xs,
+        border: { width: 1px, color: $AppTokens.border.subtle },
+        radius: $AppTokens.radius.md,
+    ) {
+        row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+            text(label, w: 1fr, skin: PanelCopySkin, truncate: true, selectable: false)
+            Icon(glyph: glyph, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
+        }
+        row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
+            text(
+                value,
+                color: $AppTokens.text.primary,
+                font_size: $AppTokens.font.size_2xl,
+                font_weight: 600,
+                direction: .ltr,
+                selectable: false,
+            )
+            row(
+                w: 1fr,
+                h: 24dp,
+                align_x: .end,
+                align_y: .end,
+                gap: 3dp,
+                a11y: .decorative,
+                hit: .none,
+            ) {
+                for day, index in weekdays key day {
+                    frame(
+                        w: 5dp,
+                        h: week[index],
+                        radius: $AppTokens.radius.pill,
+                        bg: index + 1 == len(week) ? ink : with_alpha(ink, 0.35),
+                    ) {
+                        when $AppTokens.contrast.high || .high_contrast { bg: ink }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component FileRow(name: String, current: Bool) wraps headless::Button {
+    event pick()
+    row(
+        w: 100%,
+        h: .fit,
+        pad: $AppTokens.space.sm,
+        align_y: .center,
+        gap: $AppTokens.space.sm,
+        radius: $AppTokens.radius.sm,
+        a11y_label: name,
+        aria_pressed: current,
+        color: $AppTokens.text.primary,
+    ) as part trigger {
+        on press => emit self::pick()
+        when .hover { bg: $AppTokens.surface.hover }
+        when current { bg: $AppTokens.accent.selection_subtle; font_weight: 600 }
+        when .pressed { bg: $AppTokens.surface.pressed }
+        when .focus_visible {
+            outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+        }
+        Icon(glyph: $Icons.file, size: 15dp, color: null, a11y: .decorative)
+        text(name, w: 1fr, font_size: $AppTokens.font.size_sm, truncate: true, selectable: false) {
+            when .rtl { text_align: .right }
+        }
+    }
+}
+
+component DocumentSplit() {
+    state selected: Int = 0
+    let document = documents[selected]
+    ResizablePanelGroup(panels: panels, with_handle: true) {
+        fill panel(panel: panel) {
+            col(
+                w: 100%,
+                h: 1fr,
+                pad_x: $AppTokens.space.lg,
+                pad_y: large_text ? $AppTokens.space.xs : $AppTokens.space.lg,
+                gap: large_text ? $AppTokens.space.xs : $AppTokens.space.md,
+            ) {
+                text(panel.label, role: .heading, skin: PanelTitleSkin, selectable: false)
+                scroll_view(w: 100%, h: 1fr, axis: .y, gap: $AppTokens.space.xs) {
+                    match panel.id {
+                        "files" => {
+                            for item, index in documents key item.id {
+                                FileRow(name: item.name, current: selected == index) {
+                                    on pick => set selected = index
+                                }
+                            }
+                        }
+                        "preview" => {
+                            col(
+                                w: 100%,
+                                h: .fit,
+                                gap: $AppTokens.space.sm,
+                                pad: $AppTokens.space.md,
+                                bg: $AppTokens.surface.base,
+                                radius: $AppTokens.radius.md,
+                            ) {
+                                text(
+                                    "Atlas 2.4",
+                                    font_size: $AppTokens.font.size_xs,
+                                    color: $AppTokens.text.secondary,
+                                    selectable: false,
+                                )
+                                text(
+                                    document.title,
+                                    w: 100%,
+                                    skin: PanelValueSkin,
+                                    font_size: $AppTokens.font.size_xl,
+                                    font_weight: 600,
+                                    role: .heading,
+                                    selectable: true,
+                                )
+                                text(
+                                    document.summary,
+                                    w: 100%,
+                                    skin: PanelCopySkin,
+                                    overflow_wrap: .anywhere,
+                                    selectable: true,
+                                )
+                            }
+                        }
+                        _ => {
+                            Badge(label: "Approved", tone: .Success, dot: true, pill: true, h: .fit)
+                            text(
+                                "Owner",
+                                margin_top: large_text ? 0dp : $AppTokens.space.sm,
+                                skin: PanelCopySkin,
+                                selectable: false,
+                            )
+                            text(document.owner, w: 100%, skin: PanelValueSkin, selectable: true)
+                            text(
+                                "Updated",
+                                margin_top: large_text ? 0dp : $AppTokens.space.sm,
+                                skin: PanelCopySkin,
+                                selectable: false,
+                            )
+                            text(document.updated, w: 100%, skin: PanelValueSkin, selectable: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Hosts with DateTimeMount can supply a release schedule.
+extern readonly release_date: DatePickerView? = "workbench.release_date"
+
+extern readonly release_calendar: CalendarView? = "workbench.release_calendar"
+
+component ProjectSettings() {
+    state reviewer: RowKey? = 1u64
+    state saved: Bool = false
+    scroll_view(w: 100%, h: 1fr, pad: $AppTokens.space.lg, gap: $AppTokens.space.md, axis: .y) {
+        Combobox(
+            label: "Release reviewer",
+            value <=> reviewer,
+            w: clamp(0dp, 320dp, 100%),
+            h: .fit,
+            groups: [
+                {
+                    id: 10u64,
+                    heading: "Design",
+                    items: [{ id: 1u64, label: "Maya Chen" }, { id: 2u64, label: "Luca Rossi" }],
+                },
+                {
+                    id: 20u64,
+                    heading: "Engineering",
+                    items: [{ id: 3u64, label: "Ana Costa" }, { id: 4u64, label: "Sam Park" }],
+                },
+            ],
+        )
+        if let date = release_date {
+            if let calendar = release_calendar {
+                DatePicker(view: date, calendar_view: calendar, label: "Release date", h: .fit)
+            }
+        }
+        Button(label: "Save changes", size: .Sm, h: .fit) {
+            on activate => set saved = true
+        }
+        if saved {
+            Toast(
+                open: true,
+                presentation: .Floating,
+                h: .fit,
+                title: reviewer == null ? "Choose a reviewer" : "Reviewer saved",
+                tone: reviewer == null ? .Warning : .Success,
+                show_dismiss: true,
+            ) {
+                on dismiss => set saved = false
+            }
+        }
+    }
 }
 
 export component AppShellPreview(
@@ -60,16 +329,25 @@ export component AppShellPreview(
     inout expanded_width: Number = 204.0,
 ) {
     state active: RowKey? = 2u64
+    state inset: Bool = true
+    state commands: Bool = false
+    let page = match active {
+        1u64 => "Overview",
+        3u64 => "Themes",
+        4u64 => "Settings",
+        _ => "Project files",
+    }
     AppSidebar(
         items: destinations,
         active: active,
-        label: "Workbench",
+        label: "Orbit HQ",
+        variant: inset ? .Inset : .Default,
         collapsed <=>? collapsed,
         expanded_width <=>? expanded_width,
         reset_width: 204.0,
         w: 100vw,
         h: 100vh,
-        bg: $AppTokens.surface.raised,
+        bg: inset ? $AppTokens.surface.base : $AppTokens.surface.raised,
         color: $AppTokens.text.primary,
         text_style: $AppTokens.font.body,
     ) {
@@ -77,87 +355,111 @@ export component AppShellPreview(
         row(
             w: 100%,
             h: .fit,
-            pad: 16dp,
-            gap: 12dp,
+            pad_x: $AppTokens.space.lg,
+            pad_y: $AppTokens.space.md,
+            gap: $AppTokens.space.sm,
             align_y: .center,
-            border_bottom: { width: 1px, color: $AppTokens.border.default },
+            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
         ) {
-            text(
-                match active {
-                    1u64 => "Overview",
-                    3u64 => "Themes",
-                    4u64 => "Settings",
-                    _ => "Project files",
-                },
-                w: 1fr,
-                role: .heading,
-                color: $AppTokens.text.primary,
-                font_weight: 600,
-                font_size: $AppTokens.font.size_lg,
-                selectable: false,
-            )
-            text("Find files", skin: PanelCopySkin, selectable: false)
-            Kbd(chord: "Primary+K")
-        }
-        ResizablePanelGroup(panels: panels) {
-            fill panel(panel: panel) {
-                col(w: 100%, h: 1fr, pad: 16dp, gap: 12dp) {
-                    text(panel.label, role: .heading, skin: PanelTitleSkin, selectable: false)
-                    match panel.id {
-                        "files" => {
-                            row(
-                                w: 100%,
-                                h: .fit,
-                                pad: 8dp,
-                                gap: 8dp,
-                                align_y: .center,
-                                bg: $AppTokens.accent.selection_subtle,
-                                radius: $AppTokens.radius.sm,
-                            ) {
-                                Icon(
-                                    glyph: $Icons.file,
-                                    color: $AppTokens.text.primary,
-                                    a11y: .decorative,
-                                )
-                                text(
-                                    "Notes",
-                                    w: 1fr,
-                                    skin: SelectedFileSkin,
-                                    truncate: true,
-                                    selectable: false,
-                                )
-                            }
-                            text("Assets", pad_start: 8dp, skin: PanelCopySkin, selectable: false)
-                        }
-                        "preview" => {
-                            col(
-                                w: 100%,
-                                h: 1fr,
-                                pad: 16dp,
-                                gap: 8dp,
-                                bg: $AppTokens.surface.base,
-                                border: { width: 1px, color: $AppTokens.border.default },
-                                radius: $AppTokens.radius.md,
-                            ) {
-                                text(
-                                    "Release notes",
-                                    color: $AppTokens.text.primary,
-                                    font_weight: 600,
-                                    selectable: false,
-                                )
-                                text(
-                                    "Review the build before publishing.",
-                                    w: 100%,
-                                    skin: PanelCopySkin,
-                                    selectable: true,
-                                )
-                            }
-                        }
-                        _ => {
-                            text("Markdown", skin: PanelCopySkin, selectable: false)
-                        }
-                    }
+            Breadcrumb(items: [{ id: 1u64, label: "Atlas" }, { id: 2u64, label: page }], w: 1fr)
+            Button(label: inset ? "Default" : "Inset", variant: .Ghost, size: .Sm) {
+                on activate => set inset = !inset
+                fill prefix {
+                    Icon(
+                        glyph: $Icons.layers,
+                        size: 15dp,
+                        color: $AppTokens.text.primary,
+                        a11y: .decorative,
+                    )
                 }
+            }
+            CommandPalette(
+                open <=> commands,
+                w: .fit,
+                trigger_label: "Go to",
+                results_height: 160,
+                show_close: true,
+                items: [
+                    { id: 1u64, label: "Overview" },
+                    { id: 2u64, label: "Project files" },
+                    { id: 3u64, label: "Themes" },
+                    { id: 4u64, label: "Settings" },
+                ],
+            ) {
+                on open => set commands = true
+                on select(key) => {
+                    set active = key
+                    set commands = false
+                }
+                fill trigger {
+                    Icon(
+                        glyph: $Icons.search,
+                        size: 15dp,
+                        color: $AppTokens.text.secondary,
+                        a11y: .decorative,
+                    )
+                    text("Go to", skin: PanelCopySkin, selectable: false)
+                    Kbd(chord: "Primary+K")
+                }
+            }
+        }
+        row(
+            w: 100%,
+            h: .fit,
+            pad_x: $AppTokens.space.lg,
+            pad_y: large_text ? $AppTokens.space.xs : $AppTokens.space.lg,
+            gap: $AppTokens.space.md,
+            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+        ) {
+            Metric(
+                label: "Documents",
+                value: "128",
+                glyph: $Icons.file,
+                week: [8dp, 12dp, 10dp, 15dp, 18dp, 16dp, 22dp],
+                ink: $AppTokens.status.info,
+            )
+            Metric(
+                label: "In review",
+                value: "12",
+                glyph: $Icons.eye,
+                week: [18dp, 14dp, 20dp, 16dp, 10dp, 13dp, 8dp],
+                ink: $AppTokens.status.warning,
+            )
+            Metric(
+                label: "Approved",
+                value: "116",
+                glyph: $Icons.success,
+                week: [6dp, 9dp, 14dp, 10dp, 16dp, 19dp, 22dp],
+                ink: $AppTokens.status.success,
+            )
+        }
+        match active {
+            1u64 => {
+                col(w: 100%, h: 1fr, pad: $AppTokens.space.lg, gap: $AppTokens.space.md) {
+                    text("Atlas 2.4", role: .heading, skin: PanelTitleSkin, selectable: false)
+                    Popover(
+                        title: "Review progress",
+                        trigger_label: "Review progress",
+                        description: "116 of 128 documents are approved. The remaining 12 are in review.",
+                    )
+                }
+            }
+            3u64 => {
+                col(w: 100%, h: 1fr, pad: $AppTokens.space.lg, gap: $AppTokens.space.sm) {
+                    text(
+                        "Workspace appearance",
+                        role: .heading,
+                        skin: PanelTitleSkin,
+                        selectable: false,
+                    )
+                    Switch(label: "Inset canvas", checked <=> inset)
+                }
+            }
+            4u64 => {
+                ProjectSettings()
+            }
+            _ => {
+                DocumentSplit()
             }
         }
     }
