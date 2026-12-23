@@ -426,19 +426,27 @@ impl Checker<'_> {
                 return Some(unary(destination, OP_PURE_ARITH, mode, value));
             }
         }
-        self.error(
-            site,
-            node,
-            if self.checked.types.taint(source) != Taint::Public
-                && self.checked.types.taint(slot) == Taint::Public
-            {
-                "E501"
-            } else {
-                "E205"
-            },
-            "expression type does not match its destination",
-        );
+        let message = "expression type does not match its destination";
+        if self.checked.types.taint(source) != Taint::Public
+            && self.checked.types.taint(slot) == Taint::Public
+        {
+            self.secret_error(
+                site,
+                node,
+                message,
+                "Use a public value here. To carry the secret, declare the destination with a type that preserves its `Secret<T>` wrappers.",
+            );
+        } else {
+            self.error(site, node, "E205", message);
+        }
         None
+    }
+
+    fn secret_error(&mut self, site: Site, node: &SyntaxNode, message: &str, suggestion: &str) {
+        self.diagnostics.push(
+            CompilerDiagnostic::error("E501", self.path(site.module), span(node), message)
+                .with_suggestion(suggestion),
+        );
     }
 
     fn non_percent_length(&mut self, site: Site, node: &SyntaxNode, value: &Expr) -> Option<()> {
@@ -476,7 +484,14 @@ impl Checker<'_> {
     pub(super) fn condition(&mut self, site: Site, env: &Env, ast: ast::Expr) -> Option<Expr> {
         let node = ast.syntax().clone();
         let cond = self.expr(site, env, ast, None)?;
-        if !self.public(site, &node, &cond, "a control-flow condition", false) {
+        if self.checked.types.taint(cond.ty) == Taint::OuterSecret {
+            self.secret_error(
+                site,
+                &node,
+                "a secret value cannot flow into a control-flow condition",
+                "Branch on a public value, such as a `Bool` flag or whether an optional `Secret<T>?` is present. \
+                 The branch taken could reveal information about a secret.",
+            );
             return None;
         }
         self.assign(site, &node, cond, TY_BOOL_ID)

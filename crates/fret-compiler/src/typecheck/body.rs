@@ -1543,7 +1543,15 @@ impl Checker<'_> {
         (width, height): Axes,
     ) -> bool {
         if width == Axis::Intrinsic || height == Axis::Intrinsic {
-            self.error(site, node, "E501", "secret text requires an extrinsic width and an extrinsic height or single-line truncation");
+            self.error(
+                site,
+                node,
+                "E501",
+                "secret text needs a width and height that are independent of its contents so its length cannot leak through layout bounds. \
+                 For single-line text, try `text(value, w: 120dp, truncate: true)`. For multiline text, set both dimensions, for example `w: 120dp, h: 48dp`. \
+                 If the size depends on a parent, bound that parent's size too. Fret enforces `overflow: .clip` on both axes. \
+                 `Secret<T>` redacts values in accessibility semantics, driver snapshots, and logs. Rendered pixels can still show the text.",
+            );
             return false;
         }
         if width == Axis::Parent || height == Axis::Parent {
@@ -1611,17 +1619,20 @@ impl Checker<'_> {
         if actual == expected {
             return true;
         }
-        let code = if self.checked.types.taint(actual) != self.checked.types.taint(expected) {
-            "E501"
+        let (code, message) = if self.checked.types.taint(actual)
+            != self.checked.types.taint(expected)
+        {
+            (
+                "E501",
+                "a writable channel must match the exact declared type. Bind it to a channel with the same type, including every `Secret<T>` wrapper.",
+            )
         } else {
-            "E407"
+            (
+                "E407",
+                "a writable channel must match the exact declared type",
+            )
         };
-        self.error(
-            site,
-            node,
-            code,
-            "a writable channel must match the exact declared type",
-        );
+        self.error(site, node, code, message);
         false
     }
 

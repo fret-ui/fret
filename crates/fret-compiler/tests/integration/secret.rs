@@ -34,6 +34,90 @@ fn assert_error(source: &str, code: &str) {
 }
 
 #[test]
+fn secret_text_e501_explains_the_layout_fix_and_pixel_visibility() {
+    let compile_text = |text| {
+        check(
+            &format!("export component App(value: Secret<String>) {{ {text} }}"),
+            "",
+        )
+    };
+    for text in [
+        "text(value, truncate: true)",
+        "text(value, w: 120dp, overflow: .clip)",
+    ] {
+        let output = compile_text(text);
+        assert!(output.fretb.is_none());
+        let diagnostic = output
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "E501" && diagnostic.severity == Severity::Error)
+            .unwrap_or_else(|| panic!("expected E501 for {text}: {:#?}", output.diagnostics));
+        for expected in [
+            "length cannot leak through layout bounds",
+            "text(value, w: 120dp, truncate: true)",
+            "overflow: .clip",
+            "accessibility semantics, driver snapshots, and logs",
+            "Rendered pixels can still show the text",
+        ] {
+            assert!(diagnostic.message.contains(expected), "{diagnostic:?}");
+        }
+    }
+
+    let fixed = compile_text("text(value, w: 120dp, truncate: true)");
+    assert!(fixed.diagnostics.is_empty(), "{:#?}", fixed.diagnostics);
+    assert!(fixed.fretb.is_some());
+}
+
+#[test]
+fn secret_branch_e501_suggests_a_public_condition() {
+    let output = check(
+        "export component App(flag: Secret<Bool>) { if flag { row } }",
+        "",
+    );
+    assert!(output.fretb.is_none());
+    assert!(
+        output.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "E501"
+                && diagnostic.severity == Severity::Error
+                && diagnostic.suggestion.as_deref().is_some_and(|suggestion| {
+                    suggestion.contains("Branch on a public value")
+                        && suggestion.contains("`Secret<T>?`")
+                })
+        }),
+        "{:#?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn leaf_secrets_compile_with_defaults_optional_presence_and_public_profile_fields() {
+    let source = r#"
+struct AccountProfile { id: u64, username: String, api_key: Secret<String> }
+export component App(
+    profile: AccountProfile,
+    backup: Secret<String>? = null,
+    code: Secret<Int> = 7,
+    serial: Secret<u64> = 99u64,
+) {
+    let empty: Secret<String> = ""
+    col {
+        text(f"{profile.id} {profile.username}")
+        text(profile.api_key, w: 120dp, truncate: true)
+        text(f"{code} {serial}", w: 120dp, truncate: true)
+        if let key = backup {
+            text(key, w: 120dp, truncate: true)
+        } else {
+            text(empty, w: 120dp, truncate: true)
+        }
+    }
+}
+"#;
+    let output = check(source, "");
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    assert!(output.fretb.is_some());
+}
+
+#[test]
 fn outer_secret_values_cannot_control_structure_or_leak_into_properties() {
     for (parameters, body) in [
         ("s: Secret<Bool>", "if s { row }"),

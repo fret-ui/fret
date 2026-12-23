@@ -150,7 +150,7 @@ impl Checker<'_> {
                 site,
                 syntax,
                 "E501",
-                "secret input is forbidden in layout and paint constructors",
+                "secret input is forbidden in layout and paint constructors. Use a public value or a constant so size and paint cannot reveal information about the secret.",
             );
             return None;
         }

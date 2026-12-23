@@ -652,7 +652,13 @@ impl Checker<'_> {
             .first()
             .and_then(ast::Arg::value)
             .and_then(|e| self.expr(site, env, e, None))?;
-        if !self.public(site, node, &key_expr, "a localization key", true) {
+        if !self.public(
+            site,
+            node,
+            &key_expr,
+            "a localization key. Give `t(...)` a public string literal key.",
+            true,
+        ) {
             return None;
         }
         let Some(key) = text(&key_expr) else {
@@ -692,7 +698,9 @@ impl Checker<'_> {
                 site,
                 arg.syntax(),
                 &value,
-                "localization arguments and inline slots",
+                "localization arguments and inline slots. A `.ftl` translation can choose what to display based on its inputs. \
+                 Pass only public values to `t(...)` and display the secret separately in bounded text, \
+                 for example `text(value, w: 120dp, truncate: true)`.",
                 true,
             ) {
                 return None;
