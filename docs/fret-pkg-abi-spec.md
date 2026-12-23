@@ -266,6 +266,8 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
     returns `Ratio` and the latter returns `Bool`. Both are paint-phase sources
     and the verifier rejects them in layout, text-measurement, and control-flow
     sinks. They do not add a section or change the v1 DAG header.
+  - **`OP_KEY_CHORD = 0x23`** is legal only in `AppComponent` DAGs. All operands must be public and non-nullable. A is a `String` hint register and B is a `Bool` register selecting Command (true) or Control (false). With register mask `0b011`, immediate C is `0` for `key_chord_caption` or `1` for `key_chord_aria`. With mask `0b111`, C is a register of type `(String, List<(String, String)>)` for `key_chord_spoken`. Its elements are a sequence separator and logical-name/translation pairs. All other masks and immediate modes are invalid. The result is public `String?` in all three forms.
+  - **`OP_LOAD_TOKEN`** reads `$env.shortcut_uses_command` as a public `Bool` with immediate operands `(1, 8, 0)`. The presenting tree supplies its primary shortcut convention. The nine `$env` slots are indexed `0..=8`. Higher indices are invalid, and even an HDR grant leaves slot 8 unavailable to Mods.
 
 #### 3. Unified `SecretWrap` Monadic Projection, Atomic `Enum` Construction, Dual-Layer Null Check, Chained Rich Text, and `OP_FORMAT`
 
@@ -1381,7 +1383,7 @@ pub const OP_LIST_LEN: u8            = 0x11;
 pub const OP_IS_VARIANT: u8          = 0x12;
 pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-// Parameter and live-state extension opcodes: 0x14..=0x22
+// Parameter and live-state extension opcodes: 0x14..=0x23
 pub const OP_LOAD_PARAM: u8          = 0x14; // Allowed in AppComponent / AppSkin / ModSkin
 pub const OP_LOAD_EXTERN: u8         = 0x15;
 pub const OP_LOAD_STATE: u8          = 0x16;
@@ -1397,6 +1399,9 @@ pub const OP_WRAP_SECRET: u8         = 0x1F; // One-way lift U -> SecretWrap(U) 
 pub const OP_FORMAT: u8              = 0x20; // Format string f"..." (E210 6-scalar allowlist & :.0..=18 precision)
 pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21; // AppComponent, immediate axis 0 = X or 1 = Y, zero B and C, public Ratio
 pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
+pub const OP_KEY_CHORD: u8 = 0x23;
+pub const KEY_CHORD_CAPTION: u16 = 0;
+pub const KEY_CHORD_ARIA: u16 = 1;
 
 #[derive(Clone, Copy, Default)]
 struct BranchFrame {
@@ -1515,7 +1520,7 @@ pub fn verify_single_flat_expr_dag(
         let arg_c  = reader.u16_le(base + 6).ok_or(LoadError::InvalidExprDagTopology)?;
 
         let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
-        let is_app_op  = (OP_LOAD_PARAM..=OP_LOAD_SCROLL_CAN_SCROLL).contains(&opcode);
+        let is_app_op  = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode);
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -1673,7 +1678,18 @@ pub fn verify_single_flat_expr_dag(
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
                 }
-                source_ty_of(opcode, arg_a, arg_b).ok_or(LoadError::InvalidExprDagTopology)?
+                let ty = source_ty_of(opcode, arg_a, arg_b).ok_or(LoadError::InvalidExprDagTopology)?;
+                if arg_a == 1 {
+                    let expected = match arg_b {
+                        0..=1 => TY_NUMBER_ID,
+                        2..=4 | 6 | 8 => TY_BOOL_ID,
+                        5 => TY_LENGTH_ID,
+                        7 => TY_STRING_ID | NULLABLE_TYPE_BIT,
+                        _ => return Err(LoadError::InvalidExprDagTopology),
+                    };
+                    if ty != expected { return Err(LoadError::InvalidExprDagTopology); }
+                }
+                ty
             }
             OP_LOAD_EXTERN | OP_LOAD_STATE | OP_LOAD_PARAM | OP_LOAD_CONTEXT | OP_LOAD_CONTAINER => {
                 if a_is_reg || b_is_reg || c_is_reg || arg_b != 0 || arg_c != 0 {
@@ -2103,6 +2119,17 @@ pub fn verify_single_flat_expr_dag(
                 } else {
                     TY_STRING_ID
                 }
+            }
+            OP_KEY_CHORD => {
+                // The type resolver checks the exact nested tuple and list shape for speech.
+                if joined_taint != TAINT_PUBLIC || ty_a != Some(TY_STRING_ID) || ty_b != Some(TY_BOOL_ID)
+                    || (!c_is_reg && !matches!(arg_c, KEY_CHORD_CAPTION | KEY_CHORD_ARIA))
+                    || infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
+                        != Some(TY_STRING_ID | NULLABLE_TYPE_BIT)
+                {
+                    return Err(LoadError::InvalidExprDagTopology);
+                }
+                TY_STRING_ID | NULLABLE_TYPE_BIT
             }
             OP_BUILD_GRADIENT => {
                 if joined_taint != TAINT_PUBLIC {

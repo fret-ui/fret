@@ -373,6 +373,7 @@ impl BaseRuntime {
                     key,
                     value,
                     label,
+                    visible_label: None,
                     disabled: false,
                     matched: FuzzyMatch::default(),
                     match_graphemes: SmolStr::default(),
@@ -434,12 +435,18 @@ impl BaseRuntime {
                 OPTION_LABEL => {
                     row.label = Some(part.node);
                     if let Some(item) = items.get_mut(index)
-                        && tree
-                            .authored_semantics(row.node)
-                            .is_none_or(|semantics| semantics.label.is_none())
-                        && let Some(label) = text_label(tree, part.node)
+                        && let Some(label) = tree
+                            .text_content(part.node)
+                            .map(|text| SmolStr::new(text.as_str()))
                     {
-                        item.label = label;
+                        if !label.is_empty()
+                            && tree
+                                .authored_semantics(row.node)
+                                .is_none_or(|semantics| semantics.label.is_none())
+                        {
+                            item.label = label.clone();
+                        }
+                        item.visible_label = Some(label);
                     }
                 }
                 SHORTCUT => row.shortcut = Some(part.node),
@@ -450,6 +457,16 @@ impl BaseRuntime {
         collection
             .result_slots
             .retain(|node, _| row_index.contains_key(node));
+        let styles = collection
+            .match_styles
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        styles.retain(|node, style| {
+            let Some(fret_core::NodeKind::RichText(current)) = tree.kind(*node) else {
+                return false;
+            };
+            style.as_ptr() == Arc::as_ptr(current)
+        });
         collection.rows = rows;
         let mut previous = None;
         if !collection.external && !collection.registered_palette() {

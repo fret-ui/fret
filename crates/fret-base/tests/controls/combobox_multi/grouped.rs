@@ -51,6 +51,10 @@ export component Main() {
 "#;
 
 fn fixture(kind: &str, remote: bool) -> Fixture {
+    fixture_source(kind, remote, COLLECTION)
+}
+
+fn fixture_source(kind: &str, remote: bool, source: &str) -> Fixture {
     let combo = kind == "combobox";
     let editor = if kind == "select" {
         r#"row(key: "search", w: 220px, h: 26px, hit: .opaque) as export part trigger"#
@@ -68,7 +72,7 @@ fn fixture(kind: &str, remote: bool) -> Fixture {
         ("combobox", false) => r#"creatable: enabled, create_label_template: "Add ‹{query}›""#,
         _ => "",
     };
-    let source = COLLECTION
+    let source = source
         .replace("CONTROL", kind)
         .replace(", EXTRA", if extra.is_empty() { "" } else { ", EXTRA" })
         .replace("EXTRA", extra)
@@ -188,6 +192,70 @@ fn combobox_autocomplete_and_select_reproject_groups_and_unicode_match_spans() {
     }
 }
 
+#[test]
+fn option_highlights_use_visible_utf8_and_preserve_authored_rich_text() {
+    let source = COLLECTION
+        .replace(
+            r#"item_key: "coffee""#,
+            r#"item_key: "coffee", a11y_label: "Coffee Café""#,
+        )
+        .replace(
+            r#"text("Silver Birch","#,
+            r#"rich_text(rich([span("Silver "), span("Birch", font_weight: 600)]),"#,
+        );
+    for kind in ["select", "combobox"] {
+        let mut f = fixture_source(kind, false, &source);
+        let cafe = f.node("cafe_label");
+        let silver = f.node("silver_label");
+        for query in ["", "Coffee", "fé", "Birch", ""] {
+            if kind == "select" {
+                set(&mut f, "search_query", query);
+            } else if !query.is_empty()
+                || !f
+                    .runtime
+                    .collection(f.control)
+                    .unwrap()
+                    .filter_query()
+                    .is_empty()
+            {
+                editor_query(&mut f, query);
+            }
+            if query == "fé" {
+                let Some(TextContent::Rich(text)) = f.tree.text_content(cafe) else {
+                    panic!("missing visible match")
+                };
+                assert_eq!(text.text, "Café");
+                assert_eq!(&text.text[text.spans[0].range.clone()], "fé");
+            } else {
+                assert!(matches!(
+                    f.tree.text_content(cafe),
+                    Some(TextContent::Plain("Café"))
+                ));
+            }
+            if query == "Coffee" {
+                assert!(f.tree.is_painted(f.node("cafe")));
+                assert_eq!(
+                    f.tree
+                        .semantic_node(f.node("cafe"))
+                        .unwrap()
+                        .label
+                        .as_deref(),
+                    Some("Coffee Café")
+                );
+            }
+            let Some(TextContent::Rich(text)) = f.tree.text_content(silver) else {
+                panic!("authored spans lost")
+            };
+            assert_eq!(text.text, "Silver Birch");
+            assert!(
+                text.spans
+                    .iter()
+                    .any(|span| span.weight == Some(FontWeight::new(600.0)))
+            );
+        }
+    }
+}
+
 fn create_actions(fixture: &mut Fixture) -> Vec<(ChangeSource, String)> {
     let create = fixture.store.action_interner_mut().intern("choices.create");
     fixture
@@ -230,6 +298,18 @@ fn combobox_create_is_an_active_descendant_and_requests_the_same_controlled_acti
     ] {
         fixture.key(key);
         assert_eq!(active(&fixture), Some(fixture.node(expected)), "{expected}");
+        let collection = fixture.runtime.collection(fixture.control).unwrap();
+        let option = match expected {
+            "birch" => Some("birch-projects"),
+            "silver" => Some("silver"),
+            _ => None,
+        };
+        assert_eq!(collection.highlighted_key(), option);
+        assert_eq!(
+            collection.highlighted_value().and_then(UiValue::as_str),
+            option
+        );
+        assert_eq!(collection.highlighted_row_key().is_some(), option.is_some());
     }
     assert_eq!(fixture.tree.state_attr(create, "data-active"), Some("true"));
     let semantics = fixture.tree.semantic_node(create).unwrap();

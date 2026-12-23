@@ -426,6 +426,8 @@ struct CardPaint {
     owner: OccupantId,
     channels: [Option<SampleChannel>; 4],
     pose: [ValueSmoother; 4],
+    target: [f32; 4],
+    measured: bool,
     entering: f32,
     authored_z: i32,
     applied_z: i32,
@@ -438,6 +440,8 @@ impl CardPaint {
             owner,
             channels: STACK_CHANNELS.map(|prop| SampleChannel::acquire(tree, owner.node, prop)),
             pose: target.map(|value| ValueSmoother::new(value, STACK_RESPONSE)),
+            target,
+            measured: true,
             entering: if reused { 0.0 } else { STACK_FADE_SECONDS },
             authored_z,
             applied_z: authored_z,
@@ -445,13 +449,15 @@ impl CardPaint {
     }
 
     fn retarget(&mut self, tree: &mut UiTree, target: [f32; 4], depth: usize, snap: bool) {
-        if snap {
+        self.target = target;
+        if snap || !self.measured {
             self.pose = target.map(|value| ValueSmoother::new(value, STACK_RESPONSE));
         } else {
             for (value, target) in self.pose.iter_mut().zip(target) {
                 value.retarget(target);
             }
         }
+        self.measured = true;
         if let Some(current) = tree.style(self.owner.node).map(|style| style.z_index) {
             if current != self.applied_z {
                 self.authored_z = current;
@@ -471,6 +477,9 @@ impl CardPaint {
     fn advance(&mut self, seconds: f32, reduced: bool) {
         if reduced {
             self.entering = STACK_FADE_SECONDS;
+            self.pose = self
+                .target
+                .map(|value| ValueSmoother::new(value, STACK_RESPONSE));
         } else {
             self.entering = (self.entering + seconds).min(STACK_FADE_SECONDS);
             for value in &mut self.pose {
@@ -534,7 +543,9 @@ impl StackPaint {
             || self
                 .cards
                 .iter()
-                .filter(|card| slots.iter().any(|slot| slot.node == card.owner.node))
+                .filter(|card| {
+                    card.measured && slots.iter().any(|slot| slot.node == card.owner.node)
+                })
                 .any(|card| {
                     card.entering < STACK_FADE_SECONDS
                         || card.pose.iter().any(ValueSmoother::is_active)
@@ -1367,6 +1378,12 @@ impl Deck {
             tree.bounds(node)
                 .filter(|bounds| bounds.height > 0.0 && bounds.width > 0.0)
         };
+        for card in &mut stack.cards {
+            if measured(card.owner.node).is_none() {
+                card.measured = false;
+                card.advance(0.0, true);
+            }
+        }
         let trigger_bounds = trigger.and_then(measured);
         let mut cards = self.slots.iter().filter_map(|slot| measured(slot.node));
         let Some(first) = cards.next() else {
@@ -1413,7 +1430,10 @@ impl Deck {
         let mut held = self.retained.iter().peekable();
         let snap = tree.reduced_motion() || std::mem::take(&mut stack.snap);
         for slot in &self.slots {
-            let Some(bounds) = tree.bounds(slot.node).filter(|bounds| bounds.height > 0.0) else {
+            let Some(bounds) = tree
+                .bounds(slot.node)
+                .filter(|bounds| bounds.height > 0.0 && bounds.width > 0.0)
+            else {
                 continue;
             };
             let Some(owner) = tree.occupant_id(slot.node) else {
@@ -1495,7 +1515,10 @@ impl Deck {
         for card in &stack.cards {
             let node = card.owner.node;
             let retained = self.retained.iter().find(|slot| slot.owner == card.owner);
-            if !card.owner.is_live_in(tree) || retained.is_some_and(|slot| slot.exit.is_none()) {
+            if !card.measured
+                || !card.owner.is_live_in(tree)
+                || retained.is_some_and(|slot| slot.exit.is_none())
+            {
                 continue;
             }
             let sample = retained
@@ -2473,6 +2496,17 @@ impl BaseRuntime {
             if let Some(node) = swipe_target {
                 let direction = deck.swipe_direction(input.tree, root);
                 let claimed = deck.swipe.is_some_and(|swipe| swipe.claimed);
+                if !claimed
+                    && deck.swipe_motion
+                    && !input.tree.reduced_motion()
+                    && let Some(swipe) = &mut deck.swipe
+                    && let Some(recovery) = deck.recovery
+                    && recovery.owner.node == swipe.owner()
+                    && recovery.owner.is_live_in(input.tree)
+                    && swipe_axis(recovery.direction) == swipe_axis(direction)
+                {
+                    swipe.regrab_toast(recovery.spring.position());
+                }
                 let result = route_swipe(
                     input,
                     &mut deck.swipe,

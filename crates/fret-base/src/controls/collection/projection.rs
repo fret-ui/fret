@@ -649,7 +649,7 @@ impl Collection {
                     projection.attr("data-match-graphemes", item.match_graphemes.clone());
                 }
                 if let Some(label_node) = row.label {
-                    apply_match_highlight(tree, label_node, &item.label, &item.matched.byte_ranges);
+                    self.project_match(tree, label_node, item);
                 }
             }
         }
@@ -717,6 +717,36 @@ impl Collection {
         }
     }
 
+    fn project_match(&self, tree: &mut UiTree, node: NodeId, item: &OptionItem) {
+        let label = item.visible_label.as_deref().unwrap_or(&item.label);
+        let current = tree.text_content(node);
+        // Virtual adapters supply the display label for recycled plain-text slots.
+        if let Some(TextContent::Plain(text)) = current
+            && (item.matched.byte_ranges.is_empty() || !self.external && text != label)
+        {
+            return;
+        }
+        let mut styles = self
+            .match_styles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Only undo the exact rich-text value installed by this controller.
+        match current {
+            Some(TextContent::Plain(_)) => {}
+            Some(TextContent::Rich(rich))
+                if styles
+                    .get(&node)
+                    .is_some_and(|style| style.as_ptr() == Arc::as_ptr(rich)) => {}
+            _ => return,
+        }
+        apply_match_highlight(tree, node, label, &item.matched.byte_ranges);
+        if let Some(NodeKind::RichText(current)) = tree.kind(node) {
+            styles.insert(node, Arc::downgrade(current));
+        } else {
+            styles.remove(&node);
+        }
+    }
+
     pub(super) fn value_label(&self, value: &UiValue) -> SmolStr {
         if let Some(text) = &self.free_text
             && value.as_str() == Some(text.as_str())
@@ -754,7 +784,10 @@ fn apply_match_highlight(
     label: &str,
     byte_ranges: &[Range<usize>],
 ) {
-    if byte_ranges.is_empty() {
+    let valid_ranges = byte_ranges
+        .iter()
+        .filter(|range| range.start < range.end && label.get((*range).clone()).is_some());
+    if valid_ranges.clone().next().is_none() {
         if matches!(tree.kind(node), Some(NodeKind::RichText(_))) {
             let _ = tree
                 .node_mut(node)
@@ -763,12 +796,6 @@ fn apply_match_highlight(
         set_text(tree, node, label);
         return;
     }
-    let valid_ranges = byte_ranges.iter().filter(|range| {
-        range.start < range.end
-            && range.end <= label.len()
-            && label.is_char_boundary(range.start)
-            && label.is_char_boundary(range.end)
-    });
     let bold = Some(FontWeight::new(700.0));
     if let Some(NodeKind::RichText(current)) = tree.kind(node)
         && current.text == label
@@ -796,10 +823,6 @@ fn apply_match_highlight(
             ..TextSpan::default()
         })
         .collect();
-    if spans.is_empty() {
-        set_text(tree, node, label);
-        return;
-    }
     let rich = RichText {
         text: SmolStr::new(label),
         spans,

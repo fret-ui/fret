@@ -411,7 +411,7 @@ impl Group {
             .map(|limits| limits.clamp(size))
             .min_by(|a, b| (a - size).abs().total_cmp(&(b - size).abs()))?;
         let next = if arrow && closest == current && size != current {
-            // A key can cross the discrete gap between zero and minimum size.
+            // Arrow keys and semantic steps can cross the gap between zero and minimum size.
             self.divider_limits(index, total)
                 .map(|limits| limits.clamp(size))
                 .filter(|candidate| (candidate - current).signum() == (size - current).signum())

@@ -123,12 +123,65 @@ impl Layers {
             .is_some_and(|swipe| !swipe.has_capture(tree) && !swipe.scroll_capture(tree))
     }
 
+    pub(super) fn swipe_extent_changed(&self, tree: &UiTree, content: NodeId) -> bool {
+        let extent = self.swipe_extent(tree, content);
+        self.snap_points
+            .as_ref()
+            .is_some_and(|points| points.extent != extent)
+            || self
+                .swipe
+                .and_then(|swipe| swipe.drawer)
+                .is_some_and(|drawer| Some(drawer.extent) != extent)
+    }
+
+    fn sync_swipe_geometry(&mut self, tree: &mut UiTree, content: NodeId, now: Duration) {
+        let extent = self.swipe_extent(tree, content);
+        if let Some(points) = &mut self.snap_points {
+            points.extent = extent;
+        }
+        let Some(extent) = extent else {
+            self.reset_swipe(tree);
+            return;
+        };
+        // A panel that shrank beyond the pointer's offset has no visible grab point.
+        if self.swipe.is_some_and(|swipe| {
+            swipe.drawer.is_some_and(|drawer| {
+                drawer.extent != extent && swipe.offset() * swipe.direction.sign() >= extent
+            })
+        }) {
+            self.reset_swipe(tree);
+            return;
+        }
+        if let Some(swipe) = &mut self.swipe {
+            swipe.rebase_drawer(extent, self.snap_points.as_deref(), now);
+        }
+        if let Some(spring) = &mut self.recovery {
+            let target = self
+                .snap_points
+                .as_ref()
+                .map_or(0.0, |points| points.resting_offset(self.placement.side));
+            if spring.target() != target {
+                // Discard the original release sample instead of replaying its fling on resize.
+                spring.begin_drag();
+                spring.release(target);
+            }
+            if spring.settled() || tree.reduced_motion() {
+                self.recovery = None;
+            }
+        }
+    }
+
     pub(super) fn reconcile_swipe(
         &mut self,
         tree: &mut UiTree,
         content: Option<NodeId>,
         now: Duration,
     ) {
+        if self.swipe_enabled
+            && let Some(content) = content
+        {
+            self.sync_swipe_geometry(tree, content, now);
+        }
         if !self.swipe_enabled
             || self
                 .swipe
@@ -200,6 +253,21 @@ struct DrawerCandidate {
 }
 
 impl DrawerCandidate {
+    fn limits(extent: f32, points: Option<&SnapPoints>) -> (f32, Option<f32>) {
+        points.map_or((0.0, None), |points| {
+            let (min, max) = points.limits();
+            ((1.0 - max) * extent, Some((1.0 - min) * extent))
+        })
+    }
+
+    // Invert resistance so a re-grab or a resize preserves the displayed position.
+    fn origin(position: f32, open_offset: f32) -> (f32, f32) {
+        let over_drag = (open_offset - position).max(0.0);
+        let band_limit = OVER_DRAG_LIMIT.max(2.0 * over_drag);
+        let raw = over_drag * (band_limit / (band_limit - over_drag)) / OVER_DRAG_SLOPE;
+        (position + over_drag - raw, band_limit)
+    }
+
     fn offset(self, distance: f32) -> f32 {
         let offset = self.drag_origin + distance;
         if offset < self.open_offset {
@@ -225,6 +293,8 @@ pub(in crate::runtime) struct Swipe {
     // A sample from before the injected clock's epoch can have a negative timestamp.
     sample_at_ns: i128,
     sample_distance: f32,
+    distance: f32,
+    toast_origin: f32,
     motion: DragSpring,
     pub(in crate::runtime) claimed: bool,
 }
@@ -263,6 +333,8 @@ impl Swipe {
             origin: point,
             sample_at_ns: now.as_nanos() as i128,
             sample_distance: 0.0,
+            distance: 0.0,
+            toast_origin: 0.0,
             motion: DragSpring::new(0.0, config),
             claimed: false,
         };
@@ -337,14 +409,41 @@ impl Swipe {
                 })
     }
 
+    pub(in crate::runtime) fn regrab_toast(&mut self, position: f32) {
+        self.toast_origin = position * self.direction.sign();
+        self.motion.begin_drag_at(position);
+    }
+
+    fn rebase_drawer(&mut self, extent: f32, points: Option<&SnapPoints>, now: Duration) {
+        let Some(drawer) = &mut self.drawer else {
+            return;
+        };
+        let (open, dismiss) = DrawerCandidate::limits(extent, points);
+        if (drawer.extent, drawer.open_offset, drawer.dismiss_offset) == (extent, open, dismiss) {
+            return;
+        }
+        let position = self.motion.position() * self.direction.sign();
+        let (origin, limit) = DrawerCandidate::origin(position, open);
+        drawer.extent = extent;
+        drawer.open_offset = open;
+        drawer.dismiss_offset = dismiss;
+        drawer.drag_origin = origin - self.distance;
+        drawer.band_limit = limit;
+        self.sample_distance = self.distance;
+        self.sample_at_ns = now.as_nanos() as i128;
+        self.motion.begin_drag();
+    }
+
     fn offset_at(self, distance: f32) -> f32 {
-        let offset = self
-            .drawer
-            .map_or_else(|| distance.max(0.0), |drawer| drawer.offset(distance));
+        let offset = self.drawer.map_or_else(
+            || (self.toast_origin + distance).max(0.0),
+            |drawer| drawer.offset(distance),
+        );
         offset * self.direction.sign()
     }
 
     fn track(&mut self, distance: f32, now: Duration) {
+        self.distance = distance;
         let offset = self.offset_at(distance);
         let elapsed = self.sample_age_ns(now);
         if distance == self.sample_distance || elapsed == 0 {
@@ -432,7 +531,7 @@ impl Swipe {
         if valid {
             self.track(distance, now);
         }
-        let mut travel = distance;
+        let mut travel = self.toast_origin + distance;
         let mut threshold = threshold;
         if let Some(drawer) = self.drawer
             && let Some(dismiss_offset) = drawer.dismiss_offset
@@ -481,16 +580,9 @@ impl BaseRuntime {
         let tree = &mut *input.tree;
         let extent = layers.swipe_extent(tree, content)?;
         let (open_offset, dismiss_offset) =
-            layers.snap_points.as_ref().map_or((0.0, None), |points| {
-                let (min, max) = points.limits();
-                ((1.0 - max) * extent, Some((1.0 - min) * extent))
-            });
+            DrawerCandidate::limits(extent, layers.snap_points.as_deref());
         let position = motion.position() * direction.sign();
-        // Invert the resistance curve so a re-grab starts from the displayed position.
-        let over_drag = (open_offset - position).max(0.0);
-        let band_limit = OVER_DRAG_LIMIT.max(2.0 * over_drag);
-        let raw_over_drag = over_drag * (band_limit / (band_limit - over_drag)) / OVER_DRAG_SLOPE;
-        let drag_origin = position + over_drag - raw_over_drag;
+        let (drag_origin, band_limit) = DrawerCandidate::origin(position, open_offset);
         let opening = tree.layer_open_generation(content)?;
         let content_identity = tree.occupant_id(content)?;
         let scroll_handoff =

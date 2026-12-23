@@ -1499,6 +1499,36 @@ fn resizable_panel_group_restores_surviving_sizes_when_panels_change() {
 }
 
 #[test]
+fn resizable_panel_semantic_steps_cross_the_collapse_gap_in_both_directions() {
+    let source = RESIZABLE.replace(
+        "extern sizes: List<PanelSize>",
+        "state sizes: List<PanelSize> = []",
+    );
+    let mut ui = Surface::tagged(
+        &source,
+        &[("specs", resizable_specs(["left", "middle", "right"]))],
+    );
+    for (action, hint, middle) in [
+        (SemanticsActions::SET_VALUE, Some(10.0), 0.0),
+        (SemanticsActions::INCREMENT, None, 60.0),
+        (SemanticsActions::DECREMENT, Some(50.0), 0.0),
+    ] {
+        assert!(ui.semantic("divider-right", action, hint));
+        ui.runtime
+            .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+            .unwrap();
+        assert_eq!(
+            ui.state("group").accepted_value(),
+            &resizable_sizes([
+                ("left", 100.0),
+                ("middle", middle),
+                ("right", 200.0 - middle),
+            ])
+        );
+    }
+}
+
+#[test]
 fn resizable_panel_group_collapses_and_resets_whole_vertical_layout() {
     let source = RESIZABLE
         .replace("orientation: .horizontal", "orientation: .vertical")

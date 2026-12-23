@@ -11,22 +11,20 @@ pub(super) struct CreateOption {
 }
 
 impl CreateOption {
-    pub(super) fn configure(
-        &mut self,
-        enabled: Option<bool>,
-        template: Option<SmolStr>,
-        query: &str,
-        items: &[OptionItem],
-    ) {
+    pub(super) fn configure(&mut self, enabled: Option<bool>, template: Option<SmolStr>) {
         if self.enabled != enabled || self.template != template {
             self.enabled = enabled;
             self.template = template;
             self.candidate = None;
-            self.refresh(query, items);
         }
     }
 
-    pub(super) fn refresh(&mut self, query: &str, items: &[OptionItem]) {
+    pub(super) fn refresh(
+        &mut self,
+        query: &str,
+        items: &[OptionItem],
+        selected: &FxHashMap<RowKey, remote::ChipMetadata>,
+    ) {
         let query = query.trim();
         if self.enabled != Some(true)
             || query.is_empty()
@@ -34,6 +32,7 @@ impl CreateOption {
                 equal_ignoring_case(query, &item.label)
                     || equal_ignoring_case(query, &key_text(&item.value))
             })
+            || selected_match(selected, query)
         {
             self.candidate = None;
             self.active_seat = None;
@@ -51,6 +50,16 @@ impl CreateOption {
             self.candidate = Some((query.into(), label.finish()));
         }
     }
+}
+
+fn selected_match(selected: &FxHashMap<RowKey, remote::ChipMetadata>, query: &str) -> bool {
+    selected.iter().any(|(key, item)| {
+        equal_ignoring_case(query, &key_text(&key.to_value()))
+            || item
+                .label
+                .as_deref()
+                .is_some_and(|label| equal_ignoring_case(query, label))
+    })
 }
 
 fn equal_ignoring_case(left: &str, right: &str) -> bool {
@@ -82,7 +91,8 @@ impl Collection {
         (self.create.enabled.is_none()
             && self.parts.create_option.is_none()
             && self.multi_combobox()
-            && !self.filter_query.is_empty())
+            && !self.filter_query.is_empty()
+            && !selected_match(&self.selected_items, self.filter_query.trim()))
         .then_some(self.filter_query())
     }
 }

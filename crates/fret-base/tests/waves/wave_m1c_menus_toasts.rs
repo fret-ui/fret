@@ -842,6 +842,43 @@ fn toast_swipe_rebounds_with_release_velocity_and_parks() {
     }
 }
 
+#[test]
+fn toast_regrab_continues_from_the_rebounding_card() {
+    let mut ui = Scene::new(TOASTS, &[]);
+    let deck = ui.control("deck");
+    ui.base
+        .push_toast(&mut ui.tree, deck, Toast::new("Stay", None))
+        .unwrap();
+    ui.layout();
+    let slot = ui.node("slot");
+    let offset = |ui: &mut Scene| {
+        ui.tree
+            .motion_sample(slot, MotionProperty::TranslateX)
+            .unwrap()[0]
+    };
+    let touch = PointerId::Touch(1);
+    let [x, y] = ui.center("body");
+    let drag = |ui: &mut Scene, start: f32, dx: f32| {
+        ui.send(primary_down(touch, [start, y]));
+        ui.send(InputEvent::PointerMove {
+            id: touch,
+            point: [start + dx, y],
+            delta: [dx, 0.0],
+        });
+    };
+    drag(&mut ui, x, 28.0);
+    ui.send(primary_up(touch, [x + 28.0, y]));
+    ui.advance(40);
+    let rebound = offset(&mut ui);
+    assert!(rebound > 0.0 && rebound < 28.0);
+    drag(&mut ui, x + rebound, 16.0);
+    assert!((offset(&mut ui) - rebound - 16.0).abs() < 0.01);
+    ui.send(primary_up(touch, [x + rebound + 16.0, y]));
+    ui.advance(1000);
+    assert_eq!(offset(&mut ui), 0.0);
+    assert_eq!(ui.base.toast_presentations(deck).count(), 1);
+}
+
 const TOAST_STACK: &str = r#"@fret(1)
 export component Main() {
     grid(w: 480px, h: 320px, cols: [1fr], rows: [1fr]) {
@@ -867,6 +904,52 @@ component ToastDeck() wraps headless::ToastViewport {
         }
 }
 "#;
+
+#[test]
+fn zero_size_toasts_park_and_retarget_after_reduced_motion_changes() {
+    let source = TOAST_STACK
+        .replace(
+            "export component Main",
+            "extern readonly collapsed: Bool
+export component Main",
+        )
+        .replace("h: 48px", "h: collapsed ? 0px : 48px")
+        .replace("h: 72px", "h: collapsed ? 0px : 72px");
+    for reduced in [true, false] {
+        let mut ui = Scene::new(&source, &[("collapsed", false.into())]);
+        let deck = ui.control("deck");
+        for message in ["Front", "Back"] {
+            ui.base
+                .push_toast(&mut ui.tree, deck, Toast::new(message, None))
+                .unwrap();
+        }
+        let demand = |ui: &Scene| {
+            ui.base
+                .surface_timer_wake_demand(&ui.tree, ui.root(), 0)
+                .demand
+        };
+        ui.layout();
+        ui.hover("front");
+        ui.advance(16);
+        assert_eq!(demand(&ui), WakeDemand::ContinuousFrame);
+        ui.tree.set_reduced_motion(reduced);
+        for collapsed in [true, false] {
+            let path = ui.store.path("collapsed");
+            assert!(ui.store.set(path, collapsed.into()));
+            ui.base
+                .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+                .unwrap();
+            ui.layout();
+            ui.advance(0);
+            assert_eq!(
+                ui.tree.bounds(ui.node("back")).unwrap().height,
+                if collapsed { 0.0 } else { 72.0 }
+            );
+            assert_eq!(demand(&ui), WakeDemand::Parked);
+            ui.tree.set_reduced_motion(false);
+        }
+    }
+}
 
 #[test]
 fn toast_hover_tucks_then_fans_out_and_allows_back_card_dismissal() {

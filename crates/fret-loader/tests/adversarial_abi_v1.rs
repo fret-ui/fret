@@ -396,6 +396,9 @@ const TY_SEC_OPT_LIST_RICH_SPAN: u16 = 53;
 const TY_GRADIENT_STOP: u16 = 54;
 const TY_GRADIENT_STOPS: u16 = 55;
 const TY_CENTER: u16 = 56;
+const TY_KEY_PAIR: u16 = 57;
+const TY_KEY_LABELS: u16 = 58;
+const TY_KEY_LOCALE: u16 = 59;
 
 fn fixture_unwrap_secret(ty: u16) -> Option<u16> {
     if (ty & NULLABLE_TYPE_BIT) != 0 {
@@ -428,10 +431,12 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
     }
     match ty {
         TY_POINT | TY_ACCOUNT => Some(NominalTypeKind::Struct),
-        TY_LIST_RICH_SPAN | TY_LIST_SEC_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOPS => {
-            Some(NominalTypeKind::List)
-        }
-        TY_GRADIENT_STOP | TY_CENTER => Some(NominalTypeKind::Tuple),
+        TY_LIST_RICH_SPAN
+        | TY_LIST_SEC_RICH_SPAN
+        | TY_LIST_INT
+        | TY_GRADIENT_STOPS
+        | TY_KEY_LABELS => Some(NominalTypeKind::List),
+        TY_GRADIENT_STOP | TY_CENTER | TY_KEY_PAIR | TY_KEY_LOCALE => Some(NominalTypeKind::Tuple),
         TY_AUTH_EVENT => Some(NominalTypeKind::Enum),
         TY_SEC_STRING
         | TY_SEC_POINT
@@ -456,7 +461,7 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
 fn fixture_nominal_taint(base_ty: u16) -> Option<u8> {
     match base_ty {
         TY_POINT | TY_LIST_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOP | TY_GRADIENT_STOPS
-        | TY_CENTER => Some(TAINT_PUBLIC),
+        | TY_CENTER | TY_KEY_PAIR | TY_KEY_LABELS | TY_KEY_LOCALE => Some(TAINT_PUBLIC),
         TY_ACCOUNT | TY_LIST_SEC_RICH_SPAN | TY_AUTH_EVENT => Some(TAINT_CONTAINS_SECRET),
         TY_SEC_STRING
         | TY_SEC_POINT
@@ -498,6 +503,8 @@ fn fixture_coarse_ty(ty: u16) -> Option<u8> {
 fn fixture_source_ty(opcode: u8, arg_a: u16, _arg_b: u16) -> Option<u16> {
     match opcode {
         OP_CONST_SCALAR | OP_LOAD_EXTERN | OP_LOAD_PARAM => Some(arg_a),
+        // Deliberately permissive so the verifier must enforce the frozen host table.
+        OP_LOAD_TOKEN if arg_a == 1 => Some(TY_BOOL_ID),
         OP_LOAD_SCROLL_PROGRESS if arg_a <= 1 => Some(TY_RATIO_ID),
         OP_LOAD_SCROLL_CAN_SCROLL if arg_a <= 1 => Some(TY_BOOL_ID),
         _ => None,
@@ -521,7 +528,7 @@ impl DagTypeTable for FixtureTypes {
 
     fn slot_count(&self, ty: u16) -> Option<u16> {
         match ty {
-            TY_POINT | TY_GRADIENT_STOP | TY_CENTER => Some(2),
+            TY_POINT | TY_GRADIENT_STOP | TY_CENTER | TY_KEY_PAIR | TY_KEY_LOCALE => Some(2),
             TY_ACCOUNT => Some(4),
             TY_AUTH_EVENT => Some(302),
             _ => (self.kind(ty)? == NominalTypeKind::List).then_some(1),
@@ -536,6 +543,9 @@ impl DagTypeTable for FixtureTypes {
         }
         match (ty, slot) {
             (TY_POINT, 0 | 1) => Some(TY_NUMBER_ID),
+            (TY_KEY_PAIR, 0 | 1) | (TY_KEY_LOCALE, 0) => Some(TY_STRING_ID),
+            (TY_KEY_LOCALE, 1) => Some(TY_KEY_LABELS),
+            (TY_KEY_LABELS, 0) => Some(TY_KEY_PAIR),
             (TY_ACCOUNT, 0) => Some(TY_STRING_ID),
             (TY_ACCOUNT, 1) => Some(TY_SEC_STRING),
             (TY_ACCOUNT, 2) => Some(TY_STRING_ID | NULLABLE_TYPE_BIT),
@@ -611,6 +621,91 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16, exp_taint: u8) -> Result<(), LoadEr
         |_, _, _, _| None,
     )
     .map(|_| ())
+}
+
+fn verify_mod_override(ops: &[[u8; 8]], result: u16) -> Result<(), LoadError> {
+    verify_single_flat_expr_dag(
+        ops.as_flattened(),
+        DagVerification {
+            role: BundleRole::Mod,
+            owner_kind: DagOwnerKind::ModOverride,
+            allow_mod_hdr_headroom: true,
+            expected_result_ty_id: result,
+            expected_result_taint: TAINT_PUBLIC,
+        },
+        &FixtureTypes,
+        fixture_source_ty,
+        |_, _, _, _| None,
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn key_chord_requires_public_typed_registers_and_an_app_component() {
+    assert_eq!(OP_KEY_CHORD, 0x23);
+    let result = TY_STRING_ID | NULLABLE_TYPE_BIT;
+    let constant = |ty| enc_op(OP_CONST_SCALAR, false, false, false, ty, ty, 0, 0);
+    let hint = constant(TY_STRING_ID);
+    let command = constant(TY_BOOL_ID);
+    let chord = |mode| enc_op(OP_KEY_CHORD, true, true, false, result, 0, 1, mode);
+    for mode in [0, 1] {
+        let ops = [hint, command, chord(mode)];
+        assert_eq!(run_app_dag(&ops, result, TAINT_PUBLIC), Ok(()));
+        assert_eq!(
+            verify_mod_override(&ops, result),
+            Err(LoadError::ModForbiddenBinarySection)
+        );
+    }
+    let invalid = Err(LoadError::InvalidExprDagTopology);
+    for mask in [0, 1, 2, 4, 5, 6, 7] {
+        let mut op = chord(0);
+        op[1] = (op[1] & !7) | mask;
+        assert_eq!(
+            run_app_dag(&[hint, command, op], result, TAINT_PUBLIC),
+            invalid
+        );
+    }
+    let load = |ty| enc_op(OP_LOAD_EXTERN, false, false, false, ty, ty, 0, 0);
+    for ops in [
+        [hint, command, chord(2)],
+        [hint, command, chord(u16::MAX)],
+        [command, hint, chord(0)],
+        [hint, hint, chord(0)],
+        [load(TY_SEC_STRING), command, chord(0)],
+        [hint, load(TY_SEC_BOOL), chord(1)],
+        [load(result), command, chord(1)],
+    ] {
+        assert_eq!(run_app_dag(&ops, result, TAINT_PUBLIC), invalid);
+    }
+    let spoken = enc_op(OP_KEY_CHORD, true, true, true, result, 0, 1, 2);
+    let speech = |ty| run_app_dag(&[hint, command, load(ty), spoken], result, TAINT_PUBLIC);
+    assert_eq!(speech(TY_KEY_LOCALE), Ok(()));
+    for ty in [
+        TY_KEY_PAIR,
+        TY_KEY_LABELS,
+        TY_KEY_LOCALE | NULLABLE_TYPE_BIT,
+        TY_CENTER,
+    ] {
+        assert_eq!(speech(ty), invalid);
+    }
+}
+
+#[test]
+fn env_shortcut_slot_is_bool_and_ends_the_host_table() {
+    let field = AuthoringSchema::query_field(QueryRoot::Env, "shortcut_uses_command").unwrap();
+    assert_eq!((field.slot, field.type_id), (8, TY_BOOL_ID));
+    let load = |slot| enc_op(OP_LOAD_TOKEN, false, false, false, TY_BOOL_ID, 1, slot, 0);
+    assert_eq!(run_app_dag(&[load(8)], TY_BOOL_ID, TAINT_PUBLIC), Ok(()));
+    assert_eq!(
+        verify_mod_override(&[load(8)], TY_BOOL_ID),
+        Err(LoadError::ModPolicyOrBoundsViolation)
+    );
+    for slot in [7, 9, u16::MAX] {
+        assert_eq!(
+            run_app_dag(&[load(slot)], TY_BOOL_ID, TAINT_PUBLIC),
+            Err(LoadError::InvalidExprDagTopology)
+        );
+    }
 }
 
 #[test]

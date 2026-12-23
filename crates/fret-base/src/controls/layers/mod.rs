@@ -515,10 +515,11 @@ impl Layers {
         );
         self.swipe_threshold = prop.nonnegative_pixels("swipe-threshold", 48.0).max(1.0);
         self.swipe_enabled = self.at_edge() && prop.bool("swipe", self.kind == ControlKind::Drawer);
-        if self.at_edge() {
-            self.snap_points =
-                SnapPoints::configure(self.snap_points.as_deref(), &prop).map(Box::new);
-        }
+        self.snap_points = if self.swipe_enabled {
+            SnapPoints::configure(self.snap_points.as_deref(), &prop).map(Box::new)
+        } else {
+            None
+        };
     }
 
     pub fn default_value(&self) -> UiValue {

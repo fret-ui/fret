@@ -79,7 +79,8 @@ impl Collection {
     }
 
     pub(super) fn filter_options(&mut self) {
-        self.create.refresh(&self.filter_query, &self.items);
+        self.create
+            .refresh(&self.filter_query, &self.items, &self.selected_items);
         self.remote.ordered_keys = None;
         self.positions.clear();
         let query = self.filter_query.trim();
@@ -101,7 +102,11 @@ impl Collection {
             {
                 visible.push(index);
             }
-            item.set_match(matched);
+            let visible_match = match item.visible_label.as_deref() {
+                Some(label) if label != item.label => self.matcher.match_command(label, &[], query),
+                _ => matched,
+            };
+            item.set_match(visible_match);
         }
         if !self.filter_locally {
             return;
@@ -141,7 +146,7 @@ impl Collection {
 
     fn commit_query(&mut self, query: SmolStr) {
         if self.remote.versioned && !self.blocked() {
-            self.remote.last_settled_highlight_key = self.highlighted_row_key().cloned();
+            self.remote.last_settled_highlight_key = self.cursor_key().cloned();
         }
         self.query_revision = self.query_revision.saturating_add(1);
         self.filter_query = query;

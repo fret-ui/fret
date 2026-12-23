@@ -341,13 +341,6 @@ impl BaseRuntime {
             self.sync_wrapped_trigger(tree, id);
             return;
         };
-        let snap_extent = layers
-            .snap_points
-            .as_ref()
-            .and_then(|_| layers.swipe_extent(tree, content));
-        if let Some(points) = &mut layers.snap_points {
-            points.extent = snap_extent;
-        }
         let surface = self.floating.surface(tree, root, layers.content);
         if layers.at_edge() {
             layers.edge_viewport = edge_viewport(tree, surface);
@@ -640,12 +633,10 @@ impl BaseRuntime {
                         Some(identity) != trigger.and_then(|node| tree.occupant_id(node))
                     }) || layers.anchor_hidden
                         != trigger.is_some_and(|node| !anchor_visible(tree, owner, node)));
-                let snap_extent_changed = layers.snap_points.as_ref().is_some_and(|points| {
-                    layers.content.is_some_and(|content| {
-                        layer_live(tree, content)
-                            && points.extent != layers.swipe_extent(tree, content)
-                    })
-                });
+                let snap_extent_changed = layers.swipe_enabled
+                    && layers.content.is_some_and(|content| {
+                        layer_live(tree, content) && layers.swipe_extent_changed(tree, content)
+                    });
                 let edge_viewport_changed = layers.at_edge()
                     && layers.presented(tree)
                     && layers.edge_viewport != edge_viewport(tree, owner);

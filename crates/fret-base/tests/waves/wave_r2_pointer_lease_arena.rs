@@ -434,6 +434,101 @@ fn rtl_drawer_reverse_over_drag_carries_velocity_and_can_be_regrabbed() {
 }
 
 #[test]
+fn non_swipe_edge_panels_ignore_partial_snap_points() {
+    for control in ["sheet(", "drawer(swipe: false, "] {
+        let body = drawer(
+            r#"side: "bottom", snap_points: [0.4, 1.0], default_snap_point: 0.4"#,
+            "",
+        )
+        .replace("drawer(", control);
+        let scene = Scene::new(&scene_source("", &body), &[]);
+        let panel = scene.node("panel");
+        assert_eq!(scene.tree.state_attr(panel, "data-snap-point"), None);
+        assert_eq!(scene.drawer_offset(), 0.0);
+        assert_eq!(scene.tree.visual_bounds(panel).unwrap().y, 160.0);
+    }
+}
+
+fn resizing_drawer(initial: f64) -> Scene {
+    let body = drawer(
+        r#"side: "bottom", snap_points: [minimum, 1.0], default_snap_point: initial"#,
+        "",
+    )
+    .replace("h: 200px", "h: small ? 100px : 200px");
+    Scene::new(
+        &scene_source(
+            "extern readonly small: Bool
+extern readonly minimum: Number
+extern readonly initial: Number",
+            &body,
+        ),
+        &[
+            ("small", false.into()),
+            ("minimum", UiValue::F64(0.4)),
+            ("initial", UiValue::F64(initial)),
+        ],
+    )
+}
+
+#[test]
+fn drawer_resize_past_the_grab_releases_capture_and_keeps_the_panel_open() {
+    let mut scene = resizing_drawer(1.0);
+    let start = [scene.point("panel")[0], 180.0];
+    let end = [start[0], 300.0];
+    scene.dispatch(DEFAULT, PointerPhase::Down(PRIMARY).at(MOUSE, start));
+    scene.dispatch(DEFAULT, PointerPhase::Move([0.0, 120.0]).at(MOUSE, end));
+    assert_eq!(scene.drawer_offset(), 120.0);
+    assert!(scene.tree.pointer_capture(MOUSE).is_some());
+    scene.set("small", true);
+    assert!(scene.tree.pointer_capture(MOUSE).is_none());
+    scene.dispatch(DEFAULT, PointerPhase::Up(PRIMARY).at(MOUSE, end));
+    assert!(scene.opening("panel").is_some());
+    assert_eq!(scene.drawer_offset(), 0.0);
+    assert_eq!(scene.wake(0), WakeDemand::Parked);
+}
+
+#[test]
+fn drawer_resize_mid_drag_uses_new_dismiss_limit_without_jumping() {
+    let mut scene = resizing_drawer(1.0);
+    let start = scene.point("panel");
+    scene.dispatch(DEFAULT, PointerPhase::Down(PRIMARY).at(MOUSE, start));
+    let point = [start[0], start[1] + 60.0];
+    scene.dispatch(DEFAULT, PointerPhase::Move([0.0, 60.0]).at(MOUSE, point));
+    assert!((scene.drawer_offset() - 60.0).abs() < 0.01);
+    scene.set("small", true);
+    scene.set("minimum", UiValue::F64(0.6));
+    assert!((scene.drawer_offset() - 60.0).abs() < 0.01);
+    let end = [point[0], point[1] + 30.0];
+    scene.dispatch(DEFAULT, PointerPhase::Move([0.0, 30.0]).at(MOUSE, end));
+    assert!((scene.drawer_offset() - 90.0).abs() < 0.01);
+    scene.dispatch(DEFAULT, PointerPhase::Up(PRIMARY).at(MOUSE, end));
+    assert!(scene.opening("panel").is_none());
+    assert!(scene.tree.pointer_capture(MOUSE).is_none());
+}
+
+#[test]
+fn drawer_resize_mid_recovery_retargets_the_spring_before_settling() {
+    let mut scene = resizing_drawer(0.4);
+    let start = [scene.point("panel")[0], 300.0];
+    scene.dispatch(DEFAULT, PointerPhase::Down(PRIMARY).at(MOUSE, start));
+    let end = [start[0], 270.0];
+    scene.dispatch(DEFAULT, PointerPhase::Move([0.0, -30.0]).at(MOUSE, end));
+    scene.dispatch(DEFAULT, PointerPhase::Up(PRIMARY).at(MOUSE, end));
+    let released = scene.drawer_offset();
+    scene.set("small", true);
+    assert_eq!(scene.drawer_offset(), released);
+    scene.advance_to(60, 60);
+    assert!(scene.drawer_offset() < released);
+    scene.set("minimum", UiValue::F64(0.7));
+    scene.advance_to(200, 140);
+    assert!(scene.drawer_offset() < 55.0);
+    scene.advance_to(1200, 1000);
+    assert!((scene.drawer_offset() - 30.0).abs() < 0.01);
+    assert!((scene.tree.visual_bounds(scene.node("panel")).unwrap().y - 290.0).abs() < 0.01);
+    assert_eq!(scene.wake(1200), WakeDemand::Parked);
+}
+
+#[test]
 fn drawer_snap_points_choose_nearest_on_slow_drag_and_next_on_fling() {
     let source = scene_source(
         "",

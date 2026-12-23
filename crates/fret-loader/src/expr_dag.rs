@@ -56,7 +56,7 @@ pub const OP_LIST_LEN: u8 = 0x11;
 pub const OP_IS_VARIANT: u8 = 0x12;
 pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-// Parameter and live-state extension opcodes: 0x14..=0x22
+// Parameter and live-state extension opcodes: 0x14..=0x23
 pub const OP_LOAD_PARAM: u8 = 0x14;
 pub const OP_LOAD_EXTERN: u8 = 0x15;
 pub const OP_LOAD_STATE: u8 = 0x16;
@@ -900,12 +900,23 @@ pub fn verify_single_flat_expr_dag(
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 if role == BundleRole::Mod {
-                    // Mod forbids $view(0); $env(1) permits slots 0..=1 only with HDR grant (forbids pointer_coarse, keyboard_inset_bottom, prefers_reduced_transparency, color_scheme)
+                    // Mods may only read the two HDR slots of $env with a grant.
                     if arg_a == 0 || (arg_a == 1 && (!allow_mod_hdr_headroom || arg_b > 1)) {
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
                 }
-                source_ty_of(opcode, arg_a, arg_b).ok_or(LoadError::InvalidExprDagTopology)?
+                let ty =
+                    source_ty_of(opcode, arg_a, arg_b).ok_or(LoadError::InvalidExprDagTopology)?;
+                if arg_a == 1
+                    && !crate::AuthoringSchema::QUERY_FIELDS.iter().any(|field| {
+                        field.root == crate::QueryRoot::Env
+                            && field.slot == arg_b
+                            && field.type_id == ty
+                    })
+                {
+                    return Err(LoadError::InvalidExprDagTopology);
+                }
+                ty
             }
             OP_LOAD_EXTERN | OP_LOAD_STATE | OP_LOAD_PARAM | OP_LOAD_CONTEXT
             | OP_LOAD_CONTAINER => {

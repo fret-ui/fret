@@ -13,6 +13,7 @@ pub(super) struct OptionItem {
     pub(super) key: RowKey,
     pub(super) value: UiValue,
     pub(super) label: SmolStr,
+    pub(super) visible_label: Option<SmolStr>,
     pub(super) disabled: bool,
     pub(super) matched: FuzzyMatch,
     pub(super) match_graphemes: SmolStr,
@@ -30,6 +31,7 @@ impl PartialEq for OptionItem {
         self.key == other.key
             && self.value == other.value
             && self.label == other.label
+            && self.visible_label == other.visible_label
             && self.disabled == other.disabled
     }
 }
@@ -43,7 +45,7 @@ pub(super) enum OptionChoice {
 impl Collection {
     /// The active logical index, including when its row is outside the retained window.
     pub fn active_index(&self) -> Option<usize> {
-        self.active
+        self.active.filter(|_| self.create.active_seat.is_none())
     }
 
     /// The stable option key at the highlight. Palette entries use [`Self::command_results`].
@@ -53,12 +55,16 @@ impl Collection {
 
     /// The stable typed key at the displayed highlight.
     pub fn highlighted_row_key(&self) -> Option<&RowKey> {
+        Some(&self.items.get(self.active_index()?)?.key)
+    }
+
+    pub(super) fn cursor_key(&self) -> Option<&RowKey> {
         Some(&self.items.get(self.active?)?.key)
     }
 
     /// The typed option key at the highlight.
     pub fn highlighted_value(&self) -> Option<&UiValue> {
-        Some(&self.items.get(self.active?)?.value)
+        Some(&self.items.get(self.active_index()?)?.value)
     }
 
     pub(super) fn range_selection(&self) -> bool {
@@ -67,7 +73,7 @@ impl Collection {
 
     pub(super) fn replace_items(&mut self, items: Vec<OptionItem>) -> Vec<OptionItem> {
         if self.blocked() && self.remote.last_settled_highlight_key.is_none() {
-            self.remote.last_settled_highlight_key = self.highlighted_row_key().cloned();
+            self.remote.last_settled_highlight_key = self.cursor_key().cloned();
         }
         let previous = std::mem::replace(&mut self.items, items);
         self.indices.clear();
@@ -1105,6 +1111,7 @@ impl BaseRuntime {
                     value: key.to_value(),
                     key,
                     label: item.label,
+                    visible_label: None,
                     disabled: item.disabled,
                     matched: FuzzyMatch::default(),
                     match_graphemes: SmolStr::default(),

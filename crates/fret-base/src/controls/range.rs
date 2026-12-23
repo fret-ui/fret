@@ -1850,6 +1850,21 @@ impl Range {
     ) -> Option<(NodeId, UiValue)> {
         let target = self.target(control, target)?;
         let numeric = self.numeric(target, &control.accepted, &editable)?;
+        if let Model::Split(split) = &self.model
+            && matches!(request.action, A::INCREMENT | A::DECREMENT)
+        {
+            let value = numeric.action_value(request.action, None)?;
+            return Some((
+                target.node,
+                split.adjust(
+                    target.node,
+                    control.displayed_value(),
+                    value,
+                    self.step,
+                    true,
+                )?,
+            ));
+        }
         let value = match (request.action, request.numeric) {
             (A::INCREMENT | A::DECREMENT, Some(value)) if value.is_finite() => value,
             _ => numeric.action_value(request.action, request.numeric)?,

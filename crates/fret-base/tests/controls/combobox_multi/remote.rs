@@ -108,7 +108,11 @@ fn metadata(records: &[(&str, &str, bool, &str)]) -> UiValue {
     )
 }
 
-fn mount_tags(mut store: DataStore) -> Fixture {
+fn mount_tags(store: DataStore) -> Fixture {
+    mount_tag_source(store, TAGS)
+}
+
+fn mount_tag_source(mut store: DataStore, source: &str) -> Fixture {
     let catalog = fret_base::builtin_descriptor_catalog().unwrap();
     let descriptor = catalog
         .get("fret-base", "combobox")
@@ -120,7 +124,7 @@ fn mount_tags(mut store: DataStore) -> Fixture {
         "",
         [
             ("fret.toml".to_owned(), manifest.as_bytes().to_vec()),
-            ("main.fret".to_owned(), TAGS.as_bytes().to_vec()),
+            ("main.fret".to_owned(), source.as_bytes().to_vec()),
             (
                 "controls.json".to_owned(),
                 format!("[{descriptor}]").into_bytes(),
@@ -299,6 +303,52 @@ impl Fixture {
         );
         assert_eq!(self.tree.text_content(chip).unwrap().as_str(), label);
         chip
+    }
+}
+
+#[test]
+fn remote_create_excludes_off_page_chip_keys_and_rechecks_metadata() {
+    let source = TAGS
+        .replace(
+            "selected_items: metadata",
+            "creatable: true, selected_items: metadata",
+        )
+        .replace(
+            "for item in page",
+            r#"row(key: "create", w: 140px, h: 24px) as export part create_option {
+                text("") as export part create_label
+            }
+            for item in page"#,
+        );
+    for page in [&["Maple"][..], &[][..]] {
+        let mut store = DataStore::new();
+        for (name, value) in [
+            ("selected", list(&["tag-a"])),
+            ("metadata", metadata(&[("tag-a", "Alder", true, "")])),
+            ("page", candidates(page)),
+            ("batch", UiValue::I64(0)),
+            ("busy", false.into()),
+            ("failed", false.into()),
+        ] {
+            let path = store.path(name);
+            assert!(store.set(path, value));
+        }
+        let mut f = mount_tag_source(store, &source);
+        let create = f.node("create");
+        for (revision, query) in [(1, "TAG-A"), (2, " alder "), (3, "Birch")] {
+            f.query(query);
+            f.batch(revision, page, false, false);
+            assert_eq!(f.tree.is_painted(create), query == "Birch");
+        }
+        f.key(KeyCode::End);
+        f.set_data("metadata", metadata(&[("tag-a", "Birch", true, "")]));
+        f.flush();
+        assert!(!f.tree.is_painted(create));
+        if page.is_empty() {
+            f.key(KeyCode::Enter);
+            let create = f.store.action_interner_mut().intern("tags.create");
+            assert!(f.store.publish_frame(&mut f.tree, []).unwrap().into_actions().all(|action| !matches!(action, UiAction::Trigger { action, .. } if action == create)));
+        }
     }
 }
 

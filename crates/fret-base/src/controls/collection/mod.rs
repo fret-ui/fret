@@ -515,6 +515,7 @@ pub struct Collection {
     deferred_items: Option<(Option<u64>, Vec<OptionItem>)>,
     indices: FxHashMap<RowKey, usize>,
     rows: Vec<Row>,
+    match_styles: std::sync::Mutex<FxHashMap<NodeId, std::sync::Weak<fret_core::text::RichText>>>,
     authored_keys: FxHashMap<NodeId, RowKey>,
     mounted: FxHashMap<usize, Row>,
     row_nodes: FxHashMap<NodeId, usize>,
@@ -608,6 +609,7 @@ impl Collection {
             deferred_items: None,
             indices: FxHashMap::default(),
             rows: Vec::new(),
+            match_styles: Default::default(),
             authored_keys: FxHashMap::default(),
             mounted: FxHashMap::default(),
             row_nodes: FxHashMap::default(),
@@ -683,9 +685,9 @@ impl Collection {
             self.create.configure(
                 prop.opt_bool("creatable"),
                 prop.smol_str("create-label-template"),
-                &self.filter_query,
-                &self.items,
             );
+            self.create
+                .refresh(&self.filter_query, &self.items, &self.selected_items);
         }
         self.multiple = matches!(
             self.kind,

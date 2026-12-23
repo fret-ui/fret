@@ -322,7 +322,7 @@ pub(super) struct ItemMetadata {
 
 #[derive(Debug)]
 pub(super) struct ChipMetadata {
-    label: Option<SmolStr>,
+    pub(super) label: Option<SmolStr>,
     removable: bool,
     pub(super) reason: Option<SmolStr>,
 }
