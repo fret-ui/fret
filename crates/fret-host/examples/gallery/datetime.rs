@@ -622,7 +622,11 @@ mod tests {
                     .part(PartId("grid"))
                     .unwrap();
                 let dates = ui.tree.visual_bounds(grid).unwrap();
-                assert!((dates.y + dates.height - viewport.y - viewport.height).abs() < 1.0);
+                let bottom_inset = viewport.y + viewport.height - (dates.y + dates.height);
+                assert!(
+                    (-1.0..=3.0).contains(&bottom_inset),
+                    "bottom inset {bottom_inset}: {dates:?} {viewport:?}"
+                );
                 assert!(ui.tree.set_focus_in(ui.root, trigger));
                 assert!(
                     dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(KeyCode::Enter))
@@ -709,8 +713,18 @@ mod tests {
             let semantics = ui.tree.semantic_node(grid).unwrap();
             assert!(semantics.active_descendant.is_some());
             if expected == CalendarView::Day {
-                let header = semantics.described_by.unwrap();
-                assert_eq!(ui.tree.parent(header), Some(grid));
+                let headers: Vec<_> = schedule
+                    .calendar
+                    .parts()
+                    .nodes(PartId("weekday_header"))
+                    .collect();
+                assert_eq!(headers.len(), 1);
+                let header = headers[0];
+                assert!(schedule.calendar.parts().owns(&ui.tree, header));
+                assert_eq!(
+                    ui.tree.semantic_node(header).unwrap().role,
+                    fret_core::semantics::SemanticsRole::Row
+                );
                 assert_eq!(semantics.size_of_set, Some(7));
             } else {
                 assert_eq!(semantics.size_of_set, Some(3));

@@ -108,13 +108,13 @@ export component DatePicker(
             on dismiss => emit self::dismiss()
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, .fit, 920dp),
+                h: clamp(0dp, 1fr, 920dp),
                 pad: 2px,
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when 100vh < 944dp { h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)) }
+                when 100vh < 944dp { h: clamp(0dp, 1fr, max(0dp, 100vh - 24dp)) }
                 row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
                     as export part presets: Skin<Paint> {
                     slot presets
