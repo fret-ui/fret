@@ -348,7 +348,6 @@ fn main() {
         "use super::sprite_bundle::{self, SpriteBundle, encode_png};",
     );
     phantom.truncate_before("#[cfg(test)]\nmod tests {");
-    phantom.replace(", PointerPhase", "");
     let mut kingdoms = game_state(
         "three_kingdoms_menu/state.rs",
         "three_kingdoms_menu",
