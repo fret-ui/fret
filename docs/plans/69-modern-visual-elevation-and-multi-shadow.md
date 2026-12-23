@@ -1,6 +1,6 @@
 # Plan 69: Modern Visual Elevation, Multi-Layer `box_shadow`, and Per-Item Toast Tones
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Goal**: Elevate `@fret_ui/app` from flat wireframe geometry to modern shadcn/ui New York / Linear / Apple visual craft by unlocking multi-layer `box_shadow` lists in `@fret(1)` (backed directly by the existing `SmallVec<[BoxShadow; 2]>` GPU/CPU renderer), projecting reactive per-item `ToastViewport` tones (`slot_tones`), eliminating flat/harsh control chrome (`OptionSkin`, `CalendarNavSkin`, `DatePicker`, `AppSidebar`), and validating on real RTX 4090 GPU captures across Light, Dark, High-Contrast, and RTL.
 
 ---
