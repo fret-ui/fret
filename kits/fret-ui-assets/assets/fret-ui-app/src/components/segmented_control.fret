@@ -37,11 +37,15 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
         when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
     }
     when .checked && !.pressed && !.disabled {
-        bg: $AppTokens.surface.raised
+        bg: $AppTokens.surface.elevated
         color: $AppTokens.text.primary
-        border_color: $AppTokens.border.subtle
-        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
-        when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.75) }
+        when !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) { z_index: -1 }
+        when .reduced_motion {
+            bg: $AppTokens.surface.raised
+            border_color: $AppTokens.border.subtle
+            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+            when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.75) }
+        }
         when $AppTokens.contrast.high || .high_contrast {
             bg: $AppTokens.accent.primary
             color: $AppTokens.text.on_accent
@@ -87,16 +91,31 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
     }
 }
 
-// Move the pill's inset highlight with the selection without adding an underline.
-skin SelectionMark {
-    size: 100%
+skin SegmentSelectionSkin(invalid: Bool) {
+    w: 100% + 2 * $AppDensityTokens.control.pad_x + 2px
+    h: 100% + 2 * $AppDensityTokens.control.pad_y + 2px
     anchor: .center
     display: .none
     hit: .none
     a11y: .decorative
-    radius: $AppTokens.radius.xs
-    box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.rim.highlight }
-    when .checked && !.disabled { display: .auto }
+    radius: max(0dp, $AppTokens.radius.md - $AppDensityTokens.control.tray_pad)
+    border: { width: 1px, color: #00000000 }
+    when .checked && !.disabled {
+        display: .auto
+        when !.pressed && !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
+            bg: $AppTokens.surface.raised
+            border_color: $AppTokens.border.subtle
+            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+            when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.75) }
+            when invalid || .invalid || .focus_visible {
+                bg_clip: .padding_box
+                border_color: #00000000
+            }
+            when .focus_visible {
+                box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
+            }
+        }
+    }
 }
 
 export component SegmentedControl(
@@ -111,6 +130,7 @@ export component SegmentedControl(
 ) wraps headless::RadioGroup {
     event change(RowKey)
     let minimum = app_target($env.pointer_coarse, 0dp)
+    let contrast = $AppTokens.contrast.high || $env.prefers_high_contrast
     row(
         w: equal_width ? 100% : clamp(0dp, .fit, 100%),
         wrap: true,
@@ -145,24 +165,28 @@ export component SegmentedControl(
                     w: clamp(minimum, 1fr, .unbounded)
                     self_align_y: .stretch
                 }
-                text(item.label, overflow_wrap: .anywhere, selectable: false)
                 if !item.disabled {
-                    if $AppTokens.contrast.high || $env.prefers_high_contrast {
-                        frame(key: "segment_selection", skin: SelectionMark)
-                            @visual_from(&seg, .checked, .disabled, .pressed) {
-                            when .checked { box_shadow: null }
-                        }
-                    } else {
-                        frame(key: "segment_selection", skin: SelectionMark)
-                            @visual_from(&seg, .checked, .disabled)
-                            @flip(
-                                key: "selection",
-                                duration: 160ms,
-                                curve: .ease_out,
-                                mode: .redraw,
-                            )
-                    }
+                    frame(
+                        key: "segment_selection",
+                        skin: SegmentSelectionSkin(invalid: aria_invalid),
+                    )
+                        @visual_from(
+                            &seg,
+                            .checked,
+                            .disabled,
+                            .pressed,
+                            .hover,
+                            .focus_visible,
+                            .invalid,
+                        )
+                        @flip(
+                            key: "selection",
+                            duration: contrast || $env.prefers_reduced_motion ? 0ms : 160ms,
+                            curve: .spring(105ms, 1.0),
+                            mode: .redraw,
+                        )
                 }
+                text(item.label, overflow_wrap: .anywhere, selectable: false)
             }
         }
     }

@@ -634,6 +634,228 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
     }
 }
 
+const SELECTION_PILLS: &str = r#"@fret(1)
+import { AppTokens, SegmentedControl, Tabs, THEME } from "@fret_ui/app"
+extern readonly selected: RowKey? = "selection"
+export component Scene() {
+    col(size: 100%, pad: 10dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: THEME) {
+        SegmentedControl(selected: selected, items: [
+            { id: 1u64, label: "List" },
+            { id: 2u64, label: "Compact cards" },
+            { id: 3u64, label: "Grid" },
+        ])
+        Tabs(w: 224dp, orientation: .AXIS, selected: selected, items: [
+            { id: 1u64, label: "Inbox" },
+            { id: 2u64, label: "Account settings", closable: true, dirty: true },
+            { id: 3u64, label: "Drafts" },
+            { id: 4u64, label: "Archive" },
+        ])
+    }
+}
+"#;
+
+const PILL_KEYS: [&str; 2] = ["segment_selection", "tab_selection"];
+
+fn selection_pill(ui: &FretTester, key: &str) -> NodeId {
+    let mut visible = ui
+        .tree
+        .node_ids()
+        .filter(|&node| ui.tree.key(node) == Some(key) && ui.tree.is_painted(node));
+    let first = visible.next().expect(key);
+    assert!(visible.next().is_none(), "multiple visible {key} nodes");
+    first
+}
+
+#[track_caller]
+fn assert_pill_rect(actual: fret_render::Rect, expected: fret_render::Rect) {
+    for (channel, (value, target)) in [actual.x, actual.y, actual.width, actual.height]
+        .into_iter()
+        .zip([expected.x, expected.y, expected.width, expected.height])
+        .enumerate()
+    {
+        assert!(
+            (value - target).abs() < 0.75,
+            "channel {channel}: {actual:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_directions() {
+    use crate::craft_harness::{SceneBuilder, capture_fixture, required_text};
+    use fret_core::{WakeDemand, layout::Direction};
+
+    for (axis, orientation) in [(0, "Horizontal"), (1, "Vertical")] {
+        for (theme, direction) in [("light", Direction::Ltr), ("dark", Direction::Rtl)] {
+            let mut store = DataStore::new();
+            let selected = store.path("selection");
+            assert!(store.set(selected, 1u64.into()));
+            let source = SELECTION_PILLS
+                .replace("AXIS", orientation)
+                .replace("THEME", theme);
+            let mut ui = SceneBuilder::new(&source, [284, 220])
+                .store(store)
+                .direction(direction)
+                .reduced_motion(false)
+                .mount();
+            let strip = keyed(&ui, "tabs_list");
+            let limit = ui.tree.scroll_limit(strip)[axis];
+            assert!(limit.abs() > 18.0, "{orientation} {direction:?}");
+            let scroll = |ui: &mut FretTester, distance: f32| {
+                let mut offset = [0.0; 2];
+                offset[axis] = distance.copysign(limit);
+                assert!(ui.tree.set_scroll_offset(strip, offset));
+                ui.pump(Duration::ZERO).unwrap();
+            };
+            scroll(&mut ui, 8.0);
+            let initial = PILL_KEYS.map(|key| selection_pill(&ui, key));
+            let owners = initial.map(|node| ui.tree.parent(node).unwrap());
+            let paint = |ui: &FretTester, node| ui.tree.paint_bounds(node).unwrap();
+            let before = initial.map(|node| paint(&ui, node));
+            let label = required_text(&ui, "Compact cards");
+            let label_before = paint(&ui, label);
+            let owner_before_scroll = paint(&ui, owners[1]);
+            for (pill, owner) in before.into_iter().zip(owners) {
+                assert_pill_rect(pill, paint(&ui, owner));
+            }
+
+            assert!(ui.store.set(selected, 2u64.into()));
+            assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
+            let incoming = PILL_KEYS.map(|key| selection_pill(&ui, key));
+            let targets = incoming.map(|node| ui.tree.bounds(node).unwrap());
+            assert_ne!(targets[0].width, before[0].width);
+            assert_eq!(targets[0].x < before[0].x, direction == Direction::Rtl);
+            for (index, pill) in incoming.into_iter().enumerate() {
+                assert!(ui.tree.flip_state(pill).is_some());
+                assert_pill_rect(paint(&ui, pill), before[index]);
+                let style = ui.tree.style(pill).unwrap();
+                let palette = registry_palette("app", theme);
+                assert_eq!(style.background, palette("$surface.raised"));
+                assert_eq!(style.border_color, palette("$border.subtle"));
+                assert!(
+                    style
+                        .decoration
+                        .unwrap()
+                        .shadows
+                        .iter()
+                        .any(|shadow| !shadow.inset && shadow.blur > 0.0)
+                );
+            }
+
+            ui.pump(Duration::from_millis(24)).unwrap();
+            let middle = incoming.map(|node| paint(&ui, node));
+            assert_ne!(middle, before);
+            assert_pill_rect(paint(&ui, label), label_before);
+            scroll(&mut ui, 16.0);
+            let owner_after_scroll = paint(&ui, owners[1]);
+            assert_pill_rect(paint(&ui, incoming[0]), middle[0]);
+            assert_pill_rect(
+                paint(&ui, incoming[1]),
+                middle[1].translated([
+                    owner_after_scroll.x - owner_before_scroll.x,
+                    owner_after_scroll.y - owner_before_scroll.y,
+                ]),
+            );
+            capture_fixture(
+                &mut ui,
+                &format!("p66-{theme}-{orientation}-mid-flight.png"),
+            );
+
+            for (next, elapsed) in [(1u64, 16), (3, 16), (2, 240)] {
+                let live = PILL_KEYS.map(|key| paint(&ui, selection_pill(&ui, key)));
+                assert!(ui.store.set(selected, next.into()));
+                assert!(ui.pump(Duration::ZERO).unwrap().motion_busy);
+                for (key, prior) in PILL_KEYS.into_iter().zip(live) {
+                    let pill = selection_pill(&ui, key);
+                    let current = paint(&ui, pill);
+                    assert!(
+                        [
+                            current.x - prior.x,
+                            current.y - prior.y,
+                            current.width - prior.width,
+                            current.height - prior.height
+                        ]
+                        .into_iter()
+                        .all(|delta| delta.abs() < 1.5),
+                        "{theme}/{orientation}/{key}/{next}: {current:?} vs {prior:?}; state {:?}",
+                        ui.tree.flip_state(pill)
+                    );
+                }
+                ui.pump(Duration::from_millis(elapsed)).unwrap();
+            }
+            for key in PILL_KEYS {
+                let pill = selection_pill(&ui, key);
+                assert!(ui.tree.flip_state(pill).is_none());
+                assert_pill_rect(paint(&ui, pill), paint(&ui, ui.tree.parent(pill).unwrap()));
+            }
+            assert!(ui.tree.is_painted(keyed(&ui, "tab_dirty")));
+            assert!(ui.tree.is_painted(keyed(&ui, "tab_close")));
+            let marker = keyed(&ui, "tabs_indicator");
+            assert_eq!(ui.tree.shared_element_key(marker), None);
+            assert_eq!(ui.tree.flip_state(marker), None);
+            ui.tree.admit_anim_frame_requests(ui.root());
+            assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+        }
+    }
+}
+
+#[test]
+fn segmented_tabs_and_segments_snap_for_high_contrast_or_reduced_motion() {
+    use crate::craft_harness::{SceneBuilder, capture_fixture};
+    use fret_core::WakeDemand;
+
+    for (theme, contrast, reduced) in [
+        ("light", true, false),
+        ("high_contrast", false, false),
+        ("dark", false, true),
+    ] {
+        let mut store = DataStore::new();
+        let selected = store.path("selection");
+        assert!(store.set(selected, 1u64.into()));
+        let source = SELECTION_PILLS
+            .replace("AXIS", "Horizontal")
+            .replace("THEME", theme);
+        let mut ui = SceneBuilder::new(&source, [284, 220])
+            .high_contrast(contrast)
+            .reduced_motion(reduced)
+            .store(store)
+            .mount();
+        let palette_theme = theme.replace('_', "-");
+        let palette = registry_palette("app", &palette_theme);
+        assert!(ui.store.set(selected, 2u64.into()));
+        assert!(!ui.pump(Duration::ZERO).unwrap().motion_busy);
+        for key in PILL_KEYS {
+            let pill = selection_pill(&ui, key);
+            let owner = ui.tree.parent(pill).unwrap();
+            assert_eq!(ui.tree.flip_state(pill), None);
+            assert_pill_rect(
+                ui.tree.paint_bounds(pill).unwrap(),
+                ui.tree.paint_bounds(owner).unwrap(),
+            );
+            let style = ui.tree.style(owner).unwrap();
+            assert_eq!(
+                style.background,
+                palette(if reduced {
+                    "$surface.raised"
+                } else {
+                    "$accent.primary"
+                })
+            );
+            assert_eq!(
+                style.text_color,
+                palette(if reduced {
+                    "$text.primary"
+                } else {
+                    "$text.on-accent"
+                })
+            );
+        }
+        ui.tree.admit_anim_frame_requests(ui.root());
+        assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+        capture_fixture(&mut ui, &format!("p66-{theme}-snap.png"));
+    }
+}
+
 #[test]
 fn command_palette_shows_empty_state_only_when_the_query_has_no_matches() {
     let mut store = DataStore::new();

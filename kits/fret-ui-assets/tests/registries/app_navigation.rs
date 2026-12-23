@@ -737,9 +737,19 @@ export component Fixture() {{
             [tab_1, tab_2, seg_1, seg_2].map(|id| ui.tree.bounds(id).unwrap().width);
 
         // Verify calm resting selected styling (no heavy solid-black double-bordered pill in light/dark).
+        let surface_style = |ui: &FretTester, node| {
+            ["tab_selection", "segment_selection"]
+                .into_iter()
+                .find_map(|key| ui.tree.find_by_key(node, key))
+                .filter(|&pill| ui.tree.is_painted(pill))
+                .and_then(|pill| ui.tree.style(pill))
+                .filter(|style| style.background.a > 0.0)
+                .unwrap_or_else(|| ui.tree.style(node).unwrap())
+        };
         for (name, selected, unselected) in [("tabs", tab_1, tab_2), ("segments", seg_1, seg_2)] {
-            let sel_style = ui.tree.style(selected).unwrap();
-            let unsel_style = ui.tree.style(unselected).unwrap();
+            let sel_text_style = ui.tree.style(selected).unwrap();
+            let sel_style = surface_style(&ui, selected);
+            let unsel_style = surface_style(&ui, unselected);
             assert_eq!(sel_style.border_width, 1.0, "{theme_name}/{name}");
             assert_eq!(unsel_style.border_width, 1.0, "{theme_name}/{name}");
             assert_eq!(
@@ -759,7 +769,7 @@ export component Fixture() {{
                 "{theme_name}/{name} selection must differ from tray"
             );
             assert!(
-                color_contrast(sel_style.text_color, sel_bg) >= min_text_contrast,
+                color_contrast(sel_text_style.text_color, sel_bg) >= min_text_contrast,
                 "{theme_name}/{name} selected text contrast"
             );
             assert!(
@@ -774,7 +784,7 @@ export component Fixture() {{
                     "{theme_name}/{name}"
                 );
                 assert_eq!(
-                    sel_style.text_color,
+                    sel_text_style.text_color,
                     palette("$text.on-accent"),
                     "{theme_name}/{name}"
                 );
@@ -785,7 +795,7 @@ export component Fixture() {{
                     "{theme_name}/{name}"
                 );
                 assert_eq!(
-                    sel_style.text_color,
+                    sel_text_style.text_color,
                     palette("$text.primary"),
                     "{theme_name}/{name}"
                 );
@@ -804,7 +814,8 @@ export component Fixture() {{
                 ui.hover(&Finder::Id(target), true).unwrap();
                 ui.pump(Duration::ZERO).unwrap();
                 let hov = ui.tree.style(target).unwrap();
-                let hov_bg = composite_over(hov.background, tray_bg);
+                let hov_surface = surface_style(&ui, target);
+                let hov_bg = composite_over(hov_surface.background, tray_bg);
                 assert!(
                     color_contrast(hov.text_color, hov_bg) >= min_text_contrast,
                     "{theme_name}/{name}/{state_label} hover contrast"
@@ -817,7 +828,8 @@ export component Fixture() {{
                 ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, pt));
                 ui.pump(Duration::ZERO).unwrap();
                 let pr = ui.tree.style(target).unwrap();
-                let pr_bg = composite_over(pr.background, tray_bg);
+                let pr_surface = surface_style(&ui, target);
+                let pr_bg = composite_over(pr_surface.background, tray_bg);
                 assert!(
                     color_contrast(pr.text_color, pr_bg) >= min_text_contrast,
                     "{theme_name}/{name}/{state_label} pressed contrast"
@@ -834,7 +846,7 @@ export component Fixture() {{
             .tree
             .find_by_key(ui.root(), "tab_dirty")
             .expect("selected tab dirty indicator");
-        let tab_1_bg = composite_over(ui.tree.style(tab_1).unwrap().background, tray_bg);
+        let tab_1_bg = composite_over(surface_style(&ui, tab_1).background, tray_bg);
         let dirty_contrast = contrast_over(ui.tree.style(dirty_dot).unwrap().background, tab_1_bg);
         assert!(
             dirty_contrast >= 3.0,

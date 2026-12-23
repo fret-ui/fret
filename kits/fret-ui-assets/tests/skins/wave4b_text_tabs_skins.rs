@@ -522,11 +522,19 @@ fn tabs_render_exactly_one_selection_treatment() {
                 r#"Tabs({variant} selected: 1u64, items: [{{ id: 1u64, label: "Document", closable: true, dirty: true }}])"#
             );
             let ui = mount(theme, "", &body, 300.0);
-            let tab = ui.tree.style(keyed(&ui, "tab")).unwrap();
+            let tab_node = keyed(&ui, "tab");
+            let tab = ui.tree.style(tab_node).unwrap();
+            let tab_surface = ui
+                .tree
+                .find_by_key(tab_node, "tab_selection")
+                .filter(|&pill| ui.tree.is_painted(pill))
+                .and_then(|pill| ui.tree.style(pill))
+                .filter(|style| style.background.a > 0.)
+                .unwrap_or_else(|| tab.clone());
             let strip = ui.tree.style(keyed(&ui, "tabs_list")).unwrap();
             let marker = keyed(&ui, "tabs_indicator");
             assert_eq!(strip.background.a == 0., underline);
-            assert_eq!(tab.background.a == 0., underline);
+            assert_eq!(tab_surface.background.a == 0., underline);
             assert_eq!(
                 ui.tree.style(marker).unwrap().opacity,
                 if underline { 1. } else { 0. }

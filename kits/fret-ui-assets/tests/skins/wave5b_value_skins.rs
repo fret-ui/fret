@@ -248,12 +248,20 @@ Toggle(label: "Unchecked toggle", checked: false)
             "{palette}"
         );
 
+        let surface_style = |ui: &FretTester, id| {
+            ui.tree
+                .find_by_key(id, "segment_selection")
+                .filter(|&pill| ui.tree.is_painted(pill))
+                .and_then(|pill| ui.tree.style(pill))
+                .filter(|style| style.background.a > 0.0)
+                .unwrap_or_else(|| style(ui, id))
+        };
         for id in [selected_id, checked_id] {
-            let resting = style(&ui, id);
+            let resting = surface_style(&ui, id);
             hover(&mut ui, id);
-            let hovered = style(&ui, id);
+            let hovered = surface_style(&ui, id);
             let point = press(&mut ui, id);
-            let pressed = style(&ui, id);
+            let pressed = surface_style(&ui, id);
             assert_ne!(resting.background, hovered.background, "{palette}/{id:?}");
             assert_ne!(hovered.background, pressed.background, "{palette}/{id:?}");
             for state in [resting, hovered, pressed] {

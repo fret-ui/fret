@@ -111,6 +111,29 @@ fn positive_bounds(bounds: Rect) -> bool {
     bounds.width > 0.0 && bounds.height > 0.0 && rect_sample(bounds).into_iter().all(f32::is_finite)
 }
 
+fn shared_spring_velocity(
+    spec: TransitionSpec,
+    from: [f32; 4],
+    target: [f32; 4],
+    velocity: [f32; 4],
+) -> [f32; 4] {
+    let Curve::Spring { response, damping } = spec.curve else {
+        return velocity;
+    };
+    if damping < 1.0 {
+        return velocity;
+    }
+    let damping = f64::from(damping);
+    let frequency = std::f64::consts::TAU / f64::from(response).max(0.0001);
+    let fast_decay = frequency * (damping + (damping * damping - 1.0).sqrt());
+    // Preserve the live rectangle. Carry as much of the incoming velocity as
+    // the new target permits without drifting away or crossing it.
+    std::array::from_fn(|axis| {
+        let limit = (f64::from(target[axis]) - f64::from(from[axis])) * fast_decay;
+        f64::from(velocity[axis]).clamp(limit.min(0.0), limit.max(0.0)) as f32
+    })
+}
+
 fn map_axis_aligned_rect(affine: Affine2d, rect: Rect) -> Option<Rect> {
     let [a, _, _, d, e, f] = affine.to_cols_array();
     let (x, width) = if a >= 0.0 {
@@ -274,7 +297,12 @@ impl PaintFlip {
 
     /// Projects the measured box in paint space, using the same scale policy as layout FLIP.
     pub fn publish(&mut self, tree: &mut UiTree, id: NodeId, layout: Rect) {
-        if tree.reduced_motion() || tree.motion.flips.specs.contains_key(&id) {
+        if tree.motion.flips.specs.contains_key(&id) {
+            self.settle();
+            tree.set_paint_transform(id, None);
+            return;
+        }
+        if tree.reduced_motion() {
             self.settle();
         }
         let transform = self
@@ -1147,6 +1175,8 @@ impl UiTree {
             .and_then(|(from_rect, velocity)| {
                 let from = rect_sample(from_rect);
                 let target = rect_sample(bounds);
+                let velocity =
+                    velocity.map(|velocity| shared_spring_velocity(spec, from, target, velocity));
                 // Every channel of a layout rectangle uses the pixel convergence tolerance.
                 CurveTrack::segment(MotionProperty::TranslateX, spec, from, target, velocity)
             });

@@ -39,7 +39,6 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     )
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
-    gap: $AppTokens.space.xs
     radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs)
     border: { width: 1px, color: #00000000 }
     text_style: $AppTokens.font.body
@@ -57,10 +56,17 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
             border_color: $AppTokens.accent.selection_mark
         }
         when .selected && !.pressed {
-            bg: $AppTokens.surface.raised
-            border_color: $AppTokens.border.subtle
+            when .disabled || .reduced_motion {
+                bg: $AppTokens.surface.raised
+                border_color: $AppTokens.border.subtle
+            }
             when !.disabled {
-                box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+                when !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
+                    z_index: -1
+                }
+                when .reduced_motion {
+                    box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+                }
                 when $AppTokens.contrast.high || .high_contrast {
                     bg: $AppTokens.accent.primary
                     color: $AppTokens.text.on_accent
@@ -88,6 +94,30 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     }
     ...FocusSkin
     when .focus_visible && !.disabled && !.pressed { box_shadow: null }
+}
+
+skin TabSelectionSkin {
+    w: 100% + 2 * $AppDensityTokens.control.pad_x + 2px
+    h: 100% + 2 * $AppDensityTokens.control.pad_y + 2px
+    anchor: .center
+    display: .none
+    a11y: .decorative
+    hit: .none
+    radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs)
+    border: { width: 1px, color: #00000000 }
+    when .selected && !.disabled {
+        display: .auto
+        when !.pressed && !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
+            bg: $AppTokens.surface.raised
+            border_color: $AppTokens.border.subtle
+            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+            when .focus_visible {
+                bg_clip: .padding_box
+                border_color: #00000000
+                box_shadow: null
+            }
+        }
+    }
 }
 
 export component Tabs(
@@ -179,7 +209,7 @@ export component Tabs(
                     ) {
                         slot tabs {
                             for tab in items key tab.id {
-                                row &tab_row(
+                                stack &tab_row(
                                     key: "tab",
                                     w: vertical ? (
                                         $env.pointer_coarse ? clamp(
@@ -198,80 +228,109 @@ export component Tabs(
                                     hit: .opaque,
                                     a11y_label: tab.label,
                                 ) as export part tab: Skin<Paint, Typography> {
-                                    text(tab.label, key: "tab_label", selectable: false)
-                                    if tab.dirty {
-                                        frame(
-                                            key: "tab_dirty",
-                                            size: 6dp,
-                                            radius: $AppTokens.radius.pill,
-                                            bg: $AppTokens.accent.selection_mark,
-                                            item_key: tab.id,
-                                            hit: .none,
-                                            a11y: .decorative,
-                                        )
-                                            as export part dirty_indicator: Skin<Paint>
-                                            @visual_from(&tab_row, .selected, .pressed, .disabled) {
-                                            when .selected && !.pressed && !.disabled {
-                                                bg: contrast && !underline ? $AppTokens.text.on_accent : $AppTokens.accent.selection_mark
-                                            }
-                                            when .disabled { bg: $AppTokens.text.disabled }
-                                        }
+                                    if !underline && !tab.disabled {
+                                        frame(key: "tab_selection", skin: TabSelectionSkin)
+                                            @visual_from(
+                                                &tab_row,
+                                                .selected,
+                                                .disabled,
+                                                .pressed,
+                                                .focus_visible,
+                                            )
+                                            @flip(
+                                                key: "tab_selection",
+                                                duration: contrast || $env.prefers_reduced_motion ? 0ms : 160ms,
+                                                curve: .spring(105ms, 1.0),
+                                                mode: .redraw,
+                                            )
                                     }
-                                    if tab.closable {
-                                        frame &close_button(
-                                            key: "tab_close",
-                                            skin: SolidFocusSkin,
-                                            disabled: tab.disabled,
-                                            size: $env.pointer_coarse ? 28dp : 18dp,
-                                            hit_slop: $env.pointer_coarse ? 8dp : 3dp,
-                                            radius: $AppTokens.radius.xs,
-                                            color: $AppTokens.text.muted,
-                                            item_key: tab.id,
-                                            a11y_label: close_prefix == null ? t(
-                                                "fret-ui-app-close-tab",
-                                                args: { label: tab.label },
-                                            ) : f"{close_prefix ?? ""} {tab.label}",
-                                        )
-                                            as export part close: Skin<Paint>
-                                            @visual_from(&tab_row, .selected) {
-                                            // A selected high-contrast tab uses the accent surface.
-                                            when contrast && !underline && .selected && !.hover && !.pressed && !.disabled {
-                                                color: $AppTokens.text.on_accent
-                                            }
-                                            when contrast && !underline && .selected && .focus_visible && !.disabled {
-                                                outline: {
-                                                    width: 2px,
-                                                    color: $AppTokens.text.on_accent,
-                                                }
-                                            }
-                                            when .hover && !.disabled {
-                                                bg: $AppTokens.surface.hover;
-                                                color: $AppTokens.text.primary
-                                            }
-                                            when .pressed && !.disabled {
-                                                bg: $AppTokens.surface.pressed
-                                                color: $AppTokens.text.primary
-                                            }
-                                            icon(
-                                                $Icons.close,
-                                                key: "close_icon",
-                                                size: 12dp,
-                                                anchor: .center,
+                                    row(
+                                        anchor: .center,
+                                        align_y: .center,
+                                        gap: $AppTokens.space.xs,
+                                    ) {
+                                        text(tab.label, key: "tab_label", selectable: false)
+                                        if tab.dirty {
+                                            frame(
+                                                key: "tab_dirty",
+                                                size: 6dp,
+                                                radius: $AppTokens.radius.pill,
+                                                bg: $AppTokens.accent.selection_mark,
+                                                item_key: tab.id,
+                                                hit: .none,
                                                 a11y: .decorative,
                                             )
+                                                as export part dirty_indicator: Skin<Paint>
                                                 @visual_from(
-                                                    &close_button,
-                                                    .hover,
+                                                    &tab_row,
+                                                    .selected,
                                                     .pressed,
                                                     .disabled,
                                                 ) {
-                                                when (.hover || .pressed) && !.disabled {
-                                                    color: $AppTokens.text.primary
+                                                when .selected && !.pressed && !.disabled {
+                                                    bg: contrast && !underline ? $AppTokens.text.on_accent : $AppTokens.accent.selection_mark
                                                 }
-                                                when .disabled { color: $AppTokens.text.disabled }
+                                                when .disabled { bg: $AppTokens.text.disabled }
                                             }
                                         }
+                                        if tab.closable {
+                                            frame &close_button(
+                                                key: "tab_close",
+                                                skin: SolidFocusSkin,
+                                                disabled: tab.disabled,
+                                                size: $env.pointer_coarse ? 28dp : 18dp,
+                                                hit_slop: $env.pointer_coarse ? 8dp : 3dp,
+                                                radius: $AppTokens.radius.xs,
+                                                color: $AppTokens.text.muted,
+                                                item_key: tab.id,
+                                                a11y_label: close_prefix == null ? t(
+                                                    "fret-ui-app-close-tab",
+                                                    args: { label: tab.label },
+                                                ) : f"{close_prefix ?? ""} {tab.label}",
+                                            )
+                                                as export part close: Skin<Paint>
+                                                @visual_from(&tab_row, .selected) {
+                                                // A selected high-contrast tab uses the accent surface.
+                                                when contrast && !underline && .selected && !.hover && !.pressed && !.disabled {
+                                                    color: $AppTokens.text.on_accent
+                                                }
+                                                when contrast && !underline && .selected && .focus_visible && !.disabled {
+                                                    outline: {
+                                                        width: 2px,
+                                                        color: $AppTokens.text.on_accent,
+                                                    }
+                                                }
+                                                when .hover && !.disabled {
+                                                    bg: $AppTokens.surface.hover;
+                                                    color: $AppTokens.text.primary
+                                                }
+                                                when .pressed && !.disabled {
+                                                    bg: $AppTokens.surface.pressed
+                                                    color: $AppTokens.text.primary
+                                                }
+                                                icon(
+                                                    $Icons.close,
+                                                    key: "close_icon",
+                                                    size: 12dp,
+                                                    anchor: .center,
+                                                    a11y: .decorative,
+                                                )
+                                                    @visual_from(
+                                                        &close_button,
+                                                        .hover,
+                                                        .pressed,
+                                                        .disabled,
+                                                    ) {
+                                                    when (.hover || .pressed) && !.disabled {
+                                                        color: $AppTokens.text.primary
+                                                    }
+                                                    when .disabled {
+                                                        color: $AppTokens.text.disabled
+                                                    }
+                                                }
+                                            }
 
+                                        }
                                     }
                                 }
                             }

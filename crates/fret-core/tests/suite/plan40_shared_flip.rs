@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use allocation_counter::measure;
 use fret_core::{
     ActionId, EventKind, FlipMode, NodeId, NodeKind, NodeStyle, SharedElementKey, Transform2d,
     UiAction, UiTree, WakeDemand,
-    behaviors::{Curve, TransitionSpec},
+    behaviors::{Curve, PaintFlip, TransitionSpec},
     layout::{Display, LayoutPass, Length, Overflow, Position, RootSizing, ViewportMetrics},
     semantics::{SemanticsFlags, SemanticsNode},
     tree::PanelPresence,
@@ -14,6 +16,13 @@ const PARENT_CARD: SharedElementKey = SharedElementKey::from_str_hash("card.cont
 const LINEAR: TransitionSpec = TransitionSpec {
     duration: 1.0,
     curve: Curve::Linear,
+};
+const PILL_SPRING: TransitionSpec = TransitionSpec {
+    duration: 0.16,
+    curve: Curve::Spring {
+        response: 0.105,
+        damping: 1.0,
+    },
 };
 const TRANSITION_END: ActionId = ActionId(40);
 
@@ -452,6 +461,98 @@ fn warmed_shared_flight_ticks_and_layout_reuse_allocate_nothing() {
     });
     assert_eq!(stats.count_total, 0, "{stats:?}");
     assert_eq!(tree.flip_state(arrived), None);
+}
+
+#[test]
+fn a_measured_indicator_yields_its_paint_to_declarative_flip() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let start = Rect::new(20.0, 30.0, 55.0, 20.0);
+    let end = Rect::new(140.0, 30.0, 100.0, 20.0);
+    let pill = box_at(&mut tree, root, start);
+    tree.layout(pass());
+
+    let mut indicator = PaintFlip::default();
+    indicator.update(start, None);
+    indicator.update(end, Some(LINEAR));
+    indicator.advance(Duration::from_millis(80));
+    indicator.publish(&mut tree, pill, start);
+    assert!(indicator.running());
+    assert_ne!(tree.paint_bounds(pill), Some(start));
+
+    tree.set_shared_element_transition(pill, TAB_PILL, PILL_SPRING, FlipMode::Redraw);
+    place(&mut tree, pill, end);
+    tree.layout(pass());
+    assert!(tree.flip_state(pill).is_some());
+    for _ in 0..32 {
+        indicator.publish(&mut tree, pill, start);
+        assert!(!indicator.running());
+        assert_rect(
+            tree.paint_bounds(pill).unwrap(),
+            tree.visual_bounds(pill).unwrap(),
+        );
+        let _ = tree.tick_animations(0.008);
+    }
+    assert_rect(tree.paint_bounds(pill).unwrap(), end);
+    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+}
+
+#[test]
+fn shared_pill_retargets_live_width_and_position_with_allocation_free_frames() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let boxes = [
+        Rect::new(15.0, 20.0, 32.0, 16.0),
+        Rect::new(60.0, 20.0, 150.0, 16.0),
+        Rect::new(220.0, 20.0, 66.0, 16.0),
+    ];
+    let pills = boxes.map(|rect| box_at(&mut tree, root, rect));
+    for (index, pill) in pills.into_iter().enumerate() {
+        if index != 0 {
+            set_display(&mut tree, pill, Display::None);
+        }
+        tree.set_shared_element_transition(pill, TAB_PILL, PILL_SPRING, FlipMode::Redraw);
+    }
+    tree.layout(pass());
+
+    let cycle = |tree: &mut UiTree, warmed: bool| {
+        let mut active = 0;
+        for (next, frames) in [(1, 4), (2, 3), (1, 2), (0, 32)] {
+            let live = tree.paint_bounds(pills[active]).unwrap();
+            set_display(tree, pills[active], Display::None);
+            set_display(tree, pills[next], Display::Flex);
+            tree.layout(pass());
+            tree.clear_dirty();
+            assert_rect(tree.paint_bounds(pills[next]).unwrap(), live);
+            assert!(tree.flip_state(pills[next]).is_some());
+            let target = rect_values(boxes[next]);
+            let mut tick = || {
+                let mut previous = rect_values(live);
+                for _ in 0..frames {
+                    let _ = tree.tick_animations(0.008);
+                    tree.layout(pass());
+                    let current = rect_values(tree.paint_bounds(pills[next]).unwrap());
+                    for ((from, to), actual) in previous.into_iter().zip(target).zip(current) {
+                        assert!((from.min(to) - 0.001..=from.max(to) + 0.001).contains(&actual));
+                    }
+                    previous = current;
+                    tree.clear_dirty();
+                }
+            };
+            if warmed {
+                let stats = measure(tick);
+                assert_eq!(stats.count_total, 0, "{stats:?}");
+            } else {
+                tick();
+            }
+            active = next;
+        }
+        assert_eq!(tree.flip_state(pills[active]), None);
+        assert_rect(tree.paint_bounds(pills[active]).unwrap(), boxes[active]);
+        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    };
+    cycle(&mut tree, false);
+    cycle(&mut tree, true);
 }
 
 fn scroll_box_at(tree: &mut UiTree, parent: NodeId, rect: Rect, content: [f32; 2]) -> NodeId {
