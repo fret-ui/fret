@@ -50,6 +50,99 @@ fn response_guard(bundle: &FretBundle, id: u32) -> bool {
     })
 }
 
+// Keep explicit $env reads host-only, even inside the same Boolean expression.
+struct ContrastInputs<'a, 'b> {
+    inputs: &'a Inputs<'b>,
+    contrast: bool,
+}
+
+impl vm::VmInputs for ContrastInputs<'_, '_> {
+    fn load(&self, source: vm::Source) -> Option<vm::InputValue<'_>> {
+        if source.opcode == OP_LOAD_PSEUDO_STATE && source.a == 0 {
+            return Some(vm::InputValue {
+                ty: source.ty,
+                value: vm::Input::Bits(self.contrast.into()),
+            });
+        }
+        self.inputs.load(source)
+    }
+
+    fn source_fault(&self, source: vm::Source) -> Option<vm::VmFault> {
+        self.inputs.source_fault(source)
+    }
+    fn record_field<'a>(&self, ty: u16, value: &'a UiValue, ordinal: usize) -> Option<&'a UiValue> {
+        self.inputs.record_field(ty, value, ordinal)
+    }
+    fn viewport(&self) -> Option<fret_core::layout::ViewportMetrics> {
+        self.inputs.viewport()
+    }
+    fn root_font_size(&self) -> Option<f32> {
+        self.inputs.root_font_size()
+    }
+    fn density(&self) -> f32 {
+        self.inputs.density()
+    }
+    fn sandbox_limits(&self) -> Option<&crate::SandboxLimits> {
+        self.inputs.sandbox_limits()
+    }
+    fn allow_mod_hdr_headroom(&self) -> bool {
+        self.inputs.allow_mod_hdr_headroom()
+    }
+    fn localize(
+        &self,
+        request: vm::LocaleRequest<'_>,
+        scratch: &mut vm::TextScratch<'_, '_>,
+    ) -> Option<vm::Localized> {
+        self.inputs.localize(request, scratch)
+    }
+}
+
+fn contrast_guard(
+    input: &Inputs<'_>,
+    dag: u32,
+    node: NodeId,
+    tree: &mut vm::Scratch<'_>,
+) -> Option<bool> {
+    let inputs = ContrastInputs {
+        inputs: input,
+        contrast: tree.tree().theme_high_contrast(node),
+    };
+    vm::evaluate_in_with(input.image.bundle, dag, &inputs, tree, |result, _| {
+        result.value().as_bool()
+    })
+    .ok()
+    .flatten()
+}
+
+fn style_gates_pass(
+    prop: &super::super::Property,
+    input: Inputs<'_>,
+    node: NodeId,
+    tree: &mut vm::Scratch<'_>,
+    matched: Option<bool>,
+) -> bool {
+    let guards = &prop.guards;
+    let contrast = &input.image.pools.contrast_guards;
+    if guards.is_empty()
+        || contrast.is_empty()
+        || !guards.iter().any(|guard| contrast.contains(&guard.dag))
+    {
+        return query_gates_pass(guards, input, tree, matched);
+    }
+    if let Some(tree) = tree.live() {
+        tree.watch_theme_contrast(node, super::pools::Pools::theme_geometry(prop.binding.key));
+    }
+    guards.iter().all(|guard| {
+        if contrast.contains(&guard.dag) {
+            let mut current = input;
+            current.instance = Some(guard.instance);
+            contrast_guard(&current, guard.dag, node, tree) == Some(guard.sense)
+        } else {
+            query_gates_pass(std::slice::from_ref(guard), input, tree, matched)
+        }
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Refresh<'a> {
     Frame,
@@ -1164,7 +1257,11 @@ impl MountedBundle {
                 themes = result?;
             }
         }
-        if themes == node.themes {
+        if themes == node.themes
+            && node.theme_scope.is_some_and(|scope| {
+                tree.theme_contrast_sources(scope) == self.pools.theme_contrast(&themes)
+            })
+        {
             return Ok(());
         }
         let previous_coverage = self.pools.theme_coverage(&node.themes);
@@ -1421,7 +1518,7 @@ impl MountedBundle {
                 if dynamic {
                     input.cascade = Cascade::All;
                 }
-                if !query_gates_pass(&prop.guards, input, tree, matched) {
+                if !style_gates_pass(prop, input, node.node, tree, matched) {
                     continue;
                 }
                 input.instance = Some(prop.instance);
@@ -1452,7 +1549,7 @@ impl MountedBundle {
                 || scope.cascade != Cascade::All && dynamic(prop) != response
                 || (node.features.has(Features::SKIN)
                     && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
-                || !query_gates_pass(&prop.guards, input, tree, matched)
+                || !style_gates_pass(prop, input, node.node, tree, matched)
             {
                 continue;
             }
@@ -2388,6 +2485,12 @@ impl<'a> Projection<'a> {
         let bundle = input
             .layer
             .map_or(input.image.bundle, |layer| &layer.bundle);
+        if input.layer.is_none()
+            && let Some(&geometry) = input.image.pools.contrast_bodies.get(&(owner.id, parent))
+            && let Some(tree) = tree.live()
+        {
+            tree.watch_theme_contrast(node.node, geometry);
+        }
         for (index, record) in owner.children(parent) {
             match record.tag {
                 rom::PROPERTY if input.cascade != Cascade::Response => {
@@ -2422,6 +2525,8 @@ impl<'a> Projection<'a> {
                         continue;
                     };
                     let mut current = self.projected_inputs(input, node, tree.tree());
+                    let contrast = current.layer.is_none()
+                        && current.image.pools.contrast_guards.contains(&dag);
                     if current.cascade != Cascade::All && response_guard(bundle, dag) {
                         if current.cascade == Cascade::Resting {
                             continue;
@@ -2442,6 +2547,9 @@ impl<'a> Projection<'a> {
                     let selected = match skin_guard {
                         Some(None) => false,
                         Some(Some(false)) => true,
+                        _ if contrast => {
+                            contrast_guard(&current, dag, node.node, tree) == Some(true)
+                        }
                         _ => {
                             current
                                 .evaluate_style(bundle, dag, tree, |value, _| value.as_bool())

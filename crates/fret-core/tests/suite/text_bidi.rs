@@ -22,6 +22,12 @@ fn editor(tree: &mut UiTree, source: &str) -> NodeId {
         id,
         Some(TextEditConfig::default().with(|c| c.multiline = true)),
     );
+    tree.node_mut(id)
+        .unwrap()
+        .set_text_style(Some(
+            TextStyle::default().with(|style| style.direction = TextDirection::Auto),
+        ))
+        .unwrap();
     id
 }
 

@@ -701,7 +701,10 @@ fn bidi_ellipsis_cuts_the_visual_end_of_a_mixed_line() {
     );
     let mut tree = UiTree::new();
     let key = (tree.id(), text_node(&mut tree, "א 123456", 64.0));
-    let mut style = TextStyle::default().with(|style| style.wrap = false);
+    let mut style = TextStyle::default().with(|style| {
+        style.wrap = false;
+        style.direction = fret_core::text::TextDirection::Auto;
+    });
     assert!(style.apply_property("text-overflow", &UiValue::Str("ellipsis".into())));
     let style = style.resolve(Direction::Ltr, None, 16.0);
     let marker = cache.shape_glyph_runs(key, "…", style, None, 1.0)[0].key;

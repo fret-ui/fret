@@ -267,6 +267,19 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   dynamic responses, and authorized external overrides. The winning declaration
   owns the property and its dependency edges. Controller write routes come from
   typed channel bindings.
+- The read-only host tables expose 18 slots, nine each in `$view` and `$env`
+  (indices `0..=8`). `$view.is_rtl` reports root direction at slot 8.
+  `$env.color_scheme: ColorScheme?` at slot 7 accepts `.light`, `.dark` or `null`.
+  `$env.shortcut_uses_command: Bool` at slot 8 follows the presenting tree.
+  The named Prelude enums are `AnchorSide`, `AnchorAlign`, `Placement`,
+  `Orientation` and `ColorScheme`. Controller distances use `Length` with units.
+- `@high_contrast` marks a theme declaration. Stack entries combine by OR.
+  A lexical child inherits each contribution until it overrides that schema.
+  `when .high_contrast` reads `$env.prefers_high_contrast || scope.is_high_contrast`
+  in `O(1)`. Direct environment reads keep the host value. Guarded layout and
+  typography metric writes mark `SUBTREE_USES_THEME_GEOM` up the lexical chain
+  even when inactive. Either contrast transition forces `PAINT | METRICS | LAYOUT`,
+  including color-only switches that change a literal border width.
 - `@theme` applies typed token tables in lexical scope. In a list of themes the
   last applicable table for a schema wins. `ThemeScopePool` keeps scope state at
   `0 B/node` overhead. A paint switch replaces the scope context and refreshes
@@ -274,7 +287,11 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   branches. Projected slots retain the caller's scope. Portals retain lexical
   theme, direction, and context while resetting typography to the scope baseline.
 - `fret-core` encapsulates Taffy. Host APIs use `fret_core::Direction` and Fret's
-  retained layout types. The six v1 topologies use a single `Size` slot per axis.
+  retained layout types. The seven v1 topologies `row`, `col`, `flow`, `grid`,
+  `grid_lanes` (masonry), `stack` and `frame` use one `Size` slot per axis.
+  `TextStyle::direction` defaults to `TextDirection::Inherit`, so `.start` aligns
+  Latin text and digits to the right in RTL layout. Explicit `TextDirection::Auto`
+  opts into first-strong paragraph detection.
   `.contents` preserves lexical ownership while splicing flow children into the
   effective layout parent. `@container`, `split_scope`, and `@portal` have bounded
   layout proofs. Exact container size reads use only axes whose settled extent
@@ -308,11 +325,17 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   action shape, including absent payloads, explicit nullable values, named
   fields, and lossless `u64`.
 - An outer `Secret<T>` keeps data and discriminants private. Public control flow,
-  keys, geometry, action occurrence, and public writes accept public inputs. A
+  keys, geometry, action occurrence, Fluent localization arguments, and public
+  writes accept public inputs, with actionable `E501` quick-fix guidance (for
+  example bounded `text(value, w: 120dp, truncate: true)`). A
   `ContainsSecret(τ)` struct, enum, or list retains public outer structure and
-  tainted secret projections. Branchless computation retains taint. For example,
-  a comparison of a secret with a public value yields `Secret<Bool>`. Source
-  validation and binary verification check the applicable taint rules independently.
+  tainted secret projections. Source validation and `0x04`/`0x0D` binary
+  verification retain full two-level taint enforcement (including
+  `OP_WRAP_SECRET`), while host `fret-bindgen` surfaces opaque leaf scalar
+  wrappers (`Secret<T>` / `SecretStr<'s>`) and `SubmitReceipt`. AccessKit,
+  `FRET_DRIVER`, logs, and traces redact secret leaves; this data, semantics,
+  and telemetry firewall does not censor GPU framebuffer pixels, so hosts choose
+  masked editors whenever on-screen text must remain hidden.
 - Secret text and wrapped inputs require proven extrinsic width and constant
   height, with explicit extrinsic height for multiline content. Clipping on both
   axes, fixed baseline and overflow metrics, and masked accessibility and

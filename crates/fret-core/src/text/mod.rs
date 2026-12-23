@@ -128,9 +128,9 @@ records! {
     /// Paragraph direction used for shaping and logical alignment.
     pub enum TextDirection {
         /// Determine the base direction from the text.
-        #[default]
         Auto,
         /// Use the resolved layout direction of the node.
+        #[default]
         Inherit,
         /// Shape and align the paragraph with a left-to-right base direction.
         Ltr,
@@ -344,7 +344,7 @@ text_styles! {
         parse_enum!(value, Alignment, "start" => Start, "end" => End, "left" => Left,
             "right" => Right, "center" => Center, "justify" => Justify),
     /// Base paragraph direction for shaping and logical alignment.
-    direction: TextDirection = TextDirection::Auto; "text-direction" =>
+    direction: TextDirection = TextDirection::Inherit; "text-direction" =>
         parse_enum!(value, TextDirection, "ltr" => Ltr, "rtl" => Rtl, "auto" => Auto, "inherit" => Inherit),
     /// Locale tag for language-sensitive shaping and font selection.
     locale: Option<SmolStr> = None => Option<&'a SmolStr> => style.locale.as_ref() => style.locale.cloned();

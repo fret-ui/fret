@@ -183,6 +183,10 @@ impl Parser<'_> {
     }
 
     fn deprecated_head(&self) -> bool {
+        self.attribute_head("deprecated")
+    }
+
+    pub(super) fn attribute_head(&self, name: &str) -> bool {
         if self.exhausted() {
             return false;
         }
@@ -192,7 +196,7 @@ impl Parser<'_> {
             .is_some_and(|token| token.kind == K::At)
             && tokens
                 .find(|&token| self.visible(token))
-                .is_some_and(|token| token.kind == K::Ident && self.text(token) == "deprecated")
+                .is_some_and(|token| token.kind == K::Ident && self.text(token) == name)
     }
 
     fn deprecation(&mut self) {

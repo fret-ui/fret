@@ -414,6 +414,11 @@ impl TokenKey {
     }
 }
 impl Theme {
+    /// Whether the theme header carries the bare `@high_contrast` attribute.
+    pub fn is_high_contrast(&self) -> bool {
+        child::<SurfaceKey>(self.syntax()).is_some()
+    }
+
     pub fn name(&self) -> Option<Name> {
         child(self.syntax())
     }

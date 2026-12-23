@@ -24,12 +24,20 @@ fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
 }
 
 pub(super) fn preference_predicate(name: &str) -> Option<Expr> {
-    let key = match name {
-        "high_contrast" => ".prefers_high_contrast",
-        "reduced_motion" => ".prefers_reduced_motion",
-        _ => return None,
-    };
-    builtin_token(QueryRoot::Env, key)
+    match name {
+        "high_contrast" => Some(Expr {
+            ty: TY_BOOL_ID,
+            // The zero mask denotes lexical contrast and adds no skin LUT axis.
+            // Keep the host read explicit for preference invalidation and Mod policy.
+            kind: ExprKind::Branch {
+                condition: Box::new(builtin_token(QueryRoot::Env, ".prefers_high_contrast")?),
+                yes: Box::new(constant(TY_BOOL_ID, 1)),
+                no: Box::new(load(TY_BOOL_ID, OP_LOAD_PSEUDO_STATE, 0, 0)),
+            },
+        }),
+        "reduced_motion" => builtin_token(QueryRoot::Env, ".prefers_reduced_motion"),
+        _ => None,
+    }
 }
 
 // RawTokenTables theme flags.
@@ -98,6 +106,7 @@ pub(crate) struct ThemeTable {
     pub(crate) schema: SchemaKey,
     pub(crate) exported: bool,
     pub(crate) diff_mask: u8,
+    pub(crate) is_high_contrast: bool,
     pub(crate) values: BTreeMap<String, Expr>,
 }
 
@@ -596,6 +605,7 @@ impl Checker<'_> {
             .cloned()
             .collect::<Vec<_>>();
         let mut overlay = BTreeMap::new();
+        let is_high_contrast = chain.iter().any(|(_, theme)| theme.is_high_contrast());
         for (scope, t) in chain.into_iter().rev() {
             let mut fields = BTreeMap::new();
             walk_theme_fields(
@@ -685,6 +695,7 @@ impl Checker<'_> {
             schema: schema_id,
             exported,
             diff_mask,
+            is_high_contrast,
             values,
         });
         Some(())

@@ -23,6 +23,8 @@ const THEME_METRICS: u8 = 2;
 const THEME_LAYOUT: u8 = 4;
 const THEME_GEOMETRY: u8 = THEME_METRICS | THEME_LAYOUT;
 const THEME_ALL: u8 = THEME_PAINT | THEME_GEOMETRY;
+const THEME_EXPORTED: u8 = 1;
+const THEME_HIGH_CONTRAST: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Token {
@@ -57,6 +59,7 @@ pub(super) struct Theme {
     pub(super) name: u32,
     pub(super) schema: u16,
     pub(super) values: BTreeMap<u16, Token>,
+    pub(super) is_high_contrast: bool,
     diff: u8,
 }
 
@@ -81,6 +84,8 @@ pub(super) struct Pools {
     pub(super) tokens: BTreeMap<Address, Token>,
     pub(super) token_names: BTreeMap<String, Address>,
     pub(super) themes: BTreeMap<u64, Theme>,
+    pub(super) contrast_guards: rustc_hash::FxHashSet<u32>,
+    pub(super) contrast_bodies: rustc_hash::FxHashMap<(u16, usize), bool>,
     pub(super) exported: BTreeMap<u64, (Address, u8, u64)>,
     pub(super) imports: BTreeMap<u16, ImportedTokenSlotDesc>,
     pub(super) schema_count: u16,
@@ -89,6 +94,51 @@ pub(super) struct Pools {
 }
 
 impl Pools {
+    // Index the full body, including guards nested under an inactive parent.
+    // The cascade then needs only one lookup per skin or caller override.
+    fn index_contrast_body(&mut self, owner: &rom::Owner, root: usize) {
+        let Some(body) = owner.records.get(root) else {
+            return;
+        };
+        let mut guarded_until = 0;
+        let mut geometry = false;
+        for (index, record) in owner
+            .records
+            .iter()
+            .enumerate()
+            .take(body.end)
+            .skip(root + 1)
+        {
+            if record.tag == rom::WHEN
+                && owner
+                    .payload(record)
+                    .first()
+                    .is_some_and(|dag| self.contrast_guards.contains(dag))
+            {
+                guarded_until = guarded_until.max(record.end);
+            }
+            if index < guarded_until
+                && (record.tag == rom::SKIN_SPREAD
+                    || owner
+                        .refs(record)
+                        .any(|binding| Self::theme_geometry(binding.key)))
+            {
+                geometry = true;
+                break;
+            }
+        }
+        if guarded_until != 0 {
+            self.contrast_bodies.insert((owner.id, root), geometry);
+        }
+    }
+
+    pub(super) fn theme_geometry(key: super::style::PropKey) -> bool {
+        use fret_loader::schema::{BuiltinProp, CAP_LAYOUT, CAP_TYPOGRAPHY};
+        key.builtin().is_some_and(|prop| {
+            prop == BuiltinProp::Skin || prop.mod_caps() & (CAP_LAYOUT | CAP_TYPOGRAPHY) != 0
+        })
+    }
+
     pub(super) fn theme_override(&self, names: &[u64], (schema, slot): Address) -> Option<Token> {
         names.iter().rev().find_map(|name| {
             let theme = self.themes.get(name)?;
@@ -122,8 +172,19 @@ impl Pools {
     }
 
     pub(super) fn theme_coverage(&self, names: &[u64]) -> [u64; 4] {
+        self.theme_mask(names, |_| true)
+    }
+
+    pub(super) fn theme_contrast(&self, names: &[u64]) -> [u64; 4] {
+        self.theme_mask(names, |theme| theme.is_high_contrast)
+    }
+
+    fn theme_mask(&self, names: &[u64], include: impl Fn(&Theme) -> bool) -> [u64; 4] {
         let mut mask = [0; 4];
         for theme in names.iter().filter_map(|name| self.themes.get(name)) {
+            if !include(theme) {
+                continue;
+            }
             let schema = usize::from(theme.schema);
             mask[schema / 64] |= 1 << (schema % 64);
         }
@@ -141,7 +202,9 @@ impl Pools {
             return None;
         }
         for ((name, before), (next_name, after)) in self.themes.iter().zip(&next.themes) {
-            if (name, before.schema, before.diff) != (next_name, after.schema, after.diff) {
+            if (name, before.schema, before.diff) != (next_name, after.schema, after.diff)
+                || before.is_high_contrast != after.is_high_contrast
+            {
                 return None;
             }
             compare_tokens(
@@ -198,6 +261,40 @@ impl Pools {
             ..Self::default()
         };
         pools.read_schema(bundle, schema_names)?;
+        // The compiler pairs a zero-mask pseudo read with the host preference.
+        // Index the verified guards once, including bundles without token tables.
+        if bundle.header().role != BundleRole::Mod {
+            for id in 0..bundle.dag_count() as u32 {
+                if let Some(dag) = bundle.dag(id)
+                    && dag
+                        .ops
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .any(|op| op[0] == fret_loader::OP_LOAD_PSEUDO_STATE && op[2..4] == [0, 0])
+                    && dag.sources().any(|source| {
+                        source.opcode == fret_loader::OP_LOAD_TOKEN
+                            && (source.a, source.b) == (1, 3)
+                    })
+                {
+                    pools.contrast_guards.insert(id);
+                }
+            }
+        }
+        if !pools.contrast_guards.is_empty() {
+            for skin in rom.skins.values() {
+                if let Some(owner) = rom.owners.get(&skin.owner) {
+                    pools.index_contrast_body(owner, 0);
+                }
+            }
+            for owner in rom.owners.values() {
+                for (index, record) in owner.records.iter().enumerate() {
+                    if record.tag == rom::OVERRIDE_PART {
+                        pools.index_contrast_body(owner, index);
+                    }
+                }
+            }
+        }
         let Some(bytes) = bundle.section(SectionKind::RawTokenTables) else {
             return Ok(pools);
         };
@@ -228,7 +325,7 @@ impl Pools {
             let name = bundle.string(name_id).ok_or(INVALID)?;
             let schema = theme.short(4)?;
             if theme.byte(6)? & !THEME_ALL != 0
-                || theme.byte(7)? > 1
+                || theme.byte(7)? & !(THEME_EXPORTED | THEME_HIGH_CONTRAST) != 0
                 || !(2..=255).contains(&schema)
             {
                 return Err(TOKEN_ABI);
@@ -254,6 +351,7 @@ impl Pools {
                     Theme {
                         name: name_id,
                         schema,
+                        is_high_contrast: theme.byte(7)? & THEME_HIGH_CONTRAST != 0,
                         values,
                         diff,
                     },
@@ -623,7 +721,7 @@ mod wave_r1a_tests {
         let bundle = FretBundle::compile_single_module(
             r##"@fret(1)
 tokens Palette { accent: Color = #f00; space: Length = 4dp }
-theme color_only for Palette { accent = #0f0 }
+theme color_only @high_contrast for Palette { accent = #0f0 }
 theme length_only for Palette { space = 8dp }
 export component App() { frame }
 "##,
@@ -652,6 +750,14 @@ export component App() { frame }
                 _ => panic!("unexpected theme {name}"),
             };
             assert_eq!(header.byte(6), Ok(expected));
+            assert_eq!(
+                header.byte(7).unwrap() & THEME_HIGH_CONTRAST != 0,
+                name == "color_only"
+            );
+            assert_eq!(
+                pools.themes[&blake3_64(name.as_bytes())].is_high_contrast,
+                name == "color_only"
+            );
             let mut projected = ThemeScopeDiff::default();
             pools.themes[&blake3_64(name.as_bytes())].include_diff(&mut projected);
             assert_eq!(projected, diff, "{name}");

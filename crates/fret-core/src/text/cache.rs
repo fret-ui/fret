@@ -4551,7 +4551,7 @@ mod tests {
         let (width, height) = cache.measure_intrinsic(
             (tree.id(), id),
             value,
-            TextStyle::default().resolved(16.0),
+            TextStyle::default().resolve(crate::layout::Direction::Ltr, None, 16.0),
             AvailableSpace::Definite(160.0),
             1.0,
         );
@@ -4559,6 +4559,40 @@ mod tests {
         let entry = cache.entries.get((tree.id(), id)).unwrap();
         assert!(Arc::ptr_eq(&installed, &entry.layout));
         assert_eq!(entry.layout.len(), 3);
+    }
+
+    #[test]
+    fn logical_start_inherits_rtl_for_latin_and_digits_unless_auto_is_explicit() {
+        let mut tree = UiTree::new();
+        let mut cache = TextLayoutCache::new();
+        assert_eq!(cache.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+        for value in ["ABC", "123"] {
+            let id = tree.spawn(NodeKind::Text(value.into()), NodeStyle::default());
+            let mut style = TextStyle::default();
+            assert_eq!(style.direction, TextDirection::Inherit);
+            assert_eq!(style.alignment, Alignment::Start);
+            for inherit in [true, false] {
+                if !inherit {
+                    style.direction = TextDirection::Auto;
+                }
+                let entry = cache.shape(
+                    (tree.id(), id),
+                    value.into(),
+                    style.resolve(crate::layout::Direction::Rtl, None, 16.0),
+                    (Some(200.0), 1.0),
+                    TextPresentation::default(),
+                    (ShapePurpose::Display, false),
+                );
+                assert_eq!(entry.layout.is_rtl(), inherit);
+                // The LTR numeric fast path stores its advance without a Parley line.
+                let width = entry.numeric.map_or_else(
+                    || entry.layout.lines().next().unwrap().metrics().advance,
+                    |line| line.advance,
+                );
+                let expected = if inherit { 200.0 - width } else { 0.0 };
+                assert!((entry.glyphs[0].x - expected).abs() < 0.01);
+            }
+        }
     }
 
     #[test]

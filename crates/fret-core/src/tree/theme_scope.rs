@@ -116,6 +116,8 @@ pub(crate) struct ThemeScopes {
     typography: SparseSecondaryMap<NodeId, Typography>,
     layout: SparseSecondaryMap<NodeId, [Option<(Token, Length)>; 6]>,
     geometry_spines: ThemeGeometrySpines,
+    contrast_sources: FxHashMap<ThemeScopeId, [u64; 4]>,
+    contrast_readers: SparseSecondaryMap<NodeId, (Option<ThemeScopeId>, bool)>,
     tokens: FxHashMap<(ThemeContextId, Token), ThemeMetricValue>,
     frozen: SparseSecondaryMap<NodeId, FrozenTypography>,
     fonts: FxHashMap<u32, smol_str::SmolStr>,
@@ -125,6 +127,30 @@ pub(crate) struct ThemeScopes {
 }
 
 impl ThemeScopes {
+    // A child shadows only the schemas selected by its own stack.
+    fn resolve_contrast(&self, mut scope: ThemeScopeId) -> bool {
+        if self.contrast_sources.is_empty() {
+            return false;
+        }
+        let mut hidden = [0u64; 4];
+        while let Some(entry) = self.scopes.get(scope) {
+            if self.contrast_sources.get(&scope).is_some_and(|sources| {
+                sources
+                    .iter()
+                    .zip(hidden)
+                    .any(|(&bits, mask)| bits & !mask != 0)
+            }) {
+                return true;
+            }
+            for (mask, own) in hidden.iter_mut().zip(entry.schema_mask()) {
+                *mask |= own;
+            }
+            let Some(parent) = entry.parent else { break };
+            scope = parent;
+        }
+        false
+    }
+
     fn parent(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<NodeId> {
         let physical = links.get(id)?.parent;
         self.lexical_parents.get(id).copied().or(physical)
@@ -182,9 +208,11 @@ impl ThemeScopes {
 
     fn release_scope(&mut self, mut id: ThemeScopeId) {
         while !self.hosts.contains_key(&id) {
-            let Some(parent) = self.scopes.remove_leaf(id).and_then(|entry| entry.parent) else {
+            let Some(entry) = self.scopes.remove_leaf(id) else {
                 return;
             };
+            self.contrast_sources.remove(&id);
+            let Some(parent) = entry.parent else { return };
             id = parent;
         }
     }
@@ -435,6 +463,8 @@ impl UiTree {
             paint_dynamic_subs: None,
         })?;
         self.theme_scopes.hosts.insert(id, root);
+        let contrast = self.theme_scopes.resolve_contrast(id);
+        self.theme_scopes.scopes.set_high_contrast(id, contrast);
         self.theme_scopes.anchors.insert(root, id);
         self.reserve_theme_anchor_walk();
         self.refresh_theme_subtree_if_used(root);
@@ -862,6 +892,31 @@ impl UiTree {
         let _ = self.apply_property(id, property.name(), &UiValue::Length(value));
     }
 
+    /// Registers a contrast selector even when its guarded declarations are inactive.
+    #[doc(hidden)]
+    pub fn watch_theme_contrast(&mut self, id: NodeId, geometry: bool) {
+        if !self.theme_scopes.contrast_readers.contains_key(id) {
+            let scope = self.node_theme_scope(id);
+            let enabled = scope
+                .and_then(|scope| self.theme_scopes.scopes.get(scope))
+                .is_some_and(ThemeScopeEntry::is_high_contrast);
+            self.theme_scopes
+                .contrast_readers
+                .insert(id, (scope, enabled));
+        }
+        if geometry {
+            self.mark_theme_geometry_spine(id);
+        }
+    }
+
+    /// Constant-time lexical contrast for a registered selector.
+    pub fn theme_high_contrast(&self, id: NodeId) -> bool {
+        self.theme_scopes
+            .contrast_readers
+            .get(id)
+            .is_some_and(|&(_, enabled)| enabled)
+    }
+
     fn mark_theme_geometry_spine(&mut self, mut id: NodeId) {
         while self.theme_scopes.geometry_spines.insert(id) {
             let Some(parent) = self.theme_scopes.parent(id, &self.links) else {
@@ -904,7 +959,7 @@ impl UiTree {
         let Some(entry) = self.theme_scopes.scopes.get(scope) else {
             return false;
         };
-        self.update_theme_scope(scope, next, entry.overridden_schemas, diff)
+        self.update_theme_scope(scope, next, entry.schema_mask(), diff)
     }
 
     /// Publishes a theme's token context and schema ownership in the same live scope.
@@ -913,13 +968,46 @@ impl UiTree {
         scope: ThemeScopeId,
         next: ThemeContextId,
         overridden_schemas: [u64; 4],
+        diff: ThemeScopeDiff,
+    ) -> bool {
+        let mut sources = self.theme_contrast_sources(scope);
+        for (source, mask) in sources.iter_mut().zip(overridden_schemas) {
+            *source &= mask;
+        }
+        self.update_theme_selection(scope, next, overridden_schemas, sources, diff)
+    }
+
+    /// Returns the schemas contributing contrast in this scope's local stack.
+    #[doc(hidden)]
+    pub fn theme_contrast_sources(&self, scope: ThemeScopeId) -> [u64; 4] {
+        self.theme_scopes
+            .contrast_sources
+            .get(&scope)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Atomically publishes a theme stack and the schemas contributing contrast.
+    #[doc(hidden)]
+    pub fn update_theme_selection(
+        &mut self,
+        scope: ThemeScopeId,
+        next: ThemeContextId,
+        overridden_schemas: [u64; 4],
+        contrast: [u64; 4],
         mut diff: ThemeScopeDiff,
     ) -> bool {
         let Some(entry) = self.theme_scopes.scopes.get(scope) else {
             return false;
         };
+        let old_mask = entry.schema_mask();
+        let old_contrast = self.theme_contrast_sources(scope);
         if overridden_schemas[0] & 3 != 0
-            || (entry.ctx == next && entry.overridden_schemas == overridden_schemas)
+            || contrast
+                .iter()
+                .zip(overridden_schemas)
+                .any(|(bits, mask)| bits & !mask != 0)
+            || (entry.ctx == next && old_mask == overridden_schemas && old_contrast == contrast)
             || self
                 .theme_scopes
                 .hosts
@@ -929,12 +1017,7 @@ impl UiTree {
             return false;
         }
         // A schema entering or leaving the mask may now resolve to a different ancestor.
-        for (lane, (&old, next)) in entry
-            .overridden_schemas
-            .iter()
-            .zip(overridden_schemas)
-            .enumerate()
-        {
+        for (lane, (&old, next)) in old_mask.iter().zip(overridden_schemas).enumerate() {
             let changed = old ^ next;
             diff.paint |= changed != 0;
             diff.layout[lane] |= changed;
@@ -944,6 +1027,39 @@ impl UiTree {
         self.theme_scopes
             .scopes
             .set_overridden_schemas(scope, overridden_schemas);
+        if old_contrast != contrast
+            || old_mask != overridden_schemas && !self.theme_scopes.contrast_sources.is_empty()
+        {
+            if contrast == [0; 4] {
+                self.theme_scopes.contrast_sources.remove(&scope);
+            } else {
+                self.theme_scopes.contrast_sources.insert(scope, contrast);
+            }
+            let theme = &mut self.theme_scopes;
+            for &id in theme.hosts.keys() {
+                let enabled = theme.resolve_contrast(id);
+                if theme
+                    .scopes
+                    .get(id)
+                    .is_some_and(|entry| entry.is_high_contrast() != enabled)
+                {
+                    theme.scopes.set_high_contrast(id, enabled);
+                    diff = ThemeScopeDiff::CONTRAST;
+                }
+            }
+            // One pass over subscribers even if many nested scopes changed.
+            if diff == ThemeScopeDiff::CONTRAST {
+                for (node, (scope, cached)) in &mut theme.contrast_readers {
+                    let enabled = scope
+                        .and_then(|id| theme.scopes.get(id))
+                        .is_some_and(ThemeScopeEntry::is_high_contrast);
+                    if *cached != enabled {
+                        *cached = enabled;
+                        self.pseudo_dirty.insert(node);
+                    }
+                }
+            }
+        }
         self.invalidate_global_paint();
         if diff.paint {
             self.dirty_visuals = true;
@@ -966,7 +1082,7 @@ impl UiTree {
                     let Some(entry) = self.theme_scopes.scopes.get(id) else {
                         break;
                     };
-                    applicable.exclude_schemas(entry.overridden_schemas);
+                    applicable.exclude_schemas(entry.schema_mask());
                     current = entry.parent;
                 }
                 if current == Some(scope) && applicable.has_geometry() {
@@ -1089,7 +1205,10 @@ impl UiTree {
     }
 
     pub(super) fn refresh_typography_node(&mut self, id: NodeId) {
-        if self.theme_scopes.typography.is_empty() && self.theme_scopes.hosts.is_empty() {
+        if self.theme_scopes.typography.is_empty()
+            && self.theme_scopes.hosts.is_empty()
+            && self.theme_scopes.contrast_readers.is_empty()
+        {
             return;
         }
         let parent = self.theme_scopes.parent(id, &self.links);
@@ -1104,9 +1223,22 @@ impl UiTree {
             && let Some(previous) = theme.scopes.get(host).map(|scope| scope.parent)
             && previous != parent_scope
             && theme.scopes.set_parent(host, parent_scope)
-            && let Some(previous) = previous
         {
-            theme.release_scope(previous);
+            let contrast = theme.resolve_contrast(host);
+            theme.scopes.set_high_contrast(host, contrast);
+            if let Some(previous) = previous {
+                theme.release_scope(previous);
+            }
+        }
+        if let Some((bound, cached)) = theme.contrast_readers.get_mut(id) {
+            *bound = anchor.or(parent_scope);
+            let enabled = bound
+                .and_then(|scope| theme.scopes.get(scope))
+                .is_some_and(ThemeScopeEntry::is_high_contrast);
+            if *cached != enabled {
+                *cached = enabled;
+                self.pseudo_dirty.insert(id);
+            }
         }
         let mut effective = inherited;
         if theme.typography.get(id).is_some_and(|entry| entry.reset) && host.is_none() {
@@ -1173,6 +1305,7 @@ impl UiTree {
         theme.layout.remove(id);
         theme.frozen.remove(id);
         theme.geometry_spines.remove(id);
+        theme.contrast_readers.remove(id);
         theme.remove_anchor(id);
         for node in projections {
             if !self.is_exiting_snapshot(node) && !self.is_lexically_within(node, id) {

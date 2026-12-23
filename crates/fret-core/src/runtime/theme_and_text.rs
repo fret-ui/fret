@@ -55,6 +55,13 @@ pub struct ThemeScopeDiff {
 }
 
 impl ThemeScopeDiff {
+    /// Contrast guards can change literal geometry independently of any token.
+    pub const CONTRAST: Self = Self {
+        paint: true,
+        metrics: [u64::MAX; 4],
+        layout: [u64::MAX; 4],
+    };
+
     /// Affects only paint. Direct paint tokens are resolved during extraction.
     pub const PAINT: Self = Self {
         paint: true,
@@ -418,14 +425,29 @@ pub struct ThemeScopeEntry {
 }
 
 impl ThemeScopeEntry {
+    // Neither host schema can be overridden. Keep this flag inside the existing
+    // 56-byte scope entry and exclude it from schema comparisons.
+    const CONTRAST: u64 = 1 << ENV_TOKEN_SCHEMA.0;
+
+    /// Effective lexical contrast for this scope.
+    pub const fn is_high_contrast(&self) -> bool {
+        self.overridden_schemas[0] & Self::CONTRAST != 0
+    }
+
+    pub(crate) const fn schema_mask(&self) -> [u64; 4] {
+        let mut mask = self.overridden_schemas;
+        mask[0] &= !Self::CONTRAST;
+        mask
+    }
+
     /// Tests the override bit for a token schema.
     pub const fn overrides_schema(&self, schema: TokenSchemaId) -> bool {
-        schema.is_in(self.overridden_schemas)
+        schema.is_in(self.schema_mask())
     }
 
     /// Returns whether this scope masks every changed schema in its lexical parent.
     pub fn masks_all(&self, changed: &[u64; 4]) -> bool {
-        self.overridden_schemas
+        self.schema_mask()
             .iter()
             .zip(changed)
             .all(|(own, changed)| own & changed == *changed)
@@ -573,9 +595,20 @@ impl ThemeScopePool {
         Some(core::mem::replace(&mut entry.ctx, next))
     }
 
+    pub(crate) fn set_high_contrast(&mut self, id: ThemeScopeId, enabled: bool) {
+        if let Some(ThemeScopeSlot::Live { entry, .. }) = self.entries.get_mut(usize::from(id.0)) {
+            entry.overridden_schemas[0] &= !ThemeScopeEntry::CONTRAST;
+            if enabled {
+                entry.overridden_schemas[0] |= ThemeScopeEntry::CONTRAST;
+            }
+        }
+    }
+
     pub(crate) fn set_overridden_schemas(&mut self, id: ThemeScopeId, schemas: [u64; 4]) {
         if let Some(ThemeScopeSlot::Live { entry, .. }) = self.entries.get_mut(usize::from(id.0)) {
+            let contrast = entry.overridden_schemas[0] & ThemeScopeEntry::CONTRAST;
             entry.overridden_schemas = schemas;
+            entry.overridden_schemas[0] |= contrast;
         }
     }
 

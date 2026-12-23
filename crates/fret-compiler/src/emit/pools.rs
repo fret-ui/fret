@@ -1361,7 +1361,8 @@ pub(super) fn tokens(
             .ok_or(INVALID)?;
         bytes.extend_from_slice(&strings.id(&theme.name)?.to_le_bytes());
         bytes.extend_from_slice(&schema.id.unwrap_or(IMPORTED_SCHEMA_ID).to_le_bytes());
-        bytes.extend_from_slice(&[theme.diff_mask, u8::from(theme.exported)]);
+        let flags = u8::from(theme.exported) | (u8::from(theme.is_high_contrast) << 1);
+        bytes.extend_from_slice(&[theme.diff_mask, flags]);
         bytes.extend_from_slice(&count(theme.values.len())?.to_le_bytes());
         let package = program.modules.get(schema.module).ok_or(INVALID)?.package;
         for (key, value) in &theme.values {

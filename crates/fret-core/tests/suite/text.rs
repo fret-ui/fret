@@ -441,9 +441,7 @@ fn text_measure_and_paint_resolve_layout_direction_and_inherited_locale() {
         }),
     );
     let locale = UiValue::Str("ar-SA".into());
-    assert!(tree.node_mut(node).is_ok_and(|mut node| {
-        node.apply_property("text-direction", &UiValue::Str("inherit".into()))
-    }));
+    assert_eq!(TextStyle::default().direction, TextDirection::Inherit);
     assert!(
         tree.node_mut(node)
             .is_ok_and(|mut node| node.apply_property("locale", &locale))
@@ -1084,6 +1082,11 @@ fn external_formatting_preserves_selection_and_retires_a_commit_after_empty_pree
 fn horizontal_navigation_uses_the_rtl_paragraph_before_layout() {
     let mut tree = UiTree::new();
     let id = text_input(&mut tree, "אבג");
+    assert!(
+        tree.node_mut(id)
+            .unwrap()
+            .apply_property("text-direction", &UiValue::Str("auto".into()))
+    );
     assert!(tree.set_text_selection_utf16(id, [1; 2]));
     key(
         &mut tree,

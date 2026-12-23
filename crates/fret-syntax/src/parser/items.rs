@@ -297,14 +297,31 @@ impl Parser<'_> {
     fn theme(&mut self, public: bool) {
         self.bump();
         self.decl_value_name(public);
+        let mut contrast = false;
+        self.theme_contrast(&mut contrast);
         self.expect_word("for");
         self.path_ref();
+        self.theme_contrast(&mut contrast);
         if self.eat_word("extends") {
             self.path_ref();
         }
         self.decl_suffixes();
+        self.theme_contrast(&mut contrast);
+        self.decl_suffixes();
         self.block(|p| p.token_field(true));
         self.block_end();
+    }
+
+    fn theme_contrast(&mut self, seen: &mut bool) {
+        if self.attribute_head("high_contrast") {
+            self.newlines();
+            if *seen {
+                self.error(D::InvalidDirectiveArguments, "duplicate @high_contrast");
+            }
+            *seen = true;
+            self.bump();
+            self.key();
+        }
     }
 
     fn token_field(&mut self, theme: bool) {
@@ -648,6 +665,28 @@ impl Parser<'_> {
                 token.range,
                 "public names and contract fields cannot start with '_'",
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn high_contrast_is_a_bare_theme_attribute() {
+        for header in [
+            "high_contrast @high_contrast for Palette",
+            "contrast for Palette @high_contrast",
+            "contrast for Palette extends base @high_contrast",
+        ] {
+            let parsed = crate::parse_top_item(&format!("export theme {header} {{ ink = #fff }}"));
+            assert!(parsed.is_ok(), "{:?}", parsed.diagnostics());
+        }
+        for source in [
+            "theme hc @high_contrast for Palette @high_contrast {}",
+            "theme hc for Palette @high_contrast() {}",
+            "tokens Palette @high_contrast {}",
+        ] {
+            assert!(!crate::parse_top_item(source).is_ok(), "{source}");
         }
     }
 }
