@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use gridloom_core::{ColId, GridError, HeaderId, TopologyError};
 
-use crate::{ColumnKey, ColumnPin, RowKey, Table, TableError};
+use crate::{ColumnKey, ColumnPin, RowKey, Table, TableError, viewport::local_px};
 
 /// A tree of header labels over the table's keyed leaf columns. Presentation order,
 /// visibility, and pinning remain properties of the leaf columns.
@@ -85,7 +85,44 @@ impl Table {
         Ok(())
     }
 
-    pub(crate) fn header_kind(&self, kind: gridloom_core::HeaderKind) -> HeaderKind {
+    pub(crate) fn update_headers(&self, rows: &mut Vec<HeaderRow>) {
+        let depth_count = self.engine.compiled_headers().rows.len();
+        rows.truncate(depth_count);
+        rows.reserve_exact(depth_count - rows.len());
+        let mut cells = self.logical_headers.iter().peekable();
+        for depth in 0..depth_count {
+            if depth == rows.len() {
+                rows.push(HeaderRow {
+                    depth,
+                    cells: Vec::new(),
+                });
+            }
+            let row = &mut rows[depth].cells;
+            row.clear();
+            row.extend(
+                std::iter::from_fn(|| cells.next_if(|cell| usize::from(cell.depth) == depth)).map(
+                    |cell| HeaderCell {
+                        kind: self.header_kind(cell.kind),
+                        pin: cell.pin.into(),
+                        first_column: cell.col_start as usize,
+                        col_span: (cell.col_end - cell.col_start) as usize,
+                        row_span: usize::from(cell.row_span),
+                        x: local_px(cell.local_x0),
+                        width: local_px(cell.local_x1 - cell.local_x0),
+                        visible: cell.visible,
+                    },
+                ),
+            );
+            if self.direction.is_rtl() {
+                // Fret indexes headers in display order, while their x positions mirror in RTL.
+                let start = row.partition_point(|cell| cell.pin == ColumnPin::Left);
+                let end = row.partition_point(|cell| cell.pin != ColumnPin::Right);
+                row[start..end].reverse();
+            }
+        }
+    }
+
+    fn header_kind(&self, kind: gridloom_core::HeaderKind) -> HeaderKind {
         match kind {
             gridloom_core::HeaderKind::Group(id) => {
                 let (key, label) = &self.header_labels[id.0 as usize];

@@ -17,7 +17,7 @@ workspace = true
 fret-base = { workspace = true }
 fret-core = { workspace = true }
 fret-data = { workspace = true }
-gridloom-core = { version = "0.2.0", default-features = false }
+gridloom-core = { version = "0.3.0", default-features = false }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

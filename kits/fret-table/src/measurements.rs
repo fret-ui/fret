@@ -20,6 +20,7 @@ pub(crate) struct MeasurementState {
     enabled: bool,
     revision: MeasurementRevision,
     viewport_width: Option<f64>,
+    driving_width_signature: Option<u64>,
     inputs: HashMap<MeasureTarget, MeasurementInputs>,
 }
 
@@ -113,21 +114,36 @@ impl Table {
     /// unmeasured rows, and an explicit `resize_row` override takes precedence.
     pub fn set_measure_row_heights(&mut self, enabled: bool) {
         if enabled != self.measurements.enabled {
-            self.invalidate_row_measurements();
             self.measurements.enabled = enabled;
+            self.engine.set_auto_invalidate_height_driving(enabled);
+            self.invalidate_row_measurements();
         }
     }
 
     /// Invalidates natural sizes after a typography or other external measurement change.
     /// Table viewport width, column width, and column visibility changes do this automatically.
     pub fn invalidate_row_measurements(&mut self) {
+        self.prepare_measurement_source();
         let state = &mut self.measurements;
         state.revision.width_typography = state.revision.width_typography.wrapping_add(1);
+        state.driving_width_signature = state
+            .enabled
+            .then(|| self.engine.height_driving_width_signature());
         if !state.inputs.is_empty() {
+            let source = RowSource::new(&self.raw, &self.fields, &self.filters);
+            self.engine
+                .clear_row_measurements_with_source(&source)
+                .expect("validated row source");
             state.inputs.clear();
-            self.engine.set_max_measured_entries(Some(0));
-            self.engine.set_max_measured_entries(None);
-            self.rows_dirty = true;
+        }
+    }
+
+    pub(crate) fn sync_column_measurements(&mut self) {
+        if self.measurements.enabled
+            && self.measurements.driving_width_signature
+                != Some(self.engine.height_driving_width_signature())
+        {
+            self.invalidate_row_measurements();
         }
     }
 
@@ -136,7 +152,30 @@ impl Table {
         if self.measurements.enabled
             && self.measurements.viewport_width.replace(width) != Some(width)
         {
-            self.invalidate_row_measurements();
+            self.prepare_measurement_source();
+            let state = &mut self.measurements;
+            state.revision.width_typography = state.revision.width_typography.wrapping_add(1);
+            if !state.inputs.is_empty() {
+                let source = RowSource::new(&self.raw, &self.fields, &self.filters);
+                self.engine
+                    .invalidate_row_measurements_except_width_sig_with_source(
+                        &source,
+                        state.revision.width_typography,
+                    )
+                    .expect("validated row source");
+                state.inputs.clear();
+            }
+        }
+    }
+
+    fn prepare_measurement_source(&mut self) {
+        if !self.measurements.inputs.is_empty()
+            && self
+                .engine
+                .prepared()
+                .is_some_and(|view| view.validate_lease(&self.source()).is_err())
+        {
+            self.prepare_rows();
         }
     }
 
@@ -285,4 +324,35 @@ impl MeasurementState {
 
 fn row_height_subpx(height: f32) -> Option<u32> {
     (height.is_finite() && height > 0.0).then(|| size_subpx(f64::from(height)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ColumnDef, Row, WindowRequest};
+
+    #[test]
+    fn clearing_row_measurements_preserves_the_cap_and_manual_heights() {
+        let mut table = Table::new(vec![ColumnDef::new("name", 100.0)]).unwrap();
+        table.engine.set_max_measured_entries(Some(2));
+        table.set_row_height(20.0);
+        table.set_rows(vec![Row::new("a"), Row::new("b")]).unwrap();
+        table.set_measure_row_heights(true);
+        let request = WindowRequest {
+            viewport: [100.0, 40.0],
+            ..Default::default()
+        };
+        table.window(request);
+        assert!(table.resize_row("b", Some(40.0)));
+        assert!(table.record_row_measurement(
+            &TableRowKey::Data("a".into()),
+            30.0,
+            MeasurementSource::Report
+        ));
+        assert_eq!(table.window(request).content_size[1], 70.0);
+
+        table.invalidate_row_measurements();
+        assert_eq!(table.engine().max_measured_entries(), Some(2));
+        assert_eq!(table.window(request).content_size[1], 60.0);
+    }
 }

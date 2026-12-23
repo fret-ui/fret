@@ -144,7 +144,7 @@ export component TableShowcaseRoot() {
         ) {
             col(w: .fit, gap: 2dp) {
                 text(
-                    "Fret DataTable Workbench  ·  powered by gridloom-core 0.2",
+                    "Fret DataTable Workbench  ·  powered by gridloom-core 0.3",
                     font_size: $AppTokens.font.size_md,
                     font_weight: 600,
                     color: $AppTokens.text.primary,

@@ -1737,9 +1737,9 @@ dependencies = [
 
 [[package]]
 name = "gridloom-core"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0093d365bd7364a8be7e45d5a16140c22187f07f28f45ccb5bd2c47b55981ec2"
+checksum = "a1c3d5d49b01fc94dfe502739920c09ce73b33d9b4ab7465d936c1de6c3c6bff"
 
 [[package]]
 name = "guillotiere"

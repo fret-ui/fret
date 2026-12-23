@@ -2204,7 +2204,7 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
 fn build_app_host(headless: bool) -> Result<(AppHost, TableShowcaseApp)> {
     let (app, ui) = build_showcase()?;
     let mut config = HostConfig::new(
-        "Fret DataTable Workbench (gridloom-core 0.2)",
+        "Fret DataTable Workbench (gridloom-core 0.3)",
         WINDOW_SIZE[0],
         WINDOW_SIZE[1],
     );

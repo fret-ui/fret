@@ -89,7 +89,7 @@ impl AutoFitRequest {
             );
             width = width.max(measured + probe.chrome);
         }
-        table.set_column_size(&self.column, f64::from(width.ceil()))
+        table.fit_column(&self.column, f64::from(width.ceil()))
     }
 }
 

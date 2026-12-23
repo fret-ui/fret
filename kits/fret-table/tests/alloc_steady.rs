@@ -7,8 +7,9 @@ use fret_core::{
 use fret_data::{DataStore, blueprint::parse_blueprint_with_tags, patch::MountOptions};
 use fret_table::{
     CellKey, ColumnDef, ColumnGroup, ColumnGroupChild, ColumnPin, DATA_TABLE_TAG, MountedTable,
-    PoolChange, Row, SelectionMode, SortColumn, SortDirection, Table, TableNodeChange, TableRowKey,
-    TableWindowBuffers, Tables, WindowRequest,
+    PoolChange, Row, SelectionMode, SortColumn, SortDirection, Table, TableNodeChange,
+    TableQueryMode, TableRowKey, TableWindowBuffers, Tables, WindowRequest,
+    gridloom_core::FrameBuffers,
 };
 
 fn model(grouped: bool) -> Table {
@@ -116,6 +117,32 @@ fn reusable_windows_match_snapshots_and_allow_source_lookup() {
         );
         assert_eq!(snapshot.scroll[1], 97.);
     }
+}
+
+#[test]
+fn sticky_replacement_projects_once_without_allocating() {
+    let mut table = model(true);
+    let mut frame = FrameBuffers::default();
+    let mut window = TableWindowBuffers::default();
+    let request = request(5.0);
+    table
+        .project_window(request, &mut frame)
+        .window_into(&mut window);
+    assert_eq!(frame.sticky[0].rank, frame.rows[0].rank);
+
+    let stats = measure(|| {
+        for _ in 0..20 {
+            let projection = table.project_window(request, &mut frame);
+            let mut rows = projection.rows();
+            let sticky = rows.next().unwrap();
+            assert_eq!((sticky.index(), sticky.y()), (0, 0.0));
+            assert!(sticky.sticky() && sticky.visible());
+            assert!(rows.all(|row| row.index() > 0));
+            let window = projection.window_into(&mut window);
+            assert_eq!(window.rows.iter().filter(|row| row.index == 0).count(), 1);
+        }
+    });
+    assert_eq!((stats.count_total, stats.bytes_total), (0, 0), "{stats:?}");
 }
 
 fn exercise(mut sync: impl FnMut(f64) -> usize, mounted: bool, grouped: bool) {
@@ -415,6 +442,7 @@ fn sorted_keyed_headers_reuse_semantic_properties() {
             column: "price".into(),
             direction: SortDirection::Descending,
         }]);
+        table.table.set_query_mode(TableQueryMode::Remote);
         let mut buffers = TableWindowBuffers::default();
         assert_idle(|| {
             table

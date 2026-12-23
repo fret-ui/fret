@@ -387,6 +387,16 @@ fn rtl_columns_preserve_pins_and_navigate_by_physical_position() {
     let rtl = table.window(&ui.tree, request);
     for (column, (key, x)) in rtl.columns.iter().zip(positions) {
         assert_eq!((column.key.as_str(), column.x), (key, f64::from(x)));
+        let header = &rtl.header_groups[0].cells[column.index];
+        assert_eq!(header.kind, fret_table::HeaderKind::Leaf(key.into()));
+        assert_eq!(
+            (header.first_column, header.col_span, header.row_span),
+            (column.index, 1, 1)
+        );
+        assert_eq!(
+            (header.x, header.width, header.visible),
+            (column.x, column.width, true)
+        );
     }
     let seat = SeatId(6);
     assert!(
@@ -475,4 +485,24 @@ fn rtl_columns_preserve_pins_and_navigate_by_physical_position() {
     reconcile(&mut ui.tree, table, &clipped);
     layout_and_settle(&mut ui.tree, table);
     assert_eq!(ui.tree.focused_for_seat(seat), Some(node(table, "right")));
+
+    let clipped = table.window(&ui.tree, window_request([15.0, 24.0]));
+    assert_eq!(clipped.columns.len(), 2);
+    let right = &clipped.columns[1];
+    let header = &clipped.header_groups[0].cells[1];
+    assert_eq!(right.key, "right");
+    assert_eq!((right.x, right.visible), (-15.0, false));
+    assert_eq!((header.x, header.visible), (right.x, right.visible));
+
+    let scrolled = table.window(
+        &ui.tree,
+        WindowRequest {
+            viewport: [100.0, 24.0],
+            scroll: [8.875, 0.0],
+            ..request
+        },
+    );
+    assert_eq!(scrolled.content_point([5.25, 2.0])[0], 5.25);
+    assert_eq!(scrolled.content_point([25.5, 2.0])[0], 36.625);
+    assert_eq!(scrolled.content_point([85.25, 2.0])[0], 105.25);
 }

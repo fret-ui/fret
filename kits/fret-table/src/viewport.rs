@@ -2,20 +2,20 @@ use std::ops::Range;
 
 use fret_core::layout::Direction;
 use gridloom_core::{
-    AnchorMode, DisplayKey, GridViewSnapshot, LayoutDirection, OccurrenceId, RowAxis, SUBPX_PER_PX,
-    SubPx, ViewRank,
+    AnchorMode, ColBand, DisplayKey, GridViewSnapshot, LayoutDirection, OccurrenceId, PinZone,
+    RowAxis, SUBPX_PER_PX, SubPx, ViewRank,
 };
 
 use crate::{
-    ColumnPin, HeaderCell, HeaderRow, ScrollAnchor, Table, TableWindow, VisibleRow, WindowRequest,
-    columns::intersects, finite, source::RowSource,
+    ScrollAnchor, Table, TableWindow, VisibleColumn, VisibleRow, WindowRequest, finite,
+    source::RowSource,
 };
 
 pub(crate) fn px(value: u64) -> f64 {
     SubPx(value).to_logical_f64()
 }
 
-fn local_px(value: i64) -> f64 {
+pub(crate) fn local_px(value: i64) -> f64 {
     value as f64 / f64::from(SUBPX_PER_PX)
 }
 
@@ -134,7 +134,25 @@ impl TableProjection<'_> {
             .map(|w| (w.rows, w.columns, w.header_groups))
             .unwrap_or_default();
         let columns = table.column_view();
-        let clip = columns.center_clip(viewport[0]);
+        let (left, right) = frame.center_clip_subpx();
+        let center_clip = local_px(left)..local_px(right);
+        let center_content = columns.center_content();
+        let rtl = table.direction.is_rtl();
+        let center_content_offset = if left == right {
+            0.0
+        } else {
+            let leading = frame
+                .content_point_subpx(if rtl { right - 1 } else { left }, 0)
+                .0;
+            if rtl {
+                // Gridloom measures from the leading edge. Marquees use physical content pixels.
+                center_content.end
+                    - (leading.to_logical_f64() - center_content.start)
+                    - center_clip.end
+            } else {
+                leading.to_logical_f64() - center_clip.start
+            }
+        };
         let scroll = [
             frame.scroll.0.to_logical_f64(),
             frame.scroll.1.to_logical_f64(),
@@ -145,87 +163,8 @@ impl TableProjection<'_> {
         ];
         let sticky_inset = local_px(frame.sticky_inset_subpx);
         self.update_rows(&mut rows);
-        let [left, center, right] = columns.ranges();
-        let panes = [0.0..clip.start, clip.clone(), clip.end..viewport[0]];
-        let pinned = |index, pane: &Range<f64>| {
-            let span = columns.local_span(
-                index..index + 1,
-                &clip,
-                viewport[0],
-                scroll[0],
-                table.direction,
-            );
-            columns.visible_column(index, span.start, intersects(pane, &span))
-        };
-        let center_bands = &frame.cols[frame.col_splits[1]..frame.col_splits[2]];
-        let center_range = center_bands
-            .first()
-            .zip(center_bands.last())
-            .map_or(center.start..center.start, |(first, last)| {
-                first.display_col as usize..last.display_col as usize + 1
-            });
-        visible_columns.clear();
-        visible_columns.extend(
-            left.clone()
-                .map(|index| pinned(index, &panes[0]))
-                .chain(center_bands.iter().map(|band| {
-                    columns.visible_column(
-                        band.display_col as usize,
-                        local_px(band.local_x0),
-                        band.clip_x0 < band.clip_x1,
-                    )
-                }))
-                .chain(right.clone().map(|index| pinned(index, &panes[2]))),
-        );
-        let ranges = [left, center_range, right];
-        let headers = &table.engine.compiled_headers().rows;
-        header_groups.truncate(headers.len());
-        header_groups.reserve_exact(headers.len() - header_groups.len());
-        for (depth, spans) in headers.iter().enumerate() {
-            if depth == header_groups.len() {
-                header_groups.push(HeaderRow {
-                    depth,
-                    cells: Vec::new(),
-                });
-            }
-            let cells = &mut header_groups[depth].cells;
-            cells.clear();
-            cells.extend(
-                ranges
-                    .iter()
-                    .zip(&panes)
-                    .filter(|(range, _)| !range.is_empty())
-                    .flat_map(|(range, pane)| {
-                        let start =
-                            spans.partition_point(|span| span.col_end as usize <= range.start);
-                        spans[start..]
-                            .iter()
-                            .take_while(|span| (span.col_start as usize) < range.end)
-                            .map(move |span| (span, pane))
-                    })
-                    .map(|(span, pane)| {
-                        let first = span.col_start as usize;
-                        let end = span.col_end as usize;
-                        let band = columns.local_span(
-                            first..end,
-                            &clip,
-                            viewport[0],
-                            scroll[0],
-                            table.direction,
-                        );
-                        HeaderCell {
-                            kind: table.header_kind(span.kind),
-                            pin: ColumnPin::from(span.pin),
-                            first_column: first,
-                            col_span: end - first,
-                            row_span: usize::from(span.row_span),
-                            x: band.start,
-                            width: band.end - band.start,
-                            visible: intersects(pane, &band),
-                        }
-                    }),
-            );
-        }
+        self.update_columns(&mut visible_columns);
+        table.update_headers(&mut header_groups);
         TableWindow {
             rows,
             columns: visible_columns,
@@ -234,14 +173,58 @@ impl TableProjection<'_> {
             content_size,
             scroll,
             scroll_delta: std::array::from_fn(|axis| scroll[axis] - requested[axis]),
-            center_clip: clip,
-            center_content: columns.center_content(),
+            center_clip,
+            center_content,
+            center_content_offset,
             direction: table.direction,
             sticky_groups,
             sticky_inset,
             measurement_revision: table.measurement_revision(),
             row_count: table.projected_rows.len(),
             column_count: columns.solved.cols.len(),
+        }
+    }
+
+    fn update_columns(&self, out: &mut Vec<VisibleColumn>) {
+        let columns = self.table.column_view();
+        let frame = &self.frame;
+        let [left, _, right] = columns.ranges();
+        let center = frame.columns_in_pane(PinZone::Center);
+        let projected = frame.columns_in_visual_order();
+        let visible_column = |band: &ColBand| {
+            columns.visible_column(
+                band.display_col as usize,
+                local_px(band.local_x0),
+                band.clip_x0 < band.clip_x1,
+            )
+        };
+        out.clear();
+        if projected.len() == left.len() + center.len() + right.len() {
+            out.extend(projected.map(visible_column));
+            if self.table.direction.is_rtl() {
+                out[left.len()..left.len() + center.len()].reverse();
+            }
+        } else {
+            // Fret keeps every pinned column resident, even outside the projected pane.
+            let pinned = |index: usize| {
+                frame.column_by_visual_index(index as u32).map_or_else(
+                    || {
+                        let span = columns.local_span(
+                            index,
+                            self.viewport[0],
+                            frame.scroll.0,
+                            frame.direction,
+                        );
+                        columns.visible_column(index, span.start, false)
+                    },
+                    visible_column,
+                )
+            };
+            out.extend(
+                left.map(pinned)
+                    .chain(center.iter().map(visible_column))
+                    .chain(right.map(pinned)),
+            );
         }
     }
 }
@@ -281,38 +264,22 @@ impl<'a> VisibleRowRef<'a> {
 impl<'a> TableProjection<'a> {
     /// Iterate in display order, including pins and overscan, without copying row identities.
     pub fn rows(&self) -> impl Iterator<Item = VisibleRowRef<'a>> + '_ {
-        let frame = &self.frame;
-        let sticky = frame.sticky.first();
-        let split = sticky.map_or(0, |s| frame.rows.partition_point(|r| r.rank < s.rank));
-        let (before, after) = frame.rows.split_at(split);
-        // A sticky fragment supersedes its normal band when both are resident.
-        let duplicate = sticky
-            .zip(after.first())
-            .is_some_and(|(s, r)| s.rank == r.rank);
-        let normal = |b: &gridloom_core::RowBand| {
-            (b.rank, b.local_y0, b.local_y1, false, b.clip_y0 < b.clip_y1)
-        };
-        before
-            .iter()
-            .map(normal)
-            .chain(sticky.map(|b| (b.rank, b.local_y0, b.local_y1, true, true)))
-            .chain(after[usize::from(duplicate)..].iter().map(normal))
-            .map(|(rank, top, bottom, sticky, visible)| {
-                let index = rank.0 as usize;
-                VisibleRowRef {
-                    row: &self.table.projected_rows[index],
-                    index,
-                    y: local_px(top),
-                    height: local_px(bottom - top),
-                    sticky,
-                    visible,
-                }
-            })
+        self.frame.display_rows().map(|(band, sticky)| {
+            let index = band.rank.0 as usize;
+            VisibleRowRef {
+                row: &self.table.projected_rows[index],
+                index,
+                y: local_px(band.local_y0),
+                height: local_px(band.local_y1 - band.local_y0),
+                sticky,
+                visible: sticky || band.clip_y0 < band.clip_y1,
+            }
+        })
     }
 
     fn update_rows(&self, rows: &mut Vec<VisibleRow>) {
-        let bands = self.rows();
-        rows.reserve_exact(bands.size_hint().0.saturating_sub(rows.len()));
+        let capacity = self.frame.rows.len() + self.frame.sticky.len();
+        rows.reserve_exact(capacity.saturating_sub(rows.len()));
         // Align the overlapping run once, after any unchanged pins or sticky row.
         let mut len = 0;
         let mut aligned = false;
@@ -323,7 +290,7 @@ impl<'a> TableProjection<'a> {
             height,
             sticky,
             visible,
-        } in bands
+        } in self.rows()
         {
             if !aligned
                 && let Some(old) = rows.get(len)
@@ -388,86 +355,15 @@ impl Table {
         self.prepare_rows();
         let index = self.row_index(key)?;
         request.scroll[1] = self
-            .row_scroll_offset(
-                index,
+            .engine
+            .scroll_offset_for_rank(
+                ViewRank(index as u64),
                 intra,
-                u64::from(height),
+                height,
                 u8::from(request.sticky_groups),
-                0,
-                false,
             )?
             .to_logical_f64();
         Some(self.window_at(request))
-    }
-
-    pub(crate) fn row_offset(&self, index: usize, intra: SubPx) -> Option<SubPx> {
-        let axis = self.engine.row_axis();
-        let rank = index as u64;
-        let last = u64::from(axis.height_at(rank)?.saturating_sub(1));
-        Some(SubPx(
-            axis.prefix(rank)?.0.saturating_add(intra.0.min(last)),
-        ))
-    }
-
-    pub(crate) fn row_scroll_offset(
-        &self,
-        index: usize,
-        intra: SubPx,
-        body_height: u64,
-        max_sticky_depth: u8,
-        sticky_inset_hint: u64,
-        body_occluded: bool,
-    ) -> Option<SubPx> {
-        let point = self.row_offset(index, intra)?.0;
-        let axis = self.engine.row_axis();
-        let maximum = axis.total_extent().0.saturating_sub(body_height);
-        let Some(spans) = (!body_occluded && max_sticky_depth > 0)
-            .then(|| self.engine.prepared().and_then(|view| view.group_spans()))
-            .flatten()
-        else {
-            return Some(SubPx(point.min(maximum)));
-        };
-        let target_rank = gridloom_core::ViewRank(index as u64);
-        let exposed = |scroll: u64| {
-            let stack = gridloom_core::group::sticky_stack_at(
-                axis,
-                spans.spans_by_depth(),
-                SubPx(scroll),
-                body_height,
-                max_sticky_depth,
-            );
-            let inset = stack
-                .layers()
-                .iter()
-                .find(|layer| layer.rank == target_rank)
-                .map_or(stack.sticky_inset_subpx, |layer| layer.clip_start_subpx);
-            scroll.saturating_add(inset)
-        };
-        let guess = point.saturating_sub(sticky_inset_hint).min(maximum);
-        let exposed_guess = exposed(guess);
-        if exposed_guess == point {
-            return Some(SubPx(guess));
-        }
-        let (mut low, mut high) = if exposed_guess < point {
-            (guess, maximum)
-        } else {
-            (0, guess)
-        };
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if exposed(mid) < point {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        let left = low.saturating_sub(1);
-        let scroll = if exposed(left).abs_diff(point) < exposed(low).abs_diff(point) {
-            left
-        } else {
-            low
-        };
-        Some(SubPx(scroll))
     }
 
     /// Plans an explicit scroll against the latest geometry, even if the requested
@@ -593,7 +489,17 @@ impl Table {
             current.scroll_y
         };
         if explicit_y || follow_tail || x != current.scroll_x {
-            self.engine.scroll_to(x, y, mode);
+            let source = RowSource::new(&self.raw, &self.fields, &self.filters);
+            if let (false, false, Ok(dx)) = (
+                explicit_y,
+                follow_tail,
+                i64::try_from(i128::from(x.0) - i128::from(current.scroll_x.0)),
+            ) {
+                self.engine.scroll_by_with_source(&source, dx, 0)
+            } else {
+                self.engine.scroll_to_with_source(&source, x, y, mode)
+            }
+            .expect("validated table source");
         }
         let pins = || {
             pinned_rows.iter().filter_map(|key| {
@@ -610,6 +516,9 @@ impl Table {
                 .set_resident_keys_with_source(&source, self.pinned_rows.clone())
                 .expect("validated table source");
         }
+        self.flush_grid_effects();
+        self.engine
+            .project_logical_headers_into(true, &mut self.logical_headers);
         buffers.ensure_capacity(
             self.engine
                 .frame_requirements()
@@ -673,39 +582,17 @@ impl Table {
         viewport: f64,
         sticky: bool,
     ) -> Option<f64> {
-        let axis = self.engine.row_axis();
-        let group = sticky
-            .then(|| {
-                let spans = self
-                    .engine
-                    .prepared()?
-                    .group_spans()?
-                    .spans_by_depth()
-                    .first()?;
-                let rank = ViewRank(index as u64);
-                let preceding = spans.partition_point(|span| span.start_rank < rank);
-                spans
-                    .get(preceding.checked_sub(1)?)
-                    .filter(|span| span.end_rank > rank)
-            })
-            .flatten();
-        let inset = group
-            .and_then(|span| axis.height_at(span.start_rank.0))
-            .map_or(0.0, |height| px(u64::from(height)));
-        (viewport > inset).then(|| {
-            reveal_band(
-                axis.prefix(index as u64)
-                    .expect("known row rank")
-                    .to_logical_f64()
-                    ..axis
-                        .prefix(index as u64 + 1)
-                        .expect("known row rank")
-                        .to_logical_f64(),
-                axis.total_extent().to_logical_f64(),
-                scroll,
-                viewport,
-                inset,
+        let (height, _) = normalize_viewport_extent(viewport);
+        if height == 0 {
+            return None;
+        }
+        self.engine
+            .reveal_row_scroll_offset(
+                ViewRank(index as u64),
+                subpx(scroll),
+                height,
+                u8::from(sticky),
             )
-        })
+            .map(SubPx::to_logical_f64)
     }
 }

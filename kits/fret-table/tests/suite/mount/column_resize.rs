@@ -38,6 +38,60 @@ fn resize_double_click_requires_the_same_live_seat_generation() {
 }
 
 #[test]
+fn divider_auto_fit_keeps_a_measurement_separate_from_manual_widths() {
+    use fret_core::text::{Blob, TextLayoutCache};
+    use fret_table::gridloom_core::SubPx;
+
+    let mut ui = Fixture::new();
+    let table = &mut ui.tables.get_mut(ui.id).unwrap().table;
+    table
+        .set_columns(vec![ColumnDef::new("name", 40.0)])
+        .unwrap();
+    assert!(table.set_column_size("name", 200.0));
+    let mut sample = Row::new("a");
+    sample.cells.insert("name".into(), "A measured cell".into());
+    table.set_rows(vec![sample]).unwrap();
+    let col = table.engine().columns()[0].id;
+    layout(&mut ui.tree, [240.0, 120.0]);
+    let bounds = ui.tree.bounds(ui.divider).unwrap();
+    let point = [bounds.x + 2.0, bounds.y + 2.0];
+    let id = PointerId::Mouse;
+    let primary = PointerButton::Primary;
+    for _ in 0..2 {
+        ui.resize_input(PointerPhase::Down(primary).at(id, point), true);
+        ui.resize_input(PointerPhase::Up(primary).at(id, point), false);
+    }
+    let mounted = ui.tables.get_mut(ui.id).unwrap();
+    let fit = mounted.take_auto_fit_request().unwrap();
+    let mut text = TextLayoutCache::new();
+    let font: &[u8] = include_bytes!("../../../../fret-test/tests/fixtures/FiraMono-subset.ttf");
+    text.register_font_blob(Blob::new(Arc::new(font)));
+    assert!(fit.apply(&mut mounted.table, &mut text, 1.0, 16.0));
+    let engine = mounted.table.engine();
+    let measured = engine.measured_column_width(col).unwrap();
+    assert_eq!(engine.manual_width(col), None);
+    let fitted = SubPx(u64::from(measured)).to_logical_f64() as f32;
+    assert_eq!(ui.column_width("name"), fitted);
+
+    ui.resize_input(PointerPhase::Down(primary).at(id, point), true);
+    ui.resize_input(
+        PointerPhase::Move([20.0, 0.0]).at(id, [point[0] + 20.0, point[1]]),
+        false,
+    );
+    assert_eq!(ui.column_width("name"), fitted + 20.0);
+    ui.resize_input(InputEvent::PointerCancel { id }, false);
+    assert_eq!(ui.column_width("name"), fitted);
+    let table = &mut ui.tables.get_mut(ui.id).unwrap().table;
+    assert_eq!(table.engine().manual_width(col), None);
+    assert!(table.set_column_size("name", 200.0));
+    assert_eq!(table.engine().measured_column_width(col), Some(measured));
+    assert!(table.clear_measured_column_width("name"));
+    assert_eq!(table.engine().measured_column_width(col), None);
+    assert!(table.engine().manual_width(col).is_some());
+    assert_eq!(table.column("name").unwrap().size, 200.0);
+}
+
+#[test]
 fn table_resize_tracks_the_device_even_with_another_mouse_press() {
     let mut ui = Fixture::new();
     set_columns(ui.tables.get_mut(ui.id).unwrap(), [("name", 40.0)]);

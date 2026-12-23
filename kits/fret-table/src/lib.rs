@@ -30,9 +30,9 @@ use fret_core::{
     layout::Direction,
 };
 use gridloom_core::{
-    CellRange, ClipboardSink, EffectQueue, ExpandDepth, FilterExpandPolicy, FrameBuffers,
-    GridEngine, GridError, GroupId, GroupSortPolicy, PinDemotionPolicy, RowId, SUBPX_PER_PX,
-    TsvDialect,
+    CellRange, ClipboardSink, Effect, EffectOwner, EffectQueue, ExpandDepth, FilterExpandPolicy,
+    FrameBuffers, GridEngine, GridError, GroupId, GroupSortPolicy, HorizontalAnchorMode,
+    LogicalHeaderCell, PinDemotionPolicy, RowId, SUBPX_PER_PX, TsvDialect,
 };
 use thiserror::Error;
 
@@ -135,6 +135,7 @@ pub struct TableWindow {
     pub scroll_delta: [f64; 2],
     center_clip: Range<f64>,
     center_content: Range<f64>,
+    center_content_offset: f64,
     direction: Direction,
     sticky_groups: bool,
     sticky_inset: f64,
@@ -176,7 +177,6 @@ pub struct Table {
     filters: Vec<Filter>,
     sort: Vec<SortColumn>,
     group_by: Option<ColumnKey>,
-    query_mode: TableQueryMode,
     query_generation: TableQueryGeneration,
     pending_query: Option<TableQueryRequest>,
     group_ids: HashMap<TableRowKey, GroupId>,
@@ -185,6 +185,7 @@ pub struct Table {
     projected_data_count: usize,
     rows_dirty: bool,
     frame_buffers: FrameBuffers,
+    logical_headers: Vec<LogicalHeaderCell>,
     effects: EffectQueue,
     last_scroll_x: Option<f64>,
     last_scroll_y: Option<f64>,
@@ -214,6 +215,7 @@ impl Default for Table {
             .with_filter_expand_policy(FilterExpandPolicy::PreserveExpansion)
             .with_pin_demotion_policy(PinDemotionPolicy::Never)
             .expect("empty table layout")
+            .with_horizontal_anchor_mode(HorizontalAnchorMode::KeepLeadingCenterColumn)
             .with_resize_handle_half_width(0);
         engine.set_group_sort_policy(GroupSortPolicy::ByFirstMember);
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -227,7 +229,6 @@ impl Default for Table {
             filters: Vec::new(),
             sort: Vec::new(),
             group_by: None,
-            query_mode: TableQueryMode::Local,
             query_generation: TableQueryGeneration::default(),
             pending_query: None,
             group_ids: HashMap::new(),
@@ -236,7 +237,8 @@ impl Default for Table {
             projected_data_count: 0,
             rows_dirty: true,
             frame_buffers: FrameBuffers::default(),
-            effects: EffectQueue::new(0),
+            logical_headers: Vec::new(),
+            effects: EffectQueue::new(8),
             last_scroll_x: None,
             last_scroll_y: None,
             last_at_tail: false,
@@ -321,6 +323,31 @@ impl Table {
         if changed {
             self.geometry_revision = self.geometry_revision.wrapping_add(1);
         }
+    }
+
+    fn route_grid_effect(engine: &mut GridEngine, effect: Effect) -> bool {
+        match effect.owner() {
+            EffectOwner::Engine => engine
+                .apply_grid_effect(effect)
+                .expect("validated table effect"),
+            EffectOwner::Host => {
+                // Fret owns input capture, editing, and app writes. Gridloom can only
+                // request a redraw through the layout and preparation calls used here.
+                debug_assert_eq!(effect, Effect::NeedsRedraw);
+                effect == Effect::NeedsRedraw
+            }
+        }
+    }
+
+    fn flush_grid_effects(&mut self) {
+        self.engine
+            .flush_layout_effects(&mut self.effects)
+            .expect("bounded table layout effects");
+        let mut changed = false;
+        for effect in self.effects.drain() {
+            changed |= Self::route_grid_effect(&mut self.engine, effect);
+        }
+        self.geometry_changed(changed);
     }
 
     fn source(&self) -> RowSource<'_> {

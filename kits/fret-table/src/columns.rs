@@ -4,13 +4,19 @@ use std::{
 };
 
 use fret_core::{TransactionId, input::DropZone, layout::Direction};
-use gridloom_core::{ColId, ColumnFlags, PinZone, SolvedColumns, WidthPolicy};
+use gridloom_core::{
+    ColId, ColumnFlags, ColumnLayoutItemPatch, ColumnLayoutPatch, Effect, LayoutDirection, PinZone,
+    SolvedColumns, SubPx, WidthPolicy,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ColumnKey, Table, TableError,
     source::Fields,
-    viewport::{layout_direction, px, reveal_band, size_subpx, subpx_ceil, subpx_floor},
+    viewport::{
+        layout_direction, local_px, normalize_viewport_extent, px, reveal_band, size_subpx, subpx,
+        subpx_ceil, subpx_floor,
+    },
 };
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -168,13 +174,15 @@ impl ColumnBindings {
             schema.push(gridloom_core::ColumnDef {
                 id: ColId(field.0),
                 field,
-                width: WidthPolicy::Fixed(width),
+                width: WidthPolicy::Auto {
+                    fallback_subpx: width,
+                },
                 min_subpx,
                 max_subpx,
                 pin: column.pin.into(),
                 visible: column.visible,
                 pin_priority: 0,
-                flags: ColumnFlags::RESIZABLE | ColumnFlags::SORTABLE,
+                flags: ColumnFlags::RESIZABLE | ColumnFlags::SORTABLE | ColumnFlags::HEIGHT_DRIVING,
                 format_id: 0,
                 compare_id: crate::source::FRET_COMPARATOR,
                 editor_id: None,
@@ -221,8 +229,11 @@ impl Table {
         self.freeze_cell_region();
         let previous = self.selected_cell_candidates();
         self.engine
+            .clear_measured_column_widths()
+            .expect("validated column schema");
+        self.engine
             .set_columns(schema)
-            .expect("validated fixed column schema");
+            .expect("validated column schema");
         self.columns = columns;
         self.last_scroll_x = None;
         self.retain_selected_cells(&previous);
@@ -250,10 +261,10 @@ impl Table {
         let id = self.engine.columns()[index].id;
         self.engine
             .set_column_visible(id, visible)
-            .expect("known fixed column");
+            .expect("known column");
         self.columns.defs[index].visible = self.engine.columns()[index].visible;
         self.last_scroll_x = None;
-        self.invalidate_row_measurements();
+        self.sync_column_measurements();
         self.geometry_changed(true);
         true
     }
@@ -269,21 +280,71 @@ impl Table {
         let id = self.engine.columns()[index].id;
         self.engine
             .set_column_pin(id, pin.into())
-            .expect("known fixed column");
+            .expect("known column");
         self.columns.defs[index].pin = self.engine.columns()[index].pin.into();
         self.last_scroll_x = None;
+        self.sync_column_measurements();
         self.geometry_changed(true);
         true
     }
 
     /// Sets an authoritative column width, clamped to its bounds. Returns whether the width changed.
     pub fn set_column_size(&mut self, key: &str, size: f64) -> bool {
-        if size.is_finite()
-            && let Some(&index) = self.columns.indices.get(key)
-        {
+        let Some(&index) = self.columns.indices.get(key).filter(|_| size.is_finite()) else {
+            return false;
+        };
+        self.columns.revisions[index] = TransactionId::allocate();
+        let width = clamped_width(&self.engine.columns()[index], size);
+        self.set_manual_column_width(index, Some(width))
+    }
+
+    /// Clears a transient auto-fit measurement and reports whether one existed.
+    /// An explicit width override continues to take precedence.
+    pub fn clear_measured_column_width(&mut self, key: &str) -> bool {
+        let Some(&index) = self.columns.indices.get(key) else {
+            return false;
+        };
+        let before = self.column_width_subpx(index);
+        let id = self.engine.columns()[index].id;
+        let removed = self
+            .engine
+            .clear_measured_column_width(id)
+            .expect("known column");
+        if self.sync_column_width(index, before) {
             self.columns.revisions[index] = TransactionId::allocate();
         }
-        self.resize_column(key, size)
+        removed
+    }
+
+    pub(crate) fn fit_column(&mut self, key: &str, size: f64) -> bool {
+        let Some(&index) = self.columns.indices.get(key).filter(|_| size.is_finite()) else {
+            return false;
+        };
+        let column = &self.engine.columns()[index];
+        let id = column.id;
+        let width = clamped_width(column, size);
+        let before = self.column_width_subpx(index);
+        self.engine
+            .set_measured_column_width(id, width)
+            .expect("known column and clamped width");
+        // A divider double-click returns the column to measured sizing.
+        if self.engine.manual_width(id).is_some() {
+            self.engine.clear_column_width(id).expect("known column");
+        }
+        self.columns.revisions[index] = TransactionId::allocate();
+        self.sync_column_width(index, before)
+    }
+
+    pub(crate) fn manual_column_width(&self, key: &str) -> Option<u32> {
+        let &index = self.columns.indices.get(key)?;
+        self.engine.manual_width(self.engine.columns()[index].id)
+    }
+
+    pub(crate) fn restore_column_width(&mut self, key: &str, width: Option<u32>) -> bool {
+        let Some(&index) = self.columns.indices.get(key) else {
+            return false;
+        };
+        self.set_manual_column_width(index, width)
     }
 
     pub(crate) fn resize_column(&mut self, key: &str, size: f64) -> bool {
@@ -291,60 +352,53 @@ impl Table {
             return false;
         };
         let column = &self.engine.columns()[index];
-        let id = column.id;
-        let pin = column.pin;
-        let width = size_subpx(size).clamp(column.min_subpx, column.max_subpx);
-        let WidthPolicy::Fixed(authored) = column.width else {
-            unreachable!("Fret column width policy")
-        };
-        if width == self.engine.manual_width(id).unwrap_or(authored) {
+        let width = clamped_width(column, size);
+        let before = self.column_width_subpx(index);
+        if width == before {
             return false;
         }
-        let horizontal_anchor = (pin == PinZone::Center && self.last_scroll_x.is_some())
-            .then(|| {
-                let solved = self.engine.solved_columns();
-                let center_len = solved.center_end - solved.left_count;
-                if center_len == 0 {
-                    return None;
-                }
-                let scroll_x = self.engine.viewport().scroll_x.0;
-                let center_offset = solved.left_width.0.saturating_add(scroll_x);
-                let center_edges = &solved.edges[solved.left_count..=solved.center_end];
-                let band = center_edges[1..].partition_point(|&edge| edge <= center_offset);
-                (band < center_len).then(|| {
-                    let col_idx = solved.left_count + band;
-                    (
-                        solved.cols[col_idx].col_id,
-                        center_offset - solved.edges[col_idx],
-                    )
-                })
-            })
-            .flatten();
-        self.engine
-            .set_column_width(id, width)
-            .expect("known fixed column");
-        if let Some((anchor_col, intra)) = horizontal_anchor {
-            let solved = self.engine.solved_columns();
-            if let Some(col_idx) = solved.col_index_by_id(anchor_col)
-                && solved.cols[col_idx].effective_pin == PinZone::Center
-            {
-                let new_start = solved.edges[col_idx] - solved.left_width.0;
-                let col_w = u64::from(solved.cols[col_idx].width_subpx);
-                let clamped_intra = intra.min(col_w.saturating_sub(1));
-                let scroll_y = self.engine.viewport().scroll_y;
-                let mode = self.engine.anchor_mode();
-                self.engine.scroll_to(
-                    gridloom_core::SubPx(new_start.saturating_add(clamped_intra)),
-                    scroll_y,
-                    mode,
-                );
-            }
+        let effect = Effect::ColumnResizeCommit {
+            // The mounted Fret pointer lease owns gesture freshness.
+            gesture_id: 0,
+            col: column.id,
+            width_subpx: width,
+        };
+        Self::route_grid_effect(&mut self.engine, effect);
+        self.sync_column_width(index, before)
+    }
+
+    fn set_manual_column_width(&mut self, index: usize, width: Option<u32>) -> bool {
+        let id = self.engine.columns()[index].id;
+        if self.engine.manual_width(id) == width {
+            return false;
         }
-        self.columns.defs[index].size =
-            px(u64::from(self.engine.manual_width(id).unwrap_or(authored))) as f32;
-        self.invalidate_row_measurements();
-        self.geometry_changed(true);
-        true
+        let before = self.column_width_subpx(index);
+        match width {
+            Some(width) => self.engine.set_column_width(id, width),
+            None => self.engine.clear_column_width(id),
+        }
+        .expect("known column and clamped width");
+        self.sync_column_width(index, before)
+    }
+
+    fn column_width_subpx(&self, index: usize) -> u32 {
+        let column = &self.engine.columns()[index];
+        let WidthPolicy::Auto { fallback_subpx } = column.width else {
+            unreachable!("Fret column width policy")
+        };
+        self.engine
+            .manual_width(column.id)
+            .or_else(|| self.engine.measured_column_width(column.id))
+            .unwrap_or(fallback_subpx)
+            .clamp(column.min_subpx, column.max_subpx)
+    }
+
+    fn sync_column_width(&mut self, index: usize, before: u32) -> bool {
+        let width = self.column_width_subpx(index);
+        self.columns.defs[index].size = px(u64::from(width)) as f32;
+        self.sync_column_measurements();
+        self.geometry_changed(width != before);
+        width != before
     }
 
     /// Moves a column in author order, independent of its pinned region.
@@ -371,6 +425,7 @@ impl Table {
                 .insert(bindings.defs[slot].key.clone(), slot);
         }
         self.last_scroll_x = None;
+        self.sync_column_measurements();
         self.geometry_changed(true);
         true
     }
@@ -421,30 +476,78 @@ impl Table {
     /// Restores known columns atomically. Newly defined columns follow the saved order.
     pub fn restore_column_state(&mut self, state: &[ColumnState]) -> Result<(), TableError> {
         let mut restored = HashSet::with_capacity(state.len());
-        let mut columns = Vec::with_capacity(self.columns().len());
+        let mut order = Vec::with_capacity(state.len());
+        let mut items = Vec::with_capacity(state.len());
         for saved in state {
-            if let Some(mut column) = self.column(&saved.key).cloned() {
-                if !restored.insert(saved.key.as_str()) {
-                    return Err(TableError::DuplicateColumn(column.key));
+            if let Some(&index) = self.columns.indices.get(saved.key.as_str()) {
+                let column = &self.engine.columns()[index];
+                if !restored.insert(column.id) {
+                    return Err(TableError::DuplicateColumn(
+                        self.columns.defs[index].key.clone(),
+                    ));
                 }
-                column.size = saved.size;
-                column.visible = saved.visible;
-                column.pin = saved.pin;
-                columns.push(column);
+                if !saved.size.is_finite() {
+                    return Err(TableError::InvalidColumnSize(
+                        self.columns.defs[index].key.clone(),
+                    ));
+                }
+                order.push(column.id);
+                items.push(ColumnLayoutItemPatch {
+                    col_id: column.id,
+                    visible: Some(saved.visible),
+                    pin: Some(saved.pin.into()),
+                    manual_width_subpx: Some(Some(clamped_width(column, f64::from(saved.size)))),
+                });
             }
         }
-        columns.extend(
-            self.columns()
+        self.prepare_rows();
+        self.freeze_cell_region();
+        let previous = self.selected_cell_candidates();
+        let changed = self
+            .engine
+            .apply_column_layout(&ColumnLayoutPatch {
+                order: Some(order),
+                items,
+                ..ColumnLayoutPatch::default()
+            })
+            .expect("validated column layout");
+        if changed {
+            self.columns.defs = self
+                .engine
+                .columns()
                 .iter()
-                .filter(|column| !restored.contains(column.key.as_str()))
-                .cloned(),
-        );
-        self.set_columns(columns)
+                .enumerate()
+                .map(|(index, column)| {
+                    let key = self
+                        .fields
+                        .key(column.field)
+                        .expect("registered column field");
+                    let mut definition = self.column(key).expect("known column").clone();
+                    definition.size = px(u64::from(self.column_width_subpx(index))) as f32;
+                    definition.visible = column.visible;
+                    definition.pin = column.pin.into();
+                    definition
+                })
+                .collect();
+            for (index, column) in self.columns.defs.iter().enumerate() {
+                self.columns.indices.insert(column.key.clone(), index);
+            }
+            self.columns.revisions.fill(TransactionId::allocate());
+            self.last_scroll_x = None;
+            self.retain_selected_cells(&previous);
+            self.sync_column_measurements();
+            self.geometry_changed(true);
+        }
+        Ok(())
     }
 
     pub(crate) fn column_view(&self) -> ColumnView<'_> {
         self.columns.view(self.engine.solved_columns())
     }
+}
+
+fn clamped_width(column: &gridloom_core::ColumnDef, width: f64) -> u32 {
+    size_subpx(width).clamp(column.min_subpx, column.max_subpx)
 }
 
 #[derive(Clone, Copy)]
@@ -521,8 +624,9 @@ impl<'a> ColumnView<'a> {
     }
 
     pub fn center_clip(self, viewport: f64) -> Range<f64> {
-        let left = self.solved.left_width.to_logical_f64().min(viewport);
-        left..(viewport - self.solved.right_width.to_logical_f64()).max(left)
+        let (width, _) = normalize_viewport_extent(viewport);
+        let (left, right) = self.solved.center_clip_subpx(width);
+        local_px(left)..local_px(right)
     }
 
     pub fn center_content(self) -> Range<f64> {
@@ -539,7 +643,7 @@ impl<'a> ColumnView<'a> {
             PinZone::Center => return !clip.is_empty(),
             PinZone::Right => clip.end..viewport,
         };
-        let band = self.local_span(rank..rank + 1, &clip, viewport, 0.0, Direction::Ltr);
+        let band = self.local_span(rank, viewport, SubPx(0), LayoutDirection::Ltr);
         intersects(&pane, &band)
     }
 
@@ -561,38 +665,29 @@ impl<'a> ColumnView<'a> {
 
     pub fn local_span(
         self,
-        range: Range<usize>,
-        clip: &Range<f64>,
+        index: usize,
         viewport: f64,
-        scroll: f64,
-        direction: Direction,
+        scroll: SubPx,
+        direction: LayoutDirection,
     ) -> Range<f64> {
-        let start = self.solved.edges[range.start];
-        let end = self.solved.edges[range.end];
-        let width = px(end - start);
-        let x = match self.solved.cols[range.start].effective_pin {
-            PinZone::Left => px(start),
-            PinZone::Right => viewport - px(self.solved.total_width.0 - start),
-            PinZone::Center => center_x(
-                clip,
-                direction,
-                clip.start + px(start - self.solved.left_width.0) - scroll,
-                width,
-            ),
-        };
-        x..x + width
+        let (width, _) = normalize_viewport_extent(viewport);
+        let (start, end) = self
+            .solved
+            .local_span_subpx(index..index + 1, width, scroll, direction)
+            .expect("known column rank");
+        local_px(start)..local_px(end)
     }
 
     pub fn offscreen_column(
         self,
         key: &str,
-        clip: &Range<f64>,
+        viewport: f64,
         scroll: f64,
         direction: Direction,
     ) -> Option<VisibleColumn> {
         let index = self.rank(key)?;
         (self.solved.cols[index].effective_pin == PinZone::Center).then(|| {
-            let span = self.local_span(index..index + 1, clip, clip.end, scroll, direction);
+            let span = self.local_span(index, viewport, subpx(scroll), layout_direction(direction));
             self.visible_column(index, span.start, false)
         })
     }

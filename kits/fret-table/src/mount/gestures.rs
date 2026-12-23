@@ -186,7 +186,7 @@ impl MountedTable {
         columns: &[VisibleColumn],
     ) {
         let mut viewport = MarqueeViewport::from(window);
-        viewport.direction = self.table.direction;
+        viewport.set_direction(self.table.direction);
         let changed =
             self.gesture_viewport.as_ref() != Some(&viewport) || self.gesture_columns != columns;
         self.gesture_viewport = Some(viewport);
@@ -553,6 +553,7 @@ pub(super) struct Resize {
     column_revision: TransactionId,
     x: f32,
     width: f32,
+    manual_width: Option<u32>,
     direction: f64,
     pin: ColumnPin,
     point: [f32; 2],
@@ -778,6 +779,7 @@ impl MountedTable {
             column_revision,
             x,
             width: col.size,
+            manual_width: self.table.manual_column_width(column),
             direction: if resize_from_left(col.pin, tree.resolved_layout_direction(self.root)) {
                 -1.0
             } else {
@@ -818,7 +820,7 @@ impl MountedTable {
         let changed = resize.column_is_current(&self.table)
             && self
                 .table
-                .resize_column(&resize.column, f64::from(resize.width));
+                .restore_column_width(&resize.column, resize.manual_width);
         Some((resize, changed))
     }
 }

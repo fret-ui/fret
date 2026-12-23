@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use fret_core::{UiValue, input::DropZone};
 use gridloom_core::{
-    DisplayKey, FilterExpr, FilterId, MissingOrder, NullOrder, OccurrenceId, SortKeySpec, SortSpec,
-    SubPx, TextCollation,
+    DisplayKey, FilterExpr, MissingOrder, NullOrder, OccurrenceId, ProjectionMode, SortKeySpec,
+    SortSpec, SubPx, TextCollation, ViewRank,
 };
 
 use crate::{
@@ -52,38 +52,32 @@ pub struct TableQueryRequest {
 pub(crate) struct ReadingAnchor {
     pub(crate) rank: u64,
     pub(crate) intra: SubPx,
-    pub(crate) sticky_inset: u64,
     pub(crate) body_occluded: bool,
 }
 
 impl Table {
     /// Returns the current query executor.
     pub fn query_mode(&self) -> TableQueryMode {
-        self.query_mode
+        match self.engine.projection_mode() {
+            ProjectionMode::Local => TableQueryMode::Local,
+            ProjectionMode::RemotePassthrough => TableQueryMode::Remote,
+        }
     }
 
     /// Entering remote mode exposes source order and requests the current spec.
     /// Returning to local mode projects that spec over the latest accepted rows.
     pub fn set_query_mode(&mut self, mode: TableQueryMode) {
-        if self.query_mode == mode {
+        if self.query_mode() == mode {
             return;
         }
-        self.query_mode = mode;
-        match mode {
-            TableQueryMode::Remote => {
-                self.engine.set_sort(SortSpec { keys: Vec::new() });
-                self.engine.set_filter(None);
-                self.engine
-                    .set_group_by(Vec::new())
-                    .expect("empty grouping");
-                self.queue_query();
-            }
-            TableQueryMode::Local => {
-                self.pending_query = None;
-                self.apply_local_sort();
-                self.apply_local_filters();
-                self.apply_local_grouping();
-            }
+        self.engine.set_projection_mode(match mode {
+            TableQueryMode::Local => ProjectionMode::Local,
+            TableQueryMode::Remote => ProjectionMode::RemotePassthrough,
+        });
+        if mode == TableQueryMode::Remote {
+            self.queue_query();
+        } else {
+            self.pending_query = None;
         }
         self.invalidate_focus_requests();
         self.invalidate_projection();
@@ -126,7 +120,7 @@ impl Table {
         generation: TableQueryGeneration,
         rows: Vec<Row>,
     ) -> Result<bool, TableError> {
-        if self.query_mode != TableQueryMode::Remote || generation != self.query_generation {
+        if self.query_mode() != TableQueryMode::Remote || generation != self.query_generation {
             return Ok(false);
         }
         self.set_rows(rows)?;
@@ -176,59 +170,51 @@ impl Table {
 
     /// Requests matching rows. Local matches retain their ancestor path.
     pub fn set_filters(&mut self, filters: Vec<Filter>) {
-        if self.query_mode == TableQueryMode::Remote {
+        let remote = self.query_mode() == TableQueryMode::Remote;
+        if self.filters != filters {
             self.filters = filters;
-            self.queue_query();
-        } else if self.filters != filters {
-            self.filters = filters;
-            self.invalidate_focus_requests();
-            self.apply_local_filters();
-            self.invalidate_projection();
-        }
-    }
-
-    fn apply_local_filters(&mut self) {
-        let expression = (!self.filters.is_empty()).then(|| {
-            (
-                FilterId(self.focus_revision),
+            let expression = (!self.filters.is_empty()).then(|| {
                 FilterExpr::And(
                     self.filters
                         .iter()
                         .enumerate()
                         .map(|(index, filter)| filter.expression(index, &mut self.fields))
                         .collect(),
-                ),
-            )
-        });
-        self.engine.set_filter(expression);
+                )
+            });
+            self.engine.set_filter_expr(expression);
+            if !remote {
+                self.invalidate_focus_requests();
+            }
+            self.invalidate_projection();
+        }
+        if remote {
+            self.queue_query();
+        }
     }
 
     /// Sorts booleans, numbers, and strings in that type order. Missing or other values sort last.
     pub fn set_sort(&mut self, sort: Vec<SortColumn>) {
-        if self.query_mode == TableQueryMode::Remote {
+        if self.sort != sort {
             self.sort = sort;
-            self.queue_query();
-        } else if self.sort != sort {
-            self.sort = sort;
-            self.apply_local_sort();
+            let keys = self
+                .sort
+                .iter()
+                .map(|entry| SortKeySpec {
+                    field: self.fields.intern(&entry.column),
+                    direction: grid_direction(entry.direction),
+                    nulls: NullOrder::Last,
+                    missing: MissingOrder::Last,
+                    collation: TextCollation::Binary,
+                    compare_id: FRET_COMPARATOR,
+                })
+                .collect();
+            self.engine.set_sort(SortSpec { keys });
             self.invalidate_projection();
         }
-    }
-
-    fn apply_local_sort(&mut self) {
-        let keys = self
-            .sort
-            .iter()
-            .map(|entry| SortKeySpec {
-                field: self.fields.intern(&entry.column),
-                direction: grid_direction(entry.direction),
-                nulls: NullOrder::Last,
-                missing: MissingOrder::Last,
-                collation: TextCollation::Binary,
-                compare_id: FRET_COMPARATOR,
-            })
-            .collect();
-        self.engine.set_sort(SortSpec { keys });
+        if self.query_mode() == TableQueryMode::Remote {
+            self.queue_query();
+        }
     }
 
     /// Sorting priority in primary-to-secondary order.
@@ -268,30 +254,31 @@ impl Table {
 
     /// Groups sorted roots by a column. Each root keeps its own subtree in the group.
     pub fn set_group_by(&mut self, column: Option<ColumnKey>) {
-        if self.query_mode == TableQueryMode::Remote {
+        let remote = self.query_mode() == TableQueryMode::Remote;
+        if self.group_by != column {
             self.group_by = column;
-            self.queue_query();
-        } else if self.group_by != column {
-            self.group_by = column;
-            self.apply_local_grouping();
-            self.invalidate_focus_requests();
+            let fields = self
+                .group_by
+                .iter()
+                .map(|key| self.fields.group_field(key))
+                .collect();
+            self.engine
+                .set_group_by(fields)
+                .expect("one grouping field");
+            if !remote {
+                self.invalidate_focus_requests();
+            }
             self.invalidate_projection();
+        }
+        if remote {
+            self.queue_query();
         }
     }
 
-    fn apply_local_grouping(&mut self) {
-        let fields: Vec<_> = self
-            .group_by
-            .iter()
-            .map(|key| self.fields.group_field(key))
-            .collect();
-        self.engine
-            .set_group_by(fields)
-            .expect("one grouping field");
-    }
-
     pub(crate) fn group_column(&self) -> Option<&ColumnKey> {
-        self.fields.key(*self.engine.query().group_by.first()?)
+        (self.query_mode() == TableQueryMode::Local)
+            .then_some(self.group_by.as_ref())
+            .flatten()
     }
 
     /// Groups start open and data branches start closed. Overrides survive reordering.
@@ -387,7 +374,6 @@ impl Table {
         Some(ReadingAnchor {
             rank,
             intra,
-            sticky_inset: stack.sticky_inset_subpx,
             body_occluded,
         })
     }
@@ -454,21 +440,37 @@ impl Table {
         }
         if let Some((rank, anchor)) = resolved {
             let viewport = self.engine.viewport();
+            let current = self.reading_position();
             let offset = rank
                 .and_then(|index| {
-                    self.row_scroll_offset(
-                        index,
+                    if current.is_some_and(|current| {
+                        current.rank == index as u64 && current.intra == anchor.intra
+                    }) {
+                        // Retain the engine's exact position in a sticky push-off plateau.
+                        return Some(viewport.scroll_y);
+                    }
+                    self.engine.scroll_offset_for_rank(
+                        ViewRank(index as u64),
                         anchor.intra,
-                        u64::from(viewport.height_subpx),
-                        viewport.max_sticky_depth,
-                        anchor.sticky_inset,
-                        anchor.body_occluded,
+                        viewport.height_subpx,
+                        if anchor.body_occluded {
+                            0
+                        } else {
+                            viewport.max_sticky_depth
+                        },
                     )
                 })
                 .unwrap_or(SubPx(0));
             if viewport.scroll_y != offset {
+                let source = RowSource::new(&self.raw, &self.fields, &self.filters);
                 self.engine
-                    .scroll_to(viewport.scroll_x, offset, self.engine.anchor_mode());
+                    .scroll_to_with_source(
+                        &source,
+                        viewport.scroll_x,
+                        offset,
+                        self.engine.anchor_mode(),
+                    )
+                    .expect("validated table source");
             }
         }
     }
@@ -478,6 +480,7 @@ impl Table {
         self.engine
             .prepare(&source, &mut self.effects)
             .expect("validated complete local table source");
+        self.flush_grid_effects();
     }
 
     fn retain_expansion(&mut self, raw: &RawRows) {
@@ -504,7 +507,7 @@ impl Table {
         };
         self.group_ids.retain(|key, id| {
             if !self.engine.group_expansion().is_expanded(*id) && !group_exists(key) {
-                self.engine.clear_override(*id);
+                self.engine.clear_group_expansion_override(*id);
                 false
             } else {
                 true
@@ -537,8 +540,7 @@ impl Table {
             && self.data_index(&source.key).is_some()
             && self.data_index(&target.key).is_some()
             && (source.parent.is_some()
-                || self.engine.query().group_by.first().is_none_or(|&field| {
-                    let column = self.fields.key(field).expect("registered group field");
+                || self.group_column().is_none_or(|column| {
                     let group =
                         |row: &Row| GroupValue::of(row.cell(column).unwrap_or(&UiValue::Null));
                     group(source) == group(target)

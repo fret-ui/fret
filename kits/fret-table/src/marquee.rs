@@ -34,6 +34,7 @@ pub(crate) struct MarqueeViewport {
     pub content_size: [f64; 2],
     pub center_clip: Range<f64>,
     pub center_content: Range<f64>,
+    center_content_offset: f64,
     pub sticky_inset: f64,
     pub direction: Direction,
 }
@@ -46,6 +47,7 @@ impl From<&TableWindow> for MarqueeViewport {
             content_size: window.content_size,
             center_clip: window.center_clip.clone(),
             center_content: window.center_content.clone(),
+            center_content_offset: window.center_content_offset,
             sticky_inset: window.sticky_inset,
             direction: window.direction,
         }
@@ -66,6 +68,16 @@ impl TableWindow {
 }
 
 impl MarqueeViewport {
+    pub fn set_direction(&mut self, direction: Direction) {
+        if direction != self.direction {
+            self.center_content_offset = self.center_content.end
+                - self.center_content.start
+                - (self.center_clip.end - self.center_clip.start)
+                - self.center_content_offset;
+            self.direction = direction;
+        }
+    }
+
     pub fn content_point(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         let clip = &self.center_clip;
         let x = x.clamp(0.0, self.size[0]);
@@ -74,15 +86,8 @@ impl MarqueeViewport {
         } else if x >= clip.end && clip.end < self.size[0] {
             self.content_size[0] - self.size[0] + x
         } else {
-            let offset = if self.direction.is_rtl() {
-                self.center_content.end
-                    - self.center_content.start
-                    - (clip.end - clip.start)
-                    - self.scroll[0]
-            } else {
-                self.scroll[0]
-            };
-            (x + offset).clamp(self.center_content.start, self.center_content.end)
+            (x + self.center_content_offset)
+                .clamp(self.center_content.start, self.center_content.end)
         };
         [
             content_x.clamp(0.0, self.content_size[0]),

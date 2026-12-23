@@ -271,11 +271,19 @@ fn column_state_round_trips_without_replacing_application_bounds() {
         ColumnDef::new("added", 30.0),
     ])
     .unwrap();
-    restored
-        .restore_column_state(
-            &serde_json::from_str::<Vec<fret_table::ColumnState>>(&saved).unwrap(),
-        )
-        .unwrap();
+    let mut saved = serde_json::from_str::<Vec<fret_table::ColumnState>>(&saved).unwrap();
+    let before = restored.column_state();
+    let epoch = restored.engine().current_token().layout_epoch;
+    let width = std::mem::replace(&mut saved[2].size, f32::NAN);
+    assert_eq!(
+        restored.restore_column_state(&saved),
+        Err(TableError::InvalidColumnSize("b".into())),
+    );
+    assert_eq!(restored.column_state(), before);
+    assert_eq!(restored.engine().current_token().layout_epoch, epoch);
+    saved[2].size = width;
+    restored.restore_column_state(&saved).unwrap();
+    assert_eq!(restored.engine().current_token().layout_epoch, epoch + 1);
     assert_eq!(
         restored
             .columns()
@@ -322,6 +330,8 @@ fn group(bucket: &str) -> TableRowKey {
 
 #[test]
 fn remote_queries_coalesce_and_restore_local_execution() {
+    use fret_table::gridloom_core::{ProjectionMode, SortDirection as GridSortDirection};
+
     let mut table = Table::new(vec![ColumnDef::new("name", 80.0)]).unwrap();
     let dataset = || {
         ["beta", "alpha", "other"]
@@ -360,6 +370,12 @@ fn remote_queries_coalesce_and_restore_local_execution() {
     assert_eq!(request.group_by.as_deref(), Some("group"));
     assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
     assert_eq!(table.row_order().len(), 3);
+    let query = table.engine().prepared().unwrap().query();
+    assert_eq!(query.projection_mode, ProjectionMode::RemotePassthrough);
+    assert_eq!(query.sort.keys[0].direction, GridSortDirection::Ascending);
+    assert!(query.filter.is_some());
+    assert_eq!(query.group_by.len(), 1);
+    let remote_query = query.clone();
     assert!(!table.apply_remote_rows(filtered, Vec::new()).unwrap());
     assert_eq!(table.pending_query_request(), Some(&request));
     assert_eq!(
@@ -374,6 +390,7 @@ fn remote_queries_coalesce_and_restore_local_execution() {
     );
     assert!(table.pending_query_request().is_none());
     assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
+    assert_eq!(table.engine().prepared().unwrap().query(), &remote_query);
     table.set_query_mode(TableQueryMode::Local);
     assert!(
         !table
@@ -386,6 +403,7 @@ fn remote_queries_coalesce_and_restore_local_execution() {
     assert!(table.query_generation() > request.generation);
     assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
     assert_eq!(table.row_order().len(), 3);
+    assert_eq!(table.engine().prepared().unwrap().query(), &remote_query);
 }
 
 #[test]

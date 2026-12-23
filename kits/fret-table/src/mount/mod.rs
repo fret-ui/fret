@@ -942,7 +942,7 @@ impl MountedTable {
                 .or_else(|| {
                     self.table.column_view().offscreen_column(
                         &key.column,
-                        &window.center_clip,
+                        window.viewport[0],
                         window.scroll[0],
                         self.table.direction,
                     )

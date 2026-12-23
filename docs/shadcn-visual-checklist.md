@@ -109,7 +109,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [x] **`ListRow` / `MetricTile` / `ComparisonRow`** — Clean typographic hierarchy, tabular numerals, consistent row hover and padding.
 - [x] **`ScrollArea`** — Overlay scrollbars that appear cleanly on hover/scroll without layout shift; smooth edge fades.
 - [ ] **`Carousel`** — Clean prev/next circular buttons and subtle pagination dots.
-- [ ] **`DataTable` / `DataGrid`** *(upgrading `fret-table` to `gridloom-core v0.3.0` next)* — Crisp sticky headers, row hover/selection highlights, column resize handle feedback, hairline dividers.
+- [x] **`DataTable` / `DataGrid`** *(upgraded `kits/fret-table` to `gridloom-core v0.3.0`: `display_rows()`, `project_logical_headers_into()`, `ColumnLayoutPatch`, `set_measured_column_width()`, `RemotePassthrough`, `EffectOwner`; RTX 4090 Dark/Light/HC+RTL 10k `table_showcase` verified)* — Crisp sticky headers, row hover/selection highlights, column resize handle feedback, hairline dividers.
 
 ---
 
