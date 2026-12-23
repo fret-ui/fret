@@ -7,14 +7,13 @@ pub(super) fn rows(
     v: &Viewport2D,
     style: DopesheetStyle,
 ) {
-    let first = (v.scroll_y_px / v.layout.row_height_px).floor() as i64;
-    for (i, row) in s.visible_rows.iter().enumerate() {
+    for row in &s.visible_rows {
         let r = Rect::new(0.0, row.row_y_px, v.canvas_px.0, row.height_px);
         if row.selected {
             quad(out, r, style.selected_row);
         } else if row.kind == VisibleTrackKind::Group {
             quad(out, r, style.header);
-        } else if (first & 1) != (i as i64 & 1) {
+        } else if row.row_index % 2 == 1 {
             quad(out, r, style.alternate_row);
         }
         quad(
@@ -36,12 +35,7 @@ pub(super) fn rows(
     }
 }
 
-pub(super) fn content(
-    out: &mut DrawList,
-    s: &TimelineViewSnapshot,
-    row_height: f32,
-    style: DopesheetStyle,
-) {
+pub(super) fn content(out: &mut DrawList, s: &TimelineViewSnapshot, style: DopesheetStyle) {
     for span in &s.density_spans {
         let r = style.key_radius * span.normalized_density.sqrt();
         quad(
@@ -84,30 +78,23 @@ pub(super) fn content(
             style,
         );
     }
-    for m in &s.markers {
-        let color = if m.selected {
-            style.selected_key
-        } else {
-            style.marker
-        };
-        let inset = 5.0_f32.min(row_height * 0.2);
-        let h = row_height - 2.0 * inset;
-        let (x, y) = (m.x0, m.row_y + inset);
-        panel(
-            out,
-            Rect::new(x, y, m.x1 - x, h),
-            faded(color, 0.22),
-            color,
-            1.0,
-            2.0,
-        );
-        quad(out, Rect::new(x, y, 2.0, h), color);
-        let flag = h.min(10.0);
-        polygon(
-            out,
-            &[[x, y], [x + 11.0, y + flag * 0.5], [x, y + flag]],
-            color,
-        );
+    for (i, row) in s.visible_rows.iter().enumerate() {
+        for m in s.row_markers(i) {
+            let color = if m.selected {
+                style.selected_key
+            } else {
+                style.marker
+            };
+            marker(
+                out,
+                marker_body(m.x0, m.x1, row.row_y_px, row.height_px),
+                color,
+            );
+            if m.selected && !m.range.is_empty() {
+                let rect = marker_body(m.x0, m.x1, row.row_y_px, row.height_px);
+                quad(out, Rect::new(m.x1 - 2.0, rect.y, 2.0, rect.height), color);
+            }
+        }
     }
     for c in &s.clips {
         let fill = if c.selected {
@@ -124,6 +111,23 @@ pub(super) fn content(
             style.clip_radius,
         );
     }
+}
+
+fn marker_body(x0: f32, x1: f32, row_y: f32, height: f32) -> Rect {
+    let inset = 5.0_f32.min(height * 0.2);
+    Rect::new(x0, row_y + inset, x1 - x0, height - 2.0 * inset)
+}
+
+fn marker(out: &mut DrawList, body: Rect, color: Color) {
+    let (x, y, h) = (body.x, body.y, body.height);
+    panel(out, body, faded(color, 0.22), color, 1.0, 2.0);
+    quad(out, Rect::new(x, y, 2.0, h), color);
+    let flag = h.min(10.0);
+    polygon(
+        out,
+        &[[x, y], [x + 11.0, y + flag * 0.5], [x, y + flag]],
+        color,
+    );
 }
 
 pub(super) fn key(
@@ -314,6 +318,28 @@ pub(super) fn ghosts(
                     },
                 );
                 halo(out, [k.x_px, k.row_y_px], style);
+            }
+        }
+        for (i, row) in s.visible_rows.iter().enumerate() {
+            for m in s.row_markers(i) {
+                let Some(old) = doc.marker(m.marker_id).filter(|old| old.range != m.range) else {
+                    continue;
+                };
+                let x = |tick| v.tick_to_x_f64(tick) as f32;
+                let a = x(old.range.start().into());
+                let b = x(old.range.end().into());
+                if b >= 0.0 && a <= v.canvas_px.0 {
+                    marker(
+                        out,
+                        marker_body(
+                            a.max(0.0),
+                            b.min(v.canvas_px.0),
+                            row.row_y_px,
+                            row.height_px,
+                        ),
+                        style.ghost,
+                    );
+                }
             }
         }
     }

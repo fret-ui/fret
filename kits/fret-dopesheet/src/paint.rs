@@ -1,9 +1,11 @@
 use std::fmt;
 
 use dopesheet::{
-    TickRange,
-    model::TimelineDoc,
-    view::{TimelineViewSnapshot, Viewport2D, VisibleClip, VisibleClipMediaSegment},
+    InstanceId, TickRange,
+    model::{TimelineDoc, UnitTag},
+    view::{
+        LayerRevisions, TimelineViewSnapshot, Viewport2D, VisibleClip, VisibleClipMediaSegment,
+    },
 };
 use fret_base::OccupantId;
 use fret_canvas::{Painter2D, PathBuilder, Stroke};
@@ -46,7 +48,7 @@ pub struct DopesheetRenderer {
     pub style: DopesheetStyle,
     /// Optional host work interval, independent of the transport loop.
     pub work_range: Option<TickRange>,
-    layer: StaticLayer,
+    layers: RetainedLayers,
     media: Option<Box<dyn DopesheetClipPainter>>,
     painter: Painter2D,
     path: PathBuilder,
@@ -62,85 +64,32 @@ impl fmt::Debug for DopesheetRenderer {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct PaintFrame {
+    document: InstanceId,
+    viewport: Viewport2D,
+    style: DopesheetStyle,
+    work_range: Option<TickRange>,
+    loop_range: Option<(f32, f32)>,
+    value_labels: (f64, f64, Option<UnitTag>),
+}
+
 #[derive(Default)]
-struct StaticLayer {
-    frame: Option<(Viewport2D, DopesheetStyle, Option<TickRange>)>,
-    projection: TimelineViewSnapshot,
+struct RetainedLayers {
+    frame: Option<PaintFrame>,
+    revisions: Option<LayerRevisions>,
     base: DrawList,
     details: DrawList,
+    overlay: DrawList,
+    playhead: DrawList,
 }
 
-impl StaticLayer {
-    // Publication identity excludes view-local selection, hover, filters,
-    // normalization locks and live reflow. Compare the flat visible columns
-    // exactly, keeping capacity on a miss. Transport and gestures stay live.
-    fn changed(
-        &mut self,
-        s: &TimelineViewSnapshot,
-        frame: (Viewport2D, DopesheetStyle, Option<TickRange>),
-    ) -> bool {
-        let old = &mut self.projection;
-        macro_rules! update {
-            ($($column:ident),+) => {
-                if self.frame == Some(frame)
-                    && old.identity == s.identity
-                    && old.loop_range_x_px == s.loop_range_x_px
-                    && old.y_axis_info.min_label == s.y_axis_info.min_label
-                    && old.y_axis_info.max_label == s.y_axis_info.max_label
-                    && old.y_axis_info.unit == s.y_axis_info.unit
-                    $(&& old.$column == s.$column)+ {
-                    return false;
-                }
-                $(
-                    old.$column.clone_from(&s.$column);
-                    if oversized(old.$column.capacity(), old.$column.len()) {
-                        old.$column.shrink_to_fit();
-                    }
-                )+
-            };
-        }
-        update!(
-            ruler_ticks,
-            visible_rows,
-            dopesheet_keys,
-            summary_keys,
-            density_spans,
-            curve_segments,
-            polyline_points,
-            m4_strips,
-            m4_points,
-            graph_keys,
-            tangent_handles,
-            clips,
-            clip_media_segments,
-            crossfades,
-            markers
-        );
-        old.identity = s.identity;
-        old.loop_range_x_px = s.loop_range_x_px;
-        old.y_axis_info.min_label = s.y_axis_info.min_label;
-        old.y_axis_info.max_label = s.y_axis_info.max_label;
-        old.y_axis_info.unit = s.y_axis_info.unit;
-        self.frame = Some(frame);
-        self.base.clear();
-        self.details.clear();
-        true
+// DrawList retains all side tables on clear. Compact after leaving a large projection.
+fn compact(list: &mut DrawList) {
+    if list.capacities().0 > list.commands().len().saturating_mul(4).max(4096) {
+        let previous = std::mem::take(list);
+        append(list, &previous);
     }
-
-    // DrawList retains all side tables on clear. Compact after leaving a
-    // large projection, including when subsequent frames only move the head.
-    fn finish(&mut self) {
-        for list in [&mut self.base, &mut self.details] {
-            if oversized(list.capacities().0, list.commands().len()) {
-                let previous = std::mem::take(list);
-                append(list, &previous);
-            }
-        }
-    }
-}
-
-fn oversized(capacity: usize, len: usize) -> bool {
-    capacity > len.saturating_mul(4).max(4096)
 }
 
 impl DopesheetRenderer {
@@ -168,6 +117,7 @@ impl DopesheetRenderer {
 
     /// Append a projected canvas at the pane origin. The viewport excludes the external
     /// track header column. A smaller pane crops the projection without rescaling it.
+    /// Use snapshots rebuilt by the engine so their layer revisions track geometry changes.
     pub fn render_snapshot(
         &mut self,
         snapshot: &TimelineViewSnapshot,
@@ -178,7 +128,7 @@ impl DopesheetRenderer {
         out: &mut DrawList,
     ) {
         if !valid(pane)
-            || crate::session::validate_viewport(viewport).is_err()
+            || viewport.validate_for_projection().is_err()
             || !opacity.is_finite()
             || opacity <= 0.0
         {
@@ -195,9 +145,30 @@ impl DopesheetRenderer {
         let graph = panes
             .graph
             .and_then(|(top, bottom)| canvas.intersection(Rect::new(0.0, top, w, bottom - top)));
-        let layer = &mut self.layer;
-        if layer.changed(snapshot, (*viewport, style, self.work_range)) {
-            let base = &mut layer.base;
+        let frame = PaintFrame {
+            document: doc.instance_id(),
+            viewport: *viewport,
+            style,
+            work_range: self.work_range,
+            loop_range: snapshot.loop_range_x_px,
+            value_labels: (
+                snapshot.y_axis_info.min_label,
+                snapshot.y_axis_info.max_label,
+                snapshot.y_axis_info.unit,
+            ),
+        };
+        let layers = &mut self.layers;
+        let revisions = snapshot.layer_revisions;
+        let previous = layers.revisions.replace(revisions);
+        let same_frame = layers.frame.replace(frame) == Some(frame);
+        let previous =
+            previous.filter(|old| same_frame && old.snapshot_id == revisions.snapshot_id);
+        let static_dirty =
+            previous.is_none_or(|old| old.static_content != revisions.static_content);
+        if static_dirty {
+            let base = &mut layers.base;
+            base.clear();
+            layers.details.clear();
             quad(base, canvas, style.background);
             if let Some(area) = sheet {
                 clip(base, area);
@@ -207,15 +178,16 @@ impl DopesheetRenderer {
             axes::ruler(base, snapshot, viewport, doc, self.work_range, style);
             if let Some(area) = sheet {
                 clip(base, area);
-                sheet::content(base, snapshot, viewport.layout.row_height_px, style);
+                sheet::content(base, snapshot, style);
                 base.push(DrawCmd::PopClip);
-                clip(&mut layer.details, area);
-                sheet::details(&mut layer.details, snapshot, style);
-                layer.details.push(DrawCmd::PopClip);
+                clip(&mut layers.details, area);
+                sheet::details(&mut layers.details, snapshot, style);
+                layers.details.push(DrawCmd::PopClip);
             }
             if let Some(area) = graph {
                 clip(base, area);
-                axes::value_grid(base, snapshot, area, style);
+                let ticks = axes::value_ticks(snapshot, viewport);
+                axes::value_grid(base, ticks.clone(), area, style);
                 graph::curves(
                     base,
                     snapshot,
@@ -224,14 +196,49 @@ impl DopesheetRenderer {
                     &mut self.painter,
                     &mut self.path,
                 );
-                axes::value_labels(base, snapshot, area, style);
+                axes::value_labels(base, ticks, snapshot.y_axis_info.unit, area, style);
                 graph::controls(base, snapshot, style);
                 base.push(DrawCmd::PopClip);
                 if sheet.is_some() {
                     quad(base, Rect::new(0.0, area.y - 1.0, w, 2.0), style.divider);
                 }
             }
-            layer.finish();
+            compact(base);
+            compact(&mut layers.details);
+        }
+        if previous.is_none_or(|old| old.non_playhead != revisions.non_playhead)
+            && (static_dirty || previous.is_some_and(|old| old.overlay != revisions.overlay))
+        {
+            let out = &mut layers.overlay;
+            out.clear();
+            if let Some(area) = sheet {
+                clip(out, area);
+                sheet::ghosts(out, snapshot, style, doc, viewport);
+                if let Some(cage) = snapshot.retime_cage_px {
+                    retime_cage(out, cage, false, style);
+                }
+                out.push(DrawCmd::PopClip);
+            }
+            if let Some(area) = graph {
+                clip(out, area);
+                graph::ghosts(out, snapshot, style, doc, viewport);
+                if let Some(cage) = snapshot.retime_cage_px {
+                    retime_cage(out, cage, true, style);
+                }
+                out.push(DrawCmd::PopClip);
+            }
+            feedback(out, snapshot, canvas, style);
+            compact(out);
+        }
+        if previous.is_none_or(|old| old.playhead != revisions.playhead) {
+            layers.playhead.clear();
+            playhead(
+                &mut layers.playhead,
+                snapshot.playhead_x_px,
+                canvas,
+                viewport.layout.ruler_height_px,
+                style,
+            );
         }
         out.push_transform(Affine2d::translation([pane.x, pane.y]).matrix());
         clip(out, visible);
@@ -243,35 +250,22 @@ impl DopesheetRenderer {
                 effect: None,
             });
         }
-        append(out, &layer.base);
-        if let Some(area) = sheet.and_then(|r| r.intersection(visible)) {
-            if let Some(media) = &mut self.media {
-                sheet::media(
-                    out,
-                    snapshot,
-                    area,
-                    style,
-                    &mut self.painter,
-                    media.as_mut(),
-                );
-            }
-            append(out, &layer.details);
-            clip(out, area);
-            sheet::ghosts(out, snapshot, style, doc, viewport);
-            out.push(DrawCmd::PopClip);
+        append(out, &layers.base);
+        if let Some(area) = sheet.and_then(|r| r.intersection(visible))
+            && let Some(media) = &mut self.media
+        {
+            sheet::media(
+                out,
+                snapshot,
+                area,
+                style,
+                &mut self.painter,
+                media.as_mut(),
+            );
         }
-        if let Some(area) = graph {
-            clip(out, area);
-            graph::ghosts(out, snapshot, style, doc, viewport, area);
-            out.push(DrawCmd::PopClip);
-        }
-        feedback(
-            out,
-            snapshot,
-            canvas,
-            viewport.layout.ruler_height_px,
-            style,
-        );
+        append(out, &layers.details);
+        append(out, &layers.overlay);
+        append(out, &layers.playhead);
         if opacity < 1.0 {
             out.push(DrawCmd::PopLayer);
         }
@@ -308,13 +302,7 @@ impl PaintOverlay for DopesheetOverlay<'_> {
     }
 }
 
-fn feedback(
-    out: &mut DrawList,
-    s: &TimelineViewSnapshot,
-    canvas: Rect,
-    ruler: f32,
-    style: DopesheetStyle,
-) {
+fn feedback(out: &mut DrawList, s: &TimelineViewSnapshot, canvas: Rect, style: DopesheetStyle) {
     if let Some(r) = s.selection_rect {
         panel(
             out,
@@ -332,7 +320,9 @@ fn feedback(
             style.snap_guide,
         );
     }
-    let x = s.playhead_x_px;
+}
+
+fn playhead(out: &mut DrawList, x: f32, canvas: Rect, ruler: f32, style: DopesheetStyle) {
     if (0.0..=canvas.width).contains(&x) {
         let w = style.playhead_width;
         let r = style.cap_radius.min(ruler * 0.25);
@@ -361,6 +351,61 @@ fn feedback(
             ],
             style.scrubber,
         );
+    }
+}
+
+fn retime_cage(
+    out: &mut DrawList,
+    cage: dopesheet::view::VisibleRetimeCage,
+    graph: bool,
+    style: DopesheetStyle,
+) {
+    let range = if graph {
+        cage.y_range_px
+    } else {
+        cage.sheet_y_range_px
+    };
+    let Some((top, bottom)) = range else {
+        return;
+    };
+    let (left, right) = (cage.x0, cage.x1);
+    let color = style.snap_guide;
+    let width = style.border_width.max(1.0);
+    let middle = top.midpoint(bottom);
+    for (a, b) in [
+        ([left, top], [right, top]),
+        ([left, bottom], [right, bottom]),
+        ([left, top], [left, bottom]),
+        ([right, top], [right, bottom]),
+    ] {
+        line(out, a, b, color, width);
+    }
+    let pivot = cage.pivot_x_px;
+    if left < pivot && pivot < right {
+        line(
+            out,
+            [pivot, top],
+            [pivot, bottom],
+            faded(color, 0.55),
+            width,
+        );
+    }
+    let mut handle = |x, y| {
+        let r = style.handle_radius;
+        panel(
+            out,
+            Rect::new(x - r, y - r, r * 2.0, r * 2.0),
+            color,
+            style.key_stroke,
+            style.border_width,
+            1.0,
+        );
+    };
+    handle(left, middle);
+    handle(right, middle);
+    if graph && top < bottom {
+        handle(left.midpoint(right), top);
+        handle(left.midpoint(right), bottom);
     }
 }
 
@@ -418,11 +463,15 @@ fn line(out: &mut DrawList, a: [f32; 2], b: [f32; 2], color: Color, width: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dopesheet::{DocId, DopesheetWorkspace, FLICKS_PER_SECOND, Tick};
+    use crate::DopesheetSession;
+    use dopesheet::{
+        DocId, DopesheetWorkspace, FLICKS_PER_SECOND, Tick,
+        model::{CurveKey, CurveTrack, TrackKind},
+        view::{UpdatedLayers, ViewMode},
+    };
 
     #[test]
     fn changing_only_the_axis_unit_repaints_labels_without_allocating() {
-        use dopesheet::{model::UnitTag, view::ViewMode};
         let viewport = Viewport2D {
             mode: ViewMode::GraphEditor {
                 y_mode: Default::default(),
@@ -460,31 +509,79 @@ mod tests {
     }
 
     #[test]
-    fn scrub_reuses_static_commands_and_smaller_projections_release_storage() {
-        let viewport = Viewport2D::default();
-        let mut ws = DopesheetWorkspace::new(DocId(43), viewport);
+    fn playhead_only_frames_rebuild_no_static_or_overlay_commands_and_allocate_nothing() {
+        let viewport = Viewport2D {
+            mode: ViewMode::Split {
+                split_ratio: 0.5,
+                y_mode: Default::default(),
+            },
+            ..Default::default()
+        };
+        let mut doc = TimelineDoc::new(DocId(43));
+        let mut curve = CurveTrack::default();
+        for (tick, value) in [(0, 0.0), (FLICKS_PER_SECOND, 0.9)] {
+            curve
+                .insert_key(CurveKey::new(Tick(tick), value, Default::default()))
+                .unwrap();
+        }
+        doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+        let mut session = DopesheetSession::from_doc(doc, viewport).unwrap();
         let mut renderer = DopesheetRenderer::default();
         let mut list = DrawList::new();
         let pane = Rect::new(0.0, 0.0, 960.0, 480.0);
-        let mut frame = |renderer: &mut DopesheetRenderer, tick| {
-            ws.session_mut().playback.playhead = Tick(tick).into();
-            ws.rebuild_snapshot().unwrap();
+        let mut frame = |renderer: &mut DopesheetRenderer, session: &DopesheetSession| {
             list.clear();
-            renderer.render_snapshot(ws.snapshot(), ws.doc(), &viewport, pane, 1.0, &mut list);
-            renderer.layer.base.cache_key()
+            renderer.render_snapshot(
+                session.snapshot(),
+                session.doc(),
+                &viewport,
+                pane,
+                1.0,
+                &mut list,
+            );
         };
-        let initial = frame(&mut renderer, 0);
-        assert_eq!(frame(&mut renderer, FLICKS_PER_SECOND), initial);
-        renderer.style = DopesheetStyle::light();
-        assert_ne!(frame(&mut renderer, 0), initial);
+        session.set_playhead(Tick(FLICKS_PER_SECOND / 32));
+        let snapshot = session.rebuild_snapshot().unwrap();
+        assert_eq!(snapshot.visible_rows.len(), 1);
+        assert!(!snapshot.curve_segments.is_empty());
+        let initial = snapshot.layer_revisions;
+        frame(&mut renderer, &session);
+        let base = renderer.layers.base.cache_key();
+        let details = renderer.layers.details.cache_key();
+        let overlay = renderer.layers.overlay.cache_key();
+        let stats = allocation_counter::measure(|| {
+            for i in 2..32 {
+                let head = renderer.layers.playhead.cache_key();
+                session.set_playhead(Tick(FLICKS_PER_SECOND / 32 * i));
+                let (updated, snapshot) = session.update_snapshot().unwrap();
+                assert_eq!(
+                    updated,
+                    UpdatedLayers {
+                        playhead: true,
+                        ..Default::default()
+                    }
+                );
+                let rev = snapshot.layer_revisions;
+                assert_eq!(rev.static_content, initial.static_content);
+                assert_eq!(rev.non_playhead, initial.non_playhead);
+                assert_eq!(rev.overlay, initial.overlay);
+                assert!(rev.playhead > initial.playhead);
+                frame(&mut renderer, &session);
+                assert_eq!(renderer.layers.base.cache_key(), base);
+                assert_eq!(renderer.layers.details.cache_key(), details);
+                assert_eq!(renderer.layers.overlay.cache_key(), overlay);
+                assert_ne!(renderer.layers.playhead.cache_key(), head);
+            }
+        });
+        assert_eq!(stats.count_total, 0);
+        assert_eq!(stats.bytes_total, 0);
 
-        let layer = &mut renderer.layer;
         for _ in 0..10_000 {
-            quad(&mut layer.base, pane, Color::WHITE);
+            quad(&mut renderer.layers.base, pane, Color::WHITE);
         }
-        layer.projection.polyline_points.resize(10_000, [0.0; 2]);
-        frame(&mut renderer, 0);
-        assert!(renderer.layer.base.capacities().0 < 4096);
-        assert!(renderer.layer.projection.polyline_points.capacity() < 4096);
+        renderer.style = DopesheetStyle::light();
+        frame(&mut renderer, &session);
+        assert_ne!(renderer.layers.base.cache_key(), base);
+        assert!(renderer.layers.base.capacities().0 < 4096);
     }
 }

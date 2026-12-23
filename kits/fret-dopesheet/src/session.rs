@@ -6,18 +6,19 @@ use dopesheet::gltf;
 #[cfg(feature = "otio")]
 use dopesheet::otio;
 use dopesheet::{
-    ClipId, DocId, MultiViewHost, PlaybackIntervals, SessionId, Tick, TickReal, TimelinePaneView,
+    ClipFieldEdit, ClipId, DocId, KeyFieldEdit, KeyId, KeyMap, MarkerFieldEdit, MarkerId,
+    MultiViewHost, PlaybackIntervals, SessionId, Tick, TickReal, TimelinePaneView, TrackId,
     binary::{self, DecodeLimits},
     eval::{CompiledCurvePlan, CurveEvalRequest, EvalInterval, EvalPolicy},
     format::{StackLabel, format_playhead_readout, format_ruler_tick},
     interaction::{
-        InputOutcome, LoopMode, PlayState, PlaybackController, SelectionSet, SnapConfig,
-        TimelineInput, TimelineSession,
+        EditCapabilities, InputOutcome, LoopMode, PlayState, PlaybackController, SelectionSet,
+        SnapConfig, TimelineCommand, TimelineInput, TimelineSession,
     },
     model::TimelineDoc,
     nle::{self, TrimEdge},
-    transaction::{EditDelta, HistoryLimits, HistoryStack},
-    view::{TimelineViewSnapshot, UpdatedLayers, ViewMode, Viewport2D},
+    transaction::{CoalesceKey, CommitSummary, EditDelta, HistoryLimits, HistoryStack},
+    view::{RowHeightPolicy, TimelineViewSnapshot, UpdatedLayers, ViewMode, Viewport2D},
 };
 use fret_canvas::{SelectionMatch, SelectionRect};
 
@@ -82,16 +83,6 @@ pub struct DopesheetPaneProjection<'a> {
     pub doc: &'a TimelineDoc,
 }
 
-pub(crate) fn validate_viewport(v: &Viewport2D) -> Result<()> {
-    v.validate_for_projection()?;
-    if !v.px_per_tick().is_finite()
-        || matches!(v.mode, ViewMode::Split { split_ratio, .. } if !(0.1..=0.9).contains(&split_ratio))
-    {
-        return Err(dopesheet::CoreError::NonFiniteOrOutOfDomain("pane layout or span").into());
-    }
-    Ok(())
-}
-
 /// One document, history and transport shared by all panes.
 ///
 /// Each pane owns its viewport, scroll position and selection. When a published
@@ -131,7 +122,7 @@ impl DopesheetSession {
     }
 
     fn open(doc: TimelineDoc, viewport: Viewport2D, multi_view: bool) -> Result<Self> {
-        validate_viewport(&viewport)?;
+        viewport.validate_for_projection()?;
         let mut host = Box::new(MultiViewHost::from_doc(doc)?);
         let active = host.create_pane(viewport)?;
         Ok(Self {
@@ -171,7 +162,7 @@ impl DopesheetSession {
         if !self.multi_view {
             return Err(DopesheetError::SingleView);
         }
-        validate_viewport(&viewport)?;
+        viewport.validate_for_projection()?;
         Ok(self.host.create_pane(viewport)?)
     }
 
@@ -251,7 +242,7 @@ impl DopesheetSession {
     /// Replace the active viewport after validating its canvas and time extent.
     pub fn set_viewport(&mut self, viewport: Viewport2D) -> Result<()> {
         self.require_idle()?;
-        validate_viewport(&viewport)?;
+        viewport.validate_for_projection()?;
         self.view_mut().viewport = viewport;
         Ok(())
     }
@@ -272,7 +263,8 @@ impl DopesheetSession {
         self.viewport().mode
     }
 
-    /// Switch layouts while preserving the horizontal transform.
+    /// Switch layouts while preserving the horizontal transform. Use
+    /// [Viewport2D::clamp_split_ratio] to constrain interactive splitter input first.
     pub fn set_view_mode(&mut self, mode: ViewMode) -> Result<()> {
         self.set_viewport(Viewport2D {
             mode,
@@ -283,6 +275,50 @@ impl DopesheetSession {
     /// Configure time and value snapping in this pane.
     pub fn set_snap_config(&mut self, config: SnapConfig) {
         self.view_mut().snap_config = config;
+    }
+
+    /// Choose how row heights are resolved in the active pane. An anchor preserves the row
+    /// under a canvas-local Y coordinate while changing its height.
+    pub fn set_row_height_policy(
+        &mut self,
+        policy: RowHeightPolicy,
+        anchor_y_px: Option<f32>,
+    ) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self
+            .host
+            .set_row_height_policy(self.active, policy, anchor_y_px)?)
+    }
+
+    /// Set or clear a logical-pixel height override for one track in the active pane.
+    pub fn set_track_row_height(
+        &mut self,
+        track: TrackId,
+        height_px: Option<f32>,
+        anchor_y_px: Option<f32>,
+    ) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self
+            .host
+            .set_track_row_height(self.active, track, height_px, anchor_y_px)?)
+    }
+
+    /// Install a keyboard map for the active pane.
+    pub fn set_key_map(&mut self, map: KeyMap) -> Result<()> {
+        self.require_idle()?;
+        Ok(self.host.set_key_map(self.active, map)?)
+    }
+
+    /// Show or hide the active pane's handles for retiming selected keys.
+    pub fn set_retime_cage_enabled(&mut self, enabled: bool) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.set_retime_cage_enabled(self.active, enabled)?)
+    }
+
+    /// Execute a semantic toolbar command independently of the active keyboard map.
+    pub fn execute_command(&mut self, command: TimelineCommand) -> Result<InputOutcome> {
+        self.require_idle()?;
+        Ok(self.host.execute_command(self.active, command)?)
     }
 
     /// Toggle a group, clamp scrolling and update the retime cage.
@@ -407,6 +443,11 @@ impl DopesheetSession {
         self.playback().state == PlayState::Playing
     }
 
+    /// Whether this session needs another time sample from its host.
+    pub fn needs_tick(&self) -> bool {
+        self.is_playing()
+    }
+
     /// Set the loop window for all panes.
     pub fn set_loop_mode(&mut self, loop_mode: LoopMode) {
         self.host.set_playback(PlaybackController {
@@ -476,7 +517,20 @@ impl DopesheetSession {
     }
 
     pub(crate) fn dispatch(&mut self, input: TimelineInput) -> Result<InputOutcome> {
+        // MultiViewHost settles the single pending action and returns the published receipt.
         Ok(self.host.editor(self.active)?.dispatch_input(input)?)
+    }
+
+    pub(crate) fn with_read_only_input(
+        &mut self,
+        route: impl FnOnce(&mut Self) -> Result<InputOutcome>,
+    ) -> Result<InputOutcome> {
+        let capabilities = self.view().edit_capabilities();
+        let read_only = capabilities & EditCapabilities::read_only();
+        self.host.set_edit_capabilities(self.active, read_only)?;
+        let result = route(self);
+        self.host.set_edit_capabilities(self.active, capabilities)?;
+        result
     }
 
     fn require_idle(&self) -> Result<()> {
@@ -519,6 +573,59 @@ impl DopesheetSession {
     /// Shared history including transaction labels.
     pub fn history(&self) -> &HistoryStack {
         self.host.history()
+    }
+
+    /// Most recent successful engine publication, including its label and affected entities.
+    pub fn last_commit(&self) -> Option<&CommitSummary> {
+        self.host.last_commit()
+    }
+
+    /// Close the current coalescing group at the end of a continuous inspector edit.
+    pub fn break_history_coalescing(&mut self) {
+        self.host.break_history_coalescing();
+    }
+
+    /// Edit a curve key field through the same history as canvas gestures.
+    pub fn apply_key_field_edit(
+        &mut self,
+        track: TrackId,
+        key: KeyId,
+        edit: KeyFieldEdit,
+        coalesce: Option<CoalesceKey>,
+    ) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self
+            .host
+            .apply_key_field_edit(self.active, track, key, edit, coalesce)?
+            .is_some())
+    }
+
+    /// Edit a clip field. A fade envelope of `None` clears the custom fade shape.
+    pub fn apply_clip_field_edit(
+        &mut self,
+        clip: ClipId,
+        edit: ClipFieldEdit,
+        coalesce: Option<CoalesceKey>,
+    ) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self
+            .host
+            .apply_clip_field_edit(self.active, clip, edit, coalesce)?
+            .is_some())
+    }
+
+    /// Edit a point or range marker field and publish it to every pane.
+    pub fn apply_marker_field_edit(
+        &mut self,
+        marker: MarkerId,
+        edit: MarkerFieldEdit,
+        coalesce: Option<CoalesceKey>,
+    ) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self
+            .host
+            .apply_marker_field_edit(self.active, marker, edit, coalesce)?
+            .is_some())
     }
 
     /// Whether an undo entry exists.

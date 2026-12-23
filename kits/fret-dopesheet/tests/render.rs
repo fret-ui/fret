@@ -45,6 +45,7 @@ fn scene(mode: ViewMode) -> DopesheetWorkspace {
             row_height_px: 36.0,
             ruler_height_px: 32.0,
             header_width_px: 0.0,
+            ..Default::default()
         },
         ..Viewport2D::default()
     };
@@ -338,8 +339,14 @@ fn shared_sheet_and_curve_render_one_clock_and_unit_labels() {
     let buf = pixels(&list);
     assert!(count(&buf, 32, top as usize, style.bezier_key) > 40);
     assert!(count(&buf, top as usize + 32, H, style.curves[1]) > 100);
-    // The orange curve crosses the first digit of the 0.6 degree label.
-    assert!(matches_color(&pixel(&buf, 6, 397), style.label));
+    let graph = session.pane_projection(b).unwrap();
+    let axis = graph.snapshot.value_axis(graph.viewport).unwrap();
+    let zero = (top + axis.value_to_y_f32(0.0).round()) as usize;
+    assert!(matches_color(&pixel(&buf, W - 1, zero), style.divider));
+    // Check both the leading zero and the degree suffix above the zero grid line.
+    for x in [8, 28] {
+        assert!(matches_color(&pixel(&buf, x, zero - 13), style.label));
+    }
     for y in [100, 400] {
         assert!(matches_color(&pixel(&buf, 522, y), style.playhead));
     }
@@ -640,34 +647,64 @@ fn palette_and_invalid_geometry() {
 
 #[test]
 fn leased_keys_show_origins_and_live_positions_in_both_panes() {
+    use dopesheet::interaction::{CaptureEffect, SnapConfig};
+
     let mut ws = scene(SPLIT);
     let (track, key) = ws.session().selection.keys[0];
-    let owner = ws.session().id();
-    let lease = ws
-        .doc_mut()
-        .begin_lease(owner, &[track], Default::default())
-        .unwrap();
-    ws.doc_mut()
-        .update_lease_curve(lease, track, |k| {
-            let mut moved = k.begin;
-            if k.id == key {
-                moved.tick = ms(2500);
-                moved.value = 0.5;
-            }
-            Ok(moved)
+    let position = |ws: &DopesheetWorkspace| {
+        ws.snapshot()
+            .graph_keys
+            .iter()
+            .find(|k| (k.track_id, k.key_id) == (track, key))
+            .unwrap()
+            .position_px
+    };
+    let [x, y] = position(&ws);
+    let axis = ws.snapshot().value_axis(&ws.session().viewport).unwrap();
+    let new_y = axis.value_to_y_f32(0.5);
+    ws.session_mut().snap_config = SnapConfig {
+        enabled_time: false,
+        ..Default::default()
+    };
+    let start = ws
+        .handle_input(TimelineInput::PointerDown {
+            button: PointerButton::Primary,
+            pointer_px: (x, y),
+            modifiers: Modifiers::default(),
         })
         .unwrap();
+    assert!(matches!(start.capture, CaptureEffect::Acquire(_)));
+    ws.handle_input(TimelineInput::PointerMove {
+        pointer_px: (x + 50.0, new_y),
+        modifiers: Modifiers::default(),
+    })
+    .unwrap();
     ws.rebuild_snapshot().unwrap();
+    assert_eq!(position(&ws)[0], x + 50.0);
+    assert_eq!(
+        ws.doc().curve_track(track).unwrap().key(key).unwrap().tick,
+        ms(2000)
+    );
     let mut r = DopesheetRenderer::default();
     r.style.ghost = Color::WHITE;
     let mut list = DrawList::new();
     render(&ws, &mut r, &mut list);
     let buf = pixels(&list);
-    for (y, new_y) in [(86, 86), (335, 387)] {
-        assert_eq!(pixel(&buf, 200, y), [255; 4]);
-        assert_ne!(pixel(&buf, 250, new_y), pixel(&buf, 260, new_y + 2));
+    let [red, green, blue, _] = r.style.selected_key.to_array();
+    let highlighted = Color::from_linear(
+        0.65 * red + 0.35,
+        0.65 * green + 0.35,
+        0.65 * blue + 0.35,
+        1.0,
+    );
+    for (old_y, new_y) in [(86, 86), (y.round() as usize, new_y.round() as usize)] {
+        assert_eq!(pixel(&buf, x as usize, old_y), [255; 4]);
+        assert!(matches_color(
+            &pixel(&buf, (x + 50.0) as usize, new_y),
+            highlighted
+        ));
     }
-    ws.doc_mut().cancel_lease(lease).unwrap();
+    ws.cancel_gesture().unwrap();
     ws.rebuild_snapshot().unwrap();
     render(&ws, &mut r, &mut list);
     assert!(matches_color(

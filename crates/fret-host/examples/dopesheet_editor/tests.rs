@@ -1,5 +1,5 @@
 use super::*;
-use fret_core::{PointerButton, PointerId, layout::ViewportMetrics};
+use fret_core::{KeyCode, KeyStroke, Modifiers, PointerButton, PointerId, layout::ViewportMetrics};
 #[cfg(not(feature = "backend-cpu"))]
 use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
 use fret_host::{HostWindowId, session::SurfaceCoordinates};
@@ -155,7 +155,7 @@ fn dock_panes_bind_their_own_chrome_and_shared_document() -> Result<()> {
         let ui = &w.views[i];
         let pane = &w.app.panes[i];
         assert_eq!(w.value(i, "ds.view_mode").as_str(), Some(mode));
-        assert_eq!(w.value(i, "ds.tracks").as_list().unwrap().len(), 9);
+        assert_eq!(w.value(i, "ds.tracks").as_list().unwrap().len(), 10);
         assert_eq!(pane.binding.canvas(&ui.tree), Some(pane.target));
         let bounds = ui.tree.bounds(pane.target.node).unwrap();
         assert!(bounds.width > 500. && bounds.height > 250., "{bounds:?}");
@@ -342,6 +342,46 @@ fn losing_tree_capture_reverts_preview_and_inspector_click_edits_the_peer() -> R
 }
 
 #[test]
+fn keyboard_presets_and_retime_toggle_route_to_the_active_pane() -> Result<()> {
+    let mut w = Workspace::new()?;
+    w.click("ds_retime")?;
+    assert_eq!(w.value(0, "ds.retime"), &UiValue::Bool(false));
+    for expected in ["Blender", "Maya", "DAW", "Default", "Blender"] {
+        w.click("ds_key_preset")?;
+        assert_eq!(w.value(0, "ds.key_preset").as_str(), Some(expected));
+        assert_eq!(w.value(1, "ds.key_preset").as_str(), Some("Default"));
+    }
+    let point = w.drag(0.)?;
+    w.release(point)?;
+    w.send(InputEvent::KeyDown {
+        stroke: KeyStroke {
+            key: KeyCode::Character("a".into()),
+            physical_key: None,
+            modifiers: Modifiers::default(),
+        },
+        repeat: false,
+    })?;
+    w.frame(0.)?;
+    assert_eq!(w.value(0, "ds.can_retime"), &UiValue::Bool(true));
+    let cage_visible = |w: &Workspace| {
+        w.app
+            .session
+            .pane_projection(w.app.panes[0].id)
+            .unwrap()
+            .snapshot
+            .retime_cage_px
+            .is_some()
+    };
+    for enabled in [true, false] {
+        w.click("ds_retime")?;
+        assert_eq!(w.value(0, "ds.retime"), &UiValue::Bool(enabled));
+        assert_eq!(cage_visible(&w), enabled);
+        assert_eq!(w.value(1, "ds.retime"), &UiValue::Bool(false));
+    }
+    Ok(())
+}
+
+#[test]
 fn header_identity_survives_disclosure_and_shared_visibility_changes() -> Result<()> {
     let mut w = Workspace::new()?;
     let id = |row: usize| {
@@ -352,22 +392,22 @@ fn header_identity_survives_disclosure_and_shared_visibility_changes() -> Result
     };
     let group = id(0);
     let track = id(1);
-    for count in [1, 9] {
+    for count in [2, 10] {
         w.app.action(0, &w.views[0], "sheet.collapse", &group)?;
         w.frame(0.)?;
         assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), count);
-        assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 9);
+        assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 10);
     }
     w.app.action(0, &w.views[0], "sheet.select", &track)?;
     w.frame(0.)?;
     assert_eq!(w.value(0, "ds.selection_count").as_i64(), Some(1));
     w.app.action(0, &w.views[0], "sheet.visibility", &track)?;
     w.frame(0.)?;
-    assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 8);
+    assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 9);
     w.app
         .action(1, &w.views[1], "sheet.command", &"show_all".into())?;
     w.frame(0.)?;
-    assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), 9);
+    assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), 10);
     Ok(())
 }
 
@@ -697,18 +737,7 @@ fn header_scroll_and_clip_match_engine_rows_in_every_mode() -> Result<()> {
             (clip.height - (bottom - top)).abs() < 0.1,
             "{mode} {clip:?} {canvas:?}"
         );
-        let mut graph = Vec::new();
-        let rows = if mode == "curve" {
-            fret_dopesheet::dopesheet::view::project_track_rows(
-                sheet.doc,
-                viewport,
-                &w.app.session.view().overlay_input(),
-                &mut graph,
-            )?;
-            &graph
-        } else {
-            &sheet.snapshot.visible_rows
-        };
+        let rows = &sheet.snapshot.visible_rows;
         assert!(!rows.is_empty());
         assert_eq!(rows.len(), w.value(i, "ds.tracks").as_list().unwrap().len());
         for row in rows {

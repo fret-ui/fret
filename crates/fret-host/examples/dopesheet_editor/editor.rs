@@ -1,8 +1,8 @@
 use dockspace::{Axis, DockLayout, DockNode, ItemKeyMap};
 use fret_base::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
 use fret_core::{
-    DirtyFlags, InputDeviceId, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, OccupantId,
-    PointerId, SeatId, TransactionId, UiAction, UiTree, UiValue,
+    DirtyFlags, InputDeviceId, InputEvent, NodeId, OccupantId, PointerId, SeatId, TransactionId,
+    UiAction, UiTree, UiValue,
     behaviors::KeepLifecycle,
     input::{CaptureRequest, PointerCapture},
     paint::{PaintOverlay, PaintOverlayContext},
@@ -17,17 +17,18 @@ use fret_dopesheet::{
     DOPESHEET_TAGS, DopesheetInput, DopesheetMount, DopesheetPanes, DopesheetRenderer,
     DopesheetSession,
     dopesheet::{
-        DocId, FLICKS_PER_SECOND, FrameRate, PlaybackIntervals, SessionId, Tick, TickRange,
+        DocId, FLICKS_PER_SECOND, FrameRate, KeyFieldEdit, KeyMap, PayloadId, PlaybackIntervals,
+        SessionId, Tick, TickRange,
         curve::{Interpolation, KeyTangent, TangentMode},
         interaction::{
-            LoopMode, QuantizeGrid, SnapConfig, plan_quantize_keys, plan_update_curve_key,
+            CaptureEffect, LoopMode, QuantizeGrid, SnapConfig, TimelineCommand, plan_quantize_keys,
         },
         model::{
-            CurveKey, CurveTrack, TimelineDoc, TrackFlags, TrackKind, TrackProperties,
-            preview::KeyCollisionPolicy,
+            CurveKey, CurveTrack, Marker, MarkerTrack, TimelineDoc, TrackFlags, TrackKind,
+            TrackProperties, preview::KeyCollisionPolicy,
         },
-        transaction::{EditDelta, EditOp},
-        view::{ViewMode, Viewport2D, YAxisMode},
+        transaction::{CoalesceKey, EditDelta, EditOp},
+        view::{RowHeightPolicy, TrackKindHeights, ViewMode, Viewport2D, YAxisMode},
     },
 };
 use fret_host::{
@@ -95,7 +96,63 @@ fn document() -> Result<TimelineDoc> {
             },
         )?;
     }
+    let cues = doc.add_track(None, TrackKind::Marker(MarkerTrack::default()))?;
+    doc.set_track_properties(
+        cues,
+        TrackProperties {
+            name: "Cut cues".into(),
+            ..Default::default()
+        },
+    )?;
+    for (start, duration, label) in [(SECOND / 2, SECOND, "Reveal"), (SECOND * 4, 0, "Cut")] {
+        doc.add_marker(
+            cues,
+            Marker::new(
+                TickRange::try_new(Tick(start), Tick(duration))?,
+                PayloadId(0),
+                label.into(),
+            ),
+        )?;
+    }
     Ok(doc)
+}
+
+#[derive(Clone, Copy, Default)]
+enum KeyPreset {
+    #[default]
+    Default,
+    Blender,
+    Maya,
+    Daw,
+}
+
+impl KeyPreset {
+    fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Blender,
+            Self::Blender => Self::Maya,
+            Self::Maya => Self::Daw,
+            Self::Daw => Self::Default,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Blender => "Blender",
+            Self::Maya => "Maya",
+            Self::Daw => "DAW",
+        }
+    }
+
+    fn key_map(self) -> KeyMap {
+        match self {
+            Self::Default => KeyMap::default(),
+            Self::Blender => KeyMap::blender(),
+            Self::Maya => KeyMap::maya(),
+            Self::Daw => KeyMap::daw(),
+        }
+    }
 }
 
 struct Pane {
@@ -105,6 +162,7 @@ struct Pane {
     binding: DopesheetPanes,
     target: OccupantId,
     renderer: DopesheetRenderer,
+    keys: KeyPreset,
     dirty: bool,
     hover: Option<(InputDeviceId, PointerId)>,
 }
@@ -176,10 +234,18 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
     };
     let mut session = DopesheetSession::multi_view(document()?, viewport)?;
     let left = session.active_pane();
+    let heights = RowHeightPolicy::ByKind(TrackKindHeights {
+        group: 28.,
+        marker: 34.,
+        ..TrackKindHeights::uniform(viewport.layout.row_height_px)
+    });
+    session.set_row_height_policy(heights, None)?;
     let right = session.add_pane(Viewport2D {
         mode: GRAPH,
         ..viewport
     })?;
+    session.activate_pane(right)?;
+    session.set_row_height_policy(heights, None)?;
     session.set_playhead(Tick(SECOND * 5 / 4));
     session.rebuild_all_panes()?;
     let mut create = |id| -> Result<_> {
@@ -187,8 +253,7 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
         let mut store = DataStore::new();
         let mut publisher = DopesheetMount::new(&mut store, "ds");
         publisher.try_publish(&session, &mut store)?;
-        let snap = store.path("ds.snap");
-        let _ = store.set(snap, session.view().snap_config.enabled_time.into());
+        publish_tools(&session, KeyPreset::Default, &mut store);
         let mut tree = UiTree::new();
         let mount = module.mount(
             &mut tree,
@@ -214,6 +279,7 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
                 binding,
                 target,
                 renderer: DopesheetRenderer::default(),
+                keys: KeyPreset::Default,
                 dirty: true,
                 hover: None,
             },
@@ -236,6 +302,24 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
         },
         [first, second],
     ))
+}
+
+fn publish_tools(session: &DopesheetSession, keys: KeyPreset, store: &mut DataStore) {
+    for (name, value) in [
+        ("ds.snap", session.view().snap_config.enabled_time.into()),
+        ("ds.retime", session.view().retime_cage_enabled.into()),
+        (
+            "ds.can_retime",
+            (session.selection().keys.len() >= 2).into(),
+        ),
+    ] {
+        let path = store.path(name);
+        let _ = store.set(path, value);
+    }
+    let path = store.path("ds.key_preset");
+    if store.get(path).and_then(UiValue::as_str) != Some(keys.label()) {
+        let _ = store.set(path, keys.label().into());
+    }
 }
 
 fn dock([left, right]: [Box<HostedSurface>; 2]) -> Result<AppHost> {
@@ -353,8 +437,7 @@ impl Editor {
                 pane.dirty = true;
             }
             pane.publisher.try_publish(s, store)?;
-            let snap = store.path("ds.snap");
-            let _ = store.set(snap, s.view().snap_config.enabled_time.into());
+            publish_tools(s, pane.keys, store);
         }
         if pane.dirty {
             tree.mark_dirty(pane.target.node, DirtyFlags::PAINT);
@@ -461,44 +544,68 @@ impl Editor {
                 return Err(error.into());
             }
         };
-        if outcome.capture_requested
-            && let InputEvent::PointerDown { id, button, .. } = *event
-        {
-            let request = CaptureRequest::controller_pointer(PointerCapture {
-                id,
-                target: target.node,
-                button,
-                pointer_lock: false,
-                cancel_on_escape: true,
-            })
-            .with_device(device);
-            if ui.tree.capture_pointer(request)
-                && let Some(token) = ui.tree.controller_capture_token_for_device(device, id)
-            {
-                self.gesture = Some(Gesture {
-                    device,
-                    seat,
-                    pointer: id,
-                    token,
-                });
-                let _ = ui.tree.set_focus_for_seat(ui.root, seat, target.node);
-            } else {
-                self.input.cancel(s)?;
+        match outcome.capture {
+            CaptureEffect::Acquire(_) => {
+                if let InputEvent::PointerDown { id, button, .. } = *event {
+                    let spec = PointerCapture {
+                        id,
+                        target: target.node,
+                        button,
+                        pointer_lock: false,
+                        cancel_on_escape: true,
+                    };
+                    let request = if s.view().has_active_mutation() {
+                        CaptureRequest::controller_edit(spec)
+                    } else {
+                        CaptureRequest::controller_pointer(spec)
+                    };
+                    if ui.tree.capture_pointer(request.with_device(device)) {
+                        if let Some(token) = ui.tree.controller_capture_token_for_device(device, id)
+                        {
+                            self.gesture = Some(Gesture {
+                                device,
+                                seat,
+                                pointer: id,
+                                token,
+                            });
+                        } else {
+                            let _ =
+                                ui.tree
+                                    .release_pointer_capture_for_device(device, id, target.node);
+                        }
+                    }
+                }
+                if self.gesture.is_none() {
+                    self.input.cancel(s)?;
+                    pane.hover = None;
+                }
             }
+            CaptureEffect::Release(_) => {
+                if let Some(owner) = self.gesture.take() {
+                    owner.release(&mut ui.tree, target.node);
+                }
+                if !matches!(event, InputEvent::PointerUp { .. }) {
+                    pane.hover = None;
+                }
+            }
+            _ => {}
         }
-        if outcome.capture_released
-            && let Some(owner) = self.gesture.take()
-        {
-            owner.release(&mut ui.tree, target.node);
-            if !matches!(event, InputEvent::PointerUp { .. }) {
-                pane.hover = None;
-            }
+        if outcome.consumed && matches!(event, InputEvent::PointerDown { .. }) {
+            let _ = ui.tree.set_focus_for_seat(ui.root, seat, target.node);
+        }
+        if let Some(cursor) = outcome.cursor {
+            ui.tree.node_mut(target.node)?.set_cursor(Some(cursor))?;
+        }
+        if outcome.consumed || blur {
+            s.break_history_coalescing();
         }
         if let Some(seek) = outcome.playback_interval {
             self.intervals.push(seek);
         }
-        if outcome.needs_redraw || outcome.consumed || outcome.capture_released {
+        if outcome.needs_redraw {
             self.refresh(i)?;
+        }
+        if outcome.needs_redraw || outcome.needs_tick {
             ui.tree.request_anim_frame(ui.root);
         }
         Ok(outcome.consumed)
@@ -506,16 +613,19 @@ impl Editor {
     fn action(
         &mut self,
         i: usize,
-        ui: &HostedSurface,
+        _ui: &HostedSurface,
         name: &str,
         payload: &UiValue,
     ) -> Result<()> {
-        let pane = &self.panes[i];
+        let pane = &mut self.panes[i];
         let s = &mut self.session;
         if self.input.captured_pointer(s).is_some() {
             return Ok(());
         }
         s.activate_pane(pane.id)?;
+        if name != "sheet.value" {
+            s.break_history_coalescing();
+        }
         let arg = payload.as_str().unwrap_or_default();
         match name {
             "sheet.command" => match arg {
@@ -590,20 +700,20 @@ impl Editor {
                     split_ratio: 0.5,
                     y_mode: YAxisMode::Raw,
                 })?,
+                "retime_on" | "retime_off" => {
+                    s.set_retime_cage_enabled(arg == "retime_on")?;
+                }
+                "key_preset" => {
+                    let next = pane.keys.next();
+                    s.set_key_map(next.key_map())?;
+                    pane.keys = next;
+                }
                 "all" | "selection" => {
-                    let event = InputEvent::KeyDown {
-                        stroke: KeyStroke {
-                            key: KeyCode::Character("f".into()),
-                            physical_key: None,
-                            modifiers: Modifiers {
-                                shift: arg == "selection",
-                                ..Default::default()
-                            },
-                        },
-                        repeat: false,
-                    };
-                    self.input
-                        .handle_tree_event(s, &ui.tree, pane.target, &event)?;
+                    s.execute_command(if arg == "all" {
+                        TimelineCommand::FrameAll
+                    } else {
+                        TimelineCommand::FrameSelection
+                    })?;
                 }
                 _ => return Ok(()),
             },
@@ -641,32 +751,32 @@ impl Editor {
                 if s.doc().ensure_track_editable(track).is_err() {
                     return Ok(());
                 }
-                let TrackKind::Curve(curve) = entry.kind() else {
+                let TrackKind::Curve(_) = entry.kind() else {
                     return Ok(());
                 };
-                let Some(mut key) = curve.key(id) else {
-                    return Ok(());
-                };
-                match name {
-                    "sheet.value" => key.value = payload.as_f64().ok_or("missing scalar")?,
-                    "sheet.interpolation" => {
-                        key.tangent.interpolation = match arg {
+                let (field, group) = match name {
+                    "sheet.value" => (
+                        KeyFieldEdit::Value(payload.as_f64().ok_or("missing scalar")?),
+                        Some(CoalesceKey::from_parts(track.index(), id.index())),
+                    ),
+                    "sheet.interpolation" => (
+                        KeyFieldEdit::Interpolation(match arg {
                             "linear" => Interpolation::Linear,
                             "constant" => Interpolation::Constant,
                             _ => Interpolation::CubicBezier,
-                        }
-                    }
-                    _ => {
-                        key.tangent.tangent_mode = match arg {
+                        }),
+                        None,
+                    ),
+                    _ => (
+                        KeyFieldEdit::TangentMode(match arg {
                             "vector" => TangentMode::Vector,
                             "free" => TangentMode::Free,
                             _ => TangentMode::Auto,
-                        }
-                    }
-                }
-                if let Some(delta) = plan_update_curve_key(s.doc(), track, id, key)?.into_delta() {
-                    s.apply_edit(&delta, "Edit key")?;
-                }
+                        }),
+                        None,
+                    ),
+                };
+                s.apply_key_field_edit(track, id, field, group)?;
             }
             _ => return Ok(()),
         }
@@ -817,7 +927,7 @@ impl Editor {
             eprintln!("Playback failed: {err}");
         }
         let i = index(id);
-        let redraw = if self.session.is_playing() {
+        let redraw = if self.session.needs_tick() {
             RedrawPolicy::Continuous
         } else {
             RedrawPolicy::OnDemand

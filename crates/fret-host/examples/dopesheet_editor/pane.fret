@@ -1,4 +1,6 @@
 @fret(1)
+import { Button } from "@fret_ui/app"
+
 import { Icons } from "@fret_ui/icons"
 
 import {
@@ -6,6 +8,8 @@ import {
     DopesheetEditor,
     DopesheetSelectedKey,
     DopesheetTrackRow,
+    ToggleButton,
+    studio_app_dark,
     studio_dark,
 } from "@fret_ui/studio"
 
@@ -16,6 +20,12 @@ extern readonly playing: Bool = "ds.playing"
 extern readonly looping: Bool = "ds.loop_enabled"
 
 extern readonly snapping: Bool = "ds.snap"
+
+extern readonly retiming: Bool = "ds.retime"
+
+extern readonly can_retime: Bool = "ds.can_retime"
+
+extern readonly key_preset: String = "ds.key_preset"
 
 extern readonly mode: String = "ds.view_mode"
 
@@ -105,6 +115,25 @@ export component Pane() {
             }
             IconButton(label: "Show all tracks", icon: $Icons.layers) {
                 on activate => emit command("show_all")
+            }
+            ToggleButton(
+                key: "ds_retime",
+                label: "Retime cage",
+                icon: $Icons.move_tool,
+                checked: retiming,
+                disabled: !retiming && !can_retime,
+            ) {
+                on change(next) => emit command(next ? "retime_on" : "retime_off")
+            }
+            Button(
+                key: "ds_key_preset",
+                label: f"{key_preset} keys",
+                size: .Sm,
+                variant: .Ghost,
+                a11y_label: f"Keyboard preset: {key_preset}",
+                a11y_description: "Activate to switch keyboard shortcuts",
+            ) @theme(apply: studio_app_dark) {
+                on activate => emit command("key_preset")
             }
         }
         fill canvas {

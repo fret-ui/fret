@@ -5,7 +5,7 @@ use dopesheet::{
     InstanceId, SessionId, Tick,
     curve::{Interpolation, QuatInterp, TangentMode},
     model::{TrackKind, preview::ResolvedCurveTrack},
-    view::{RowMetrics, ViewMode, VisibleTrackKind, VisibleTrackRow},
+    view::{SnapshotTextPool, ViewMode, VisibleTrackKind, VisibleTrackRow},
 };
 use fret_base::BaseRuntime;
 use fret_core::{NodeId, OccupantId, PathId, UiTree, UiValue};
@@ -77,8 +77,9 @@ pub struct DopesheetMount {
     sheet_height: PathId,
     content_height: PathId,
     scroll_y: PathId,
-    projection: RowProjection,
+    labels: SnapshotTextPool,
     published: Option<(InstanceId, SessionId)>,
+    rows_stamp: Option<(u64, u64)>,
     row_revision: Option<u64>,
     inspector: Option<(Option<KeyInfo>, u64)>,
 }
@@ -110,8 +111,9 @@ impl DopesheetMount {
             sheet_height: path("sheet_height_px"),
             content_height: path("content_height_px"),
             scroll_y: path("scroll_y_px"),
-            projection: RowProjection::default(),
+            labels: SnapshotTextPool::default(),
             published: None,
+            rows_stamp: None,
             row_revision: None,
             inspector: None,
         }
@@ -171,7 +173,8 @@ impl DopesheetMount {
         self.try_publish(s, store).unwrap_or(false)
     }
 
-    /// Publish all fields. A rejected path is named in the error and retried next time.
+    /// Publish all fields after rebuilding the active pane's snapshot.
+    /// A rejected path is named in the error and retried next time.
     pub fn try_publish(
         &mut self,
         s: &DopesheetSession,
@@ -180,8 +183,8 @@ impl DopesheetMount {
         self.publish_inner(s, store, true)
     }
 
-    /// Publish without formatting or changing playhead_readout. Call try_publish
-    /// whenever a visible text clock needs to catch up.
+    /// Publish the rebuilt pane without changing `playhead_readout`.
+    /// Call [Self::try_publish] when the visible text clock needs to catch up.
     pub fn publish_numeric(
         &mut self,
         s: &DopesheetSession,
@@ -268,51 +271,52 @@ impl DopesheetMount {
             viewport.layout.ruler_height_px,
             viewport.canvas_px.1.max(viewport.layout.ruler_height_px),
         ));
-        if self.projection.refresh(s)? {
-            // A rejected geometry path must leave the row publication pending for retry.
-            self.published = None;
-        }
+        let snapshot = s.snapshot();
         let mut changed = false;
         for (path, px) in [
             (self.ruler_height, top),
             (self.sheet_height, bottom - top),
-            (
-                self.content_height,
-                self.projection.metrics.content_height_px,
-            ),
+            (self.content_height, snapshot.row_metrics.content_height_px),
             (self.scroll_y, viewport.scroll_y_px),
         ] {
             changed |= write(store, path, f64::from(px).into())?;
         }
         let owner = (s.doc().instance_id(), s.active_pane());
+        let rev = snapshot.layer_revisions;
+        let stamp = (rev.snapshot_id, rev.rows);
         if self.published == Some(owner)
+            && self.rows_stamp == Some(stamp)
             && self.row_revision.is_some()
             && self.row_revision == store.revision(self.tracks)
         {
             return Ok(changed);
         }
         self.published = None;
-        let rows = &self.projection.rows;
+        let rows = &snapshot.visible_rows;
+        if self.rows_stamp != Some(stamp) {
+            self.labels.pack(s.doc(), snapshot);
+        }
         let mut dirty = self.row_revision.is_none()
             || self.row_revision != store.revision(self.tracks)
             || self.rows.len() != rows.len();
         self.rows.truncate(rows.len());
         for (i, row) in rows.iter().enumerate() {
-            let name = s
-                .doc()
-                .track(row.track_id)
-                .map_or("", |t| t.properties().name.as_str());
-            let fields = RowFields::new(row, top, viewport.scroll_y_px);
+            let name = self.labels.row_name(i).unwrap_or_default();
+            let fields = RowFields::new(row);
             if let Some(old) = self.rows.get(i)
                 && old.fields == fields
-                && old.name == name
+                && old
+                    .value
+                    .as_object()
+                    .and_then(|v| v.get("name"))
+                    .and_then(UiValue::as_str)
+                    == Some(name)
             {
                 continue;
             }
             let cached = CachedRow {
                 value: fields.record(name),
                 fields,
-                name: name.into(),
             };
             if i == self.rows.len() {
                 self.rows.push(cached);
@@ -328,6 +332,7 @@ impl DopesheetMount {
             self.row_revision = store.revision(self.tracks);
         }
         self.published = Some(owner);
+        self.rows_stamp = Some(stamp);
         Ok(changed)
     }
 
@@ -389,56 +394,9 @@ fn record<const N: usize>(fields: [(&str, UiValue); N]) -> UiValue {
     ))
 }
 
-// Graph snapshots omit the sheet. Keep the filtered row window and full extent
-// together. View revisions include direct filter and disclosure edits.
-#[derive(Debug, PartialEq)]
-struct RowStamp {
-    document: InstanceId,
-    pane: SessionId,
-    revisions: dopesheet::DocumentRevisions,
-    visibility: u64,
-    selection: u64,
-    viewport: u64,
-}
-
-#[derive(Debug, Default)]
-struct RowProjection {
-    stamp: Option<RowStamp>,
-    rows: Vec<VisibleTrackRow>,
-    metrics: RowMetrics,
-}
-
-impl RowProjection {
-    fn refresh(&mut self, s: &DopesheetSession) -> Result<bool, BlueprintError> {
-        let view = s.view().revisions();
-        let stamp = RowStamp {
-            document: s.doc().instance_id(),
-            pane: s.active_pane(),
-            revisions: s.doc().revisions(),
-            visibility: view.visibility,
-            selection: view.selection,
-            viewport: view.viewport,
-        };
-        if self.stamp.as_ref() == Some(&stamp) {
-            return Ok(false);
-        }
-        self.stamp = None;
-        self.metrics = dopesheet::view::project_track_rows(
-            s.doc(),
-            s.viewport(),
-            &s.view().overlay_input(),
-            &mut self.rows,
-        )
-        .map_err(|e| BlueprintError::new(Default::default(), e.to_string()))?;
-        self.stamp = Some(stamp);
-        Ok(true)
-    }
-}
-
 #[derive(Debug)]
 struct CachedRow {
     fields: RowFields,
-    name: smol_str::SmolStr,
     value: UiValue,
 }
 
@@ -458,9 +416,7 @@ struct RowFields {
 }
 
 impl RowFields {
-    fn new(r: &VisibleTrackRow, ruler: f32, scroll: f32) -> Self {
-        // Recover the integral row index so fractional scrolling changes only one scalar.
-        let index = ((r.row_y_px - ruler + scroll) / r.height_px).round();
+    fn new(r: &VisibleTrackRow) -> Self {
         Self {
             id: r.track_id,
             kind: r.kind,
@@ -468,7 +424,7 @@ impl RowFields {
             muted: r.muted,
             locked: r.locked,
             effective_locked: r.effective_locked,
-            top: index * r.height_px,
+            top: r.content_y_px,
             height: r.height_px,
             solo: r.solo,
             collapsed: r.collapsed,
@@ -654,24 +610,26 @@ mod tests {
             },
         )
         .unwrap();
-        let mut cache = RowProjection::default();
-        assert!(cache.refresh(&s).unwrap());
+        let mut store = DataStore::new();
+        let mut mount = DopesheetMount::new(&mut store, "ds");
+        s.rebuild_snapshot().unwrap();
+        mount.try_publish(&s, &mut store).unwrap();
+        let rows = store.revision(mount.tracks);
         s.toggle_playback();
         for _ in 0..32 {
             s.step_playback(0.016).unwrap();
             s.rebuild_snapshot().unwrap();
-            assert!(!cache.refresh(&s).unwrap());
-            assert_eq!(cache.metrics.total_rows, 101);
+            mount.publish_numeric(&s, &mut store).unwrap();
+            assert_eq!(store.revision(mount.tracks), rows);
+            assert_eq!(s.snapshot().row_metrics.total_rows, 101);
         }
         s.scroll_tracks(10.).unwrap();
-        assert!(cache.refresh(&s).unwrap());
+        assert!(s.update_snapshot().unwrap().0.rows);
         s.view_mut().selection.tracks.push(group);
-        assert!(cache.refresh(&s).unwrap());
+        assert!(s.update_snapshot().unwrap().0.rows);
         s.toggle_collapsed(group).unwrap();
-        assert!(cache.refresh(&s).unwrap());
-        assert_eq!(cache.metrics.total_rows, 1);
+        assert_eq!(s.rebuild_snapshot().unwrap().row_metrics.total_rows, 1);
         s.view_mut().track_filter.name_query = "missing".into();
-        assert!(cache.refresh(&s).unwrap());
-        assert_eq!(cache.metrics.total_rows, 0);
+        assert_eq!(s.rebuild_snapshot().unwrap().row_metrics.total_rows, 0);
     }
 }

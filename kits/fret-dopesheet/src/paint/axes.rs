@@ -1,7 +1,8 @@
 use super::*;
 use dopesheet::{
-    format::{StackLabel, format_grid_label, format_value_axis_label},
+    format::{StackLabel, format_axis_value_with_step, format_grid_label},
     time::ruler::TickTier,
+    view::{ValueTick, ValueTickSolver},
 };
 
 pub(super) fn ruler(
@@ -81,57 +82,69 @@ pub(crate) fn value_bounds(session: &crate::DopesheetSession) -> [f64; 2] {
     if mode == YAxisMode::Normalized {
         [-1., 1.]
     } else if mode == YAxisMode::GroupedByUnit && axis.effective_mode == YAxisMode::Normalized {
-        painted_bounds(session.snapshot())
+        [axis.min_label, axis.max_label]
     } else {
         [view.value_min, view.value_max]
     }
 }
 
-fn painted_bounds(s: &TimelineViewSnapshot) -> [f64; 2] {
-    [s.y_axis_info.min_label, s.y_axis_info.max_label]
-}
-
-fn value_ticks(s: &TimelineViewSnapshot, area: Rect) -> impl Iterator<Item = (f64, f32)> {
-    let [min, max] = painted_bounds(s);
-    let count = ((area.height / 100.0).round() as usize).clamp(1, 128) * 2;
-    (1..count).map(move |i| {
-        let part = i as f64 / count as f64;
-        let value = max * (1.0 - part) + min * part;
-        let y = (area.y + area.height * part as f32).round();
-        (value, y)
-    })
+pub(super) fn value_ticks(
+    s: &TimelineViewSnapshot,
+    viewport: &Viewport2D,
+) -> impl Iterator<Item = ValueTick> + Clone {
+    s.value_axis(viewport)
+        .ok()
+        .into_iter()
+        .flat_map(|axis| ValueTickSolver.ticks_iter(axis, 48.0))
 }
 
 pub(super) fn value_grid(
     out: &mut DrawList,
-    s: &TimelineViewSnapshot,
+    ticks: impl Iterator<Item = ValueTick>,
     area: Rect,
     style: DopesheetStyle,
 ) {
-    for (value, y) in value_ticks(s, area) {
-        let color = if value == 0.0 {
+    for tick in ticks {
+        let color = if tick.is_zero {
             style.divider
         } else {
             faded(style.medium_tick, 0.24)
         };
-        quad(out, Rect::new(0.0, y, area.width, 1.0), color);
+        quad(
+            out,
+            Rect::new(0.0, tick.y_px.round(), area.width, 1.0),
+            color,
+        );
     }
 }
 
 // Keep the text legible over crossing curves, below interactive keys and handles.
 pub(super) fn value_labels(
     out: &mut DrawList,
-    s: &TimelineViewSnapshot,
+    ticks: impl Iterator<Item = ValueTick> + Clone,
+    unit: Option<UnitTag>,
     area: Rect,
     style: DopesheetStyle,
 ) {
     if area.height < 34.0 {
         return;
     }
+    let mut first = ticks.clone();
+    let step = first
+        .next()
+        .zip(first.next())
+        .map_or(0.0, |(a, b)| b.value - a.value);
     let mut label = StackLabel::<64>::new();
-    for (value, y) in value_ticks(s, area) {
-        format_value_axis_label(value, s.y_axis_info.unit, &mut label);
+    for tick in ticks {
+        let y = tick.y_px.round();
+        if y - 15.0 < area.y || y >= area.y + area.height {
+            continue;
+        }
+        format_axis_value_with_step(tick.value, step, unit, &mut label);
         let width = label.as_str().len() as f32 * 8.0;
+        if width + 8.0 > area.width {
+            continue;
+        }
         quad(
             out,
             Rect::new(4.0, y - 15.0, width + 4.0, 14.0),

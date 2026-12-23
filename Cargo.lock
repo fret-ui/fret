@@ -856,9 +856,9 @@ dependencies = [
 
 [[package]]
 name = "dopesheet"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2de22909692d8bde37d40ab7fbc5cc00c739cb663e35a12dfe56205a8ebd1cf"
+checksum = "1b973ce427df8f4a57756196391f43580f3c504de2f0a8ec8f624bc393883549"
 dependencies = [
  "dopesheet-core",
  "libm",
@@ -866,9 +866,9 @@ dependencies = [
 
 [[package]]
 name = "dopesheet-core"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8cb9a1e5cc3703f63a83f63d48e4fb09306a81033771445a44de75bae71bd79"
+checksum = "e1e49bbb5ac7fc11054e546ea1e132f787ad7a6ac479c642b134a6e4e70a5a63"
 dependencies = [
  "libm",
 ]
@@ -1333,7 +1333,6 @@ dependencies = [
  "fret-render",
  "rustc-hash 2.1.5",
  "smallvec",
- "smol_str",
  "thiserror 2.0.21",
 ]
 

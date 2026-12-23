@@ -155,6 +155,261 @@ fn point(x: f32, y: f32) -> [f32; 2] {
     [x + 10., y + 20.]
 }
 
+#[test]
+fn retime_cage_previews_multiple_tracks_in_siblings_then_cancels_or_commits() {
+    use dopesheet::{interaction::CaptureEffect, transaction::CommitKind};
+    let mut e = Editor::new(true);
+    let mut other = CurveTrack::default();
+    other
+        .insert_key(CurveKey::new(Tick(150), 0.5, KeyTangent::default()))
+        .unwrap();
+    let second =
+        e.s.doc_mut()
+            .unwrap()
+            .add_track(None, TrackKind::Curve(other))
+            .unwrap();
+    e.s.reconcile_external_doc_edit().unwrap();
+    let peer =
+        e.s.add_pane(Viewport2D {
+            canvas_px: (200., 160.),
+            mode: ViewMode::GraphEditor {
+                y_mode: YAxisMode::Raw,
+            },
+            ..viewport()
+        })
+        .unwrap();
+    e.shortcut("a", false);
+    e.s.set_retime_cage_enabled(true).unwrap();
+    e.s.rebuild_all_panes().unwrap();
+    let cage = e.s.snapshot().retime_cage_px.unwrap();
+    let (top, bottom) = cage.sheet_y_range_px.unwrap();
+    let y = top.midpoint(bottom);
+    let x = cage.x1;
+    let peer_key = |s: &DopesheetSession| {
+        let snapshot = s.pane_projection(peer).unwrap().snapshot;
+        snapshot
+            .graph_keys
+            .iter()
+            .find(|k| k.track_id == second)
+            .unwrap()
+            .position_px[0]
+    };
+    for commit in [false, true] {
+        assert!(matches!(e.down(x, y).capture, CaptureEffect::Acquire(_)));
+        assert!(e.drag(x + 40., y).needs_redraw);
+        e.s.rebuild_all_panes().unwrap();
+        assert_eq!(e.s.snapshot().retime_cage_px.unwrap().x1, x + 40.);
+        assert_eq!(peer_key(&e.s), 85.);
+        assert_eq!(e.times(), [Tick(100), Tick(200)]);
+        if commit {
+            let outcome = e.up(x + 40., y);
+            assert!(matches!(outcome.capture, CaptureEffect::Release(_)));
+            let summary = outcome.committed.unwrap();
+            assert_eq!(summary.kind, CommitKind::Retimed);
+            // The receipt includes all three targets, including the anchored key.
+            assert_eq!(summary.counts.keys, 3);
+            assert_eq!(e.s.last_commit(), Some(&summary));
+            assert_eq!(e.times(), [Tick(100), Tick(240)]);
+            assert_eq!(e.s.doc().curve_track(second).unwrap().times(), [Tick(170)]);
+            assert!(e.s.undo().unwrap());
+        } else {
+            let cancelled = e.input.cancel(&mut e.s).unwrap();
+            assert!(matches!(cancelled.capture, CaptureEffect::Release(_)));
+            assert!(cancelled.committed.is_none());
+            assert!(!e.s.can_undo());
+        }
+        e.s.rebuild_all_panes().unwrap();
+        assert_eq!(peer_key(&e.s), 75.);
+        assert_eq!(e.times(), [Tick(100), Tick(200)]);
+    }
+}
+
+#[test]
+fn variable_marker_row_projects_range_drag_and_rejects_read_only_mutation() {
+    use dopesheet::{
+        MarkerFieldEdit,
+        interaction::CaptureEffect,
+        model::{Marker, MarkerTrack},
+        transaction::{CommitKind, CommitPrimary},
+        view::{RowHeightPolicy, TrackKindHeights},
+    };
+    let mut e = Editor::new(true);
+    let doc = e.s.doc_mut().unwrap();
+    let track = doc
+        .add_track(None, TrackKind::Marker(MarkerTrack::default()))
+        .unwrap();
+    let range = TickRange::try_new(Tick(90), Tick(40)).unwrap();
+    let marker = doc
+        .add_marker(track, Marker::new(range, PayloadId(2), "Cue".into()))
+        .unwrap();
+    e.s.reconcile_external_doc_edit().unwrap();
+    let peer = e.s.add_pane(viewport()).unwrap();
+    e.s.set_row_height_policy(
+        RowHeightPolicy::ByKind(TrackKindHeights {
+            marker: 34.,
+            ..TrackKindHeights::uniform(24.)
+        }),
+        None,
+    )
+    .unwrap();
+    e.s.set_track_row_height(track, Some(44.), None).unwrap();
+    e.s.rebuild_all_panes().unwrap();
+    let (row, marker_slice) = (
+        e.s.snapshot().visible_rows[2],
+        e.s.snapshot().row_markers(2),
+    );
+    assert_eq!(row.height_px, 44.);
+    assert_eq!(row.content_y_px, 48.);
+    assert_eq!(marker_slice[0].marker_id, marker);
+    let y = row.row_y_px + 0.5 * row.height_px;
+    assert!(matches!(e.down(130., y).capture, CaptureEffect::Acquire(_)));
+    e.drag(150., y);
+    e.s.rebuild_all_panes().unwrap();
+    for snapshot in [e.s.snapshot(), e.s.pane_projection(peer).unwrap().snapshot] {
+        assert_eq!(snapshot.row_markers(2)[0].range.end(), Tick(150));
+    }
+    assert_eq!(e.s.doc().marker(marker).unwrap().range, range);
+    let summary = e.up(150., y).committed.unwrap();
+    assert_eq!(summary.kind, CommitKind::Trimmed);
+    assert_eq!(
+        summary.primary,
+        Some(CommitPrimary::Marker { track, marker })
+    );
+    assert!(
+        e.s.apply_marker_field_edit(marker, MarkerFieldEdit::Label("Beat".into()), None)
+            .unwrap()
+    );
+    assert_eq!(e.s.doc().marker(marker).unwrap().label, "Beat");
+    assert!(e.s.undo().unwrap());
+    assert!(e.s.undo().unwrap());
+    assert_eq!(e.s.doc().marker(marker).unwrap().range, range);
+
+    let (mut tree, pane) = routed_canvas();
+    tree.set_pseudo_state(pane.node, PseudoState::READ_ONLY, true);
+    let down = e.routed(&tree, pane, down(130., y));
+    assert_eq!(down.capture, CaptureEffect::NoChange);
+    e.routed(&tree, pane, motion(150., y));
+    assert!(e.routed(&tree, pane, up(150., y)).committed.is_none());
+    assert_eq!(e.s.doc().marker(marker).unwrap().range, range);
+}
+
+#[test]
+fn typed_key_edits_coalesce_and_clip_envelopes_can_be_cleared() {
+    use dopesheet::{
+        ClipFieldEdit, FadeCurve, FadeEnvelope, KeyFieldEdit, transaction::CoalesceKey,
+    };
+    let mut e = Editor::new(false);
+    let key = e.s.doc().curve_track(e.track).unwrap().dense_to_key()[0];
+    let group = Some(CoalesceKey::new(1));
+    for value in [0.25, 0.5] {
+        assert!(
+            e.s.apply_key_field_edit(e.track, key, KeyFieldEdit::Value(value), group)
+                .unwrap()
+        );
+    }
+    assert!(
+        !e.s.apply_key_field_edit(e.track, key, KeyFieldEdit::Value(0.5), group)
+            .unwrap()
+    );
+    assert_eq!(e.s.history().undo_len(), 1);
+    e.s.break_history_coalescing();
+    assert!(
+        e.s.apply_key_field_edit(e.track, key, KeyFieldEdit::Value(0.75), group)
+            .unwrap()
+    );
+    assert_eq!(e.s.history().undo_len(), 2);
+    for value in [0.5, 0.] {
+        assert!(e.s.undo().unwrap());
+        assert_eq!(
+            e.s.doc()
+                .curve_track(e.track)
+                .unwrap()
+                .key(key)
+                .unwrap()
+                .value,
+            value
+        );
+    }
+
+    let fade = FadeEnvelope {
+        start: Tick(0),
+        duration: Tick(20),
+        curve: FadeCurve::Linear,
+    };
+    for incoming in [true, false] {
+        for envelope in [Some(fade), None] {
+            assert!(
+                e.s.apply_clip_field_edit(
+                    e.clip,
+                    ClipFieldEdit::FadeEnvelope { incoming, envelope },
+                    None
+                )
+                .unwrap()
+            );
+            let fades = e.s.doc().clip(e.clip).unwrap().fades;
+            assert_eq!(
+                if incoming {
+                    fades.incoming
+                } else {
+                    fades.outgoing
+                },
+                envelope
+            );
+        }
+        assert!(e.s.undo().unwrap());
+        assert!(e.s.undo().unwrap());
+    }
+}
+
+#[test]
+fn keyboard_clipboard_uses_the_active_document_instance() {
+    use dopesheet::{
+        interaction::{PasteOptions, TrackMapping, plan_copy_keys, plan_paste_keys},
+        transaction::CommitKind,
+    };
+    let mut e = Editor::new(false);
+    e.down(100., 40.);
+    e.up(100., 40.);
+    let clipboard = plan_copy_keys(e.s.doc(), e.s.selection()).unwrap();
+    assert_eq!(clipboard.source_instance, e.s.doc().instance_id());
+    assert!(e.shortcut("c", false).committed.is_none());
+    e.s.set_playhead(Tick(250));
+    assert_eq!(
+        e.shortcut("v", false).committed.unwrap().kind,
+        CommitKind::Inserted
+    );
+    assert_eq!(e.times(), [Tick(100), Tick(200), Tick(250)]);
+
+    let (doc, _, _) = document();
+    assert_eq!(doc.doc_id(), clipboard.source_doc_id);
+    assert_ne!(doc.instance_id(), clipboard.source_instance);
+    assert!(
+        plan_paste_keys(
+            &doc,
+            &clipboard,
+            PasteOptions {
+                track_mapping: TrackMapping::SameTracks,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    e.s.reload(doc).unwrap();
+    e.s.set_playhead(Tick(250));
+    let modifiers = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let paste = press(KeyCode::Character("v".into()), modifiers);
+    assert!(
+        e.input
+            .handle_event(&mut e.s, Rect::new(10., 20., 400., 160.), &paste, modifiers)
+            .is_err()
+    );
+    assert!(e.s.last_commit().is_none());
+    assert_eq!(e.times(), [Tick(100), Tick(200)]);
+}
+
 fn down(x: f32, y: f32) -> InputEvent {
     InputEvent::PointerDown {
         id: PointerId::Mouse,
@@ -269,6 +524,9 @@ fn overwrite_rebinds_only_selected_keys_in_every_pane_and_on_redo() {
         });
         let mut doc = TimelineDoc::new(DocId(47));
         let track = doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+        for _ in 0..6 {
+            doc.add_track(None, TrackKind::Group).unwrap();
+        }
         e.s.reload(doc).unwrap();
         let a = e.s.active_pane();
         let b = e.s.add_pane(viewport()).unwrap();
@@ -742,9 +1000,11 @@ fn marquee_restores_baseline_and_mixed_delete_is_atomic() {
 #[test]
 fn keyboard_transport_content_bounds_and_framing() {
     let mut e = Editor::new(false);
-    e.key(KeyCode::Space);
+    assert!(e.key(KeyCode::Space).needs_tick);
     assert!(e.s.is_playing());
-    e.key(KeyCode::Space);
+    let ignored = e.key(KeyCode::Tab);
+    assert!(ignored.needs_tick && !ignored.consumed);
+    assert!(!e.key(KeyCode::Space).needs_tick);
     assert!(!e.s.is_playing());
     e.key(KeyCode::Arrow(NavDirection::Right));
     let frame = e.s.playhead();
@@ -929,8 +1189,8 @@ fn keyboard_history_announces_direction_before_selection() {
         let outcome = e.shortcut(key, shift);
         let mut announced = false;
         DopesheetA11ySummary::emit_input(&e.s, &outcome, |event| match event {
-            Event::Undo("Edit keys") if undo => announced = true,
-            Event::Redo("Edit keys") if !undo => announced = true,
+            Event::Undo("Move keys") if undo => announced = true,
+            Event::Redo("Move keys") if !undo => announced = true,
             Event::Selection(_) => assert!(announced),
             _ => panic!("unexpected history {event:?}"),
         });
@@ -1018,22 +1278,22 @@ fn status_summarizes_focus_selection_jumps_and_transactions() {
     assert_eq!(a.track(), Some("Track Height"));
     assert_eq!(a.selection(), "1 item selected");
     assert_eq!(a.playhead(), "Playhead 00:00:01.000");
-    assert_eq!(a.undo(), Some("Undo Edit keys"));
+    assert_eq!(a.undo(), Some("Undo Move keys"));
     assert_eq!(a.redo(), None);
     e.s.undo().unwrap();
     e.key(KeyCode::Escape);
     let a = DopesheetA11ySummary::new(&e.s, None);
     assert_eq!(a.track(), None);
     assert_eq!(a.selection(), "Selection cleared");
-    assert_eq!(a.redo(), Some("Redo Edit keys"));
+    assert_eq!(a.redo(), Some("Redo Move keys"));
     assert_eq!(
         DopesheetA11ySummary::after_undo(&e.s).as_deref(),
-        Some("Undid Edit keys")
+        Some("Undid Move keys")
     );
     assert!(e.s.redo().unwrap());
     assert_eq!(
         DopesheetA11ySummary::after_redo(&e.s).as_deref(),
-        Some("Redid Edit keys")
+        Some("Redid Move keys")
     );
 }
 
@@ -1227,16 +1487,18 @@ fn trackpad_scroll_and_zoom_update_the_visible_window() {
     assert!(e.s.viewport().time_spanned < 400.);
     assert_eq!(e.s.viewport().scroll_y_px, 48.);
     let before = *e.s.viewport();
-    assert!(
-        e.s.set_view_mode(ViewMode::Split {
-            split_ratio: f32::NAN,
-            y_mode: YAxisMode::Raw
-        })
-        .is_err()
-    );
-    assert_eq!(e.s.viewport(), &before);
+    for split_ratio in [0., 1., f32::NAN, f32::INFINITY] {
+        assert!(
+            e.s.set_view_mode(ViewMode::Split {
+                split_ratio,
+                y_mode: YAxisMode::Raw
+            })
+            .is_err()
+        );
+        assert_eq!(e.s.viewport(), &before);
+    }
     e.s.set_view_mode(ViewMode::Split {
-        split_ratio: 0.5,
+        split_ratio: Viewport2D::clamp_split_ratio(1.),
         y_mode: YAxisMode::Raw,
     })
     .unwrap();
@@ -1627,6 +1889,11 @@ fn integer_timebase_and_warmed_numeric_playback() {
 #[test]
 fn unchanged_row_metadata_survives_continuous_scroll_and_curve_edits() {
     let mut e = Editor::new(false);
+    let short = Viewport2D {
+        canvas_px: (400., 64.),
+        ..viewport()
+    };
+    e.s.set_viewport(short).unwrap();
     let mut store = DataStore::new();
     let mut mount = DopesheetMount::new(&mut store, "ds");
     let tracks = store.path("ds.tracks");
@@ -1636,7 +1903,7 @@ fn unchanged_row_metadata_survives_continuous_scroll_and_curve_edits() {
     for offset in [0.1, 0.2, 0.0] {
         e.s.set_viewport(Viewport2D {
             scroll_y_px: offset,
-            ..viewport()
+            ..short
         })
         .unwrap();
         e.s.rebuild_snapshot().unwrap();
@@ -1646,7 +1913,7 @@ fn unchanged_row_metadata_survives_continuous_scroll_and_curve_edits() {
         for i in 1..32 {
             e.s.set_viewport(Viewport2D {
                 scroll_y_px: i as f32 * 0.25,
-                ..viewport()
+                ..short
             })
             .unwrap();
             e.s.rebuild_snapshot().unwrap();

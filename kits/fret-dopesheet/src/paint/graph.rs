@@ -161,46 +161,40 @@ pub(super) fn ghosts(
     style: DopesheetStyle,
     doc: &TimelineDoc,
     v: &Viewport2D,
-    area: Rect,
 ) {
     if !sheet::preview(s) {
         return;
     }
-    let axis = &s.y_axis_info;
-    for k in &s.graph_keys {
-        let Some(old) = doc
-            .curve_track(k.track_id)
-            .ok()
-            .and_then(|track| track.key(k.key_id))
-        else {
+    for i in 0..s.curve_count() {
+        let Some(range) = s.curve_ranges(i) else {
             continue;
         };
-        let (lo, hi) = axis
-            .normalization_ranges
-            .iter()
-            .find(|range| range.track_id == k.track_id)
-            .map_or((axis.min_label, axis.max_label), |range| {
-                (range.min, range.max)
-            });
-        let fraction = if hi > lo {
-            (hi - old.value) / (hi - lo)
-        } else {
-            0.5
+        let (Ok(axis), Ok(curve)) = (
+            s.track_value_axis(v, range.track_id),
+            doc.curve_track(range.track_id),
+        ) else {
+            continue;
         };
-        let x = v.tick_to_x_f64(old.tick.into()) as f32;
-        let y = (f64::from(area.y) + fraction * f64::from(area.height)) as f32;
-        if (x - k.position_px[0]).abs() > 0.25 || (y - k.position_px[1]).abs() > 0.25 {
-            sheet::key(
-                out,
-                [x, y],
-                old.tangent.interpolation,
-                true,
-                DopesheetStyle {
-                    selected_key: style.ghost,
-                    ..style
-                },
-            );
-            sheet::halo(out, k.position_px, style);
+        for k in s.graph_keys_for(i) {
+            let Some(old) = curve.key(k.key_id) else {
+                continue;
+            };
+            let x = v.tick_to_x_f64(old.tick.into()) as f32;
+            let y = axis.value_to_y(old.value) as f32;
+            if (x - k.position_px[0]).abs() > TOLERANCE || (y - k.position_px[1]).abs() > TOLERANCE
+            {
+                sheet::key(
+                    out,
+                    [x, y],
+                    old.tangent.interpolation,
+                    true,
+                    DopesheetStyle {
+                        selected_key: style.ghost,
+                        ..style
+                    },
+                );
+                sheet::halo(out, k.position_px, style);
+            }
         }
     }
 }
