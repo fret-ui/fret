@@ -344,7 +344,11 @@ export component CalendarBody(
                         )
                     }
                     if days && len(view.weekdays) > 0 {
-                        grid(w: 100%, cols: [1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr], role: .row) {
+                        grid(
+                            w: 100%,
+                            cols: [1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr],
+                            item_key: pane.month,
+                        ) as part weekday_header {
                             for weekday in view.weekdays key weekday.full {
                                 text(
                                     weekday.short,

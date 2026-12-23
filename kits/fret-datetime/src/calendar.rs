@@ -457,6 +457,8 @@ impl CalendarState {
     }
 
     pub(crate) fn restore_selection(&mut self, selection: CalendarSelection) {
+        // Retire the old cursor before anchoring focus and viewport to the new value.
+        self.cancel_jump();
         self.replace_selection(selection);
         if let Some(date) = selection.anchor() {
             self.keyboard_reveal = None;

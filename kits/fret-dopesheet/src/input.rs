@@ -629,17 +629,19 @@ fn keyboard(
     repeat: bool,
 ) -> Result<InputOutcome> {
     let ignore = || Ok(InputOutcome::default());
-    if *key == KeyCode::Escape {
-        if s.capture.is_some() {
-            return blur(s);
-        }
+    if s.capture.is_some() {
+        return if *key == KeyCode::Escape {
+            blur(s)
+        } else {
+            ignore()
+        };
+    }
+    let defaults = s.uses_default_shortcuts();
+    if defaults && *key == KeyCode::Escape {
         if repeat || s.selection_count() == 0 {
             return ignore();
         }
         return s.execute_command(TimelineCommand::ClearSelection);
-    }
-    if s.capture.is_some() {
-        return ignore();
     }
     let Some(key) = timeline_key(key) else {
         return ignore();
@@ -650,7 +652,8 @@ fn keyboard(
         .edit_capabilities()
         .contains(EditCapabilities::CLIP_EDIT);
     // Preserve the editor's Alt-arrow clip tools when exactly one clip is selected.
-    if editable
+    if defaults
+        && editable
         && modifiers.alt
         && !modifiers.ctrl
         && !modifiers.command
@@ -678,7 +681,8 @@ fn keyboard(
             ..Default::default()
         });
     }
-    if command.is_none()
+    if defaults
+        && command.is_none()
         && key == TimelineKey::KeyS
         && modifiers == Keys::default()
         && !repeat
@@ -711,6 +715,7 @@ fn timeline_key(key: &KeyCode) -> Option<TimelineKey> {
     use TimelineKey as Key;
     Some(match key {
         KeyCode::Space => Key::Space,
+        KeyCode::Escape => Key::Escape,
         KeyCode::Arrow(NavDirection::Left) => Key::Left,
         KeyCode::Arrow(NavDirection::Right) => Key::Right,
         KeyCode::Home => Key::Home,

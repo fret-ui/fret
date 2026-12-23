@@ -37,6 +37,7 @@ use crate::{
 };
 
 const GRID: PartId = PartId("grid");
+const WEEKDAY_HEADER: PartId = PartId("weekday_header");
 const ROW: PartId = PartId("week");
 const CELL: PartId = PartId("day");
 const DRILL_UP: PartId = PartId("drill_up");
@@ -105,7 +106,7 @@ const TIME_KEYS: ControlKeys = ControlKeys::PAGE
     .union(ControlKeys::DELETE)
     .union(ControlKeys::EDITING);
 
-const CALENDAR_RULES: [ProjectionSpec; 14] = [
+const CALENDAR_RULES: [ProjectionSpec; 15] = [
     rule(Some(GRID), SemanticsRole::Grid, PseudoState::empty(), &[]),
     rule(Some(ROW), SemanticsRole::Row, PseudoState::empty(), &[]),
     rule(
@@ -134,6 +135,12 @@ const CALENDAR_RULES: [ProjectionSpec; 14] = [
     nav_rule(PRESETS[1].0),
     nav_rule(PRESETS[2].0),
     nav_rule(PRESETS[3].0),
+    rule(
+        Some(WEEKDAY_HEADER),
+        SemanticsRole::Row,
+        PseudoState::empty(),
+        &[],
+    ),
 ];
 const DATE_RULES: &[ProjectionSpec] = &[
     rule(
@@ -163,7 +170,7 @@ const TIME_RULES: &[ProjectionSpec] = &[
     segment_rule(MERIDIEM),
 ];
 
-const CALENDAR_PARTS: [PartSpec; 14] = [
+const CALENDAR_PARTS: [PartSpec; 15] = [
     required_part(GRID),
     PartSpec::optional(ROW.0).with_placement(PartPlacement::DescendantOf(GRID.0)),
     PartSpec::optional(CELL.0).with_placement(PartPlacement::DescendantOf(ROW.0)),
@@ -178,6 +185,7 @@ const CALENDAR_PARTS: [PartSpec; 14] = [
     optional_part(PRESETS[1].0),
     optional_part(PRESETS[2].0),
     optional_part(PRESETS[3].0),
+    PartSpec::optional(WEEKDAY_HEADER.0).with_placement(PartPlacement::DescendantOf(GRID.0)),
 ];
 const GROUP_RULE: ProjectionSpec = rule(None, SemanticsRole::Group, PseudoState::INVALID, &[]);
 const DATE_FIELD_PARTS: [PartSpec; 4] = [
@@ -204,7 +212,7 @@ pub const CALENDAR_TAG: CustomTagSpec = CustomTagSpec::new("calendar", &[])
     .with_control_behavior(ControlMetadata {
         focus_owner: Some(GRID),
         active_descendant_target: Some(CELL),
-        keyed_parts: &[ROW, CELL],
+        keyed_parts: &[ROW, CELL, WEEKDAY_HEADER],
         ..ControlMetadata::EMPTY
     })
     .with_projected_contract("fret-datetime", 1);
@@ -248,7 +256,7 @@ pub const DATE_FIELD_TAG: CustomTagSpec = CustomTagSpec::new("date_field", &[])
     })
     .with_projected_contract("fret-datetime", 1);
 
-const DATE_TIME_PICKER_RULES: [ProjectionSpec; 18] = [
+const DATE_TIME_PICKER_RULES: [ProjectionSpec; 19] = [
     GROUP_RULE,
     DATE_FIELD_RULES[0],
     DATE_FIELD_RULES[1],
@@ -267,6 +275,7 @@ const DATE_TIME_PICKER_RULES: [ProjectionSpec; 18] = [
     CALENDAR_RULES[7],
     CALENDAR_RULES[8],
     CALENDAR_RULES[9],
+    CALENDAR_RULES[14],
 ];
 
 pub const DATE_TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_time_picker", &[])
@@ -288,6 +297,7 @@ pub const DATE_TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_time_pi
         CALENDAR_PARTS[7],
         CALENDAR_PARTS[8],
         CALENDAR_PARTS[9],
+        CALENDAR_PARTS[14],
         optional_part(DATE_ERROR),
         optional_part(TIME_ERROR),
     ])
@@ -295,7 +305,7 @@ pub const DATE_TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_time_pi
     .with_control_behavior(ControlMetadata {
         focus_owner: Some(YEAR),
         active_descendant_target: Some(CELL),
-        keyed_parts: &[ROW, CELL],
+        keyed_parts: &[ROW, CELL, WEEKDAY_HEADER],
         ..ControlMetadata::EMPTY
     })
     .with_projected_contract("fret-datetime", 1);
@@ -1019,7 +1029,7 @@ impl DateTimeMount {
         let header = tree
             .authored_semantics(grid_node)
             .and_then(|grid| grid.described_by);
-        let header_rows = usize::from(
+        let grid_headers = usize::from(
             days && header.is_some_and(|row| {
                 tree.parent(row) == Some(grid_node)
                     && tree
@@ -1027,16 +1037,44 @@ impl DateTimeMount {
                         .is_some_and(|node| node.role == SemanticsRole::Row)
             }),
         );
+        // Match each weekday row by month, independent of retained node order.
+        let mut headers = [None; crate::calendar::MAX_VISIBLE_MONTHS];
+        for node in self.parts.nodes(WEEKDAY_HEADER) {
+            let pane = part_key(store, mount, node)
+                .and_then(|key| DateFormatSpec::ISO.parse(key.as_str()?).ok())
+                .and_then(|date| snapshot.months.iter().position(|month| month.date == date));
+            tree.set_control_hidden(node, pane.is_none());
+            if let Some(pane) = pane {
+                headers[pane] = Some(node);
+            }
+        }
+        let mut header_rows = grid_headers;
+        let mut offsets = [0; crate::calendar::MAX_VISIBLE_MONTHS];
+        for (pane, month) in snapshot.months.iter().enumerate() {
+            if let Some(node) = headers[pane] {
+                self.project(
+                    tree,
+                    node,
+                    Some(WEEKDAY_HEADER),
+                    semantics::calendar_row(month.rows.start + header_rows),
+                );
+                header_rows += 1;
+            }
+            offsets[pane] = header_rows;
+        }
         let mut active = None;
         for node in self.parts.nodes(ROW) {
             let index = part_key(store, mount, node).and_then(|key| snapshot.row(key.as_str()?));
             tree.set_control_hidden(node, index.is_none());
             if let Some(index) = index {
+                let pane = snapshot
+                    .months
+                    .partition_point(|month| month.rows.end <= index);
                 self.project(
                     tree,
                     node,
                     Some(ROW),
-                    semantics::calendar_row(header_rows + index),
+                    semantics::calendar_row(offsets[pane] + index),
                 );
             }
         }

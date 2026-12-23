@@ -2,7 +2,7 @@
 
 **Status:** Completed
 
-**Priority:** P1 (Fixes live Windows Weasel / 小狼毫 Rime `TextArea` freeze & upgrades Windows IME beyond IMM32/CUAS)  
+**Priority:** P1 (Fixes live Windows Weasel / 小狼毫 Rime `TextArea` freeze & upgrades Windows IME beyond IMM32/CUAS)
 **Authoritative References:** [ADR-0026](../adr/0026-platform-adapter-layer-and-windows-tsf-ime.md), [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0001](../adr/0001-hostless-runtime.md), [Core Contracts](../contracts.md), [Architecture](../architecture.md)
 
 ---

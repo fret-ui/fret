@@ -38,6 +38,31 @@ fn resize_double_click_requires_the_same_live_seat_generation() {
 }
 
 #[test]
+fn same_width_manual_override_invalidates_queued_auto_fit() {
+    let mut ui = Fixture::new();
+    set_columns(ui.tables.get_mut(ui.id).unwrap(), [("name", 40.0)]);
+    layout(&mut ui.tree, [240.0, 120.0]);
+    let bounds = ui.tree.bounds(ui.divider).unwrap();
+    let point = [bounds.x + 2.0, bounds.y + 2.0];
+    for _ in 0..2 {
+        let primary = PointerButton::Primary;
+        ui.resize_input(PointerPhase::Down(primary).at(PointerId::Mouse, point), true);
+        ui.resize_input(PointerPhase::Up(primary).at(PointerId::Mouse, point), false);
+    }
+    let mounted = ui.tables.get_mut(ui.id).unwrap();
+    let fit = mounted.take_auto_fit_request().unwrap();
+    let table = &mut mounted.table;
+    let col = table.engine().columns()[0].id;
+    let width = table.column("name").unwrap().size;
+    assert!(!table.set_column_size("name", f64::from(width)));
+    let manual = table.engine().manual_width(col).unwrap();
+    let mut text = fret_core::text::TextLayoutCache::new();
+    assert!(!fit.apply(table, &mut text, 1.0, 16.0));
+    assert_eq!(table.engine().manual_width(col), Some(manual));
+    assert_eq!(table.engine().measured_column_width(col), None);
+}
+
+#[test]
 fn divider_auto_fit_keeps_a_measurement_separate_from_manual_widths() {
     use fret_core::text::{Blob, TextLayoutCache};
     use fret_table::gridloom_core::SubPx;

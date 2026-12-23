@@ -9,6 +9,56 @@ use crate::craft_harness::required_text;
 use super::fixtures::mount_registry_fixture;
 
 #[test]
+fn kbd_structured_binding_inherits_platform_unless_overridden() {
+    let mut store = DataStore::new();
+    store.set_system_locale(Some("en"), Direction::Ltr);
+    let mut ui = mount_registry_fixture(
+        "app",
+        "Scene",
+        r#"@fret(1)
+import { Kbd, shortcut_platform } from "@fret_ui/app"
+
+export component Scene() {
+    col {
+        Kbd(binding: { chord: { key: "K", primary: true } })
+        row {
+            provide shortcut_platform: .MacOs
+            Kbd(binding: { chord: { key: "J", primary: true } })
+            Kbd(binding: { chord: { key: "L", primary: true }, mac: false })
+        }
+        row {
+            provide shortcut_platform: .Control
+            Kbd(binding: { chord: { key: "M", primary: true } })
+            Kbd(binding: { chord: { key: "N", primary: true }, mac: true })
+        }
+    }
+}
+"#
+        .into(),
+        (420.0, 300.0),
+        store,
+    );
+    for host in [
+        ShortcutPlatform::Windows,
+        ShortcutPlatform::MacOs,
+        ShortcutPlatform::Linux,
+    ] {
+        ui.tree.set_shortcut_platform(host);
+        ui.pump(Duration::ZERO).unwrap();
+        crate::craft_harness::capture_fixture(&mut ui, &format!("kbd-{host:?}.png"));
+        if host == ShortcutPlatform::MacOs {
+            keycap(&ui, "⌘K", "Command K", Some("Meta+K"));
+        } else {
+            keycap(&ui, "Ctrl+K", "Control K", Some("Control+K"));
+        }
+        keycap(&ui, "⌘J", "Command J", Some("Meta+J"));
+        keycap(&ui, "Ctrl+L", "Control L", Some("Control+L"));
+        keycap(&ui, "Ctrl+M", "Control M", Some("Control+M"));
+        keycap(&ui, "⌘N", "Command N", Some("Meta+N"));
+    }
+}
+
+#[test]
 fn kbd_tracks_the_host_platform_and_locale_in_place() {
     let mut store = DataStore::new();
     store.set_system_locale(Some("en"), Direction::Rtl);

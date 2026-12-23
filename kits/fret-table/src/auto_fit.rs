@@ -1,5 +1,5 @@
 use fret_core::{
-    NodeId, NodeKind, TreeId, UiTree,
+    NodeId, NodeKind, TransactionId, TreeId, UiTree,
     layout::{AvailableSpace, Direction, LayoutDirection},
     text::{TextLayoutCache, TextStyle},
 };
@@ -15,6 +15,7 @@ pub const AUTO_FIT_SAMPLE_LIMIT: usize = 64;
 pub struct AutoFitRequest {
     pub(crate) column: ColumnKey,
     pub(crate) revision: (u64, u64),
+    column_revision: Option<TransactionId>,
     tree: TreeId,
     locale: Option<RowKey>,
     probes: Vec<FitProbe>,
@@ -37,6 +38,7 @@ impl AutoFitRequest {
         probes: Vec<FitProbe>,
     ) -> Self {
         Self {
+            column_revision: table.columns.revision(&column),
             column,
             revision: (table.geometry_revision, table.binding_revision),
             tree: tree.id(),
@@ -65,6 +67,7 @@ impl AutoFitRequest {
         root_font_size: f32,
     ) -> bool {
         if self.revision != (table.geometry_revision, table.binding_revision)
+            || self.column_revision != table.columns.revision(&self.column)
             || self.probes.is_empty()
             || !scale.is_finite()
             || scale <= 0.0

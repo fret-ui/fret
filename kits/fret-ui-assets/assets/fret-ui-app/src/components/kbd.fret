@@ -59,14 +59,15 @@ export fn format_shortcut(
 
 export struct ShortcutBinding {
     chord: ShortcutChord = { key: "" }
-    mac: Bool = false
+    /// Omit to inherit the keyboard convention in Kbd.
+    mac: Bool? = null
 }
 
 export fn shortcut_caption(binding: ShortcutBinding) -> String {
     let chord = binding.chord
     format_shortcut(
         chord.key,
-        binding.mac,
+        binding.mac ?? false,
         chord.primary,
         chord.ctrl,
         chord.alt,
@@ -77,7 +78,7 @@ export fn shortcut_caption(binding: ShortcutBinding) -> String {
 
 export fn shortcut_name(binding: ShortcutBinding) -> String {
     let chord = binding.chord
-    let mac = binding.mac
+    let mac = binding.mac ?? false
     let control = chord.ctrl || (chord.primary && !mac)
     let meta = chord.meta || (chord.primary && mac)
     let name = match chord.key {
@@ -101,10 +102,11 @@ export fn shortcut_name(binding: ShortcutBinding) -> String {
 
 export fn shortcut_keys(binding: ShortcutBinding) -> String {
     let chord = binding.chord
-    let ctrl_key = chord.ctrl || (chord.primary && !binding.mac) ? "Control+" : ""
+    let mac = binding.mac ?? false
+    let ctrl_key = chord.ctrl || (chord.primary && !mac) ? "Control+" : ""
     let alt_key = chord.alt ? "Alt+" : ""
     let shift_key = chord.shift ? "Shift+" : ""
-    let meta_key = chord.meta || (chord.primary && binding.mac) ? "Meta+" : ""
+    let meta_key = chord.meta || (chord.primary && mac) ? "Meta+" : ""
     chord.key == "" ? "" : f"{ctrl_key}{alt_key}{shift_key}{meta_key}{chord.key}"
 }
 
@@ -205,10 +207,9 @@ export component Kbd(
     consume shortcut_platform as inherited_platform
     let host_platform: ShortcutPlatform = $env.shortcut_uses_command ? .MacOs : .Control
     let structured = chord == null ? binding : null
-    let binding_platform: ShortcutPlatform? = structured == null ? null : (
-        (structured?.mac ?? false) ? .MacOs : .Control
-    )
-    let resolved_platform = platform ?? binding_platform ?? inherited_platform ?? host_platform
+    let inherited = inherited_platform ?? host_platform
+    let mac = structured?.mac ?? (inherited == .MacOs)
+    let resolved_platform: ShortcutPlatform = platform ?? (mac ? .MacOs : .Control)
     frame(skin: KbdSkin(), ...root, direction: .ltr) as export part root: Skin<Paint, Typography> {
         provide shortcut_platform: resolved_platform
         KbdChordLabel(

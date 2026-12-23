@@ -3,6 +3,46 @@
 use super::*;
 
 #[test]
+fn toast_viewport_projects_mixed_settlements_onto_each_card_and_message() {
+    use fret_base::{Toast, ToastOutcome};
+
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { ToastViewport } from "@fret_ui/app"
+export component Scene() {
+    stack(size: 100%) {
+        ToastViewport(tone: .Success, expanded: true)
+    }
+}"#,
+        [400, 300],
+    )
+    .mount();
+    let viewport = ui.base.control(keyed(&ui, "toast_viewport")).unwrap();
+    let cases = [
+        ("Saved", Some(ToastOutcome::Success), Some("success")),
+        ("Upload failed", Some(ToastOutcome::Error), Some("danger")),
+        ("Using viewport tone", None, None),
+    ];
+    for (message, outcome, _) in cases {
+        let toast = Toast::new(if outcome.is_some() { "Pending" } else { message }, None);
+        let id = ui.base.push_toast(&mut ui.tree, viewport, toast).unwrap();
+        if let Some(outcome) = outcome {
+            assert!(ui.base.settle_toast(
+                &mut ui.tree, viewport, id, outcome, Toast::new(message, None),
+            ));
+        }
+    }
+    ui.pump(Duration::from_millis(300)).unwrap();
+    for (message, _, tone) in cases {
+        let text = required_text(&ui, message);
+        let card = ui.tree.parent(text).unwrap();
+        assert_eq!(ui.tree.state_attr(card, "data-tone"), tone);
+        assert_eq!(ui.tree.state_attr(text, "data-tone"), tone);
+    }
+    capture_fixture(&mut ui, "toast-mixed-settlements.png");
+}
+
+#[test]
 fn maximum_pin_wraps_inside_the_editor_without_secret_geometry_changes() {
     for (component, ty) in [("SecretPinInput", "Secret<String>"), ("PinInput", "String")] {
         let source = format!(

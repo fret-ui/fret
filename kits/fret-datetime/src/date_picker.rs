@@ -706,3 +706,69 @@ pub(crate) fn format_selection(format: DateFormatSpec, selection: CalendarSelect
         CalendarSelection::Range(range) => format.format_range(range),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CalendarJump, CalendarOptions};
+
+    #[test]
+    fn date_picker_jump_cannot_restore_a_stale_cursor_after_dismissal_or_value_change() {
+        for jump in [CalendarJump::Month, CalendarJump::Year] {
+            for controlled in [false, true] {
+                for external in [false, true] {
+                    let accepted = Date::new(2024, 2, 15).unwrap();
+                    let mut calendar = CalendarState::new(accepted, CalendarOptions::default());
+                    assert!(calendar.set_selection(CalendarSelection::Single(accepted)));
+                    let mut picker = DatePickerState::new(calendar, DateFormatSpec::ISO);
+                    if controlled {
+                        picker.bind_open(TransactionId::allocate());
+                    }
+                    picker.sync_open(true);
+                    picker.input("2025-07-12");
+                    picker.apply_calendar(|calendar| calendar.toggle_jump(jump));
+                    assert_eq!(picker.calendar().jump(), Some(jump));
+                    let expected = if external {
+                        let new = Date::new(2026, 4, 16).unwrap();
+                        picker
+                            .sync_external(CalendarSelection::Single(new))
+                            .unwrap();
+                        picker.close_popup();
+                        new
+                    } else {
+                        picker.revert();
+                        accepted
+                    };
+                    if controlled {
+                        let request = picker.open_request().unwrap();
+                        picker.settle_open(request, true).unwrap();
+                    }
+                    assert!(!picker.is_open());
+                    picker.sync_open(true);
+                    assert_eq!(picker.calendar().view(), CalendarView::Day);
+                    assert_eq!(picker.calendar().focused_date(), expected);
+                    assert_eq!(
+                        picker
+                            .calendar()
+                            .month_grids()
+                            .next()
+                            .unwrap()
+                            .active_date(),
+                        Some(expected)
+                    );
+                    let update =
+                        picker.handle_calendar_key(&KeyCode::Enter, Modifiers::default(), false);
+                    assert!(
+                        update
+                            .edits()
+                            .any(|edit| edit.phase == fret_core::EditPhase::Commit)
+                    );
+                    assert_eq!(
+                        picker.calendar().selection(),
+                        CalendarSelection::Single(expected)
+                    );
+                }
+            }
+        }
+    }
+}

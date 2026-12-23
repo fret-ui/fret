@@ -1031,6 +1031,58 @@ fn assert_clip_edit(e: &Editor, outcome: &DopesheetOutcome) {
 }
 
 #[test]
+fn explicit_key_maps_own_clip_shortcuts_but_escape_still_cancels_capture() {
+    use dopesheet::{
+        KeyMap, ModifierMask,
+        interaction::{TimelineCommand, TimelineKey},
+    };
+
+    let mut e = Editor::new(true);
+    e.down(150., 64.);
+    e.up(150., 64.);
+    assert_eq!(e.s.selection().clips.as_slice(), &[e.clip]);
+    e.s.set_playhead(Tick(150));
+    let right = |shift| {
+        press(
+            KeyCode::Arrow(NavDirection::Right),
+            Modifiers {
+                alt: true,
+                shift,
+                ..Default::default()
+            },
+        )
+    };
+    e.s.set_key_map(KeyMap::empty()).unwrap();
+    for event in [
+        right(false),
+        right(true),
+        press(KeyCode::Character("s".into()), Modifiers::default()),
+    ] {
+        assert!(!e.event(event).consumed);
+    }
+    assert!(!e.key(KeyCode::Escape).consumed);
+    assert_eq!(e.s.selection().clips.as_slice(), &[e.clip]);
+    let mut map = KeyMap::daw();
+    assert!(map.unbind(TimelineKey::KeyS, ModifierMask::NONE));
+    map.bind(
+        TimelineKey::Right,
+        ModifierMask::ALT,
+        TimelineCommand::StepForward,
+    );
+    e.s.set_key_map(map).unwrap();
+    assert!(!e.key(KeyCode::Character("S".into())).consumed);
+    assert!(e.event(right(false)).consumed);
+    assert!(e.s.playhead() > TickReal::from(Tick(150)));
+    assert_eq!(e.s.history().undo_len(), 0);
+
+    e.s.set_key_map(KeyMap::empty()).unwrap();
+    e.down(150., 64.);
+    e.drag(170., 64.);
+    assert!(e.key(KeyCode::Escape).capture_released);
+    assert_eq!(e.s.doc().clip(e.clip).unwrap().start, Tick(110));
+}
+
+#[test]
 fn clip_ghost_trim_slip_and_split_use_history() {
     let mut e = Editor::new(true);
     e.down(150., 64.);

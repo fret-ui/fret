@@ -100,6 +100,7 @@ pub struct DopesheetSession {
     eval_policy: EvalPolicy,
     active: SessionId,
     multi_view: bool,
+    explicit_key_maps: smallvec::SmallVec<[SessionId; 4]>,
     // Rebuilding needs exclusive host access after iterating its pane IDs.
     rebuild_ids: smallvec::SmallVec<[SessionId; 4]>,
     pub(crate) capture: Option<Capture>,
@@ -130,6 +131,7 @@ impl DopesheetSession {
             eval_policy: EvalPolicy::playback(),
             active,
             multi_view,
+            explicit_key_maps: Default::default(),
             rebuild_ids: Default::default(),
             capture: None,
         })
@@ -175,6 +177,7 @@ impl DopesheetSession {
         if !self.host.close_pane(id)? {
             return Err(DopesheetError::UnknownPane(id));
         }
+        self.explicit_key_maps.retain(|pane| *pane != id);
         if id == self.active {
             self.active = self
                 .host
@@ -303,10 +306,19 @@ impl DopesheetSession {
             .set_track_row_height(self.active, track, height_px, anchor_y_px)?)
     }
 
-    /// Install a keyboard map for the active pane.
+    /// Replace all shortcuts in the active pane, including the editor's clip shortcuts.
+    /// Escape still cancels an active pointer capture.
     pub fn set_key_map(&mut self, map: KeyMap) -> Result<()> {
         self.require_idle()?;
-        Ok(self.host.set_key_map(self.active, map)?)
+        self.host.set_key_map(self.active, map)?;
+        if self.uses_default_shortcuts() {
+            self.explicit_key_maps.push(self.active);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn uses_default_shortcuts(&self) -> bool {
+        !self.explicit_key_maps.contains(&self.active)
     }
 
     /// Show or hide the active pane's handles for retiming selected keys.
