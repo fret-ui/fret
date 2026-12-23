@@ -2939,6 +2939,9 @@ const fn query_field(
 use crate::{NULLABLE_TYPE_BIT, TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_RATIO_ID, TY_STRING_ID};
 use QueryRoot::{Container, Env, Scroll, View};
 
+/// Slot of the presenting tree's Command-versus-Control keyboard convention.
+pub const ENV_SHORTCUT_USES_COMMAND_SLOT: u16 = 8;
+
 const QUERY_FIELDS: &[QueryField] = &[
     query_field(View, "w", 0, TY_LENGTH_ID, "Viewport width."),
     query_field(View, "h", 1, TY_LENGTH_ID, "Viewport height."),
@@ -3040,6 +3043,13 @@ const QUERY_FIELDS: &[QueryField] = &[
         7,
         TY_STRING_ID | NULLABLE_TYPE_BIT,
         "System preferred color scheme (`\"light\"`, `\"dark\"`, or `null`).",
+    ),
+    query_field(
+        Env,
+        "shortcut_uses_command",
+        ENV_SHORTCUT_USES_COMMAND_SLOT,
+        TY_BOOL_ID,
+        "Whether the presenting tree uses Command as its primary keyboard shortcut modifier.",
     ),
     query_field(
         Container,

@@ -5,14 +5,14 @@ mod stored;
 mod text;
 mod value;
 
-use fret_core::{UiTree, layout::ViewportMetrics, value::UiValue};
+use fret_core::{ShortcutPlatform, UiTree, layout::ViewportMetrics, value::UiValue};
 use fret_loader::*;
 
 use crate::expr::EvalFault;
 
 use super::bundle::{ConstantValue, Dag, FretBundle};
 use scalar::{arithmetic, clamp, color, gradient, size};
-use text::{Piece, format_part, localize, rich_span, rich_text};
+use text::{Piece, format_part, key_chord, localize, rich_span, rich_text};
 use value::{Collection, Payload, Read, Scope, Type, base, is_nullable};
 
 pub(crate) use scalar::is_portable_length;
@@ -417,7 +417,7 @@ impl Op {
 
     fn permit(self, kind: DagOwnerKind) -> bool {
         let max = match kind {
-            DagOwnerKind::AppComponent => OP_LOAD_SCROLL_CAN_SCROLL,
+            DagOwnerKind::AppComponent => OP_KEY_CHORD,
             DagOwnerKind::AppSkin | DagOwnerKind::ModSkin => OP_LOAD_PARAM,
             DagOwnerKind::ModOverride => OP_VARIANT_PAYLOAD_GET,
         };
@@ -1016,11 +1016,12 @@ fn execute<'a>(
             Ok(value.get()?.lift_null())
         }
         OP_FORMAT => format_part(x, tree),
+        OP_KEY_CHORD => key_chord(x, tree),
         _ => Err(VmFault::InvalidDag),
     }
 }
 
-fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &impl ResolveText) -> VmResult<Payload<'a>> {
+fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &Scratch<'_>) -> VmResult<Payload<'a>> {
     let token = source.opcode == OP_LOAD_TOKEN;
     x.shape(
         0,
@@ -1040,6 +1041,12 @@ fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &impl ResolveText) -> VmR
             && (source.a == 0 || (source.a == 1 && (!scope.mod_hdr || source.b > 1))))
     {
         return Err(VmFault::InvalidDag);
+    }
+    if token && (source.a, source.b) == (1, schema::ENV_SHORTCUT_USES_COMMAND_SLOT) {
+        x.exact(TY_BOOL_ID)?;
+        return Ok(Payload::Bool(
+            tree.tree().shortcut_platform() == ShortcutPlatform::MacOs,
+        ));
     }
     if let Some(fault) = scope.inputs.source_fault(source) {
         return Err(fault);

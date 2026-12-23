@@ -487,8 +487,8 @@ impl Layers {
         self.interactive = self.kind != ControlKind::Tooltip || prop.bool("interactive", false);
         if self.kind == ControlKind::Tooltip && prop.bool("only-when-truncated", false) {
             self.truncation.get_or_insert_with(Truncation::default);
-        } else {
-            self.truncation = None;
+        } else if self.truncation.take().is_some() && self.hover.focus.is_some() {
+            self.hover.pending_drive = true;
         }
         self.delegate_open = prop.bool("delegate-open", false);
         self.delegate_close = prop.bool("delegate-close", false);

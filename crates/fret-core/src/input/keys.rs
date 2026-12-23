@@ -149,6 +149,79 @@ named_keys! {
 }
 
 impl KeyCode {
+    /// The logical key name used for shortcut accessibility. Printable characters keep
+    /// their meaning and use ASCII uppercase for letter keys.
+    pub(super) fn shortcut_name(&self) -> Option<SmolStr> {
+        let name = match self {
+            Self::Character(key) if !key.is_empty() => {
+                return Some(key.to_ascii_uppercase().into());
+            }
+            Self::Function(number) => return Some(format!("F{number}").into()),
+            Self::Arrow(direction) => match direction {
+                NavDirection::Up => "ArrowUp",
+                NavDirection::Down => "ArrowDown",
+                NavDirection::Left => "ArrowLeft",
+                NavDirection::Right => "ArrowRight",
+                NavDirection::UpLeft => "ArrowUpLeft",
+                NavDirection::UpRight => "ArrowUpRight",
+                NavDirection::DownLeft => "ArrowDownLeft",
+                NavDirection::DownRight => "ArrowDownRight",
+            },
+            _ => self.name()?,
+        };
+        Some(name.into())
+    }
+
+    /// A key name admitted by the WAI-ARIA key shortcut syntax.
+    pub(super) fn aria_shortcut_name(&self) -> Option<SmolStr> {
+        let name = match self {
+            Self::Character(key) if key == "+" => "plus",
+            Self::Character(key) if key == " " => "Space",
+            Self::Character(key)
+                if key.chars().count() != 1 || key.chars().any(char::is_whitespace) =>
+            {
+                return None;
+            }
+            Self::Modifier | Self::Dead(_) | Self::Unidentified => return None,
+            Self::Function(number) if !(1..=24).contains(number) => return None,
+            Self::Arrow(direction)
+                if !matches!(
+                    direction,
+                    NavDirection::Up
+                        | NavDirection::Down
+                        | NavDirection::Left
+                        | NavDirection::Right
+                ) =>
+            {
+                return None;
+            }
+            key if key.is_gamepad() => return None,
+            Self::Numpad0 => "0",
+            Self::Numpad1 => "1",
+            Self::Numpad2 => "2",
+            Self::Numpad3 => "3",
+            Self::Numpad4 => "4",
+            Self::Numpad5 => "5",
+            Self::Numpad6 => "6",
+            Self::Numpad7 => "7",
+            Self::Numpad8 => "8",
+            Self::Numpad9 => "9",
+            Self::NumpadAdd => "plus",
+            Self::NumpadSubtract => "-",
+            Self::NumpadMultiply => "*",
+            Self::NumpadDivide => "/",
+            Self::NumpadDecimal => ".",
+            Self::NumpadEnter => "Enter",
+            Self::MediaNext => "MediaTrackNext",
+            Self::MediaPrev => "MediaTrackPrevious",
+            Self::VolumeUp => "AudioVolumeUp",
+            Self::VolumeDown => "AudioVolumeDown",
+            Self::VolumeMute => "AudioVolumeMute",
+            _ => return self.shortcut_name(),
+        };
+        Some(name.into())
+    }
+
     /// Reports whether this key represents a modifier or a lock key.
     pub fn is_modifier(&self) -> bool {
         matches!(self, Self::Modifier | Self::CapsLock | Self::NumLock)

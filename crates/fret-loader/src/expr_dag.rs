@@ -72,6 +72,10 @@ pub const OP_WRAP_SECRET: u8 = 0x1F;
 pub const OP_FORMAT: u8 = 0x20;
 pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21;
 pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
+pub const OP_KEY_CHORD: u8 = 0x23;
+
+pub const KEY_CHORD_CAPTION: u16 = 0;
+pub const KEY_CHORD_ARIA: u16 = 1;
 
 // Frozen v1 scalar modes. These are immediates in arg_c when c_is_reg is clear.
 pub const ARITH_ADD: u16 = 0;
@@ -175,6 +179,9 @@ pub fn infer_operator_type(
             ))
         })?;
     let result = match opcode {
+        OP_KEY_CHORD if joined == TAINT_PUBLIC => {
+            return key_chord_type(types, operands, c);
+        }
         OP_EQ_NE_CMP => TY_BOOL_ID,
         OP_RICH_SPAN => TY_RICH_SPAN_ID,
         OP_BUILD_RICH_TEXT => TY_RICH_TEXT_ID,
@@ -356,6 +363,29 @@ fn tuple_arity(types: &impl DagTypeTable, ty: u16, count: u16) -> bool {
     (ty & NULLABLE_TYPE_BIT) == 0
         && types.kind(ty) == Some(NominalTypeKind::Tuple)
         && types.slot_count(ty) == Some(count)
+}
+
+fn key_chord_type(types: &impl DagTypeTable, operands: [Option<u16>; 3], mode: u16) -> Option<u16> {
+    let [Some(TY_STRING_ID), Some(TY_BOOL_ID), speech] = operands else {
+        return None;
+    };
+    if let Some(locale) = speech {
+        // Speech takes (sequence separator, List<(logical name, translated name)>).
+        let labels = types.child(locale, 1)?;
+        let pair = types.child(labels, 0)?;
+        if !tuple_arity(types, locale, 2)
+            || types.child(locale, 0) != Some(TY_STRING_ID)
+            || labels & NULLABLE_TYPE_BIT != 0
+            || types.kind(labels) != Some(NominalTypeKind::List)
+            || !tuple_arity(types, pair, 2)
+            || (0..2).any(|slot| types.child(pair, slot) != Some(TY_STRING_ID))
+        {
+            return None;
+        }
+    } else if !matches!(mode, KEY_CHORD_CAPTION | KEY_CHORD_ARIA) {
+        return None;
+    }
+    Some(TY_STRING_ID | NULLABLE_TYPE_BIT)
 }
 
 fn color_type(
@@ -683,7 +713,7 @@ pub fn verify_single_flat_expr_dag(
             .ok_or(LoadError::InvalidExprDagTopology)?;
 
         let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
-        let is_app_op = (OP_LOAD_PARAM..=OP_LOAD_SCROLL_CAN_SCROLL).contains(&opcode);
+        let is_app_op = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode);
         match owner_kind {
             DagOwnerKind::ModOverride => {
                 if !is_pure_op {
@@ -1331,7 +1361,7 @@ pub fn verify_single_flat_expr_dag(
                     .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_PURE_ARITH | OP_PURE_CLAMP | OP_PURE_COLOR_OP | OP_BUILD_GRADIENT
-            | OP_CONSTRUCT_SIZE => {
+            | OP_CONSTRUCT_SIZE | OP_KEY_CHORD => {
                 infer_operator_type(types, opcode, [ty_a, ty_b, ty_c], [arg_a, arg_b, arg_c])
                     .ok_or(LoadError::InvalidExprDagTopology)?
             }

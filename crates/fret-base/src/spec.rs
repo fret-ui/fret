@@ -152,6 +152,8 @@ pub enum ControlKind {
     SlotTransfer,
     /// Captures an input binding after an explicit activation.
     InputCapture,
+    /// Resizes a keyed group of panels through shared separators.
+    ResizablePanelGroup,
 }
 
 /// Number of authored nodes allowed for a part within one control instance.

@@ -91,6 +91,8 @@ const APP_FILES: &[&str] = &[
     "alert",
     "empty_state",
     "kbd",
+    "app_sidebar",
+    "resizable",
     "tag",
     "confirm_dialog",
     "avatar",
@@ -376,6 +378,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
             ("@fret_ui/stories/app/pin_input.fret", (560.0, 544.0)),
             ("@fret_ui/stories/app/tag_input.fret", (560.0, 420.0)),
             ("@fret_ui/stories/app/overlays.fret", (720.0, 760.0)),
+            ("@fret_ui/stories/app/app_shell.fret", (900.0, 440.0)),
         ]
         .map(|(uri, size)| scope.spawn(move || (pack.load(uri), size)));
         let standalone = (

@@ -2120,6 +2120,8 @@ component Bad(title: String = "Settings") {
         // Pin individual inline fallbacks and native actions. A second use of the same
         // source or action must be reviewed independently, even beside a virtual loop.
         let mut existing = vec![
+            // Shell navigation items retain their mounted focus owners when switching to the rail.
+            "app AppSidebar eager items",
             "app Autocomplete eager options",
             "app Combobox raw button click self::retry",
             "app ChoiceRows eager groups",

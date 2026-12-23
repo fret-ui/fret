@@ -15,6 +15,12 @@ impl Checker<'_> {
         if matches!(n, "fit_content" | "minmax" | "repeat") {
             return self.track_constructor(site, env, syntax, n, &args);
         }
+        if matches!(
+            n,
+            "key_chord_caption" | "key_chord_aria" | "key_chord_spoken"
+        ) {
+            return self.key_chord_call(site, env, syntax, n, &args);
+        }
         let hints: &[Ty] = match n {
             "clamp" if matches!(want, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
                 &[TY_SIZE_SPEC_ID; 3]
@@ -223,6 +229,66 @@ impl Checker<'_> {
             _ => {}
         }
         Some(tokens::fold(apply(ty, opcode, mode, values)))
+    }
+
+    fn key_chord_call(
+        &mut self,
+        site: Site,
+        env: &Env,
+        syntax: &SyntaxNode,
+        name: &str,
+        args: &[ast::Arg],
+    ) -> Option<Expr> {
+        if !site.host_allowed() {
+            self.error(
+                site,
+                syntax,
+                self.static_error(site),
+                "shortcut formatting requires a live component",
+            );
+            return None;
+        }
+        let spoken = name == "key_chord_spoken";
+        let count = if spoken { 4 } else { 2 };
+        if args.len() != count || args.iter().any(|arg| arg.key().is_some()) {
+            self.error(
+                site,
+                syntax,
+                "E205",
+                format!("`{name}` requires {count} positional arguments"),
+            );
+            return None;
+        }
+        let mut types = vec![TY_STRING_ID, TY_BOOL_ID];
+        if spoken {
+            let pair = self.checked.types.tuple([TY_STRING_ID; 2]);
+            let pair = self.type_result(pair, site, syntax)?;
+            let labels = self.checked.types.list(pair);
+            types.extend([TY_STRING_ID, self.type_result(labels, site, syntax)?]);
+        }
+        let mut values = Vec::new();
+        for (arg, ty) in args.iter().zip(types) {
+            let value = self.expr(site, env, arg.value()?, Some(ty))?;
+            if !self.public(site, arg.syntax(), &value, "shortcut formatting", false) {
+                return None;
+            }
+            values.push(value);
+        }
+        if spoken {
+            let locale = values.split_off(2);
+            values.push(self.composite(site, syntax, NominalTypeKind::Tuple, locale)?);
+        }
+        let mode = if name == "key_chord_aria" {
+            KEY_CHORD_ARIA
+        } else {
+            KEY_CHORD_CAPTION
+        };
+        Some(apply(
+            TY_STRING_ID | NULLABLE_TYPE_BIT,
+            OP_KEY_CHORD,
+            mode,
+            values,
+        ))
     }
 
     fn scalar_arguments(

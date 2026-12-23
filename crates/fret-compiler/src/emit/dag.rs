@@ -656,6 +656,10 @@ impl<'a> Builder<'a> {
             (OP_IS_VARIANT | OP_VARIANT_PAYLOAD_GET, [a]) => [Reg(*a), Imm(mode), ZERO],
             (OP_WRAP_SECRET, [a]) if mode == 0 => [Reg(*a), Imm(ty), ZERO],
             (OP_EQ_NE_CMP, [a, b]) => [Reg(*a), Reg(*b), Imm(mode)],
+            (OP_KEY_CHORD, [hint, mac]) => [Reg(*hint), Reg(*mac), Imm(mode)],
+            (OP_KEY_CHORD, [hint, mac, locale]) if mode == 0 => {
+                [Reg(*hint), Reg(*mac), Reg(*locale)]
+            }
             (OP_INDEX_LIST, [a, b]) if mode == 0 => {
                 let elem = infer_child_type(self.types, opcode, a.ty, 0, 0).ok_or(INVALID)?;
                 let value = self.emit(opcode, elem, [Reg(*a), Reg(*b), ZERO])?;

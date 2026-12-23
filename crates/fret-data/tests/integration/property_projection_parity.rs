@@ -129,6 +129,7 @@ fn controller_keyword_contract_stays_in_sync_with_runtime_decoder() {
     // contain only valid snake_case identifiers for the bundle's control keyword decoder.
     let expected_keys: BTreeSet<&str> = [
         "orientation",
+        "value_unit",
         "collision",
         "activation",
         "visibility",
@@ -804,6 +805,7 @@ fn every_controller_keyword_decodes_to_its_runtime_property_value() {
     for &(prop, cases) in CONTROLLER_KEYWORDS {
         let tag = match prop {
             "orientation" | "collision" => "slider",
+            "value_unit" => "split_pane",
             "activation" | "selection_fallback" | "keep_lifecycle" | "indicator_space" => "tabs",
             "visibility" => "scroll_bar",
             "pattern" => "pin_input",

@@ -78,8 +78,8 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [ ] **`Stepper`** — Crisp numbered/checked circles, subtle connecting tracks, clear active/completed/upcoming contrast.
 - [ ] **`PageHeader`** — Clean title/subtitle/actions horizontal rhythm and bottom divider.
 - [x] **`SettingsRow`** — Balanced label/description on start and control aligned on end.
-- [ ] **`AppSidebar`** *(Planned — Plan 67 W1C)* — Collapsible icon-rail navigation sidebar with tooltips when collapsed, grouped sections, and responsive mobile drawer fallback.
-- [ ] **`ResizablePanelGroup`** *(Planned — Plan 67 W1C)* — N-pane draggable dividers with subtle grip handle, keyboard arrow resize, and collapsible min-size snap.
+- [x] **`AppSidebar`** *(Plan 67 W1C completed & RTX 4090 verified across Light/Dark/HC/RTL expanded & icon-rail modes)* — Collapsible `204dp` expanded / icon-rail navigation sidebar with focus/hover tooltips when collapsed, grouped sections, pixel-unit `SplitPane` resizing, and responsive mobile drawer fallback.
+- [x] **`ResizablePanelGroup`** *(Plan 67 W1C completed & RTX 4090 verified across Light/Dark/HC/RTL)* — N-pane draggable dividers built on extracted `SplitPane` controller with subtle pill grip handles, keyboard arrow resize, and collapsible min-size snap.
 
 ---
 
@@ -107,7 +107,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [ ] **`Progress` / `ProgressBar` / `Meter` / `SparkBar` / `CapacityMeter` / `Spinner`** — Smooth `rounded-full` tracks (`#E4E4E7` / `#27272A`) with crisp primary/semantic fills and tabular readouts.
 - [ ] **`Skeleton`** — Calm Zinc pulse fill matching surface hierarchy without harsh flashing.
 - [ ] **`Empty` / `EmptyState`** — Centered icon badge, crisp title/description, balanced primary CTA.
-- [ ] **`Kbd`** *(Plan 67 W1C auto-platform formatting pending)* — Crisp micro keycap (`#F4F4F5` / `#27272A` with subtle bottom edge), automatic `⌘` / `Ctrl` formatting via `provide`/`consume`.
+- [x] **`Kbd`** *(Plan 67 W1C completed & RTX 4090 verified `Ctrl+K` / `⌘K` auto-platform formatting)* — Crisp micro keycap (`#F4F4F5` / `#27272A` with subtle bottom edge), automatic `⌘` / `Ctrl` chord formatting via `$env.shortcut_uses_command` + `format_key_chord` / `provide`/`consume`.
 - [x] **`ListRow` / `MetricTile` / `ComparisonRow`** — Clean typographic hierarchy, tabular numerals, consistent row hover and padding.
 - [x] **`ScrollArea`** — Overlay scrollbars that appear cleanly on hover/scroll without layout shift; smooth edge fades.
 - [ ] **`Carousel`** — Clean prev/next circular buttons and subtle pagination dots.

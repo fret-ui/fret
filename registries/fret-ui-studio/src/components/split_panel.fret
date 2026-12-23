@@ -37,6 +37,7 @@ export component SplitPanel(
     min_second: Number = 0,
     max_first: Number? = null,
     max_second: Number? = null,
+    collapse_when_empty: Bool = false,
     handle_hit_slop: Length = 3.5dp,
     label: String = t("fret-ui-studio-resize-panes"),
     ...root: Props<Layout, Paint, A11y>,
@@ -56,6 +57,7 @@ export component SplitPanel(
         min_second: min_second,
         max_first: max_first,
         max_second: max_second,
+        collapse_when_empty: collapse_when_empty,
     ) {
         col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as export part first: Skin<Paint> {
             slot first

@@ -1,6 +1,8 @@
 @fret(1)
 import { RenderingPrimitives } from "./app/surfaces.fret"
 
+export { Story as AppShell } from "./app/app_shell.fret"
+
 export { Story as AppCollections } from "./app/collections.fret"
 
 export { Story as AppControls } from "./app/controls.fret"

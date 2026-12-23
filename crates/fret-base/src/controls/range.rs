@@ -2,15 +2,15 @@ use crate::controls::props::{TypedProps, value_props};
 use std::{cmp::Ordering, time::Duration};
 
 use fret_core::{
-    ChangeReason, ChangeSource, CursorIcon, EditPhase, FocusMode, InputEvent, KeyCode,
-    NavDirection, NodeId, OccupantId, PointerButton, PointerFilter, PointerId, PseudoState as P,
-    ScrollWriteLease, SeatId, TransactionId, UiTree,
+    ChangeReason, ChangeSource, EditPhase, FocusMode, InputEvent, KeyCode, NavDirection, NodeId,
+    OccupantId, PointerButton, PointerFilter, PointerId, PseudoState as P, ScrollWriteLease,
+    SeatId, TransactionId, UiTree,
     behaviors::Interaction,
     input::{
         ArenaCandidateId, CandidateState, ControlKeys, DragAxis, GestureCollector,
         GestureRegistration, GestureSpec, OwnerStamp, PointerLockCursor, SequencePhase,
     },
-    layout::{AxisSizing, ContainerTopology, Length, Position},
+    layout::{AxisSizing, Length, Position},
     semantics::{
         Orientation, SemanticActionRequest, SemanticsActions as A, SemanticsNumeric,
         SemanticsRole as Role,
@@ -35,6 +35,7 @@ use crate::{
         Behavior,
         pointer_lease::{PointerLease, PointerRoute},
         props::scalar,
+        split_pane::{Sizes as SplitValues, SplitPane, project_cursor},
     },
     logical_axis::{
         axis_step, drag_sign, horizontal_reversed, inline_step, is_rtl, track_reversed,
@@ -46,8 +47,6 @@ use crate::{
 const TRACK: PartId = PartId("track");
 const THUMB: PartId = PartId("thumb");
 const FILL: PartId = PartId("fill");
-const FIRST: PartId = PartId("first");
-const SECOND: PartId = PartId("second");
 const VIEWPORT: PartId = PartId("viewport");
 const AREA_TRACKS: [PartId; 2] = [PartId("horizontal_track"), PartId("vertical_track")];
 const AREA_THUMBS: [PartId; 2] = [PartId("horizontal_thumb"), PartId("vertical_thumb")];
@@ -78,10 +77,10 @@ const SCROLL_ATTRS: &[&str] = &[
 ];
 const NUMERIC_ACTIONS: A = A::SET_VALUE.union(A::INCREMENT).union(A::DECREMENT);
 
-const fn direct(part: PartId, count: Count) -> ControlPartSpec {
+const fn direct(part: PartId, cardinality: Count) -> ControlPartSpec {
     ControlPartSpec {
         placement: PartPlacement::DirectChild,
-        ..ControlPartSpec::new(part.0, count)
+        ..ControlPartSpec::new(part.0, cardinality)
     }
 }
 
@@ -133,41 +132,6 @@ pub(crate) const SLIDER: ControlSpec = ControlSpec {
 };
 
 const NUMBER_VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::Number);
-const SPLIT_PARTS: [ControlPartSpec; 3] = [
-    direct(FIRST, Count::One),
-    direct(HANDLE, Count::One),
-    direct(SECOND, Count::One),
-];
-pub(crate) const SPLIT_PANE: ControlSpec = ControlSpec {
-    tag: "split_pane",
-    kind: ControlKind::SplitPane,
-    sandbox_tag: SandboxTags::BOX,
-    parts: &SPLIT_PARTS,
-    ports: &value_ports(NUMBER_VALUE),
-    focus_owner: Some(HANDLE),
-    active_descendant_target: None,
-    keyed_parts: &[],
-    visual_outputs: ATTRS,
-    parked_input_keepalive: false,
-    metadata: crate::spec::TagMetadata::EMPTY,
-    schema_parts: &schema_parts(SPLIT_PARTS),
-    properties: &[
-        value_props(NUMBER_VALUE)[0],
-        value_props(NUMBER_VALUE)[1],
-        ORIENTATION,
-        STEP,
-        PropSpec::new("min-first", PropType::Scalar),
-        PropSpec::new("min-second", PropType::Scalar),
-        PropSpec::new("max-first", PropType::Scalar),
-        PropSpec::new("max-second", PropType::Scalar),
-        PropSpec::new("reset-ratio", PropType::Scalar),
-    ],
-    projections: &[
-        project(None, Role::Box, P::INVALID, ATTRS),
-        project(Some(HANDLE), Role::Splitter, P::INVALID, ATTRS),
-    ],
-};
-
 const SCROLL_VISIBILITY: PropSpec = PropSpec::new(
     "visibility",
     PropType::Enum(&["always", "hover", "scrolling"]),
@@ -653,195 +617,6 @@ impl Slider {
     }
 }
 
-#[derive(Debug, Default)]
-struct Split {
-    minimum: [f64; 2],
-    maximum: [Option<f64>; 2],
-    reset: f64,
-    extent: Option<f64>,
-    backwards: bool,
-    accepted: Option<(u32, f64)>,
-    collapsed: bool,
-    second_hidden: bool,
-    last_expanded: Option<f64>,
-    layout: Option<Box<SplitLayout>>,
-}
-
-#[derive(Debug)]
-struct SplitLayout {
-    axis: Orientation,
-    topology: Option<LayoutOverride<Option<ContainerTopology>>>,
-    handle: Option<OccupantId>,
-    panes: [Option<LayoutOverride<Option<AxisSizing>>>; 2],
-}
-
-#[derive(Debug)]
-struct LayoutOverride<T> {
-    occupant: OccupantId,
-    authored: T,
-    applied: T,
-}
-
-impl<T: Copy + PartialEq> LayoutOverride<T> {
-    fn apply(
-        active: &mut Option<Self>,
-        tree: &mut UiTree,
-        target: Option<NodeId>,
-        field: impl Fn(&mut fret_core::NodeStyle) -> &mut T,
-        next: T,
-    ) {
-        let occupant = target.and_then(|node| tree.occupant_id(node));
-        if active
-            .as_ref()
-            .is_some_and(|old| Some(old.occupant) != occupant)
-        {
-            Self::clear(active, tree, &field);
-        }
-        let Some(occupant) = occupant else {
-            return;
-        };
-        let Some(mut style) = tree.style(occupant.node) else {
-            return;
-        };
-        let current = *field(&mut style);
-        let authored = active
-            .as_ref()
-            .filter(|old| old.applied == current)
-            .map_or(current, |old| old.authored);
-        if current != next {
-            let _ = tree
-                .node_mut(occupant.node)
-                .and_then(|mut node| node.edit_style(|style| *field(style) = next));
-        }
-        *active = Some(Self {
-            occupant,
-            authored,
-            applied: next,
-        });
-    }
-
-    fn is_current(
-        &self,
-        tree: &UiTree,
-        field: impl Fn(&mut fret_core::NodeStyle) -> &mut T,
-    ) -> bool {
-        self.occupant.is_live_in(tree)
-            && tree
-                .style(self.occupant.node)
-                .is_some_and(|mut style| *field(&mut style) == self.applied)
-    }
-
-    fn clear(
-        active: &mut Option<Self>,
-        tree: &mut UiTree,
-        field: impl Fn(&mut fret_core::NodeStyle) -> &mut T,
-    ) {
-        if let Some(old) = active.take()
-            && old.occupant.is_live_in(tree)
-            && tree
-                .style(old.occupant.node)
-                .is_some_and(|mut style| *field(&mut style) == old.applied)
-        {
-            let _ = tree
-                .node_mut(old.occupant.node)
-                .and_then(|mut node| node.edit_style(|style| *field(style) = old.authored));
-        }
-    }
-}
-
-fn axis_field(axis: Orientation, style: &mut fret_core::NodeStyle) -> &mut Option<AxisSizing> {
-    match axis {
-        Orientation::Horizontal => &mut style.w,
-        Orientation::Vertical => &mut style.h,
-    }
-}
-
-impl SplitLayout {
-    fn is_current(&self, tree: &UiTree) -> bool {
-        self.topology
-            .as_ref()
-            .is_some_and(|topology| topology.is_current(tree, |style| &mut style.topology))
-            && self
-                .panes
-                .iter()
-                .flatten()
-                .all(|pane| pane.is_current(tree, |style| axis_field(self.axis, style)))
-    }
-
-    fn clear_panes(&mut self, tree: &mut UiTree) {
-        for pane in &mut self.panes {
-            LayoutOverride::clear(pane, tree, |style| axis_field(self.axis, style));
-        }
-    }
-}
-
-impl Split {
-    // Opt in on the second pane so a keyed details slot can disappear without
-    // remounting the first pane or losing the user's split ratio.
-    fn hide_empty_pane(tree: &UiTree, pane: Option<NodeId>) -> bool {
-        pane.is_some_and(|pane| {
-            tree.key(pane) == Some("collapse-when-empty") && tree.children(pane).is_empty()
-        })
-    }
-
-    fn observe(&mut self, generation: u32, ratio: f64, step: f64) {
-        if self.accepted == Some((generation, ratio)) {
-            return;
-        }
-        if self
-            .accepted
-            .is_some_and(|(previous, _)| previous != generation)
-        {
-            self.last_expanded = None;
-        }
-        self.accepted = Some((generation, ratio));
-        self.collapsed = ratio <= self.domain(step).min;
-        if !self.collapsed {
-            self.last_expanded = Some(ratio);
-        }
-    }
-
-    fn numeric(&self, step: f64, ratio: f64) -> SemanticsNumeric {
-        let domain = self.domain(step);
-        let collapsed = self.collapsed && self.accepted.is_some_and(|(_, value)| value == ratio);
-        domain.numeric(if collapsed { domain.min } else { ratio })
-    }
-
-    fn scaled_minima(&self) -> Option<(f64, [f64; 2])> {
-        let extent = self.extent?;
-        let [first, second] = self.minimum;
-        if first + second <= extent {
-            return None;
-        }
-        let largest = first.max(second);
-        let ratio = (first / largest) / (first / largest + second / largest);
-        let first = extent * ratio;
-        Some((ratio, [first, extent - first]))
-    }
-
-    fn domain(&self, step: f64) -> Domain {
-        let mut domain = Domain {
-            min: 0.0,
-            max: 1.0,
-            step,
-        };
-        let Some(extent) = self.extent else {
-            return domain;
-        };
-        if let Some((ratio, _)) = self.scaled_minima() {
-            domain.min = ratio;
-            domain.max = ratio;
-        } else if extent == 0.0 {
-            domain.max = domain.min;
-        } else {
-            let [first_max, second_max] = self.maximum.map(|max| max.unwrap_or(extent));
-            domain.min = (self.minimum[0].max(extent - second_max) / extent).clamp(0.0, 1.0);
-            domain.max = (first_max.min(extent - self.minimum[1]) / extent).clamp(domain.min, 1.0);
-        }
-        domain
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct Scroll {
     offset: f64,
@@ -888,7 +663,7 @@ impl Scroll {
 #[derive(Debug)]
 enum Model {
     Slider(Slider),
-    Split(Split),
+    Split(Box<SplitPane>),
     Bar(ScrollBar),
     Area([Scroll; 2]),
 }
@@ -999,6 +774,7 @@ struct Drag {
     track: NodeId,
     slider_sample: Option<f64>,
     slider_revalidate: bool,
+    split_revision: Option<u32>,
 }
 
 impl Drag {
@@ -1047,6 +823,7 @@ struct RangePress {
     spec: GestureSpec,
     immediate: bool,
     track_tap: bool,
+    split_revision: Option<u32>,
 }
 
 impl RangePress {
@@ -1068,6 +845,7 @@ impl RangePress {
             track: self.track,
             slider_sample: None,
             slider_revalidate: false,
+            split_revision: self.split_revision,
         }
     }
 }
@@ -1116,11 +894,8 @@ impl Range {
                 Orientation::Horizontal,
                 1.0,
             ),
-            ControlKind::SplitPane => (
-                Model::Split(Split {
-                    reset: 0.5,
-                    ..Default::default()
-                }),
+            ControlKind::SplitPane | ControlKind::ResizablePanelGroup => (
+                Model::Split(Box::new(SplitPane::new(kind))),
                 Orientation::Horizontal,
                 0.05,
             ),
@@ -1206,16 +981,7 @@ impl Range {
                 }
                 step
             }
-            Model::Split(split) => {
-                split.minimum = [prop.finite_f64("min-first"), prop.finite_f64("min-second")]
-                    .map(|value| value.unwrap_or_default().max(0.0));
-                split.maximum = [prop.finite_f64("max-first"), prop.finite_f64("max-second")];
-                for (maximum, minimum) in split.maximum.iter_mut().zip(split.minimum) {
-                    *maximum = maximum.map(|value| value.max(minimum));
-                }
-                split.reset = prop.f64("reset-ratio", 0.5).clamp(0.0, 1.0);
-                step.unwrap_or(0.05)
-            }
+            Model::Split(split) => split.configure(&prop),
             Model::Bar(bar) => {
                 bar.has_metrics = prop.finite_f64("content-size").is_some()
                     || prop.finite_f64("viewport-size").is_some();
@@ -1231,7 +997,7 @@ impl Range {
     pub fn default_value(&self) -> UiValue {
         match &self.model {
             Model::Slider(slider) => slider.encode(slider.values(&UiValue::Null), &UiValue::Null),
-            Model::Split(_) => UiValue::F64(0.5),
+            Model::Split(split) => split.default_value(),
             Model::Bar(_) => UiValue::F64(0.0),
             Model::Area(_) => UiValue::Null,
         }
@@ -1244,7 +1010,8 @@ impl Range {
                 let values = crate::controls::props::list_or_single(value);
                 values.len() == count && values.iter().all(|value| scalar(value).is_some())
             }
-            Model::Split(_) | Model::Bar(_) => scalar(value).is_some(),
+            Model::Split(split) => split.accepts(value),
+            Model::Bar(_) => scalar(value).is_some(),
             Model::Area(_) => *value == UiValue::Null,
         }
     }
@@ -1268,61 +1035,7 @@ impl Range {
                     absolute(tree, thumb);
                 }
             }
-            Model::Split(split) => {
-                let hidden = Split::hide_empty_pane(tree, part(SECOND));
-                if hidden || split.second_hidden {
-                    for node in [part(HANDLE), part(SECOND)].into_iter().flatten() {
-                        tree.set_control_hidden(node, hidden);
-                    }
-                    split.second_hidden = hidden;
-                }
-                split.backwards = horizontal_reversed(self.axis, is_rtl(tree, root));
-                let ratio = split.numeric(self.step, scalar(value).unwrap_or(0.5)).value;
-                let minima = split
-                    .scaled_minima()
-                    .map_or(split.minimum, |(_, minima)| minima);
-                let layout = split.layout.get_or_insert_with(|| {
-                    Box::new(SplitLayout {
-                        axis: self.axis,
-                        topology: None,
-                        handle: None,
-                        panes: [None, None],
-                    })
-                });
-                if layout.axis != self.axis {
-                    layout.clear_panes(tree);
-                    layout.axis = self.axis;
-                }
-                let topology = match self.axis {
-                    Orientation::Horizontal => ContainerTopology::Row,
-                    Orientation::Vertical => ContainerTopology::Col,
-                };
-                LayoutOverride::apply(
-                    &mut layout.topology,
-                    tree,
-                    Some(root),
-                    |style| &mut style.topology,
-                    Some(topology),
-                );
-                let handle = part(HANDLE).and_then(|node| tree.occupant_id(node));
-                if layout.handle != handle {
-                    clear_split_cursor(&mut layout.handle, tree);
-                    layout.handle = handle;
-                }
-                for (index, (pane, grow)) in [part(FIRST), part(SECOND)]
-                    .into_iter()
-                    .zip([ratio, 1.0 - ratio])
-                    .enumerate()
-                {
-                    LayoutOverride::apply(
-                        &mut layout.panes[index],
-                        tree,
-                        pane,
-                        |style| axis_field(self.axis, style),
-                        Some(pane_sizing(grow, minima[index], split.maximum[index])),
-                    );
-                }
-            }
+            Model::Split(split) => split.sync(tree, root, self.axis, value, self.step),
             Model::Bar(bar) => {
                 let viewport = part(VIEWPORT);
                 let track = part(TRACK);
@@ -1399,40 +1112,19 @@ impl Range {
     }
 
     pub(crate) fn clear_part_layout(&mut self, tree: &mut UiTree, part: PartId) {
-        if let Model::Split(split) = &mut self.model
-            && let Some(layout) = &mut split.layout
-        {
-            let axis = layout.axis;
-            let pane = match part {
-                FIRST => &mut layout.panes[0],
-                SECOND => &mut layout.panes[1],
-                HANDLE => return clear_split_cursor(&mut layout.handle, tree),
-                _ => return,
-            };
-            LayoutOverride::clear(pane, tree, |style| axis_field(axis, style));
+        if let Model::Split(split) = &mut self.model {
+            split.clear_part_layout(tree, part);
         }
     }
 
     pub(crate) fn clear_layout(&mut self, tree: &mut UiTree) {
         if let Model::Split(split) = &mut self.model {
-            split.extent = None;
-            if let Some(mut layout) = split.layout.take() {
-                clear_split_cursor(&mut layout.handle, tree);
-                layout.clear_panes(tree);
-                LayoutOverride::clear(&mut layout.topology, tree, |style| &mut style.topology);
-            }
+            split.clear_layout(tree);
         }
     }
 
     pub(crate) fn split_layout_stale(&self, tree: &UiTree) -> bool {
-        matches!(
-            &self.model,
-            Model::Split(split)
-                if split
-                    .layout
-                    .as_ref()
-                    .is_some_and(|layout| !layout.is_current(tree))
-        )
+        matches!(&self.model, Model::Split(split) if split.layout_stale(tree))
     }
 
     pub fn project(&self, projector: &ControlProjector, tree: &mut UiTree, control: &ControlState) {
@@ -1517,8 +1209,7 @@ impl Range {
                 }
             }
             Model::Split(split) => {
-                if let Some(handle) = control.part(HANDLE) {
-                    let value = scalar(&control.accepted).unwrap_or(0.5);
+                for handle in split.handles() {
                     self.project_part(
                         projector,
                         tree,
@@ -1526,7 +1217,7 @@ impl Range {
                         HANDLE,
                         handle,
                         self.axis,
-                        Some(split.numeric(self.step, value)),
+                        split.numeric(handle, &control.accepted, self.step),
                         None,
                     );
                 }
@@ -1662,24 +1353,13 @@ impl Range {
                     | ControlKeys::EDGES
                     | ControlKeys::PAGE
             }
-            Model::Split(_) => {
+            Model::Split(split) => {
                 projection.semantics.orientation = Some(AXES[1 - axis_index(axis)]);
-                projection.semantics.controls.extend(control.part(FIRST));
-                let cursor = match axis {
-                    Orientation::Horizontal => CursorIcon::EwResize,
-                    Orientation::Vertical => CursorIcon::NsResize,
-                };
-                let authored = tree.style(part).and_then(|style| style.cursor);
-                let interaction_cursor = if !adjustable {
-                    authored.map(|_| CursorIcon::Default)
-                } else if authored.is_some() {
-                    None
-                } else {
-                    Some(cursor)
-                };
-                let _ = tree
-                    .node_mut(part)
-                    .and_then(|mut node| node.set_cursor(interaction_cursor));
+                projection
+                    .semantics
+                    .controls
+                    .extend(split.controlled_pane(part));
+                project_cursor(tree, part, axis, adjustable);
                 keys_for_axis(axis) | ControlKeys::EDGES | ControlKeys::ENTER
             }
             Model::Bar(_) | Model::Area(_) => {
@@ -1793,7 +1473,7 @@ impl Range {
     fn target(&self, control: &ControlState, node: NodeId) -> Option<Target> {
         let axis = match &self.model {
             Model::Slider(slider) if slider.thumbs.contains(&node) => self.axis,
-            Model::Split(_) if control.part(HANDLE) == Some(node) => self.axis,
+            Model::Split(split) if split.is_handle(node) => self.axis,
             Model::Bar(_) if control.part(THUMB) == Some(node) => self.axis,
             Model::Area(_) => {
                 AXES[AREA_THUMBS
@@ -1926,7 +1606,10 @@ impl Range {
     ) -> Option<TrackGeometry> {
         let node = self.track(control, target)?;
         let (start, travel) = match &self.model {
-            Model::Split(split) => (0.0, split.extent?),
+            Model::Split(split) => {
+                let extent = split.extent().filter(|extent| *extent > 0.0)?;
+                (0.0, split.drag_units(extent))
+            }
             Model::Area(_) if node == target.node => {
                 let track =
                     self.viewport_track(tree, control, control.part(VIEWPORT)?, node, target.axis)?;
@@ -1955,7 +1638,7 @@ impl Range {
                     .position(|&thumb| thumb == target.node)?;
                 slider.numeric(&slider.values(value), index, editable)
             }
-            Model::Split(split) => split.numeric(self.step, scalar(value).unwrap_or(0.5)),
+            Model::Split(split) => return split.numeric(target.node, value, self.step),
             Model::Bar(bar) => bar.current.domain(self.step).numeric(bar.current.offset),
             Model::Area(axes) => {
                 let scroll = axes[axis_index(target.axis)];
@@ -1964,13 +1647,15 @@ impl Range {
         })
     }
 
-    fn logical_values(&self, value: &UiValue) -> Values {
+    fn logical_values(&self, value: &UiValue) -> SplitValues {
         if let Model::Slider(slider) = &self.model {
-            return slider.values(value);
+            return slider.values(value).into_iter().collect();
+        }
+        if let Model::Split(split) = &self.model {
+            return split.logical_values(value, self.step);
         }
         scalar(value)
             .map(|v| match &self.model {
-                Model::Split(split) => split.numeric(self.step, v).value,
                 Model::Bar(bar) => bar.current.domain(self.step).numeric(v).value,
                 _ => v,
             })
@@ -1986,6 +1671,12 @@ impl Range {
         editable: impl Fn(NodeId) -> bool,
     ) -> Option<(NodeId, UiValue)> {
         let previous = control.displayed_value();
+        if let Model::Split(split) = &self.model {
+            return Some((
+                target.node,
+                split.adjust(target.node, previous, value, self.step, false)?,
+            ));
+        }
         if let Model::Slider(slider) = &self.model {
             let index = slider
                 .thumbs
@@ -2050,7 +1741,7 @@ impl Range {
                 return Some((slider.thumbs[active], next));
             }
             Model::Split(split) => {
-                drag.base + fraction * f64::from(drag_sign(target.axis, split.backwards))
+                drag.base + fraction * f64::from(drag_sign(target.axis, split.backwards()))
             }
             Model::Bar(bar) => bar.current.domain(self.step).at(fraction),
             Model::Area(axes) => axes[axis_index(target.axis)].domain(self.step).at(fraction),
@@ -2084,16 +1775,10 @@ impl Range {
         if let Model::Split(split) = &self.model
             && matches!(key, KeyCode::Enter | KeyCode::NumpadEnter)
         {
-            let value = if numeric.value > numeric.min {
-                numeric.min
-            } else {
-                split
-                    .last_expanded
-                    .filter(|value| *value > numeric.min)
-                    .or_else(|| (split.reset > numeric.min).then_some(split.reset))
-                    .unwrap_or(numeric.max)
-            };
-            return self.adjust(control, target, value, editable);
+            return Some((
+                target.node,
+                split.toggle(target.node, control.displayed_value(), numeric)?,
+            ));
         }
         let scroll = match &self.model {
             Model::Bar(bar) => Some(bar.current),
@@ -2118,7 +1803,7 @@ impl Range {
             (Model::Slider(_), PageUp) => 1.0,
             (Model::Slider(_), PageDown) => -1.0,
             (Model::Split(split), Arrow(direction)) => {
-                f64::from(axis_step(target.axis, *direction, split.backwards)?)
+                f64::from(axis_step(target.axis, *direction, split.backwards())?)
             }
             (Model::Bar(_) | Model::Area(_), Arrow(direction)) => {
                 f64::from(axis_step(target.axis, *direction, false)?)
@@ -2131,6 +1816,19 @@ impl Range {
             }
             _ => numeric.step,
         };
+        if let Model::Split(split) = &self.model {
+            let size = numeric.value + step * sign;
+            return Some((
+                target.node,
+                split.adjust(
+                    target.node,
+                    control.displayed_value(),
+                    size,
+                    self.step,
+                    true,
+                )?,
+            ));
+        }
         self.adjust(
             control,
             target,
@@ -2259,24 +1957,6 @@ fn resolve_length(length: Length, extent: f32) -> f32 {
     }
 }
 
-fn pane_sizing(grow: f64, minimum: f64, maximum: Option<f64>) -> AxisSizing {
-    let pixels = |value: f64| Length::Px(value.min(f64::from(f32::MAX)) as f32);
-    AxisSizing::ClampFr {
-        min: pixels(minimum),
-        fr: (grow * 2.0) as f32,
-        max: maximum.map(pixels),
-    }
-}
-
-fn clear_split_cursor(handle: &mut Option<OccupantId>, tree: &mut UiTree) {
-    if let Some(handle) = handle.take()
-        && handle.is_live_in(tree)
-        && let Ok(mut node) = tree.node_mut(handle.node)
-    {
-        let _ = node.set_cursor(None);
-    }
-}
-
 fn area_track_bounds(
     tree: &UiTree,
     viewport_node: NodeId,
@@ -2396,6 +2076,14 @@ impl BaseRuntime {
                 .is_some_and(|snapshot| snapshot.row_count() == 0);
             tree.set_control_hidden(empty, !visible);
         }
+        let bindings = match &control.behavior {
+            Behavior::Range(range) if let Model::Split(split) = &range.model => {
+                Some(split.bindings(tree, control.root, &control.parts, |node| {
+                    control.part_key(node)
+                }))
+            }
+            _ => None,
+        };
         let Behavior::Range(range) = &mut control.behavior else {
             return;
         };
@@ -2411,6 +2099,10 @@ impl BaseRuntime {
             slider
                 .thumbs
                 .sort_by_cached_key(|&node| authored_order(tree, control.root, node));
+        } else if let Model::Split(split) = &mut range.model
+            && let Some(bindings) = bindings
+        {
+            split.bind(tree, bindings);
         }
     }
 
@@ -2419,6 +2111,7 @@ impl BaseRuntime {
             && let Behavior::Range(range) = &control.behavior
             && let Some(drag) = range.drag
             && (!drag.lease.is_live(tree)
+                || matches!(&range.model, Model::Split(split) if !split.valid_drag(tree, drag.target(), drag.split_revision))
                 || (drag.viewport.is_some()
                     || range.target(control, drag.target()).is_none_or(|target| {
                         target.axis != drag.axis || range.track(control, target) != Some(drag.track)
@@ -2433,10 +2126,12 @@ impl BaseRuntime {
         let Behavior::Range(range) = &mut control.behavior else {
             return;
         };
-        if let Model::Split(split) = &mut range.model
-            && let Some(ratio) = scalar(&control.value_state.accepted)
-        {
-            split.observe(control.value_state.generation, ratio, range.step);
+        if let Model::Split(split) = &mut range.model {
+            split.observe(
+                control.value_state.generation,
+                &control.value_state.accepted,
+                range.step,
+            );
         }
         let value = control.value_state.controlled_value();
         let value = value.draft.unwrap_or(value.accepted);
@@ -2481,36 +2176,11 @@ impl BaseRuntime {
                 if tree.kind(root).is_none() {
                     continue;
                 }
-                let handle = control.part(HANDLE);
-                let second = control.part(SECOND);
                 if let Behavior::Range(range) = &mut control.behavior
                     && let Model::Split(split) = &mut range.model
+                    && !split.measure(tree, root, range.axis)
                 {
-                    // Before the first layout, Core's bounds contain default zero rectangles.
-                    let extent = tree
-                        .content_bounds(root)
-                        .zip(handle.and_then(|handle| tree.bounds(handle)))
-                        .map(|(container, handle)| {
-                            let extent = segment(container, range.axis)[1];
-                            let gap = tree
-                                .style(root)
-                                .map_or(0.0, |style| resolve_length(style.gap, extent));
-                            f64::from(
-                                (extent - segment(handle, range.axis)[1] - 2.0 * gap).max(0.0),
-                            )
-                        });
-                    let backwards = horizontal_reversed(range.axis, is_rtl(tree, root));
-                    if split.second_hidden == Split::hide_empty_pane(tree, second)
-                        && split.extent == extent
-                        && split.backwards == backwards
-                        && split
-                            .layout
-                            .as_ref()
-                            .is_some_and(|layout| layout.is_current(tree))
-                    {
-                        continue;
-                    }
-                    split.extent = extent;
+                    continue;
                 }
                 self.project(tree, id);
             }
@@ -2624,7 +2294,11 @@ impl BaseRuntime {
         }
         let geometry = range.geometry(tree, control, target)?;
         let coordinate = geometry.coordinate(tree, target.axis, point)?;
-        let split = matches!(range.model, Model::Split(_));
+        let split_revision = match &range.model {
+            Model::Split(split) => Some(split.revision()),
+            _ => None,
+        };
+        let split = split_revision.is_some();
         let slider_touch =
             matches!(range.model, Model::Slider(_)) && matches!(pointer, PointerId::Touch(_));
         let grab = if split {
@@ -2668,6 +2342,7 @@ impl BaseRuntime {
                 spec,
                 immediate: !split && !slider_touch,
                 track_tap: slider_touch && hit != target.node,
+                split_revision,
             },
         ))
     }
@@ -2787,11 +2462,18 @@ impl BaseRuntime {
                 Model::Split(split)
                     if input.tree.pointer_press_count_for_device(device, pointer) == Some(2) =>
                 {
-                    return range
-                        .adjust(control, press.target, split.reset, |_| true)
-                        .is_some_and(|(next, value)| {
-                            self.edit_range(input, id, press.target, next, value, pointer.source())
-                                .is_some()
+                    return split
+                        .reset(press.target.node, control.displayed_value(), range.step)
+                        .is_some_and(|value| {
+                            self.edit_range(
+                                input,
+                                id,
+                                press.target,
+                                press.target.node,
+                                value,
+                                pointer.source(),
+                            )
+                            .is_some()
                         });
                 }
                 _ => {}
@@ -3048,6 +2730,7 @@ impl BaseRuntime {
             return false;
         };
         !matches!(&range.model, Model::Slider(slider) if slider.domain.min == slider.domain.max)
+            && !matches!(&range.model, Model::Split(split) if !split.valid_drag(tree, drag.target(), drag.split_revision))
             && range.target(control, drag.target()).is_some_and(|target| {
                 target.axis == drag.axis && range.track(control, target) == Some(drag.track)
             })
@@ -3431,10 +3114,10 @@ impl BaseRuntime {
         let Some(target) = range.target(control, node) else {
             return false;
         };
-        let Some((next, value)) = range.adjust(control, target, split.reset, |_| true) else {
+        let Some(value) = split.reset(node, control.displayed_value(), range.step) else {
             return false;
         };
-        self.edit_range(input, id, target, next, value, input.source())
+        self.edit_range(input, id, target, node, value, input.source())
             .is_some()
     }
 

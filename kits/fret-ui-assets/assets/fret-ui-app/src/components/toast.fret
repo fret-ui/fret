@@ -344,11 +344,7 @@ export component UndoToast(
                         on activate => emit self::undo()
                         fill suffix {
                             if binding != null {
-                                Kbd(
-                                    chord: keys.chord,
-                                    platform: keys.mac ? .MacOs : .Control,
-                                    accessible_label: shortcut_label,
-                                )
+                                Kbd(binding: keys, accessible_label: shortcut_label)
                             } else if let hint = shortcut {
                                 Kbd(label: hint, accessible_label: shortcut_label)
                             }

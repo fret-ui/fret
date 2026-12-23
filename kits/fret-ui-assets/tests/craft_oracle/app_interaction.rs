@@ -492,8 +492,8 @@ import { primary_shortcut, format_shortcut } from "@fret_ui/studio"
 export component Scene() {
     col(gap: 6dp) {
         Kbd(label: "raw + Key", accessible_label: "Custom shortcut")
-        Kbd(chord: { key: "ArrowUp", primary: true, ctrl: true, alt: true, shift: true }, platform: .MacOs)
-        Kbd(chord: { key: "Escape", primary: true, ctrl: true, alt: true, shift: true, meta: true })
+        Kbd(chord: "Primary+Control+Alt+Shift+ArrowUp", platform: .MacOs)
+        Kbd(chord: "Primary+Control+Alt+Shift+Meta+Escape", platform: .Control)
         Kbd(label: primary_shortcut("P", true), accessible_label: shortcut_name({ chord: { key: "P", primary: true }, mac: true }))
         Kbd(label: primary_shortcut("ArrowUp", true), accessible_label: shortcut_name({ chord: { key: "ArrowUp", primary: true }, mac: true }))
         Kbd(label: primary_shortcut("Escape", false), accessible_label: shortcut_name({ chord: { key: "Escape", primary: true } }))

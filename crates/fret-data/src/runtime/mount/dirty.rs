@@ -4,12 +4,13 @@ use std::{
 };
 
 use fret_core::{
-    Direction, NodeId, OccupantId, RemovalCursor, SeatId, UiTree, layout::LayoutDirection,
+    Direction, NodeId, OccupantId, RemovalCursor, SeatId, ShortcutPlatform, UiTree,
+    layout::LayoutDirection,
 };
 use fret_loader::{
     OP_LOAD_CONTAINER, OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_I18N, OP_LOAD_PARAM,
     OP_LOAD_PSEUDO_STATE, OP_LOAD_STATE, OP_LOAD_TOKEN, TY_LENGTH_ID, TY_SIZE_SPEC_ID,
-    schema::BuiltinProp,
+    schema::{BuiltinProp, ENV_SHORTCUT_USES_COMMAND_SLOT},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -19,6 +20,8 @@ use super::{
     queries, rom, style, style::PropKey, typography, vm,
 };
 use crate::{PathId, SurfaceEnvironment, store::bundle_changes::Subscription};
+
+const SHORTCUT_PLATFORM_TOKEN: Address = (1, ENV_SHORTCUT_USES_COMMAND_SLOT);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Features(u8);
@@ -1185,13 +1188,15 @@ impl LocaleKey {
     }
 }
 
+type View = (Option<SurfaceEnvironment>, Direction, u64, ShortcutPlatform);
+
 struct BranchInputs {
     readers: Readers,
     probes: Option<Vec<BranchSelection>>,
     direction: Directions,
     layout: u64,
     samples: Vec<(usize, [Option<f32>; 2])>,
-    view: (Option<SurfaceEnvironment>, Direction, u64),
+    view: View,
     locale: Option<LocaleKey>,
     prompts: PromptSamples,
     queue: OrderedBits,
@@ -1296,6 +1301,7 @@ impl BranchInputs {
             environment,
             tree.root_direction(),
             tree.motion_preference_revision(),
+            tree.shortcut_platform(),
         );
         let layout = tree.settled_layout_revision();
         self.direction.collect(
@@ -1319,6 +1325,14 @@ impl BranchInputs {
         self.layout = layout;
         self.readers
             .environment_changed(self.view.0, view.0, &mut mark);
+        if self.view.3 != view.3
+            && let Some(edges) = self
+                .readers
+                .environment_tokens
+                .get(&SHORTCUT_PLATFORM_TOKEN)
+        {
+            mark(edges);
+        }
         if high_contrast(self.view.0) != high_contrast(view.0) {
             mark(&self.readers.contrast_preference);
         }
@@ -1666,7 +1680,7 @@ pub(super) struct Invalidation {
     path_readers: Vec<Edges>,
     subscription: Option<Subscription>,
     work: Work,
-    view: (Option<SurfaceEnvironment>, Direction, u64),
+    view: View,
     layout: u64,
     direction: Directions,
     locale: Option<LocaleKey>,
@@ -2163,11 +2177,12 @@ impl Invalidation {
         invalidation
     }
 
-    fn view(mount: &MountedBundle, tree: &UiTree) -> (Option<SurfaceEnvironment>, Direction, u64) {
+    fn view(mount: &MountedBundle, tree: &UiTree) -> View {
         (
             mount.environment,
             tree.root_direction(),
             tree.motion_preference_revision(),
+            tree.shortcut_platform(),
         )
     }
 
@@ -2462,7 +2477,12 @@ impl Invalidation {
             || inputs.environment
                 && (environment_without_preferences(environment)
                     != environment_without_preferences(self.view.0)
-                    || self.view.1 != tree.root_direction())
+                    || self.view.1 != tree.root_direction()
+                    || self.view.3 != tree.shortcut_platform()
+                        && self
+                            .readers
+                            .environment_tokens
+                            .contains_key(&SHORTCUT_PLATFORM_TOKEN))
             || inputs.contrast_preference
                 && high_contrast(environment) != high_contrast(self.view.0)
             || inputs.transparency_preference
@@ -2588,6 +2608,14 @@ impl Invalidation {
             });
         self.readers
             .environment_changed(self.view.0, view.0, |edges| self.work.extend(edges));
+        if self.view.3 != view.3
+            && let Some(edges) = self
+                .readers
+                .environment_tokens
+                .get(&SHORTCUT_PLATFORM_TOKEN)
+        {
+            self.work.extend(edges);
+        }
         if high_contrast(self.view.0) != high_contrast(view.0) {
             self.work.extend(&self.readers.contrast_preference);
         }

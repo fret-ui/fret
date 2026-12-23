@@ -156,7 +156,6 @@ fret-ui-app-gallery-label = Component gallery
 fret-ui-app-gallery-section = Gallery section
 
 # Spoken shortcut names
-fret-ui-app-key-combination = { $modifier } { $key }
 fret-ui-app-key-arrow-up = Up Arrow
 fret-ui-app-key-arrow-down = Down Arrow
 fret-ui-app-key-arrow-left = Left Arrow
@@ -193,3 +192,21 @@ fret-ui-app-date-error-span = The range length is outside the allowed span.
 fret-ui-app-date-error-end = Choose an end date.
 fret-ui-app-date-error-mode = The date selection does not match the picker mode.
 fret-ui-app-date-error-time-bounds = The time is outside the allowed bounds.
+
+fret-ui-app-key-then = then
+fret-ui-app-key-home = Home
+fret-ui-app-key-end = End
+fret-ui-app-key-page-up = Page Up
+fret-ui-app-key-page-down = Page Down
+fret-ui-app-key-insert = Insert
+fret-ui-app-key-caps-lock = Caps Lock
+fret-ui-app-key-num-lock = Num Lock
+fret-ui-app-key-print-screen = Print Screen
+fret-ui-app-key-plus = Plus
+
+fret-ui-app-sidebar-navigation = Navigation
+fret-ui-app-sidebar-expand = Expand sidebar
+fret-ui-app-sidebar-collapse = Collapse sidebar
+fret-ui-app-sidebar-resize = Resize sidebar
+fret-ui-app-resize-panes = Resize panels
+fret-ui-app-resize-panel = Resize { $panel }

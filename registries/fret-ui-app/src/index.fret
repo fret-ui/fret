@@ -16,3 +16,7 @@ export import "./components/time_picker.fret"
 export import "./components/date_field.fret"
 
 export import "./components/date_time_picker.fret"
+
+export import "./components/app_sidebar.fret"
+
+export import "./components/resizable.fret"

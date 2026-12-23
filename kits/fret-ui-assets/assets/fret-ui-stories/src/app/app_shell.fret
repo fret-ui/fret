@@ -1,0 +1,168 @@
+// fret-story {"schema": 1, "title": "Project shell", "symbols": ["AppSidebar", "ResizablePanelGroup", "ResizablePanel", "ResizableHandle", "Kbd"], "viewport": [900, 440]}
+@fret(1)
+@story("app.app-shell")
+
+import {
+    AppSidebar,
+    AppSidebarItem,
+    AppTokens,
+    Kbd,
+    ResizablePanelGroup,
+    ResizablePanelSpec,
+} from "@fret_ui/app"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+export import "./support/themes/index.fret"
+
+const destinations: List<AppSidebarItem> = [
+    { id: 1u64, label: "Overview", icon: $Icons.home },
+    { id: 2u64, label: "Project files", icon: $Icons.folder_open },
+    { id: 3u64, label: "Themes", icon: $Icons.palette },
+    { id: 4u64, label: "Settings", icon: $Icons.settings },
+]
+
+const panels: List<ResizablePanelSpec> = [
+    { id: "files", label: "Files", default_size: 150, min_size: 108, max_size: 280 },
+    { id: "preview", label: "Preview", default_size: 320, min_size: 180 },
+    {
+        id: "details",
+        label: "Details",
+        default_size: 170,
+        min_size: 120,
+        max_size: 280,
+        collapsible: true,
+    },
+]
+
+skin PanelTitleSkin {
+    color: $AppTokens.text.primary
+    font_weight: 600
+    font_size: $AppTokens.font.size_sm
+}
+
+skin PanelCopySkin {
+    color: $AppTokens.text.secondary
+    font_size: $AppTokens.font.size_sm
+    line_height: 1.4x
+    text_align: .start
+    when .rtl { text_align: .right }
+}
+
+skin SelectedFileSkin {
+    color: $AppTokens.text.primary
+    text_align: .start
+    when .rtl { text_align: .right }
+}
+
+export component AppShellPreview(
+    inout collapsed: Bool = false,
+    inout expanded_width: Number = 204.0,
+) {
+    state active: RowKey? = 2u64
+    AppSidebar(
+        items: destinations,
+        active: active,
+        label: "Workbench",
+        collapsed <=>? collapsed,
+        expanded_width <=>? expanded_width,
+        reset_width: 204.0,
+        w: 100vw,
+        h: 100vh,
+        bg: $AppTokens.surface.raised,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+    ) {
+        on navigate(id) => set active = id
+        row(
+            w: 100%,
+            h: .fit,
+            pad: 16dp,
+            gap: 12dp,
+            align_y: .center,
+            border_bottom: { width: 1px, color: $AppTokens.border.default },
+        ) {
+            text(
+                match active {
+                    1u64 => "Overview",
+                    3u64 => "Themes",
+                    4u64 => "Settings",
+                    _ => "Project files",
+                },
+                w: 1fr,
+                role: .heading,
+                color: $AppTokens.text.primary,
+                font_weight: 600,
+                font_size: $AppTokens.font.size_lg,
+                selectable: false,
+            )
+            text("Find files", skin: PanelCopySkin, selectable: false)
+            Kbd(chord: "Primary+K")
+        }
+        ResizablePanelGroup(panels: panels) {
+            fill panel(panel: panel) {
+                col(w: 100%, h: 1fr, pad: 16dp, gap: 12dp) {
+                    text(panel.label, role: .heading, skin: PanelTitleSkin, selectable: false)
+                    match panel.id {
+                        "files" => {
+                            row(
+                                w: 100%,
+                                h: .fit,
+                                pad: 8dp,
+                                gap: 8dp,
+                                align_y: .center,
+                                bg: $AppTokens.accent.selection_subtle,
+                                radius: $AppTokens.radius.sm,
+                            ) {
+                                Icon(
+                                    glyph: $Icons.file,
+                                    color: $AppTokens.text.primary,
+                                    a11y: .decorative,
+                                )
+                                text(
+                                    "Notes",
+                                    w: 1fr,
+                                    skin: SelectedFileSkin,
+                                    truncate: true,
+                                    selectable: false,
+                                )
+                            }
+                            text("Assets", pad_start: 8dp, skin: PanelCopySkin, selectable: false)
+                        }
+                        "preview" => {
+                            col(
+                                w: 100%,
+                                h: 1fr,
+                                pad: 16dp,
+                                gap: 8dp,
+                                bg: $AppTokens.surface.base,
+                                border: { width: 1px, color: $AppTokens.border.default },
+                                radius: $AppTokens.radius.md,
+                            ) {
+                                text(
+                                    "Release notes",
+                                    color: $AppTokens.text.primary,
+                                    font_weight: 600,
+                                    selectable: false,
+                                )
+                                text(
+                                    "Review the build before publishing.",
+                                    w: 100%,
+                                    skin: PanelCopySkin,
+                                    selectable: true,
+                                )
+                            }
+                        }
+                        _ => {
+                            text("Markdown", skin: PanelCopySkin, selectable: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Story() {
+    AppShellPreview()
+}

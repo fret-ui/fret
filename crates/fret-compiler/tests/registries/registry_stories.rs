@@ -65,7 +65,22 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 27] = [
+const STORIES: [Story; 28] = [
+    Story {
+        path: "app/app_shell.fret",
+        id: "app.app-shell",
+        alias: "AppShell",
+        title: "Project shell",
+        symbols: &[
+            "AppSidebar",
+            "ResizablePanelGroup",
+            "ResizablePanel",
+            "ResizableHandle",
+            "Kbd",
+        ],
+        viewport: [900, 440],
+        fixture: None,
+    },
     Story {
         path: "app/collections.fret",
         id: "app.collections",
@@ -833,7 +848,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 34);
+    assert_eq!(sources.len(), 35);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

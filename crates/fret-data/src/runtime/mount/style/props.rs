@@ -155,6 +155,7 @@ impl PropKey {
             "input_mode" => Self::Editor(EditorProp::InputMode),
             "enter_key_hint" => Self::Editor(EditorProp::EnterKeyHint),
             "orientation" => Self::Keyword(ControlKeyword::Orientation),
+            "value_unit" => Self::Keyword(ControlKeyword::ValueUnit),
             "collision" => Self::Keyword(ControlKeyword::Collision),
             "activation" => Self::Keyword(ControlKeyword::Activation),
             "visibility" => Self::Keyword(ControlKeyword::Visibility),
@@ -226,6 +227,7 @@ pub(in crate::runtime::mount) enum EditorProp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::runtime::mount) enum ControlKeyword {
     Orientation,
+    ValueUnit,
     Collision,
     Activation,
     Visibility,
@@ -1488,6 +1490,7 @@ pub(in crate::runtime::mount) fn variant(value: vm::ValueRef<'_>, name: &str) ->
 pub(super) fn control_keyword_value(key: PropKey, value: vm::ValueRef<'_>) -> Option<UiValue> {
     let names: &'static [&'static str] = match key {
         PropKey::Keyword(ControlKeyword::Orientation) => &["horizontal", "vertical"],
+        PropKey::Keyword(ControlKeyword::ValueUnit) => &["ratio", "pixels"],
         PropKey::Keyword(ControlKeyword::Collision) => &["none", "push", "swap"],
         PropKey::Keyword(ControlKeyword::Activation) => &["automatic", "manual"],
         PropKey::Keyword(ControlKeyword::Visibility) => &["always", "hover", "scrolling"],

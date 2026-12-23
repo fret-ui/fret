@@ -2,7 +2,7 @@ use core::fmt::{self, Write};
 use std::sync::Arc;
 
 use fret_core::{
-    UiTree,
+    KeyChord, ShortcutPlatform, UiTree,
     runtime::{FrameScratchBytes, StrRef},
     value::UiValue,
 };
@@ -420,6 +420,67 @@ pub(super) fn format_part<'a>(
     };
     result.map_err(|_| VmFault::Scratch)?;
     Ok(Payload::Text(Text::Ref(writer.finish_text()?)))
+}
+
+pub(super) fn key_chord<'a>(x: Operands<'_, 'a>, tree: &mut Scratch<'_>) -> VmResult<Payload<'a>> {
+    const MAX_HINT_BYTES: usize = 256;
+    const MAX_SPOKEN_NAMES: usize = 64;
+
+    x.exact(TY_STRING_ID | NULLABLE_TYPE_BIT)?;
+    if x.joined() != TAINT_PUBLIC {
+        return Err(VmFault::Type);
+    }
+    let mode = x.op.operands[2];
+    let spoken = x.op.regs() == 7;
+    if !spoken && (x.op.regs() != 3 || !matches!(mode, KEY_CHORD_CAPTION | KEY_CHORD_ARIA)) {
+        return Err(VmFault::InvalidDag);
+    }
+    let rom = x.read.scope.bundle.text_bytes();
+    let resolve = |slot| string(slot)?.resolve(tree, rom).ok_or(VmFault::Scratch);
+    let hint = resolve(x.arg(0)?)?;
+    if hint.len() > MAX_HINT_BYTES {
+        return Ok(Payload::Null);
+    }
+    let Some(chord) = KeyChord::from_hint(hint) else {
+        return Ok(Payload::Null);
+    };
+    let platform = if x.arg(1)?.public_bool()? {
+        ShortcutPlatform::MacOs
+    } else {
+        ShortcutPlatform::Control
+    };
+    let value = if spoken {
+        let locale = x.arg(2)?;
+        let separator = resolve(x.read.field(locale, 0)?)?;
+        let names = x.read.field(locale, 1)?;
+        let len = x.read.collection_len(names)?;
+        if len > MAX_SPOKEN_NAMES {
+            return Ok(Payload::Null);
+        }
+        let mut translations = SmallVec::<[(&str, &str); 32]>::new();
+        for ordinal in 0..len {
+            let pair = x.read.field(names, ordinal)?;
+            translations.push((
+                resolve(x.read.field(pair, 0)?)?,
+                resolve(x.read.field(pair, 1)?)?,
+            ));
+        }
+        chord.spoken_label(platform, separator, |name| {
+            translations
+                .iter()
+                .find_map(|&(key, label)| (name == key).then_some(label))
+        })
+    } else if mode == KEY_CHORD_ARIA {
+        chord.aria_keyshortcuts(platform)
+    } else {
+        Some(chord.keycap_label(platform))
+    };
+    match value {
+        Some(value) => Ok(Payload::Text(Text::Ref(
+            tree.push_str(&value).ok_or(VmFault::Scratch)?,
+        ))),
+        None => Ok(Payload::Null),
+    }
 }
 
 fn string<'a>(slot: ValSlot<'a>) -> VmResult<Text<'a>> {

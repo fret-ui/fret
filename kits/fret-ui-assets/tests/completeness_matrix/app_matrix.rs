@@ -39,6 +39,7 @@ fn app_bidirectional_exported_catalog_is_complete() {
         ("@fret_ui/stories/src/app/surfaces.fret", (960.0, 720.0)),
         ("@fret_ui/stories/src/app/craft.fret", (960.0, 720.0)),
         ("@fret_ui/stories/src/app/workspace.fret", (1220.0, 990.0)),
+        ("@fret_ui/stories/src/app/app_shell.fret", (900.0, 440.0)),
     ] {
         coverage.mount_and_record_story(uri, viewport);
     }

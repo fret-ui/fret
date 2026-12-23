@@ -1,0 +1,121 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+export enum ResizableOrientation { Horizontal, Vertical }
+
+export struct ResizablePanelSpec {
+    id: String
+    label: String
+    default_size: Number = 160.0
+    min_size: Number = 0.0
+    max_size: Number? = null
+    collapsible: Bool = false
+}
+
+export struct ResizablePanelSize {
+    id: String
+    size: Number
+}
+
+skin ResizableDividerSkin {
+    bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.23)
+    when $AppTokens.contrast.high || .high_contrast { bg: $AppTokens.text.secondary }
+    when .hover && !.disabled {
+        bg: $AppTokens.border.strong
+        when $AppTokens.contrast.high || .high_contrast { bg: $AppTokens.text.primary }
+    }
+    when .active && !.disabled { bg: $AppTokens.accent.primary }
+    when .focus_visible { bg: $AppTokens.border.focus }
+}
+
+skin ResizableGripSkin {
+    radius: $AppTokens.radius.pill
+    bg: $AppTokens.surface.elevated
+    border: {
+        width: 1px,
+        color: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.23),
+    }
+    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.text.secondary }
+    when .hover && !.disabled { border_color: $AppTokens.border.strong }
+    when .active && !.disabled { border_color: $AppTokens.accent.primary }
+    when .focus_visible {
+        border_color: $AppTokens.border.focus
+        outline: { width: 1px, offset: 1px, color: $AppTokens.border.focus }
+    }
+}
+
+/// Paints a splitter's 1px divider and grip. The enclosing group owns interaction.
+export component ResizableHandle(
+    label: String = t("fret-ui-app-resize-panes"),
+    vertical: Bool = false,
+    panel_id: String = "resizable_handle",
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    stack &divider(
+        item_key: panel_id,
+        w: vertical ? 1fr : 1px,
+        h: vertical ? 1px : 1fr,
+        ...root,
+        skin: ResizableDividerSkin,
+        hit_slop: 5dp,
+        cursor: vertical ? .row_resize : .col_resize,
+        a11y_label: label,
+    ) as export part root: Skin<Paint> {
+        frame(
+            w: vertical ? 22dp : 8dp,
+            h: vertical ? 8dp : 22dp,
+            anchor: .center,
+            skin: ResizableGripSkin,
+            a11y: .decorative,
+            hit: .none,
+        )
+            @visual_from(&divider, .hover, .active, .focus_visible, .disabled)
+            as export part grip: Skin<Paint>
+    }
+}
+
+/// Places panel content within the bounds assigned by the enclosing group.
+export component ResizablePanel(id: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+    col(key: id, item_key: id, w: 1fr, h: 1fr, ...root, overflow: .clip, hit: .passthrough)
+        as export part root: Skin<Paint, Typography> {
+        slot
+    }
+}
+
+/// Resizes up to 32 uniquely named panels along one axis. Sizes are logical pixels.
+/// Supply at least one panel. Bind sizes to persist one keyed layout per edit.
+export component ResizablePanelGroup(
+    panels: List<ResizablePanelSpec>,
+    inout sizes: List<ResizablePanelSize> = [],
+    orientation: ResizableOrientation = .Horizontal,
+    step: Number = 10.0,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::ResizablePanelGroup {
+    event resize(List<ResizablePanelSize>)
+    let vertical = orientation == .Vertical
+    flow(
+        w: 1fr,
+        h: 1fr,
+        ...root,
+        dir: vertical ? .col : .row,
+        orientation: vertical ? .vertical : .horizontal,
+        wrap: false,
+        step: step,
+        panels: panels,
+        value <=>? sizes,
+    ) as export part root: Skin<Paint> {
+        on change(next) => emit self::resize(next)
+        for spec, index in panels key spec.id {
+            if index > 0 {
+                ResizableHandle(
+                    label: t("fret-ui-app-resize-panel", args: { panel: panels[index - 1].label }),
+                    panel_id: spec.id,
+                    vertical: vertical,
+                ) as export part handle = root
+            }
+            ResizablePanel(id: spec.id) as export part panel = root {
+                slot panel(panel: spec)
+            }
+        }
+    }
+}

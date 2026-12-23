@@ -39,6 +39,7 @@ pub(super) struct Hover {
     pub(super) close_attempted: bool,
     pub(super) close_deadline: Option<Duration>,
     pub(super) unavailable_close: bool,
+    pub(super) pending_drive: bool,
 }
 
 impl Hover {
@@ -289,6 +290,7 @@ impl Layers {
         let deadline = [
             self.hover_close_ready(tree, draft_busy)
                 .then(|| hover.close_deadline.unwrap_or(now)),
+            (hover.pending_drive && !hover.waiting_for_group).then_some(now),
             hover.dwell().filter(|_| waiting_to_open),
             hover.warm.filter(|&deadline| deadline > now),
         ]
@@ -495,6 +497,7 @@ impl BaseRuntime {
             if group_ready
                 || focus_changed && (!layers.requested_open || layers.close_delay.is_zero())
             {
+                layers.hover.pending_drive = true;
                 self.timed
                     .schedule_deadline(tree, id, control.root, WakeReason::Tooltip, now);
             } else if focus_changed || changed || refresh_geometry && layers.requested_open {
@@ -584,6 +587,7 @@ impl BaseRuntime {
                 }
             }
             if hover.focus.is_some() && !hover.suppressed && !hover.automatic {
+                hover.pending_drive = true;
                 self.timed
                     .schedule_deadline(tree, id, control.root, WakeReason::Tooltip, now);
             } else {
@@ -708,6 +712,7 @@ impl BaseRuntime {
             }
             if !self.tooltip_group_peers(tree, surface, id).is_empty() {
                 if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
+                    layers.hover.pending_drive = false;
                     layers.hover.waiting_for_group = true;
                 }
                 self.project(tree, id);
@@ -719,6 +724,7 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &mut control.behavior else {
             return;
         };
+        layers.hover.pending_drive = false;
         layers.hover.waiting_for_group = false;
         for entry in layers.hover.pointers.iter_mut() {
             let pointer = &mut entry.metadata;

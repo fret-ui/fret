@@ -1,5 +1,7 @@
 //! Component craft tests run independently of the registry and GPU golden suites.
 
+#[path = "fixtures/app_shell.rs"]
+mod app_shell;
 #[path = "fixtures/craft_harness.rs"]
 pub mod craft_harness;
 #[path = "craft_oracle/mod.rs"]

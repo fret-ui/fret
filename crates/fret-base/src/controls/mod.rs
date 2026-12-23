@@ -7,6 +7,7 @@ pub(crate) mod meter;
 pub(crate) mod pointer_lease;
 pub(crate) mod props;
 pub(crate) mod rating;
+pub(crate) mod split_pane;
 pub(crate) mod tabs;
 pub(crate) mod toggle;
 
@@ -132,6 +133,7 @@ impl Behavior {
             | ControlKind::PinInput => Self::Form(Box::new(FormBehavior::new(kind))),
             ControlKind::Slider
             | ControlKind::SplitPane
+            | ControlKind::ResizablePanelGroup
             | ControlKind::ScrollBar
             | ControlKind::ScrollArea => Self::Range(Box::new(Range::new(kind))),
             ControlKind::Listbox

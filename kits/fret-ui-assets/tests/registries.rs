@@ -36,6 +36,8 @@ mod fixtures;
 mod gallery;
 #[path = "fixtures/grouped_choices.rs"]
 mod grouped_choices;
+#[path = "registries/kbd.rs"]
+mod kbd;
 #[path = "registries/menus.rs"]
 mod menus;
 #[path = "registries/outliner.rs"]

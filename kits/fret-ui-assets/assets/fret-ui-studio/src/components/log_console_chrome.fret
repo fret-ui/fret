@@ -105,6 +105,7 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
         min_first: open ? 32.0 * $view.hud_scale : 0.0,
         min_second: open ? 48.0 * $view.hud_scale : 0.0,
         max_second: open ? null : 0,
+        collapse_when_empty: true,
     ) {
         col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as part first {
             slot list
@@ -128,14 +129,8 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
                 }
             }
         }
-        col(
-            key: "collapse-when-empty",
-            w: 1fr,
-            h: 1fr,
-            display: open ? .auto : .none,
-            overflow: .clip,
-            hit: .passthrough,
-        ) as part second {
+        col(w: 1fr, h: 1fr, display: open ? .auto : .none, overflow: .clip, hit: .passthrough)
+            as part second {
             if open {
                 slot details
             }

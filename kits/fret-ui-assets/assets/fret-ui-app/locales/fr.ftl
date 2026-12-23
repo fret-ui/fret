@@ -151,7 +151,6 @@ fret-ui-app-gallery-label = Galerie de composants
 fret-ui-app-gallery-section = Section de la galerie
 
 # Spoken shortcut names
-fret-ui-app-key-combination = { $modifier } { $key }
 fret-ui-app-key-arrow-up = Flèche haut
 fret-ui-app-key-arrow-down = Flèche bas
 fret-ui-app-key-arrow-left = Flèche gauche
@@ -188,3 +187,21 @@ fret-ui-app-date-error-span = La durée de la période dépasse les limites auto
 fret-ui-app-date-error-end = Choisissez une date de fin.
 fret-ui-app-date-error-mode = La sélection de dates ne correspond pas au mode du sélecteur.
 fret-ui-app-date-error-time-bounds = L’heure est hors des limites autorisées.
+
+fret-ui-app-key-then = puis
+fret-ui-app-key-home = Début
+fret-ui-app-key-end = Fin
+fret-ui-app-key-page-up = Page précédente
+fret-ui-app-key-page-down = Page suivante
+fret-ui-app-key-insert = Insertion
+fret-ui-app-key-caps-lock = Verr Maj
+fret-ui-app-key-num-lock = Verr Num
+fret-ui-app-key-print-screen = Impression écran
+fret-ui-app-key-plus = Plus
+
+fret-ui-app-sidebar-navigation = Navigation
+fret-ui-app-sidebar-expand = Développer la barre latérale
+fret-ui-app-sidebar-collapse = Réduire la barre latérale
+fret-ui-app-sidebar-resize = Redimensionner la barre latérale
+fret-ui-app-resize-panes = Redimensionner les panneaux
+fret-ui-app-resize-panel = Redimensionner { $panel }

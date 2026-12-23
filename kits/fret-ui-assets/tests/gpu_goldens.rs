@@ -10,6 +10,8 @@ macro_rules! cpu_only {
     ($($tokens:tt)*) => {};
 }
 
+#[path = "fixtures/app_shell.rs"]
+mod app_shell;
 #[path = "fixtures/craft_harness.rs"]
 pub mod craft_harness;
 #[path = "fixtures/date_range.rs"]
@@ -67,6 +69,40 @@ fn gpu_renderer() -> MutexGuard<'static, GoldenRenderer> {
 
 fn capture_gpu(ui: &FretTester, size: [u32; 2]) -> Result<Capture, GoldenError> {
     gpu_renderer().capture(ui, size)
+}
+
+#[test]
+fn app_shell_gpu() {
+    use craft_harness::{required_text, save_fixture_capture};
+    use fret_core::{ShortcutPlatform, layout::Direction};
+
+    for (case, theme, direction) in [
+        ("light", "light", Direction::Ltr),
+        ("dark", "dark", Direction::Ltr),
+        ("high-contrast", "high_contrast", Direction::Ltr),
+        ("rtl", "light", Direction::Rtl),
+    ] {
+        for (mode, collapsed, platform, label) in [
+            (
+                "expanded-control",
+                false,
+                ShortcutPlatform::Control,
+                "Ctrl+K",
+            ),
+            ("rail-macos", true, ShortcutPlatform::MacOs, "⌘K"),
+        ] {
+            let ui = app_shell::mount(theme, direction, 1.0, collapsed, platform);
+            required_text(&ui, label);
+            let capture = capture_gpu(&ui, app_shell::SIZE).unwrap();
+            let adapter = &capture.adapter;
+            eprintln!(
+                "App shell {case} {mode}: {} ({:?}, {:?})",
+                adapter.name, adapter.backend, adapter.device_type
+            );
+            assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+            save_fixture_capture(&capture.image, &format!("app-shell-{case}-{mode}.png"));
+        }
+    }
 }
 
 #[test]

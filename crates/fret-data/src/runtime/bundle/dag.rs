@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use fret_loader::{
     BundleRole, EXTERN_FLAG_CONTAINS_SECRET, EXTERN_FLAG_IS_OUTER_SECRET, LoadError, SafeBytes,
-    VerifiedHostBusBindings, expr_dag::*, type_table::*,
+    VerifiedHostBusBindings, expr_dag::*, schema::ENV_SHORTCUT_USES_COMMAND_SLOT, type_table::*,
 };
 
 use super::{
@@ -333,7 +333,7 @@ impl Verification<'_> {
             OP_LOAD_TOKEN => match (a, b) {
                 (0, 0..=5) | (1, 5) => ty == TY_LENGTH_ID,
                 (0, 6..=7) | (1, 0..=1) => ty == TY_NUMBER_ID,
-                (0, 8) | (1, 2..=4 | 6) => ty == TY_BOOL_ID,
+                (0, 8) | (1, 2..=4 | 6 | ENV_SHORTCUT_USES_COMMAND_SLOT) => ty == TY_BOOL_ID,
                 (1, 7) => ty == TY_STRING_ID | NULLABLE_TYPE_BIT,
                 (2..=255, _) => taint == TAINT_PUBLIC,
                 _ => false,

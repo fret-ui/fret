@@ -28,7 +28,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (Rating, None) => &["active", "invalid"],
         (Rating, Some("item")) => &["checked", "indeterminate", "selected", "active"],
         (Slider, None | Some("track" | "thumb" | "fill"))
-        | (SplitPane, None | Some("handle"))
+        | (SplitPane | ResizablePanelGroup, None | Some("handle"))
         | (ScrollBar, None | Some("track" | "thumb" | "viewport"))
         | (
             ScrollArea,

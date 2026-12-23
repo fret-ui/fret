@@ -1,6 +1,6 @@
 use crate::fixture::find_by_key;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use fret_base::{
     BaseRuntime, CONTROL_TAGS, ControlAttachErrorKind, ControlState, PartId, WriteOutcome,
@@ -17,7 +17,9 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{
-    DataStore, UiValue, parse_blueprint,
+    DataStore, UiBlueprint, UiValue,
+    blueprint::parse_blueprint_with_tags,
+    parse_blueprint,
     patch::{MountOptions, MountedBlueprint},
 };
 
@@ -157,12 +159,33 @@ struct Surface {
 
 impl Surface {
     fn new(source: &str, paths: &[(&str, UiValue)]) -> Self {
+        Self::from_blueprint(parse_blueprint(source).unwrap(), paths)
+    }
+
+    fn tagged(source: &str, paths: &[(&str, UiValue)]) -> Self {
+        Self::from_blueprint(
+            parse_blueprint_with_tags(source, CONTROL_TAGS).unwrap(),
+            paths,
+        )
+    }
+
+    fn from_blueprint(blueprint: UiBlueprint, paths: &[(&str, UiValue)]) -> Self {
         let mut store = DataStore::new();
         for (name, value) in paths {
             let path = store.path(name);
             let _ = store.set(path, value.clone());
         }
-        let (runtime, tree, store, mount) = crate::common::mount(source, "Orrery", store);
+        let mut tree = UiTree::new();
+        let mut runtime = BaseRuntime::default();
+        let mount = runtime
+            .mount(
+                &mut tree,
+                &mut store,
+                blueprint,
+                "Orrery",
+                MountOptions::default(),
+            )
+            .unwrap();
         let mut surface = Self {
             tree,
             store,
@@ -274,6 +297,15 @@ impl Surface {
             .unwrap()
             .into_actions()
             .collect::<Vec<_>>()
+    }
+
+    fn update(&mut self, name: &str, value: impl Into<UiValue>) {
+        let path = self.store.path(name);
+        assert!(self.store.set(path, value.into()));
+        self.runtime
+            .flush(&mut self.tree, &mut self.store, &mut self.mount)
+            .unwrap();
+        self.layout();
     }
 
     fn semantic(&mut self, key: &str, action: SemanticsActions, value: Option<f64>) -> bool {
@@ -1170,6 +1202,351 @@ fn split_pane_handle_publishes_the_physical_resize_cursor() {
         ui.motion([0.0, 0.0], ui.center("spindle"));
         assert_eq!(ui.tree.cursor_icon(PointerId::Mouse), cursor);
     }
+}
+
+#[test]
+fn split_pane_collapse_when_empty_is_a_typed_opt_in() {
+    let source = r#"@fret(1)
+extern readonly collapse_empty: Bool
+extern readonly details_open: Bool
+export component Orrery() wraps headless::SplitPane {
+    row(key: "split", w: 310px, h: 90px, gap: 5px,
+        default_value: 0.4, collapse_when_empty: collapse_empty) {
+        row(key: "first") as part first
+        frame(key: "handle", w: 10px, h: 1fr) as part handle
+        row(key: "collapse-when-empty") as part second {
+            if details_open { frame(w: 20px, h: 20px) }
+        }
+    }
+}
+"#;
+    let mut ui = Surface::tagged(
+        source,
+        &[
+            ("collapse_empty", false.into()),
+            ("details_open", false.into()),
+        ],
+    );
+    let first = ui.node("first");
+    let handle = ui.node("handle");
+    let second = ui.node("collapse-when-empty");
+    let occupant = ui.tree.occupant_id(second);
+    let width = |ui: &Surface| f64::from(ui.tree.bounds(first).unwrap().width);
+    near(width(&ui), 116.0);
+    assert!(ui.tree.is_available(handle));
+
+    ui.update("collapse_empty", true);
+    near(width(&ui), 310.0);
+    assert!(!ui.tree.is_available(second));
+    assert!(!ui.tree.is_available(handle));
+    assert_eq!(ui.state("split").accepted_value(), &0.4.into());
+
+    ui.update("details_open", true);
+    near(width(&ui), 116.0);
+    assert!(ui.tree.is_available(handle));
+    assert_eq!(ui.tree.occupant_id(second), occupant);
+
+    ui.update("details_open", false);
+    near(width(&ui), 310.0);
+    assert!(!ui.tree.is_available(handle));
+    ui.update("collapse_empty", false);
+    near(width(&ui), 116.0);
+    assert!(ui.tree.is_available(handle));
+}
+
+#[test]
+fn split_pane_pixel_rail_fills_remaining_width_and_preserves_host_value() {
+    let source = r#"@fret(1)
+extern expanded_width: Number
+extern readonly collapsed: Bool
+export component Orrery() wraps headless::SplitPane {
+    row(key: "split", w: 320px, h: 90px, gap: 6px, value_unit: .pixels,
+        value <=> expanded_width, min_first: collapsed ? 48 : 90,
+        max_first: collapsed ? 48 : 180, min_second: 100, reset_size: 120, step: 8) {
+        col(key: "navigation", w: 1fr, h: 1fr) as part first
+        frame(key: "handle", w: 10px, h: 1fr,
+            display: collapsed ? .none : .auto) as part handle
+        col(key: "content", w: 1fr, h: 1fr) as part second
+    }
+}
+"#;
+    let mut ui = Surface::tagged(
+        source,
+        &[
+            ("expanded_width", 150.0.into()),
+            ("collapsed", false.into()),
+        ],
+    );
+    let navigation = ui.node("navigation");
+    let content = ui.node("content");
+    let handle = ui.node("handle");
+    let widths =
+        |ui: &Surface| [navigation, content].map(|node| ui.tree.bounds(node).unwrap().width);
+    assert_eq!(widths(&ui), [150.0, 148.0]);
+    ui.focus("handle");
+    assert!(ui.key(KeyCode::Arrow(NavDirection::Right), Modifiers::default()));
+    let key = ui.state("split").edit_key().unwrap();
+    assert_eq!(ui.state("split").draft_value(), Some(&158.0.into()));
+    assert!(ui.runtime.acknowledge_write(
+        &mut ui.tree,
+        &mut ui.store,
+        key,
+        WriteOutcome::Accepted {
+            canonical: 158.0.into(),
+            revision: 7,
+        }
+    ));
+    ui.update("expanded_width", 158.0);
+
+    ui.update("collapsed", true);
+    assert_eq!(widths(&ui), [48.0, 266.0]);
+    assert!(!ui.tree.is_available(handle));
+    assert_eq!(ui.state("split").accepted_value(), &158.0.into());
+    assert!(ui.actions().iter().all(|action| !matches!(action,
+        UiAction::SetPath { phase: EditPhase::Commit, mode: EditMode::Absolute(value), .. }
+            if value == &UiValue::F64(48.0)
+    )));
+
+    ui.update("collapsed", false);
+    assert_eq!(widths(&ui), [158.0, 140.0]);
+    let center = ui.center("handle");
+    for _ in 0..2 {
+        let _ = ui.pointer(PointerButton::Primary, center, true);
+        let _ = ui.pointer(PointerButton::Primary, center, false);
+    }
+    assert_eq!(ui.state("split").draft_value(), Some(&120.0.into()));
+}
+
+const RESIZABLE: &str = r#"@fret(1)
+struct Panel { id: String; min_size: Number; max_size: Number?; default_size: Number; collapsible: Bool }
+struct PanelSize { id: String; size: Number }
+extern readonly specs: List<Panel>
+extern sizes: List<PanelSize>
+export component Orrery() wraps headless::ResizablePanelGroup {
+    flow &group(key: "group", w: 310px, h: 310px, orientation: .horizontal,
+        wrap: false, step: 10, panels: specs, value <=> sizes) {
+        for panel, index in specs key panel.id {
+            if index > 0 {
+                frame(item_key: panel.id, key: f"divider-{panel.id}",
+                    w: 5px, h: 1fr, a11y_label: panel.id) as part handle
+            }
+            col(item_key: panel.id, key: panel.id, w: 1fr, h: 1fr) as part panel
+        }
+    }
+}
+"#;
+
+fn resizable_specs(ids: [&str; 3]) -> UiValue {
+    UiValue::List(
+        ids.into_iter()
+            .map(|id| {
+                let (minimum, maximum, collapse) = match id {
+                    "left" => (40.0, 130.0, false),
+                    "middle" => (60.0, 210.0, true),
+                    _ => (50.0, 200.0, false),
+                };
+                UiValue::Object(Arc::new(
+                    [
+                        ("id".into(), UiValue::from(id)),
+                        ("min_size".into(), UiValue::F64(minimum)),
+                        ("max_size".into(), UiValue::F64(maximum)),
+                        ("default_size".into(), UiValue::F64(100.0)),
+                        ("collapsible".into(), UiValue::Bool(collapse)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ))
+            })
+            .collect(),
+    )
+}
+
+fn resizable_sizes(sizes: [(&str, f64); 3]) -> UiValue {
+    UiValue::List(
+        sizes
+            .into_iter()
+            .map(|(id, size)| {
+                UiValue::Object(Arc::new(
+                    [
+                        ("id".into(), UiValue::from(id)),
+                        ("size".into(), UiValue::F64(size)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ))
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn resizable_panel_group_commits_one_keyed_layout_per_pointer_gesture() {
+    let initial = resizable_sizes([("right", 100.0), ("left", 80.0), ("middle", 120.0)]);
+    let mut ui = Surface::tagged(
+        RESIZABLE,
+        &[
+            ("specs", resizable_specs(["left", "middle", "right"])),
+            ("sizes", initial.clone()),
+        ],
+    );
+    let handle = ui.node("divider-middle");
+    let semantic = ui.tree.semantic_node(handle).unwrap();
+    assert_eq!(semantic.role, SemanticsRole::Splitter);
+    assert_eq!(semantic.controls, [ui.node("left")]);
+    assert_eq!(semantic.numeric.unwrap().value, 80.0);
+
+    let start = ui.center("divider-middle");
+    let end = [start[0] + 60.0, start[1]];
+    assert!(ui.pointer(PointerButton::Primary, start, true));
+    assert!(ui.motion(start, end));
+    let next = resizable_sizes([("left", 130.0), ("middle", 70.0), ("right", 100.0)]);
+    assert_eq!(ui.state("group").draft_value(), Some(&next));
+    assert_eq!(ui.state("group").accepted_value(), &initial);
+    assert!(ui.pointer(PointerButton::Primary, end, false));
+    let edit = ui.state("group").edit_key().unwrap();
+    let actions = ui.actions();
+    assert!(
+        matches!(actions.as_slice(), [
+        UiAction::SetPath { phase: EditPhase::Begin, tx: begin, .. },
+        UiAction::SetPath { phase: EditPhase::Live, tx: live, mode: EditMode::Absolute(preview), .. },
+        UiAction::SetPath { phase: EditPhase::Commit, tx: commit, mode: EditMode::Absolute(value), .. },
+    ] if begin.0 == edit.tx && live == begin && commit == begin && preview == &next && value == &next),
+        "{actions:?}"
+    );
+    let canonical = resizable_sizes([("right", 100.0), ("left", 125.0), ("middle", 75.0)]);
+    assert!(ui.runtime.acknowledge_write(
+        &mut ui.tree,
+        &mut ui.store,
+        edit,
+        WriteOutcome::Accepted {
+            canonical: canonical.clone(),
+            revision: 7,
+        }
+    ));
+    ui.layout();
+    assert_eq!(ui.state("group").accepted_value(), &canonical);
+    assert_eq!(ui.tree.bounds(ui.node("left")).unwrap().width, 125.0);
+    assert_eq!(ui.tree.bounds(ui.node("right")).unwrap().width, 100.0);
+}
+
+#[test]
+fn resizable_panel_group_reorder_preserves_keys_and_cancels_stale_drag() {
+    let initial = resizable_sizes([("right", 100.0), ("left", 80.0), ("middle", 120.0)]);
+    let mut ui = Surface::tagged(
+        RESIZABLE,
+        &[
+            ("specs", resizable_specs(["left", "middle", "right"])),
+            ("sizes", initial.clone()),
+        ],
+    );
+    let keys = ["left", "middle", "right", "divider-middle"];
+    let occupants = keys.map(|key| ui.tree.occupant_id(ui.node(key)));
+    let start = ui.center("divider-middle");
+    let end = [start[0] + 25.0, start[1]];
+    assert!(ui.pointer(PointerButton::Primary, start, true));
+    assert!(ui.motion(start, end));
+    ui.update("specs", resizable_specs(["left", "right", "middle"]));
+
+    assert_eq!(keys.map(|key| ui.tree.occupant_id(ui.node(key))), occupants);
+    assert_eq!(ui.state("group").accepted_value(), &initial);
+    assert!(ui.state("group").draft_value().is_none());
+    let handle = ui.node("divider-middle");
+    let right = ui.node("right");
+    assert_eq!(ui.tree.bounds(right).unwrap().width, 100.0);
+    assert_eq!(ui.tree.bounds(ui.node("middle")).unwrap().width, 120.0);
+    assert_eq!(ui.tree.semantic_node(handle).unwrap().controls, [right]);
+    let _ = ui.pointer(PointerButton::Primary, end, false);
+    assert!(ui.actions().iter().all(|action| !matches!(
+        action,
+        UiAction::SetPath {
+            phase: EditPhase::Commit,
+            ..
+        }
+    )));
+    ui.focus("divider-middle");
+    assert!(ui.key(KeyCode::Arrow(NavDirection::Right), Modifiers::default()));
+    assert_eq!(
+        ui.state("group").draft_value(),
+        Some(&resizable_sizes([
+            ("left", 80.0),
+            ("right", 110.0),
+            ("middle", 110.0),
+        ]))
+    );
+}
+
+#[test]
+fn resizable_panel_group_restores_surviving_sizes_when_panels_change() {
+    let initial = resizable_sizes([("left", 80.0), ("middle", 100.0), ("right", 120.0)]);
+    let mut ui = Surface::tagged(
+        RESIZABLE,
+        &[
+            ("specs", resizable_specs(["left", "middle", "right"])),
+            ("sizes", initial.clone()),
+        ],
+    );
+    let survivors = ["left", "right"].map(|id| ui.tree.occupant_id(ui.node(id)));
+
+    ui.update("specs", resizable_specs(["left", "new", "right"]));
+    assert_eq!(
+        ["left", "right"].map(|id| ui.tree.occupant_id(ui.node(id))),
+        survivors
+    );
+    assert_eq!(ui.state("group").accepted_value(), &initial);
+    let widths = ["left", "new", "right"].map(|id| ui.tree.bounds(ui.node(id)).unwrap().width);
+    assert_eq!(widths, [80.0, 100.0, 120.0]);
+    assert!(ui.actions().is_empty());
+}
+
+#[test]
+fn resizable_panel_group_collapses_and_resets_whole_vertical_layout() {
+    let source = RESIZABLE
+        .replace("orientation: .horizontal", "orientation: .vertical")
+        .replace("w: 5px, h: 1fr", "w: 1fr, h: 5px")
+        .replace(
+            "extern sizes: List<PanelSize>",
+            "state sizes: List<PanelSize> = []",
+        );
+    let mut ui = Surface::tagged(
+        &source,
+        &[("specs", resizable_specs(["left", "middle", "right"]))],
+    );
+    ui.focus("divider-right");
+    assert!(ui.key(KeyCode::Enter, Modifiers::default()));
+    ui.runtime
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    let middle = ui.node("middle");
+    let occupant = ui.tree.occupant_id(middle);
+    assert!(!ui.tree.is_available(middle));
+    assert_eq!(
+        ui.state("group").accepted_value(),
+        &resizable_sizes([("left", 100.0), ("middle", 0.0), ("right", 200.0),])
+    );
+    assert!(ui.key(KeyCode::Arrow(NavDirection::Down), Modifiers::default()));
+    ui.runtime
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    assert!(ui.tree.is_available(middle));
+    assert_eq!(
+        ui.state("group").accepted_value(),
+        &resizable_sizes([("left", 100.0), ("middle", 60.0), ("right", 140.0),])
+    );
+    ui.layout();
+    assert_eq!(ui.tree.bounds(middle).unwrap().height, 60.0);
+    assert_eq!(ui.tree.occupant_id(middle), occupant);
+    let center = ui.center("divider-right");
+    for _ in 0..2 {
+        let _ = ui.pointer(PointerButton::Primary, center, true);
+        let _ = ui.pointer(PointerButton::Primary, center, false);
+    }
+    ui.runtime
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    assert_eq!(
+        ui.state("group").accepted_value(),
+        &resizable_sizes([("left", 100.0), ("middle", 100.0), ("right", 100.0),])
+    );
 }
 
 #[test]

@@ -243,7 +243,7 @@ import { Kbd, UndoToast, Form, TagInput } from "@fret_ui/app"
 export component Scene() {
     state tags: List<RowKey> = []
     col(w:100%, gap: 12dp) {
-        Kbd(chord: {key:"ArrowUp",primary:true})
+        Kbd(chord: "Primary+ArrowUp", platform: .Control)
         UndoToast(binding: {chord:{key:"Z",primary:true},mac:true})
         Form(show_submit:true,submit_label:"Save") {
             TagInput(value <=> tags,required:true,items:[{id:1u64,label:"Design"}])

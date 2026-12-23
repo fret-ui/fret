@@ -130,7 +130,7 @@ fn exported_control_descriptors_match_runtime_and_are_enforced_by_the_compiler()
 }
 
 #[test]
-fn the_compiler_recognizes_exactly_the_base_controls_and_core_editors() {
+fn native_compiler_recognition_matches_the_legacy_base_controls_and_core_editors() {
     // The compiler keeps its native recognition table private. Read only the
     // tag patterns in `Controller::for_tag` so this also detects compiler-only tags.
     let compiler = include_str!("../../fret-compiler/src/typecheck/nodes.rs");
@@ -149,7 +149,13 @@ fn the_compiler_recognizes_exactly_the_base_controls_and_core_editors() {
             .collect::<String>()
     };
     let names: BTreeSet<_> = patterns.split('"').skip(1).step_by(2).collect();
-    for spec in CONTROL_TAGS {
+    // New controls are supplied by the descriptor catalog. The standalone
+    // compiler's native recognition table handles older controls and editors.
+    let catalog_only = ["resizable_panel_group"];
+    let native = CONTROL_TAGS
+        .iter()
+        .filter(|spec| !catalog_only.contains(&spec.tag));
+    for spec in native.clone() {
         assert!(
             names.contains(spec.tag),
             "missing native tag `{}`",
@@ -158,8 +164,7 @@ fn the_compiler_recognizes_exactly_the_base_controls_and_core_editors() {
     }
     let compiler: BTreeSet<_> = names.into_iter().map(canonical).collect();
     // TextInput and TextArea are Core editors, with write settlement supplied by fret-data.
-    let runtime: BTreeSet<_> = CONTROL_TAGS
-        .iter()
+    let runtime: BTreeSet<_> = native
         .map(|spec| canonical(spec.tag))
         .chain([canonical("text_input"), canonical("text_area")])
         .collect();

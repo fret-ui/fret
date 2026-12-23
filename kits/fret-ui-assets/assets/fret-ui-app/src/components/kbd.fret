@@ -4,6 +4,9 @@ import { AppTokens } from "../themes/light.fret"
 /// The keyboard conventions of the surface or remote workspace.
 export enum ShortcutPlatform { MacOs, Control }
 
+/// Override the presenting tree's keyboard conventions for a subtree.
+export context shortcut_platform: ShortcutPlatform? = null
+
 export struct ShortcutChord {
     /// A logical key name such as Enter or ArrowUp, or a printable key cap such as S.
     key: String
@@ -105,75 +108,114 @@ export fn shortcut_keys(binding: ShortcutBinding) -> String {
     chord.key == "" ? "" : f"{ctrl_key}{alt_key}{shift_key}{meta_key}{chord.key}"
 }
 
+skin KbdSkin() {
+    w: .fit
+    align_x: .center
+    align_y: .center
+    pad_x: $AppTokens.space.xs
+    pad_y: 2dp
+    radius: $AppTokens.radius.xs
+    bg: $AppTokens.surface.elevated
+    border: {
+        width: 1px,
+        color: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.35),
+    }
+    box_shadow: { offset_y: 1px, color: $AppTokens.shadow.overlay }
+    color: $AppTokens.text.secondary
+    text_style: $AppTokens.font.code
+    font_size: $AppTokens.font.size_xs
+    when $AppTokens.contrast.high || .high_contrast {
+        border_color: $AppTokens.text.primary
+        color: $AppTokens.text.primary
+        box_shadow: null
+    }
+}
+
+component KbdChordLabel(
+    chord: String?,
+    structured_chord: ShortcutChord?,
+    label: String,
+    accessible_label: String?,
+) {
+    consume shortcut_platform as platform
+    let mac = platform == .MacOs
+    let binding: ShortcutBinding = { chord: structured_chord ?? { key: "" }, mac: mac }
+    let hint = chord ?? shortcut_keys(binding)
+    let fallback = structured_chord != null ? shortcut_caption(binding) : (
+        hint == "" ? label : hint
+    )
+    let caption = structured_chord != null ? fallback : (key_chord_caption(hint, mac) ?? fallback)
+    let then = t("fret-ui-app-key-then")
+    let spoken = accessible_label ?? (
+        hint == "" ? fallback : key_chord_spoken(
+            hint,
+            mac,
+            f", {then} ",
+            [
+                ("Control", t("fret-ui-app-key-control")),
+                ("Option", t("fret-ui-app-key-option")),
+                ("Alt", t("fret-ui-app-key-alt")),
+                ("Shift", t("fret-ui-app-key-shift")),
+                ("Command", t("fret-ui-app-key-command")),
+                ("Meta", t("fret-ui-app-key-meta")),
+                ("ArrowUp", t("fret-ui-app-key-arrow-up")),
+                ("ArrowDown", t("fret-ui-app-key-arrow-down")),
+                ("ArrowLeft", t("fret-ui-app-key-arrow-left")),
+                ("ArrowRight", t("fret-ui-app-key-arrow-right")),
+                ("ArrowUpLeft", t("fret-ui-app-key-arrow-up-left")),
+                ("ArrowUpRight", t("fret-ui-app-key-arrow-up-right")),
+                ("ArrowDownLeft", t("fret-ui-app-key-arrow-down-left")),
+                ("ArrowDownRight", t("fret-ui-app-key-arrow-down-right")),
+                ("ContextMenu", t("fret-ui-app-key-context-menu")),
+                ("Escape", t("fret-ui-app-key-escape")),
+                ("Tab", t("fret-ui-app-key-tab")),
+                ("Space", t("fret-ui-app-key-space")),
+                ("Backspace", t("fret-ui-app-key-backspace")),
+                ("Delete", t("fret-ui-app-key-delete")),
+                ("Enter", t("fret-ui-app-enter")),
+                ("Home", t("fret-ui-app-key-home")),
+                ("End", t("fret-ui-app-key-end")),
+                ("PageUp", t("fret-ui-app-key-page-up")),
+                ("PageDown", t("fret-ui-app-key-page-down")),
+                ("Insert", t("fret-ui-app-key-insert")),
+                ("CapsLock", t("fret-ui-app-key-caps-lock")),
+                ("NumLock", t("fret-ui-app-key-num-lock")),
+                ("PrintScreen", t("fret-ui-app-key-print-screen")),
+                ("+", t("fret-ui-app-key-plus")),
+            ],
+        ) ?? fallback
+    )
+    text(
+        caption,
+        selectable: false,
+        a11y_label: spoken,
+        aria_keyshortcuts: key_chord_aria(hint, mac),
+    ) as export part label: Skin<Paint, Typography>
+}
+
+/// A keycap for a verbatim label or a chord formatted in the presenting tree's convention.
 export component Kbd(
     label: String = t("fret-ui-app-enter"),
     accessible_label: String? = null,
-    chord: ShortcutChord? = null,
-    platform: ShortcutPlatform = .Control,
+    chord: String? = null,
+    binding: ShortcutBinding? = null,
+    platform: ShortcutPlatform? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    let keys: ShortcutChord = chord ?? { key: "" }
-    let binding: ShortcutBinding = { chord: keys, mac: platform == .MacOs }
-    let caption = chord == null ? label : shortcut_caption(binding)
-    // Catalog access needs a live component. Keep the pure formatter for static callers.
-    let mac = binding.mac
-    let name = match keys.key {
-        "ArrowUp" => t("fret-ui-app-key-arrow-up"),
-        "ArrowDown" => t("fret-ui-app-key-arrow-down"),
-        "ArrowLeft" => t("fret-ui-app-key-arrow-left"),
-        "ArrowRight" => t("fret-ui-app-key-arrow-right"),
-        "ArrowUpLeft" => t("fret-ui-app-key-arrow-up-left"),
-        "ArrowUpRight" => t("fret-ui-app-key-arrow-up-right"),
-        "ArrowDownLeft" => t("fret-ui-app-key-arrow-down-left"),
-        "ArrowDownRight" => t("fret-ui-app-key-arrow-down-right"),
-        "ContextMenu" => t("fret-ui-app-key-context-menu"),
-        "Escape" => t("fret-ui-app-key-escape"),
-        "Tab" => t("fret-ui-app-key-tab"),
-        "Space" => t("fret-ui-app-key-space"),
-        "Backspace" => t("fret-ui-app-key-backspace"),
-        "Delete" => t("fret-ui-app-key-delete"),
-        "Enter" => t("fret-ui-app-enter"),
-        _ => keys.key,
-    }
-    let command = keys.meta || (keys.primary && mac) ? t(
-        "fret-ui-app-key-combination",
-        args: {
-            modifier: mac ? t("fret-ui-app-key-command") : t("fret-ui-app-key-meta"),
-            key: name,
-        },
-    ) : name
-    let shifted = keys.shift ? t(
-        "fret-ui-app-key-combination",
-        args: { modifier: t("fret-ui-app-key-shift"), key: command },
-    ) : command
-    let option = keys.alt ? t(
-        "fret-ui-app-key-combination",
-        args: {
-            modifier: mac ? t("fret-ui-app-key-option") : t("fret-ui-app-key-alt"),
-            key: shifted,
-        },
-    ) : shifted
-    let localized = keys.ctrl || (keys.primary && !mac) ? t(
-        "fret-ui-app-key-combination",
-        args: { modifier: t("fret-ui-app-key-control"), key: option },
-    ) : option
-    let spoken = accessible_label ?? (chord == null ? label : (keys.key == "" ? "" : localized))
-    frame(
-        w: .fit,
-        align_x: .center,
-        align_y: .center,
-        pad_x: $AppTokens.space.xs,
-        pad_y: 2dp,
-        radius: $AppTokens.radius.xs,
-        bg: $AppTokens.surface.elevated,
-        border: { width: 1px, color: $AppTokens.border.default },
-        color: $AppTokens.text.secondary,
-        text_style: $AppTokens.font.code,
-        font_size: $AppTokens.font.size_xs,
-        ...root,
-        direction: .ltr,
-    ) as export part root: Skin<Paint, Typography> {
-        text(caption, selectable: false, a11y_label: spoken)
-            as export part label: Skin<Paint, Typography>
+    consume shortcut_platform as inherited_platform
+    let host_platform: ShortcutPlatform = $env.shortcut_uses_command ? .MacOs : .Control
+    let structured = chord == null ? binding : null
+    let binding_platform: ShortcutPlatform? = structured == null ? null : (
+        (structured?.mac ?? false) ? .MacOs : .Control
+    )
+    let resolved_platform = platform ?? binding_platform ?? inherited_platform ?? host_platform
+    frame(skin: KbdSkin(), ...root, direction: .ltr) as export part root: Skin<Paint, Typography> {
+        provide shortcut_platform: resolved_platform
+        KbdChordLabel(
+            chord: chord,
+            structured_chord: structured?.chord,
+            label: label,
+            accessible_label: accessible_label,
+        ) as export part label = label: Skin<Paint, Typography>
     }
 }

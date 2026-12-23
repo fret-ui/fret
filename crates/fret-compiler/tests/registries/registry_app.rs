@@ -28,6 +28,7 @@ const MODULES: &[&str] = &[
     "components/accordion.fret",
     "components/action_bar.fret",
     "components/alert.fret",
+    "components/app_sidebar.fret",
     "components/avatar.fret",
     "components/badge.fret",
     "components/breadcrumb.fret",
@@ -66,6 +67,7 @@ const MODULES: &[&str] = &[
     "components/progress.fret",
     "components/radio_group.fret",
     "components/rating.fret",
+    "components/resizable.fret",
     "components/scroll_area.fret",
     "components/search_input.fret",
     "components/segmented_control.fret",
@@ -279,6 +281,11 @@ export component RegistryApp(contrast: Bool = false) {
                 Toast(open: open, presentation: .Floating, show_dismiss: true)
                 UndoToast(remaining: 0.6)
                 ScrollArea(h: 200dp) { text("Scrollable content", selectable: true) }
+                AppSidebar(items: [{ id: 1, label: "Settings", icon: $Icons.settings }], h: 240dp) {
+                    ResizablePanelGroup(panels: [{ id: "editor", label: "Editor" }, { id: "preview", label: "Preview" }]) {
+                        fill panel(panel: panel) { text(panel.label, selectable: false) }
+                    }
+                }
                 DataTable(columns: columns, rows: rows, selected: selected)
                 DataTable(columns: columns, adapter: table_window) { fill cell(row: row) { text(f"{row.id}", selectable: true) } }
                 DataGrid(selection <=> selected) { fill tile { frame(w: 92dp, h: 54dp, skin: GridTileSkin, item_key: 1) as part tile { text("Preview", selectable: false) } } }
@@ -346,7 +353,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 69);
+    assert_eq!(MODULES.len(), 71);
     assert_eq!(
         modules,
         MODULES

@@ -327,6 +327,7 @@ pub const BUILTIN_PROPERTY_KEYWORDS: &[(&str, &[&str])] = &[
 /// Closed dot-enum domains for built-in headless controller keyword properties.
 pub const CONTROLLER_KEYWORDS: &[(&str, &[&str])] = &[
     ("orientation", &["horizontal", "vertical"]),
+    ("value_unit", &["ratio", "pixels"]),
     ("collision", &["none", "push", "swap"]),
     ("activation", &["automatic", "manual"]),
     ("visibility", &["always", "hover", "scrolling"]),
@@ -450,6 +451,7 @@ pub(crate) enum Controller {
     ScrollBar,
     ScrollArea,
     SplitPane,
+    ResizablePanelGroup,
     Listbox,
     Select,
     Combobox,
@@ -510,6 +512,7 @@ impl Controller {
             "ScrollBar" | "scroll_bar" => ScrollBar,
             "ScrollArea" | "scroll_area" => ScrollArea,
             "SplitPane" | "split_pane" => SplitPane,
+            "ResizablePanelGroup" | "resizable_panel_group" => ResizablePanelGroup,
             "Listbox" | "listbox" => Listbox,
             "Select" | "select" => Select,
             "Combobox" | "combobox" => Combobox,
@@ -564,6 +567,7 @@ impl Controller {
                 | Combobox | Autocomplete | Accordion | Tabs | TreeView,
                 "value" | "default_value",
             )
+            | (ResizablePanelGroup, "panels" | "value" | "default_value")
             | (Carousel, "page" | "default_page")
             | (SlotTransfer, "preview_target")
             | (Combobox | Autocomplete | CommandPalette, "results_revision")
@@ -572,11 +576,12 @@ impl Controller {
             | (Menu, "placement_point")
             | (Button | HoldButton | Menu | MenuItem, "arg") => Any,
             (
-                RadioGroup | ToggleGroup | Toolbar | Slider | ScrollBar | SplitPane | Collapsible
-                | Accordion | Tabs | Carousel,
+                RadioGroup | ToggleGroup | Toolbar | Slider | ScrollBar | SplitPane
+                | ResizablePanelGroup | Collapsible | Accordion | Tabs | Carousel,
                 "orientation",
             ) => Keyword(&["horizontal", "vertical"]),
             (Rating, "item_label") => Exact(TY_STRING_ID),
+            (SplitPane, "value_unit") => Keyword(&["ratio", "pixels"]),
             (Slider, "collision") => Keyword(&["none", "push", "swap"]),
             (RadioGroup | Tabs, "activation") => Keyword(&["automatic", "manual"]),
             (ScrollBar | ScrollArea, "visibility") => Keyword(&["always", "hover", "scrolling"]),
@@ -656,6 +661,7 @@ impl Controller {
             | (CommandPalette, "authored_results" | "wrap_navigation" | "has_parent_page")
             | (Collapsible, "atomic_change")
             | (Accordion, "collapsible")
+            | (SplitPane, "collapse_when_empty")
             | (Tabs, "dirty" | "lock_close_width")
             | (MenuItemRadio, "host_owned_group")
             | (RadialMenu, "drag_through")
@@ -689,7 +695,10 @@ impl Controller {
             | (Toggle, "reset_on_disable")
             | (TextEdit, "multiline" | "secret" | "reveal") => Exact(TY_BOOL_ID),
             (Slider | DragNumber | Meter, "min" | "max" | "minimum" | "maximum")
-            | (Slider | DragNumber | ScrollBar | ScrollArea | SplitPane, "step")
+            | (
+                Slider | DragNumber | ScrollBar | ScrollArea | SplitPane | ResizablePanelGroup,
+                "step",
+            )
             | (Rating | DragNumber | Meter | ScrollBar | SplitPane, "value" | "default_value")
             | (Rating, "count")
             | (HoldButton, "hold_ms" | "decay_rate")
@@ -700,7 +709,8 @@ impl Controller {
             | (ScrollBar, "content_size" | "viewport_size")
             | (
                 SplitPane,
-                "min_first" | "min_second" | "max_first" | "max_second" | "reset_ratio",
+                "min_first" | "min_second" | "max_first" | "max_second" | "reset_ratio"
+                | "reset_size",
             )
             | (Select | Combobox | Autocomplete | Overlay, "placement_gap")
             | (Overlay, "placement_margin" | "default_snap_point")
@@ -1393,6 +1403,7 @@ impl Checker<'_> {
                 &[("value", ty)]
             }
             (ScrollBar | SplitPane, "change") => &[("value", TY_NUMBER_ID)],
+            (ResizablePanelGroup, "change") => &[("value", value(TY_NULL_LITERAL))],
             (Carousel, "change") => &[("page", TY_INT_ID)],
             (ToastViewport, "expanded_change") => &[("expanded", TY_BOOL_ID)],
             _ => return Ok(None),

@@ -21,6 +21,31 @@ impl ShortcutPlatform {
     pub const Linux: Self = Self::Control;
 }
 
+struct ShortcutModifier {
+    aria: &'static str,
+    mac_name: &'static str,
+    mac_cap: &'static str,
+    pc_cap: &'static str,
+}
+
+fn shortcut_modifiers(modifiers: Modifiers) -> impl Iterator<Item = ShortcutModifier> {
+    [
+        (modifiers.ctrl, "Control", "Control", "⌃", "Ctrl"),
+        (modifiers.alt, "Alt", "Option", "⌥", "Alt"),
+        (modifiers.shift, "Shift", "Shift", "⇧", "Shift"),
+        (modifiers.meta, "Meta", "Command", "⌘", "Meta"),
+    ]
+    .into_iter()
+    .filter_map(|(held, aria, mac_name, mac_cap, pc_cap)| {
+        held.then_some(ShortcutModifier {
+            aria,
+            mac_name,
+            mac_cap,
+            pc_cap,
+        })
+    })
+}
+
 impl KeyStroke {
     /// Formats a single logical or physical key with its held modifiers.
     pub fn label(&self, platform: ShortcutPlatform) -> String {
@@ -35,22 +60,12 @@ impl KeyStroke {
     }
 
     fn append_keycaps(&self, platform: ShortcutPlatform, caps: &mut Vec<SmolStr>) {
-        for (held, mac, pc) in [
-            (self.modifiers.ctrl, "⌃", "Ctrl"),
-            (self.modifiers.alt, "⌥", "Alt"),
-            (self.modifiers.shift, "⇧", "Shift"),
-            (self.modifiers.meta, "⌘", "Meta"),
-        ] {
-            if held {
-                caps.push(
-                    if platform == ShortcutPlatform::MacOs {
-                        mac
-                    } else {
-                        pc
-                    }
-                    .into(),
-                );
-            }
+        for modifier in shortcut_modifiers(self.modifiers) {
+            caps.push(if platform == ShortcutPlatform::MacOs {
+                modifier.mac_cap.into()
+            } else {
+                modifier.pc_cap.into()
+            });
         }
         let key = Self {
             modifiers: Modifiers::default(),
@@ -70,6 +85,69 @@ impl KeyChord {
                 .append_keycaps(platform, &mut caps);
         }
         caps
+    }
+
+    /// Joins the keycaps for display, keeping sequential strokes separated by a space.
+    pub fn keycap_label(&self, platform: ShortcutPlatform) -> String {
+        let mut caption = String::new();
+        let mut caps = self.keycaps(platform).into_iter();
+        for stroke in self.strokes() {
+            if !caption.is_empty() {
+                caption.push(' ');
+            }
+            let count = shortcut_modifiers(stroke.modifiers_for(platform)).count() + 1;
+            for (index, cap) in caps.by_ref().take(count).enumerate() {
+                if index != 0 && platform != ShortcutPlatform::MacOs {
+                    caption.push('+');
+                }
+                caption.push_str(&cap);
+            }
+        }
+        caption
+    }
+
+    /// Formats a single stroke for `aria-keyshortcuts`. ARIA uses spaces to separate
+    /// alternative shortcuts, so sequential chords have no such representation.
+    pub fn aria_keyshortcuts(&self, platform: ShortcutPlatform) -> Option<String> {
+        let [stroke] = self.strokes() else {
+            return None;
+        };
+        let key = stroke.stroke.key.aria_shortcut_name()?;
+        let mut shortcut = String::new();
+        for modifier in shortcut_modifiers(stroke.modifiers_for(platform)) {
+            shortcut.push_str(modifier.aria);
+            shortcut.push('+');
+        }
+        shortcut.push_str(&key);
+        Some(shortcut)
+    }
+
+    /// Formats a spoken chord with caller-supplied names for modifiers and logical keys.
+    /// Printable characters and function keys can use their logical names directly.
+    pub fn spoken_label<'a>(
+        &self,
+        platform: ShortcutPlatform,
+        sequence_separator: &str,
+        mut localize: impl FnMut(&str) -> Option<&'a str>,
+    ) -> Option<String> {
+        let mut label = String::new();
+        for (index, stroke) in self.strokes().iter().enumerate() {
+            if index != 0 {
+                label.push_str(sequence_separator);
+            }
+            for modifier in shortcut_modifiers(stroke.modifiers_for(platform)) {
+                let name = if platform == ShortcutPlatform::MacOs {
+                    modifier.mac_name
+                } else {
+                    modifier.aria
+                };
+                label.push_str(localize(name)?);
+                label.push(' ');
+            }
+            let key = stroke.stroke.key.shortcut_name()?;
+            label.push_str(localize(&key).unwrap_or(&key));
+        }
+        Some(label)
     }
 
     /// Parses space-separated display hints such as `Primary+K Primary+C`, `⌥⇧P` or `F2`.
@@ -108,13 +186,18 @@ fn parse_stroke(mut text: &str) -> Option<ShortcutStroke> {
         }
         text = rest;
     }
-    let key = match text {
-        "↑" => KeyCode::Arrow(NavDirection::Up),
-        "↓" => KeyCode::Arrow(NavDirection::Down),
-        "←" => KeyCode::Arrow(NavDirection::Left),
-        "→" => KeyCode::Arrow(NavDirection::Right),
-        _ if text.eq_ignore_ascii_case("Esc") => KeyCode::Escape,
-        _ if text.eq_ignore_ascii_case("Menu") => KeyCode::ContextMenu,
+    let key = match text.to_ascii_lowercase().as_str() {
+        "arrowup" | "↑" => KeyCode::Arrow(NavDirection::Up),
+        "arrowdown" | "↓" => KeyCode::Arrow(NavDirection::Down),
+        "arrowleft" | "←" => KeyCode::Arrow(NavDirection::Left),
+        "arrowright" | "→" => KeyCode::Arrow(NavDirection::Right),
+        "arrowupleft" | "↖" => KeyCode::Arrow(NavDirection::UpLeft),
+        "arrowupright" | "↗" => KeyCode::Arrow(NavDirection::UpRight),
+        "arrowdownleft" | "↙" => KeyCode::Arrow(NavDirection::DownLeft),
+        "arrowdownright" | "↘" => KeyCode::Arrow(NavDirection::DownRight),
+        "esc" => KeyCode::Escape,
+        "menu" => KeyCode::ContextMenu,
+        "plus" => KeyCode::Character("+".into()),
         _ if text.chars().count() == 1 => KeyCode::Character(text.into()),
         _ if text.starts_with(['F', 'f']) => KeyCode::Function(text[1..].parse().ok()?),
         _ => KeyCode::from_name(text)?,

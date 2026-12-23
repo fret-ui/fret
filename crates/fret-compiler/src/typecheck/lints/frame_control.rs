@@ -39,8 +39,8 @@ fn uses_frame(control: Controller) -> bool {
     use Controller::*;
     match control {
         // The runtime starts MenuBar and ToastViewport in Row and Col respectively.
-        // SplitPane projects its own linear topology.
-        MenuBar | ToastViewport | SplitPane => false,
+        // Split controls project their own linear topology.
+        MenuBar | ToastViewport | SplitPane | ResizablePanelGroup => false,
         // These controls deliberately place their surfaces in layers.
         Menu | Overlay | RadialMenu => false,
         Button | HoldButton | TextEdit | Toggle | Switch | Checkbox | CheckboxGroup
