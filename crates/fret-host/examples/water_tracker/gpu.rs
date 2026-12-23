@@ -13,28 +13,17 @@ const EXTENT: wgpu::Extent3d = wgpu::Extent3d {
     depth_or_array_layers: 1,
 };
 
-pub struct Gpu {
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-    renderer: WgpuUiRenderer,
-    pass: UiPassState,
-    target: PassTargetKey,
+pub struct PondTextures {
     art: wgpu::Texture,
     foreground: wgpu::Texture,
     silhouette: wgpu::Texture,
 }
 
-impl Gpu {
-    pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self> {
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("water_tracker.device"),
-                ..Default::default()
-            }))?;
-        let mut renderer = WgpuUiRenderer::new(&device, adapter)?;
-        let art = create_texture(&device, "water_tracker.art");
-        let silhouette = create_texture(&device, "water_tracker.silhouette");
-        let foreground = create_texture(&device, "water_tracker.foreground");
+impl PondTextures {
+    pub fn register(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Result<Self> {
+        let art = create_texture(device, "water_tracker.art");
+        let silhouette = create_texture(device, "water_tracker.silhouette");
+        let foreground = create_texture(device, "water_tracker.foreground");
         let nearest = TextureSamplerDesc::LINEAR.with(|sampler| {
             sampler.min_filter = wgpu::FilterMode::Nearest;
             sampler.mag_filter = wgpu::FilterMode::Nearest;
@@ -55,6 +44,52 @@ impl Gpu {
                 ),
             )?;
         }
+        Ok(Self {
+            art,
+            foreground,
+            silhouette,
+        })
+    }
+
+    pub fn upload(&self, queue: &wgpu::Queue, renderer: &mut WgpuUiRenderer, pond: &super::Pond) {
+        for (id, texture, pixels) in [
+            (ART, &self.art, pond.pixels.as_ref()),
+            (FOREGROUND, &self.foreground, pond.foreground.as_ref()),
+            (SILHOUETTE, &self.silhouette, pond.silhouette.as_ref()),
+        ] {
+            queue.write_texture(
+                texture.as_image_copy(),
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(EXTENT.width * 4),
+                    rows_per_image: None,
+                },
+                EXTENT,
+            );
+            renderer.mark_texture_updated(id);
+        }
+    }
+}
+
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    renderer: WgpuUiRenderer,
+    pass: UiPassState,
+    target: PassTargetKey,
+    textures: PondTextures,
+}
+
+impl Gpu {
+    pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self> {
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("water_tracker.device"),
+                ..Default::default()
+            }))?;
+        let mut renderer = WgpuUiRenderer::new(&device, adapter)?;
+        let textures = PondTextures::register(&device, &mut renderer)?;
         let mut pass = renderer.create_pass_state();
         if !format.is_srgb() {
             pass.set_target_encoding(ColorTransfer::Srgb);
@@ -66,9 +101,7 @@ impl Gpu {
             renderer,
             pass,
             target: PassTargetKey::new(format),
-            art,
-            foreground,
-            silhouette,
+            textures,
         })
     }
 
@@ -78,31 +111,8 @@ impl Gpu {
         view: &wgpu::TextureView,
         surface: UiSurface,
     ) -> Result<FrameStats> {
-        for (id, texture, pixels) in [
-            (ART, &self.art, tracker.pond.pixels.as_ref()),
-            (
-                FOREGROUND,
-                &self.foreground,
-                tracker.pond.foreground.as_ref(),
-            ),
-            (
-                SILHOUETTE,
-                &self.silhouette,
-                tracker.pond.silhouette.as_ref(),
-            ),
-        ] {
-            self.queue.write_texture(
-                texture.as_image_copy(),
-                pixels,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(EXTENT.width * 4),
-                    rows_per_image: None,
-                },
-                EXTENT,
-            );
-            self.renderer.mark_texture_updated(id);
-        }
+        self.textures
+            .upload(&self.queue, &mut self.renderer, &tracker.pond);
         self.renderer.prepare_with_resolver(
             &mut self.pass,
             &self.queue,

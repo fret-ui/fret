@@ -172,3 +172,65 @@ fn unmount_bundle_returns_handle_intact_on_wrong_session_error() {
     assert!(owner.tree().kind(root).is_none());
     assert!(owner.controls().control(sound).is_none());
 }
+
+#[test]
+fn publish_bundle_settles_authored_state_and_returns_actions() {
+    let source = r##"@fret(1)
+action clicked() = "demo.clicked"
+component Trigger() wraps headless::Button {
+    event activate()
+    row(w: 80dp, h: 32dp, a11y_label: "Run") {
+        on press => emit self::activate()
+    }
+}
+export component Main() {
+    state count: Int = 0
+    col(w: 100%, h: 100%) {
+        Trigger &run() {
+            on activate => {
+                set count = count + 1
+                emit clicked()
+            }
+        }
+        text(f"{count}", key: "count")
+    }
+}
+"##;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let mut ui = UiSession::new();
+    let mut mount = ui
+        .mount_bundle(
+            &bundle,
+            "Main",
+            BundleMountOptions::default().with_actions(&["demo.clicked"]),
+        )
+        .unwrap();
+    let input = SurfaceFrameInput::new(
+        mount.root(),
+        ViewportMetrics::new([160.0, 80.0]),
+        1.0,
+        0.016,
+    );
+    ui.step_bundle(&mut mount, input).unwrap();
+
+    let run = mount.named_node("run").unwrap();
+    let rect = ui.tree().bounds(run).unwrap();
+    let center = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+    ui.dispatch(
+        mount.root(),
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center),
+        Default::default(),
+    );
+    ui.dispatch(
+        mount.root(),
+        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, center),
+        Default::default(),
+    );
+    let batch = ui.publish_bundle(&mut mount).unwrap();
+    assert_eq!(batch.actions.len(), 1);
+    ui.step_bundle(&mut mount, input).unwrap();
+
+    let readout = ui.tree().find_by_key(mount.root(), "count").unwrap();
+    assert_eq!(ui.tree().text_content(readout).unwrap().as_str(), "1");
+    ui.unmount_bundle(mount).unwrap();
+}

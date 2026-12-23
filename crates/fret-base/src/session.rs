@@ -6,7 +6,7 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintError, DataStore, UiBlueprint,
-    frame::{SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
+    frame::{PublishedBatch, SurfaceFrame, SurfaceFrameInput, SurfaceFrameResult},
     patch::{MountOptions, MountedBlueprint},
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
@@ -171,6 +171,37 @@ impl UiSession {
             template,
             options,
         )
+    }
+
+    /// Publishes pending authored events and host actions for one mounted bundle.
+    ///
+    /// Call this after dispatching input to settle authored `on ... => set ...` handlers
+    /// and collect emitted host actions before [`Self::step_bundle`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if publication fails.
+    #[inline]
+    pub fn publish_bundle(
+        &mut self,
+        mount: &mut MountedBundle,
+    ) -> Result<PublishedBatch, BundleError> {
+        self.publish_bundles([mount])
+    }
+
+    /// Publishes pending authored events and host actions for all supplied bundle mounts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if publication fails.
+    #[inline]
+    pub fn publish_bundles<'mount>(
+        &mut self,
+        mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
+    ) -> Result<PublishedBatch, BundleError> {
+        self.runtime()
+            .publish_with_bundles([], mounts, |_, _, _, _| {})
+            .map_err(|error| BundleError::Sandbox(error.into()))
     }
 
     /// Advances controls and bindings, lays out the surface, and updates its draw list.

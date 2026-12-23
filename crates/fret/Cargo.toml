@@ -63,5 +63,15 @@ name = "api_stability"
 required-features = ["core", "render", "compiler", "host", "loader", "wgpu"]
 
 [[example]]
+name = "hello_counter"
+required-features = ["core", "render", "base", "source", "host"]
+test = true
+
+[[example]]
+name = "hostless_session"
+required-features = ["core", "render", "base", "cpu", "source"]
+test = true
+
+[[example]]
 name = "installed_profiler"
 required-features = ["core", "render", "host"]

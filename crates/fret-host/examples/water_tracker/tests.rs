@@ -452,7 +452,12 @@ fn calm_mode_keeps_the_live_readout_without_wave_motion() {
     tracker.frame(SURFACE, STEP).unwrap();
     assert_eq!(tracker.pond.odometer_motion(), (before, 0.0));
     assert_eq!(tracker.pond.wave_energy(), 0.0);
-    let next = std::time::Instant::now() + STEP;
-    assert_eq!(super::window::next_deadline(true, next), None);
-    assert_eq!(super::window::next_deadline(false, next), Some(next));
+    assert_eq!(
+        super::window::redraw_policy(true),
+        fret_host::session::RedrawPolicy::OnDemand
+    );
+    assert_eq!(
+        super::window::redraw_policy(false),
+        fret_host::session::RedrawPolicy::Continuous
+    );
 }
