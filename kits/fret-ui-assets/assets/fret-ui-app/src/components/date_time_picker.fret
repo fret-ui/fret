@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { CalendarView, CalendarBody } from "./calendar.fret"
+import { CalendarView, CalendarBody, calendar_page_width } from "./calendar.fret"
 
 import { DateFieldView, DateSegments, DateValidationMessage } from "./date_field.fret"
 
@@ -55,7 +55,10 @@ export component DateTimePicker(
                     as export part time_error = feedback: Skin<Paint, Typography>
             }
         }
-        CalendarBody(view: view.calendar, w: clamp(0dp, 100%, 352dp)) {
+        CalendarBody(
+            view: view.calendar,
+            w: clamp(0dp, 100%, calendar_page_width(view.calendar.visible_months)),
+        ) {
             export part grid = grid
             export part week = week
             export part day = day
@@ -64,6 +67,8 @@ export component DateTimePicker(
             export part next_year = next_year
             export part next_month = next_month
             export part drill_up = drill_up
+            export part month_jump = month_jump
+            export part year_jump = year_jump
         }
     }
 }

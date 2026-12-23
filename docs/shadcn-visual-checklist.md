@@ -117,8 +117,8 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## 7. Date & Time (`kits/fret-datetime` + `@fret_ui/app`)
 
-- [ ] **`Calendar` / `CalendarBody`** *(Plan 67 W1B upgrades pending)* — 2-month side-by-side layout, continuous subtle range band (`bg-accent`) with solid primary start/end caps, Month/Year dropdown jump.
-- [ ] **`DatePicker` / `DateTimePicker`** *(Plan 67 W1B upgrades pending)* — Quick-presets sidebar ("Today", "Last 7 days", "Last 30 days", "This month"), popover elevation matching `Popover`.
+- [x] **`Calendar` / `CalendarBody`** *(Plan 67 W1B completed & RTX 4090 verified across Light/Dark/HC/RTL/2x)* — Single typed month-grid snapshot in `kits/fret-datetime`, 2-month side-by-side layout (stacking gracefully on narrow viewports), continuous subtle range band with solid primary start/end caps (16.96:1–21.00:1 measured contrast + `today` dot priority), Month/Year dropdown jump.
+- [x] **`DatePicker` / `DateTimePicker`** *(Plan 67 W1B completed & RTX 4090 verified across Light/Dark/HC/RTL/2x)* — Leading quick-presets sidebar (`Today`, `Last 7 days`, `Last 30 days`, `This quarter`) with `1px` vertical divider anchored to host-injected `today`, RTL mirroring, graceful vertical stack at 2x text scale.
 - [ ] **`DateField` / `DateSegments` / `TimePicker` / `TimeSegments`** — Matching `Input` chrome, crisp active-segment focus highlight, tabular numerals.
 
 ---

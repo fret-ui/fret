@@ -29,6 +29,8 @@ use fret_test::test_support::live_access::LiveAccess;
 
 #[path = "vertical_kits/calendar_appearance.rs"]
 mod calendar_appearance;
+#[path = "vertical_kits/date_range_interaction.rs"]
+mod date_range_interaction;
 
 const SIZE: (f32, f32) = (480.0, 476.0);
 

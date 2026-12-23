@@ -12,7 +12,8 @@ use fret_core::{
     behaviors::{DismissAttempt, DismissReason, Interaction},
     input::{ControlKeys, KeyCode, NavDirection},
     semantics::{
-        ControlSemantics, SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole,
+        ControlSemantics, HasPopup, SemanticActionRequest, SemanticsActions, SemanticsFlags,
+        SemanticsRole,
     },
 };
 use fret_data::{
@@ -24,12 +25,15 @@ use fret_render::Rect;
 use smol_str::SmolStr;
 
 use crate::{
-    CalendarCell, CalendarKeyAction, CalendarLocaleLabels, CalendarPeriod, CalendarSelection,
+    CalendarCell, CalendarJump, CalendarKeyAction, CalendarLocaleLabels, CalendarSelection,
     CalendarSelectionMode, CalendarState, CalendarView, Date, DateFieldState, DateFormatSpec,
-    DatePickerState, DatePickerValidation, DateSegment, DateTime, DateTimePickerError,
-    DateTimePickerState, DateValidationError, MonthGrid, PickerEditKey, PickerUpdate, Time,
-    TimePickerState, TimeSegment, calendar::MAX_WEEKS_PER_MONTH, date_picker::format_selection,
-    format::format_year, semantics,
+    DatePickerState, DatePickerValidation, DatePreset, DateSegment, DateTime, DateTimePickerError,
+    DateTimePickerState, DateValidationError, PickerEditKey, PickerUpdate, Time, TimePickerState,
+    TimeSegment,
+    calendar_snapshot::{SnapshotCellKind, SnapshotWeek, is_period_row},
+    date_picker::format_selection,
+    format::format_year,
+    semantics,
 };
 
 const GRID: PartId = PartId("grid");
@@ -53,6 +57,18 @@ const PREVIOUS_MONTH: PartId = PartId("previous_month");
 const NEXT_MONTH: PartId = PartId("next_month");
 const PREVIOUS_YEAR: PartId = PartId("previous_year");
 const NEXT_YEAR: PartId = PartId("next_year");
+const MONTH_JUMP: PartId = PartId("month_jump");
+const YEAR_JUMP: PartId = PartId("year_jump");
+const JUMPS: [(PartId, CalendarJump); 2] = [
+    (MONTH_JUMP, CalendarJump::Month),
+    (YEAR_JUMP, CalendarJump::Year),
+];
+const PRESETS: [(PartId, DatePreset); 4] = [
+    (PartId("preset_today"), DatePreset::Today),
+    (PartId("preset_last_7_days"), DatePreset::Last7Days),
+    (PartId("preset_last_30_days"), DatePreset::Last30Days),
+    (PartId("preset_this_quarter"), DatePreset::ThisQuarter),
+];
 const NAVIGATION: [(PartId, bool, bool, &str); 4] = [
     (PREVIOUS_MONTH, false, false, "Previous month"),
     (NEXT_MONTH, true, false, "Next month"),
@@ -89,7 +105,7 @@ const TIME_KEYS: ControlKeys = ControlKeys::PAGE
     .union(ControlKeys::DELETE)
     .union(ControlKeys::EDITING);
 
-const CALENDAR_RULES: [ProjectionSpec; 8] = [
+const CALENDAR_RULES: [ProjectionSpec; 14] = [
     rule(Some(GRID), SemanticsRole::Grid, PseudoState::empty(), &[]),
     rule(Some(ROW), SemanticsRole::Row, PseudoState::empty(), &[]),
     rule(
@@ -112,6 +128,12 @@ const CALENDAR_RULES: [ProjectionSpec; 8] = [
     nav_rule(PREVIOUS_YEAR),
     nav_rule(NEXT_YEAR),
     nav_rule(DRILL_UP),
+    jump_rule(MONTH_JUMP),
+    jump_rule(YEAR_JUMP),
+    nav_rule(PRESETS[0].0),
+    nav_rule(PRESETS[1].0),
+    nav_rule(PRESETS[2].0),
+    nav_rule(PRESETS[3].0),
 ];
 const DATE_RULES: &[ProjectionSpec] = &[
     rule(
@@ -141,7 +163,7 @@ const TIME_RULES: &[ProjectionSpec] = &[
     segment_rule(MERIDIEM),
 ];
 
-const CALENDAR_PARTS: [PartSpec; 8] = [
+const CALENDAR_PARTS: [PartSpec; 14] = [
     required_part(GRID),
     PartSpec::optional(ROW.0).with_placement(PartPlacement::DescendantOf(GRID.0)),
     PartSpec::optional(CELL.0).with_placement(PartPlacement::DescendantOf(ROW.0)),
@@ -150,6 +172,12 @@ const CALENDAR_PARTS: [PartSpec; 8] = [
     optional_part(PREVIOUS_YEAR),
     optional_part(NEXT_YEAR),
     optional_part(DRILL_UP),
+    optional_part(MONTH_JUMP),
+    optional_part(YEAR_JUMP),
+    optional_part(PRESETS[0].0),
+    optional_part(PRESETS[1].0),
+    optional_part(PRESETS[2].0),
+    optional_part(PRESETS[3].0),
 ];
 const GROUP_RULE: ProjectionSpec = rule(None, SemanticsRole::Group, PseudoState::INVALID, &[]);
 const DATE_FIELD_PARTS: [PartSpec; 4] = [
@@ -220,7 +248,7 @@ pub const DATE_FIELD_TAG: CustomTagSpec = CustomTagSpec::new("date_field", &[])
     })
     .with_projected_contract("fret-datetime", 1);
 
-const DATE_TIME_PICKER_RULES: [ProjectionSpec; 16] = [
+const DATE_TIME_PICKER_RULES: [ProjectionSpec; 18] = [
     GROUP_RULE,
     DATE_FIELD_RULES[0],
     DATE_FIELD_RULES[1],
@@ -237,6 +265,8 @@ const DATE_TIME_PICKER_RULES: [ProjectionSpec; 16] = [
     CALENDAR_RULES[5],
     CALENDAR_RULES[6],
     CALENDAR_RULES[7],
+    CALENDAR_RULES[8],
+    CALENDAR_RULES[9],
 ];
 
 pub const DATE_TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_time_picker", &[])
@@ -256,6 +286,8 @@ pub const DATE_TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_time_pi
         CALENDAR_PARTS[5],
         CALENDAR_PARTS[6],
         CALENDAR_PARTS[7],
+        CALENDAR_PARTS[8],
+        CALENDAR_PARTS[9],
         optional_part(DATE_ERROR),
         optional_part(TIME_ERROR),
     ])
@@ -300,6 +332,15 @@ const fn nav_rule(part: PartId) -> ProjectionSpec {
     )
 }
 
+const fn jump_rule(part: PartId) -> ProjectionSpec {
+    rule(
+        Some(part),
+        SemanticsRole::Button,
+        PseudoState::OPEN,
+        &["data-state"],
+    )
+}
+
 const fn segment_rule(part: PartId) -> ProjectionSpec {
     rule(
         Some(part),
@@ -317,8 +358,7 @@ const fn optional_part(part: PartId) -> PartSpec {
     PartSpec::optional(part.0).with_max_count(1)
 }
 
-/// Publishes the active grid, in page order. Week keys identify their month and row;
-/// the day key only needs to be unique within its owning week.
+/// Publishes the active grid from the same snapshot used for mounted semantics.
 pub fn publish_calendar(
     store: &mut DataStore,
     path: PathId,
@@ -329,53 +369,104 @@ pub fn publish_calendar(
 }
 
 fn calendar_value(state: &CalendarState, labels: &CalendarLocaleLabels) -> UiValue {
-    let view = state.view();
-    let (rows, weekdays) = if view == CalendarView::Day {
-        let grids = state.month_grids();
-        let mut rows = Vec::with_capacity(grids.len() * MAX_WEEKS_PER_MONTH);
-        for grid in grids {
-            let prefix = DateFormatSpec::ISO.format(grid.month());
-            rows.extend(grid.rows().enumerate().map(|(row, cells)| {
-                let cells = list(cells.iter().enumerate().filter_map(|(column, cell)| {
-                    cell.filter(|cell| state.owner_month(cell.date) == grid.month())
-                        .map(|cell| day_value(cell, column, labels))
-                }));
-                calendar_row_value(&prefix, row, cells)
-            }));
-        }
-        let weekdays = list(state.options().week_start.weekdays().map(|day| {
+    let snapshot = state.snapshot();
+    let rows: Vec<_> = snapshot
+        .rows
+        .iter()
+        .map(|row| calendar_row_value(row, snapshot.mode, labels))
+        .collect();
+    let weekdays = if snapshot.mode == CalendarView::Day {
+        list(state.options().week_start.weekdays().map(|day| {
             object([
                 ("short", labels.weekday_short(day).into()),
                 ("full", labels.weekday_full(day).into()),
             ])
-        }));
-        (rows.into(), weekdays)
+        }))
     } else {
-        let periods: Vec<_> = state.periods().collect();
-        let rows = list((0..3).map(|row| {
-            let cells = list(
-                periods
-                    .iter()
-                    .filter(|period| period.row == row)
-                    .map(|period| period_value(*period, view, labels)),
-            );
-            calendar_row_value(view.key(), row, cells)
-        }));
-        (rows, list([]))
+        list([])
     };
+    let months = list(snapshot.months.iter().map(|month| {
+        object([
+            ("month", DateFormatSpec::ISO.format(month.date).into()),
+            ("label", labels.month_label(month.date).into()),
+            ("rows", list(rows[month.rows.clone()].iter().cloned())),
+        ])
+    }));
     object([
         ("month", DateFormatSpec::ISO.format(state.month()).into()),
         ("label", calendar_label(state, labels).into()),
+        ("mode", snapshot.mode.key().into()),
+        (
+            "jump",
+            state.jump().map_or(UiValue::Null, |kind| match kind {
+                CalendarJump::Month => "month".into(),
+                CalendarJump::Year => "year".into(),
+            }),
+        ),
+        (
+            "visible_months",
+            UiValue::I64(state.options().number_of_months as i64),
+        ),
+        ("month_name", labels.month_name(state.month()).into()),
+        ("year", format_year(state.month().year()).into()),
         ("weekdays", weekdays),
-        ("rows", rows),
+        ("months", months),
+        ("rows", rows.into()),
     ])
 }
 
-fn calendar_row_value(prefix: &str, row: usize, cells: UiValue) -> UiValue {
-    object([
-        ("key", smol_str::format_smolstr!("{prefix}|{row}").into()),
-        ("cells", cells),
-    ])
+fn calendar_row_value(
+    row: &SnapshotWeek,
+    view: CalendarView,
+    labels: &CalendarLocaleLabels,
+) -> UiValue {
+    let cells = list(row.cells.iter().enumerate().map(|(index, cell)| {
+        let (day, text, label) = match cell.kind {
+            SnapshotCellKind::Day(day) => (
+                day,
+                day.date.day().to_string().into(),
+                labels.date_label(day.date),
+            ),
+            SnapshotCellKind::Period(period) => {
+                let label = period_label(period.date, view, labels);
+                let day = CalendarCell {
+                    date: period.date,
+                    in_current_month: true,
+                    is_today: false,
+                    is_disabled: period.is_disabled,
+                    is_selected: false,
+                    is_range_start: false,
+                    is_range_end: false,
+                    is_in_range: false,
+                    is_in_preview_range: false,
+                    is_focused: period.is_focused,
+                };
+                (day, label.clone(), label)
+            }
+        };
+        let (joins_before, joins_after) = row.range_joins(index);
+        object([
+            ("date", cell.key.clone().into()),
+            ("column", UiValue::I64(cell.column as i64)),
+            ("day", text.into()),
+            ("label", label.into()),
+            ("is_disabled", UiValue::Bool(day.is_disabled)),
+            ("is_focused", UiValue::Bool(day.is_focused)),
+            ("in_current_month", UiValue::Bool(day.in_current_month)),
+            ("is_today", UiValue::Bool(day.is_today)),
+            ("is_selected", UiValue::Bool(day.is_selected)),
+            ("is_range_start", UiValue::Bool(day.is_range_start)),
+            ("is_range_end", UiValue::Bool(day.is_range_end)),
+            ("is_in_range", UiValue::Bool(day.is_in_range)),
+            (
+                "is_in_preview_range",
+                UiValue::Bool(day.is_in_preview_range),
+            ),
+            ("joins_before", UiValue::Bool(joins_before)),
+            ("joins_after", UiValue::Bool(joins_after)),
+        ])
+    }));
+    object([("key", row.key.clone().into()), ("cells", cells)])
 }
 
 fn calendar_label(state: &CalendarState, labels: &CalendarLocaleLabels) -> SmolStr {
@@ -492,6 +583,10 @@ pub fn publish_date_picker(store: &mut DataStore, path: PathId, state: &DatePick
         CalendarSelection::Empty => UiValue::Null,
         value => format_selection(DateFormatSpec::ISO, value).into(),
     };
+    let options = state.calendar().options();
+    let presets = options.today.map_or(UiValue::Null, |_| {
+        object(PRESETS.map(|(part, preset)| (part.0, UiValue::Bool(state.preset_enabled(preset)))))
+    });
     store.set(
         path,
         object([
@@ -500,6 +595,11 @@ pub fn publish_date_picker(store: &mut DataStore, path: PathId, state: &DatePick
             ("invalid", UiValue::Bool(error != UiValue::Null)),
             ("error", error),
             ("value", value),
+            ("presets", presets),
+            (
+                "range_presets",
+                UiValue::Bool(options.selection_mode == CalendarSelectionMode::Range),
+            ),
         ]),
     )
 }
@@ -543,68 +643,12 @@ fn time_picker_value(state: &TimePickerState, invalid: bool) -> UiValue {
     ])
 }
 
-fn day_value(cell: CalendarCell, column: usize, labels: &CalendarLocaleLabels) -> UiValue {
-    calendar_cell_value(
-        cell,
-        cell.date.day().to_string().into(),
-        labels.date_label(cell.date),
-        column,
-    )
-}
-
-fn period_value(
-    period: CalendarPeriod,
-    view: CalendarView,
-    labels: &CalendarLocaleLabels,
-) -> UiValue {
-    let label = period_label(period.date, view, labels);
-    let cell = CalendarCell {
-        date: period.date,
-        in_current_month: true,
-        is_today: false,
-        is_disabled: period.is_disabled,
-        is_selected: false,
-        is_range_start: false,
-        is_range_end: false,
-        is_in_range: false,
-        is_in_preview_range: false,
-        is_focused: period.is_focused,
-    };
-    calendar_cell_value(cell, label.clone(), label, period.column)
-}
-
 fn period_label(date: Date, view: CalendarView, labels: &CalendarLocaleLabels) -> SmolStr {
     if view == CalendarView::Year {
         format_year(date.year())
     } else {
         SmolStr::new(labels.month_name(date))
     }
-}
-
-fn calendar_cell_value(
-    cell: CalendarCell,
-    text: SmolStr,
-    label: SmolStr,
-    column: usize,
-) -> UiValue {
-    object([
-        ("date", DateFormatSpec::ISO.format(cell.date).into()),
-        ("column", UiValue::I64(column as i64)),
-        ("day", text.into()),
-        ("label", label.into()),
-        ("in_current_month", UiValue::Bool(cell.in_current_month)),
-        ("is_today", UiValue::Bool(cell.is_today)),
-        ("is_disabled", UiValue::Bool(cell.is_disabled)),
-        ("is_selected", UiValue::Bool(cell.is_selected)),
-        ("is_range_start", UiValue::Bool(cell.is_range_start)),
-        ("is_range_end", UiValue::Bool(cell.is_range_end)),
-        ("is_in_range", UiValue::Bool(cell.is_in_range)),
-        (
-            "is_in_preview_range",
-            UiValue::Bool(cell.is_in_preview_range),
-        ),
-        ("is_focused", UiValue::Bool(cell.is_focused)),
-    ])
 }
 
 fn list(values: impl IntoIterator<Item = UiValue>) -> UiValue {
@@ -626,6 +670,8 @@ pub enum CalendarTarget {
     Period(Date),
     Page { forward: bool, larger: bool },
     DrillUp,
+    Jump(CalendarJump),
+    Preset(DatePreset),
 }
 
 impl CalendarTarget {
@@ -636,11 +682,16 @@ impl CalendarTarget {
             Self::Period(date) => calendar.click_period(date),
             Self::Page { forward, larger } => calendar.navigate_page(forward, larger),
             Self::DrillUp => calendar.drill_up(),
+            Self::Jump(kind) => calendar.toggle_jump(kind),
+            Self::Preset(preset) => preset.activate(calendar),
         }
     }
 
     pub fn activate_picker(self, picker: &mut DatePickerState) -> PickerUpdate<CalendarSelection> {
-        picker.apply_calendar(|calendar| self.activate(calendar))
+        match self {
+            Self::Preset(preset) => picker.apply_preset(preset),
+            _ => picker.apply_calendar(|calendar| self.activate(calendar)),
+        }
     }
 
     pub fn activate_date_time(self, picker: &mut DateTimePickerState) -> PickerUpdate<DateTime> {
@@ -657,6 +708,13 @@ enum DialogFocus {
     },
 }
 
+#[derive(Debug, Clone, Copy)]
+struct JumpFocus {
+    kind: CalendarJump,
+    trigger: OccupantId,
+    seat: SeatId,
+}
+
 /// A skin's retained parts. The host owns the controller and routes input to it after Core dispatch.
 #[derive(Debug)]
 pub struct DateTimeMount {
@@ -670,6 +728,7 @@ pub struct DateTimeMount {
     dialog_focus: Mutex<Option<DialogFocus>>,
     hidden_time_parts: Mutex<[Option<OccupantId>; TIME_PARTS.len()]>,
     calendar_reveal: Mutex<Option<TransactionId>>,
+    jump_focus: Mutex<Option<JumpFocus>>,
 }
 
 impl DateTimeMount {
@@ -695,6 +754,7 @@ impl DateTimeMount {
             dialog_focus: Mutex::new(None),
             hidden_time_parts: Mutex::new([None; TIME_PARTS.len()]),
             calendar_reveal: Mutex::new(None),
+            jump_focus: Mutex::new(None),
             parts,
         })
     }
@@ -952,91 +1012,64 @@ impl DateTimeMount {
         if !self.owns_calendar_part(tree, mount, grid_node) {
             return false;
         }
-        let grids: Vec<_> = if state.view() == CalendarView::Day {
-            state.month_grids().collect()
-        } else {
-            Vec::new()
-        };
-        let periods: Vec<_> = state.periods().collect();
+        let snapshot = state.snapshot();
+        let days = snapshot.mode == CalendarView::Day;
         // Only count an authored header inside this grid. Headerless skins and
         // period views start their data rows at zero.
         let header = tree
             .authored_semantics(grid_node)
             .and_then(|grid| grid.described_by);
-        let mut row_count = usize::from(
-            state.view() == CalendarView::Day
-                && header.is_some_and(|row| {
-                    tree.parent(row) == Some(grid_node)
-                        && tree
-                            .authored_semantics(row)
-                            .is_some_and(|node| node.role == SemanticsRole::Row)
-                }),
+        let header_rows = usize::from(
+            days && header.is_some_and(|row| {
+                tree.parent(row) == Some(grid_node)
+                    && tree
+                        .authored_semantics(row)
+                        .is_some_and(|node| node.role == SemanticsRole::Row)
+            }),
         );
-        let offsets: Vec<_> = grids
-            .iter()
-            .map(|grid| {
-                let offset = row_count;
-                row_count += grid.rows().len();
-                offset
-            })
-            .collect();
         let mut active = None;
         for node in self.parts.nodes(ROW) {
-            let index = part_key(store, mount, node).and_then(|key| {
-                let (prefix, row) = key.as_str()?.split_once('|')?;
-                let row = row.parse::<usize>().ok()?;
-                if state.view() == CalendarView::Day {
-                    let (index, grid) = lookup_month(&grids, prefix)?;
-                    (row < grid.rows().len()).then_some(offsets[index] + row)
-                } else {
-                    (prefix == state.view().key() && row < 3).then_some(row)
-                }
-            });
+            let index = part_key(store, mount, node).and_then(|key| snapshot.row(key.as_str()?));
             tree.set_control_hidden(node, index.is_none());
             if let Some(index) = index {
-                self.project(tree, node, Some(ROW), semantics::calendar_row(index));
+                self.project(
+                    tree,
+                    node,
+                    Some(ROW),
+                    semantics::calendar_row(header_rows + index),
+                );
             }
         }
         for node in self.parts.nodes(CELL) {
-            let cell =
-                calendar_cell_keys(tree, store, mount, node).and_then(|(prefix, date, row)| {
-                    if state.view() == CalendarView::Day {
-                        let (_, grid) = lookup_month(&grids, &prefix)?;
-                        if state.owner_month(date) != grid.month() {
-                            return None;
-                        }
-                        let (index, cell) = grid.cell_at_date(date)?;
-                        (row == index / 7).then(|| {
-                            (
-                                day_projection(
-                                    *cell,
-                                    index % 7,
-                                    labels,
-                                    tree.semantic_flags(node)
-                                        .contains(SemanticsFlags::READ_ONLY),
-                                ),
-                                cell.is_focused && !cell.is_disabled,
-                            )
-                        })
-                    } else if prefix == state.view().key() {
-                        let period = periods
-                            .iter()
-                            .find(|period| period.date == date && period.row == row)?;
-                        let semantics = semantics::calendar_period(
-                            period,
-                            period_label(date, state.view(), labels),
-                        );
-                        let mut projection = projection(semantics);
+            let cell = calendar_cell_keys(tree, store, mount, node).and_then(|(week, key)| {
+                let row = &snapshot.rows[snapshot.row(week.as_str()?)?];
+                let key = key.as_str()?;
+                row.cells.iter().find(|cell| cell.key == key)
+            });
+            tree.set_control_hidden(node, cell.is_none());
+            if let Some(cell) = cell {
+                let (projection, focused) = match cell.kind {
+                    SnapshotCellKind::Day(day) => (
+                        day_projection(
+                            day,
+                            cell.column,
+                            labels,
+                            tree.semantic_flags(node)
+                                .contains(SemanticsFlags::READ_ONLY),
+                        ),
+                        day.is_focused && !day.is_disabled,
+                    ),
+                    SnapshotCellKind::Period(period) => {
+                        let mut projection = projection(semantics::calendar_period(
+                            &period,
+                            period_label(period.date, snapshot.mode, labels),
+                        ));
                         if period.is_focused {
                             projection.attr("data-focused", "true");
                         }
-                        Some((projection, period.is_focused && !period.is_disabled))
-                    } else {
-                        None
+                        (projection, period.is_focused && !period.is_disabled)
                     }
-                });
-            tree.set_control_hidden(node, cell.is_none());
-            if let Some((projection, focused)) = cell {
+                };
                 self.projector.project_part(
                     tree,
                     &self.parts,
@@ -1080,6 +1113,49 @@ impl DateTimeMount {
                 None,
             );
         }
+        for (part, kind) in JUMPS {
+            if let Some(node) = self.parts.part(part) {
+                let open = state.jump() == Some(kind);
+                let mut pseudo = PseudoState::empty();
+                pseudo.set(PseudoState::OPEN, open);
+                self.projector.configure_activation(
+                    tree,
+                    &self.parts,
+                    node,
+                    FocusMode::All,
+                    ControlKeys::empty(),
+                );
+                self.projector.project_part(
+                    tree,
+                    &self.parts,
+                    self.spec.projections(),
+                    node,
+                    Some(part),
+                    Projection {
+                        pseudo,
+                        state: Some(if open { "open" } else { "closed" }),
+                        semantics: ControlSemantics {
+                            has_popup: Some(HasPopup::Grid),
+                            controls: open.then_some(grid_node).into_iter().collect(),
+                            actions: SemanticsActions::ACTIVATE,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        for (part, _) in PRESETS {
+            if let Some(node) = self.parts.part(part) {
+                let disabled = matches!(
+                    mount.active_prop(store, node, "disabled"),
+                    Some(UiValue::Bool(true))
+                ) || tree
+                    .semantic_flags(node)
+                    .contains(SemanticsFlags::READ_ONLY);
+                self.button(tree, node, part, None, disabled, None);
+            }
+        }
         if let (Some(request), Some(active)) = (state.keyboard_reveal(), active) {
             let mut last = self
                 .calendar_reveal
@@ -1109,19 +1185,20 @@ impl DateTimeMount {
             FocusMode::All,
             CALENDAR_KEYS,
         );
-        let days = state.view() == CalendarView::Day;
-        self.project(
+        let projected = self.project(
             tree,
             grid_node,
             Some(GRID),
             semantics::calendar_grid(
                 calendar_label(state, labels),
-                if days { row_count } else { 3 },
-                state.view().columns(),
+                header_rows + snapshot.rows.len(),
+                snapshot.mode.columns(),
                 active,
                 days && state.options().selection_mode == CalendarSelectionMode::Range,
             ),
-        )
+        );
+        self.sync_jump_focus(tree, grid_node, state.jump());
+        projected
     }
 
     pub fn calendar_target(
@@ -1157,8 +1234,9 @@ impl DateTimeMount {
             return None;
         }
         if self.parts.nodes(CELL).any(|cell| cell == node) {
-            let (prefix, date, _) = calendar_cell_keys(tree, store, mount, node)?;
-            if prefix == CalendarView::Month.key() || prefix == CalendarView::Year.key() {
+            let (week, key) = calendar_cell_keys(tree, store, mount, node)?;
+            let date = DateFormatSpec::ISO.parse(key.as_str()?).ok()?;
+            if is_period_row(week.as_str()?) {
                 return Some(CalendarTarget::Period(date));
             }
             // Day activation edits the value. Recheck even for clicks queued before projection.
@@ -1166,6 +1244,17 @@ impl DateTimeMount {
                 .then_some(CalendarTarget::Day(date))
         } else if self.parts.part(DRILL_UP) == Some(node) {
             Some(CalendarTarget::DrillUp)
+        } else if let Some((_, kind)) = JUMPS
+            .into_iter()
+            .find(|(part, _)| self.parts.part(*part) == Some(node))
+        {
+            Some(CalendarTarget::Jump(kind))
+        } else if let Some((_, preset)) = PRESETS
+            .into_iter()
+            .find(|(part, _)| self.parts.part(*part) == Some(node))
+        {
+            tree.can_interact_for_seat(tree.interaction_root(node), seat, node, Interaction::Edit)
+                .then_some(CalendarTarget::Preset(preset))
         } else {
             NAVIGATION
                 .into_iter()
@@ -1963,6 +2052,45 @@ impl DateTimeMount {
         Self::set_part_hidden(tree, &mut hidden, next);
     }
 
+    fn sync_jump_focus(&self, tree: &mut UiTree, grid: NodeId, jump: Option<CalendarJump>) {
+        let mut focus = self
+            .jump_focus
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(kind) = jump {
+            if focus.is_some_and(|current| current.kind == kind && current.trigger.is_live_in(tree))
+            {
+                return;
+            }
+            let trigger = JUMPS
+                .into_iter()
+                .find(|&(_, jump)| jump == kind)
+                .and_then(|(part, _)| self.parts.part(part))
+                .and_then(|node| tree.occupant_id(node));
+            if let Some(trigger) = trigger {
+                let seat = tree
+                    .focused_seats()
+                    .find_map(|(seat, focused)| (focused == trigger.node).then_some(seat))
+                    .unwrap_or_else(|| tree.event_seat());
+                if tree.navigate_focus_for_seat(tree.interaction_root(grid), seat, grid) {
+                    *focus = Some(JumpFocus {
+                        kind,
+                        trigger,
+                        seat,
+                    });
+                }
+            }
+        } else if let Some(previous) = focus.take()
+            && previous.trigger.is_live_in(tree)
+            && tree
+                .focused_for_seat(previous.seat)
+                .is_none_or(|node| node == grid)
+        {
+            let node = previous.trigger.node;
+            let _ = tree.navigate_focus_for_seat(tree.interaction_root(node), previous.seat, node);
+        }
+    }
+
     fn sync_dialog_focus(
         &self,
         tree: &mut UiTree,
@@ -2206,21 +2334,11 @@ fn calendar_cell_keys(
     store: &DataStore,
     mount: &MountedBlueprint,
     node: NodeId,
-) -> Option<(SmolStr, Date, usize)> {
-    let date = DateFormatSpec::ISO
-        .parse(part_key(store, mount, node)?.as_str()?)
-        .ok()?;
+) -> Option<(UiValue, UiValue)> {
+    let cell = part_key(store, mount, node)?;
     let row = std::iter::successors(tree.parent(node), |&node| tree.parent(node))
         .find(|&node| mount.part(node) == Some(ROW.0))?;
-    let key = part_key(store, mount, row)?;
-    let (prefix, row) = key.as_str()?.split_once('|')?;
-    Some((SmolStr::new(prefix), date, row.parse().ok()?))
-}
-
-fn lookup_month<'a>(grids: &'a [MonthGrid], key: &str) -> Option<(usize, &'a MonthGrid)> {
-    let date = DateFormatSpec::ISO.parse(key).ok()?;
-    let index = grids.binary_search_by_key(&date, MonthGrid::month).ok()?;
-    Some((index, &grids[index]))
+    Some((part_key(store, mount, row)?, cell))
 }
 
 fn day_projection(

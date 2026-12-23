@@ -9,7 +9,8 @@ use smol_str::SmolStr;
 
 use crate::{
     CalendarKeyAction, CalendarSelection, CalendarSelectionMode, CalendarState, CalendarView, Date,
-    DateFormatSpec, DateValidationError, PickerEditKey, PickerUpdate, edit::PickerSession,
+    DateFormatSpec, DateRange, DateValidationError, PickerEditKey, PickerUpdate,
+    calendar::add_days, edit::PickerSession,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +18,52 @@ pub enum DatePickerValidation {
     #[default]
     Valid,
     Invalid(DateValidationError),
+}
+
+/// Civil-date shortcuts calculated from the host's injected current date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatePreset {
+    Today,
+    Last7Days,
+    Last30Days,
+    ThisQuarter,
+}
+
+impl DatePreset {
+    /// The trailing ranges include today. The quarter covers the full civil quarter.
+    pub fn selection(self, today: Date, mode: CalendarSelectionMode) -> Option<CalendarSelection> {
+        if mode == CalendarSelectionMode::Single {
+            return (self == Self::Today).then_some(CalendarSelection::Single(today));
+        }
+        let (start, end) = match self {
+            Self::Today => (today, today),
+            Self::Last7Days => (add_days(today, -6)?, today),
+            Self::Last30Days => (add_days(today, -29)?, today),
+            Self::ThisQuarter => {
+                let first = (today.month() - 1) / 3 * 3 + 1;
+                (
+                    Date::new(today.year(), first, 1).ok()?,
+                    Date::new(today.year(), first + 2, 1).ok()?.last_of_month(),
+                )
+            }
+        };
+        Some(CalendarSelection::Range(DateRange::new(start, end)))
+    }
+
+    pub(crate) fn activate(self, calendar: &mut CalendarState) -> CalendarKeyAction {
+        let options = calendar.options();
+        let Some(selection) = options
+            .today
+            .and_then(|today| self.selection(today, options.selection_mode))
+        else {
+            return CalendarKeyAction::Unchanged;
+        };
+        if !calendar.set_selection(selection) {
+            return CalendarKeyAction::Unchanged;
+        }
+        calendar.set_view(CalendarView::Day);
+        CalendarKeyAction::SelectionChanged(selection)
+    }
 }
 
 /// A single-use request to change the host-controlled popup's open state.
@@ -112,6 +159,7 @@ impl DatePickerState {
             if !self.focused {
                 self.cancel_composition();
             }
+            self.calendar.cancel_jump();
             self.calendar.hover_date(None);
         }
     }
@@ -331,6 +379,18 @@ impl DatePickerState {
 
     pub fn click_date(&mut self, date: Date) -> PickerUpdate<CalendarSelection> {
         self.apply_calendar(|calendar| calendar.click_date(date))
+    }
+
+    pub fn apply_preset(&mut self, preset: DatePreset) -> PickerUpdate<CalendarSelection> {
+        self.apply_calendar(|calendar| preset.activate(calendar))
+    }
+
+    pub(crate) fn preset_enabled(&self, preset: DatePreset) -> bool {
+        let options = self.calendar.options();
+        options
+            .today
+            .and_then(|today| preset.selection(today, options.selection_mode))
+            .is_some_and(|selection| self.validate(selection).is_ok())
     }
 
     pub fn hover_date(&mut self, date: Option<Date>) {

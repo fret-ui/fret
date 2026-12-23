@@ -14,9 +14,10 @@ The calendar data is a generated projection of the CLDR 48.0.0 tables in `fret-f
 
 ## Controllers
 
-- `CalendarState` projects a six-week or exact `MonthGrid`. `CalendarOptions` configures the week
-  start, date bounds, disabled dates, and single or range selection. `DateRange::new` orders its
-  two inclusive endpoints. `RejectCrossing` applies to range preview, endpoint eligibility, and
+- `CalendarState` projects one month by default. Set `CalendarOptions::number_of_months` to 2 for a
+  two-month page. Options also configure exact or six-week grids, the week start, date bounds,
+  disabled dates, and single or range selection. `DateRange::new` orders its two inclusive
+  endpoints. `DateConstraint::exclude_disabled` applies to range preview, endpoint eligibility, and
   selection. `DateFilter::Set` and `DateFilter::Interval` support long ranges without probing
   each day. `MonthGrid::active_date()` identifies the focused cell, including a pending range
   start. Enter and Space still validate the endpoint against the span limits. Page navigation
@@ -28,7 +29,10 @@ The calendar data is a generated projection of the CLDR 48.0.0 tables in `fret-f
   accepted value. An empty draft clears the selection. Range text uses `start – end`. Pasting
   accepts ISO dates, including signed six-digit years such as `-002024-03-10`.
   Use `close_popup()` for a trigger toggle or collapse that preserves the text draft.
-  Escape moves from year to month to day before canceling the edit.
+  Escape closes a month or year jump and returns focus to the heading. In the drill-down grid,
+  Escape moves from year to month to day before canceling the edit. `apply_preset()` uses the
+  same edit and validation path as calendar selection, with dates derived from injected `today`.
+  Trailing ranges include today. `ThisQuarter` covers the entire civil quarter.
 - `TimePickerState` exposes `TimeSegment` values in 12- or 24-hour mode. Minute and second steps
   carry into adjacent clock fields. Unbounded wrapping crosses midnight and bounded wrapping goes
   to the opposite limit. Slot intervals are anchored at midnight and suggestions honor the
@@ -63,16 +67,18 @@ finds the authored parts for one controller instance.
 
 | Tag | Parts |
 | --- | --- |
-| `calendar` | `grid` contains `week` rows and `day` cells. The official skin puts its weekday header row first inside `grid` and references it with `described_by`. Put optional `previous_month`, `next_month`, `previous_year`, `next_year`, and `drill_up` buttons beside the grid. |
+| `calendar` | `grid` contains `week` rows and `day` cells. Optional navigation parts are `previous_month`, `next_month`, `previous_year`, `next_year`, `drill_up`, `month_jump`, and `year_jump`. An embedded calendar can expose `preset_today`, `preset_last_7_days`, `preset_last_30_days`, and `preset_this_quarter` from the parent picker view. |
 | `date_picker` | `input` is a `text_input`. An optional `dialog` can contain a separate calendar component. An optional `trigger` opens the calendar. |
 | `date_field` | `year`, `month`, and `date_day` are required. An optional `error` part describes invalid input. |
 | `time_picker` | `hour` and `minute` are required. Add `second` or `meridiem` for the formats that display them. |
 | `date_time_picker` | Combines the date and time segments with calendar parts. `date_error` and `time_error` describe invalid input for their respective subfields. |
 
 Use the `publish_*` functions to populate caller-owned `PathId`s. A skin can consume the records
-through `extern readonly` declarations and lexical `let` bindings. Use each calendar row's `key`
-and each cell's ISO `date` as the matching `item_key`. The projected `column` is zero-based and
-preserves the position of a date next to empty boundary slots.
+through `extern readonly` declarations and lexical `let` bindings. The calendar record supplies
+`mode`, `visible_months`, and nested `months`. Its flat `rows` list covers the active day or period
+view for skins with one grid of rows. Use each row's opaque `key` and each cell's ISO `date` as
+`item_key`. The projected `column` is zero-based and preserves the position of a date next to
+empty boundary slots. Handwritten record declarations must match the projected fields and types.
 
 Gate an anchored `@portal` on the published open value to let Presence own exit and reopen. For
 host-managed layer dismissal, configure a `Layer` with `UiTree::open_presentation` and resolve its requests

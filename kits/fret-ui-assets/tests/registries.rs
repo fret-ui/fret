@@ -70,6 +70,8 @@ use fixtures::{keyed, mount_registry_fixture, tags};
 
 #[path = "pixel_goldens/cpu.rs"]
 mod cpu_goldens;
+#[path = "fixtures/date_range.rs"]
+mod date_range;
 #[path = "pixel_goldens/fixture.rs"]
 mod pixel_fixture;
 mod skins;

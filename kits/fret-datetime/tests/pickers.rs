@@ -5,10 +5,11 @@ use fret_core::{
     input::{KeyCode, NavDirection},
 };
 use fret_datetime::{
-    CalendarOptions, CalendarSelection, CalendarSelectionMode, CalendarState, Date, DateConstraint,
-    DateFilter, DateFormatSpec, DatePickerState, DatePickerValidation, DateRange,
-    DateTimeParseError, DateValidationError, HourCycle, PickerUpdate, Time, TimeFormatSpec,
-    TimePickerError, TimePickerOptions, TimePickerState, TimeSegment, TimeStepPolicy,
+    CalendarJump, CalendarKeyAction, CalendarOptions, CalendarSelection, CalendarSelectionMode,
+    CalendarState, CalendarView, Date, DateConstraint, DateFilter, DateFormatSpec, DatePickerState,
+    DatePickerValidation, DatePreset, DateRange, DateTimeParseError, DateValidationError,
+    HourCycle, PickerUpdate, Time, TimeFormatSpec, TimePickerError, TimePickerOptions,
+    TimePickerState, TimeSegment, TimeStepPolicy,
 };
 
 fn date(day: i8) -> Date {
@@ -27,6 +28,141 @@ fn date_picker() -> DatePickerState {
 
 fn phases<T: Copy>(update: PickerUpdate<T>) -> Vec<EditPhase> {
     update.edits().map(|edit| edit.phase).collect()
+}
+
+#[test]
+fn range_keyboard_crosses_leap_day_and_keeps_the_two_month_page() {
+    let start = date(28);
+    let leap_day = date(29);
+    let march = Date::new(2024, 3, 1).unwrap();
+    let mut calendar = CalendarState::new(
+        start,
+        CalendarOptions {
+            number_of_months: 2,
+            selection_mode: CalendarSelectionMode::Range,
+            ..Default::default()
+        },
+    );
+    let mods = Modifiers::default();
+    let next = KeyCode::Arrow(NavDirection::Right);
+    calendar.handle_key(&KeyCode::Enter, mods, false);
+    assert_eq!(
+        calendar.handle_key(&next, mods, false),
+        CalendarKeyAction::FocusMoved(leap_day)
+    );
+    assert_eq!(
+        calendar.handle_key(&next, mods, false),
+        CalendarKeyAction::FocusMoved(march)
+    );
+    assert_eq!(calendar.month(), start.first_of_month());
+    assert_eq!(
+        calendar.handle_key(&KeyCode::Enter, mods, false),
+        CalendarKeyAction::SelectionChanged(CalendarSelection::Range(DateRange::new(start, march)))
+    );
+    calendar.handle_key(&KeyCode::Enter, mods, false);
+    calendar.handle_key(&KeyCode::Enter, mods, false);
+    assert_eq!(
+        calendar.selection(),
+        CalendarSelection::Range(DateRange::new(march, march))
+    );
+}
+
+#[test]
+fn calendar_month_and_year_jumps_preserve_the_pending_range() {
+    let leap_day = date(29);
+    let mut calendar = CalendarState::new(
+        leap_day,
+        CalendarOptions {
+            number_of_months: 2,
+            selection_mode: CalendarSelectionMode::Range,
+            ..Default::default()
+        },
+    );
+    let selection = CalendarSelection::RangePending(leap_day);
+    assert!(calendar.set_selection(selection));
+    let march = Date::new(2024, 3, 15).unwrap();
+    calendar.focus_date(march);
+    let mods = Modifiers::default();
+    assert_eq!(
+        calendar.toggle_jump(CalendarJump::Month),
+        CalendarKeyAction::ViewChanged(CalendarView::Month)
+    );
+    calendar.handle_key(&KeyCode::Arrow(NavDirection::Right), mods, false);
+    assert_eq!(
+        calendar.handle_key(&KeyCode::Escape, mods, false),
+        CalendarKeyAction::ViewChanged(CalendarView::Day)
+    );
+    assert_eq!(calendar.focused_date(), march);
+    assert_eq!(calendar.month(), leap_day.first_of_month());
+    assert_eq!(calendar.selection(), selection);
+
+    calendar.focus_date(leap_day);
+    calendar.toggle_jump(CalendarJump::Year);
+    calendar.handle_key(&KeyCode::Arrow(NavDirection::Right), mods, false);
+    assert_eq!(
+        calendar.handle_key(&KeyCode::Enter, mods, false),
+        CalendarKeyAction::ViewChanged(CalendarView::Day)
+    );
+    assert_eq!(calendar.focused_date(), Date::new(2025, 2, 28).unwrap());
+    assert_eq!(calendar.selection(), selection);
+}
+
+#[test]
+fn date_picker_presets_use_injected_today_and_the_normal_edit_path() {
+    let initial = Date::new(2021, 10, 1).unwrap();
+    let today = Date::new(2024, 3, 2).unwrap();
+    let calendar = CalendarState::new(
+        initial,
+        CalendarOptions {
+            selection_mode: CalendarSelectionMode::Range,
+            ..Default::default()
+        },
+    );
+    let mut picker = DatePickerState::new(calendar, DateFormatSpec::ISO);
+    picker.open_calendar();
+    assert!(phases(picker.apply_preset(DatePreset::Last7Days)).is_empty());
+    assert_eq!(picker.value(), CalendarSelection::Empty);
+    picker.set_today(Some(today));
+    for (preset, start, end) in [
+        (DatePreset::Today, today, today),
+        (DatePreset::Last7Days, date(25), today),
+        (DatePreset::Last30Days, date(2), today),
+        (
+            DatePreset::ThisQuarter,
+            Date::new(2024, 1, 1).unwrap(),
+            Date::new(2024, 3, 31).unwrap(),
+        ),
+    ] {
+        picker.open_calendar();
+        assert_eq!(
+            phases(picker.apply_preset(preset)),
+            [EditPhase::Begin, EditPhase::Commit]
+        );
+        assert_eq!(
+            picker.value(),
+            CalendarSelection::Range(DateRange::new(start, end))
+        );
+        assert!(!picker.is_open());
+    }
+
+    let constrained = CalendarState::new(
+        today,
+        CalendarOptions {
+            today: Some(today),
+            selection_mode: CalendarSelectionMode::Range,
+            constraint: DateConstraint {
+                exclude_disabled: true,
+                filter: Some(DateFilter::Set([date(29)].into())),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let mut picker = DatePickerState::new(constrained, DateFormatSpec::ISO);
+    picker.open_calendar();
+    assert!(phases(picker.apply_preset(DatePreset::Last7Days)).is_empty());
+    assert_eq!(picker.value(), CalendarSelection::Empty);
+    assert!(picker.is_open());
 }
 
 #[test]

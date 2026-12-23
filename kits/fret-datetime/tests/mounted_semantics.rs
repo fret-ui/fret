@@ -38,11 +38,23 @@ struct Day {
     in_current_month: Bool; is_today: Bool; is_disabled: Bool; is_selected: Bool;
     is_range_start: Bool; is_range_end: Bool; is_in_range: Bool;
     is_in_preview_range: Bool; is_focused: Bool;
+    joins_before: Bool; joins_after: Bool;
 }
 struct Week { key: String; cells: List<Day> }
 struct Weekday { short: String; full: String }
-struct CalendarView { month: String; label: String; weekdays: List<Weekday>; rows: List<Week> }
-struct DateView { open: Bool; draft: String; invalid: Bool; error: String?; value: String? }
+struct CalendarMonthView { month: String; label: String; rows: List<Week> }
+struct CalendarView {
+    month: String; label: String; weekdays: List<Weekday>; rows: List<Week>;
+    mode: String; jump: String?; visible_months: Int; month_name: String; year: String;
+    months: List<CalendarMonthView>;
+}
+struct PresetView {
+    preset_today: Bool; preset_last_7_days: Bool; preset_last_30_days: Bool; preset_this_quarter: Bool;
+}
+struct DateView {
+    open: Bool; draft: String; invalid: Bool; error: String?; value: String?;
+    presets: PresetView?; range_presets: Bool;
+}
 struct Segment { key: String; text: String; value: Int; min: Int; max: Int; step: Int; active: Bool }
 struct Slot { time: String; label: String }
 struct TimeView { value: String; text: String; segments: List<Segment>; slots: List<Slot>; invalid: Bool = false }
@@ -329,6 +341,104 @@ fn calendar_publication_stays_bounded_across_civil_endpoints() {
         assert_ne!(calendar.month(), previous_start);
         assert_eq!(calendar.month_grids().len(), MONTHS);
     }
+}
+
+#[test]
+fn calendar_publication_and_semantics_share_the_same_typed_rows() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let checks = Arc::new(AtomicUsize::new(0));
+    let start = date(29);
+    let mut calendar = CalendarState::new(
+        start,
+        CalendarOptions {
+            number_of_months: 2,
+            constraint: DateConstraint {
+                min_date: Some(start.first_of_month()),
+                max_date: Some(Date::new(2024, 3, 31).unwrap()),
+                filter: Some(DateFilter::Predicate(Arc::new({
+                    let checks = checks.clone();
+                    move |_| {
+                        checks.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }
+                }))),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let labels = CalendarLocaleLabels::default();
+    let mut store = DataStore::new();
+    let path = store.path("datetime.calendar");
+    assert!(publish_calendar(&mut store, path, &calendar, &labels));
+    let published_checks = checks.load(Ordering::Relaxed);
+    assert!(published_checks > 0);
+
+    let mut ui = FretTester::mount_with_store(
+        fret_data::blueprint::parse_blueprint_with_tags(SKIN, DATETIME_TAGS).unwrap(),
+        "CalendarSkin",
+        (400.0, 700.0),
+        DATETIME_TAGS,
+        store,
+    )
+    .unwrap();
+    let binding = ui
+        .with_mount(|tree, _, _, mount| {
+            let root = mount
+                .live_nodes()
+                .find(|&node| mount.tag(node) == Some("calendar"))
+                .unwrap();
+            DateTimeMount::bind(tree, mount, root).unwrap()
+        })
+        .unwrap();
+    let grid = binding.parts().part(PartId("grid")).unwrap();
+    let project = |ui: &mut FretTester, calendar: &CalendarState| {
+        ui.with_mount(|tree, store, _, mounted| {
+            assert!(binding.project_calendar(tree, store, mounted, calendar, &labels));
+        })
+        .unwrap();
+        let active = ui
+            .tree
+            .semantic_node(grid)
+            .unwrap()
+            .active_descendant
+            .unwrap();
+        ui.tree.semantic_node(active).unwrap()
+    };
+    let focused = project(&mut ui, &calendar);
+    assert_eq!(focused.label, Some(labels.date_label(start)));
+    assert_eq!(checks.load(Ordering::Relaxed), published_checks);
+
+    let view = ui.store.get(path).unwrap().as_object().unwrap();
+    assert_eq!(view["mode"].as_str(), Some("day"));
+    let months = view["months"].as_list().unwrap();
+    assert_eq!(months.len(), 2);
+    let nested_rows: Vec<_> = months
+        .iter()
+        .flat_map(|month| month.as_object().unwrap()["rows"].as_list().unwrap())
+        .collect();
+    assert!(nested_rows.into_iter().eq(view["rows"].as_list().unwrap()));
+    assert!(view["rows"].as_list().unwrap().iter().all(|row| {
+        !row.as_object().unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .contains('|')
+    }));
+
+    calendar.set_today(Some(start));
+    assert!(publish_calendar(&mut ui.store, path, &calendar, &labels));
+    let updated_checks = checks.load(Ordering::Relaxed);
+    assert!(updated_checks > published_checks);
+    let focused = project(&mut ui, &calendar);
+    assert_eq!(
+        focused.properties.unwrap().current,
+        Some(fret_core::semantics::AriaCurrent::Date)
+    );
+    assert_eq!(checks.load(Ordering::Relaxed), updated_checks);
 }
 
 #[test]

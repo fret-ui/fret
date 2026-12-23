@@ -1,13 +1,21 @@
 //! Gregorian month projection and selection over injected civil dates.
 
-use std::{collections::BTreeSet, fmt, iter::successors, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fmt,
+    iter::successors,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use fret_core::{
     Modifiers, TransactionId,
     input::{KeyCode, NavDirection},
 };
 
-use crate::{CalendarLocaleLabels, Date, DateTimeParseError, Weekday};
+use crate::{
+    CalendarLocaleLabels, Date, DateTimeParseError, Weekday, calendar_snapshot::CalendarSnapshot,
+};
 use thiserror::Error;
 
 const COLUMNS: usize = 7;
@@ -239,6 +247,28 @@ impl CalendarView {
     }
 }
 
+/// A calendar heading dropdown that jumps directly to days in the chosen period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarJump {
+    Month,
+    Year,
+}
+
+impl CalendarJump {
+    const fn view(self) -> CalendarView {
+        match self {
+            Self::Month => CalendarView::Month,
+            Self::Year => CalendarView::Year,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct JumpSession {
+    kind: CalendarJump,
+    origin: Date,
+}
+
 #[derive(Debug, Clone)]
 pub struct CalendarOptions {
     pub week_start: WeekStart,
@@ -334,11 +364,6 @@ impl MonthGrid {
             .find(|cell| cell.is_focused && !cell.is_disabled)
             .map(|cell| cell.date)
     }
-
-    pub(crate) fn cell_at_date(&self, date: Date) -> Option<(usize, &CalendarCell)> {
-        let index = usize::try_from(grid_index(self.month, self.week_start, date)).ok()?;
-        Some((index, self.cells().get(index)?.as_ref()?))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,9 +383,11 @@ pub struct CalendarState {
     view: CalendarView,
     selection: CalendarSelection,
     preview: Option<DateRange>,
+    jump: Option<JumpSession>,
     keyboard_reveal: Option<TransactionId>,
     // Contiguous dates already checked for the current range anchor.
     clear_range: Option<DateRange>,
+    snapshot: OnceLock<CalendarSnapshot>,
 }
 
 impl CalendarState {
@@ -375,8 +402,10 @@ impl CalendarState {
             view: CalendarView::Day,
             selection: CalendarSelection::Empty,
             preview: None,
+            jump: None,
             keyboard_reveal: None,
             clear_range: None,
+            snapshot: OnceLock::new(),
         };
         state.month = state.clamp_viewport(state.month);
         state.focused = state
@@ -403,7 +432,10 @@ impl CalendarState {
     }
 
     pub fn set_today(&mut self, today: Option<Date>) {
-        self.options.today = today;
+        if self.options.today != today {
+            self.options.today = today;
+            self.snapshot.take();
+        }
     }
 
     pub fn set_selection(&mut self, selection: CalendarSelection) -> bool {
@@ -434,6 +466,7 @@ impl CalendarState {
     }
 
     pub(crate) fn replace_selection(&mut self, selection: CalendarSelection) {
+        self.snapshot.take();
         self.selection = selection;
         self.preview = None;
         self.clear_range = self
@@ -443,6 +476,10 @@ impl CalendarState {
 
     pub(crate) fn keyboard_reveal(&self) -> Option<TransactionId> {
         self.keyboard_reveal
+    }
+
+    pub(crate) fn snapshot(&self) -> &CalendarSnapshot {
+        self.snapshot.get_or_init(|| CalendarSnapshot::new(self))
     }
 
     pub fn month_grids(&self) -> impl ExactSizeIterator<Item = MonthGrid> + '_ {
@@ -652,7 +689,7 @@ impl CalendarState {
     }
 
     pub fn hover_date(&mut self, date: Option<Date>) {
-        self.preview = match (self.selection, date) {
+        let preview = match (self.selection, date) {
             (CalendarSelection::RangePending(start), Some(end)) if self.allows_endpoint(end) => {
                 if let Some(clear) = &mut self.clear_range {
                     *clear = DateRange::new(clear.start().min(end), clear.end().max(end));
@@ -661,6 +698,10 @@ impl CalendarState {
             }
             _ => None,
         };
+        if self.preview != preview {
+            self.preview = preview;
+            self.snapshot.take();
+        }
     }
 
     pub fn click_date(&mut self, date: Date) -> CalendarKeyAction {
@@ -684,11 +725,7 @@ impl CalendarState {
         self.month = month;
         self.focused = date;
         self.keyboard_reveal = None;
-        self.selection = selection;
-        self.preview = None;
-        self.clear_range = self
-            .crossing_anchor()
-            .map(|anchor| DateRange::new(anchor, anchor));
+        self.replace_selection(selection);
         CalendarKeyAction::SelectionChanged(selection)
     }
 
@@ -770,13 +807,44 @@ impl CalendarState {
         if self.view == view {
             return CalendarKeyAction::Unchanged;
         }
+        self.snapshot.take();
         self.view = view;
+        self.jump = None;
         self.keyboard_reveal = None;
         self.preview = None;
         if view == CalendarView::Day {
             self.month = self.viewport_for(self.focused);
         }
         CalendarKeyAction::ViewChanged(view)
+    }
+
+    pub fn jump(&self) -> Option<CalendarJump> {
+        self.jump.map(|jump| jump.kind)
+    }
+
+    pub fn toggle_jump(&mut self, kind: CalendarJump) -> CalendarKeyAction {
+        if self.jump() == Some(kind) {
+            return self.cancel_jump();
+        }
+        let origin = self.jump.map_or(self.focused, |jump| jump.origin);
+        // The headings describe the leading month even when the day cursor is in a later pane.
+        let day = origin.day().min(self.month.days_in_month());
+        self.focused = self.month.with().day(day).build().unwrap_or(self.month);
+        self.set_view(kind.view());
+        self.jump = Some(JumpSession { kind, origin });
+        self.snapshot.take();
+        CalendarKeyAction::ViewChanged(self.view)
+    }
+
+    pub(crate) fn cancel_jump(&mut self) -> CalendarKeyAction {
+        let Some(jump) = self.jump else {
+            return CalendarKeyAction::Unchanged;
+        };
+        let month = self.month;
+        self.focused = jump.origin;
+        let action = self.set_view(CalendarView::Day);
+        self.month = month;
+        action
     }
 
     /// Opens the next broader grid. Enter or a period click drills back down.
@@ -865,6 +933,10 @@ impl CalendarState {
             return CalendarKeyAction::Unchanged;
         };
         self.focused = focus;
+        if self.jump.is_some() {
+            self.month = self.clamp_viewport(focus.first_of_month());
+            return self.set_view(CalendarView::Day);
+        }
         self.set_view(next)
     }
 
@@ -991,6 +1063,7 @@ impl CalendarState {
         };
         let columns = self.view.columns() as i32;
         let step = match key {
+            KeyCode::Escape if self.jump.is_some() => return self.cancel_jump(),
             KeyCode::Escape => {
                 return self.set_view(if self.view == CalendarView::Year {
                     CalendarView::Month
@@ -1145,6 +1218,7 @@ impl CalendarState {
         self.month = month;
         self.focused = date;
         self.keyboard_reveal = None;
+        self.snapshot.take();
         CalendarKeyAction::FocusMoved(date)
     }
 
@@ -1171,7 +1245,7 @@ fn grid_index(month: Date, week_start: WeekStart, date: Date) -> i64 {
     days + i64::from(week_start.column(month))
 }
 
-fn add_days(date: Date, days: i32) -> Option<Date> {
+pub(crate) fn add_days(date: Date, days: i32) -> Option<Date> {
     let duration = Duration::from_secs(u64::from(days.unsigned_abs()) * SECONDS_PER_DAY);
     if days < 0 {
         date.checked_sub(duration).ok()
@@ -1188,6 +1262,6 @@ fn add_months(date: Date, day: i8, months: i32) -> Option<Date> {
     Date::new(year, month, day.min(first.days_in_month())).ok()
 }
 
-fn month_number(date: Date) -> i32 {
+pub(crate) fn month_number(date: Date) -> i32 {
     i32::from(date.year()) * 12 + i32::from(date.month()) - 1
 }

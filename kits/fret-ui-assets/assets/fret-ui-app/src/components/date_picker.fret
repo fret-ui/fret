@@ -9,7 +9,13 @@ import { AppControl } from "./button.fret"
 
 import { FieldSkin } from "./field.fret"
 
-import { Calendar, CalendarView } from "./calendar.fret"
+import {
+    Calendar,
+    CalendarView,
+    DatePickerPresetsView,
+    calendar_page_width,
+    calendar_presets_extent,
+} from "./calendar.fret"
 
 import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
@@ -18,7 +24,9 @@ export struct DatePickerView {
     draft: String,
     invalid: Bool,
     error: String?,
-    value: String?
+    value: String?,
+    presets: DatePickerPresetsView? = null,
+    range_presets: Bool = false,
 }
 
 export component DatePicker(
@@ -32,7 +40,15 @@ export component DatePicker(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DatePicker {
     event dismiss()
-    col &host(w: clamp(0dp, 100%, 352dp), gap: $AppTokens.space.xs, ...root, disabled: disabled)
+    let preset_width = view.presets != null ? calendar_presets_extent() : 0dp
+    let popup_inset = $AppTokens.space.sm + 3px
+    let popup_width = calendar_page_width(calendar_view.visible_months) + preset_width + 2 * popup_inset
+    col &host(
+        w: clamp(0dp, max(352dp, 22rem), 100%),
+        gap: $AppTokens.space.xs,
+        ...root,
+        disabled: disabled,
+    )
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         text &field_label(label, font_weight: 500, selectable: false)
@@ -72,11 +88,12 @@ export component DatePicker(
         grid(
             cols: [1fr],
             rows: [1fr],
-            w: clamp(0dp, 352dp, 100vw),
+            w: clamp(0dp, popup_width, 100vw - 16dp),
             skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            pad: $AppTokens.space.sm,
             open: view.open && !disabled,
             layer: .popover,
-            dismiss_on_escape: len(calendar_view.weekdays) > 0,
+            dismiss_on_escape: calendar_view.mode == "day",
             a11y_label: dialog_label,
         )
             as export part dialog: Skin<Paint, Typography>
@@ -91,16 +108,23 @@ export component DatePicker(
             on dismiss => emit self::dismiss()
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, 1fr, 420dp),
+                h: clamp(0dp, .fit, 920dp),
+                pad: 2px,
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,
             ) {
+                when 100vh < 944dp { h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)) }
                 row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
                     as export part presets: Skin<Paint> {
                     slot presets
                 }
-                Calendar(view: calendar_view, embedded: true)
+                Calendar(
+                    view: calendar_view,
+                    embedded: true,
+                    quick_presets: view.presets,
+                    range_presets: view.range_presets,
+                )
                 row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
                     as export part footer: Skin<Paint> {
                     slot footer

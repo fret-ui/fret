@@ -265,8 +265,9 @@ fn official_calendar_projects_keyed_days_and_mirrors_navigation() {
         let accessible_grid = live.node(grid).unwrap();
         assert_eq!(accessible_grid.role(), Role::Grid);
         assert_eq!(accessible_grid.data().column_count(), Some(7));
-        assert_eq!(accessible_grid.children().count(), 7);
-        let header_row = accessible_grid.children().next().unwrap();
+        let month = accessible_grid.children().next().unwrap();
+        assert_eq!(month.children().count(), 7);
+        let header_row = month.children().next().unwrap();
         assert!(
             header_row
                 .children()
@@ -282,21 +283,29 @@ fn official_calendar_projects_keyed_days_and_mirrors_navigation() {
         {
             let day = super::common::unique(&ui, Finder::Label("Wednesday, February 14, 2024"));
             let mark = ui.tree.find_by_key(day, "today_mark").unwrap();
-            let ink = ui.tree.style(mark).unwrap().background;
-            assert!(color_contrast(ink, ui.tree.style(day).unwrap().background) >= 3.0);
+            let cap = ui.tree.find_by_key(day, "calendar_cap").unwrap();
+            let label = ui
+                .tree
+                .children(day)
+                .iter()
+                .copied()
+                .find(|&node| ui.tree.text_content(node).is_some())
+                .unwrap();
+            let ink = ui.tree.style(label).unwrap().text_color;
+            assert_eq!(ui.tree.style(mark).unwrap().background, ink);
             assert!(ui.tree.is_painted(mark));
-            let style = ui.tree.style(day).unwrap();
+            let style = ui.tree.style(cap).unwrap();
             let ring = style.decoration.unwrap();
             let contrast = |ink| color_contrast(ink, style.background);
             assert!(ring.ring_width >= 2.0 && ring.ring_color.a == 1.0);
             assert!(contrast(ring.ring_color) >= 3.0);
-            assert!(contrast(style.text_color) >= 4.5);
+            assert!(contrast(ink) >= if theme == "high-contrast" { 7.0 } else { 4.5 });
         }
-        let row = accessible_grid.children().next().unwrap();
+        let row = month.children().next().unwrap();
         let first = row.children().next().unwrap().bounding_box().unwrap();
         let last = row.children().next_back().unwrap().bounding_box().unwrap();
         assert_eq!(first.x0 > last.x0, rtl);
-        let disabled = accessible_grid
+        let disabled = month
             .children()
             .flat_map(|row| row.children())
             .find(|day| day.is_disabled())
@@ -376,7 +385,16 @@ fn official_calendar_renders_exact_rows_and_range_preview() {
     project_calendar(&mut ui, &calendar, &state, &labels);
     let mut live = LiveAccess::new(&mut ui);
     let grid = part(&calendar, "grid");
-    assert_eq!(live.node(grid).unwrap().children().count(), 6);
+    assert_eq!(
+        live.node(grid)
+            .unwrap()
+            .children()
+            .next()
+            .unwrap()
+            .children()
+            .count(),
+        6
+    );
     assert!(live.node(grid).unwrap().data().is_multiselectable());
     assert_eq!(
         calendar
@@ -400,6 +418,9 @@ fn official_calendar_renders_exact_rows_and_range_preview() {
     let grid = live.node(grid).unwrap();
     assert_eq!(
         grid.children()
+            .next()
+            .unwrap()
+            .children()
             .flat_map(|row| row.children())
             .filter(|day| day.is_selected() == Some(true))
             .count(),
@@ -1285,11 +1306,17 @@ fn active_segments_and_range_interiors_contrast_against_their_own_surfaces() {
             project_calendar(&mut ui, &calendar, &state, &labels);
             ui.settle(FRAME, 60).unwrap();
             let day = super::common::unique(&ui, Finder::Label("Monday, February 12, 2024"));
-            let mark = ui.tree.find_by_key(day, "range_mark").unwrap();
-            assert!(ui.tree.is_painted(mark));
+            let label = ui
+                .tree
+                .children(day)
+                .iter()
+                .copied()
+                .find(|&node| ui.tree.text_content(node).is_some())
+                .unwrap();
+            assert!(ui.tree.is_painted(label));
             assert!(
                 color_contrast(
-                    ui.tree.style(mark).unwrap().background,
+                    ui.tree.style(label).unwrap().text_color,
                     ui.tree.style(day).unwrap().background
                 ) >= 3.
             );
