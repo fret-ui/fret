@@ -1072,7 +1072,7 @@ FRET_SCRIM_TAGS = FRET_SHELL_TAGS | {"stack", "grid", "grid_lanes", "flow"} | FR
 # across the registry so moving a component between modules preserves the check.
 EXISTING_REGISTRY_SHELLS = {
     ("fret-ui-app", "Combobox", "button", "retry"),
-    ("fret-ui-app", "CommandRow", "row", "option"),
+    ("fret-ui-app", "CommandOption", "row", "option"),
     ("fret-ui-app", "DataTable", "button", "column"),
     ("fret-ui-app", "DialogActions", "button", "close"),
     ("fret-ui-app", "DialogPanel", "button", "close"),
@@ -1082,7 +1082,7 @@ EXISTING_REGISTRY_SHELLS = {
     ("fret-ui-app", "TableRow", "row", "row"),
     ("fret-ui-studio", "AssetPickerRow", "row", "item"),
     ("fret-ui-studio", "AssetTile", "col", "option"),
-    ("fret-ui-studio", "CommandOptionRow", "row", "option"),
+    ("fret-ui-studio", "CommandOption", "row", "option"),
     ("fret-ui-studio", "OutlinerPoolActionButton", "button", "accessory"),
     ("fret-ui-studio", "PickerButton", "button", "action"),
     ("fret-ui-studio", "ProfilerFlameGraph", "button", "span"),

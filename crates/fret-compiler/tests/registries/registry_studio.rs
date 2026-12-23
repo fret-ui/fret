@@ -87,7 +87,7 @@ import { GalleryTint } from "@fret_ui/studio/gallery"
 import {
     AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
-    CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandPalette, ContextMenu,
+    CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
     CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
     IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
@@ -140,6 +140,8 @@ export component RegistryStudio() {
                     { id: 3u64, label: "Orthographic", kind: .Radio, group: "projection", checked: false },
                 ] })
                 CommandPalette(commands: [{ id: 1u64, label: "Frame selection", shortcut: "F" }], query <=> search)
+                CommandGroup(heading: "Actions") { CommandOption(command: { id: 1u64, label: "Frame selection", shortcut: "F" }) }
+                CommandSeparator()
             }
             SplitPanel(w: 1fr, h: 320dp, value <=> split) {
                 override part handle { bg: $StudioTokens.border.control }

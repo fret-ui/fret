@@ -12,11 +12,11 @@ use std::time::Duration;
 use fret_core::{
     ChangeReason, ChangeSource, EventKind, InputEvent, NodeId, OccupantId, PointerButton,
     PointerId, PseudoState as P, SeatId, UiTree,
-    behaviors::{Interaction, LayerKind, Placement, PlacementAlign, PlacementSide, SpringState},
+    behaviors::{DragSpring, Interaction, LayerKind, Placement, PlacementAlign, PlacementSide},
     semantics::{SemanticsFlags as Flags, SemanticsRole as Role},
 };
 use fret_data::{
-    DataStore, SandboxTags, UiValue,
+    DataStore, SandboxTags, UiValue, ValueKind,
     schema::{PartRole, PropSpec, PropType, PropertyCoercion, PropertyCoercionSpec},
 };
 use fret_render::Color;
@@ -39,7 +39,7 @@ pub(super) use dismissal::{
 use dismissal::{LayerDismiss, LayerWrite, PendingClosePayload, top_modal};
 use hover::{Hover, PATIENT_CLICK, Truncation, WARM_GRACE, hover_focus, opposite};
 use presentation::layer_live;
-pub(super) use swipe::{Swipe, SwipeDirection, cancel_swipe, route_swipe};
+pub(super) use swipe::{Swipe, SwipeDirection, SwipeRelease, cancel_swipe, route_swipe};
 
 const SAFE_ACTION: PartId = PartId("safe_action");
 const CLOSE: PartId = PartId("close");
@@ -59,6 +59,7 @@ const ATTRS: &[&str] = &[
     "data-swiping",
     "data-swipe-offset",
     "data-swipe-recovering",
+    "data-snap-point",
     "data-anchor-hidden",
     "data-instant",
 ];
@@ -84,6 +85,8 @@ const PROPERTIES: &[PropSpec] = &[
     PropSpec::new("only-when-truncated", PropType::Bool),
     PropSpec::new("swipe-threshold", PropType::Scalar),
     PropSpec::new("swipe", PropType::Bool),
+    PropSpec::new("snap-points", PropType::Value(ValueKind::List)),
+    PropSpec::new("default-snap-point", PropType::Scalar),
     PropSpec::new("delegate-open", PropType::Bool),
     PropSpec::new("delegate-close", PropType::Bool),
     PropSpec::new("delegate-dismiss", PropType::Bool),
@@ -241,7 +244,7 @@ pub(crate) const SHEET: ControlSpec = overlay_spec(
         BUTTON,
         DISMISS,
         DIALOG_CONTENT,
-        project(Some(HANDLE), Role::Box, P::empty(), ATTRS),
+        project(Some(HANDLE), Role::Box, P::DRAGGING, ATTRS),
     ],
 );
 pub(crate) const DRAWER: ControlSpec = ControlSpec {
@@ -289,6 +292,64 @@ pub(crate) const HOVER_CARD: ControlSpec = ControlSpec {
     )
 };
 
+const MAX_SNAP_POINTS: usize = 32;
+
+#[derive(Debug)]
+struct SnapPoints {
+    fractions: SmallVec<[f32; 4]>,
+    active: f32,
+    extent: Option<f32>,
+}
+
+impl SnapPoints {
+    fn configure(
+        previous: Option<&Self>,
+        prop: &TypedProps<impl Fn(&str) -> UiValue>,
+    ) -> Option<Self> {
+        let value = prop.raw("snap-points");
+        let mut fractions: SmallVec<[f32; 4]> = value
+            .as_list()?
+            .iter()
+            .take(MAX_SNAP_POINTS)
+            .filter_map(|value| {
+                let fraction = scalar(value)?;
+                let narrowed = fraction as f32;
+                (narrowed > 0.0 && fraction <= 1.0).then_some(narrowed)
+            })
+            .collect();
+        fractions.sort_unstable_by(f32::total_cmp);
+        fractions.dedup();
+        let requested = previous
+            .map(|points| points.active)
+            .or_else(|| prop.f32("default-snap-point"))
+            .filter(|fraction| *fraction > 0.0 && *fraction <= 1.0)
+            .or_else(|| fractions.last().copied())?;
+        let active = Self::nearest(&fractions, requested)?;
+        Some(Self {
+            fractions,
+            active,
+            extent: previous.and_then(|points| points.extent),
+        })
+    }
+
+    fn nearest(fractions: &[f32], opening: f32) -> Option<f32> {
+        fractions
+            .iter()
+            .copied()
+            .min_by(|a, b| (opening - a).abs().total_cmp(&(opening - b).abs()))
+    }
+
+    fn limits(&self) -> (f32, f32) {
+        let min = self.fractions.first().copied().unwrap_or(1.0);
+        let max = self.fractions.last().copied().unwrap_or(1.0);
+        (min, max)
+    }
+
+    fn resting_offset(&self, side: PlacementSide) -> f32 {
+        (1.0 - self.active) * self.extent.unwrap_or(0.0) * SwipeDirection::from(side).sign()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Layers {
     scrim: Color,
@@ -330,10 +391,12 @@ pub(crate) struct Layers {
     hover: Hover,
     swipe_threshold: f32,
     swipe_enabled: bool,
-    release: Option<Swipe>,
+    edge_viewport: Option<[f32; 2]>,
+    snap_points: Option<Box<SnapPoints>>,
+    release: Option<SwipeRelease>,
     swipe: Option<Swipe>,
     touch_target: Option<NodeId>,
-    recovery: Option<SpringState>,
+    recovery: Option<DragSpring>,
 }
 
 impl Layers {
@@ -378,6 +441,8 @@ impl Layers {
             hover: Hover::default(),
             swipe_threshold: 48.0,
             swipe_enabled: false,
+            edge_viewport: None,
+            snap_points: None,
             release: None,
             swipe: None,
             touch_target: None,
@@ -440,6 +505,10 @@ impl Layers {
         self.warm_group = prop.smol_str("warm-group").unwrap_or_default();
         self.swipe_threshold = prop.nonnegative_pixels("swipe-threshold", 48.0).max(1.0);
         self.swipe_enabled = self.at_edge() && prop.bool("swipe", self.kind == ControlKind::Drawer);
+        if self.at_edge() {
+            self.snap_points =
+                SnapPoints::configure(self.snap_points.as_deref(), &prop).map(Box::new);
+        }
     }
 
     pub fn default_value(&self) -> UiValue {
@@ -467,11 +536,13 @@ impl BaseRuntime {
             return;
         };
         let surface = self.floating.surface(tree, control.root, layers.content);
-        if let Some(spring) = &mut layers.recovery {
-            spring.advance(elapsed.as_secs_f32(), 0.32, 1.0);
-            if tree.reduced_motion() || spring.pos.abs() < 0.1 && spring.vel.abs() < 0.5 {
-                layers.recovery = None;
-            }
+        if let Some(spring) = &mut layers.recovery
+            && (tree.reduced_motion()
+                || spring.advance(elapsed.as_secs_f32())
+                || (spring.position() - spring.target()).abs() < 0.1
+                    && spring.velocity().abs() < 0.5)
+        {
+            layers.recovery = None;
         }
         if layers.hover_kind() {
             if layers.kind == ControlKind::Tooltip {

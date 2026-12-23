@@ -47,6 +47,14 @@ impl Layers {
     pub fn project(&self, projector: &ControlProjector, tree: &mut UiTree, control: &ControlState) {
         let writable = control.writable();
         let presented = self.content.is_some_and(|node| layer_live(tree, node));
+        let dragging = self.swipe.is_some_and(|swipe| swipe.claimed);
+        let swipe_offset = self
+            .swipe_offset()
+            .map(|offset| smol_str::format_smolstr!("{offset}"));
+        let snap_point = self
+            .snap_points
+            .as_ref()
+            .map(|points| smol_str::format_smolstr!("{}", points.active));
         if self.kind == ControlKind::Tooltip
             && let Some(content) = self.content
         {
@@ -91,11 +99,14 @@ impl Layers {
                     },
                 );
             }
-            if self.swipe.is_some_and(|swipe| swipe.claimed) {
+            if dragging {
                 projection.attr("data-swiping", "true");
             }
-            if let Some(offset) = self.swipe_offset() {
-                projection.attr("data-swipe-offset", offset.to_string());
+            if let Some(offset) = &swipe_offset {
+                projection.attr("data-swipe-offset", offset.clone());
+            }
+            if let Some(point) = &snap_point {
+                projection.attr("data-snap-point", point.clone());
             }
             if self.recovery.is_some() {
                 projection.attr("data-swipe-recovering", "true");
@@ -106,6 +117,9 @@ impl Layers {
         for binding in &control.parts {
             let part = binding.owner.part;
             let mut next = projection();
+            if part == HANDLE {
+                next.pseudo.set(P::DRAGGING, dragging);
+            }
             if part == CONTENT && self.requested_open && self.hover.warm_open {
                 next.attr("data-instant", "group");
             }

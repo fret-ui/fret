@@ -35,10 +35,12 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Start || (edge == .Left && !.rtl) || (edge == .Right && .rtl) {
         radius_top_start: 0dp
         radius_bottom_start: 0dp
+        border_end_color: $AppTokens.border.default
     }
     when edge == .End || (edge == .Right && !.rtl) || (edge == .Left && .rtl) {
         radius_top_end: 0dp
         radius_bottom_end: 0dp
+        border_start_color: $AppTokens.border.default
     }
     when edge == .Left || (edge == .Start && !.rtl) || (edge == .End && .rtl) {
         @animation(
@@ -75,6 +77,7 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Top {
         radius_top_start: 0dp
         radius_top_end: 0dp
+        border_bottom_color: $AppTokens.border.default
         @animation(
             frames: top_enter,
             duration: $AppTokens.motion.edge_enter,
@@ -93,6 +96,7 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Bottom {
         radius_bottom_start: 0dp
         radius_bottom_end: 0dp
+        border_top_color: $AppTokens.border.default
         @animation(
             frames: bottom_enter,
             duration: $AppTokens.motion.edge_enter,
@@ -121,14 +125,24 @@ fn physical_side(edge: OverlayEdge, rtl: Bool) -> String {
     }
 }
 
+skin EdgeHandleSkin {
+    cursor: .grab
+    radius: $AppTokens.radius.sm
+    when .hover { bg: $AppTokens.surface.hover }
+    when .dragging {
+        bg: $AppTokens.surface.pressed
+        cursor: .grabbing
+    }
+}
+
 component EdgeHandle(vertical: Bool) {
-    frame(w: vertical ? 24dp : 100%, h: vertical ? 100% : 24dp, hit: .opaque)
+    frame(w: vertical ? 24dp : 100%, h: vertical ? 100% : 24dp, skin: EdgeHandleSkin, hit: .opaque)
         as export part handle: Skin<Paint> {
         frame(
-            w: vertical ? 4dp : 36dp,
-            h: vertical ? 36dp : 4dp,
+            w: vertical ? 4dp : 42dp,
+            h: vertical ? 42dp : 4dp,
             anchor: .center,
-            bg: $AppTokens.border.strong,
+            bg: $AppTokens.text.muted,
             radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
             a11y: .decorative,
             hit: .none,
@@ -147,7 +161,7 @@ component EdgePanel(
     event dismiss()
     let horizontal = side == .Top || side == .Bottom
     let side_swipe = !horizontal && swipe
-    let handle_start = side == .End || side == .Right
+    let handle_start = side == .Bottom || side == .End || side == .Right
     let physical = side == .Left || side == .Right
     flow(
         dir: side_swipe ? .row : .col,
@@ -170,7 +184,7 @@ component EdgePanel(
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
         when physical && side_swipe && .rtl { reverse: true }
-        if swipe && (horizontal || handle_start) {
+        if swipe && handle_start {
             EdgeHandle(vertical: side_swipe) as export part handle = handle
         }
         col(
@@ -199,8 +213,8 @@ component EdgePanel(
                 slot
             }
         }
-        if side_swipe && !handle_start {
-            EdgeHandle(vertical: true) as export part handle = handle
+        if swipe && !handle_start {
+            EdgeHandle(vertical: side_swipe) as export part handle = handle
         }
     }
 }
@@ -214,6 +228,8 @@ export component Sheet(
     close_label: String = t("fret-ui-app-close"),
     side: OverlayEdge = .End,
     swipe: Bool = false,
+    snap_points: List<Number>? = null,
+    default_snap_point: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet {
     event open_change()
@@ -229,6 +245,8 @@ export component Sheet(
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
+        snap_points: snap_points,
+        default_snap_point: default_snap_point,
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
@@ -272,6 +290,8 @@ export component Drawer(
     close_label: String = t("fret-ui-app-close"),
     side: OverlayEdge = .Bottom,
     swipe: Bool = true,
+    snap_points: List<Number>? = null,
+    default_snap_point: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
     event open_change()
@@ -287,6 +307,8 @@ export component Drawer(
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
+        snap_points: snap_points,
+        default_snap_point: default_snap_point,
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {

@@ -263,6 +263,8 @@ export component RegistryApp(contrast: Bool = false) {
                 CommandPalette()
                 CommandPalette(query <=> text_value, open <=> open, show_trigger: false, items: [{ id: 1, label: "Open settings" }])
                 CommandPalette(query <=> text_value, open <=> open, virtualized: true, adapter: command_window)
+                CommandGroup(heading: "Actions") { CommandOption(item: { id: 1, label: "Open settings" }) }
+                CommandSeparator()
                 CommandPalette(query <=> command_query, matches: command_matches) {
                     fill results(matches: matches) {
                         for item in matches key item.id {

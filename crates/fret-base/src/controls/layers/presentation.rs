@@ -86,7 +86,6 @@ impl Layers {
     fn spec(
         &self,
         tree: &UiTree,
-        surface: NodeId,
         content: NodeId,
         anchor: Option<NodeId>,
         safe: Option<NodeId>,
@@ -99,17 +98,10 @@ impl Layers {
             _ => LayerKind::Modal,
         };
         let mut placement = self.placement;
+        let swipe_offset = self.swipe_offset();
         let target = if self.at_edge() {
-            let extent = tree
-                .surface_mapping(surface)
-                .map(|mapping| mapping.logical_size())
-                .or_else(|| {
-                    tree.bounds(surface)
-                        .map(|bounds| [bounds.width, bounds.height])
-                })
-                .filter(|extent| extent.iter().all(|value| *value > 0.0));
-            if let Some([width, height]) = extent {
-                let offset = self.swipe_offset().unwrap_or(0.0);
+            if let Some([width, height]) = self.edge_viewport {
+                let offset = swipe_offset.unwrap_or(0.0);
                 let point = match placement.side {
                     PlacementSide::Above => [width * 0.5, offset],
                     PlacementSide::Below => [width * 0.5, height + offset],
@@ -182,10 +174,12 @@ impl Layers {
             if self.modal() {
                 layer.scrim_color = self.scrim;
                 layer.backdrop_blur = self.scrim_blur;
-                if let Some(offset) = self.swipe_offset()
+                if let Some(offset) = swipe_offset
                     && let Some(extent) = self.swipe_extent(tree, content)
                 {
-                    layer.scrim_opacity = 1.0 - (offset.abs() / extent).min(1.0);
+                    let direction = SwipeDirection::from(self.placement.side);
+                    let progress = offset * direction.sign() / extent;
+                    layer.scrim_opacity = 1.0 - progress.clamp(0.0, 1.0);
                 }
             }
         })
@@ -325,7 +319,7 @@ impl BaseRuntime {
             .and_then(|node| self.floating.expected_opening(node))
             .is_some();
         let was_requested = layers.requested_open;
-        layers.reconcile_swipe(tree, content);
+        layers.reconcile_swipe(tree, content, now);
         if layers.content != content {
             if let Some(previous) = layers.content {
                 tree.set_control_description_anchor(previous, None);
@@ -343,7 +337,17 @@ impl BaseRuntime {
             self.sync_wrapped_trigger(tree, id);
             return;
         };
+        let snap_extent = layers
+            .snap_points
+            .as_ref()
+            .and_then(|_| layers.swipe_extent(tree, content));
+        if let Some(points) = &mut layers.snap_points {
+            points.extent = snap_extent;
+        }
         let surface = self.floating.surface(tree, root, layers.content);
+        if layers.at_edge() {
+            layers.edge_viewport = edge_viewport(tree, surface);
+        }
         let trigger_identity = trigger.and_then(|node| tree.occupant_id(node));
         let live = tree.layer_surface(content) == Some(surface) && layer_live(tree, content);
         if let Some(pending) = layers
@@ -504,7 +508,7 @@ impl BaseRuntime {
                     layers.recover_swipe(tree, release);
                 }
             }
-            let mut layer = layers.spec(tree, surface, content, trigger, safe);
+            let mut layer = layers.spec(tree, content, trigger, safe);
             layer.arrow = arrow;
             if layers.modal()
                 && layers.delegate_open
@@ -628,10 +632,21 @@ impl BaseRuntime {
                         Some(identity) != trigger.and_then(|node| tree.occupant_id(node))
                     }) || layers.anchor_hidden
                         != trigger.is_some_and(|node| !anchor_visible(tree, owner, node)));
+                let snap_extent_changed = layers.snap_points.as_ref().is_some_and(|points| {
+                    layers.content.is_some_and(|content| {
+                        layer_live(tree, content)
+                            && points.extent != layers.swipe_extent(tree, content)
+                    })
+                });
+                let edge_viewport_changed = layers.at_edge()
+                    && layers.presented(tree)
+                    && layers.edge_viewport != edge_viewport(tree, owner);
                 (opening_changed
                     || layers.find_wrapped_trigger(tree, trigger) != layers.wrapped_trigger
                     || layers.modal_exit_changed(tree, control)
                     || layers.lost_swipe_capture(tree)
+                    || snap_extent_changed
+                    || edge_viewport_changed
                     || anchor_changed)
                     .then_some(id)
             })
@@ -712,6 +727,16 @@ impl BaseRuntime {
 
 pub(super) fn layer_live(tree: &UiTree, node: NodeId) -> bool {
     tree.layer_open_generation(node).is_some()
+}
+
+fn edge_viewport(tree: &UiTree, surface: NodeId) -> Option<[f32; 2]> {
+    tree.surface_mapping(surface)
+        .map(|mapping| mapping.logical_size())
+        .or_else(|| {
+            tree.bounds(surface)
+                .map(|bounds| [bounds.width, bounds.height])
+        })
+        .filter(|extent| extent.iter().all(|value| *value > 0.0 && value.is_finite()))
 }
 
 fn anchor_visible(tree: &UiTree, surface: NodeId, anchor: NodeId) -> bool {

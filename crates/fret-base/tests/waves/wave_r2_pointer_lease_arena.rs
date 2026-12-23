@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use fret_base::{BaseRuntime, ControlId, DraftPhase, EditKey, PortDelta, WakeDemand, WriteOutcome};
+use fret_base::{
+    BaseRuntime, ControlId, DraftPhase, EditKey, PortDelta, WakeDemand, WriteOutcome,
+    WriteRejection,
+};
 use fret_core::input::CaptureRequest;
 use fret_core::{
     ActiveInputDevice, FocusOnPointer, FrameClockSample, GestureId, InputDeviceId, InputEvent,
@@ -191,13 +194,17 @@ impl Scene {
     }
 
     fn at(&mut self, millis: u64) {
+        self.advance_to(millis, 0);
+    }
+
+    fn advance_to(&mut self, millis: u64, elapsed_ms: u64) {
         self.frame += 1;
         self.base.advance_with_timer_clock(
             &mut self.tree,
             &mut self.store,
             FrameClockSample {
                 frame_epoch: self.frame,
-                dt_seconds: 0.0,
+                dt_seconds: Duration::from_millis(elapsed_ms).as_secs_f32(),
                 monotonic_ns: millis * 1_000_000,
             },
         );
@@ -208,6 +215,12 @@ impl Scene {
         self.base
             .surface_timer_wake_demand(&self.tree, self.root(), millis * 1_000_000)
             .demand
+    }
+
+    fn drawer_offset(&self) -> f32 {
+        self.tree
+            .state_attr(self.node("panel"), "data-swipe-offset")
+            .map_or(0.0, |offset| offset.parse().unwrap())
     }
 }
 
@@ -330,6 +343,185 @@ fn drawer_press_parks_until_input_and_only_recovery_demands_continuous_frames() 
         Some("true")
     );
     assert_eq!(scene.wake(500), WakeDemand::ContinuousFrame);
+}
+
+#[test]
+fn rtl_drawer_reverse_over_drag_carries_velocity_and_can_be_regrabbed() {
+    for (side, sign, cancelled) in [("left", -1.0, false), ("right", 1.0, true)] {
+        let source = scene_source(
+            "",
+            &drawer(&format!(r#"side: "{side}", direction: .rtl"#), ""),
+        );
+        let mut scene = Scene::new(&source, &[]);
+        let panel = scene.node("panel");
+        assert!(scene.tree.resolved_layout_direction(panel).is_rtl());
+        let opening = scene.opening("panel").unwrap();
+        let resting_x = scene.tree.visual_bounds(panel).unwrap().x;
+        assert_eq!(resting_x, if sign < 0.0 { 0.0 } else { 240.0 });
+        let start = scene.point("panel");
+        scene.at(0);
+        scene.dispatch(DEFAULT, PointerPhase::Down(PRIMARY).at(MOUSE, start));
+        scene.at(12);
+        scene.dispatch(
+            DEFAULT,
+            PointerPhase::Move([-sign * 24.0, 0.0]).at(MOUSE, [start[0] - sign * 24.0, start[1]]),
+        );
+        assert_eq!(scene.capture(DEFAULT, MOUSE), Some(panel));
+        let first = scene.drawer_offset() * sign;
+        assert!((-24.0..0.0).contains(&first), "{side}: {first}");
+        scene.at(22);
+        let end = [start[0] - sign * 44.0, start[1]];
+        scene.dispatch(
+            DEFAULT,
+            PointerPhase::Move([-sign * 20.0, 0.0]).at(MOUSE, end),
+        );
+        let released = scene.drawer_offset() * sign;
+        assert!((-44.0..first).contains(&released), "{side}: {released}");
+        scene.dispatch(
+            DEFAULT,
+            if cancelled {
+                InputEvent::PointerCancel { id: MOUSE }
+            } else {
+                PointerPhase::Up(PRIMARY).at(MOUSE, end)
+            },
+        );
+        assert_eq!(scene.capture(DEFAULT, MOUSE), None);
+        assert_eq!(scene.drawer_offset() * sign, released);
+        assert_eq!(scene.wake(22), WakeDemand::ContinuousFrame);
+        scene.advance_to(23, 1);
+        assert!(scene.drawer_offset() * sign < released);
+        let layer = scene
+            .tree
+            .surface_layers(scene.root())
+            .find(|layer| layer.root == panel)
+            .unwrap();
+        assert_eq!(layer.scrim_opacity, 1.0);
+
+        scene.advance_to(48, 25);
+        let grabbed_offset = scene.drawer_offset();
+        let grabbed_bounds = scene.tree.visual_bounds(panel).unwrap();
+        assert!(
+            (grabbed_bounds.x - resting_x - grabbed_offset).abs() <= 0.5,
+            "{side}: grabbed {grabbed_bounds:?}, resting x {resting_x}, offset {grabbed_offset}"
+        );
+        let grab = scene.point("panel");
+        scene.dispatch(DEFAULT, PointerPhase::Down(PRIMARY).at(MOUSE, grab));
+        scene.advance_to(68, 20);
+        assert_eq!(scene.drawer_offset(), grabbed_offset);
+        assert_eq!(scene.tree.visual_bounds(panel).unwrap(), grabbed_bounds);
+        assert_eq!(scene.wake(68), WakeDemand::Parked);
+
+        let end = [grab[0] + sign * 120.0, grab[1]];
+        scene.dispatch(
+            DEFAULT,
+            PointerPhase::Move([sign * 120.0, 0.0]).at(MOUSE, end),
+        );
+        let followed = scene.drawer_offset();
+        assert!(followed * sign > 0.0);
+        scene.at(88);
+        scene.dispatch(
+            DEFAULT,
+            PointerPhase::Move([sign * 10.0, 0.0]).at(MOUSE, [end[0] + sign * 10.0, end[1]]),
+        );
+        assert!((scene.drawer_offset() - followed - sign * 10.0).abs() < 0.01);
+        scene.dispatch(DEFAULT, InputEvent::PointerCancel { id: MOUSE });
+        scene.advance_to(1_088, 1_000);
+        assert_eq!(scene.opening("panel"), Some(opening));
+        assert_eq!(scene.tree.visual_bounds(panel).unwrap().x, resting_x);
+        assert_no_drawer_offset(&scene);
+        assert_eq!(scene.wake(1_088), WakeDemand::Parked);
+    }
+}
+
+#[test]
+fn drawer_snap_points_choose_nearest_on_slow_drag_and_next_on_fling() {
+    let source = scene_source(
+        "",
+        &drawer(
+            r#"side: "bottom", snap_points: [1.25, 1.0, 0.4, 0.7, 0.0, 0.7], default_snap_point: 0.7"#,
+            "",
+        ),
+    );
+    for (delta, millis, expected) in [
+        (24.0, 80, "0.7"),
+        (45.0, 90, "0.4"),
+        (24.0, 20, "0.4"),
+        (-24.0, 80, "0.7"),
+        (-24.0, 20, "1"),
+    ] {
+        let mut scene = Scene::new(&source, &[]);
+        let panel = scene.node("panel");
+        let opening = scene.opening("panel").unwrap();
+        assert_eq!(scene.tree.state_attr(panel, "data-snap-point"), Some("0.7"));
+        assert_eq!(scene.tree.visual_bounds(panel).unwrap().y, 220.0);
+        let start = scene.point("panel");
+        scene.at(0);
+        scene.dispatch(DEFAULT, PointerPhase::Down(PRIMARY).at(MOUSE, start));
+        scene.at(millis);
+        let end = [start[0], start[1] + delta];
+        scene.dispatch(DEFAULT, PointerPhase::Move([0.0, delta]).at(MOUSE, end));
+        assert!((scene.drawer_offset() - 60.0 - delta).abs() < 0.01);
+        let released = scene.drawer_offset();
+        scene.dispatch(DEFAULT, PointerPhase::Up(PRIMARY).at(MOUSE, end));
+        assert_eq!(scene.drawer_offset(), released);
+        assert_eq!(
+            scene.tree.state_attr(panel, "data-snap-point"),
+            Some(expected)
+        );
+        scene.advance_to(millis + 1000, 1000);
+        assert_eq!(scene.opening("panel"), Some(opening));
+        let fraction: f32 = expected.parse().unwrap();
+        let visible = VIEWPORT[1] - scene.tree.visual_bounds(panel).unwrap().y;
+        assert!((visible - fraction * 200.0).abs() < 0.01);
+        assert_eq!(scene.wake(millis + 1000), WakeDemand::Parked);
+    }
+}
+
+#[test]
+fn controlled_drawer_dismiss_veto_recovers_to_the_active_snap_point() {
+    let source = scene_source(
+        "extern shown: Bool",
+        &drawer(
+            r#"open <=> shown, side: "bottom", snap_points: [0.45, 1.0], default_snap_point: 0.45"#,
+            "",
+        ),
+    );
+    let mut scene = Scene::new(&source, &[("shown", true.into())]);
+    let panel = scene.node("panel");
+    let opening = scene.opening("panel").unwrap();
+    let resting = scene.tree.visual_bounds(panel).unwrap();
+    let start = [resting.x + 20.0, resting.y + 12.0];
+    scene.at(0);
+    scene.dispatch(DEFAULT, PointerPhase::Down(PRIMARY).at(MOUSE, start));
+    scene.at(35);
+    let end = [start[0], start[1] + 54.0];
+    scene.dispatch(DEFAULT, PointerPhase::Move([0.0, 54.0]).at(MOUSE, end));
+    scene.dispatch(DEFAULT, PointerPhase::Up(PRIMARY).at(MOUSE, end));
+    let release = scene.drawer_offset();
+    let close = scene.pending("drawer");
+    scene.advance_to(235, 200);
+    assert_eq!(scene.drawer_offset(), release);
+    assert_eq!(scene.wake(235), WakeDemand::Parked);
+    assert!(scene.base.acknowledge_write(
+        &mut scene.tree,
+        &mut scene.store,
+        close,
+        WriteOutcome::Rejected(WriteRejection {
+            code: "veto".into(),
+            message: "Keep the drawer open".into(),
+        }),
+    ));
+    assert_eq!(scene.drawer_offset(), release);
+    assert_eq!(
+        scene.tree.state_attr(panel, "data-snap-point"),
+        Some("0.45")
+    );
+    scene.advance_to(236, 1);
+    assert!(scene.drawer_offset() > release);
+    scene.advance_to(1_236, 1_000);
+    assert_eq!(scene.opening("panel"), Some(opening));
+    assert_eq!(scene.tree.visual_bounds(panel).unwrap(), resting);
+    assert_eq!(scene.wake(1_236), WakeDemand::Parked);
 }
 
 #[test]

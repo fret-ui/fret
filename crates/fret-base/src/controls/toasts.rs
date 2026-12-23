@@ -27,7 +27,7 @@ use fret_render::Rect;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
-use super::layers::{Swipe, SwipeDirection, cancel_swipe, route_swipe};
+use super::layers::{Swipe, SwipeDirection, SwipeRelease, cancel_swipe, route_swipe};
 use super::{BaseRuntime, RoutedInput, authored_order, within};
 use crate::{
     ControlId, ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlSpec,
@@ -363,7 +363,7 @@ pub(crate) struct Deck {
     timer_time: Duration,
     timer_projection_dirty: bool,
     swipe: Option<Swipe>,
-    release: Option<Swipe>,
+    release: Option<SwipeRelease>,
     swipe_direction: Option<SwipeDirection>,
     swipe_threshold: f32,
     swipe_motion: bool,
@@ -892,21 +892,27 @@ impl Deck {
         }
     }
 
+    fn swipe_sample(&self) -> Option<(NodeId, f32)> {
+        self.swipe
+            .filter(|swipe| swipe.claimed)
+            .map(|swipe| (swipe.owner(), swipe.offset()))
+            .or_else(|| {
+                self.release
+                    .map(|release| (release.owner(), release.offset()))
+            })
+    }
+
     fn sync_swipe_translation(&mut self, tree: &mut UiTree) {
-        let swipe = self
-            .swipe
-            .or(self.release)
-            .filter(|swipe| self.swipe_motion && swipe.claimed);
+        let swipe = self.swipe_sample().filter(|_| self.swipe_motion);
         if self.swipe_translation.as_ref().is_some_and(|translation| {
-            swipe.is_none_or(|swipe| swipe.owner() != translation.node)
+            swipe.is_none_or(|(node, _)| node != translation.node)
                 || !tree.motion_sample_lease_live(translation.lease)
         }) {
             self.clear_swipe_translation(tree);
         }
-        let Some(swipe) = swipe else {
+        let Some((node, offset)) = swipe else {
             return;
         };
-        let node = swipe.owner();
         if self.swipe_translation.is_none() {
             let channel = match self.swipe_direction {
                 Some(SwipeDirection::Up | SwipeDirection::Down) => MotionProperty::TranslateY,
@@ -923,7 +929,7 @@ impl Deck {
         if let Some(translation) = &self.swipe_translation {
             let _ = tree.write_leased_motion_sample(
                 translation.lease,
-                Some([translation.resting + swipe.offset, 0.0, 0.0, 0.0]),
+                Some([translation.resting + offset, 0.0, 0.0, 0.0]),
             );
         }
     }
@@ -1118,13 +1124,11 @@ impl Deck {
                     if card.toast.action.is_some() {
                         next.attr("data-actionable", "true");
                     }
-                    let swipe = self
-                        .swipe
-                        .or(self.release)
-                        .filter(|swipe| swipe.claimed && swipe.owner() == node);
-                    if let Some(swipe) = swipe {
+                    if let Some((_, offset)) =
+                        self.swipe_sample().filter(|(owner, _)| *owner == node)
+                    {
                         next.attr("data-swiping", "true");
-                        next.attr("data-swipe-offset", swipe.offset.to_string());
+                        next.attr("data-swipe-offset", offset.to_string());
                     }
                     next.semantics.label = Some(card.toast.message.clone());
                 }
@@ -1986,11 +1990,11 @@ impl BaseRuntime {
                 );
                 consumed |= result.consumed;
                 swipe_changed = result.changed;
-                if result.release.is_some()
+                if let Some(release) = result.release.filter(|release| release.dismissed)
                     && let Some(card) = deck.card(input.tree, node)
                 {
                     dismissed = Some(card.id);
-                    deck.release = result.release;
+                    deck.release = Some(release);
                 }
             }
             let focused = input.tree.focused_for_seat(input.seat);

@@ -273,10 +273,6 @@ impl BaseRuntime {
         let previous = layers.swipe;
         if previous.is_some_and(|swipe| !layers.swipe_is_current(input.tree, swipe, Some(content)))
         {
-            let Behavior::Layers(layers) = &mut self.controls[id].behavior else {
-                return false;
-            };
-            layers.reset_swipe(input.tree);
             self.project(input.tree, id);
             return false;
         }
@@ -308,6 +304,7 @@ impl BaseRuntime {
                 && let Behavior::Layers(layers) = &mut self.controls[id].behavior
             {
                 layers.swipe = Some(swipe);
+                layers.recovery = None;
                 self.project(input.tree, id);
             }
             return false;
@@ -325,41 +322,42 @@ impl BaseRuntime {
             owner == content,
             now,
         );
-        if result.changed {
-            if let Some(release) = result.release {
-                layers.release = Some(release);
-            } else if layers.swipe.is_none() {
-                layers.recover_swipe(input.tree, previous);
-            } else if layers.swipe.is_some_and(|swipe| swipe.claimed) {
-                layers.recovery = None;
-            }
-            self.project(input.tree, id);
-        }
-        if let Some(release) = result.release {
-            let close = DismissIntent::new(
-                input.tree,
-                EditOrigin {
-                    target: content,
-                    surface: input.surface,
-                    seat: release.lease.seat(),
-                    source: release.lease.pointer().source(),
-                },
-                ChangeReason::Drag,
-                self.controls[id].generation,
-            );
-            let proposed = close.is_some_and(|intent| {
-                matches!(
-                    self.request_layer_close(input.tree, input.store, id, owner, intent),
-                    LayerDismiss::Proposed(_)
-                )
-            });
-            if !proposed {
-                if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
-                    let release = layers.release.take();
-                    layers.recover_swipe(input.tree, release);
-                }
+        let Some(release) = result.release else {
+            if result.changed {
                 self.project(input.tree, id);
             }
+            return result.consumed;
+        };
+        if !release.dismissed {
+            layers.settle_swipe(input.tree, release);
+            self.project(input.tree, id);
+            return result.consumed;
+        }
+        layers.release = Some(release);
+        self.project(input.tree, id);
+        let close = DismissIntent::new(
+            input.tree,
+            EditOrigin {
+                target: content,
+                surface: release.lease.surface(),
+                seat: release.lease.seat(),
+                source: release.lease.pointer().source(),
+            },
+            ChangeReason::Drag,
+            self.controls[id].generation,
+        );
+        let proposed = close.is_some_and(|intent| {
+            matches!(
+                self.request_layer_close(input.tree, input.store, id, owner, intent),
+                LayerDismiss::Proposed(_)
+            )
+        });
+        if !proposed {
+            if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
+                let release = layers.release.take();
+                layers.recover_swipe(input.tree, release);
+            }
+            self.project(input.tree, id);
         }
         result.consumed
     }

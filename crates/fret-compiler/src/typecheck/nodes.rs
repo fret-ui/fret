@@ -557,7 +557,7 @@ impl Controller {
         // Authored types for the Base control descriptors. Unit-bearing forms
         // follow the authoring coercions applied before the controller reads them.
         use Controller::*;
-        use NativeProperty::{Any, Exact, Keyword, Scalar, ScalarOr, Style};
+        use NativeProperty::{Any, Exact, Keyword, NumberList, Scalar, ScalarOr, Style};
         Some(match (self, property) {
             (
                 Slider | Checkbox | CheckboxGroup | RadioGroup | ToggleGroup | Listbox | Select
@@ -599,6 +599,7 @@ impl Controller {
             ]),
             (Overlay, "side") => Keyword(&["top", "right", "bottom", "left"]),
             (Overlay, "align") => Keyword(&["start", "center", "end"]),
+            (Overlay, "snap_points") => NumberList,
             (ToastViewport, "swipe_direction") => Keyword(&["left", "right", "up", "down"]),
             (TreeView, "selection_mode") => Keyword(&["single", "multiple"]),
             (DragNumber, "precision")
@@ -700,7 +701,7 @@ impl Controller {
                 "min_first" | "min_second" | "max_first" | "max_second" | "reset_ratio",
             )
             | (Select | Combobox | Autocomplete | Overlay, "placement_gap")
-            | (Overlay, "placement_margin")
+            | (Overlay, "placement_margin" | "default_snap_point")
             | (Accordion, "heading_level")
             | (Overlay | ToastViewport | Carousel, "swipe_threshold")
             | (ToastViewport, "queue_capacity" | "visible_count" | "peek_size")
@@ -748,6 +749,7 @@ pub(crate) enum NativeProperty {
     Any,
     Style,
     Exact(Ty),
+    NumberList,
     Scalar,
     ScalarOr(Ty),
     Keyword(&'static [&'static str]),
@@ -778,6 +780,11 @@ impl Checker<'_> {
             || match property {
                 NativeProperty::Any | NativeProperty::Style => true,
                 NativeProperty::Exact(expected) => ty == expected,
+                NativeProperty::NumberList => self
+                    .checked
+                    .types
+                    .list_elem(ty)
+                    .is_some_and(|elem| matches!(elem, TY_NUMBER_ID | TY_INT_ID)),
                 NativeProperty::Scalar => scalar,
                 NativeProperty::ScalarOr(unit) => scalar || ty == unit,
                 NativeProperty::Keyword(names) => {
@@ -795,6 +802,7 @@ impl Checker<'_> {
         if !valid {
             let domain = match property {
                 NativeProperty::Keyword(names) => names.join(", "),
+                NativeProperty::NumberList => "a List<Number>".to_owned(),
                 NativeProperty::Exact(ty) => match ty {
                     TY_INT_ID => "Int",
                     TY_BOOL_ID => "Bool",

@@ -1,5 +1,6 @@
-use fret_core::input::{
-    ArenaCandidateId, CandidateState, DragAxis, GestureSpec, arena::AxisDragOptions,
+use fret_core::{
+    behaviors::{DragSpringConfig, rubber_band},
+    input::{ArenaCandidateId, CandidateState, DragAxis, GestureSpec, arena::AxisDragOptions},
 };
 
 use crate::controls::pointer_lease::{PointerLease, PointerLeaseExt};
@@ -8,6 +9,35 @@ use super::*;
 
 const SWIPE_FLING_SPEED: f32 = 650.0;
 const SWIPE_SAMPLE_WINDOW: Duration = Duration::from_millis(100);
+const OVER_DRAG_LIMIT: f32 = 64.0;
+const OVER_DRAG_SLOPE: f32 = 0.55;
+
+impl SnapPoints {
+    fn select(&mut self, offset: f32, velocity: f32) {
+        let Some(extent) = self.extent else {
+            return;
+        };
+        let opening = 1.0 - (offset / extent).clamp(0.0, 1.0);
+        let target = if velocity >= SWIPE_FLING_SPEED {
+            self.fractions
+                .iter()
+                .rfind(|&&point| point < opening)
+                .or_else(|| self.fractions.first())
+                .copied()
+        } else if velocity <= -SWIPE_FLING_SPEED {
+            self.fractions
+                .iter()
+                .find(|&&point| point > opening)
+                .or_else(|| self.fractions.last())
+                .copied()
+        } else {
+            Self::nearest(&self.fractions, opening)
+        };
+        if let Some(target) = target {
+            self.active = target;
+        }
+    }
+}
 
 impl Layers {
     pub(super) fn at_edge(&self) -> bool {
@@ -16,10 +46,17 @@ impl Layers {
 
     pub(super) fn swipe_offset(&self) -> Option<f32> {
         self.swipe
-            .filter(|swipe| swipe.claimed)
-            .map(|swipe| swipe.offset)
-            .or_else(|| self.release.map(|swipe| swipe.offset))
-            .or_else(|| self.recovery.map(|spring| spring.pos))
+            .filter(|swipe| swipe.claimed || swipe.offset() != 0.0 || self.snap_points.is_some())
+            .map(Swipe::offset)
+            .or_else(|| self.release.map(SwipeRelease::offset))
+            .or_else(|| self.recovery.map(DragSpring::position))
+            .or_else(|| {
+                let offset = self
+                    .snap_points
+                    .as_ref()?
+                    .resting_offset(self.placement.side);
+                (offset != 0.0).then_some(offset)
+            })
     }
 
     pub(super) fn swipe_extent(&self, tree: &UiTree, content: NodeId) -> Option<f32> {
@@ -28,7 +65,7 @@ impl Layers {
             PlacementSide::Above | PlacementSide::Below => bounds.height,
             PlacementSide::Left | PlacementSide::Right => bounds.width,
         };
-        (extent > 0.0).then_some(extent)
+        (extent > 0.0 && extent.is_finite()).then_some(extent)
     }
 
     pub(super) fn swipe_is_current(
@@ -45,17 +82,34 @@ impl Layers {
             && swipe.is_live(tree)
     }
 
-    pub(super) fn recover_swipe(&mut self, tree: &UiTree, previous: Option<Swipe>) {
-        self.recovery = previous
-            .filter(|swipe| {
-                swipe.is_live(tree)
-                    && self.swipe_enabled
-                    && swipe.direction == self.placement.side.into()
-                    && swipe.claimed
-                    && swipe.offset != 0.0
-                    && !tree.reduced_motion()
-            })
-            .map(|swipe| SpringState::new(swipe.offset, 0.0));
+    pub(super) fn recover_swipe(&mut self, tree: &UiTree, release: Option<SwipeRelease>) {
+        let Some(release) = release.filter(|release| {
+            self.swipe_enabled
+                && release.direction == self.placement.side.into()
+                && release.lease.owner().is_live_in(tree)
+                && !tree.reduced_motion()
+        }) else {
+            return;
+        };
+        let target = self
+            .snap_points
+            .as_ref()
+            .map_or(0.0, |points| points.resting_offset(self.placement.side));
+        let mut spring = release.motion;
+        spring.release(target);
+        self.recovery = (!spring.settled()).then_some(spring);
+    }
+
+    pub(super) fn settle_swipe(&mut self, tree: &UiTree, release: SwipeRelease) {
+        if !release.cancelled
+            && let Some(points) = &mut self.snap_points
+        {
+            points.select(
+                release.offset() * release.direction.sign(),
+                release.velocity() * release.direction.sign(),
+            );
+        }
+        self.recover_swipe(tree, Some(release));
     }
 
     pub(super) fn reset_swipe(&mut self, tree: &mut UiTree) {
@@ -69,7 +123,12 @@ impl Layers {
             .is_some_and(|swipe| !swipe.has_capture(tree) && !swipe.scroll_capture(tree))
     }
 
-    pub(super) fn reconcile_swipe(&mut self, tree: &mut UiTree, content: Option<NodeId>) {
+    pub(super) fn reconcile_swipe(
+        &mut self,
+        tree: &mut UiTree,
+        content: Option<NodeId>,
+        now: Duration,
+    ) {
         if !self.swipe_enabled
             || self
                 .swipe
@@ -80,9 +139,9 @@ impl Layers {
         {
             self.reset_swipe(tree);
         } else if self.lost_swipe_capture(tree) {
-            let previous = self.swipe;
+            let release = self.swipe.map(|swipe| swipe.finish(false, true, now));
             cancel_swipe(tree, &mut self.swipe);
-            self.recover_swipe(tree, previous);
+            self.recover_swipe(tree, release);
         }
     }
 }
@@ -114,7 +173,7 @@ impl SwipeDirection {
         }
     }
 
-    fn sign(self) -> f32 {
+    pub(super) fn sign(self) -> f32 {
         match self {
             Self::Left | Self::Up => -1.0,
             Self::Right | Self::Down => 1.0,
@@ -133,6 +192,27 @@ struct DrawerCandidate {
     content: OccupantId,
     opening: u64,
     scroll_has_room: bool,
+    extent: f32,
+    open_offset: f32,
+    dismiss_offset: Option<f32>,
+    drag_origin: f32,
+    band_limit: f32,
+}
+
+impl DrawerCandidate {
+    fn offset(self, distance: f32) -> f32 {
+        let offset = self.drag_origin + distance;
+        if offset < self.open_offset {
+            self.open_offset
+                + rubber_band(
+                    offset - self.open_offset,
+                    self.band_limit,
+                    OVER_DRAG_SLOPE / self.band_limit,
+                )
+        } else {
+            offset.min(self.extent.max(self.drag_origin))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -145,8 +225,7 @@ pub(in crate::runtime) struct Swipe {
     // A sample from before the injected clock's epoch can have a negative timestamp.
     sample_at_ns: i128,
     sample_distance: f32,
-    velocity: f32,
-    pub(in crate::runtime) offset: f32,
+    motion: DragSpring,
     pub(in crate::runtime) claimed: bool,
 }
 
@@ -173,6 +252,9 @@ impl Swipe {
         {
             return None;
         }
+        let mut config = DragSpringConfig::default();
+        config.response = 0.32;
+        config.velocity_smoothing = 1.0;
         let swipe = Self {
             lease: PointerLease::new(input.tree, input.pointer_route(), owner)?,
             pressed: tree.occupant_id(pressed)?,
@@ -181,8 +263,7 @@ impl Swipe {
             origin: point,
             sample_at_ns: now.as_nanos() as i128,
             sample_distance: 0.0,
-            velocity: 0.0,
-            offset: 0.0,
+            motion: DragSpring::new(0.0, config),
             claimed: false,
         };
         (swipe.has_capture(tree)
@@ -194,6 +275,10 @@ impl Swipe {
 
     pub(in crate::runtime) fn owner(self) -> NodeId {
         self.lease.owner().node
+    }
+
+    pub(in crate::runtime) fn offset(self) -> f32 {
+        self.motion.position()
     }
 
     fn is_live(self, tree: &UiTree) -> bool {
@@ -252,19 +337,29 @@ impl Swipe {
                 })
     }
 
-    fn sample(&mut self, distance: f32, now: Duration) {
-        if distance == self.sample_distance {
-            return;
-        }
+    fn offset_at(self, distance: f32) -> f32 {
+        let offset = self
+            .drawer
+            .map_or_else(|| distance.max(0.0), |drawer| drawer.offset(distance));
+        offset * self.direction.sign()
+    }
+
+    fn track(&mut self, distance: f32, now: Duration) {
+        let offset = self.offset_at(distance);
         let elapsed = self.sample_age_ns(now);
-        if elapsed == 0 {
+        if distance == self.sample_distance || elapsed == 0 {
+            self.motion.track(offset, 0.0);
             return;
         }
-        self.velocity = if elapsed <= SWIPE_SAMPLE_WINDOW.as_nanos() as i128 {
-            (distance - self.sample_distance) / (elapsed as f32 * 1e-9).max(0.004)
+        if elapsed <= SWIPE_SAMPLE_WINDOW.as_nanos() as i128 {
+            // Several events can share the injected timestamp. Measure from the last timed sample.
+            self.motion.track(self.offset_at(self.sample_distance), 0.0);
+            self.motion
+                .track(offset, (elapsed as f32 * 1e-9).max(0.004));
         } else {
-            0.0
-        };
+            self.motion.begin_drag_at(offset);
+            self.motion.track(offset, 0.0);
+        }
         self.sample_at_ns = now.as_nanos() as i128;
         self.sample_distance = distance;
     }
@@ -284,13 +379,29 @@ impl Swipe {
         };
         let had_room = drawer.scroll_has_room;
         drawer.scroll_has_room = !at_scroll_edge(tree, self.pressed.node, owner, self.direction);
-        if had_room || drawer.scroll_has_room {
+        let (distance, _) = self
+            .direction
+            .axes([point[0] - self.origin[0], point[1] - self.origin[1]]);
+        if had_room || drawer.scroll_has_room || distance < 0.0 {
             self.origin = point;
             self.sample_at_ns = now.as_nanos() as i128;
             self.sample_distance = 0.0;
-            self.velocity = 0.0;
+            self.motion.begin_drag_at(self.offset());
         } else if let Some(gesture) = self.lease.gesture() {
             tree.handoff_scroll_pan(gesture, drawer.id, self.origin);
+        }
+    }
+
+    fn finish(mut self, dismissed: bool, cancelled: bool, now: Duration) -> SwipeRelease {
+        if self.sample_age_ns(now) > SWIPE_SAMPLE_WINDOW.as_nanos() as i128 {
+            self.motion.begin_drag_at(self.offset());
+        }
+        SwipeRelease {
+            lease: self.lease,
+            direction: self.direction,
+            motion: self.motion,
+            dismissed,
+            cancelled,
         }
     }
 
@@ -316,22 +427,31 @@ impl Swipe {
             .direction
             .axes([point[0] - self.origin[0], point[1] - self.origin[1]]);
         let fresh = self.sample_age_ns(now) <= SWIPE_SAMPLE_WINDOW.as_nanos() as i128;
-        self.sample(distance, now);
+        let valid = held && distance.is_finite() && cross.is_finite();
+        let forward = distance >= self.sample_distance - 1.0;
+        if valid {
+            self.track(distance, now);
+        }
+        let mut travel = distance;
+        let mut threshold = threshold;
+        if let Some(drawer) = self.drawer
+            && let Some(dismiss_offset) = drawer.dismiss_offset
+        {
+            travel = drawer.drag_origin + distance - dismiss_offset;
+            threshold = threshold.min(drawer.extent - dismiss_offset);
+        }
         let fling = fresh
-            && self.velocity >= SWIPE_FLING_SPEED
-            && distance >= self.offset.abs() - 1.0
+            && self.motion.velocity() * self.direction.sign() >= SWIPE_FLING_SPEED
+            && forward
+            && travel >= 0.0
             && distance > input.tree.gesture_slop(self.lease.pointer());
         let eligible = self.claimed || self.drawer.is_some();
-        let dismissed = held
-            && distance.is_finite()
-            && distance >= cross.abs()
-            && (eligible && distance >= threshold || fling);
-        self.offset = distance.max(0.0) * self.direction.sign();
-        self.claimed |= dismissed;
+        let dismissed =
+            valid && distance >= cross.abs() && (eligible && travel >= threshold || fling);
         SwipeResult {
             changed: true,
-            consumed: held && self.claimed,
-            release: dismissed.then_some(self),
+            consumed: held && (eligible || dismissed),
+            release: Some(self.finish(dismissed, !valid, now)),
         }
     }
 }
@@ -350,20 +470,39 @@ impl BaseRuntime {
             return None;
         }
         let mut swipe = Swipe::begin(input, owner, direction, now)?;
+        let Behavior::Layers(layers) = &self.controls[id].behavior else {
+            return None;
+        };
+        let mut motion = layers.recovery.unwrap_or_else(|| {
+            DragSpring::new(layers.swipe_offset().unwrap_or(0.0), swipe.motion.config())
+        });
+        motion.begin_drag_at(motion.position());
+        swipe.motion = motion;
         let tree = &mut *input.tree;
+        let extent = layers.swipe_extent(tree, content)?;
+        let (open_offset, dismiss_offset) =
+            layers.snap_points.as_ref().map_or((0.0, None), |points| {
+                let (min, max) = points.limits();
+                ((1.0 - max) * extent, Some((1.0 - min) * extent))
+            });
+        let position = motion.position() * direction.sign();
+        // Invert the resistance curve so a re-grab starts from the displayed position.
+        let over_drag = (open_offset - position).max(0.0);
+        let band_limit = OVER_DRAG_LIMIT.max(2.0 * over_drag);
+        let raw_over_drag = over_drag * (band_limit / (band_limit - over_drag)) / OVER_DRAG_SLOPE;
+        let drag_origin = position + over_drag - raw_over_drag;
         let opening = tree.layer_open_generation(content)?;
         let content_identity = tree.occupant_id(content)?;
         let scroll_handoff =
             owner == content && matches!(swipe.lease.pointer(), PointerId::Touch(_));
-        let negative = direction.sign() < 0.0;
         let candidate = swipe.lease.register_axis_drag(
             self,
             tree,
             id,
             direction.axis(),
             AxisDragOptions {
-                negative,
-                positive: !negative,
+                negative: true,
+                positive: true,
                 claim_on_release: true,
                 scroll_handoff,
             },
@@ -374,6 +513,11 @@ impl BaseRuntime {
             opening,
             scroll_has_room: scroll_handoff
                 && !at_scroll_edge(tree, swipe.pressed.node, owner, direction),
+            extent,
+            open_offset,
+            dismiss_offset,
+            drag_origin,
+            band_limit,
         });
         Some(swipe)
     }
@@ -392,7 +536,31 @@ pub(in crate::runtime) fn cancel_swipe(tree: &mut UiTree, swipe: &mut Option<Swi
 pub(in crate::runtime) struct SwipeResult {
     pub(in crate::runtime) changed: bool,
     pub(in crate::runtime) consumed: bool,
-    pub(in crate::runtime) release: Option<Swipe>,
+    pub(in crate::runtime) release: Option<SwipeRelease>,
+}
+
+/// The final axis sample and identity of the press that produced it.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::runtime) struct SwipeRelease {
+    pub(in crate::runtime) lease: PointerLease,
+    pub(in crate::runtime) direction: SwipeDirection,
+    motion: DragSpring,
+    pub(in crate::runtime) dismissed: bool,
+    pub(in crate::runtime) cancelled: bool,
+}
+
+impl SwipeRelease {
+    pub(in crate::runtime) fn owner(self) -> NodeId {
+        self.lease.owner().node
+    }
+
+    pub(in crate::runtime) fn offset(self) -> f32 {
+        self.motion.position()
+    }
+
+    pub(in crate::runtime) fn velocity(self) -> f32 {
+        self.motion.velocity()
+    }
 }
 
 pub(in crate::runtime) fn route_swipe(
@@ -425,7 +593,7 @@ pub(in crate::runtime) fn route_swipe(
         return SwipeResult {
             changed: true,
             consumed: cancelled && active.claimed,
-            ..Default::default()
+            release: Some(active.finish(false, true, now)),
         };
     }
     let matching = active.lease.matches_input(input.pointer_route());
@@ -444,6 +612,7 @@ pub(in crate::runtime) fn route_swipe(
         cancel_swipe(input.tree, swipe);
         return SwipeResult {
             changed: true,
+            release: Some(active.finish(false, true, now)),
             ..Default::default()
         };
     }
@@ -487,13 +656,13 @@ pub(in crate::runtime) fn route_swipe(
             cancel_swipe(tree, swipe);
             return SwipeResult {
                 changed: true,
+                release: Some(active.finish(false, true, now)),
                 ..Default::default()
             };
         }
     }
-    active.sample(distance, now);
+    active.track(distance, now);
     active.claimed = true;
-    active.offset = distance.max(0.0) * direction.sign();
     *swipe = Some(active);
     SwipeResult {
         changed: true,
