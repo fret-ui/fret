@@ -41,6 +41,11 @@ required-features = ["backend-wgpu", "devtools"]
 test = true
 
 [[example]]
+name = "enterprise_dashboard"
+required-features = ["backend-wgpu"]
+test = true
+
+[[example]]
 name = "gallery"
 required-features = ["backend-wgpu"]
 test = true
