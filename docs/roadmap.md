@@ -122,8 +122,8 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
   - Completed under archived Plan 14 (`14a`/`14b`): ship copyable wireframe recipes (`Hotbar`, `RadialWheel`, `DialogBox`, `QuestTracker`, `InventoryGrid`) plus an alpha-threshold click-through helper verifying transparent edges pass rays to the 3D scene.
 - **`[DONE]` Incremental LiveOps Asset Bundles**
   - Hashed asset manifests support incremental updates of `.fret` sources, Fluent catalogs, and sprite atlases. Host-side LiveOps transactions add prepare, commit, rollback, and generation receipts for texture, font, translation, and theme updates. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
-- **`[PLANNED]` Resource Producer Examples**
-  - Supply example producers for `asset://` compressed textures, `rt://` or `scene://` resolved render targets, `ninepatch://`, and optional async banners. The resource map and host publication paths are documented. [Engine integration](engine-integration.md)
+- **`[DONE]` Resource Producer Examples**
+  - Shipped in [`crates/fret-host/examples/resource_producers/`](../crates/fret-host/examples/resource_producers/README.md) covering `asset://` compressed textures, `rt://` resolved render targets, `ninepatch://`, and stale async banner discard/retry. [Engine integration](engine-integration.md)
 - **`[DONE]` Declarative Inline Sprite Authoring**
   - The `t(..., inline:)` adapter binds inline sprites and icons to Parley boxes, including baselines, RTL layout, accessible alternatives, and paint-only sprite swaps. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
 - **`[DONE]` Mobile Keyboard Occlusion and Rotation**
@@ -251,7 +251,7 @@ Guided by Rust's own design ethic — **make illegal states unrepresentable, com
   - *Reference benchmarks*: Flutter `Element.updateChild`, React Fiber, Dioxus `DiffState`.
   - `MountCommitPipeline` shares ordered reconciliation publication across cold mount, full reload, and scoped reload. Reloads preserve surviving identities and eligible editor sessions. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
 - **`[IN PROGRESS]` Staged Host Input Pipeline & `AppHost` Shell Consolidation (`fret-host` & Examples)**
-  - `[DONE]` Dock routing and surface dispatch use focused input stages and an explicit dispatch clock. `editor`, `gallery`, and `table_showcase` use `AppHost`. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
-  - `[PLANNED]` Migrate `live_hud`, `phantom_hud`, and `three_kingdoms_menu` to the shared `AppHost` shell for its input and window lifecycle handling.
+  - `[DONE]` Dock routing and surface dispatch use focused input stages and an explicit dispatch clock. `editor`, `gallery`, `table_showcase`, `water_tracker`, `enterprise_dashboard`, and `node_graph` run on `AppHost`, and `phantom_hud` + `three_kingdoms_menu` share [`support/custom_pass_host.rs`](../crates/fret-host/examples/support/custom_pass_host.rs) (retiring the legacy per-example `winit`/swapchain loops). [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md) · [Plan 63](plans/63-tiered-examples-flagship-showcases-and-apphost-migration.md)
+  - `[PLANNED]` Optionally migrate `live_hud` onto `AppHost` while preserving its isolated `< 16 ms` hot-reload latency harness.
 
 

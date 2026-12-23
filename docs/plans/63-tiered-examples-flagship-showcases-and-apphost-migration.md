@@ -24,10 +24,10 @@ and custom-swapchain duplication from legacy showcases:
 
 | Wave | Track | Scope | Owned Paths | Status |
 | --- | --- | --- | --- | --- |
-| Wave 1 | `P63-W1A` | Tier 0 `hello_counter` + `hostless_session` (`crates/fret/examples/`) & App Flagship `enterprise_dashboard` (`crates/fret-host/examples/`) | `crates/fret/Cargo.toml`, `crates/fret/examples/{hello_counter.rs,hostless_session.rs}`, `crates/fret-host/examples/enterprise_dashboard*` | In Progress |
-| Wave 1 | `P63-W1B` | Studio Flagship `node_graph` on `AppHost` + `JellyflowFretBridge` (`jellyflow 0.17.0`) | `crates/fret-host/examples/node_graph*` | In Progress |
-| Wave 2 | `P63-W2A` | Fearless `AppHost` migration of `water_tracker` & `live_hud` (delete raw `winit`/swapchain duplication) | `crates/fret-host/examples/water_tracker/**`, `crates/fret-host/examples/live_hud/**` | Planned |
-| Wave 2 | `P63-W2B` | Consolidate `phantom_hud` & `three_kingdoms_menu` host shells + tiered `examples/README.md` / `docs/media/` / `docs/roadmap.md` sync | `crates/fret-host/examples/{phantom_hud,three_kingdoms_menu,support}/**`, `examples/README.md`, `docs/media/*`, `docs/roadmap.md` | Planned |
+| Wave 1 | `P63-W1A` | Tier 0 `hello_counter` + `hostless_session` (`crates/fret/examples/`), `UiSession::publish_bundle`, & App Flagship `enterprise_dashboard` (`crates/fret-host/examples/`) | `crates/fret/Cargo.toml`, `crates/fret/examples/{hello_counter.rs,hostless_session.rs}`, `crates/fret-base/src/session.rs`, `crates/fret-host/examples/enterprise_dashboard*` | **Completed** |
+| Wave 1 | `P63-W1B` | Studio Flagship `node_graph` on `AppHost` + `JellyflowFretBridge` (`jellyflow 0.17.0`), plus `EdgeInk` gradients, `pub use jellyflow`, and Shader Studio noodles (`EdgeMarkerKind::None`) | `kits/fret-graph/**`, `crates/fret-host/examples/node_graph*`, `docs/media/node_graph_showcase.png` | **Completed** |
+| Wave 2 | `P63-W2A` | Fearless `AppHost` migration of `water_tracker` + physical pour causality fix; `live_hud` retained on its isolated `< 16 ms` hot-reload benchmark harness | `crates/fret-host/examples/water_tracker/**` | **Completed** |
+| Wave 2 | `P63-W2B` | Consolidate `phantom_hud` & `three_kingdoms_menu` onto shared `support/custom_pass_host.rs` (-650 LOC, retired `overlay_gpu.rs`), pure monochrome `shadcn/ui Zinc` App token inheritance & `cmdk` `CommandPalette` polish, `site/demos/sandbox` 4-row grid fix, and tiered `examples/README.md` / `README.md` / `docs/media/` / `docs/roadmap.md` sync | `crates/fret-host/examples/{phantom_hud,three_kingdoms_menu,support,gallery}/**`, `registries/fret-ui-app/**`, `kits/fret-ui-assets/**`, `site/demos/sandbox/sandbox.css`, `examples/README.md`, `README.md`, `docs/media/*`, `docs/roadmap.md` | **Completed** |
 
 ## Acceptance Criteria
 

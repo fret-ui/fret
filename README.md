@@ -59,6 +59,18 @@ The Fret stack is **MIT OR Apache-2.0**, so you can ship it in closed-source con
 
 ## Showcases
 
+### Enterprise Workbench (`enterprise_dashboard`)
+
+Monochrome `shadcn/ui Zinc` desktop workbench built on `AppHost` and `RouteHost`, featuring multi-page history with dirty-draft `LeaveGuard`, a 1,000-row virtualized task list, nested `Dialog` + `Select`, a `cmdk`-style `Ctrl/Cmd+K` `CommandPalette`, and live Dark/Light/High-Contrast + LTR/RTL switching.
+
+[![Enterprise Workbench in pure monochrome Zinc Dark](docs/media/enterprise_dashboard_showcase.png)](crates/fret-host/examples/enterprise_dashboard/)
+
+### Shader Studio Node Graph (`node_graph`)
+
+Interactive Studio shader node-graph workbench powered by `kits/fret-graph` and `jellyflow 0.17` (`JellyflowFretBridge`), with two-tone cast-gradient shader noodles, backdrop groups, crossing-gap routing, smooth pan/zoom, minimap, keyboard traversal, and transactional Undo/Redo.
+
+[![Shader Studio Node Graph with two-tone cast-gradient noodles](docs/media/node_graph_showcase.png)](crates/fret-host/examples/node_graph/)
+
 ### Pixel Art Water Tracker
 
 Pour a glass, stir the surface or shake the window. Two masked copies of the volume readout follow the waterline. Reach two liters to see the koi leap, then undo a glass to start a vortex. Inspired by [Aadi Chowdhury](https://x.com/AadiChowdhury7/status/2134355586468684206).
@@ -301,6 +313,10 @@ Run from a checkout with Rust 1.100+ and a native `wgpu` adapter:
 
 | Example | Command |
 | --- | --- |
+| Hello Counter (Tier 0 starter) | `cargo run -p fret --features full --example hello_counter` |
+| Hostless Session (Tier 0 engine loop) | `cargo run -p fret --features base,source,cpu --example hostless_session` |
+| Enterprise Workbench (App flagship) | `cargo run --release -p fret-host --example enterprise_dashboard` |
+| Shader Studio Node Graph (Studio flagship) | `cargo run --release -p fret-host --example node_graph` |
 | Pixel Art Water Tracker | `cargo run --release -p fret-host --example water_tracker` |
 | Move Planner — Streaming Native UI | `cargo run --release -p fret-host --example streaming_ui` |
 | [Resource producers](crates/fret-host/examples/resource_producers/) | `cargo run -p fret-host --example resource_producers` |
@@ -308,7 +324,7 @@ Run from a checkout with Rust 1.100+ and a native `wgpu` adapter:
 | Studio 3D workbench | `cargo run --release -p fret-host --example editor` |
 | App & Studio component gallery | `cargo run --release -p fret-host --example gallery` |
 
-Layouts, themes, and bindings live in `.fret` assets and reload in place while the application runs.
+See the full tiered showcase catalog in [examples/README.md](examples/README.md). Layouts, themes, and bindings live in `.fret` assets and reload in place while the application runs.
 
 ---
 
