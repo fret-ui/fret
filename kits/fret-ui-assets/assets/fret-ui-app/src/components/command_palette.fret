@@ -144,7 +144,8 @@ component CommandRow(
                 font_size: $AppTokens.font.size_xs,
                 selectable: false,
             ) as export part shortcut: Skin<Paint, Typography> @visual_from(&option, .disabled) {
-                when hint == "" || container.w < 360dp { display: .none }
+                when hint == "" { display: .none }
+                when container.w < 360dp { display: .none }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
