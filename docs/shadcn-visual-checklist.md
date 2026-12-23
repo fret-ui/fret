@@ -13,6 +13,8 @@ high-contrast, RTL, 2x DPI, and zero-allocation motion guarantees.
 
 See also: [Component Craft Standards](./component-craft-standards.md) |
 [Design System](./design-system.md) |
+[Studio Visual Checklist](./studio-visual-checklist.md) |
+[Game & HUD Visual Checklist](./game-hud-visual-checklist.md) |
 [Plan 65 (cmdk++)](./plans/65-command-palette-cmdk-parity-and-beyond.md) |
 [Plan 66 (Toast / Drawer / FLIP)](./plans/66-micro-interactions-toast-drawer-flip.md) |
 [Plan 67 (Component Parity & App Shell)](./plans/67-shadcn-component-parity-and-app-shell.md)
