@@ -196,6 +196,7 @@ impl Collection {
     pub(super) fn initial_active(&self, tree: &UiTree) -> Option<usize> {
         if self.palette()
             && !self.registered_palette()
+            && !self.external
             && self.filter_locally
             && !self.filter_query.trim().is_empty()
             && let Some(visible) = &self.visible

@@ -120,9 +120,10 @@ impl FretTester {
                 semantics_ids.insert(semantic),
                 "duplicate retained semantics ID"
             );
+            let expected = (!tree.is_exiting_snapshot(node)).then_some(node);
             assert_eq!(
                 tree.node_for_semantics_id(semantic),
-                Some(node),
+                expected,
                 "semantic ID reverse lookup"
             );
             occupants.insert(node, (occupant, semantic));

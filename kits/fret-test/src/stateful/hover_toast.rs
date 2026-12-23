@@ -397,9 +397,19 @@ fn toast_swipe(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     frames.present(
         &mut ui,
         STORM_STEP,
-        "toast swipe dismisses and reuses its slot",
+        "toast swipe releases capture and begins fly-out exit",
     );
     assert_no_captures(&ui);
+    for _ in 0..120 {
+        if slots(&ui) == [(second, Some(slot_b)), (queued, Some(slot_a))] {
+            break;
+        }
+        frames.present(
+            &mut ui,
+            STORM_STEP,
+            "toast swipe fly-out settles and reuses its slot",
+        );
+    }
     assert_eq!(slots(&ui), [(second, Some(slot_b)), (queued, Some(slot_a))]);
     assert!(!outgoing.is_live_in(&ui.tree));
     assert!(steady.is_live_in(&ui.tree));
