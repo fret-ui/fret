@@ -1,0 +1,177 @@
+use super::{HEIGHT, Result, WIDTH, Workbench, build, fonts};
+use fret_core::{layout::ViewportMetrics, text::TextLayoutCache};
+use fret_data::frame::SurfaceFrameInput;
+use fret_host::{SurfaceId, session::HostedSurface};
+use fret_render::UiSurface;
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+const TARGET: fret_wgpu::PassTargetKey =
+    fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
+const SCREEN: UiSurface = UiSurface::Offscreen {
+    width: WIDTH as f32,
+    height: HEIGHT as f32,
+    scale_factor: 1.0,
+};
+
+pub(super) fn step(
+    app: &mut Workbench,
+    ui: &mut HostedSurface,
+    text: &mut TextLayoutCache,
+    now: Instant,
+    delta: Duration,
+) -> Result<()> {
+    let input = SurfaceFrameInput::new(
+        ui.root,
+        ViewportMetrics::new(SCREEN.logical_size().into()),
+        SCREEN.scale_factor(),
+        delta.as_secs_f32(),
+    )
+    .for_surface(SCREEN);
+    app.prepare_frame(input);
+    ui.step_with_app_at(SurfaceId::ROOT, input, now, text, app)?;
+    Ok(())
+}
+
+pub(crate) fn capture(dir: &Path) -> Result<()> {
+    let (mut app, mut ui) = build()?;
+    let mut text = fonts();
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))?;
+    let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu {
+        return Err("capture requires a hardware GPU".into());
+    }
+    println!("Capturing compositor on {} ({:?})", info.name, info.backend);
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
+    fs::create_dir_all(dir)?;
+    let mut now = Instant::now();
+    for theme in ["dark", "light"] {
+        app.command(&mut ui, theme);
+        for delta in [
+            Duration::ZERO,
+            Duration::from_millis(200),
+            Duration::from_millis(200),
+        ] {
+            now += delta;
+            step(&mut app, &mut ui, &mut text, now, delta)?;
+        }
+        render_png(
+            &device,
+            &queue,
+            &mut renderer,
+            &ui,
+            &text,
+            SCREEN,
+            &dir.join(format!("node-graph-{theme}.png")),
+        )?;
+    }
+    Ok(())
+}
+fn render_png(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut fret_wgpu::WgpuUiRenderer,
+    ui: &HostedSurface,
+    text_cache: &TextLayoutCache,
+    screen: UiSurface,
+    out_path: &Path,
+) -> Result<()> {
+    let (logical_w, logical_h) = screen.logical_size();
+    let scale = screen.scale_factor();
+    let width = (logical_w * scale).round() as u32;
+    let height = (logical_h * scale).round() as u32;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Compositor"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TARGET.color_format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let mut pass = renderer.create_pass_state();
+    pass.set_glyph_display_transfer(fret_render::ColorTransfer::Srgb);
+    let mut stats = renderer.prepare_with_resolver(
+        &mut pass,
+        queue,
+        ui.draw_list(),
+        TARGET,
+        screen,
+        text_cache,
+    )?;
+    // Drain per-frame glyph rasterization budget so cold first frames capture every glyph cleanly.
+    for _ in 0..8 {
+        if stats.deferred_glyph_rasters == 0 {
+            break;
+        }
+        stats = renderer.prepare_with_resolver(
+            &mut pass,
+            queue,
+            ui.draw_list(),
+            TARGET,
+            screen,
+            text_cache,
+        )?;
+    }
+    if stats.draw_calls == 0 {
+        return Err(format!("rendered zero draw calls for {}", out_path.display()).into());
+    }
+    if stats.deferred_glyph_rasters != 0 {
+        return Err(format!(
+            "{}: {} glyphs still deferred after warm-up passes",
+            out_path.display(),
+            stats.deferred_glyph_rasters
+        )
+        .into());
+    }
+    let mut encoder = device.create_command_encoder(&Default::default());
+    renderer.prepare_layers(
+        &mut pass,
+        &mut encoder,
+        [width, height],
+        fret_wgpu::BackdropSource::Clear(wgpu::Color::BLACK),
+    )?;
+    {
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        renderer.render_screen(
+            &pass,
+            &mut fret_wgpu::UiRenderPass::new(&mut rpass, [width, height]),
+        )?;
+    }
+
+    let pixels = fret_wgpu::Rgba8Readback::new([width, height], &device.limits())?
+        .read(device, queue, encoder, &texture)?;
+    let mut png = png::Encoder::new(
+        std::io::BufWriter::new(fs::File::create(out_path)?),
+        width,
+        height,
+    );
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.write_header()?.write_image_data(&pixels)?;
+    Ok(())
+}

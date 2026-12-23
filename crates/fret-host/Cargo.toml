@@ -51,6 +51,11 @@ required-features = ["backend-wgpu", "hot-reload", "devtools"]
 test = true
 
 [[example]]
+name = "node_graph"
+required-features = ["backend-wgpu"]
+test = true
+
+[[example]]
 name = "phantom_hud"
 required-features = ["backend-wgpu"]
 

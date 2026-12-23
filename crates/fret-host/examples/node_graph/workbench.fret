@@ -1,0 +1,306 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import {
+    NodeGraph,
+    StatusBar,
+    StudioTokens,
+    studio_dark,
+    studio_light,
+    studio_high_contrast,
+} from "@fret_ui/studio"
+
+extern readonly theme_name: String = "graph.theme"
+
+extern readonly title: String = "graph.title"
+
+extern readonly category: String = "graph.category"
+
+extern readonly wake: String = "graph.wake"
+
+extern readonly grid_on: Bool = "graph.grid"
+
+extern readonly minimap_on: Bool = "graph.minimap"
+
+extern readonly reduced: Bool = "graph.reduced"
+
+extern readonly can_undo: Bool = "graph.can_undo"
+
+extern readonly can_redo: Bool = "graph.can_redo"
+
+extern readonly has_node: Bool = "graph.has_node"
+
+extern readonly muted: Bool = "graph.muted"
+
+extern readonly zoom: Number = "graph.zoom"
+
+extern readonly pos_x: Number = "graph.x"
+
+extern readonly pos_y: Number = "graph.y"
+
+extern readonly cursor_x: Number = "graph.cursor_x"
+
+extern readonly cursor_y: Number = "graph.cursor_y"
+
+extern readonly selected: u64 = "graph.selected"
+
+extern readonly incoming: Int = "graph.incoming"
+
+extern readonly outgoing: Int = "graph.outgoing"
+
+extern readonly nodes: Int = "graph.nodes"
+
+extern readonly edges: Int = "graph.edges"
+
+extern readonly depth: Int = "graph.depth"
+
+action command(String) = "graph.command"
+
+skin CommandSkin {
+    h: clamp(28dp, .fit, 54dp)
+    pad_x: 9dp
+    gap: 6dp
+    radius: $StudioTokens.radius.md
+    bg: $StudioTokens.surface.control
+    border: { width: 1px, color: $StudioTokens.border.control }
+    color: $StudioTokens.text.secondary
+
+    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
+    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.focus.color } }
+    when .disabled {
+        color: $StudioTokens.text.disabled
+        opacity: 0.6
+    }
+}
+
+component Command(
+    label: String,
+    id: String,
+    glyph: AssetRef<Icon>? = null,
+    active: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Button {
+    row(
+        skin: CommandSkin,
+        bg: active ? $StudioTokens.accent.subtle : $StudioTokens.surface.control,
+        color: active ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+        border_color: active ? $StudioTokens.accent.primary : $StudioTokens.border.control,
+        align_y: .center,
+        align_x: .center,
+        key: id,
+        disabled: disabled,
+        a11y_label: label,
+        ...root,
+    ) {
+        on press => emit command(id)
+        if let symbol = glyph {
+            Icon(glyph: symbol, size: 14dp, color: null, hit: .none, a11y: .decorative)
+        }
+        text(label, selectable: false)
+    }
+}
+
+component Section(label: String) {
+    col(
+        w: 1fr,
+        pad: 16dp,
+        gap: 12dp,
+        border_bottom_width: 1px,
+        border_bottom_color: $StudioTokens.border.separator,
+    ) {
+        text(
+            label,
+            font_size: $StudioTokens.font.size_sm,
+            font_weight: 600,
+            letter_spacing: 1dp,
+            color: $StudioTokens.text.muted,
+            selectable: false,
+        )
+        slot
+    }
+}
+
+component Metric(label: String, value: String) {
+    row(w: 1fr, align_y: .center) {
+        text(label, w: 1fr, color: $StudioTokens.text.secondary, selectable: false)
+        text(value, direction: .ltr, font_family: $StudioTokens.font.mono, selectable: true)
+    }
+}
+
+export component Workbench() {
+    col(
+        w: 100vw,
+        h: 100vh,
+        font_family: $StudioTokens.font.ui,
+        text_style: $StudioTokens.font.body,
+        bg: $StudioTokens.surface.frame,
+        color: $StudioTokens.text.primary,
+    )
+        @theme(
+            apply: theme_name == "light" ? studio_light : theme_name == "contrast" ? studio_high_contrast : studio_dark,
+        ) {
+        flow(w: 1fr, wrap: true, gap: 6dp, pad_x: 14dp, pad_y: 10dp, align_y: .center) {
+            Icon(
+                glyph: $Icons.material,
+                size: 20dp,
+                color: $StudioTokens.accent.text,
+                a11y: .decorative,
+            )
+            text(
+                "Compositor",
+                font_size: $StudioTokens.font.size_lg,
+                font_weight: 600,
+                pad_end: 16dp,
+                selectable: false,
+            )
+            Command(label: "Fit View", id: "fit", glyph: $Icons.scale_tool)
+            Command(label: "Reset Zoom", id: "zoom", glyph: $Icons.reset)
+            Command(label: "Undo", id: "undo", glyph: $Icons.undo, disabled: !can_undo)
+            Command(label: "Redo", id: "redo", glyph: $Icons.redo, disabled: !can_redo)
+            frame(w: 1fr, h: 1dp, a11y: .decorative)
+            text(
+                f"{zoom * 100.0:.0}%   ·   {selected} selected",
+                font_numeric: .tabular,
+                direction: .ltr,
+                pad_x: 12dp,
+                pad_y: 5dp,
+                radius: $StudioTokens.radius.pill,
+                color: $StudioTokens.accent.text,
+                bg: $StudioTokens.accent.subtle,
+                selectable: false,
+            )
+            row(gap: 2dp, pad_start: 8dp) {
+                Command(label: "Dark", id: "dark", active: theme_name == "dark")
+                Command(label: "Light", id: "light", active: theme_name == "light")
+                Command(label: "High Contrast", id: "contrast", active: theme_name == "contrast")
+            }
+        }
+        row(w: 1fr, h: 1fr) {
+            NodeGraph(
+                title: "Shader & Post-Process",
+                projection: { zoom: zoom, selection_count: selected, active_descendant_name: title },
+            ) {
+                fill actions {
+                    Command(label: "Grid", id: "grid", active: grid_on)
+                    Command(
+                        label: "Minimap",
+                        id: "minimap",
+                        glyph: $Icons.layers,
+                        active: minimap_on,
+                    )
+                    Command(label: "Reduced Motion", id: "motion", active: reduced)
+                }
+            }
+            col(w: 276dp, h: 1fr, bg: $StudioTokens.surface.panel) {
+                row(
+                    w: 1fr,
+                    pad: 14dp,
+                    gap: 8dp,
+                    align_y: .center,
+                    bg: $StudioTokens.surface.section,
+                ) {
+                    Icon(
+                        glyph: $Icons.sliders,
+                        color: $StudioTokens.text.secondary,
+                        size: 16dp,
+                        a11y: .decorative,
+                    )
+                    text("Node Inspector", font_weight: 600, selectable: false)
+                }
+                scroll_view(w: 1fr, h: 1fr) {
+                    col(w: 1fr, h: .fit) {
+                        Section(label: "SELECTION") {
+                            text(
+                                title,
+                                key: "inspector-title",
+                                font_weight: 600,
+                                font_size: $StudioTokens.font.size_lg,
+                                selectable: true,
+                            )
+                            Metric(label: "Category", value: category)
+                            Metric(
+                                label: "Mute status",
+                                value: !has_node ? "—" : muted ? "Muted" : "Active",
+                            )
+                        }
+                        Section(label: "CANVAS POSITION") {
+                            Metric(label: "X", value: has_node ? f"{pos_x:.1}" : "—")
+                            Metric(label: "Y", value: has_node ? f"{pos_y:.1}" : "—")
+                        }
+                        Section(label: "CONNECTIONS") {
+                            Metric(label: "Incoming", value: has_node ? f"{incoming}" : "—")
+                            Metric(label: "Outgoing", value: has_node ? f"{outgoing}" : "—")
+                        }
+                        Section(label: "ACTIONS") {
+                            Command(
+                                label: "Toggle Mute",
+                                id: "mute",
+                                glyph: $Icons.volume_off,
+                                active: muted,
+                                disabled: !has_node,
+                                w: 1fr,
+                            )
+                            Command(
+                                label: "Focus Selected",
+                                id: "focus",
+                                glyph: $Icons.select,
+                                disabled: !has_node,
+                                w: 1fr,
+                            )
+                            Command(
+                                label: "Reset Graph",
+                                id: "reset",
+                                glyph: $Icons.refresh,
+                                w: 1fr,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        StatusBar(
+            label: "Drag: Move · Scroll: Zoom · Tab: Next Node · Ctrl+Z: Undo",
+            metric: f"X {cursor_x:.0}   Y {cursor_y:.0}     ·     {nodes} nodes    {edges} edges     ·     Wake {wake}     ·     Undo {depth}",
+            h: 28dp,
+            pad_x: 14dp,
+        )
+        frame &canvas_ink(
+            w: 0px,
+            h: 0px,
+            a11y: .decorative,
+            hit: .none,
+            bg: $StudioTokens.surface.viewport,
+            color: $StudioTokens.text.primary,
+            border_color: $StudioTokens.surface.section,
+        )
+        frame &card_ink(
+            w: 0px,
+            h: 0px,
+            a11y: .decorative,
+            hit: .none,
+            bg: $StudioTokens.surface.control,
+            color: $StudioTokens.text.muted,
+            border_color: $StudioTokens.border.strong,
+        )
+        frame &wire_ink(
+            w: 0px,
+            h: 0px,
+            a11y: .decorative,
+            hit: .none,
+            bg: $StudioTokens.accent.subtle,
+            color: $StudioTokens.accent.text,
+            border_color: $StudioTokens.accent.primary,
+        )
+        frame &signals(
+            w: 0px,
+            h: 0px,
+            a11y: .decorative,
+            hit: .none,
+            bg: $StudioTokens.status.warning,
+            color: $StudioTokens.status.success,
+            border_color: $StudioTokens.status.danger,
+        )
+    }
+}
