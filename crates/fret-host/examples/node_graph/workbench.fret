@@ -141,18 +141,27 @@ export component Workbench() {
         @theme(
             apply: theme_name == "light" ? studio_light : theme_name == "contrast" ? studio_high_contrast : studio_dark,
         ) {
-        flow(w: 1fr, wrap: true, gap: 6dp, pad_x: 14dp, pad_y: 10dp, align_y: .center) {
+        flow(
+            w: 1fr,
+            wrap: true,
+            gap: 6dp,
+            pad_x: 14dp,
+            pad_y: 8dp,
+            align_y: .center,
+            border_bottom_width: 1px,
+            border_bottom_color: $StudioTokens.border.separator,
+        ) {
             Icon(
                 glyph: $Icons.material,
-                size: 20dp,
+                size: 18dp,
                 color: $StudioTokens.accent.text,
                 a11y: .decorative,
             )
             text(
-                "Compositor",
+                "Shader Studio",
                 font_size: $StudioTokens.font.size_lg,
                 font_weight: 600,
-                pad_end: 16dp,
+                pad_end: 12dp,
                 selectable: false,
             )
             Command(label: "Fit View", id: "fit", glyph: $Icons.scale_tool)
@@ -164,8 +173,8 @@ export component Workbench() {
                 f"{zoom * 100.0:.0}%   ·   {selected} selected",
                 font_numeric: .tabular,
                 direction: .ltr,
-                pad_x: 12dp,
-                pad_y: 5dp,
+                pad_x: 10dp,
+                pad_y: 4dp,
                 radius: $StudioTokens.radius.pill,
                 color: $StudioTokens.accent.text,
                 bg: $StudioTokens.accent.subtle,
@@ -179,7 +188,7 @@ export component Workbench() {
         }
         row(w: 1fr, h: 1fr) {
             NodeGraph(
-                title: "Shader & Post-Process",
+                title: "PBR Shader Graph",
                 projection: { zoom: zoom, selection_count: selected, active_descendant_name: title },
             ) {
                 fill actions {

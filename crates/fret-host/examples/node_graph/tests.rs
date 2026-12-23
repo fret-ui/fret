@@ -120,6 +120,14 @@ fn canonical_workbench_compiles_without_diagnostics() -> Result<()> {
             .resting_edges
             .iter()
             .chain(&f.edge_plan.elevated_edges)
+            .all(|e| e.source_marker == jellyflow::EdgeMarkerKind::None
+                && e.target_marker == jellyflow::EdgeMarkerKind::None)
+    );
+    assert!(
+        f.edge_plan
+            .resting_edges
+            .iter()
+            .chain(&f.edge_plan.elevated_edges)
             .any(|e| !e.crossing_gaps.is_empty())
     );
     Ok(())

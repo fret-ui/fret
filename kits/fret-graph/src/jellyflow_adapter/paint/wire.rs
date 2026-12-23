@@ -3,14 +3,14 @@ use std::ops::Range;
 use fret_canvas::{Painter2D, PathBuilder, Stroke};
 use fret_render::{Color, DrawList};
 use jellyflow::{
-    CanvasView, EdgeCrossingGap, EdgeMarkerKind, EdgePaintItem, EdgePath, EdgeVisualOptions,
-    EdgeVisualRole, FramePlan, MarkerPose, PathCommand, ViewPoint, ViewportTransform,
-    resolve_edge_stroke_interval, resolve_edge_visual_spec, resolve_edge_visual_state,
-    sample_polyline_marker_pose,
+    CanvasView, EdgeCrossingGap, EdgeId, EdgeMarkerKind, EdgePaintItem, EdgePath,
+    EdgeVisualOptions, EdgeVisualRole, FramePlan, MarkerPose, PathCommand, ViewEdgeId, ViewPoint,
+    ViewportTransform, resolve_edge_stroke_interval, resolve_edge_visual_spec,
+    resolve_edge_visual_state, sample_polyline_marker_pose,
 };
 
-use super::{dot, fade, stroke, triangle, xy};
-use crate::GraphPaint;
+use super::{dot, fade, mix, stroke, triangle, xy};
+use crate::{GraphPaint, jellyflow_adapter::EdgeInk};
 
 /// Storage is reused across edges and frames. Only the largest single route and its gaps
 /// determine the high-water mark. Output storage belongs to the caller's draw list.
@@ -28,6 +28,7 @@ impl WirePainter {
         frame: &FramePlan,
         view: &CanvasView,
         paint: GraphPaint,
+        edge_style: &dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
     ) {
         let viewport = frame.viewport;
         let project = |point| viewport.screen_point_for_canvas(point).map(xy);
@@ -70,7 +71,7 @@ impl WirePainter {
             let Some(spec) = resolve_edge_visual_spec(visual) else {
                 continue;
             };
-            let color = match role {
+            let fallback = match role {
                 EdgeVisualRole::KnifeCut => paint.connection_rejected,
                 EdgeVisualRole::SpliceTarget | EdgeVisualRole::AttachTarget { .. } => {
                     paint.connection_ok
@@ -80,14 +81,20 @@ impl WirePainter {
                 }
                 _ => paint.port,
             };
+            let custom = match edge.view_edge {
+                ViewEdgeId::Authored(id) => edge_style(id, role),
+                _ => None,
+            };
             let alpha = edge.lod_opacity * (1.0 - 0.65 * edge.emphasis_dim);
-            self.edge(
-                out,
-                edge,
-                path,
-                viewport,
-                stroke(fade(color, alpha), spec.width_px),
-            );
+            let (start, end, width_px) = match custom {
+                Some(ink) => (
+                    fade(ink.start_color(), alpha),
+                    fade(ink.end_color(), alpha),
+                    ink.width_px().unwrap_or(spec.width_px),
+                ),
+                None => (fade(fallback, alpha), fade(fallback, alpha), spec.width_px),
+            };
+            self.edge(out, edge, path, viewport, start, end, width_px);
         }
     }
 
@@ -106,13 +113,16 @@ impl WirePainter {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn edge(
         &mut self,
         out: &mut DrawList,
         edge: &EdgePaintItem,
         path: &EdgePath,
         viewport: ViewportTransform,
-        ink: Stroke,
+        start_color: Color,
+        end_color: Color,
+        width_px: f32,
     ) {
         let length = self.flatten(path, viewport);
         let (source, target) = if edge.hide_markers {
@@ -137,19 +147,28 @@ impl WirePainter {
             return;
         };
         self.resolve_gaps(length, &edge.crossing_gaps);
-        self.paint_shaft(out, interval.shaft, ink);
-        for (from_start, tip, metrics, kind) in [
+        self.paint_shaft(
+            out,
+            interval.shaft,
+            length,
+            start_color,
+            end_color,
+            width_px,
+        );
+        for (from_start, tip, metrics, kind, color) in [
             (
                 true,
                 interval.source_tip_px,
                 interval.source_metrics,
                 source,
+                start_color,
             ),
             (
                 false,
                 interval.target_tip_px,
                 interval.target_metrics,
                 target,
+                end_color,
             ),
         ] {
             if let Some(pose) = sample_polyline_marker_pose(
@@ -160,7 +179,7 @@ impl WirePainter {
                 from_start,
                 metrics,
             ) {
-                marker(out, pose, kind, ink);
+                marker(out, pose, kind, stroke(color, width_px));
             }
         }
     }
@@ -215,7 +234,16 @@ impl WirePainter {
             .sort_unstable_by(|a, b| a.start.total_cmp(&b.start));
     }
 
-    fn paint_shaft(&self, out: &mut DrawList, extent: Range<f64>, ink: Stroke) {
+    fn paint_shaft(
+        &self,
+        out: &mut DrawList,
+        extent: Range<f64>,
+        total_length: f64,
+        start_color: Color,
+        end_color: Color,
+        width_px: f32,
+    ) {
+        let gradient = start_color != end_color && total_length > 1e-4;
         let mut base: f64 = 0.0;
         let mut gaps = self.gaps.iter().peekable();
         for &(a, b, length) in &self.chords {
@@ -227,7 +255,13 @@ impl WirePainter {
                         let t = ((distance - base) / length) as f32;
                         [a.x * (1.0 - t) + b.x * t, a.y * (1.0 - t) + b.y * t]
                     };
-                    Painter2D::emit_segments(out, [[at(start), at(end)]], ink);
+                    let color = if gradient {
+                        let mid = ((start + end) * 0.5 / total_length) as f32;
+                        mix(start_color, end_color, mid)
+                    } else {
+                        start_color
+                    };
+                    Painter2D::emit_segments(out, [[at(start), at(end)]], stroke(color, width_px));
                 }
             };
             if start < end {

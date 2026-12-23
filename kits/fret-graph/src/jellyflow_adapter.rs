@@ -12,15 +12,78 @@ use fret_core::{
     paint::{PaintOverlay, PaintOverlayContext},
 };
 use fret_data::patch::{InstanceId, MountDelta, MountedBlueprint};
-use fret_render::{DrawList, Rect};
+use fret_render::{Color, DrawList, Rect};
 use jellyflow::{
     ApplyOutcome, CanvasA11yFormatter, CanvasEffects, CanvasEngine, CanvasInput, ChangeBatch,
-    DebugOverlayLayers, DebugOverlayScene, DefaultCanvasA11yFormatter, FocusOptions, FrameHits,
-    FramePlan, GraphStore, InputContext, MiniMapOptions, MiniMapScene, MountPlan, NodeMeasurement,
-    PointerCaptureEffect, ViewSize, ViewportSettleWake,
+    DebugOverlayLayers, DebugOverlayScene, DefaultCanvasA11yFormatter, EdgeId, EdgeVisualRole,
+    FocusOptions, FrameHits, FramePlan, Graph, GraphStore, InputContext, MiniMapOptions,
+    MiniMapScene, MountPlan, Node, NodeMeasurement, PointerCaptureEffect, ViewSize,
+    ViewportSettleWake,
 };
 
 use crate::GraphPaint;
+
+/// Per-edge stroke appearance returned by [`JellyflowFretBridge::with_edge_style`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeInk {
+    start: Color,
+    end: Color,
+    width_px: Option<f32>,
+}
+
+impl EdgeInk {
+    /// Draws an edge in a single solid color.
+    #[must_use]
+    pub const fn solid(color: Color) -> Self {
+        Self {
+            start: color,
+            end: color,
+            width_px: None,
+        }
+    }
+
+    /// Blends smoothly from `start` at the source endpoint to `end` at the target endpoint.
+    #[must_use]
+    pub const fn gradient(start: Color, end: Color) -> Self {
+        Self {
+            start,
+            end,
+            width_px: None,
+        }
+    }
+
+    /// Overrides the resolved stroke width in logical pixels.
+    #[must_use]
+    pub const fn with_width(mut self, width_px: f32) -> Self {
+        self.width_px = Some(width_px);
+        self
+    }
+
+    /// Source endpoint color.
+    #[must_use]
+    pub const fn start_color(self) -> Color {
+        self.start
+    }
+
+    /// Target endpoint color.
+    #[must_use]
+    pub const fn end_color(self) -> Color {
+        self.end
+    }
+
+    /// Optional stroke width override in logical pixels.
+    #[must_use]
+    pub const fn width_px(self) -> Option<f32> {
+        self.width_px
+    }
+}
+
+/// Optional per-edge stroke style resolver for [`JellyflowFretBridge`].
+pub type EdgeStyleFn<N, E, P> =
+    fn(&Graph<N, E, P>, EdgeId, EdgeVisualRole, &GraphPaint) -> Option<EdgeInk>;
+
+/// Optional per-node accent color resolver for cards, containers, and minimap thumbnails.
+pub type NodeAccentFn<N> = fn(&Node<N>, bool, &GraphPaint) -> Option<Color>;
 
 /// A Fret pane with one authoritative Jellyflow document and its canvas engine.
 ///
@@ -38,6 +101,9 @@ pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     formatter: Rc<dyn CanvasA11yFormatter>,
     pinch: Option<(InputDeviceId, PointerId)>,
     node_title: Option<fn(&N) -> &str>,
+    edge_style: Option<EdgeStyleFn<N, E, P>>,
+    node_accent: Option<NodeAccentFn<N>>,
+    custom_card_chrome: bool,
     capture: Option<PointerLease>,
     hover: Option<(InputDeviceId, PointerId)>,
     focus: Option<SeatId>,
@@ -92,6 +158,9 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             formatter: Rc::new(DefaultCanvasA11yFormatter),
             pinch: None,
             node_title: None,
+            edge_style: None,
+            node_accent: None,
+            custom_card_chrome: false,
             capture: None,
             hover: None,
             focus: None,
@@ -120,6 +189,28 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     #[must_use]
     pub fn with_a11y_formatter(mut self, formatter: Rc<dyn CanvasA11yFormatter>) -> Self {
         self.formatter = formatter;
+        self
+    }
+
+    /// Colors individual edges (including two-tone cast gradients) using the live graph.
+    #[must_use]
+    pub fn with_edge_style(mut self, style: EdgeStyleFn<N, E, P>) -> Self {
+        self.edge_style = Some(style);
+        self
+    }
+
+    /// Supplies per-node accent colors for card headers, comment frames, and minimap thumbnails.
+    #[must_use]
+    pub fn with_node_accent(mut self, accent: NodeAccentFn<N>) -> Self {
+        self.node_accent = Some(accent);
+        self
+    }
+
+    /// Lets the caller's [`Self::record_sandwich`] callback paint foreground node cards directly
+    /// without the built-in default card shell underneath.
+    #[must_use]
+    pub fn with_custom_card_chrome(mut self, enabled: bool) -> Self {
+        self.custom_card_chrome = enabled;
         self
     }
 
@@ -391,8 +482,28 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         }
         let panel = paint::begin_pane(out, bounds);
         let palette = paint::with_opacity(self.paint, opacity);
-        self.painter
-            .underlay(out, panel, palette, frame, self.engine.view());
+        let graph = self.store.graph();
+        let edge_style = self.edge_style;
+        let node_accent = self.node_accent;
+        let resolve_accent = |id: jellyflow::NodeId, selected: bool| {
+            let resolver = node_accent?;
+            let node = graph.nodes.get(&id)?;
+            resolver(node, selected, &palette)
+        };
+        let resolve_edge = |edge_id: EdgeId, role: EdgeVisualRole| {
+            let resolver = edge_style?;
+            resolver(graph, edge_id, role, &palette)
+        };
+        self.painter.underlay(
+            out,
+            panel,
+            palette,
+            frame,
+            self.engine.view(),
+            self.custom_card_chrome,
+            &resolve_accent,
+            &resolve_edge,
+        );
         retained(out, frame, opacity);
         self.painter.feedback(out, palette, frame);
         if let Some(projection) = frame.minimap_projection {
@@ -404,7 +515,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 projection,
                 options,
             );
-            paint::minimap(out, palette, projection.panel_rect, scene);
+            paint::minimap(out, palette, projection.panel_rect, scene, &resolve_accent);
         }
         if let Some(debug) = &self.debug_scene {
             paint::debug_overlay(out, palette, debug);

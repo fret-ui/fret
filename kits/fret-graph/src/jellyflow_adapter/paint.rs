@@ -6,9 +6,11 @@ use fret_render::{
     Rect, SnapMode,
 };
 use jellyflow::{
-    CanvasView, DebugOverlayScene, FramePlan, MiniMapScene, NodeLayoutItem, ViewPoint, ViewRect,
+    CanvasView, DebugOverlayScene, EdgeId, EdgeVisualRole, FramePlan, MiniMapScene,
+    NodeId as JfNodeId, NodeLayoutItem, ViewPoint, ViewRect,
 };
 
+use super::EdgeInk;
 use crate::GraphPaint;
 
 #[derive(Debug, Default)]
@@ -18,6 +20,7 @@ pub(super) struct FramePainter {
 }
 
 impl FramePainter {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn underlay(
         &mut self,
         out: &mut DrawList,
@@ -25,6 +28,9 @@ impl FramePainter {
         paint: GraphPaint,
         frame: &FramePlan,
         view: &CanvasView,
+        custom_card_chrome: bool,
+        node_accent: &dyn Fn(JfNodeId, bool) -> Option<Color>,
+        edge_style: &dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
     ) {
         quad(out, panel, paint.background, Color::TRANSPARENT, 0.0);
         if paint.show_grid {
@@ -44,16 +50,61 @@ impl FramePainter {
             });
             self.grid.emit_draw_list(out, 0.5);
         }
+        let z = frame.viewport.zoom.clamp(0.45, 1.45);
         for item in &frame.backdrop_nodes {
-            quad(
-                out,
-                rect(item.screen_rect()),
-                fade(paint.group, 1.0 - 0.55 * item.emphasis_dim),
-                paint.header,
-                8.0,
-            );
+            let bounds = rect(item.screen_rect());
+            let dim = 1.0 - 0.55 * item.emphasis_dim;
+            let radius = 12.0 * z;
+            let accent = node_accent(item.id, item.selected);
+            let fill = accent.map_or(fade(paint.group, dim), |c| {
+                fade(mix(paint.background, c, 0.10), 0.48 * dim)
+            });
+            let border = if item.selected {
+                accent.unwrap_or(paint.selection)
+            } else {
+                accent.map_or(paint.header, |c| fade(c, 0.36 * dim))
+            };
+            quad(out, bounds, fill, border, radius);
+            let header_h = (28.0 * z).min(bounds.height * 0.4);
+            if header_h >= 12.0 && bounds.width > 16.0 {
+                let header_fill = accent.map_or(fade(paint.header, 0.35 * dim), |c| {
+                    fade(mix(paint.background, c, 0.18), 0.78 * dim)
+                });
+                let inner_r = (radius - 1.0).max(0.0);
+                out.push_quad(
+                    Rect::new(
+                        bounds.x + 1.0,
+                        bounds.y + 1.0,
+                        (bounds.width - 2.0).max(0.0),
+                        header_h,
+                    ),
+                    header_fill,
+                    BorderWidths::default(),
+                    1.0,
+                    QuadPaint::default().with(|p| {
+                        p.corners = Corners {
+                            top_left: inner_r,
+                            top_right: inner_r,
+                            bottom_left: 0.0,
+                            bottom_right: 0.0,
+                        };
+                    }),
+                );
+                quad(
+                    out,
+                    Rect::new(
+                        bounds.x + 1.0,
+                        bounds.y + 1.0 + header_h,
+                        (bounds.width - 2.0).max(0.0),
+                        1.0,
+                    ),
+                    fade(border, 0.65),
+                    Color::TRANSPARENT,
+                    0.0,
+                );
+            }
         }
-        self.wires.paint(out, frame, view, paint);
+        self.wires.paint(out, frame, view, paint, edge_style);
         for item in &frame.exiting_nodes {
             let bounds = rect(ViewRect::new(item.screen_top_left, item.screen_size));
             let color = if item.is_container {
@@ -66,11 +117,14 @@ impl FramePainter {
                 bounds,
                 fade(color, item.opacity),
                 Color::TRANSPARENT,
-                6.0,
+                8.0,
             );
         }
-        for item in &frame.foreground_nodes {
-            paint_card(out, paint, item);
+        if !custom_card_chrome {
+            for item in &frame.foreground_nodes {
+                let accent = node_accent(item.id, item.selected);
+                paint_card(out, paint, item, z, accent);
+            }
         }
     }
 
@@ -188,13 +242,20 @@ impl FramePainter {
     }
 }
 
-fn paint_card(out: &mut DrawList, paint: GraphPaint, item: &NodeLayoutItem) {
+fn paint_card(
+    out: &mut DrawList,
+    paint: GraphPaint,
+    item: &NodeLayoutItem,
+    z: f32,
+    accent: Option<Color>,
+) {
     let bounds = rect(item.screen_rect());
-    let alpha = (1.0 - 0.6 * item.emphasis_dim) * if item.muted { 0.6 } else { 1.0 };
+    let alpha = (1.0 - 0.6 * item.emphasis_dim) * if item.muted { 0.55 } else { 1.0 };
+    let radius = (8.0 * z).clamp(4.0, 12.0);
     let border = if item.selected {
-        paint.selection
+        accent.unwrap_or(paint.selection)
     } else if item.hovered {
-        paint.port
+        accent.map_or(paint.port, |c| fade(c, 0.78))
     } else {
         paint.header
     };
@@ -203,15 +264,32 @@ fn paint_card(out: &mut DrawList, paint: GraphPaint, item: &NodeLayoutItem) {
         bounds,
         fade(paint.node, alpha),
         fade(border, alpha),
-        6.0,
+        radius,
     );
-    if item.shows_full_detail() && bounds.width > 10.0 && bounds.height > 14.0 {
-        quad(
-            out,
-            Rect::new(bounds.x + 4.0, bounds.y + 4.0, bounds.width - 8.0, 4.0),
-            fade(paint.header, alpha),
-            Color::TRANSPARENT,
-            2.0,
+    let header_h = (26.0 * z).min(bounds.height * 0.45);
+    if item.shows_full_detail() && bounds.width > 16.0 && header_h >= 12.0 {
+        let header_fill = accent.map_or(fade(paint.header, 0.35 * alpha), |c| {
+            fade(mix(paint.node, c, 0.28), alpha)
+        });
+        let inner_r = (radius - 1.0).max(0.0);
+        out.push_quad(
+            Rect::new(
+                bounds.x + 1.0,
+                bounds.y + 1.0,
+                (bounds.width - 2.0).max(0.0),
+                header_h,
+            ),
+            header_fill,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default().with(|p| {
+                p.corners = Corners {
+                    top_left: inner_r,
+                    top_right: inner_r,
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                };
+            }),
         );
     }
 }
@@ -221,34 +299,48 @@ pub(super) fn minimap(
     paint: GraphPaint,
     panel: ViewRect,
     scene: &MiniMapScene,
+    node_accent: &dyn Fn(JfNodeId, bool) -> Option<Color>,
 ) {
-    quad(out, rect(panel), paint.background, paint.header, 6.0);
+    quad(out, rect(panel), paint.background, paint.header, 8.0);
     out.push(DrawCmd::PushClip(ClipShape::new(
         rect(panel),
-        Corners::all(6.0),
+        Corners::all(8.0),
     )));
     for item in &scene.containers {
-        quad(out, rect(item.rect), paint.group, paint.header, 0.0);
+        let accent = node_accent(item.node, item.selected);
+        let fill = accent.map_or(paint.group, |c| fade(mix(paint.background, c, 0.2), 0.75));
+        let border = accent.map_or(paint.header, |c| fade(c, 0.55));
+        quad(out, rect(item.rect), fill, border, 2.0);
     }
     Painter2D::emit_segments(
         out,
         scene.edges.iter().map(|&(a, b)| [xy(a), xy(b)]),
-        stroke(paint.header, 1.0),
+        stroke(fade(paint.header, 0.75), 1.0),
     );
     for item in &scene.nodes {
-        let color = if item.selected {
+        let color = node_accent(item.node, item.selected).unwrap_or(if item.selected {
             paint.selection
         } else {
             paint.port
-        };
-        quad(out, rect(item.rect), color, Color::TRANSPARENT, 0.0);
+        });
+        quad(
+            out,
+            rect(item.rect),
+            color,
+            if item.selected {
+                paint.selection
+            } else {
+                Color::TRANSPARENT
+            },
+            2.0,
+        );
     }
     quad(
         out,
         rect(scene.viewport_rect),
         paint.selection_fill,
         paint.selection,
-        0.0,
+        2.0,
     );
     out.push(DrawCmd::PopClip);
 }
@@ -379,6 +471,17 @@ fn rect(bounds: ViewRect) -> Rect {
 fn fade(mut color: Color, opacity: f32) -> Color {
     color.a *= opacity.clamp(0.0, 1.0);
     color
+}
+
+pub(super) fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color::from_linear(
+        a.r * inv + b.r * t,
+        a.g * inv + b.g * t,
+        a.b * inv + b.b * t,
+        a.a * inv + b.a * t,
+    )
 }
 
 fn stroke(color: Color, width: f32) -> Stroke {
