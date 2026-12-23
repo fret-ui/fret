@@ -1,4 +1,4 @@
-# Plan 68: Windows Native TSF (`ITfTextStoreACP`) + Lock-Free IMM32 Fallback (`ffi/fret-win32-ime` → `fret-host`)
+# Plan 68: Windows Native TSF (`ITfTextStoreACP`) + Lock-Free IMM32 Fallback (`platform/fret-platform-windows` → `fret-host`)
 
 **Status:** Planned  
 **Priority:** P1 (Fixes live Windows Weasel / 小狼毫 Rime `TextArea` freeze & upgrades Windows IME beyond IMM32/CUAS)  
@@ -18,21 +18,21 @@ Live testing on Windows with **Weasel (小狼毫 Rime)** inside Gallery's multil
 
 ## 2. Boundary & Safety Architecture
 
-- **Zero `unsafe` in `crates/`**: `crates/fret-host` (and every crate in `crates/` and `kits/`) retains `#![forbid(unsafe_code)]` and zero direct proc-macro dependencies.
-- **Audited Win32 FFI Seam (`ffi/fret-win32-ime`)**: A small, Windows-only audited FFI adapter crate under `ffi/fret-win32-ime` encapsulates all Win32 COM (`ITfTextStoreACP` / `ITfThreadMgr` / `ITfDocumentMgr` / `ITfContextOwnerCompositionSink`) and lock-free IMM32 (`ImmGetContext` / `ImmSetCompositionWindow` / `ImmSetCandidateWindow` / `ImmNotifyIME` / `ImmAssociateContextEx`) calls behind a **100% safe, re-entrancy-safe Rust API** consumed exclusively by `crates/fret-host` under `#[cfg(target_os = "windows")]`.
-- **Zero Impact on Hostless / macOS / Linux / Wasm**: `ffi/fret-win32-ime` is never pulled into hostless crates, `fret-driver`, macOS, Linux, or `wasm32-unknown-unknown`.
+- **Per-OS Audited Platform Adapter Layer (`platform/fret-platform-<os>`)**: Mirroring GPUI (`gpui_platform_windows`/`mac`/`linux`), `winit`, and AccessKit, OS-specific FFI/COM/ObjC bridges live in a dedicated top-level `platform/` layer organized by operating system (keeping `ffi/` strictly for outward C ABI exports such as `ffi/fret-ffi`). This plan introduces `platform/fret-platform-windows` (starting with `ime::{tsf, imm32}`, ready to house future Win32 window/backdrop/DirectManipulation adapters without feature-crate fragmentation), with symmetric `platform/fret-platform-macos` and `platform/fret-platform-linux` added only when needed.
+- **Zero `unsafe` in `crates/` and `kits/`**: `crates/fret-host` (and every crate in `crates/` and `kits/`) retains `#![forbid(unsafe_code)]` and zero direct proc-macro dependencies. `platform/fret-platform-windows` enforces `#![deny(unsafe_op_in_unsafe_fn)]` + mandatory `// SAFETY:` comments, encapsulates all Win32 COM (`ITfTextStoreACP` / `ITfThreadMgr` / `ITfDocumentMgr` / `ITfContextOwnerCompositionSink`) and lock-free IMM32 (`ImmGetContext` / `ImmSetCompositionWindow` / `ImmSetCandidateWindow` / `ImmNotifyIME` / `ImmAssociateContextEx`) calls behind a **100% safe, re-entrancy-safe Rust API** consumed exclusively by `crates/fret-host` under `[target.'cfg(target_os = "windows")'.dependencies]`.
+- **Zero Impact on Hostless / macOS / Linux / Wasm**: `platform/fret-platform-windows` is mechanically gated by `tools/check_boundaries.py` so no hostless crate, `fret-driver`, macOS, Linux, or `wasm32-unknown-unknown` build can ever pull it in.
 
 ---
 
 ## 3. Two-Layer Implementation Waves
 
-### Wave 1 (`P68-W1`): `ffi/fret-win32-ime` Lock-Free IMM32 + Native TSF `ITfTextStoreACP` Core
+### Wave 1 (`P68-W1`): `platform/fret-platform-windows` Lock-Free IMM32 + Native TSF `ITfTextStoreACP` Core
 
-- **Lock-Free IMM32 Module (`ffi/fret-win32-ime/src/imm32.rs`)**:
+- **Lock-Free IMM32 Module (`platform/fret-platform-windows/src/ime/imm32.rs`)**:
   - Direct lock-free `set_ime_cursor_area(hwnd, physical_rect)` calling `ImmSetCompositionWindow(CFS_POINT)` and `ImmSetCandidateWindow(CFS_CANDIDATEPOS)` (matching GPUI, never holding any window-state mutex).
   - Direct lock-free `complete_and_disable_ime(hwnd)` checking `GetFocus() == hwnd` before invoking `ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0)` and disassociating context cleanly (preventing stranded Weasel/Rime compositions across focus changes).
   - Direct lock-free `enable_ime(hwnd)` without calling `winit-win32`'s mutex-holding `request_ime_update`.
-- **Native Windows TSF Engine (`ffi/fret-win32-ime/src/tsf.rs`)**:
+- **Native Windows TSF Engine (`platform/fret-platform-windows/src/ime/tsf.rs`)**:
   - Thread-local COM initialization (`CoInitializeEx(COINIT_APARTMENTTHREADED)` with `RPC_E_CHANGED_MODE` tolerance) + `ITfThreadMgr` activation (`Activate` / `Deactivate`) + per-HWND `ITfDocumentMgr` / `ITfContext` creation & `AssociateFocus`.
   - Pure-Rust snapshot & mutation bridge backing `ITfTextStoreACP` + `ITfContextOwnerCompositionSink`:
     - **Two-phase re-entrancy-safe locking (`RequestLock`)**: Supports `TS_LF_READ` / `TS_LF_READWRITE` / `TS_LF_SYNC` and returns `TS_S_ASYNC` when Fret is mid-flush/layout, draining queued lock requests at the next safe host boundary (never holding a lock across `OnLockGranted` or `SendMessageW`).
@@ -46,11 +46,11 @@ Live testing on Windows with **Weasel (小狼毫 Rime)** inside Gallery's multil
 
 ### Wave 2 (`P68-W2`): `fret-host` Integration, ADR & Windows Verification
 
-- **Wire `ffi/fret-win32-ime` into `crates/fret-host/src/shell/window/{ime.rs, window_seam.rs}`**:
+- **Wire `platform/fret-platform-windows` into `crates/fret-host/src/shell/window/{ime.rs, window_seam.rs}`**:
   - Under `#[cfg(target_os = "windows")]`, bypass `winit-win32`'s mutex-holding `request_ime_update` completely and drive native TSF (with automatic lock-free IMM32 fallback).
   - Enable `supports_surrounding_text() == true` on Windows when TSF is active so `SurroundingSnapshot` feeds live surrounding text into `ITfTextStoreACP` (`OnTextChange` / `OnSelectionChange` / `OnLayoutChange`).
   - Route `Win32ImeEvent` cleanly through `NativeWindow::ime_event` preserving `ImeSessionStamp`, `ImeEscape` handoff, and zero-alloc `TextEditState` preedit invariants.
   - Ensure `WM_IME_*` fallback events from `winit` are ignored (no double-insert!) while TSF owns the HWND's `ITfDocumentMgr`.
 - **Governance & Boundaries**:
-  - Author ADR-0026 (`docs/adr/0026-windows-native-tsf-ime.md`) and register `ffi/fret-win32-ime` in `tools/check_boundaries.py` (`HOST_DEPS` / audited FFI exemption outside `crates/`).
-  - Verify `cargo nextest` across root (`fret-host`, `fret-core`), `ffi/fret-win32-ime`, `wasm32-unknown-unknown`, `check_boundaries.py`, `check_docs.py`, and live Windows `TextArea` TSF/IMM32 smoke tests.
+  - Author ADR-0026 (`docs/adr/0026-platform-adapter-layer-and-windows-tsf-ime.md`), update `docs/architecture.md` with the `platform/` layer, and register `PLATFORM_FFI_CRATES = {"fret-platform-windows"}` in `tools/check_boundaries.py` (enforcing `unsafe_op_in_unsafe_fn = "deny"`, `fret-host`-only Windows target dependency, zero hostless leakage).
+  - Verify `cargo nextest` across root (`fret-host`, `fret-core`, `fret-platform-windows`), `wasm32-unknown-unknown`, `check_boundaries.py`, `check_docs.py`, and live Windows `TextArea` TSF/IMM32 smoke tests.
