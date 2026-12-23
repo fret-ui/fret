@@ -85,6 +85,14 @@ export theme high_contrast for AppTokens {
         overlay_recipe = "none"
         solid = "none"
         pressed = "none"
+        control_key = #00000000
+        control_ambient = #00000000
+        popup_key = #00000000
+        popup_ambient = #00000000
+        modal_key = #00000000
+        modal_ambient = #00000000
+        rim_top = #00000000
+        rim_solid = #00000000
     }
     scrim {
         modal = #000000B3

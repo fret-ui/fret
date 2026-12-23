@@ -11,6 +11,7 @@ use fret_render::{
     BoxShadow, GradientColorSpace, GradientView, Icon, IconPath, IconStyle, Rect, StrokeLineCap,
     StrokeLineJoin,
 };
+use smallvec::SmallVec;
 
 use super::{
     BundleError, FretBundle, MountedBundle, owner_error, style::PixelUnits, tree_error, vm,
@@ -261,7 +262,35 @@ impl InlineIcon {
     }
 }
 
-pub(super) fn box_shadow(
+pub(super) fn box_shadows(
+    value: vm::ValueRef<'_>,
+    density: f32,
+    root_font: f32,
+    limit_dp: Option<f32>,
+) -> SmallVec<[BoxShadow; 4]> {
+    // Mod lists carry the admission peak alongside the list. Always charge
+    // the decoded layers themselves, independently of the declared peak.
+    let value = if limit_dp.is_some() && !value.is_list_or_tuple() && value.len() == Some(2) {
+        value.field(1).unwrap_or(value)
+    } else {
+        value
+    };
+    let mut shadows = SmallVec::new();
+    if value.is_list_or_tuple() {
+        for index in 0..value.len().unwrap_or_default().min(shadows.inline_size()) {
+            if let Some(layer) = value.field(index)
+                && let Some(shadow) = box_shadow(layer, density, root_font, limit_dp)
+            {
+                shadows.push(shadow);
+            }
+        }
+    } else if let Some(shadow) = box_shadow(value, density, root_font, limit_dp) {
+        shadows.push(shadow);
+    }
+    shadows
+}
+
+fn box_shadow(
     value: vm::ValueRef<'_>,
     density: f32,
     root_font: f32,

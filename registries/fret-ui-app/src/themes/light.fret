@@ -114,6 +114,14 @@ export tokens AppTokens as app {
         overlay_recipe: String = "0 12 32 #09090B1F, 0 2 8 #09090B0F"
         solid: String = "inset 0 1 #FFFFFF24, 0 1 2 #09090B24"
         pressed: String = "inset 0 1 #00000040"
+        control_key: Color = #09090B14
+        control_ambient: Color = #09090B0A
+        popup_key: Color = #09090B1C
+        popup_ambient: Color = #09090B10
+        modal_key: Color = #09090B28
+        modal_ambient: Color = #09090B14
+        rim_top: Color = #00000000
+        rim_solid: Color = #FFFFFF2E
     }
     scrim {
         modal: Color = #0000007A

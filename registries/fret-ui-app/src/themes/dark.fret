@@ -79,6 +79,14 @@ export theme dark for AppTokens {
         overlay_recipe = "inset 0 1 #FFFFFF14, 0 16 40 #000000A8, 0 4 12 #00000060"
         solid = "inset 0 1 #FFFFFF40, 0 1 2 #00000050"
         pressed = "inset 0 1 #00000048"
+        control_key = #00000054
+        control_ambient = #00000030
+        popup_key = #0000008F
+        popup_ambient = #0000004D
+        modal_key = #000000B8
+        modal_ambient = #00000066
+        rim_top = #FFFFFF14
+        rim_solid = #FFFFFF38
     }
     scrim {
         modal = #00000099

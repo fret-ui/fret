@@ -86,6 +86,14 @@ export theme studio_app_dark for AppTokens {
         solid = $StudioTokens.elevation.control
         overlay_recipe = $StudioTokens.elevation.popover
         pressed = $StudioTokens.elevation.control
+        control_key = #00000054
+        control_ambient = #00000030
+        popup_key = #0000008F
+        popup_ambient = #0000004D
+        modal_key = #000000B8
+        modal_ambient = #00000066
+        rim_top = #FFFFFF14
+        rim_solid = #FFFFFF38
     }
     scrim {
         modal = $StudioTokens.scrim.modal
@@ -196,6 +204,14 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         solid = "0 1 2 #00000010"
         overlay_recipe = "0 6 16 #00000024"
         pressed = "0 1 2 #00000010"
+        control_key = #09090B14
+        control_ambient = #09090B0A
+        popup_key = #09090B1C
+        popup_ambient = #09090B10
+        modal_key = #09090B28
+        modal_ambient = #09090B14
+        rim_top = #00000000
+        rim_solid = #FFFFFF2E
     }
 }
 
@@ -259,5 +275,13 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark {
         solid = "0 1 2 #00000000"
         overlay_recipe = "0 6 16 #00000000"
         pressed = "0 1 2 #00000000"
+        control_key = #00000000
+        control_ambient = #00000000
+        popup_key = #00000000
+        popup_ambient = #00000000
+        modal_key = #00000000
+        modal_ambient = #00000000
+        rim_top = #00000000
+        rim_solid = #00000000
     }
 }

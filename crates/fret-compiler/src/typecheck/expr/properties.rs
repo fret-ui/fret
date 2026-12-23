@@ -7,6 +7,16 @@ use fret_loader::schema::{
 
 use super::*;
 
+const MAX_BOX_SHADOWS: usize = 4;
+const SHADOW_FIELDS: [(&str, Ty); 6] = [
+    ("blur", TY_LENGTH_ID),
+    ("color", TY_COLOR_ID),
+    ("inset", TY_BOOL_ID),
+    ("offset_x", TY_LENGTH_ID),
+    ("offset_y", TY_LENGTH_ID),
+    ("spread", TY_LENGTH_ID),
+];
+
 #[derive(Clone, Copy)]
 enum RecordLayout {
     Insets,
@@ -129,12 +139,7 @@ impl Checker<'_> {
             (_, ast::Expr::Record(record)) if let Some(layout) = RecordLayout::of(n) => {
                 self.property_record(site, env, &record, layout, restrict)?
             }
-            ("box_shadow", ast::Expr::Record(record)) => {
-                let fields = self.record_fields(site, env, &record, restrict, |name| {
-                    (name == "inset").then_some(TY_BOOL_ID)
-                })?;
-                self.finish_record(site, &node, None, None, fields)?
-            }
+            ("box_shadow", ast) => self.shadow_expr(site, env, ast, restrict)?,
             ("scroll_bounce", ast) => {
                 let ty = self.checked.types.anonymous(
                     NominalTypeKind::Struct,
@@ -209,8 +214,6 @@ impl Checker<'_> {
                 return None;
             }
             value
-        } else if n == "box_shadow" && value.ty != TY_NULL_LITERAL {
-            self.box_shadow(site, &node, value)?
         } else {
             value
         };
@@ -288,6 +291,9 @@ impl Checker<'_> {
         }
         if self.mod_site(site) {
             let folded = tokens::fold(value.clone());
+            if n == "box_shadow" && self.checked.types.list_elem(folded.ty).is_some() {
+                return self.mod_shadow_list(site, &node, folded);
+            }
             if resources::mod_property_cost(&self.checked.types, self.profile, n, &folded).is_none()
             {
                 self.error(
@@ -633,15 +639,269 @@ impl Checker<'_> {
         )
     }
 
+    fn mod_shadow_cost(&self, layers: &Expr) -> Option<(u16, f32)> {
+        // Alternatives are mutually exclusive. Sum the layers in each stack,
+        // then take the largest stack cost and radius across all alternatives.
+        let analysis = self.static_values();
+        let mut max_count = 0;
+        let mut peak = 0.0_f32;
+        for stack in analysis.origins(layers) {
+            let stack = stack?;
+            if stack.ty == TY_NULL_LITERAL {
+                continue;
+            }
+            let ExprKind::Composite { slots } = &stack.kind else {
+                return None;
+            };
+            let mut count = 0;
+            for (_, layer) in slots {
+                let mut layer_cost = 0;
+                for candidate in analysis.origins(layer) {
+                    let (cost, radius) = resources::mod_property_cost(
+                        &self.checked.types,
+                        self.profile,
+                        "box_shadow",
+                        candidate?,
+                    )?;
+                    layer_cost = layer_cost.max(cost);
+                    peak = peak.max(radius);
+                }
+                count += layer_cost;
+            }
+            max_count = max_count.max(count);
+        }
+        Some((max_count, peak))
+    }
+
+    fn mod_shadow_list(&mut self, site: Site, node: &SyntaxNode, layers: Expr) -> Option<Expr> {
+        // The v1 Mod admission reader charges one layer for a positive top-level
+        // blur slot. Retain that peak and reserve the additional layers here.
+        let Some((count, peak)) = self.mod_shadow_cost(&layers) else {
+            self.error(
+                site,
+                node,
+                "E613",
+                "box_shadow layer exceeds the Mod property bounds",
+            );
+            return None;
+        };
+        let reserved = &mut self.checked.admission.offscreen_layers;
+        *reserved = reserved.saturating_add(count.saturating_sub(1));
+        let blur = constant(TY_LENGTH_ID, length_bits(LEN_TAG_DP, peak));
+        self.finish_record(
+            site,
+            node,
+            None,
+            None,
+            BTreeMap::from([("blur".into(), blur), ("layers".into(), layers)]),
+        )
+    }
+
+    fn shadow_expr(
+        &mut self,
+        site: Site,
+        env: &Env,
+        ast: ast::Expr,
+        restrict: bool,
+    ) -> Option<Expr> {
+        let ast = structure::ungroup(ast)?;
+        let node = ast.syntax().clone();
+        let value = match ast {
+            ast::Expr::Ternary(choice) => {
+                let mut args = choice.operands();
+                let test = args.next()?;
+                let condition = self.condition(site, env, test.clone())?;
+                let yes =
+                    self.shadow_expr(site, &narrowed(env, &test, true), args.next()?, restrict)?;
+                let no =
+                    self.shadow_expr(site, &narrowed(env, &test, false), args.next()?, restrict)?;
+                return self.merge_shadows(site, &node, condition, yes, no);
+            }
+            ast::Expr::Match(m) => {
+                let input = self.expr(site, env, m.scrutinee()?, None)?;
+                if !self.public(site, &node, &input, "a match scrutinee", false) {
+                    return None;
+                }
+                let mut patterns = Vec::new();
+                let mut arms = Vec::new();
+                for arm in m.arms() {
+                    let mut inner = env.clone();
+                    let pattern = arm.pattern()?;
+                    let (condition, typed) = self.pattern(site, &mut inner, &pattern, &input)?;
+                    patterns.push((pattern, typed));
+                    arms.push((
+                        condition,
+                        self.shadow_expr(site, &inner, arm.value()?, restrict)?,
+                    ));
+                }
+                self.check_match(site, &node, input.ty, &patterns);
+                let (_, mut result) = arms.pop()?;
+                for (condition, value) in arms.into_iter().rev() {
+                    result = self.merge_shadows(site, &node, condition, value, result)?;
+                }
+                return Some(result);
+            }
+            ast::Expr::List(list) => {
+                let mut layers = Vec::new();
+                for item in list.items() {
+                    let ast::ListItem::Value(item) = item else {
+                        self.error(
+                            site,
+                            &node,
+                            "E205",
+                            "box_shadow expects individual shadow records",
+                        );
+                        return None;
+                    };
+                    if layers.len() == MAX_BOX_SHADOWS {
+                        self.error(site, &node, "E205", "box_shadow supports at most 4 layers");
+                        return None;
+                    }
+                    let layer = self.shadow_expr(site, env, item, restrict)?;
+                    if optional(layer.ty)
+                        || layer.ty == TY_NULL_LITERAL
+                        || self.checked.types.list_elem(layer.ty).is_some()
+                    {
+                        self.error(
+                            site,
+                            &node,
+                            "E205",
+                            "each box_shadow layer must be a non-null record",
+                        );
+                        return None;
+                    }
+                    layers.push(layer);
+                }
+                return self.shadow_list(site, &node, layers);
+            }
+            ast::Expr::Record(record) => {
+                let fields = self.record_fields(site, env, &record, restrict, |name| {
+                    (name == "inset").then_some(TY_BOOL_ID)
+                })?;
+                self.finish_record(site, &node, None, None, fields)?
+            }
+            other => self.expr(site, env, other, None)?,
+        };
+        if restrict && !self.public(site, &node, &value, "box_shadow", true) {
+            return None;
+        }
+        if value.ty == TY_NULL_LITERAL {
+            return Some(value);
+        }
+        if let Some(elem) = self.checked.types.list_elem(value.ty) {
+            return self.typed_shadows(site, &node, value, elem);
+        }
+        self.box_shadow(site, &node, value)
+    }
+
+    fn merge_shadows(
+        &mut self,
+        site: Site,
+        node: &SyntaxNode,
+        condition: Expr,
+        mut yes: Expr,
+        mut no: Expr,
+    ) -> Option<Expr> {
+        // A single record can share a list branch's type as a singleton.
+        if merge_branch_types(yes.ty, no.ty).is_none() {
+            if self.checked.types.list_elem(yes.ty).is_none() {
+                yes = self.shadow_list(site, node, vec![yes])?;
+            }
+            if self.checked.types.list_elem(no.ty).is_none() {
+                no = self.shadow_list(site, node, vec![no])?;
+            }
+        }
+        self.merge(site, node, condition, yes, no)
+    }
+
+    fn shadow_type(&mut self, site: Site, node: &SyntaxNode) -> Option<Ty> {
+        let ty = self.checked.types.anonymous(
+            NominalTypeKind::Struct,
+            SHADOW_FIELDS
+                .iter()
+                .map(|(name, ty)| ((*name).into(), *ty))
+                .collect(),
+        );
+        self.type_result(ty, site, node)
+    }
+
+    fn shadow_list(&mut self, site: Site, node: &SyntaxNode, layers: Vec<Expr>) -> Option<Expr> {
+        let ty = self.shadow_type(site, node)?;
+        let list = self.checked.types.list(nullable(ty));
+        let list = self.type_result(list, site, node)?;
+        self.slotted(site, node, list, layers)
+    }
+
+    fn typed_shadows(
+        &mut self,
+        site: Site,
+        node: &SyntaxNode,
+        value: Expr,
+        elem: Ty,
+    ) -> Option<Expr> {
+        if optional(elem) {
+            self.error(
+                site,
+                node,
+                "E205",
+                "box_shadow requires non-null list elements",
+            );
+            return None;
+        }
+        if self.static_values().origins(&value).flatten().any(|origin| {
+            matches!(&origin.kind, ExprKind::Composite { slots } if slots.len() > MAX_BOX_SHADOWS)
+        }) {
+            self.error(site, node, "E205", "box_shadow supports at most 4 layers");
+            return None;
+        }
+        // Named structs use declaration order. Project only the bounded prefix,
+        // guarding each index and using null for absent slots in a short list.
+        let present = if optional(value.ty) {
+            unary(base(value.ty), OP_UNWRAP_OPT, 0, value.clone())
+        } else {
+            value.clone()
+        };
+        let len = unary(TY_INT_ID, OP_LIST_LEN, 0, present.clone());
+        let mut layers = Vec::with_capacity(MAX_BOX_SHADOWS);
+        for index in 0..MAX_BOX_SHADOWS {
+            let index = constant(TY_INT_ID, index as u64);
+            let exists = binary(
+                TY_BOOL_ID,
+                OP_PURE_ARITH,
+                ARITH_GT,
+                len.clone(),
+                index.clone(),
+            );
+            let layer = Expr {
+                ty: elem,
+                kind: ExprKind::Index {
+                    receiver: Box::new(present.clone()),
+                    index: Box::new(index),
+                    optional: false,
+                },
+            };
+            let layer = self.box_shadow(site, node, layer)?;
+            layers.push(branch(
+                nullable(layer.ty),
+                exists,
+                layer,
+                constant(TY_NULL_LITERAL, 0),
+            ));
+        }
+        let layers = self.shadow_list(site, node, layers)?;
+        Some(if optional(value.ty) {
+            branch(
+                nullable(layers.ty),
+                unary(TY_BOOL_ID, OP_IS_NULL, 0, value),
+                constant(TY_NULL_LITERAL, 0),
+                layers,
+            )
+        } else {
+            layers
+        })
+    }
+
     fn box_shadow(&mut self, site: Site, node: &SyntaxNode, value: Expr) -> Option<Expr> {
-        const FIELDS: [(&str, Ty); 6] = [
-            ("blur", TY_LENGTH_ID),
-            ("color", TY_COLOR_ID),
-            ("inset", TY_BOOL_ID),
-            ("offset_x", TY_LENGTH_ID),
-            ("offset_y", TY_LENGTH_ID),
-            ("spread", TY_LENGTH_ID),
-        ];
         let present = if optional(value.ty) {
             unary(base(value.ty), OP_UNWRAP_OPT, 0, value.clone())
         } else {
@@ -658,19 +918,19 @@ impl Checker<'_> {
                 site,
                 node,
                 "E205",
-                "box_shadow expects a shadow record or null",
+                "box_shadow expects a shadow record, a list of records, or null",
             );
             return None;
         };
         if let Some((name, _)) = members
             .iter()
-            .find(|(name, _)| !FIELDS.iter().any(|(allowed, _)| name == allowed))
+            .find(|(name, _)| !SHADOW_FIELDS.iter().any(|(allowed, _)| name == allowed))
         {
             self.error(site, node, "E205", format!("unknown shadow field `{name}`"));
             return None;
         }
-        let mut fields = Vec::with_capacity(FIELDS.len());
-        for (name, expected) in FIELDS {
+        let mut fields = Vec::with_capacity(SHADOW_FIELDS.len());
+        for (name, expected) in SHADOW_FIELDS {
             let field = if let Some((index, (_, ty))) = members
                 .iter()
                 .enumerate()
@@ -701,14 +961,7 @@ impl Checker<'_> {
             };
             fields.push(self.assign(site, node, field, expected)?);
         }
-        let ty = self.checked.types.anonymous(
-            NominalTypeKind::Struct,
-            FIELDS
-                .iter()
-                .map(|(name, ty)| ((*name).into(), *ty))
-                .collect(),
-        );
-        let ty = self.type_result(ty, site, node)?;
+        let ty = self.shadow_type(site, node)?;
         let shadow = self.slotted(site, node, ty, fields)?;
         Some(if optional(value.ty) {
             branch(
