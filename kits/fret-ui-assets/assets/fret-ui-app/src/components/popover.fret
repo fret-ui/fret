@@ -81,8 +81,7 @@ export component Popover(
             text &popover_title(
                 title,
                 skin: OverlayTitleSkin,
-                font_size: $AppTokens.font.size_md,
-                margin_bottom: $AppTokens.space.sm,
+                margin_bottom: $AppTokens.space.xs,
                 selectable: false,
             )
             scroll_view(

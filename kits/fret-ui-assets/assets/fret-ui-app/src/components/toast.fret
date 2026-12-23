@@ -17,6 +17,16 @@ export enum ToastPlacement { TopStart, TopCenter, TopEnd, BottomStart, BottomCen
 
 export enum ToastPresentation { Embedded, Floating }
 
+fn resolve_slot_tone(raw: String?, fallback: StatusTone) -> StatusTone {
+    match raw ?? "neutral" {
+        "info" => .Info,
+        "success" => .Success,
+        "warning" => .Warning,
+        "danger" => .Danger,
+        _ => fallback,
+    }
+}
+
 fn toast_ink(tone: StatusTone) -> Color {
     match tone { .Neutral => $AppTokens.text.primary, _ => status_ink(tone) }
 }
@@ -75,7 +85,7 @@ export component ToastViewport(
     placement: ToastPlacement = .BottomEnd,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToastViewport {
-    grid(
+    grid &toast_deck(
         key: "toast_viewport",
         w: clamp(0dp, 320dp, 100%),
         cols: [1fr],
@@ -105,9 +115,9 @@ export component ToastViewport(
         ) as export part trigger: Skin<Paint, Typography> {
             text(expand_label, selectable: false)
         }
-        for row_index in [4, 3, 2] key row_index {
+        for row_index, slot_index in [4, 3, 2] key row_index {
             ToastCard(
-                tone: tone,
+                tone: resolve_slot_tone(&toast_deck.slot_tones?.[slot_index], tone),
                 dismiss_label: dismiss_label,
                 action_label: action_label,
                 row_index: row_index,

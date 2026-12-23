@@ -9,7 +9,9 @@ import { FocusSkin } from "./button.fret"
 
 import { Field, FieldMessageMode, FieldSkin } from "./field.fret"
 
-import { InstantPressMotionSkin, ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
+
+import { PopupPanelSkin } from "./popup_chrome.fret"
 
 export struct ChoiceItem {
     id: RowKey
@@ -72,8 +74,7 @@ export(package) skin OptionSkin {
     when .selected { bg: $AppTokens.accent.selection_subtle }
     when .active && !.disabled {
         bg: $AppTokens.accent.subtle
-        border_color: $AppTokens.border.choice
-        box_shadow: { inset: true, spread: 2px, color: $AppTokens.border.choice }
+        when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
@@ -283,9 +284,8 @@ component SelectControl<K>(
         col(
             key: "select_options",
             w: clamp(0dp, 272dp, 100vw),
-            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
-            pad_y: $AppTokens.space.xs,
-            pad_x: $AppTokens.space.xs,
+            skin: PopupPanelSkin,
+            pad: $AppTokens.space.xs,
         ) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()
             scroll_view(

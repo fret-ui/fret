@@ -397,7 +397,7 @@ component CommandPalettePanel(
     scroll_view(
         w: 100%,
         h: clamp(0dp, .fit, 480dp),
-        pad: 6dp,
+        pad: $AppTokens.space.xs,
         gap: 2dp,
         axis: .y,
         overscroll: .contain,

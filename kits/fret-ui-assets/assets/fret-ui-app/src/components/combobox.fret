@@ -27,11 +27,9 @@ import {
     choice_results_limit,
 } from "./select.fret"
 
-import {
-    InteractiveSurfaceMotionSkin,
-    ElevatedSurfaceSkin,
-    PopupMotionSkin,
-} from "./overlay_motion.fret"
+import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
+import { PopupPanelSkin } from "./popup_chrome.fret"
 
 // Selection metadata stays available when the option page changes.
 export struct SelectedItem {
@@ -242,7 +240,7 @@ component ComboboxControl(
         }
         col(
             w: clamp(0dp, 272dp, 100vw),
-            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+            skin: PopupPanelSkin,
             pad: $AppTokens.space.xs,
             gap: $AppTokens.space.xs,
         ) as export part content: Skin<Paint> {
@@ -302,11 +300,6 @@ component CreateChoiceRow() {
         text(w: 1fr, truncate: true, selectable: false, a11y: .decorative)
             as export part create_label: Skin<Paint, Typography>
     }
-}
-
-skin TagInputPopupSkin {
-    ...ElevatedSurfaceSkin
-    ...PopupMotionSkin
 }
 
 export component TagInput(
@@ -688,7 +681,7 @@ component TagEditor(
         } else if message_mode == .Reserve {
             frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
-        col(w: clamp(0dp, 272dp, 100vw), skin: TagInputPopupSkin, pad: $AppTokens.space.xs)
+        col(w: clamp(0dp, 272dp, 100vw), skin: PopupPanelSkin, pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
@@ -783,11 +776,7 @@ export component Autocomplete<T>(
             as export part input = input {
             on edited => set edits = edits + 1
         }
-        col(
-            w: clamp(0dp, 272dp, 100vw),
-            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
-            pad: $AppTokens.space.xs,
-        )
+        col(w: clamp(0dp, 272dp, 100vw), skin: PopupPanelSkin, pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {

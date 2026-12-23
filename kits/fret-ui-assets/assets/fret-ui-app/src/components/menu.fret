@@ -609,10 +609,11 @@ export component Menu(
                     text(
                         title,
                         pad_x: $AppDensityTokens.control.pad_x,
-                        pad_y: $AppDensityTokens.control.pad_y,
+                        pad_top: $AppTokens.space.xs,
+                        pad_bottom: $AppTokens.space.sm,
                         font_size: $AppTokens.font.size_sm,
                         color: $AppTokens.text.muted,
-                        font_weight: 500,
+                        font_weight: 600,
                         selectable: false,
                     ) as export part title: Skin<Paint, Typography>
                 }

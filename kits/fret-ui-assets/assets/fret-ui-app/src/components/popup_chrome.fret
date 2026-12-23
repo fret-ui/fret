@@ -25,6 +25,7 @@ export(package) skin PopupArrowSkin(inverted: Bool = false) {
     w: popup_arrow_size
     h: popup_arrow_size
     bg: inverted ? $AppTokens.text.primary : $AppTokens.border.subtle
+    when $AppTokens.contrast.high || .high_contrast { bg: $AppTokens.border.default }
     clip_path: [(0%, 50%), (50%, 0%), (100%, 50%)]
 }
 

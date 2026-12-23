@@ -41,13 +41,29 @@ export(package) skin OverlaySurfaceSkin {
 
 export skin ElevatedSurfaceSkin(elevation: OverlayElevation = .Popup) {
     ...OverlaySurfaceSkin
-    let depth = elevation == .Modal ? $AppTokens.shadow.lg : $AppTokens.shadow.md
-    box_shadow: { offset_y: depth * 0.4, blur: depth, color: $AppTokens.shadow.overlay }
+    when elevation == .Popup {
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+            { offset_y: 8dp, blur: 24dp, spread: -4dp, color: $AppTokens.shadow.popup_key },
+            { offset_y: 2dp, blur: 6dp, color: $AppTokens.shadow.popup_ambient },
+        ]
+    }
+    when elevation == .Modal {
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
+            { offset_y: 16dp, blur: 40dp, spread: -6dp, color: $AppTokens.shadow.modal_key },
+            { offset_y: 4dp, blur: 12dp, color: $AppTokens.shadow.modal_ambient },
+        ]
+    }
+    when $AppTokens.contrast.high || .high_contrast {
+        box_shadow: null
+        border_color: $AppTokens.border.default
+    }
 }
 
 export skin OverlayTitleSkin {
     color: $AppTokens.text.primary
-    font_size: $AppTokens.font.size_lg
+    font_size: $AppTokens.font.size_md
     font_weight: 600
 }
 

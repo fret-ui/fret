@@ -4,7 +4,7 @@ use fret_a11y::{
     ActionResult,
     accesskit::{Action, Role},
 };
-use fret_base::{ControlId, Toast, ToastId, ToastTimer};
+use fret_base::{ControlId, Toast, ToastId, ToastOutcome, ToastTimer};
 use fret_core::{
     InputEvent, KeyCode, KeyStroke, NodeId, PointerButton, PointerId, PseudoState, UiAction,
     WakeDemand,
@@ -601,6 +601,91 @@ fn focus_front_toast(ui: &mut FretTester, deck: ControlId) -> (NodeId, NodeId) {
     assert_eq!(native.update.focus, native.id(dismiss));
     assert!(native.node(dismiss).supports_action(Action::Click));
     (card, dismiss)
+}
+
+#[test]
+fn toast_viewport_repaints_each_retained_card_with_its_own_outcome() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { ToastViewport } from "@fret_ui/app/core"
+import { AppTokens } from "@fret_ui/app/themes"
+
+export component Main() {
+    col(w: 100%, h: 100%) {
+        ToastViewport(expanded: true)
+        frame(key: "success", bg: $AppTokens.status.success_tint, color: $AppTokens.status.success_ink,
+              border: { width: 1px, color: $AppTokens.status.success_border })
+        frame(key: "danger", bg: $AppTokens.status.danger_tint, color: $AppTokens.status.danger_ink,
+              border: { width: 1px, color: $AppTokens.status.danger_border })
+        frame(key: "info", bg: $AppTokens.status.info_tint,
+              border: { width: 1px, color: $AppTokens.status.info_border })
+        frame(key: "warning", bg: $AppTokens.status.warning_tint,
+              border: { width: 1px, color: $AppTokens.status.warning_border })
+    }
+}
+"#,
+        &[],
+    );
+    let deck = ui.base.control(node(&ui, "toast_viewport")).unwrap();
+    let save = push_toast(&mut ui, deck, "Saving", None);
+    let sync = push_toast(&mut ui, deck, "Syncing", None);
+    ui.pump_until_settled().unwrap();
+    let card = |ui: &FretTester, id| {
+        ui.base
+            .toast_presentations(deck)
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.node)
+            .expect("visible toast card")
+    };
+    let paint = |ui: &FretTester, node| {
+        let style = ui.tree.style(node).unwrap();
+        (style.background, style.border_color)
+    };
+    let [first, second] = [save, sync].map(|id| card(&ui, id));
+    let neutral = paint(&ui, first);
+    assert_eq!(paint(&ui, second), neutral);
+
+    for (id, outcome, message, retained, tone) in [
+        (save, ToastOutcome::Success, "Saved", first, "success"),
+        (sync, ToastOutcome::Error, "Sync failed", second, "danger"),
+    ] {
+        let toast = Toast::new(message, None);
+        assert!(ui.base.settle_toast(&mut ui.tree, deck, id, outcome, toast));
+        ui.pump_until_settled().unwrap();
+        assert_eq!(card(&ui, id), retained);
+        let reference = node(&ui, tone);
+        assert_eq!(paint(&ui, retained), paint(&ui, reference));
+        let ink = ui.tree.style(reference).unwrap().text_color;
+        let [icon, label, ..] = ui.tree.children(retained) else {
+            panic!("toast indicator and message");
+        };
+        assert_eq!(ui.tree.node_foreground(*icon), ink);
+        assert_eq!(ui.tree.style(*label).unwrap().text_color, ink);
+        if id == save {
+            assert_eq!(paint(&ui, second), neutral);
+        }
+    }
+    let success = paint(&ui, first);
+    let danger = paint(&ui, second);
+    assert_eq!(success, paint(&ui, node(&ui, "success")));
+    assert_ne!(success.0, danger.0);
+    assert_ne!(success.1, danger.1);
+
+    // The fourth toast must inherit the freed slot, not the previous occupant's tone.
+    let [info, warning] = ["info", "warning"].map(|tone| {
+        ui.base
+            .push_toast_with_tone(&mut ui.tree, deck, Toast::new(tone, None), tone)
+            .unwrap()
+    });
+    ui.pump_until_settled().unwrap();
+    let third = card(&ui, info);
+    assert_eq!(paint(&ui, third), paint(&ui, node(&ui, "info")));
+    assert!(ui.base.dismiss_toast(&mut ui.tree, deck, save));
+    ui.pump_until_settled().unwrap();
+    assert_eq!(card(&ui, warning), first);
+    assert_eq!(paint(&ui, first), paint(&ui, node(&ui, "warning")));
+    assert_eq!(paint(&ui, second), danger);
+    assert_eq!(paint(&ui, third), paint(&ui, node(&ui, "info")));
 }
 
 #[test]
