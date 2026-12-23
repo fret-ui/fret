@@ -64,7 +64,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [x] **`Switch`** — `36dp × 20dp` pill track, `16dp` centered smooth-gliding thumb with subtle shadow, crisp Light/Dark checked contrast.
 - [x] **`Slider` / `RangeSlider`** — `6dp` (`h-1.5`) rounded track, solid primary fill, `16dp` circular thumb with crisp `1.5px` primary border & shadow that pops cleanly in both Light and Dark modes.
 - [x] **`Select`** — Trigger matches `Input` height/border/chevron; popover matches `Menu` elevation, checked checkmark alignment, smooth scroll.
-- [ ] **`Combobox` / `Autocomplete` / `TagInput`** — Plan 67 W1A upgrades: live matched-character `RichText` highlights, zero-alloc auto-hiding groups, leading icon/description rows, keyboard-selectable `Create "{query}"` row, clean removable chips.
+- [x] **`Combobox` / `Autocomplete` / `TagInput`** *(Plan 67 W1A completed & RTX 4090 verified across Light/Dark/HC + 2x RTL)* — Live bold matched-character `RichText` highlights, zero-alloc auto-hiding `ChoiceGroupSection`s with first-group separator suppression, leading icon + muted description `ChoiceRow` slots, keyboard-highlightable & localized `Create "{query}"` option row respecting IME & remote staleness.
 - [ ] **`Rating`** — Crisp monochrome/amber stars with hover preview and keyboard accessibility.
 
 ---

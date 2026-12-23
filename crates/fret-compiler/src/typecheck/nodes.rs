@@ -613,8 +613,9 @@ impl Controller {
             | (Field, "required_message" | "error" | "error_code")
             | (DragNumber, "scrub_group" | "unit")
             | (Meter, "invalid_reading" | "value_text" | "unit" | "width")
-            | (CommandPalette, "query" | "presentation")
-            | (Combobox, "remove_prefix")
+            | (Select | CommandPalette, "query")
+            | (CommandPalette, "presentation")
+            | (Combobox, "remove_prefix" | "create_label_template")
             | (Menu, "menu_group")
             | (MenuItemRadio, "group")
             | (Overlay, "warm_group")
@@ -642,6 +643,7 @@ impl Controller {
             | (ToggleGroup, "allow_empty")
             | (Combobox | Autocomplete | CommandPalette, "local_filter")
             | (Combobox | Autocomplete | CommandPalette, "error")
+            | (Combobox, "creatable")
             | (
                 Select | Combobox | Menu | MenuItem | MenuItemCheckbox | MenuItemRadio,
                 "close_on_select",

@@ -435,7 +435,7 @@ impl BaseRuntime {
         collection.embedded_context = embedded_context;
         collection.opening_seat = seat;
         collection.sync_bound_query(tree);
-        collection.sync_row_visibility(tree);
+        collection.sync_row_visibility(tree, control.root);
         collection.active = collection
             .selected_index(tree, &control.value_state.accepted)
             .or_else(|| collection.initial_active(tree));
@@ -551,7 +551,6 @@ impl BaseRuntime {
             // restoring the unfiltered list for the next query.
             collection.inline_input_value = SmolStr::default();
             collection.clear_query();
-            collection.filter_options();
             collection.querying = false;
             collection.editor_edited = false;
             collection.parts.chip_cursor = None;

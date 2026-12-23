@@ -3,6 +3,12 @@ use crate::runtime::layers::interactive_modal_close;
 use super::*;
 
 #[derive(Debug, Default)]
+pub(super) struct GroupParts {
+    pub(super) label: Option<NodeId>,
+    pub(super) separator: Option<NodeId>,
+}
+
+#[derive(Debug, Default)]
 pub(super) struct CollectionParts {
     pub(super) input: Option<NodeId>,
     pub(super) trigger: Option<NodeId>,
@@ -11,30 +17,40 @@ pub(super) struct CollectionParts {
     pub(super) empty: Option<NodeId>,
     pub(super) value_label: Option<NodeId>,
     pub(super) close: Option<NodeId>,
+    pub(super) create_option: Option<NodeId>,
+    pub(super) create_label: Option<NodeId>,
     pub(super) authored_chips: bool,
     pub(super) chips: FxHashMap<RowKey, NodeId>,
     pub(super) chip_cursor: Option<(SeatId, RowKey)>,
-    pub(super) labels: FxHashMap<NodeId, NodeId>,
+    pub(super) groups: FxHashMap<NodeId, GroupParts>,
 }
 
 impl CollectionParts {
-    fn index_labels(
+    fn index_groups(
         &mut self,
         tree: &UiTree,
         parts: impl Iterator<Item = (NodeId, PartId)> + Clone,
     ) {
-        self.labels.clear();
-        let groups: FxHashSet<_> = parts
-            .clone()
-            .filter_map(|(node, part)| (part == GROUP).then_some(node))
-            .collect();
-        for (label, part) in parts {
-            if part == GROUP_LABEL
-                && let Some(group) = successors(tree.parent(label), |&node| tree.parent(node))
-                    .find(|node| groups.contains(node))
-            {
-                self.labels.entry(group).or_insert(label);
-            }
+        self.groups.clear();
+        self.groups.extend(
+            parts.clone().filter_map(|(node, part)| {
+                (part == GROUP).then_some((node, GroupParts::default()))
+            }),
+        );
+        for (node, part) in parts.filter(|(_, part)| matches!(*part, GROUP_LABEL | GROUP_SEPARATOR))
+        {
+            let Some(group) = successors(tree.parent(node), |&node| tree.parent(node))
+                .find(|ancestor| self.groups.contains_key(ancestor))
+            else {
+                continue;
+            };
+            let parts = self.groups.get_mut(&group).expect("indexed group");
+            let slot = if part == GROUP_LABEL {
+                &mut parts.label
+            } else {
+                &mut parts.separator
+            };
+            slot.get_or_insert(node);
         }
     }
 }
@@ -55,14 +71,14 @@ fn nested_group_labels_follow_part_order_and_removal() {
     let groups = [(outer, GROUP), (inner, GROUP), (nested, GROUP_LABEL)];
     let mut parts = CollectionParts::default();
     for labels in [vec![first, last], vec![last, first], vec![]] {
-        parts.index_labels(
+        parts.index_groups(
             &tree,
             groups
                 .into_iter()
                 .chain(labels.iter().map(|&id| (id, GROUP_LABEL))),
         );
-        assert_eq!(parts.labels.get(&outer), labels.first());
-        assert_eq!(parts.labels.get(&inner), Some(&nested));
+        assert_eq!(parts.groups[&outer].label, labels.first().copied());
+        assert_eq!(parts.groups[&inner].label, Some(nested));
     }
 }
 
@@ -116,14 +132,31 @@ impl BaseRuntime {
                 EMPTY => &mut parts.empty,
                 VALUE_LABEL => &mut parts.value_label,
                 CLOSE => &mut parts.close,
+                CREATE_OPTION => &mut parts.create_option,
+                CREATE_LABEL => &mut parts.create_label,
                 _ => continue,
             };
             slot.get_or_insert(binding.node);
         }
         parts.chips = std::mem::take(&mut collection.parts.chips);
         parts.chips.clear();
-        parts.labels = std::mem::take(&mut collection.parts.labels);
-        parts.index_labels(tree, control.parts.iter().map(|p| (p.node, p.owner.part)));
+        parts.groups = std::mem::take(&mut collection.parts.groups);
+        parts.index_groups(tree, control.parts.iter().map(|p| (p.node, p.owner.part)));
+        if parts.create_option != collection.parts.create_option
+            || parts.input != collection.parts.input
+        {
+            collection.create.active_seat = None;
+        }
+        if let Some(row) = parts.create_option {
+            if !parts
+                .content
+                .is_some_and(|content| within(tree, row, content))
+            {
+                tree.set_control_hidden(row, true);
+                parts.create_option = None;
+            }
+            parts.create_label = parts.create_label.filter(|&label| within(tree, label, row));
+        }
         collection.parts = parts;
         if collection.kind == ControlKind::Combobox {
             let is_chip_part =
@@ -342,6 +375,7 @@ impl BaseRuntime {
                     label,
                     disabled: false,
                     matched: FuzzyMatch::default(),
+                    match_graphemes: SmolStr::default(),
                 });
             }
             rows.push(row);
@@ -448,7 +482,7 @@ impl BaseRuntime {
             }
         }
         if !collection.exiting {
-            collection.sync_row_visibility(tree);
+            collection.sync_row_visibility(tree, control.root);
         }
         if let Some(previous) = previous {
             collection.items_replaced(tree, &previous);
@@ -613,7 +647,7 @@ impl BaseRuntime {
                 collection.leave_focus(tree, owner, seat);
             }
         }
-        collection.sync_row_visibility(tree);
+        collection.sync_row_visibility(tree, control.root);
         if !collection.blocked()
             && let Some(key) = collection.remote.last_settled_highlight_key.take()
         {

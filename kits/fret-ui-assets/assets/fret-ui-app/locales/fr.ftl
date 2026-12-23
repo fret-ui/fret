@@ -86,6 +86,7 @@ fret-ui-app-month = Mois
 fret-ui-app-next = Suivant
 fret-ui-app-no-items = Aucun élément
 fret-ui-app-no-matching-options = Aucune option correspondante
+fret-ui-app-create-option = Créer « { $query } »
 fret-ui-app-no-matching-tags = Aucune étiquette correspondante
 fret-ui-app-no-options = Aucune option
 fret-ui-app-no-rows = Aucune ligne

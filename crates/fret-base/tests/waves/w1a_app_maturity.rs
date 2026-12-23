@@ -460,6 +460,112 @@ fn virtual_combobox_blocks_enter_until_pending_reveal_mounts() {
 }
 
 #[test]
+fn virtual_combobox_recycles_live_match_spans_in_adapter_order() {
+    use fret_core::text::{FontWeight, TextContent};
+
+    let (base, tree, store, mount) = mount_virtual(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<u64>
+export component Main() {
+    col(w: 320px, h: 240px) {
+        combobox(key: "combo", local_filter: true, default_value: null) {
+            text_input(key: "editor", w: 160px, h: 28px) as export part input
+            scroll_view(w: 160px, h: 40px) as export part content {
+                for item in @virtual(rows, extent: 40px, capacity: 2, overscan: 0) {
+                    row(key: "result", item_key: item, w: 140px, h: 40px) as export part option {
+                        text(f"{item}", key: "caption", selectable: false) as export part option_label
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+    );
+    let mut ui = Scene {
+        base,
+        tree,
+        store,
+        mount,
+        epoch: 0,
+    };
+    let id = ui.base.control(ui.node("combo")).unwrap();
+    assert!(
+        ui.base.set_collection_items_by_key(
+            &mut ui.tree,
+            id,
+            [
+                CollectionItem::new_typed(7_u64, "Silver Birch"),
+                CollectionItem::new_typed(8_u64, "Birchwood"),
+                CollectionItem::new_typed(9_u64, "River Birch"),
+            ]
+            .into()
+        )
+    );
+    ui.layout();
+    let point = ui.point("editor");
+    ui.press(PointerId::Mouse, point);
+    ui.release(PointerId::Mouse, point);
+    ui.event(InputEvent::TextCommit("bir".into()));
+    let row = ui.node("result");
+    let original = ui.tree.occupant_id(row).unwrap();
+    let assert_span = |ui: &Scene, row, label: &str, range: std::ops::Range<usize>| {
+        let caption = ui.tree.find_by_key(row, "caption").unwrap();
+        let Some(TextContent::Rich(rich)) = ui.tree.text_content(caption) else {
+            panic!("expected match spans in {label}");
+        };
+        assert_eq!(rich.text.as_str(), label);
+        assert_eq!(rich.spans.len(), 1);
+        assert_eq!(rich.spans[0].range, range);
+        assert_eq!(rich.spans[0].weight, Some(FontWeight::new(700.0)));
+    };
+    assert_span(&ui, row, "Silver Birch", 7..10);
+    ui.key(KeyCode::Arrow(NavDirection::Down));
+    assert_eq!(
+        ui.base
+            .collection(id)
+            .unwrap()
+            .pending_reveal_row_key(&ui.tree),
+        Some(&8_u64.into())
+    );
+    assert!(
+        ui.base
+            .stage_collection_window(&ui.tree, &mut ui.mount, id, "rows", window(2, 1..2, 0..2))
+            .unwrap()
+    );
+    ui.base
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    ui.layout();
+    let editor = ui.node("editor");
+    let second = ui
+        .tree
+        .semantic_node(editor)
+        .unwrap()
+        .active_descendant
+        .unwrap();
+    assert_span(&ui, second, "Birchwood", 0..3);
+    assert!(
+        ui.base
+            .stage_collection_window(&ui.tree, &mut ui.mount, id, "rows", window(3, 2..3, 1..3))
+            .unwrap()
+    );
+    ui.base
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    ui.layout();
+    assert!(!original.is_live_in(&ui.tree));
+    assert_span(&ui, row, "River Birch", 6..9);
+    assert!(ui.tree.set_text_selection_utf16(editor, [0, 3]));
+    ui.key(KeyCode::Backspace);
+    assert!(matches!(
+        ui.tree
+            .text_content(ui.tree.find_by_key(row, "caption").unwrap()),
+        Some(TextContent::Plain("River Birch"))
+    ));
+}
+
+#[test]
 fn carousel_controls_swipe_and_deadline_pause() {
     let mut ui = Scene::new(
         r#"

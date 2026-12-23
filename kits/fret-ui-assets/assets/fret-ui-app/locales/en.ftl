@@ -91,6 +91,7 @@ fret-ui-app-month = Month
 fret-ui-app-next = Next
 fret-ui-app-no-items = No items
 fret-ui-app-no-matching-options = No matching options
+fret-ui-app-create-option = Create "{ $query }"
 fret-ui-app-no-matching-tags = No matching tags
 fret-ui-app-no-options = No options
 fret-ui-app-no-rows = No rows

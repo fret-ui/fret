@@ -18,10 +18,12 @@ import {
 } from "./field.fret"
 
 import {
+    ChoiceGroupSection,
     ChoiceItem,
     ChoiceRow,
+    ChoiceRows,
+    OptionSkin,
     SelectOption,
-    choice_row_extent,
     choice_results_limit,
 } from "./select.fret"
 
@@ -31,7 +33,7 @@ import {
     PopupMotionSkin,
 } from "./overlay_motion.fret"
 
-// Selection metadata is independent of the existing host and virtual ChoiceItem schema.
+// Selection metadata stays available when the option page changes.
 export struct SelectedItem {
     id: RowKey
     label: String
@@ -51,6 +53,7 @@ skin ChipCloseSkin {
 
 export component Combobox(
     items: List<ChoiceItem> = [],
+    groups: List<ChoiceGroupSection> = [],
     virtualized: Bool = false,
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
@@ -63,6 +66,8 @@ export component Combobox(
     message_mode: FieldMessageMode? = null,
     placeholder: String = t("fret-ui-app-choose-option"),
     search_label: String = t("fret-ui-app-filter-options"),
+    creatable: Bool = false,
+    create_label_template: String = t("fret-ui-app-create-option", args: { query: "{query}" }),
     selected_items: List<SelectedItem> = [],
     loading: Bool = false,
     loading_label: String = t("fret-ui-app-loading"),
@@ -78,6 +83,7 @@ export component Combobox(
 ) {
     event retry()
     event dismiss()
+    event create(String)
 
     Field(
         label: label,
@@ -92,6 +98,7 @@ export component Combobox(
         fill(invalid) {
             ComboboxControl(
                 items: items,
+                groups: groups,
                 virtualized: virtualized,
                 local_filter: local_filter,
                 adapter: adapter,
@@ -100,6 +107,8 @@ export component Combobox(
                 invalid: invalid,
                 placeholder: placeholder,
                 search_label: search_label,
+                creatable: creatable,
+                create_label_template: create_label_template,
                 selected_items: selected_items,
                 loading: loading,
                 load_error: load_error,
@@ -110,12 +119,18 @@ export component Combobox(
                 disabled: disabled,
             ) {
                 on dismiss => emit self::dismiss()
+                on create(query) => emit self::create(query)
                 export part trigger = trigger
                 export part value_label = value_label
                 export part content = content
                 export part input = input
                 export part option = option
                 export part option_label = option_label
+                export part group = group
+                export part group_label = group_label
+                export part group_separator = group_separator
+                export part create_option = create_option
+                export part create_label = create_label
                 fill loading(relay: true) {
                     slot loading {
                         text(loading_label, role: .status, a11y_live: .polite, selectable: false)
@@ -167,6 +182,7 @@ export component Combobox(
 
 component ComboboxControl(
     items: List<ChoiceItem> = [],
+    groups: List<ChoiceGroupSection>,
     virtualized: Bool = false,
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
@@ -175,6 +191,8 @@ component ComboboxControl(
     invalid: Bool = false,
     placeholder: String = t("fret-ui-app-choose-option"),
     search_label: String = t("fret-ui-app-filter-options"),
+    creatable: Bool,
+    create_label_template: String,
     selected_items: List<SelectedItem> = [],
     loading: Bool = false,
     load_error: String = "",
@@ -185,18 +203,22 @@ component ComboboxControl(
     disabled: Bool = false,
 ) wraps headless::Combobox {
     event dismiss()
-    let results_limit = choice_results_limit(results_height * 1dp)
+    event create(String)
+    let results_limit = choice_results_limit(results_height * 1dp, len(groups) > 0 && !virtualized)
     col(
         w: 100%,
         selected_items: selected_items,
         error: load_error != "",
         local_filter: local_filter,
+        creatable: creatable,
+        create_label_template: create_label_template,
         loading: loading || (query_revision != null && query_revision != results_revision),
         value <=>? value,
         open <=>? open,
         disabled: disabled,
         a11y_label: label,
     ) {
+        on create(query) => emit self::create(query)
         when results_revision != null { results_revision: results_revision }
         row &trigger(
             w: 100%,
@@ -240,30 +262,17 @@ component ComboboxControl(
                 focusable: false,
             ) {
                 when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-                if virtualized {
-                    if let window = adapter {
-                        for item in @virtual(
-                            window,
-                            extent: choice_row_extent(),
-                            capacity: 64,
-                            overscan: 4,
-                        ) {
-                            ChoiceRow(
-                                key_value: item.id,
-                                label: item.label,
-                                disabled: item.disabled,
-                            ) as export part option = option {
-                                export part option_label = option_label
-                            }
-                        }
-                    }
-                } else {
-                    for item in items key item.id {
-                        ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled)
-                            as export part option = option {
-                            export part option_label = option_label
-                        }
-                    }
+                ChoiceRows(
+                    items: items,
+                    groups: groups,
+                    virtualized: virtualized,
+                    adapter: adapter,
+                ) {
+                    export part group = group
+                    export part group_label = group_label
+                    export part group_separator = group_separator
+                    export part option = option
+                    export part option_label = option_label
                 }
                 slot loading(part: loading)
                 if load_error != "" {
@@ -273,8 +282,25 @@ component ComboboxControl(
                     }
                 }
                 slot empty(part: empty)
+                if creatable {
+                    CreateChoiceRow() as export part create_option = create_option {
+                        export part create_label = create_label
+                    }
+                }
             }
         }
+    }
+}
+
+component CreateChoiceRow() {
+    row &option(w: 100%, skin: OptionSkin, align_y: .center, hit: .opaque)
+        as export part create_option: Skin<Paint, Typography> {
+        Icon(glyph: $Icons.plus, size: 16dp, color: $AppTokens.text.secondary, a11y: .decorative)
+            @visual_from(&option, .disabled) {
+            when .disabled { color: $AppTokens.text.disabled }
+        }
+        text(w: 1fr, truncate: true, selectable: false, a11y: .decorative)
+            as export part create_label: Skin<Paint, Typography>
     }
 }
 
@@ -708,6 +734,7 @@ component AutocompleteInput(label: String, placeholder: String?) {
 
 export component Autocomplete<T>(
     items: List<ChoiceItem> = [],
+    groups: List<ChoiceGroupSection> = [],
     options: List<SelectOption<T>> = [],
     virtualized: Bool = false,
     local_filter: Bool = true,
@@ -733,7 +760,7 @@ export component Autocomplete<T>(
     state edits: Int = 0
     let versioned = query_revision != null || results_revision != null
     let pending = loading || (versioned && (query_revision ?? edits) != results_revision)
-    let results_limit = choice_results_limit(results_height * 1dp)
+    let results_limit = choice_results_limit(results_height * 1dp, len(groups) > 0 && !virtualized)
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -773,30 +800,19 @@ export component Autocomplete<T>(
                 focusable: false,
             ) {
                 when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-                if virtualized {
-                    if let window = adapter {
-                        for item in @virtual(
-                            window,
-                            extent: choice_row_extent(),
-                            capacity: 64,
-                            overscan: 4,
-                        ) {
-                            ChoiceRow(
-                                key_value: item.id,
-                                label: item.label,
-                                disabled: item.disabled,
-                            ) as export part option = option {
-                                export part option_label = option_label
-                            }
-                        }
-                    }
-                } else {
-                    for item in items key item.id {
-                        ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled)
-                            as export part option = option {
-                            export part option_label = option_label
-                        }
-                    }
+                ChoiceRows(
+                    items: items,
+                    groups: groups,
+                    virtualized: virtualized,
+                    adapter: adapter,
+                ) {
+                    export part group = group
+                    export part group_label = group_label
+                    export part group_separator = group_separator
+                    export part option = option
+                    export part option_label = option_label
+                }
+                if !virtualized {
                     for option in options key option.id {
                         ChoiceRow(
                             key_value: option.value,

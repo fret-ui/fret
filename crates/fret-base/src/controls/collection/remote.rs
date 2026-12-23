@@ -288,7 +288,7 @@ impl Collection {
                 }
                 hash.finish()
             });
-            let count = self.len();
+            let count = self.result_count();
             let settled = SettledResults {
                 revision: self.query_revision,
                 count,

@@ -154,6 +154,7 @@ impl BaseRuntime {
             .collect();
         let owned = self.owner.is_some_and(|(owner, _)| owner == tree.id());
         for id in ids {
+            let root = self.controls[id].root;
             let mut should_project = false;
             if let Some(collection) = self.collection_mut(id) {
                 collection.matcher = matcher.clone();
@@ -163,9 +164,9 @@ impl BaseRuntime {
                             collection.refresh_commands(tree);
                             should_project = true;
                         }
-                    } else if collection.filter_locally && !collection.filter_query.is_empty() {
+                    } else if !collection.filter_query.is_empty() {
                         collection.filter_options();
-                        collection.sync_row_visibility(tree);
+                        collection.sync_row_visibility(tree, root);
                         if collection
                             .active
                             .is_none_or(|index| !collection.enabled_live(tree, index))

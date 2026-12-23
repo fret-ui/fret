@@ -15,6 +15,14 @@ pub(super) struct OptionItem {
     pub(super) label: SmolStr,
     pub(super) disabled: bool,
     pub(super) matched: FuzzyMatch,
+    pub(super) match_graphemes: SmolStr,
+}
+
+impl OptionItem {
+    pub(super) fn set_match(&mut self, matched: Option<FuzzyMatch>) {
+        self.matched = matched.unwrap_or_default();
+        self.match_graphemes = super::projection::match_ranges(&self.matched.grapheme_ranges);
+    }
 }
 
 impl PartialEq for OptionItem {
@@ -165,6 +173,10 @@ impl Collection {
         } else {
             self.visible.as_ref().map_or(self.items.len(), Vec::len)
         }
+    }
+
+    pub(super) fn result_count(&self) -> usize {
+        self.len() + usize::from(self.create_row().is_some())
     }
 
     fn visible_index(&self, position: usize) -> Option<usize> {
@@ -818,8 +830,8 @@ pub(super) fn without_key(keys: &[UiValue], key: &UiValue) -> UiValue {
 
 pub(super) fn key_text(value: &UiValue) -> SmolStr {
     match value {
-        UiValue::I64(value) => value.to_string().into(),
-        UiValue::U64(value) => value.to_string().into(),
+        UiValue::I64(value) => smol_str::format_smolstr!("{value}"),
+        UiValue::U64(value) => smol_str::format_smolstr!("{value}"),
         _ => value.as_str().unwrap_or_default().into(),
     }
 }
@@ -1095,6 +1107,7 @@ impl BaseRuntime {
                     label: item.label,
                     disabled: item.disabled,
                     matched: FuzzyMatch::default(),
+                    match_graphemes: SmolStr::default(),
                 }
             })
             .collect();

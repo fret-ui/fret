@@ -34,6 +34,8 @@ mod dynamic_state;
 mod fixtures;
 #[path = "registries/gallery.rs"]
 mod gallery;
+#[path = "fixtures/grouped_choices.rs"]
+mod grouped_choices;
 #[path = "registries/menus.rs"]
 mod menus;
 #[path = "registries/outliner.rs"]

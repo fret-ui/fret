@@ -31,17 +31,18 @@ impl Collection {
             self.project_inline_guides(tree, step);
         }
         let owner = self.editor_owner(control);
-        if !self.exiting {
-            for &row in &self.rows {
-                if !self.external || self.live_row(tree, row) {
-                    self.project_row(projector, tree, control, owner, row);
-                }
-            }
-        }
-        self.project_owner(projector, tree, control);
         if self.exiting {
+            self.project_owner(projector, tree, control);
             return;
         }
+        self.project_groups(projector, tree, control);
+        for &row in &self.rows {
+            if !self.external || self.live_row(tree, row) {
+                self.project_row(projector, tree, control, owner, row);
+            }
+        }
+        self.project_create(projector, tree, control);
+        self.project_owner(projector, tree, control);
         if self.editable() {
             if let Some(content) = self.content {
                 tree.set_focus_on_pointer(content, FocusOnPointer::KeepPrior);
@@ -51,7 +52,7 @@ impl Collection {
             }
         }
         if let Some(empty) = self.parts.empty {
-            tree.set_control_hidden(empty, self.blocked() || self.len() != 0);
+            tree.set_control_hidden(empty, self.blocked() || self.result_count() != 0);
         }
         if let Some(loading) = control.part(LOADING) {
             tree.set_control_hidden(loading, !self.loading());
@@ -60,63 +61,17 @@ impl Collection {
             tree.set_control_hidden(failure, !self.results_error());
         }
         let chip = self.active_chip(tree);
-        let group_nodes: SmallVec<[NodeId; 16]> = control
+        for part in control
             .parts
             .iter()
-            .filter_map(|part| (part.owner.part == GROUP).then_some(part.node))
-            .collect();
-        let mut visible_groups: SmallVec<[NodeId; 16]> = SmallVec::new();
-        if !group_nodes.is_empty() && !self.blocked() {
-            for &row in &self.rows {
-                let index = self.row_index(row);
-                let visible = self.position(index).is_some()
-                    && (if self.registered_palette() {
-                        self.results.get(index).is_some()
-                    } else {
-                        self.items.get(index).is_some()
-                    });
-                if !visible {
-                    continue;
-                }
-                for ancestor in successors(tree.parent(row.node), |&id| tree.parent(id))
-                    .take_while(|&id| id != control.root)
-                {
-                    if group_nodes.contains(&ancestor) && !visible_groups.contains(&ancestor) {
-                        visible_groups.push(ancestor);
-                    }
-                }
-            }
-        }
-        let mut seen_visible_group = false;
-        for part in control.parts.iter().filter(|part| {
-            matches!(
-                part.owner.part,
-                GROUP | CONTENT | RESULTS | CHIP | CHIP_REMOVE
-            )
-        }) {
+            .filter(|part| matches!(part.owner.part, CONTENT | RESULTS | CHIP | CHIP_REMOVE))
+        {
             let mut projection = Projection::default();
             match part.owner.part {
-                GROUP | CONTENT | RESULTS => {
+                CONTENT | RESULTS => {
                     projection.semantics.multiselectable =
                         part.owner.part == CONTENT && self.multiple;
                     self.project_status(tree, &mut projection);
-                    if part.owner.part == GROUP {
-                        projection.semantics.labelled_by =
-                            self.parts.labels.get(&part.node).copied();
-                        let group_visible = !self.blocked() && visible_groups.contains(&part.node);
-                        tree.set_control_hidden(part.node, !group_visible);
-                        if group_visible {
-                            projection.attr(
-                                "data-group-position",
-                                if !seen_visible_group {
-                                    seen_visible_group = true;
-                                    "first"
-                                } else {
-                                    "subsequent"
-                                },
-                            );
-                        }
-                    }
                 }
                 CHIP => {
                     projection.active = chip == Some(part.node);
@@ -215,6 +170,100 @@ impl Collection {
         }
     }
 
+    fn project_groups(
+        &self,
+        projector: &ControlProjector,
+        tree: &mut UiTree,
+        control: &ControlState,
+    ) {
+        if self.parts.groups.is_empty() {
+            return;
+        }
+        let groups = self.visible_groups(tree, control.root);
+        let mut first = true;
+        for part in control.parts.iter().filter(|part| part.owner.part == GROUP) {
+            let visible = groups.contains(&part.node);
+            let at_start = visible && std::mem::take(&mut first);
+            let mut projection = Projection::default();
+            if visible {
+                projection.attr(
+                    "data-group-position",
+                    if at_start { "first" } else { "subsequent" },
+                );
+            }
+            let parts = &self.parts.groups[&part.node];
+            projection.semantics.labelled_by = parts.label;
+            tree.set_control_hidden(part.node, !visible);
+            if let Some(separator) = parts.separator {
+                tree.set_control_hidden(separator, !visible || at_start);
+            }
+            projector.project(tree, control.spec, part.node, Some(GROUP), projection);
+        }
+    }
+
+    pub(super) fn visible_groups(&self, tree: &UiTree, root: NodeId) -> SmallVec<[NodeId; 16]> {
+        let mut groups = SmallVec::new();
+        if self.parts.groups.is_empty() || self.blocked() {
+            return groups;
+        }
+        let boundary = self.parts.content.unwrap_or(root);
+        for &row in &self.rows {
+            if !self.live_row(tree, row) || self.position(self.row_index(row)).is_none() {
+                continue;
+            }
+            let path = || {
+                successors(Some(row.node), |&node| tree.parent(node))
+                    .take_while(|&node| node != boundary && node != root)
+            };
+            if path()
+                .any(|node| tree.layout_display(node) == Some(fret_core::layout::Display::None))
+            {
+                continue;
+            }
+            for ancestor in path() {
+                if self.parts.groups.contains_key(&ancestor) && !groups.contains(&ancestor) {
+                    groups.push(ancestor);
+                }
+            }
+        }
+        groups
+    }
+
+    pub(super) fn project_create(
+        &self,
+        projector: &ControlProjector,
+        tree: &mut UiTree,
+        control: &ControlState,
+    ) {
+        let Some(row) = self.parts.create_option else {
+            return;
+        };
+        let candidate = self.create_row();
+        tree.set_control_hidden(row, candidate.is_none());
+        activation(tree, row, FocusMode::None, ControlKeys::empty());
+        tree.set_control_pointer_focus(row, self.parts.input);
+        let mut projection = Projection::default();
+        if let Some((_, _, label)) = candidate {
+            projection.active = self.active_chip(tree).is_none()
+                && (self.create.active_seat.is_some() || self.len() == 0);
+            projection.semantics.label = Some(label.clone());
+            projection.semantics.actions = activatable(
+                !self.composing(tree)
+                    && self.parts.input.is_some_and(|input| {
+                        !tree
+                            .semantic_flags(input)
+                            .intersects(F::SECRET | F::DISABLED | F::READ_ONLY)
+                    }),
+            );
+            projection.semantics.position_in_set = Some(self.result_count());
+            projection.semantics.size_of_set = Some(self.result_count());
+            if let Some(node) = self.parts.create_label {
+                set_text(tree, node, label);
+            }
+        }
+        projector.project(tree, control.spec, row, Some(CREATE_OPTION), projection);
+    }
+
     // Walking backwards, a later sibling continues a guide only until the
     // traversal exits its parent. Deeper descendants never extend that guide.
     fn project_inline_guides(&self, tree: &mut UiTree, step: f32) {
@@ -256,7 +305,7 @@ impl Collection {
         );
         projection.attr(
             "data-empty",
-            if !self.blocked() && self.len() == 0 {
+            if !self.blocked() && self.result_count() == 0 {
                 "true"
             } else {
                 "false"
@@ -278,9 +327,9 @@ impl Collection {
         let count = if self.remote.stale_delivery {
             0
         } else {
-            self.len()
+            self.result_count()
         };
-        projection.attr("data-count", count.to_string());
+        projection.attr("data-count", smol_str::format_smolstr!("{count}"));
         projection.attr("data-query", self.filter_query.clone());
     }
 
@@ -290,6 +339,10 @@ impl Collection {
             || self.popup() && !self.open.presented
         {
             None
+        } else if let Some((row, _, _)) = self.create_row()
+            && self.create_is_active(tree, SeatId::PRIMARY)
+        {
+            Some(row)
         } else if self
             .focus
             .cursors()
@@ -549,7 +602,8 @@ impl Collection {
         let highlighted = !self.blocked()
             && self.active_chip(tree).is_none()
             && (!self.popup() || self.open.presented)
-            && self.active == Some(index);
+            && self.active == Some(index)
+            && self.create.active_seat.is_none();
         let eligibility = self.eligibility(tree, index);
         let enabled = eligibility.is_selectable();
         let selected = if self.palette() {
@@ -580,7 +634,7 @@ impl Collection {
                 && !(self.multi_combobox() && tree.pseudo_state(row.node).contains(P::READ_ONLY)),
         );
         projection.semantics.position_in_set = position.map(|index| index + 1);
-        projection.semantics.size_of_set = visible.then(|| self.len());
+        projection.semantics.size_of_set = visible.then(|| self.result_count());
         projection.semantics.inert = self.blocked();
         projection.semantics.aria_disabled = visible && !enabled;
         if visible && !enabled {
@@ -590,12 +644,9 @@ impl Collection {
             projection.semantics.label = Some(item.label.clone());
             projection.attr("data-key", key_text(&item.value));
             projection.attr("data-label", item.label.clone());
-            if self.palette() {
-                if !item.matched.grapheme_ranges.is_empty() {
-                    projection.attr(
-                        "data-match-graphemes",
-                        match_ranges(&item.matched.grapheme_ranges),
-                    );
+            if self.editable() || self.kind == ControlKind::Select {
+                if !item.match_graphemes.is_empty() {
+                    projection.attr("data-match-graphemes", item.match_graphemes.clone());
                 }
                 if let Some(label_node) = row.label {
                     apply_match_highlight(tree, label_node, &item.label, &item.matched.byte_ranges);
@@ -685,16 +736,16 @@ impl Collection {
     }
 }
 
-fn match_ranges(ranges: &[Range<usize>]) -> String {
+pub(super) fn match_ranges(ranges: &[Range<usize>]) -> SmolStr {
     use std::fmt::Write;
-    let mut text = String::new();
-    for range in ranges {
-        if !text.is_empty() {
-            text.push(',');
+    let mut text = smol_str::SmolStrBuilder::new();
+    for (index, range) in ranges.iter().enumerate() {
+        if index != 0 {
+            text.push_str(",");
         }
         let _ = write!(text, "{}:{}", range.start, range.end);
     }
-    text
+    text.finish()
 }
 
 fn apply_match_highlight(

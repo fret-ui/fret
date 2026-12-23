@@ -191,7 +191,7 @@ fn single_grapheme(text: &str) -> bool {
     graphemes.next().is_some() && graphemes.next().is_none()
 }
 
-fn fold_case(text: &str) -> Cow<'_, str> {
+pub(crate) fn fold_case(text: &str) -> Cow<'_, str> {
     if text.is_ascii() {
         return if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
             Cow::Owned(text.to_ascii_lowercase())

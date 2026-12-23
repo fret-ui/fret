@@ -16,7 +16,7 @@ struct EnterState {
     chip: bool,
     blocked: bool,
     highlighted: Option<usize>,
-    creatable: bool,
+    create: Option<EnterDecision>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -26,6 +26,7 @@ enum EnterDecision {
     NoOp,
     SelectHighlighted(usize),
     CreateItem,
+    ImplicitCreate,
     AllowFormSubmit(EnterFallback),
 }
 
@@ -64,8 +65,8 @@ fn decide_enter(state: EnterState) -> EnterDecision {
         EnterDecision::NoOp
     } else if let Some(index) = state.highlighted {
         EnterDecision::SelectHighlighted(index)
-    } else if state.creatable {
-        EnterDecision::CreateItem
+    } else if let Some(create) = state.create {
+        create
     } else {
         EnterDecision::AllowFormSubmit(state.fallback)
     }
@@ -92,7 +93,7 @@ fn exhaustive_enter_precedence() {
             chip: bits & 8 != 0,
             blocked: bits & 4 != 0,
             highlighted: (bits & 2 != 0).then_some(7),
-            creatable: bits & 1 != 0,
+            create: (bits & 1 != 0).then_some(EnterDecision::CreateItem),
         };
         assert_eq!(
             decide_enter(state),
@@ -118,13 +119,17 @@ pub(super) enum CollectionOpenIntent {
     Navigate(KeyCode),
 }
 
+enum CollectionTarget {
+    Option(usize),
+    Create,
+}
+
 impl Collection {
     pub(super) fn keys(&self) -> ControlKeys {
         if self.editable() {
-            let edges = if self.palette()
-                && self.authored_virtual
-                && self.external
-                && self.open.presented
+            let edges = if self.open.presented
+                && (self.palette() && self.authored_virtual && self.external
+                    || self.create_row().is_some())
             {
                 ControlKeys::EDGES
             } else {
@@ -163,6 +168,39 @@ impl Collection {
             KeyCode::Arrow(_) => self.active,
             _ => self.move_active(tree, accepted, key, seat),
         }
+    }
+
+    fn navigation_target(
+        &self,
+        tree: &UiTree,
+        accepted: &UiValue,
+        key: &KeyCode,
+        seat: SeatId,
+        opening: bool,
+    ) -> Option<CollectionTarget> {
+        let create = self.create_row().is_some();
+        let from_create = self.create_is_active(tree, seat);
+        let forward = matches!(key, KeyCode::Arrow(NavDirection::Down) | KeyCode::PageDown);
+        if create && (matches!(key, KeyCode::End) || from_create && forward) {
+            return Some(CollectionTarget::Create);
+        }
+        let next =
+            if from_create && matches!(key, KeyCode::Arrow(NavDirection::Up) | KeyCode::PageUp) {
+                self.navigate(tree, None, &KeyCode::End)
+            } else if opening {
+                self.open_navigation_index(tree, accepted, key, seat)
+            } else {
+                self.move_active(tree, accepted, key, seat).or_else(|| {
+                    (self.kind == ControlKind::Autocomplete && matches!(key, KeyCode::Arrow(_)))
+                        .then_some(self.active)
+                        .flatten()
+                        .filter(|&index| self.enabled_live(tree, index))
+                })
+            };
+        next.map(CollectionTarget::Option).or_else(|| {
+            (create && (forward || from_create || self.initial_active(tree).is_none()))
+                .then_some(CollectionTarget::Create)
+        })
     }
 }
 
@@ -260,6 +298,13 @@ impl BaseRuntime {
         }
         let submit_editor = Some(target) == collection.editor_owner(control)
             && (!collection.editable() || source == ChangeSource::Gamepad);
+        if collection.parts.create_option == Some(target)
+            || submit_editor && collection.create_is_active(tree, seat)
+        {
+            let edit = self.activate_create(tree, id, origin);
+            *consumed_activate = edit.is_some();
+            return edit;
+        }
         if submit_editor
             && collection.kind == ControlKind::Autocomplete
             && !collection.explicit_highlight
@@ -573,8 +618,15 @@ impl BaseRuntime {
             ControlKind::CommandPalette => EnterFallback::SubmitPalette,
             _ => EnterFallback::None,
         };
+        let origin = EditOrigin {
+            target,
+            surface: input.surface,
+            seat: input.seat,
+            source: input.source(),
+        };
         let index =
             collection.activation_index(input.tree, self.controls[id].accepted_value(), input.seat);
+        let create_highlighted = collection.create_is_active(input.tree, input.seat);
         let decision = decide_enter(EnterState {
             repeat: *repeat,
             modifiers: stroke.modifiers,
@@ -594,31 +646,36 @@ impl BaseRuntime {
                     .pending_focus_index_for_seat(input.tree, input.seat)
                     .is_some(),
             highlighted: index.filter(|_| {
-                collection.open.presented
+                !create_highlighted
+                    && collection.open.presented
                     && (collection.palette()
                         || collection.selection_writable(input.tree, &self.controls[id]))
                     && (collection.kind != ControlKind::Autocomplete
                         || collection.explicit_highlight)
             }),
-            creatable: index.is_none()
-                && collection.multi_combobox()
-                && !collection.filter_query.is_empty()
-                && self.control_action_route(id, target, CREATE).is_some()
-                && input.tree.can_interact_for_seat(
-                    input.surface,
-                    input.seat,
-                    target,
-                    Interaction::Edit,
-                ),
+            create: if create_highlighted || index.is_none() {
+                if self.create_origin(input.tree, id, origin).is_some() {
+                    Some(EnterDecision::CreateItem)
+                } else if collection.implicit_create_query().is_some()
+                    && self.control_action_route(id, target, CREATE).is_some()
+                    && input.tree.can_interact_for_seat(
+                        input.surface,
+                        input.seat,
+                        target,
+                        Interaction::Edit,
+                    )
+                {
+                    Some(EnterDecision::ImplicitCreate)
+                } else {
+                    None
+                }
+            } else {
+                None
+            },
         });
         Some(CollectionEnter {
             id,
-            origin: EditOrigin {
-                target,
-                surface: input.surface,
-                seat: input.seat,
-                source: input.source(),
-            },
+            origin,
             decision,
         })
     }
@@ -652,7 +709,15 @@ impl BaseRuntime {
                 );
             }
             EnterDecision::CreateItem => {
-                let query = self.collection(id).expect("editor owner").filter_query();
+                self.activate_create(input.tree, id, origin);
+            }
+            EnterDecision::ImplicitCreate => {
+                let Some(query) = self
+                    .collection(id)
+                    .and_then(Collection::implicit_create_query)
+                else {
+                    return false;
+                };
                 self.emit_control_action(
                     input.tree,
                     id,
@@ -930,24 +995,35 @@ impl BaseRuntime {
             let Some(collection) = self.collection(id) else {
                 return false;
             };
-            if (input
-                .tree
-                .pointer_hovers_for_device(input.pointer_device, pointer, target)
-                || resumed_hover
-                    && input
-                        .hit_at(point)
-                        .and_then(|hit| self.target(input.tree, hit))
-                        == Some((id, target)))
-                && (!collection.popup() || collection.open.presented)
-                && let Some(index) =
-                    successors(Some(target), |&node| input.tree.parent(node))
-                        .take_while(|node| *node != self.controls[id].root)
-                        .find_map(|node| {
-                            collection.row_nodes.get(&node).copied().filter(|&index| {
-                                collection.bound_node(input.tree, index) == Some(node)
-                            })
-                        })
-                && collection.active != Some(index)
+            let hovered =
+                input
+                    .tree
+                    .pointer_hovers_for_device(input.pointer_device, pointer, target)
+                    || resumed_hover
+                        && input
+                            .hit_at(point)
+                            .and_then(|hit| self.target(input.tree, hit))
+                            == Some((id, target));
+            if !hovered || collection.popup() && !collection.open.presented {
+                return false;
+            }
+            if collection
+                .parts
+                .create_option
+                .is_some_and(|row| within(input.tree, target, row))
+                && collection.create_row().is_some()
+            {
+                self.highlight_create(input.tree, input.surface, id, seat, false);
+            } else if let Some(index) = successors(Some(target), |&node| input.tree.parent(node))
+                .take_while(|node| *node != self.controls[id].root)
+                .find_map(|node| {
+                    collection
+                        .row_nodes
+                        .get(&node)
+                        .copied()
+                        .filter(|&index| collection.bound_node(input.tree, index) == Some(node))
+                })
+                && (collection.active != Some(index) || collection.create.active_seat.is_some())
                 && collection.position(index).is_some()
                 && collection.enabled_live(input.tree, index)
             {
@@ -1224,20 +1300,14 @@ impl BaseRuntime {
                     collection
                         .navigate_group(input.tree, &self.controls[id], current, forward)
                         .or_else(|| collection.move_active(input.tree, accepted, key, seat))
-                } else if was_closed {
-                    collection.open_navigation_index(input.tree, accepted, key, seat)
+                        .map(CollectionTarget::Option)
                 } else {
-                    collection
-                        .move_active(input.tree, accepted, key, seat)
-                        .or_else(|| {
-                            (collection.kind == ControlKind::Autocomplete
-                                && matches!(key, KeyCode::Arrow(_)))
-                            .then_some(collection.active)
-                            .flatten()
-                            .filter(|&index| collection.enabled_live(input.tree, index))
-                        })
+                    collection.navigation_target(input.tree, accepted, key, seat, was_closed)
                 };
-                if let Some(index) = next {
+                if matches!(next, Some(CollectionTarget::Create)) {
+                    self.suspend_collection_hover(id);
+                    self.highlight_create(input.tree, input.surface, id, seat, true);
+                } else if let Some(CollectionTarget::Option(index)) = next {
                     let range =
                         (modifiers.shift && collection.range_selection()).then(|| VirtualRange {
                             fallback_anchor: collection.focus.range_anchor(
@@ -1437,7 +1507,7 @@ impl BaseRuntime {
             return;
         };
         let accepted = &control.value_state.accepted;
-        let index = match intent {
+        let target = match intent {
             CollectionOpenIntent::Typeahead { buffer, matched } => {
                 collection.typeahead = buffer;
                 matched
@@ -1447,14 +1517,20 @@ impl BaseRuntime {
                     .or_else(|| {
                         collection.typeahead_match(tree, collection.selected_index(tree, accepted))
                     })
+                    .map(CollectionTarget::Option)
             }
             CollectionOpenIntent::Navigate(key) => {
-                collection.open_navigation_index(tree, accepted, &key, seat)
+                collection.navigation_target(tree, accepted, &key, seat, true)
             }
         };
-        if let Some(index) = index {
+        if let Some(target) = target {
             self.suspend_collection_hover(id);
-            self.highlight(tree, surface, id, index, seat, true);
+            match target {
+                CollectionTarget::Option(index) => {
+                    self.highlight(tree, surface, id, index, seat, true)
+                }
+                CollectionTarget::Create => self.highlight_create(tree, surface, id, seat, true),
+            }
         }
     }
 

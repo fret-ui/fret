@@ -2073,9 +2073,10 @@ mod registry_authoring {
             if let Some(loop_node) = ast::ForNode::cast(syntax.clone())
                 && !loop_node.directives().any(|d| d.builtin() == Some(BuiltinDirective::Bounded))
                 && let Some(iterable) = loop_node.source().and_then(|s| s.iterable())
-                && syntax.ancestors().filter_map(ast::Node::cast).any(|node| {
-                    node.name().is_some_and(|tag| tag.syntax().text().trim() == "scroll_view")
-                })
+                && (name == "ChoiceRows"
+                    || syntax.ancestors().filter_map(ast::Node::cast).any(|node| {
+                        node.name().is_some_and(|tag| tag.syntax().text().trim() == "scroll_view")
+                    }))
             {
                 findings.push(format!("{name} eager {}", iterable.syntax().text().trim()));
             }
@@ -2119,20 +2120,17 @@ component Bad(title: String = "Settings") {
         // Pin individual inline fallbacks and native actions. A second use of the same
         // source or action must be reviewed independently, even beside a virtual loop.
         let mut existing = vec![
-            "app Autocomplete eager items",
             "app Autocomplete eager options",
-            "app CalendarBody eager view.rows",
-            "app CalendarBody eager view.weekdays",
-            "app CalendarBody eager week.cells",
             "app Combobox raw button click self::retry",
-            "app ComboboxControl eager items",
+            "app ChoiceRows eager groups",
+            "app ChoiceRows eager section.items",
+            "app ChoiceRows eager items",
             "app CommandPalettePanel eager active_adapters",
             "app DataTable raw button click self::sort",
             "app DialogActions raw button click self::close",
             "app DialogPanel raw button click self::close",
             "app FileDropzone raw button click self::browse",
             "app SelectControl eager items",
-            "app SelectControl eager options",
             "app Tabs eager items",
             "app TagEditor eager items",
             "app TimeSlotList eager slots",

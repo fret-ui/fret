@@ -476,6 +476,7 @@ export component Story() {
         ("components/menu.fret", "Submenu", "submenu"),
         ("components/progress.fret", "Progress", "progress"),
         ("components/select.fret", "Select", "select"),
+        ("components/select.fret", "ChoiceRows", "select"),
         ("components/slider.fret", "RangeSlider", "range"),
     ] {
         let root = mount

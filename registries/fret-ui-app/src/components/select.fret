@@ -24,38 +24,56 @@ export struct SelectOption<T> {
     disabled: Bool = false
 }
 
+export struct ChoiceGroupItem {
+    id: RowKey
+    label: String
+    disabled: Bool = false
+    icon: AssetRef<Icon>? = null
+    description: String? = null
+}
+
+export struct ChoiceGroupSection {
+    id: RowKey
+    heading: String
+    items: List<ChoiceGroupItem>
+}
+
 export(package) fn choice_item<T>(option: SelectOption<T>) -> ChoiceItem = {
     id: option.id,
     label: option.label,
     disabled: option.disabled,
 }
 
+// Virtual adapters use the single-line ChoiceItem payload and a fixed row extent.
 export(package) fn choice_row_extent() -> Length = max(
     $AppDensityTokens.control.row_height,
     1.4rem + 8dp,
 )
 
-export(package) fn choice_results_limit(height: Length) -> Length = min(
+export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -> Length = min(
     480dp,
-    max(choice_row_extent(), height),
+    // Group rows can fit a second single-line baseline and a 2dp gap.
+    max(grouped ? max(choice_row_extent(), 2.275rem + 12dp) : choice_row_extent(), height),
 )
 
 export(package) skin OptionSkin {
     ...InstantPressMotionSkin
     ...FocusSkin
     border: { width: 1px, color: #00000000 }
-    h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
+    h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
+    font_size: $AppTokens.font.size_md
+    line_height: 1.4x
     when .hover && !.disabled && !.selected { bg: $AppTokens.surface.hover }
     when .selected { bg: $AppTokens.accent.selection_subtle }
     when .active && !.disabled {
         bg: $AppTokens.accent.subtle
-        border_color: $AppTokens.border.strong
-        box_shadow: { inset: true, spread: 2px, color: $AppTokens.border.strong }
+        border_color: $AppTokens.border.choice
+        box_shadow: { inset: true, spread: 2px, color: $AppTokens.border.choice }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
@@ -65,6 +83,8 @@ export(package) component ChoiceRow<K>(
     key_value: K,
     label: String,
     disabled: Bool = false,
+    icon: AssetRef<Icon>? = null,
+    description: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     row &option(
@@ -75,10 +95,39 @@ export(package) component ChoiceRow<K>(
         item_key: key_value,
         disabled: disabled,
         a11y_label: label,
+        a11y_description: description,
         hit: .opaque,
     ) as export part option: Skin<Paint, Typography> {
-        text(label, w: 1fr, truncate: true, selectable: false, a11y: .decorative)
-            as export part option_label: Skin<Paint, Typography>
+        slot icon {
+            if let glyph = icon {
+                Icon(glyph: glyph, size: 16dp, color: $AppTokens.text.secondary, a11y: .decorative)
+                    @visual_from(&option, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
+            }
+        }
+        col(w: 1fr, gap: 2dp) {
+            text(label, w: 100%, truncate: true, selectable: false, a11y: .decorative)
+                as export part option_label: Skin<Paint, Typography>
+            slot description {
+                if let detail = description {
+                    if detail != "" {
+                        text(
+                            detail,
+                            key: "choice_description",
+                            w: 100%,
+                            font_size: $AppTokens.font.size_xs,
+                            color: $AppTokens.text.secondary,
+                            truncate: true,
+                            selectable: false,
+                            a11y: .decorative,
+                        ) @visual_from(&option, .disabled) {
+                            when .disabled { color: $AppTokens.text.disabled }
+                        }
+                    }
+                }
+            }
+        }
         icon(
             $Icons.check,
             key: "choice_checkmark",
@@ -93,11 +142,86 @@ export(package) component ChoiceRow<K>(
     }
 }
 
+component ChoiceGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+    col(w: 100%, h: .fit, gap: 2dp, ...root, role: .group, a11y_label: heading)
+        as export part group: Skin<Paint> {
+        frame(w: 100%, h: 1px, bg: $AppTokens.border.default, a11y: .decorative)
+            as export part group_separator: Skin<Paint>
+        if heading != "" {
+            text(
+                heading,
+                w: 100%,
+                pad_x: $AppTokens.space.sm,
+                pad_top: 4dp,
+                pad_bottom: 2dp,
+                color: $AppTokens.text.muted,
+                font_size: $AppTokens.font.size_xs,
+                line_height: 1.4x,
+                font_weight: 560,
+                truncate: true,
+                selectable: false,
+            ) as export part group_label: Skin<Paint, Typography>
+        }
+        slot
+    }
+}
+
+export(package) component ChoiceRows(
+    items: List<ChoiceItem>,
+    groups: List<ChoiceGroupSection>,
+    virtualized: Bool,
+    adapter: VirtualAdapter<ChoiceItem>?,
+    pad_x: Length = $AppTokens.space.sm,
+) {
+    if virtualized {
+        if let window = adapter {
+            for item in @virtual(window, extent: choice_row_extent(), capacity: 64, overscan: 4) {
+                ChoiceRow(
+                    key_value: item.id,
+                    label: item.label,
+                    disabled: item.disabled,
+                    h: choice_row_extent(),
+                    pad_x: pad_x,
+                ) as export part option = option {
+                    export part option_label = option_label
+                }
+            }
+        }
+    } else {
+        for section in groups key section.id {
+            ChoiceGroup(heading: section.heading) as export part group = group {
+                export part group_label = group_label
+                export part group_separator = group_separator
+                for item in section.items key item.id {
+                    ChoiceRow(
+                        key_value: item.id,
+                        label: item.label,
+                        disabled: item.disabled,
+                        icon: item.icon,
+                        description: item.description,
+                        pad_x: pad_x,
+                    ) as export part option = option {
+                        export part option_label = option_label
+                    }
+                }
+            }
+        }
+        for item in items key item.id {
+            ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled, pad_x: pad_x)
+                as export part option = option {
+                export part option_label = option_label
+            }
+        }
+    }
+}
+
 component SelectControl<K>(
     label: String,
     invalid: Bool,
     inout value: K? = null,
     options: List<ChoiceItem>,
+    groups: List<ChoiceGroupSection>,
+    query: String?,
     items: List<String>,
     virtualized: Bool,
     adapter: VirtualAdapter<ChoiceItem>?,
@@ -112,7 +236,10 @@ component SelectControl<K>(
 ) wraps headless::Select {
     event dismiss()
     let option_pad_x = $AppTokens.space.sm - $AppTokens.space.xs
-    let results_limit = choice_results_limit(max_popup_height * 1dp)
+    let results_limit = choice_results_limit(
+        max_popup_height * 1dp,
+        len(groups) > 0 && !virtualized,
+    )
     col(
         key: "select",
         w: 100%,
@@ -120,6 +247,7 @@ component SelectControl<K>(
         open <=>? open,
         multiple: multiple,
         close_on_select: close_on_select,
+        query: query,
         disabled: disabled,
         read_only: read_only,
         a11y_label: label,
@@ -170,35 +298,20 @@ component SelectControl<K>(
                 a11y_label: label,
             ) {
                 when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-                if virtualized {
-                    if let window = adapter {
-                        for item in @virtual(
-                            window,
-                            extent: choice_row_extent(),
-                            capacity: 64,
-                            overscan: 4,
-                        ) {
-                            ChoiceRow(
-                                key_value: item.id,
-                                label: item.label,
-                                disabled: item.disabled,
-                                pad_x: option_pad_x,
-                            ) as export part option = option {
-                                export part option_label = option_label
-                            }
-                        }
-                    }
-                } else {
-                    for item in options key item.id {
-                        ChoiceRow(
-                            key_value: item.id,
-                            label: item.label,
-                            disabled: item.disabled,
-                            pad_x: option_pad_x,
-                        ) as export part option = option {
-                            export part option_label = option_label
-                        }
-                    }
+                ChoiceRows(
+                    items: options,
+                    groups: groups,
+                    virtualized: virtualized,
+                    adapter: adapter,
+                    pad_x: option_pad_x,
+                ) {
+                    export part group = group
+                    export part group_label = group_label
+                    export part group_separator = group_separator
+                    export part option = option
+                    export part option_label = option_label
+                }
+                if !virtualized {
                     for item in items key item {
                         ChoiceRow(key_value: item, label: item, pad_x: option_pad_x)
                             as export part option = option {
@@ -218,6 +331,8 @@ export component Select<K>(
     show_label: Bool = true,
     inout value: K? = null,
     options: List<ChoiceItem> = [],
+    groups: List<ChoiceGroupSection> = [],
+    query: String? = null,
     items: List<String> = [],
     virtualized: Bool = false,
     adapter: VirtualAdapter<ChoiceItem>? = null,
@@ -253,6 +368,8 @@ export component Select<K>(
                 invalid: invalid,
                 value <=>? value,
                 options: options,
+                groups: groups,
+                query: query,
                 items: items,
                 virtualized: virtualized,
                 adapter: adapter,
@@ -269,6 +386,9 @@ export component Select<K>(
                 export part trigger = trigger
                 export part value_label = value_label
                 export part content = content
+                export part group = group
+                export part group_label = group_label
+                export part group_separator = group_separator
                 export part option = option
                 export part option_label = option_label
                 export part empty = empty

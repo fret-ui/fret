@@ -1,4 +1,5 @@
 mod command_palette;
+mod create;
 mod editor;
 mod input;
 mod parts;
@@ -40,6 +41,7 @@ use crate::{
     virtual_axis::VirtualFocus,
 };
 
+use create::CreateOption;
 use editor::QueryUpdate;
 use input::{CollectionOpenIntent, SelectPress};
 use parts::{CollectionParts, text_label};
@@ -58,6 +60,7 @@ use virtual_window::Row;
 pub(crate) const OPTION: PartId = PartId("option");
 pub(crate) const GROUP: PartId = PartId("group");
 const GROUP_LABEL: PartId = PartId("group_label");
+const GROUP_SEPARATOR: PartId = PartId("group_separator");
 const FAILURE: PartId = PartId("failure");
 const LOADING: PartId = PartId("loading");
 const OPTION_LABEL: PartId = PartId("option_label");
@@ -70,6 +73,8 @@ const CLOSE: PartId = PartId("close");
 const CHIP: PartId = PartId("chip");
 const CHIP_REMOVE: PartId = PartId("chip_remove");
 const CREATE: &str = "create";
+const CREATE_OPTION: PartId = PartId("create_option");
+const CREATE_LABEL: PartId = PartId("create_label");
 
 const STATUS: &[&str] = &[
     "data-state",
@@ -108,6 +113,9 @@ const VISIBILITY: ControlPortSpec = ControlPortSpec {
 };
 const OPTION_PART: ControlPartSpec = ControlPartSpec::new(OPTION.0, Count::ZeroOrMore);
 const GROUP_PART: ControlPartSpec = ControlPartSpec::new(GROUP.0, Count::ZeroOrMore);
+const GROUP_LABEL_PART: ControlPartSpec = ControlPartSpec::new(GROUP_LABEL.0, Count::ZeroOrMore);
+const GROUP_SEPARATOR_PART: ControlPartSpec =
+    ControlPartSpec::new(GROUP_SEPARATOR.0, Count::ZeroOrMore);
 const LABEL_PART: ControlPartSpec = ControlPartSpec::new(OPTION_LABEL.0, Count::ZeroOrMore);
 const POPUP_PART: ControlPartSpec = ControlPartSpec::new(CONTENT.0, Count::One);
 const EDITOR_PART: ControlPartSpec = ControlPartSpec::new(INPUT.0, Count::One);
@@ -135,31 +143,37 @@ const LIST_PARTS: [ControlPartSpec; 5] = [
 ];
 const EMPTY_PART: ControlPartSpec = ControlPartSpec::new(EMPTY.0, Count::ZeroOrOne);
 const TRIGGER_PART: ControlPartSpec = ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne);
-const SELECT_PARTS: [ControlPartSpec; 7] = [
+const SELECT_PARTS: [ControlPartSpec; 9] = [
     ControlPartSpec::new(TRIGGER.0, Count::One),
     POPUP_PART,
     OPTION_PART,
     GROUP_PART,
+    GROUP_LABEL_PART,
+    GROUP_SEPARATOR_PART,
     LABEL_PART,
     ControlPartSpec::new(VALUE_LABEL.0, Count::ZeroOrOne),
     EMPTY_PART,
 ];
-const EDITOR_PARTS: [ControlPartSpec; 8] = [
+const EDITOR_PARTS: [ControlPartSpec; 10] = [
     EDITOR_PART,
     POPUP_PART,
     OPTION_PART,
     GROUP_PART,
+    GROUP_LABEL_PART,
+    GROUP_SEPARATOR_PART,
     LABEL_PART,
     TRIGGER_PART,
     ControlPartSpec::new(VALUE_LABEL.0, Count::ZeroOrOne),
     EMPTY_PART,
 ];
-const COMBOBOX_PARTS: [ControlPartSpec; 13] = {
+const COMBOBOX_PARTS: [ControlPartSpec; 16] = {
     let [
         input,
         content,
         option,
         group,
+        group_label,
+        group_separator,
         label,
         trigger,
         value_label,
@@ -170,13 +184,16 @@ const COMBOBOX_PARTS: [ControlPartSpec; 13] = {
         content,
         option,
         group,
+        group_label,
+        group_separator,
         label,
         trigger,
         value_label,
         empty,
         ControlPartSpec::new(CHIP.0, Count::ZeroOrMore),
         ControlPartSpec::new(CHIP_REMOVE.0, Count::ZeroOrMore),
-        ControlPartSpec::new(GROUP_LABEL.0, Count::ZeroOrMore),
+        ControlPartSpec::new(CREATE_OPTION.0, Count::ZeroOrOne),
+        ControlPartSpec::new(CREATE_LABEL.0, Count::ZeroOrOne),
         ControlPartSpec::new(LOADING.0, Count::ZeroOrOne),
         ControlPartSpec::new(FAILURE.0, Count::ZeroOrOne),
     ]
@@ -185,6 +202,7 @@ const RESULTS_REVISION: PropSpec = PropSpec::new("results-revision", PropType::A
 const LOADING_PROP: PropSpec = PropSpec::new("loading", PropType::Bool);
 const ERROR_PROP: PropSpec = PropSpec::new("error", PropType::Bool);
 const LOCAL_FILTER_PROP: PropSpec = PropSpec::new("local-filter", PropType::Bool);
+const QUERY_PROP: PropSpec = PropSpec::new("query", PropType::Text);
 const EDITOR_PROPERTIES: [PropSpec; 8] = [
     value_props(VALUE)[0],
     value_props(VALUE)[1],
@@ -203,7 +221,7 @@ const PALETTE_PARTS: [ControlPartSpec; 14] = [
     EDITOR_PART,
     OPTION_PART,
     GROUP_PART,
-    ControlPartSpec::new(GROUP_LABEL.0, Count::ZeroOrMore),
+    GROUP_LABEL_PART,
     LABEL_PART,
     ControlPartSpec::new(RESULTS.0, Count::ZeroOrOne),
     ControlPartSpec::new(SHORTCUT.0, Count::ZeroOrMore),
@@ -217,7 +235,7 @@ const PALETTE_PROPERTIES: &[PropSpec] = &[
     ERROR_PROP,
     LOCAL_FILTER_PROP,
     PropSpec::new("open", PropType::Bool),
-    PropSpec::new("query", PropType::Text),
+    QUERY_PROP,
     PropSpec::new("presentation", PropType::Text),
     PropSpec::new("placement-inset", PropType::Length),
     PropSpec::new("authored-results", PropType::Bool),
@@ -284,6 +302,7 @@ pub(crate) const SELECT: ControlSpec = ControlSpec {
         PropSpec::new("open", PropType::Bool),
         PropSpec::new("placement-gap", PropType::Scalar),
         CLOSE_ON_SELECT,
+        QUERY_PROP,
     ],
     focus_owner: Some(TRIGGER),
     active_descendant_target: Some(OPTION),
@@ -325,6 +344,8 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
         PropSpec::new("selected-items", PropType::Any),
         PropSpec::new("remove-prefix", PropType::Text),
         LOCAL_FILTER_PROP,
+        PropSpec::new("creatable", PropType::Bool),
+        PropSpec::new("create-label-template", PropType::Text),
     ],
     keyed_parts: &[OPTION, CHIP, CHIP_REMOVE],
     projections: &{
@@ -337,6 +358,7 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
             label,
             option,
             group,
+            project(Some(CREATE_OPTION), Role::Option, P::empty(), ROW_STATUS),
             project(
                 Some(CHIP),
                 Role::Auto,
@@ -480,6 +502,7 @@ pub struct Collection {
     click_replaces: bool,
     inline_editor: Option<NodeId>,
     remote: RemoteResults,
+    create: CreateOption,
     has_chip_metadata: bool,
     remove_prefix: Option<SmolStr>,
     selected_items: FxHashMap<RowKey, remote::ChipMetadata>,
@@ -572,6 +595,7 @@ impl Collection {
             click_replaces: false,
             inline_editor: None,
             remote: RemoteResults::default(),
+            create: CreateOption::default(),
             has_chip_metadata: false,
             remove_prefix: None,
             selected_items: FxHashMap::default(),
@@ -656,6 +680,12 @@ impl Collection {
         if self.kind == ControlKind::Combobox {
             self.configure_chips(prop.raw("selected-items"));
             self.remove_prefix = prop.smol_str("remove-prefix");
+            self.create.configure(
+                prop.opt_bool("creatable"),
+                prop.smol_str("create-label-template"),
+                &self.filter_query,
+                &self.items,
+            );
         }
         self.multiple = matches!(
             self.kind,
@@ -684,12 +714,14 @@ impl Collection {
             self.authored_open = prop.opt_bool("open");
         }
         self.placement_gap = prop.pixels("placement-gap").map_or(4.0, |gap| gap.max(0.0));
-        if self.palette() {
+        if self.palette() || self.kind == ControlKind::Select {
             let query = prop.smol_str("query");
             if query != self.bound_query {
-                self.query_read_pending = query.is_some();
+                self.query_read_pending = query.is_some() || self.kind == ControlKind::Select;
                 self.bound_query = query;
             }
+        }
+        if self.palette() {
             self.embedded = prop.smol_str("presentation").as_deref() == Some("embedded");
             self.placement_inset = prop.pixels("placement-inset").unwrap_or_default();
             self.scrim_color = prop.color("scrim-color");

@@ -79,29 +79,32 @@ impl Collection {
     }
 
     pub(super) fn filter_options(&mut self) {
+        self.create.refresh(&self.filter_query, &self.items);
         self.remote.ordered_keys = None;
         self.positions.clear();
         let query = self.filter_query.trim();
-        if !self.filter_locally || query.is_empty() {
+        if query.is_empty() {
             for item in &mut self.items {
-                item.matched = FuzzyMatch::default();
+                item.set_match(None);
             }
             self.visible = None;
             return;
         }
-        let mut visible = Vec::new();
+        let mut visible = self.visible.take().unwrap_or_default();
+        visible.clear();
         for (index, item) in self.items.iter_mut().enumerate() {
             let meta = self.item_metadata.get(&item.key);
             let aliases = meta.map_or(&[][..], |meta| meta.keywords.as_slice());
-            if let Some(matched) = self.matcher.match_command(&item.label, aliases, query) {
-                item.matched = matched;
+            let matched = self.matcher.match_command(&item.label, aliases, query);
+            if self.filter_locally
+                && (matched.is_some() || meta.is_some_and(|meta| meta.always_visible))
+            {
                 visible.push(index);
-            } else if meta.is_some_and(|meta| meta.always_visible) {
-                item.matched = FuzzyMatch::default();
-                visible.push(index);
-            } else {
-                item.matched = FuzzyMatch::default();
             }
+            item.set_match(matched);
+        }
+        if !self.filter_locally {
+            return;
         }
         self.positions.extend(
             visible
@@ -132,6 +135,7 @@ impl Collection {
     pub(super) fn clear_query(&mut self) {
         if !self.filter_query.is_empty() {
             self.commit_query(SmolStr::default());
+            self.filter_options();
         }
     }
 
@@ -141,6 +145,7 @@ impl Collection {
         }
         self.query_revision = self.query_revision.saturating_add(1);
         self.filter_query = query;
+        self.create.active_seat = None;
         self.remote.ordered_keys = None;
         self.remote.failure_pending = false;
     }
@@ -165,9 +170,12 @@ impl Collection {
     pub(super) fn sync_bound_query(&mut self, tree: &UiTree) -> bool {
         if !self.composing(tree)
             && std::mem::take(&mut self.query_read_pending)
-            && let Some(query) = self.bound_query.clone()
+            && (self.bound_query.is_some() || self.kind == ControlKind::Select)
         {
-            self.inline_input_value = query.clone();
+            let query = self.bound_query.clone().unwrap_or_default();
+            if self.editable() {
+                self.inline_input_value = query.clone();
+            }
             if self.filter_query != query {
                 self.apply_query(tree, query);
                 return true;

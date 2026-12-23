@@ -23,6 +23,8 @@ mod fixtures;
 mod gallery;
 #[path = "gpu_goldens/game_hud.rs"]
 mod game_hud;
+#[path = "fixtures/grouped_choices.rs"]
+mod grouped_choices;
 #[path = "fixtures/inspector_color.rs"]
 mod inspector_color;
 #[path = "registries/outliner.rs"]
@@ -65,6 +67,24 @@ fn gpu_renderer() -> MutexGuard<'static, GoldenRenderer> {
 
 fn capture_gpu(ui: &FretTester, size: [u32; 2]) -> Result<Capture, GoldenError> {
     gpu_renderer().capture(ui, size)
+}
+
+#[test]
+fn grouped_choices_gpu() {
+    use craft_harness::save_fixture_capture;
+    use fret_core::layout::Direction;
+
+    for theme in ["light", "dark", "high_contrast"] {
+        let ui = grouped_choices::mount(theme, Direction::Ltr, 1.0);
+        let capture = capture_gpu(&ui, grouped_choices::SIZE).unwrap();
+        let adapter = &capture.adapter;
+        eprintln!(
+            "Grouped choices: {} ({:?}, {:?})",
+            adapter.name, adapter.backend, adapter.device_type
+        );
+        assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+        save_fixture_capture(&capture.image, &format!("grouped-choices-{theme}.png"));
+    }
 }
 
 // Keep the registry golden tests addressable by their existing exact names.

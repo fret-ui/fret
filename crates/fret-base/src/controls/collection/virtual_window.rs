@@ -104,7 +104,7 @@ impl Collection {
         (!tree.semantic_flags(node).contains(F::HIDDEN)).then_some(node)
     }
 
-    pub(super) fn sync_row_visibility(&self, tree: &mut UiTree) {
+    pub(super) fn sync_row_visibility(&self, tree: &mut UiTree, root: NodeId) {
         for &row in &self.rows {
             if !self.live_row(tree, row) {
                 continue;
@@ -118,6 +118,12 @@ impl Collection {
             if !self.registered_palette() {
                 let visible = self.position(self.row_index(row)).is_some();
                 tree.set_control_hidden(row.node, !visible);
+            }
+        }
+        if !self.parts.groups.is_empty() {
+            let visible = self.visible_groups(tree, root);
+            for &group in self.parts.groups.keys() {
+                tree.set_control_hidden(group, !visible.contains(&group));
             }
         }
     }
@@ -208,6 +214,9 @@ impl BaseRuntime {
                     continue;
                 }
                 seen.push(seat);
+                if collection.create_is_active(tree, seat) {
+                    continue;
+                }
                 let index = collection
                     .focus
                     .cursor(seat)
@@ -301,9 +310,13 @@ impl BaseRuntime {
         let Some(collection) = self.collection_mut(id) else {
             return;
         };
+        let was_create = collection.create.active_seat.take().is_some();
         if reveal && collection.external && collection.bound_node(tree, index).is_none() {
             if let Some(key) = collection.items.get(index).map(|item| item.key.clone()) {
                 self.focus_collection_item_by_key(tree, surface, id, &key, seat);
+            }
+            if was_create {
+                self.project(tree, id);
             }
             return;
         }
@@ -321,19 +334,26 @@ impl BaseRuntime {
             reveal || collection.explicit_highlight && previous == Some(index);
         if collection.registered_palette() && collection.fit_command_window(true) {
             self.project(tree, id);
-        } else if (previous != Some(index) || cursor_changed)
+        } else if (previous != Some(index) || cursor_changed || was_create)
             && let (Some(projector), Some(control), Some(collection)) =
                 (&self.projector, self.controls.get(id), self.collection(id))
         {
-            if previous != Some(index) {
+            if previous != Some(index) || was_create {
                 let owner = collection.editor_owner(control);
-                for index in previous.into_iter().chain([index]) {
+                for index in previous
+                    .filter(|&prior| prior != index)
+                    .into_iter()
+                    .chain([index])
+                {
                     if let Some(&row) = collection.mounted.get(&index)
                         && collection.live_row(tree, row)
                     {
                         collection.project_row(projector, tree, control, owner, row);
                     }
                 }
+            }
+            if was_create {
+                collection.project_create(projector, tree, control);
             }
             collection.project_owner(projector, tree, control);
         }
@@ -368,6 +388,7 @@ impl Collection {
 
     pub(super) fn clear_focus(&mut self) {
         self.active = None;
+        self.create.active_seat = None;
         self.remote.last_settled_highlight_key = None;
         self.keyboard_hover = None;
         self.focus.clear();
