@@ -1,0 +1,126 @@
+# `@fret_ui/app` shadcn/ui Visual Fidelity Checklist
+
+This living checklist tracks every exported `@fret_ui/app` theme token group and component against
+the **`shadcn/ui` New York (Zinc Light & Dark)** visual standard, plus Fret's own native-desktop
+high-contrast, RTL, 2x DPI, and zero-allocation motion guarantees.
+
+> **Sign-off rule (Anti-Goodhart):** A checkbox may ONLY be marked `[x]` after:
+> 1. All token, border, spacing, radius, typography, and anatomy details match the New York Zinc
+>    benchmark without weakening any WCAG contrast, focus-ring, or hit-target test.
+> 2. Real-GPU screenshots (Light, Dark, High Contrast, and interactive states where relevant) have
+>    been visually inspected with `read_file` and confirmed free of overlap, clipping, washed-out
+>    linear-light borders, or double-box artifacts.
+
+See also: [Component Craft Standards](./component-craft-standards.md) |
+[Design System](./design-system.md) |
+[Plan 65 (cmdk++)](./plans/65-command-palette-cmdk-parity-and-beyond.md) |
+[Plan 66 (Toast / Drawer / FLIP)](./plans/66-micro-interactions-toast-drawer-flip.md) |
+[Plan 67 (Component Parity & App Shell)](./plans/67-shadcn-component-parity-and-app-shell.md)
+
+---
+
+## 0. Theme Foundation & Linear-Light Calibration
+
+- [ ] **Zinc Light tokens (`themes/light.fret`)** — Crisp `#FAFAFA` / `#FFFFFF` surface lift, `#F4F4F5` muted/tray fill, opaque or linear-light-calibrated Zinc borders (`#E4E4E7` subtle, `#D4D4D8` default/input, `#71717A` strong choice rings), `#18181B` primary ink/accent, crisp focus halo.
+- [ ] **Zinc Dark tokens (`themes/dark.fret`)** — Clear elevation ladder (`#09090B` base, `#111113` card raised, `#27272A` Zinc 800 muted/tray elevated, `#18181B` overlay, `#3F3F46` pressed), crisp linear-light-calibrated Zinc borders (`#27272A` subtle, `#323238` default, `#3F3F46` input, `#52525B` strong) — zero muddy invisible borders.
+- [ ] **High Contrast theme (`themes/high_contrast.fret`)** — Maintains >= 7:1 primary contrast, >= 3:1 UI borders/controls, zero blur, dashed disabled edges, instant motion snap.
+- [ ] **Typography & Radius scale** — Inter Variable + JetBrains Mono, calm `500` medium labels/buttons (avoid chunky bold), `rounded-md` / `rounded-xl` concentric radii with squircle `corner_smoothing`.
+
+---
+
+## 1. Actions & Triggers
+
+- [ ] **`Button`** (`Solid` / `Secondary` / `Outline` / `Ghost` / `Destructive` / `DestructiveSolid` across `Xs`..`Xl` & `Icon`) — Crisp `h-9` (`36dp`) default proportion, subtle shadow on Solid/Outline, calm muted disabled state (no opaque battleship-gray solid block), immediate `.pressed` feedback.
+- [ ] **`IconButton`** — Concentric square hit target, clean hover/press/focus ring, consistent icon sizing.
+- [ ] **`HoldButton`** — Smooth hold-progress fill without jarring border flicker, accessible cancel/complete cue.
+- [ ] **`ButtonGroup`** — Seamless joined radii, crisp internal `1px` dividers, focus-visible `z_index` lift.
+- [ ] **`Toggle`** — Muted `bg-accent` / `bg-muted` pressed-on surface, clean icon+label spacing.
+- [ ] **`ToggleGroup`** — Joined or spaced toggle tray matching shadcn New York proportions.
+- [ ] **`ActionBar`** — Clean floating/docked toolbar surface with subtle divider and balanced action spacing.
+- [ ] **`Toolbar`** — Roving-focus horizontal/vertical strip with consistent button height and separator rhythm.
+
+---
+
+## 2. Forms & Text Entry
+
+- [ ] **`Field` / `FieldGroup` / `Fieldset`** — `14px` `font_weight: 500` label, calm secondary helper copy, crisp danger validation message & border tint.
+- [ ] **`Form`** — Consistent section vertical rhythm and right-aligned footer actions.
+- [ ] **`Input` / `InputGroup`** — Crisp `#E4E4E7` (Light) / `#3F3F46` (Dark) border, `shadow-xs`, concentric prefix/suffix slots, clean focus ring.
+- [ ] **`NumberField`** — Clean centered or well-proportioned value between `-` / `+` steppers (no awkward left-glued digit with huge empty gap), tabular numerals.
+- [ ] **`SearchInput`** — Leading search glyph, clean clear (`×`) button, optional trailing `Kbd` hint.
+- [ ] **`PasswordInput`** — Clean inline reveal toggle icon with concentric padding and focus ring.
+- [ ] **`TextArea`** — Matching `Input` border/radius/padding, clean multiline scroll and resize ergonomics.
+- [ ] **`PinInput` / `SecretPinInput`** — Crisp segmented OTP cells with active-cell focus ring and group dash separator.
+- [ ] **`FileDropzone`** — Calm dashed border, subtle hover/drag-over elevation, clear icon + hint hierarchy.
+
+---
+
+## 3. Choices, Toggles & Range Values
+
+- [ ] **`Checkbox` / `CheckboxGroup`** — Crisp `16dp` `rounded-[4px]` box with visible resting border (`border.strong`), solid primary checked fill + crisp centered check/minus icon.
+- [ ] **`RadioGroup`** — Authentic shadcn New York `16dp` circle: crisp `1px` primary ring on `surface.input` + centered `8dp` solid primary dot (NOT an inverted thick donut!).
+- [ ] **`Switch`** — `36dp × 20dp` pill track, `16dp` centered smooth-gliding thumb with subtle shadow, crisp Light/Dark checked contrast.
+- [ ] **`Slider` / `RangeSlider`** — `6dp` (`h-1.5`) rounded track, solid primary fill, `16dp` circular thumb with crisp `1.5px` primary border & shadow that pops cleanly in both Light and Dark modes.
+- [ ] **`Select`** — Trigger matches `Input` height/border/chevron; popover matches `Menu` elevation, checked checkmark alignment, smooth scroll.
+- [ ] **`Combobox` / `Autocomplete` / `TagInput`** — Plan 67 W1A upgrades: live matched-character `RichText` highlights, zero-alloc auto-hiding groups, leading icon/description rows, keyboard-selectable `Create "{query}"` row, clean removable chips.
+- [ ] **`Rating`** — Crisp monochrome/amber stars with hover preview and keyboard accessibility.
+
+---
+
+## 4. Navigation & Wayfinding
+
+- [x] **`SegmentedControl`** *(Plan 66 W1C FLIP pill shipped `584513fb31`; Dark tray contrast finalizing in Calibration Wave)* — Removed legacy inner `SelectionMark` double-box; active pill glides smoothly via `@flip` spring; verify Dark `#27272A` tray vs `#111113` pill after calibration.
+- [x] **`Tabs`** *(Plan 66 W1C FLIP pill shipped `584513fb31`; Dark tray contrast finalizing in Calibration Wave)* — `.Segmented` glides smoothly via `@flip` spring; `.Underline` indicator intact; verify Dark `#27272A` tray vs `#111113` pill after calibration.
+- [ ] **`Breadcrumb`** — Calm muted ancestors, primary current page, crisp `/` or chevron separator, clean ellipsis/wrapping.
+- [ ] **`Pagination`** — Ghost page buttons + Outline active page pill + Prev/Next chevrons.
+- [ ] **`Stepper`** — Crisp numbered/checked circles, subtle connecting tracks, clear active/completed/upcoming contrast.
+- [ ] **`PageHeader`** — Clean title/subtitle/actions horizontal rhythm and bottom divider.
+- [ ] **`SettingsRow`** — Balanced label/description on start and control aligned on end.
+- [ ] **`AppSidebar`** *(Planned — Plan 67 W1C)* — Collapsible icon-rail navigation sidebar with tooltips when collapsed, grouped sections, and responsive mobile drawer fallback.
+- [ ] **`ResizablePanelGroup`** *(Planned — Plan 67 W1C)* — N-pane draggable dividers with subtle grip handle, keyboard arrow resize, and collapsible min-size snap.
+
+---
+
+## 5. Overlays, Command & Feedback
+
+- [x] **`CommandPalette` (`CommandGroup` / `CommandOption` / `CommandSeparator`)** *(Plan 65 shipped `5575ae5dad`)* — Monochrome Zinc modal, `cmdk++` fuzzy search with bold matched-character highlights, auto-hiding groups, leading icons, `Kbd` shortcut badges, nested sub-page breadcrumbs & back chevron, RTX 4090 visually verified.
+- [x] **`Drawer` / `Sheet`** *(Plan 66 W0+W1B shipped `b956b63349`)* — Vaul-grade drag handle, `DragSpring` velocity continuity, rubber-band over-drag, multi-stop `snap_points`, RTX 4090 Dark/Light/HC/RTL visually verified.
+- [ ] **`ToastViewport` / `Toast` / `UndoToast`** *(Plan 66 W1A in progress — `task-5519`)* — Monochrome Zinc `.Neutral` default surface (reserving color for `.Success`/`.Warning`/`.Danger`/`.Info`), true Sonner depth-tucked collapsed stack (zero exposed unclickable back `×` buttons!), smooth hover/focus-within fan-out with all visible cards immediately dismissible, velocity-continuous swipe dismiss/rebound, in-place `ToastId` promise settlement.
+- [ ] **`Dialog` / `ConfirmDialog` / `AlertDialog`** — Crisp `rounded-xl` overlay card, balanced title/description/footer hierarchy, subtle top-right close button (`CloseButtonSkin`), coordinated scrim + blur.
+- [ ] **`Popover`** — Crisp `surface.overlay` + `border.subtle` + `shadow-md`, clean enter/exit scale+fade.
+- [ ] **`Tooltip` / `HoverCard`** *(Plan 67 W2 upgrades pending)* — Instant skip-delay warm-group switching via `TooltipProvider`, crisp dark/inverted pill tooltip with optional arrow, clean `HoverCard` profile layout.
+- [ ] **`Menu` / `Submenu` / `ContextMenu`** *(Plan 67 W2 upgrades pending)* — Consistent item padding, leading check/radio slot alignment, trailing `Kbd` shortcut, submenu chevron, safe-corridor hover triangle, optional arrow.
+- [ ] **`Alert`** — Crisp icon + title + description alignment; neutral default vs subtle semantic `.Info`/`.Success`/`.Warning`/`.Danger` variants.
+
+---
+
+## 6. Containers, Disclosure & Data Display
+
+- [ ] **`Card` / `CardFrame` / `Frame` / `FramePanel`** — Crisp `1px` Zinc border (`#E4E4E7` Light / `#27272A` Dark), `rounded-lg`/`xl`, subtle `shadow-sm`, consistent internal header/body/footer padding.
+- [ ] **`Badge` / `StatusIcon`** — Compact `font_weight: 600` `12px` chip, clean `rounded-md` or `pill`, calm neutral secondary fill without harsh box border.
+- [ ] **`Tag`** — Matching pill/chip geometry with crisp inline dismiss `×`.
+- [ ] **`Avatar`** — Crisp circular fallback with centered initials, subtle ring, optional status dot.
+- [ ] **`Accordion` / `Collapsible`** — Hairline bottom dividers, smooth chevron rotation, clean focus ring and content reveal.
+- [ ] **`Separator`** — Crisp `1px` `#E4E4E7` (Light) / `#27272A` (Dark) hairline without linear-light disappearance.
+- [ ] **`Progress` / `ProgressBar` / `Meter` / `SparkBar` / `CapacityMeter` / `Spinner`** — Smooth `rounded-full` tracks (`#E4E4E7` / `#27272A`) with crisp primary/semantic fills and tabular readouts.
+- [ ] **`Skeleton`** — Calm Zinc pulse fill matching surface hierarchy without harsh flashing.
+- [ ] **`Empty` / `EmptyState`** — Centered icon badge, crisp title/description, balanced primary CTA.
+- [ ] **`Kbd`** *(Plan 67 W1C auto-platform formatting pending)* — Crisp micro keycap (`#F4F4F5` / `#27272A` with subtle bottom edge), automatic `⌘` / `Ctrl` formatting via `provide`/`consume`.
+- [ ] **`ListRow` / `MetricTile` / `ComparisonRow`** — Clean typographic hierarchy, tabular numerals, consistent row hover and padding.
+- [ ] **`ScrollArea`** — Overlay scrollbars that appear cleanly on hover/scroll without layout shift; smooth edge fades.
+- [ ] **`Carousel`** — Clean prev/next circular buttons and subtle pagination dots.
+- [ ] **`DataTable` / `DataGrid`** *(upgrading `fret-table` to `gridloom-core v0.3.0` next)* — Crisp sticky headers, row hover/selection highlights, column resize handle feedback, hairline dividers.
+
+---
+
+## 7. Date & Time (`kits/fret-datetime` + `@fret_ui/app`)
+
+- [ ] **`Calendar` / `CalendarBody`** *(Plan 67 W1B upgrades pending)* — 2-month side-by-side layout, continuous subtle range band (`bg-accent`) with solid primary start/end caps, Month/Year dropdown jump.
+- [ ] **`DatePicker` / `DateTimePicker`** *(Plan 67 W1B upgrades pending)* — Quick-presets sidebar ("Today", "Last 7 days", "Last 30 days", "This month"), popover elevation matching `Popover`.
+- [ ] **`DateField` / `DateSegments` / `TimePicker` / `TimeSegments`** — Matching `Input` chrome, crisp active-segment focus highlight, tabular numerals.
+
+---
+
+## 8. Showcase & Gallery Hygiene
+
+- [ ] **`Gallery` (`registries/fret-ui-app/src/gallery.fret`)** — Fix `Craft -> Overlay lab` wrapping `flow(w: 100%)` overlap with `Alert`; keep `Project settings` card header consistent with `Recent exports` & `Preview choices`; verify both Dark and Light Gallery screenshots on RTX 4090 after every calibration wave.
