@@ -12,6 +12,9 @@ export skin PanelSkin {
     border: { width: 1px, color: $AppTokens.border.subtle }
     radius: $AppTokens.radius.lg
     corner_smoothing: $AppTokens.radius.smoothing
+    when !($AppTokens.contrast.high || .high_contrast) {
+        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
+    }
 }
 
 component FrameHeading(

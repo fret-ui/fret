@@ -757,7 +757,7 @@ export component Fixture() {{
                 palette(if high_contrast {
                     "$border.strong"
                 } else {
-                    "$border.subtle"
+                    "$border.default"
                 }),
                 "{theme_name}/{name}"
             );

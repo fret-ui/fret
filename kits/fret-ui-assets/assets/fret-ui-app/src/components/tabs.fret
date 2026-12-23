@@ -58,7 +58,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         when .selected && !.pressed {
             when .disabled || .reduced_motion {
                 bg: $AppTokens.surface.raised
-                border_color: $AppTokens.border.subtle
+                border_color: $AppTokens.border.default
             }
             when !.disabled {
                 when !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
@@ -109,7 +109,7 @@ skin TabSelectionSkin {
         display: .auto
         when !.pressed && !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
             bg: $AppTokens.surface.raised
-            border_color: $AppTokens.border.subtle
+            border_color: $AppTokens.border.default
             box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
             when .focus_visible {
                 bg_clip: .padding_box
@@ -188,7 +188,10 @@ export component Tabs(
                 scroll_bounce: scroll_bounce,
                 pad: underline ? 0dp : 3dp,
                 bg: underline ? #00000000 : $AppTokens.surface.elevated,
-                border: { width: underline ? 0px : 1px, color: $AppTokens.border.subtle },
+                border: {
+                    width: underline ? 0px : 1px,
+                    color: contrast ? $AppTokens.border.subtle : #00000000,
+                },
                 radius: underline ? 0dp : $AppTokens.radius.md,
                 focusable: false,
                 a11y_label: label,

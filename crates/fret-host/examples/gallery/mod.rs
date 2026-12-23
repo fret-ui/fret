@@ -4663,6 +4663,77 @@ mod tests {
     }
 
     #[test]
+    fn gallery_apply_settings_twice_fans_out_on_hover_and_dismisses_back_toast() -> Result<()> {
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        let _ = dispatch_gallery_event(&mut gallery, id, &mut ui, InputEvent::WindowFocus(true));
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let apply = verification::by_label(&ui, "Apply settings")?;
+        click_node(&mut gallery, id, &mut ui, apply, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        click_node(&mut gallery, id, &mut ui, apply, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let viewport = gallery.app.toast_viewport.unwrap();
+        let entries: Vec<_> = ui
+            .controls
+            .toast_presentations(viewport)
+            .map(|entry| (entry.id, entry.node.unwrap(), entry.interactive))
+            .collect();
+        assert_eq!(
+            entries.len(),
+            2,
+            "two Apply settings clicks push two toasts"
+        );
+        assert!(
+            entries[0].2,
+            "front card must be interactive when collapsed"
+        );
+        assert!(
+            !entries[1].2,
+            "back card must stay inert while collapsed and tucked behind front"
+        );
+        let front_rect = ui
+            .tree
+            .visual_bounds(entries[0].1)
+            .ok_or("missing front toast bounds")?;
+        let hover_pt = [
+            front_rect.x + front_rect.width * 0.5,
+            front_rect.y + front_rect.height * 0.5,
+        ];
+        // Hover the collapsed stack -> Sonner fans out and makes the back card interactive.
+        let _ = dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            PointerPhase::Move([1.0, 0.0]).at(PointerId::Mouse, hover_pt),
+        );
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let fanned: Vec<_> = ui
+            .controls
+            .toast_presentations(viewport)
+            .map(|entry| (entry.id, entry.node.unwrap(), entry.interactive))
+            .collect();
+        assert!(
+            fanned[1].2,
+            "hovering the collapsed toast stack must fan out and make the upper/back card interactive"
+        );
+        let back_dismiss =
+            verification::descendant_with_label(&ui, fanned[1].1, "Dismiss notification")?;
+        click_node(&mut gallery, id, &mut ui, back_dismiss, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let remaining: Vec<_> = ui
+            .controls
+            .toast_presentations(viewport)
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(
+            remaining,
+            vec![entries[0].0],
+            "clicking X on the hovered upper/back notification must dismiss it immediately"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn gallery_toast_deck_promotes_the_next_notification() -> Result<()> {
         let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;

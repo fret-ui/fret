@@ -1,6 +1,6 @@
 # Plan 66: High-Craft Micro-Interactions & Motion Physics (Sonner Toast, Vaul Drawer/Sheet & FLIP Indicators)
 
-- **Status**: Planned
+- **Status**: Completed
 - **Goal**: Elevate Fret's core interactive feedback, edge overlays, and selection switches to match and exceed best-in-class frontend craft (`Sonner`, `Vaul`, `Radix`/`Base UI`) while paying down underlying swipe, toast-slot, and projection technical debt first.
 
 ---

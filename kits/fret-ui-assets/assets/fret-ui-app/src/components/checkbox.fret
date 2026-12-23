@@ -36,7 +36,7 @@ skin ChoiceMarkSkin(invalid: Bool = false) {
     margin_top: inset
     margin_bottom: inset
     radius: $AppTokens.radius.xs
-    border: { width: 1px, color: $AppTokens.border.strong }
+    border: { width: 1px, color: $AppTokens.border.choice }
     bg: $AppTokens.surface.input
     a11y: .decorative
     hit: .none

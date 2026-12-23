@@ -11,9 +11,10 @@ import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
     let contrast = $AppTokens.contrast.high
-    bg: $AppTokens.surface.clip == .BorderBox ? $AppTokens.accent.hover : $AppTokens.surface.raised
-    border: { width: 1px, color: with_alpha($AppTokens.text.on_track, 0.14) }
+    bg: $AppTokens.surface.base
+    border: { width: 1.5px, color: $AppTokens.accent.primary }
     box_shadow: { offset_y: 1dp, blur: 3dp, color: with_alpha($AppTokens.shadow.overlay, 0.22) }
+    when .hover && !.disabled { border_color: $AppTokens.accent.hover }
     when contrast || .high_contrast {
         bg: $AppTokens.surface.raised
         border_color: $AppTokens.border.strong
@@ -25,7 +26,6 @@ skin SliderThumbSkin(invalid: Bool = false) {
     )
     cursor: .default
     ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled { border_color: $AppTokens.border.strong }
     when (.pressed || .active) && !.disabled {
         bg: $AppTokens.accent.primary
         border_color: $AppTokens.accent.selection
@@ -70,7 +70,7 @@ export component Slider<T>(
     let vertical = orientation == .Vertical
     let coarse = $env.pointer_coarse
     let cross_size = app_target(coarse, $AppDensityTokens.control.height)
-    let track_thickness = 4dp
+    let track_thickness = 6dp
     col(
         w: 100%,
         gap: $AppTokens.space.xs,

@@ -17,7 +17,13 @@ export enum ToastPlacement { TopStart, TopCenter, TopEnd, BottomStart, BottomCen
 
 export enum ToastPresentation { Embedded, Floating }
 
-keyframes toast_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
+fn toast_ink(tone: StatusTone) -> Color {
+    match tone { .Neutral => $AppTokens.text.primary, _ => status_ink(tone) }
+}
+
+fn toast_border(tone: StatusTone) -> Color {
+    match tone { .Neutral => $AppTokens.border.default, _ => status_border(tone) }
+}
 
 component ToastCard(
     tone: StatusTone,
@@ -34,25 +40,14 @@ component ToastCard(
         gap: $AppTokens.space.sm,
         align_y: .center,
         bg: status_tint(tone),
-        border_color: status_border(tone),
-        opacity: 0.01,
+        border_color: toast_border(tone),
         ...root,
-    )
-        as export part item: Skin<Paint, Typography>
-        @transition(prop: .opacity, duration: $AppTokens.motion.normal, curve: .ease_out)
-        @animation(
-            frames: toast_exit,
-            duration: $AppTokens.motion.popup_exit,
-            track: "toast.exit",
-            curve: .ease_out,
-            phase: .exit,
-        ) {
-        when .open { opacity: 1.0 }
+    ) as export part item: Skin<Paint, Typography> {
         StatusIcon(tone: tone) as export part indicator = icon
         text(
             "",
             w: 1fr,
-            color: status_ink(tone),
+            color: toast_ink(tone),
             overflow_wrap: .anywhere,
             max_lines: 4,
             selectable: true,
@@ -72,7 +67,7 @@ component ToastCard(
 }
 
 export component ToastViewport(
-    tone: StatusTone = .Info,
+    tone: StatusTone = .Neutral,
     dismiss_label: String = t("fret-ui-app-toast-dismiss"),
     action_label: String = t("fret-ui-app-open"),
     expand_label: String = t("fret-ui-app-toast-toggle"),
@@ -137,7 +132,7 @@ component ToastPanel(
         skin: ElevatedSurfaceSkin,
         gap: $AppTokens.space.sm,
         bg: status_tint(tone),
-        border_color: status_border(tone),
+        border_color: toast_border(tone),
         align_y: .start,
         ...root,
         role: match tone { .Danger => .alert, _ => .status },
@@ -152,7 +147,7 @@ component ToastPanel(
             }
         }
         col(w: 1fr, gap: $AppTokens.space.xs) as export part content: Skin<Paint, Typography> {
-            text &title(title, color: status_ink(tone), font_weight: 600, selectable: false)
+            text &title(title, color: toast_ink(tone), font_weight: 600, selectable: false)
                 as export part title: Skin<Paint, Typography>
             col &message(w: 100%, gap: $AppTokens.space.xs) {
                 slot body
@@ -177,7 +172,7 @@ export component Toast(
     placement: ToastPlacement = .BottomEnd,
     title: String = t("fret-ui-app-notification"),
     message: String = "",
-    tone: StatusTone = .Info,
+    tone: StatusTone = .Neutral,
     loading: Bool = false,
     dismiss_label: String = t("fret-ui-app-toast-dismiss"),
     show_dismiss: Bool = false,

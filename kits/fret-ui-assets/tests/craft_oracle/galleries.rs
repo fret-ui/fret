@@ -189,10 +189,24 @@ fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scale
                 "{label}: Balanced must start checked"
             );
             let dot = ui.tree.find_by_key(balanced, "radio_dot").unwrap();
+            let indicator = ui.tree.parent(dot).unwrap();
+            let ring = ui.tree.style(indicator).unwrap();
+            let center = ui.tree.style(dot).unwrap();
+            let dot_bounds = ui.tree.bounds(dot).unwrap();
             assert_eq!(
-                ui.tree.style(dot).unwrap().opacity,
-                1.0,
-                "{label}: Balanced dot"
+                [dot_bounds.width, dot_bounds.height],
+                [8.0; 2],
+                "{label}: radio dot size"
+            );
+            assert_eq!(ring.border_width, 1.0, "{label}: radio outline width");
+            assert_eq!(
+                ring.border_color, center.background,
+                "{label}: filled center"
+            );
+            assert_eq!(center.opacity, 1.0, "{label}: Balanced dot");
+            assert!(
+                crate::craft_harness::color_contrast(center.background, ring.background) >= 4.5,
+                "{label}: radio dot contrast"
             );
             for other_name in ["Draft", "High"] {
                 let other = radio(other_name);
@@ -201,6 +215,11 @@ fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scale
                     "{label}: {other_name} must start unchecked"
                 );
                 let other_dot = ui.tree.find_by_key(other, "radio_dot").unwrap();
+                let other_ring = ui.tree.style(ui.tree.parent(other_dot).unwrap()).unwrap();
+                assert_eq!(
+                    ring.background, other_ring.background,
+                    "{label}: radio interior"
+                );
                 assert_eq!(
                     ui.tree.style(other_dot).unwrap().opacity,
                     0.0,

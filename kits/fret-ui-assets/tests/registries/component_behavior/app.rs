@@ -447,7 +447,7 @@ extern slider_level: Number = "host.level"
         tester.tree.semantic_node(thumb_node).unwrap().orientation,
         Some(Orientation::Vertical)
     );
-    assert_eq!(track.width, 4.0);
+    assert_eq!(track.width, 6.0);
     assert!(track.height >= 120.0);
     assert_eq!(fill.width, track.width);
     let expected_fill = (track.y + track.height) - (thumb.y + thumb.height * 0.5);
@@ -731,7 +731,7 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
                 let style = ui.tree.style(pill).unwrap();
                 let palette = registry_palette("app", theme);
                 assert_eq!(style.background, palette("$surface.raised"));
-                assert_eq!(style.border_color, palette("$border.subtle"));
+                assert_eq!(style.border_color, palette("$border.default"));
                 assert!(
                     style
                         .decoration

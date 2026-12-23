@@ -61,11 +61,12 @@ export tokens AppTokens as app {
         solid_selected: Color = $app.accent.primary
     }
     border {
-        subtle: Color = #09090B12
-        default: Color = #09090B1D
-        input: Color = #09090B24
-        strong: Color = #09090B3D
+        subtle: Color = #E4E4E7
+        default: Color = #D4D4D8
+        input: Color = #D4D4D8
+        strong: Color = #71717A
         focus: Color = #52525B
+        choice: Color = $app.border.strong
     }
     contrast {
         high: Bool = false

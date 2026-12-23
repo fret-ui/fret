@@ -3,6 +3,7 @@ pub(crate) use crate::runtime::input_capture;
 pub(crate) use crate::runtime::slot_transfer;
 pub(crate) use crate::runtime::typewriter;
 pub(crate) mod controlled;
+pub(crate) mod meter;
 pub(crate) mod pointer_lease;
 pub(crate) mod props;
 pub(crate) mod rating;
@@ -18,7 +19,7 @@ use crate::{
     ControlKind, ControlProjector, ControlReadView, ControlState, EditProposal,
     runtime::{
         choices::Choices, collection::Collection, disclosure::Disclosure, drag_number,
-        form::FormBehavior, layers::Layers, menus::Menus, range::Range, toasts::Feedback,
+        form::FormBehavior, layers::Layers, menus::Menus, range::Range, toasts::Deck,
         tree_view::TreeView,
     },
 };
@@ -42,6 +43,50 @@ pub(crate) fn semantic_available(
 impl ControlState {
     pub(crate) fn writer_authority(&self, store: &DataStore) -> WriterAuthority {
         self.live_writer(store)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Feedback {
+    Toast(Box<Deck>),
+    Meter(meter::Meter),
+}
+
+impl Feedback {
+    pub fn new(kind: ControlKind) -> Self {
+        if kind == ControlKind::ToastViewport {
+            Self::Toast(Box::default())
+        } else {
+            Self::Meter(meter::Meter::default())
+        }
+    }
+
+    pub fn configure(&mut self, prop: props::TypedProps<impl Fn(&str) -> UiValue>) {
+        match self {
+            Self::Toast(deck) => deck.configure(prop),
+            Self::Meter(meter) => *meter = meter::Meter::from_props(prop),
+        }
+    }
+
+    pub fn default_value(&self) -> UiValue {
+        match self {
+            Self::Toast(_) => UiValue::Bool(false),
+            Self::Meter(meter) => UiValue::F64(meter.min),
+        }
+    }
+
+    pub fn accepts(&self, value: &UiValue) -> bool {
+        match self {
+            Self::Toast(_) => matches!(value, UiValue::Null | UiValue::Bool(_)),
+            Self::Meter(_) => *value == UiValue::Null || props::scalar(value).is_some(),
+        }
+    }
+
+    pub fn project(&self, projector: &ControlProjector, tree: &mut UiTree, control: &ControlState) {
+        match self {
+            Self::Toast(deck) => deck.project(projector, tree, control),
+            Self::Meter(meter) => meter.project(projector, tree, control),
+        }
     }
 }
 

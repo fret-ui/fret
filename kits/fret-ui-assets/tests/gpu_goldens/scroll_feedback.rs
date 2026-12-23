@@ -50,6 +50,7 @@ export component Scene() {
 
 #[test]
 fn scrolling_controls_gpu_goldens() {
+    let mut errors = Vec::new();
     for (name, theme, fraction, selection) in [
         ("start", "light", 0.0, 1u64),
         ("mid-flight", "light", 0.5, 3),
@@ -212,14 +213,15 @@ fn scrolling_controls_gpu_goldens() {
                 );
             }
         }
-        capture
-            .assert_golden(
-                &path(&format!("../fret-test/tests/goldens/{file}")),
-                GoldenTolerance {
-                    max_channel_delta: 3,
-                    max_differing_pixels: 96,
-                },
-            )
-            .unwrap();
+        if let Err(error) = capture.assert_golden(
+            &path(&format!("../fret-test/tests/goldens/{file}")),
+            GoldenTolerance {
+                max_channel_delta: 3,
+                max_differing_pixels: 96,
+            },
+        ) {
+            errors.push(format!("{name}: {error}"));
+        }
     }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

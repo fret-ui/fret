@@ -5,6 +5,8 @@ import { AppTextSkin, ButtonSizeSkin, ButtonSurfaceSkin } from "./components/but
 
 import { ChoiceControlSkin } from "./components/checkbox.fret"
 
+import { RadioIndicatorSkin, RadioDotSkin } from "./components/radio_group.fret"
+
 import { DataTable, DataTableColumn, DataTableRow } from "./components/data_table.fret"
 
 import { DataGrid, GridTileSkin } from "./components/data_grid.fret"
@@ -182,29 +184,9 @@ component RenderQuality(inout selected: String? = "Balanced") wraps headless::Ra
                 item_key: quality,
                 a11y_label: quality,
             ) as part item {
-                frame(
-                    size: 16dp,
-                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                    border: { width: 1px, color: $AppTokens.border.strong },
-                    bg: $AppTokens.surface.input,
-                    a11y: .decorative,
-                    hit: .none,
-                ) @visual_from(&option, .checked) {
-                    when .checked {
-                        bg: $AppTokens.accent.selection
-                        border_color: $AppTokens.accent.selection
-                    }
-                    frame(
-                        key: "radio_dot",
-                        size: 8dp,
-                        anchor: .center,
-                        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                        bg: $AppTokens.text.on_selection,
-                        opacity: 0.0,
-                        a11y: .decorative,
-                    ) @visual_from(&option, .checked) {
-                        when .checked { opacity: 1.0 }
-                    }
+                frame(key: "radio_indicator", skin: RadioIndicatorSkin)
+                    @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
+                    frame(key: "radio_dot", skin: RadioDotSkin) @visual_from(&option, .checked)
                 }
                 text(quality, selectable: false)
             }
@@ -273,8 +255,8 @@ component GalleryWorkspace(
         )
         flow(w: 100%, dir: .row, wrap: true, gap: $AppTokens.space.lg) {
             col(w: clamp(280dp, 1fr, 640dp), gap: $AppTokens.space.lg) {
-                Frame(title: "Project settings") {
-                    FramePanel() {
+                FramePanel() {
+                    Frame(title: "Project settings") {
                         Form(
                             label: "Project settings",
                             show_label: false,
@@ -509,7 +491,7 @@ component GalleryCraft() {
             }
             col(w: clamp(280dp, 1fr, 480dp), gap: $AppTokens.space.lg) {
                 CardFrame(title: "Overlay lab", show_footer: false) {
-                    flow(dir: .row, wrap: true, gap: $AppTokens.space.sm) {
+                    flow(w: 100%, h: .fit, dir: .row, wrap: true, gap: $AppTokens.space.sm) {
                         Popover(
                             open <=> draft_open,
                             trigger_label: "Draft details",
@@ -531,6 +513,7 @@ component GalleryCraft() {
                             open <=> sheet_open,
                             title: "Export details",
                             trigger_label: "Sheet",
+                            w: .fit,
                         ) {
                             text("PNG · sRGB · 1920 × 1080", selectable: true)
                         }
@@ -538,6 +521,7 @@ component GalleryCraft() {
                             open <=> drawer_open,
                             title: "Output options",
                             trigger_label: "Drawer",
+                            w: .fit,
                         ) {
                             Switch(label: "Embed metadata", checked <=> include_metadata)
                         }

@@ -66,6 +66,7 @@ export component Badge(
     pill: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y, Hit>,
 ) {
+    let ink = match tone { .Neutral => $AppTokens.text.primary, _ => status_ink(tone) }
     row(
         w: .fit,
         pad_x: $AppTokens.space.sm,
@@ -73,11 +74,16 @@ export component Badge(
         gap: $AppTokens.space.xs,
         align_y: .center,
         bg: status_tint(tone),
-        border: { width: 1px, color: status_border(tone) },
-        radius: pill ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.xs,
-        color: status_ink(tone),
+        border: {
+            width: 1px,
+            color: tone == .Neutral && !($AppTokens.contrast.high || $env.prefers_high_contrast) ? #00000000 : status_border(
+                tone,
+            ),
+        },
+        radius: pill ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.sm,
+        color: ink,
         font_size: $AppTokens.font.size_xs,
-        font_weight: 500,
+        font_weight: 600,
         line_height: $AppTokens.font.line_height,
         hit: .none,
         ...root,
@@ -88,7 +94,7 @@ export component Badge(
                     w: 6dp,
                     h: 6dp,
                     radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.badge_marker,
-                    bg: status_ink(tone),
+                    bg: ink,
                     a11y: .decorative,
                 )
             } else if match tone { .Info | .Success | .Warning | .Danger => true, _ => false } {

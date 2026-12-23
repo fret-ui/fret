@@ -13,6 +13,37 @@ import { ChoiceItem } from "./select.fret"
 
 import { ChoiceControlSkin } from "./checkbox.fret"
 
+export(package) skin RadioIndicatorSkin {
+    size: 16dp
+    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill
+    border: { width: 1px, color: $AppTokens.border.choice }
+    bg: $AppTokens.surface.input
+    a11y: .decorative
+    hit: .none
+    @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .hover && !.checked && !.disabled { border_color: $AppTokens.border.focus }
+    when .pressed && !.disabled {
+        border_color: $AppTokens.accent.selection_mark
+        @transition(prop: .border_color, duration: $AppTokens.motion.instant, curve: .linear)
+    }
+    when .checked {
+        border_color: $AppTokens.accent.selection
+        when (.hover || .pressed) && !.disabled { border_color: $AppTokens.accent.selection_mark }
+    }
+    when .disabled { border_color: $AppTokens.text.disabled }
+    when .invalid { border_color: $AppTokens.status.danger }
+}
+
+export(package) skin RadioDotSkin {
+    size: 8dp
+    anchor: .center
+    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill
+    bg: $AppTokens.accent.selection
+    opacity: 0.0
+    a11y: .decorative
+    when .checked { opacity: 1.0 }
+}
+
 export component RadioGroup(
     items: List<ChoiceItem>,
     inout selected: RowKey? = null,
@@ -74,56 +105,12 @@ export component RadioGroup(
                         self_align_y: .start,
                         a11y: .decorative,
                     ) {
-                        frame(
-                            key: "radio_indicator",
-                            w: 16dp,
-                            h: 16dp,
-                            anchor: .center,
-                            radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                            border: { width: 1px, color: $AppTokens.border.strong },
-                            bg: $AppTokens.surface.input,
-                            a11y: .decorative,
-                            hit: .none,
-                        )
+                        frame(key: "radio_indicator", skin: RadioIndicatorSkin, anchor: .center)
                             as export part indicator: Skin<Paint>
                             @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
-                            @transition(
-                                prop: .border_color,
-                                duration: $AppTokens.motion.fast,
-                                curve: .ease_out,
-                            )
-                            when .hover && !.checked && !.disabled {
-                                border_color: $AppTokens.border.focus
-                            }
-                            when .pressed && !.disabled {
-                                border_color: $AppTokens.accent.selection_mark
-                                @transition(
-                                    prop: .border_color,
-                                    duration: $AppTokens.motion.instant,
-                                    curve: .linear,
-                                )
-                            }
-                            when .checked {
-                                bg: $AppTokens.accent.selection
-                                border_color: $AppTokens.accent.selection
-                                when (.hover || .pressed) && !.disabled {
-                                    border_color: $AppTokens.accent.selection_mark
-                                }
-                            }
-                            when .disabled { border_color: $AppTokens.text.disabled }
-                            when .invalid { border_color: $AppTokens.status.danger }
-                            frame(
-                                key: "radio_dot",
-                                w: 8dp,
-                                h: 8dp,
-                                anchor: .center,
-                                bg: $AppTokens.text.on_selection,
-                                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                                opacity: 0.0,
-                                a11y: .decorative,
-                            ) as export part dot: Skin<Paint> @visual_from(&option, .checked) {
-                                when .checked { opacity: 1.0 }
-                            }
+                            frame(key: "radio_dot", skin: RadioDotSkin)
+                                as export part dot: Skin<Paint>
+                                @visual_from(&option, .checked)
                         }
                     }
                     text(

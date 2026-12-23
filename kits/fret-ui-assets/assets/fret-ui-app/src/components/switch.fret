@@ -78,7 +78,7 @@ export component Switch(
             bg: $AppTokens.surface.track,
             border: {
                 width: track_border,
-                color: high_contrast ? $AppTokens.border.input : $AppTokens.border.subtle,
+                color: high_contrast ? $AppTokens.border.input : $AppTokens.border.choice,
             },
             a11y: .decorative,
             hit: .none,

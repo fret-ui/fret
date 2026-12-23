@@ -10,7 +10,7 @@ skin GroupCheckboxSkin(coarse: Bool, invalid: Bool = false) {
     bg: $AppTokens.surface.raised
     when .checked && .disabled {
         bg: $AppTokens.surface.raised
-        box_shadow: { color: $AppTokens.border.strong, spread: 2px, inset: true }
+        box_shadow: { color: $AppTokens.border.choice, spread: 2px, inset: true }
     }
 }
 

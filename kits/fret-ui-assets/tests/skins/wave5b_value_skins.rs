@@ -101,7 +101,7 @@ frame &raised(key: "raised", w: 320px, bg: $AppTokens.surface.raised) {
         let track = keyed(&ui, "slider_track");
         let thumb = keyed(&ui, "slider_thumb");
         let fill = keyed(&ui, "slider_fill");
-        assert_eq!(ui.tree.bounds(track).unwrap().height, 4.0);
+        assert_eq!(ui.tree.bounds(track).unwrap().height, 6.0);
         let minimum = if palette == "high-contrast" {
             7.0
         } else {

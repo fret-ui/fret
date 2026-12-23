@@ -404,6 +404,7 @@ component NumberEditor(
             key: "number_input",
             w: 1fr,
             skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
+            text_align: .center,
             font_numeric: .tabular,
             direction: .ltr,
             autofocus: autofocus,

@@ -239,6 +239,9 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         border_color: $AppTokens.border.default
         cursor: .auto
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
+        when variant == .Solid && !(contrast || .high_contrast) {
+            bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.pressed, 0.5)
+        }
         when variant == .Secondary || variant == .Outline { bg: $AppTokens.surface.input }
         when variant == .Ghost { bg: #00000000; border_color: #00000000 }
         when contrast || .high_contrast {
@@ -339,6 +342,7 @@ keyframes rotate_loading { from { rotate: 0deg } to { rotate: 360deg } }
 
 fn button_ink(variant: ButtonVariant, disabled: Bool) -> Color {
     disabled ? match variant {
+        .Solid => $AppTokens.contrast.high ? $AppTokens.text.primary : $AppTokens.text.secondary,
         .Secondary | .Outline | .Ghost => mix_color(
             $AppTokens.text.secondary,
             $AppTokens.text.disabled,

@@ -7,15 +7,15 @@ export theme dark for AppTokens {
         placeholder = #8C8C96
         base = #09090B
         raised = #111113
-        elevated = #18181B
-        overlay = #141417
+        elevated = #27272A
+        overlay = #18181B
         input = #0D0D10
-        hover = #222226
-        pressed = #2C2C32
+        hover = #2D2D32
+        pressed = #3F3F46
         clip = .BorderBox
     }
     slider {
-        track = #27272A
+        track = #35353B
     }
     text {
         primary = #FAFAFA
@@ -23,23 +23,24 @@ export theme dark for AppTokens {
         muted = #8E8E98
         disabled = #878790
         on_accent = #09090B
-        selection = #686872
+        selection = #71717A
     }
     accent {
         primary = #FAFAFA
         hover = #E4E4E7
         active = #D4D4D8
         subtle = #27272A
+        selection_subtle = #35353B
         selection_on_solid = #74747E
     }
-    // The renderer blends in linear light. Neutral inks keep the intended
-    // 7%, 11%, 14% and 22% edges as quiet as white over Zinc in sRGB.
     border {
-        subtle = #71717A12
-        default = #7878801C
-        input = #81818B24
-        strong = #88889238
-        focus = #A1A1AA
+        subtle = #27272A
+        default = #323238
+        input = #3F3F46
+        strong = #52525B
+        focus = #D4D4D8
+        // Keep unchecked choice outlines visible over pressed surfaces.
+        choice = #8C8C96
     }
     contrast {
         high = false

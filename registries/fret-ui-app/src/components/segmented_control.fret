@@ -42,9 +42,9 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
         when !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) { z_index: -1 }
         when .reduced_motion {
             bg: $AppTokens.surface.raised
-            border_color: $AppTokens.border.subtle
+            border_color: $AppTokens.border.default
             box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
-            when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.75) }
+            when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.25) }
         }
         when $AppTokens.contrast.high || .high_contrast {
             bg: $AppTokens.accent.primary
@@ -104,16 +104,14 @@ skin SegmentSelectionSkin(invalid: Bool) {
         display: .auto
         when !.pressed && !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
             bg: $AppTokens.surface.raised
-            border_color: $AppTokens.border.subtle
+            border_color: $AppTokens.border.default
             box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.overlay }
-            when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.75) }
+            when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.25) }
             when invalid || .invalid || .focus_visible {
                 bg_clip: .padding_box
                 border_color: #00000000
             }
-            when .focus_visible {
-                box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
-            }
+            when .focus_visible { box_shadow: null }
         }
     }
 }

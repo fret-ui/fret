@@ -39,9 +39,9 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
     );
     let frame = tester.tree.parent(project).unwrap();
     for (dark, app_rgb, studio_rgb) in [
-        (true, [20, 20, 23], [22, 22, 25]),
+        (true, [24, 24, 27], [22, 22, 25]),
         (false, [255, 255, 255], [244, 244, 245]),
-        (true, [20, 20, 23], [22, 22, 25]),
+        (true, [24, 24, 27], [22, 22, 25]),
     ] {
         let _ = tester.store.set(scheme, dark.into());
         tester.tree.set_focus(Some(project));
@@ -774,9 +774,14 @@ export component Fixture() {{
         for key in ["input_frame", "switch_track"] {
             // Decorative track nodes are absent from the semantics snapshot.
             let node = ui.tree.find_by_key(ui.root(), key).unwrap();
+            let border = match (key, expected_hc, theme_expr) {
+                ("switch_track", false, "matching_border") => "$text.primary",
+                ("switch_track", false, _) => "$border.choice",
+                _ => "$border.input",
+            };
             assert_eq!(
                 ui.tree.style(node).unwrap().border_color,
-                palette(if key == "switch_track" && !expected_hc { "$border.subtle" } else { "$border.input" }),
+                palette(border),
                 "{theme_expr}/{key}: resting border"
             );
         }
@@ -840,7 +845,10 @@ export component Fixture() {{
             .find(&ui.snapshot())
             .try_into()
             .unwrap();
-        for (name, node) in [("tab", selected_tab), ("segment", checked_seg)] {
+        for (name, node, selection) in [
+            ("tab", selected_tab, "tab_selection"),
+            ("segment", checked_seg, "segment_selection"),
+        ] {
             let style = ui.tree.style(node).unwrap();
             if expected_hc {
                 assert_eq!(
@@ -854,8 +862,10 @@ export component Fixture() {{
                     "{theme_expr}/{name}"
                 );
             } else {
+                let pill = ui.tree.find_by_key(node, selection).unwrap();
+                assert!(ui.tree.is_painted(pill));
                 assert_eq!(
-                    style.background,
+                    ui.tree.style(pill).unwrap().background,
                     palette("$surface.raised"),
                     "{theme_expr}/{name}"
                 );

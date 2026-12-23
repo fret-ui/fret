@@ -61,6 +61,70 @@ pub(super) fn gallery_section_with_label(tester: &FretTester, label: &str) -> fr
         .path
 }
 
+#[test]
+fn app_gallery_overlay_triggers_wrap_before_alert() {
+    use crate::craft_harness::{capture_fixture, only, required_bounds, required_text};
+
+    let mut pack = RegistryFixture::read("app");
+    for (theme, size, rtl) in [
+        ("dark", [1220, 860], false),
+        ("light", [960, 720], false),
+        ("light", [720, 860], true),
+    ] {
+        let mut ui = mount_gallery(revision(&mut pack, theme, size, false), size, rtl);
+        let section = gallery_section(&ui);
+        assert!(ui.store.commit_local_value(section, 2u64.into()).is_some());
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(200)).unwrap();
+        capture_fixture(&mut ui, &format!("overlay-lab-{theme}-{}.png", size[0]));
+
+        let title = required_text(&ui, "Local preview");
+        let alert = std::iter::successors(ui.tree.parent(title), |&node| ui.tree.parent(node))
+            .find(|&node| {
+                ui.tree
+                    .semantic_node(node)
+                    .is_some_and(|semantics| semantics.role == SemanticsRole::Status)
+            })
+            .expect("Local preview alert");
+        let alert = required_bounds(&ui, alert);
+        let labels = [
+            "Draft details",
+            "Preview help",
+            "Actions",
+            "Sheet",
+            "Drawer",
+            "Profile",
+        ];
+        let triggers = labels.map(|label| {
+            let node = if matches!(label, "Preview help" | "Profile") {
+                ui.tree
+                    .parent(required_text(&ui, label))
+                    .expect("hover trigger")
+            } else {
+                only(
+                    &ui,
+                    Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+                )
+            };
+            required_bounds(&ui, node)
+        });
+        for (index, (label, trigger)) in labels.into_iter().zip(triggers).enumerate() {
+            assert!(
+                trigger.y + trigger.height <= alert.y,
+                "{theme}/{size:?}/{label}: {trigger:?} overlaps the alert {alert:?}"
+            );
+            assert!(
+                triggers[..index]
+                    .iter()
+                    .all(|other| trigger.intersection(*other).is_none())
+            );
+        }
+        if size[0] == 720 {
+            assert!(triggers.iter().any(|rect| rect.y > triggers[0].y));
+        }
+    }
+}
+
 pub(super) fn studio_workspace(pack: &mut RegistryFixture, theme: &str) -> UiBlueprint {
     let [width, height] = STUDIO_SIZE;
     let initial = match theme {

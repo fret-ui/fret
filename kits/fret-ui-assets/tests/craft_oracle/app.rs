@@ -2219,7 +2219,7 @@ export component Scene() {
                 let bounds = required_bounds(&ui, target);
                 let track_bounds = required_bounds(&ui, rail);
                 assert!(bounds.height >= 44.0);
-                assert_eq!(track_bounds.height, 4.0);
+                assert_eq!(track_bounds.height, 6.0);
                 for key in ["slider_thumb", "slider_upper_thumb"] {
                     if let Some(thumb) = ui.tree.find_by_key(root, key) {
                         let thumb = required_bounds(&ui, thumb);
