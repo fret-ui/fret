@@ -812,6 +812,7 @@ fn virtual_outliner_shift_page_down_reveals_a_previously_unmounted_row() {
 #[test]
 fn studio_popups_reclaim_the_same_panel_at_35ms() {
     use fret_core::behaviors::MotionProperty;
+    let mut scenes = std::collections::BTreeMap::new();
     for (step, reduced) in [
         (1. / 60., false),
         (1. / 120., false),
@@ -837,12 +838,14 @@ fn studio_popups_reclaim_the_same_panel_at_35ms() {
                 "studio_command_palette_panel",
             ),
         ] {
-            let mut ui = mount(
-                r#"import "@fret_ui/studio"
+            let scene = scenes.entry(component).or_insert_with(|| {
+                super::compile_scene(
+                    r#"import "@fret_ui/studio"
 extern shown: Bool"#,
-                component,
-                &[("shown", true.into())],
-            );
+                    component,
+                )
+            });
+            let mut ui = super::mount_scene(scene.clone(), &[("shown", true.into())]);
             let mut env = fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 1.);
             env.reduced_motion = Some(reduced);
             ui.set_environment(env);

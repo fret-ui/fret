@@ -1,18 +1,21 @@
 //! Compile small authored fixtures against a caller-supplied package registry.
 
-use std::{collections::BTreeSet, fmt::Write, path::Path};
+use std::{collections::BTreeSet, fmt::Write, path::Path, sync::Arc};
 
 use fret_core::NodeId;
 use fret_data::{
     UiBlueprint,
     asset::{AssetBytes, AssetProvider, AssetStatus},
+    patch::{CompiledModule, CustomTagSpec},
 };
 use fret_tooling::project::{EmbeddedPackages, package_import};
 
 use crate::{
-    FretTester,
+    FretTester, TestError,
     matrix::{MemoryFixtureAssets, StepError},
 };
+
+mod cache;
 
 const FIXTURE_MANIFEST: &str = r#"
 [package]
@@ -91,6 +94,43 @@ pub fn load_fixture(
     source: &str,
     files: &[(&str, &str)],
 ) -> Result<UiBlueprint, StepError> {
+    with_files(packages, source, files, |files| {
+        MemoryFixtureAssets::new(files)
+            .with_packages(packages)
+            .load("src/main.fret")
+    })
+}
+
+/// Compile an executable fixture with the default package policy. Source inspection,
+/// lint overrides, rejection tests and reloads must use [load_fixture] instead.
+pub fn compile_fixture(
+    packages: &EmbeddedPackages,
+    source: &str,
+    files: &[(&str, &str)],
+    tags: &[CustomTagSpec],
+) -> Result<Arc<CompiledModule>, StepError> {
+    with_files(packages, source, files, |files| {
+        let entry = cache::cache_path(packages, files, tags).and_then(cache::Entry::open);
+        if let Some(module) = entry.as_ref().and_then(|entry| entry.read(tags)) {
+            return Ok(module);
+        }
+        let (blueprint, clean) =
+            MemoryFixtureAssets::new(files).load_project(packages, "src/main.fret", &[])?;
+        let Some(entry) = entry.filter(|_| clean) else {
+            return Ok(blueprint.compile(tags).map_err(TestError::from)?);
+        };
+        let module = blueprint.clone().compile(tags).map_err(TestError::from)?;
+        entry.publish(&blueprint, &module, files);
+        Ok(module)
+    })
+}
+
+fn with_files<T>(
+    packages: &EmbeddedPackages,
+    source: &str,
+    files: &[(&str, &str)],
+    run: impl FnOnce(&[(&str, &str)]) -> T,
+) -> T {
     // The package linker loads every export of each dependency. Use the direct
     // imports of the authored fixture and let the actual manifests supply transitive dependencies.
     let local_sources = files.iter().filter_map(|(path, source)| {
@@ -101,9 +141,7 @@ pub fn load_fixture(
         .into_iter()
         .chain(files.iter().copied())
         .collect::<Vec<_>>();
-    MemoryFixtureAssets::new(&files)
-        .with_packages(packages)
-        .load("src/main.fret")
+    run(&files)
 }
 
 /// Finds the single live node exported as `name`.

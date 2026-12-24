@@ -236,9 +236,13 @@ impl SceneBuilder {
 
 #[track_caller]
 pub fn compile_scene(source: &str, context: &str) -> Arc<CompiledModule> {
-    crate::package_fixtures::fixture(source)
-        .compile(crate::package_fixtures::standard_tags())
-        .unwrap_or_else(|err| panic!("{context}: {err:?}"))
+    fret_test::test_support::package_fixture::compile_fixture(
+        crate::package_fixtures::packages(),
+        source,
+        &[],
+        crate::package_fixtures::standard_tags(),
+    )
+    .unwrap_or_else(|err| panic!("{context}: {err:?}"))
 }
 
 #[track_caller]

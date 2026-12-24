@@ -11,9 +11,8 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 
 [[profile.default.overrides]]
 filter = """
-    binary(=gpu_goldens)
-    | (package(=fret-test) & (binary(=golden) | binary(=stress_helios_breach)
-        | (binary(=suite) & test(/^stress_(phantom_stage|pie_chaos)::/))))
+    binary(=gpu_goldens) | binary(=golden) | binary(=shader_graph) | binary(=external_widget)
+    | binary(=stress_helios_breach) | test(/stress_phantom_stage::/) | test(/stress_pie_chaos::/)
 """
 test-group = "gpu"
 slow-timeout = { period = "60s", terminate-after = 4 }
@@ -21,11 +20,14 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 [profile.fast]
 inherits = "default"
 default-filter = """
-    not (binary(=gpu_goldens)
-    | (package(=fret-test) & (binary(=golden) | binary(=stress_helios_breach)
-        | (binary(=suite) & test(/^stress_(phantom_stage|pie_chaos)::/))))
-    | (package(=fret-ui-assets) & (binary(=registries)
-        | (binary(=parity) & (test(=story_sources_are_executable_embedded_documents) | test(/^story_sources::/))))))
+    not (
+    binary(=gpu_goldens) | binary(=golden) | binary(=shader_graph) | binary(=external_widget)
+    | binary(=stress_helios_breach) | test(/stress_phantom_stage::/) | test(/stress_pie_chaos::/)
+    | test(/^stress_/) | binary(/^stress_/)
+    | (package(=fret-ui-assets) & (binary(=registries) | binary(=craft_oracle)
+        | binary(=completeness_matrix) | binary(=facade_cases)
+        | (binary(=parity) & (test(=story_sources_are_executable_embedded_documents) | test(/^story_sources::/)))))
+    | (package(=fret-test) & test(/^(zag_matrix_.*|matrix_smoke|page_oracles)::/)))
 """
 slow-timeout = { period = "20s", terminate-after = 4 }
 
@@ -41,8 +43,7 @@ inherits = "ci"
 
 [[profile.ci-sw-gpu.overrides]]
 filter = """
-    binary(=gpu_goldens)
-    | (package(=fret-test) & (binary(=golden) | binary(=stress_helios_breach)
-        | (binary(=suite) & test(/^stress_(phantom_stage|pie_chaos)::/))))
+    binary(=gpu_goldens) | binary(=golden) | binary(=shader_graph) | binary(=external_widget)
+    | binary(=stress_helios_breach) | test(/stress_phantom_stage::/) | test(/stress_pie_chaos::/)
 """
 test-group = "gpu-sw"

@@ -69,7 +69,9 @@ impl<'a> MemoryFixtureAssets<'a> {
         tags: &[CustomTagSpec],
     ) -> Result<UiBlueprint, StepError> {
         if let Some(packages) = self.packages {
-            return self.load_project(packages, entry, replacements);
+            return self
+                .load_project(packages, entry, replacements)
+                .map(|(blueprint, _)| blueprint);
         }
         let mut assets = MemoryAssetProvider::new(PackageRoots::new());
         for (uri, source) in self.files {
@@ -103,12 +105,12 @@ impl<'a> MemoryFixtureAssets<'a> {
         }
     }
 
-    fn load_project(
+    pub(crate) fn load_project(
         self,
         packages: &EmbeddedPackages,
         entry: &str,
         replacements: &[(&str, &str)],
-    ) -> Result<UiBlueprint, StepError> {
+    ) -> Result<(UiBlueprint, bool), StepError> {
         let root = Path::new("fixture");
         let changed = Cell::new(false);
         let files = ProjectFiles::new(
@@ -181,6 +183,7 @@ impl<'a> MemoryFixtureAssets<'a> {
         project
             .blueprint()
             .map_err(|error| StepError::contract(error.to_string()))?
+            .map(|blueprint| (blueprint, project.diagnostics.is_empty()))
             .ok_or_else(|| StepError::contract(format!("load {entry}: {:?}", project.diagnostics)))
     }
 }

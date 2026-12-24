@@ -3,7 +3,7 @@
 
 //! Studio conformance through the built-in skins and the headless host boundary.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use fret_a11y::{
     Accessibility, ActionResult, GraftTarget,
@@ -14,7 +14,7 @@ use fret_core::{
     InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId, UiAction,
     input::PointerPhase, semantics::SemanticsRole, text::TextLayoutCache,
 };
-use fret_data::{DataStore, UiValue};
+use fret_data::{DataStore, UiValue, patch::CompiledModule};
 use fret_test::FretTester;
 
 mod collections;
@@ -28,6 +28,10 @@ const SIZE: (f32, f32) = (560.0, 520.0);
 const FRAME: Duration = Duration::from_millis(16);
 
 fn mount(imports: &str, body: &str, values: &[(&str, UiValue)]) -> FretTester {
+    mount_scene(compile_scene(imports, body), values)
+}
+
+fn compile_scene(imports: &str, body: &str) -> Arc<CompiledModule> {
     let source = format!(
         r#"@fret(1)
 import {{ StudioTokens }} from "@fret_ui/studio/themes"
@@ -41,20 +45,17 @@ export component Main() {{
 }}
 "#
     );
-    let blueprint = crate::package_fixtures::fixture(&source);
+    crate::package_fixtures::compile(&source, &fret_tooling::standard_tags())
+}
+
+fn mount_scene(module: Arc<CompiledModule>, values: &[(&str, UiValue)]) -> FretTester {
     let mut store = DataStore::new();
     for (name, value) in values {
         let path = store.path(name);
         let _ = store.set(path, value.clone());
     }
-    let mut ui = FretTester::mount_with_store(
-        blueprint,
-        "Main",
-        SIZE,
-        &fret_tooling::standard_tags(),
-        store,
-    )
-    .unwrap();
+    let mut ui =
+        FretTester::mount_compiled(module, "Main", SIZE, store, Default::default()).unwrap();
     tick(&mut ui);
     ui
 }

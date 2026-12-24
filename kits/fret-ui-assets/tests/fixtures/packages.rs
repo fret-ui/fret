@@ -45,7 +45,7 @@ pub fn load_fixture(source: &str, files: &[(&str, &str)]) -> Result<UiBlueprint,
 /// Compile immutable fixtures once when a replay needs several fresh mounts.
 #[track_caller]
 pub fn compile(source: &str, tags: &[CustomTagSpec]) -> Arc<CompiledModule> {
-    fixture(source).compile(tags).unwrap()
+    package_fixture::compile_fixture(packages(), source, &[], tags).unwrap()
 }
 
 pub fn standard_tags() -> &'static [CustomTagSpec] {
@@ -61,7 +61,14 @@ pub fn mount(
     tags: &[CustomTagSpec],
     store: DataStore,
 ) -> FretTester {
-    FretTester::mount_with_store(fixture(source), entry, size, tags, store).unwrap()
+    FretTester::mount_compiled(
+        compile(source, tags),
+        entry,
+        size,
+        store,
+        Default::default(),
+    )
+    .unwrap()
 }
 
 #[track_caller]
