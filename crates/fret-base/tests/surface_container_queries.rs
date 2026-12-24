@@ -1123,3 +1123,69 @@ export component Main() {
         assert_eq!(wake(&scene), WakeDemand::Parked);
     }
 }
+
+#[test]
+fn controller_lengths_follow_frame_root_font_and_viewport_changes() {
+    for unit in ["1rem", "10vw", "10vh", "10vmin", "10vmax"] {
+        let mut scene = Scene::default();
+        let source = r#"@fret(1)
+component Pair(limit: Length) {
+    split_pane(value_unit: .pixels, min_first: limit, min_second: 0px) {
+        frame as part first
+        frame(key: "divider") as part handle
+        frame as part second
+    }
+}
+export component Main() { Pair(limit: 1rem) }
+"#
+        .replace("1rem", unit);
+        let module = parse_blueprint(&source)
+            .unwrap()
+            .compile(fret_base::CONTROL_TAGS)
+            .unwrap();
+        let mut mount = module
+            .mount(
+                &mut scene.tree,
+                &mut scene.store,
+                "Main",
+                fret_data::patch::MountOptions {
+                    track_changes: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        scene
+            .controls
+            .attach(&mut scene.tree, &mut scene.store, &mount)
+            .unwrap();
+        let root = mount.root();
+        let divider = scene.tree.find_by_key(root, "divider").unwrap();
+        for (font, width, height) in [
+            (20.0, 400.0, 320.0),
+            (24.0, 400.0, 320.0),
+            (24.0, 300.0, 500.0),
+        ] {
+            let mut view = ViewportMetrics::new([width, height]);
+            view.root_font_size = font;
+            let input = SurfaceFrameInput::new(root, view, 1.0, 0.0);
+            scene.surface().step(input, [&mut mount]).unwrap();
+            assert_eq!(
+                scene
+                    .tree
+                    .semantic_node(divider)
+                    .unwrap()
+                    .numeric
+                    .unwrap()
+                    .min,
+                f64::from(match unit {
+                    "1rem" => font,
+                    "10vw" => width / 10.0,
+                    "10vh" => height / 10.0,
+                    "10vmin" => width.min(height) / 10.0,
+                    _ => width.max(height) / 10.0,
+                }),
+                "{unit}"
+            );
+        }
+    }
+}

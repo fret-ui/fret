@@ -183,8 +183,16 @@ impl Checker<'_> {
                     match (coercion.conversion, base(origin.ty)) {
                         (Conversion::LengthPxToF64, TY_LENGTH_ID) => {
                             let (unit, magnitude) = expr::length_parts(bits);
-                            !matches!(unit, LEN_TAG_PX | LEN_TAG_DP)
-                                || f32::from_bits(magnitude) < 0.0
+                            !matches!(
+                                unit,
+                                LEN_TAG_PX
+                                    | LEN_TAG_DP
+                                    | LEN_TAG_REM
+                                    | LEN_TAG_VW
+                                    | LEN_TAG_VH
+                                    | LEN_TAG_VMIN
+                                    | LEN_TAG_VMAX
+                            ) || f32::from_bits(magnitude) < 0.0
                         }
                         (Conversion::DurationToMs, TY_DURATION_ID) => f64::from_bits(bits) < 0.0,
                         _ => false,

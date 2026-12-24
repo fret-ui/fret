@@ -1219,17 +1219,19 @@ impl UiTree {
         let host = anchor.filter(|scope| self.theme_scopes.hosts.get(scope) == Some(&id));
         let parent_scope = parent.and_then(|parent| self.node_theme_scope(parent));
         let theme = &mut self.theme_scopes;
-        if let Some(host) = host
-            && let Some(previous) = theme.scopes.get(host).map(|scope| scope.parent)
-            && previous != parent_scope
-            && theme.scopes.set_parent(host, parent_scope)
-        {
-            let contrast = theme.resolve_contrast(host);
-            theme.scopes.set_high_contrast(host, contrast);
-            if let Some(previous) = previous {
+        if let Some(host) = host {
+            if let Some(previous) = theme.scopes.get(host).map(|scope| scope.parent)
+                && previous != parent_scope
+                && theme.scopes.set_parent(host, parent_scope)
+                && let Some(previous) = previous
+            {
                 theme.release_scope(previous);
             }
+            // An ancestor may have moved even when this host kept its direct parent.
+            let contrast = theme.resolve_contrast(host);
+            theme.scopes.set_high_contrast(host, contrast);
         }
+        let mut contrast_geometry_changed = false;
         if let Some((bound, cached)) = theme.contrast_readers.get_mut(id) {
             *bound = anchor.or(parent_scope);
             let enabled = bound
@@ -1238,6 +1240,7 @@ impl UiTree {
             if *cached != enabled {
                 *cached = enabled;
                 self.pseudo_dirty.insert(id);
+                contrast_geometry_changed = theme.geometry_spines.contains(id);
             }
         }
         let mut effective = inherited;
@@ -1284,6 +1287,9 @@ impl UiTree {
             .is_some_and(|metrics| metrics.depends_on([u64::MAX; 4]))
         {
             self.mark_theme_geometry_spine(id);
+        }
+        if contrast_geometry_changed {
+            self.mark_dirty(id, DirtyFlags::LAYOUT);
         }
     }
 

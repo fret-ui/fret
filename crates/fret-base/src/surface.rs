@@ -601,6 +601,11 @@ impl<'a> UiSurfaceRuntime<'a> {
                 .as_mut()
                 .map(|(instance, controls)| (*instance, &mut **controls)),
         );
+        publication.set_frame_view(
+            self.metrics
+                .map(|input| (input.root, input.viewport))
+                .or_else(|| self.environment.map(|env| (env.root, env.surface.viewport))),
+        );
         let drained_actions = !layout_feedback
             && match self.mode {
                 PublicationMode::Host { capture, .. } => capture,

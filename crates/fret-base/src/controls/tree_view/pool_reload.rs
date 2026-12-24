@@ -7,7 +7,7 @@ use fret_data::{
 };
 
 use super::{row_pool::RowHost, *};
-use crate::controls::props::scaled_pixels;
+use crate::controls::props::{length_px_or_scalar, scaled_pixels};
 
 fn pool_admission_error(error: VirtualRowPoolError) -> BlueprintError {
     error.into()
@@ -126,11 +126,15 @@ impl BaseRuntime {
             let themes = candidate.row_themes(rows.host.content, &skin.module);
             let same_source = Arc::ptr_eq(&rows.skin.module, &skin.module)
                 && rows.pool.has_theme_overrides(store, &themes);
-            let row_height = row_height(
-                candidate
-                    .property(tree, store, control.root, "row-height")
-                    .as_ref(),
-            );
+            let row_height = row_height(length_px_or_scalar(
+                "row-height",
+                self.controller_view(tree, mount.presenting_surface()),
+                |name| {
+                    candidate
+                        .property(tree, store, control.root, name)
+                        .unwrap_or_default()
+                },
+            ));
             if same_source
                 && (rows.skin.overscan != skin.overscan || view.row_height != row_height)
                 && !view.model.visible.is_empty()
@@ -290,7 +294,11 @@ impl BaseRuntime {
             let mut window = Vec::new();
             let mut seeds = Vec::new();
             if let Some(view) = view.filter(|view| !view.model.visible.is_empty()) {
-                let row_height = row_height(node.property(store, "row-height").as_ref());
+                let row_height = row_height(length_px_or_scalar(
+                    "row-height",
+                    self.controller_view(tree, mount.presenting_surface()),
+                    |name| node.property(store, name).unwrap_or_default(),
+                ));
                 let axis = view
                     .axis_for_height(&view.model, row_height)
                     .map_err(tree_admission_error)?;

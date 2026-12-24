@@ -105,9 +105,14 @@ fn verified(source: &str, options: FormatOptions) -> String {
 #[test]
 fn composition_sugar_formats_idempotently() {
     let source = r#"@fret(1)
+bus Table @deprecated(note:"Old"){extern count:Int}
 component Demo(){Child(){
-export part{trigger, label=caption :Skin<Paint>,}
-export on{edit, outer_filter=filter,}
+export on edit
+export on changed=edit
+export part trigger
+export part{trigger @deprecated(note:"Old"), label=caption :Skin<Paint>,}
+export on{edit @deprecated(note:"Old"), outer_filter=filter,}
+fill body(value:v)=>slot editor(value:v)
 fill loading=>slot
 fill footer=>slot bottom{text("fallback")}
 fill=>slot
@@ -119,6 +124,14 @@ fill=>slot
         "{formatted}"
     );
     assert!(formatted.contains("outer_filter = filter"), "{formatted}");
+    for clause in [
+        "export on edit",
+        "export on changed = edit",
+        "export part trigger",
+        "fill body(value: v) => slot editor(value: v)",
+    ] {
+        assert!(formatted.contains(clause), "{formatted}");
+    }
     assert!(formatted.contains("fill loading => slot"), "{formatted}");
     assert!(
         formatted.contains("fill footer => slot bottom {"),

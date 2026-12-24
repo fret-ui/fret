@@ -266,9 +266,22 @@ impl BaseRuntime {
         self.value_output_seen = seen;
     }
 
+    fn relative_lengths_pending(
+        &self,
+        tree: &UiTree,
+        instance: InstanceId,
+        surface: NodeId,
+    ) -> bool {
+        self.mount_controls.get(&instance).is_some_and(|mounted| {
+            !mounted.relative_lengths.is_empty()
+                && mounted.view != self.controller_view(tree, surface)
+        })
+    }
+
     pub(super) fn stage_candidate_value(
         &self,
         now: std::time::Duration,
+        view: Option<fret_core::layout::ViewportMetrics>,
         store: &mut DataStore,
         instance: InstanceId,
         candidate: &ControllerCandidate<'_>,
@@ -354,6 +367,7 @@ impl BaseRuntime {
                         .map_or(UiValue::Null, |(_, value)| value.clone())
                 },
                 now,
+                view,
             );
             behavior.default_value()
         };
@@ -427,6 +441,17 @@ impl<'a> BasePublication<'a> {
     ) -> Self {
         self.additional = additional;
         self
+    }
+
+    // The staged viewport precedes layout. Drop clears it even on admission failure.
+    pub(crate) fn set_frame_view(
+        &mut self,
+        view: Option<(NodeId, fret_core::layout::ViewportMetrics)>,
+    ) {
+        self.controls.frame_view = view;
+        if let Some((_, controls)) = &mut self.additional {
+            controls.frame_view = view;
+        }
     }
 
     fn controls_for(&self, mount: &MountedBlueprint) -> &BaseRuntime {
@@ -513,6 +538,7 @@ impl<'a> BasePublication<'a> {
 
 impl Drop for BasePublication<'_> {
     fn drop(&mut self) {
+        self.set_frame_view(None);
         while let Some((instance, delta)) = self.deltas.pop() {
             let controls = match &mut self.additional {
                 Some((owner, controls)) if *owner == instance => controls,
@@ -536,11 +562,13 @@ impl MountPublication for BasePublication<'_> {
             .stage_value_outputs(tree, store, mount, mount.root_instance(), settlements);
     }
 
-    fn pending_bundle(&self, _tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
-        self.attach_bundle
-            && mount
-                .live_nodes()
-                .any(|node| ControlMount::Bundle(mount).spec(node).is_some())
+    fn pending_bundle(&self, tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
+        self.controls
+            .relative_lengths_pending(tree, mount.root_instance(), mount.root())
+            || self.attach_bundle
+                && mount
+                    .live_nodes()
+                    .any(|node| ControlMount::Bundle(mount).spec(node).is_some())
             || self.controls.bundle_tabs_pending(store, mount)
     }
 
@@ -572,6 +600,7 @@ impl MountPublication for BasePublication<'_> {
         );
         self.controls.stage_candidate_value(
             self.controls.timed.now(tree),
+            self.controls.controller_view(tree, mount.root()),
             store,
             instance,
             &candidate,
@@ -622,6 +651,13 @@ impl MountPublication for BasePublication<'_> {
 
     fn pending(&self, tree: &UiTree, store: &DataStore, mount: &MountedBlueprint) -> bool {
         let controls = self.controls_for(mount);
+        if controls.relative_lengths_pending(
+            tree,
+            mount.root_instance(),
+            mount.presenting_surface(),
+        ) {
+            return true;
+        }
         if controls.tabs.tabs_count == 0 && controls.tree_views.is_empty() {
             return false;
         }
@@ -702,6 +738,7 @@ impl MountPublication for BasePublication<'_> {
         );
         controls.stage_candidate_value(
             controls.timed.now(tree),
+            controls.controller_view(tree, mount.presenting_surface()),
             store,
             mount.root_instance(),
             &candidate,

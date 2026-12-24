@@ -486,6 +486,7 @@ impl Parser<'_> {
     fn bus_decl(&mut self) {
         self.bump();
         self.symbol(type_name);
+        self.decl_suffixes();
         self.block(|p| match p.word() {
             "extern" => p.node(K::Extern, |p| p.value_decl(K::Extern, false)),
             "action" => p.node(K::Action, Self::action),

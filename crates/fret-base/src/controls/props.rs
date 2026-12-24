@@ -1,6 +1,10 @@
 use std::time::Duration;
 
-use fret_core::{NodeStyle, OccupantId, UiTree, layout::Length, semantics::Orientation};
+use fret_core::{
+    NodeStyle, OccupantId, UiTree,
+    layout::{DEFAULT_ROOT_FONT_SIZE, Length, ViewportMetrics},
+    semantics::Orientation,
+};
 use fret_data::UiValue;
 use fret_render::Color;
 use smol_str::SmolStr;
@@ -110,15 +114,23 @@ impl AnchorProps {
 }
 
 /// Reads evaluated controller props using the same conversions across control families.
-pub(crate) struct TypedProps<F>(F);
+pub(crate) struct TypedProps<F> {
+    read: F,
+    view: Option<ViewportMetrics>,
+}
 
 impl<F: Fn(&str) -> UiValue> TypedProps<F> {
     pub(crate) fn new(read: F) -> Self {
-        Self(read)
+        Self { read, view: None }
+    }
+
+    pub(crate) fn with_view(mut self, view: Option<ViewportMetrics>) -> Self {
+        self.view = view;
+        self
     }
 
     pub(crate) fn raw(&self, name: &str) -> UiValue {
-        (self.0)(name)
+        (self.read)(name)
     }
 
     pub(crate) fn bool(&self, name: &str, default: bool) -> bool {
@@ -177,15 +189,7 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
     }
 
     pub(crate) fn length_px_or_scalar(&self, name: &str) -> Option<f64> {
-        match self.raw(name) {
-            UiValue::Length(Length::Rem(rem)) => {
-                let scale = self.positive("__controller_font_scale").unwrap_or(1.0);
-                let root = fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size;
-                let pixels = f64::from(rem) * f64::from(root) * scale;
-                pixels.is_finite().then_some(pixels)
-            }
-            value => length_px_or_scalar(&value),
-        }
+        length_px_or_scalar(name, self.view, &self.read)
     }
 
     pub(crate) fn pixels(&self, name: &str) -> Option<f32> {
@@ -281,11 +285,53 @@ pub(crate) fn scalar(value: &UiValue) -> Option<f64> {
     }
 }
 
-pub(crate) fn length_px_or_scalar(value: &UiValue) -> Option<f64> {
-    match *value {
-        UiValue::Length(Length::Px(value)) => value.is_finite().then_some(f64::from(value)),
-        _ => scalar(value),
-    }
+pub(crate) fn length_px_or_scalar(
+    name: &str,
+    view: Option<ViewportMetrics>,
+    mut read: impl FnMut(&str) -> UiValue,
+) -> Option<f64> {
+    let value = read(name);
+    let UiValue::Length(length) = value else {
+        return scalar(&value);
+    };
+    let mut dimension = |axis: usize, key| {
+        view.map(|view| f64::from(view.size[axis]))
+            .or_else(|| match read(key) {
+                UiValue::Length(Length::Px(px)) => Some(f64::from(px)),
+                _ => None,
+            })
+            .filter(|px| px.is_finite() && *px >= 0.0)
+    };
+    let pixels = match length {
+        Length::Px(px) => f64::from(px),
+        Length::Rem(rem) => {
+            // A published root size already incorporates the accessibility scale.
+            let root = view
+                .map(|view| f64::from(view.root_font_size))
+                .filter(|size| size.is_finite() && *size > 0.0)
+                .unwrap_or_else(|| {
+                    f64::from(DEFAULT_ROOT_FONT_SIZE)
+                        * scalar(&read("__controller_font_scale"))
+                            .filter(|scale| *scale > 0.0)
+                            .unwrap_or(1.0)
+                });
+            f64::from(rem) * root
+        }
+        Length::Vw(n) => f64::from(n) * dimension(0, "__controller_width")? / 100.0,
+        Length::Vh(n) => f64::from(n) * dimension(1, "__controller_height")? / 100.0,
+        Length::Vmin(n) => {
+            f64::from(n)
+                * dimension(0, "__controller_width")?.min(dimension(1, "__controller_height")?)
+                / 100.0
+        }
+        Length::Vmax(n) => {
+            f64::from(n)
+                * dimension(0, "__controller_width")?.max(dimension(1, "__controller_height")?)
+                / 100.0
+        }
+        _ => return None,
+    };
+    pixels.is_finite().then_some(pixels)
 }
 
 fn narrow_f32(value: f64) -> Option<f32> {
@@ -390,6 +436,26 @@ mod tests {
             );
             assert_eq!((placed.side, placed.align), (side, PlacementAlign::End));
             assert_eq!((placed.gap, placed.margin), (8.0, 12.0));
+        }
+    }
+
+    #[test]
+    fn relative_lengths_use_the_presenting_surface_once() {
+        let mut view = ViewportMetrics::new([800.0, 600.0]);
+        view.root_font_size = 20.0;
+        for (length, expected) in [
+            (Length::Rem(1.0), 20.0),
+            (Length::Vw(10.0), 80.0),
+            (Length::Vh(10.0), 60.0),
+            (Length::Vmin(10.0), 60.0),
+            (Length::Vmax(10.0), 80.0),
+        ] {
+            let props = TypedProps::new(|key: &str| match key {
+                "__controller_font_scale" => UiValue::F64(1.25),
+                _ => UiValue::Length(length),
+            })
+            .with_view(Some(view));
+            assert_eq!(props.pixels("size"), Some(expected));
         }
     }
 

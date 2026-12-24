@@ -1125,6 +1125,22 @@ fn library_pure_functions_have_the_same_inline_budget_as_app_dags() {
 }
 
 #[test]
+fn app_computed_splits_dynamic_let_chains_at_the_branch_limit() {
+    for depth in [16, 17, 24, 33] {
+        let mut body = String::from("let v0 = seed\n");
+        for i in 1..depth {
+            body.push_str(&format!("let v{i} = flag ? v{} : {i}\n", i - 1));
+        }
+        let source = format!(
+            "export component App(flag: Bool, seed: Int) {{ computed result: Int {{\n{body}flag ? v{} : 0\n}}\ntext(f\"{{result}}\") }}",
+            depth - 1
+        );
+        let output = package("app", &source);
+        assert!(output.fretb.is_some(), "{depth}: {:?}", output.diagnostics);
+    }
+}
+
+#[test]
 fn library_pure_functions_use_the_abi_branch_depth_limit() {
     let function = |levels: usize| {
         let body = (0..levels).fold("value".to_owned(), |tail, _| format!("flag ? ({tail}) : 0"));

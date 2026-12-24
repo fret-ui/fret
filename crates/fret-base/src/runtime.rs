@@ -271,6 +271,8 @@ impl ControlState {
 
 #[derive(Debug)]
 struct MountedControls {
+    view: Option<fret_core::layout::ViewportMetrics>,
+    relative_lengths: FxHashSet<ControlId>,
     module: Option<Weak<CompiledModule>>,
     ids: FxHashSet<ControlId>,
     attached: FxHashSet<ControlId>,
@@ -520,6 +522,7 @@ enum LifecycleRetire {
 /// Retains controls for one tree and store. A presenter supplies input events and frame numbers.
 #[derive(Debug, Default)]
 pub struct BaseRuntime {
+    frame_view: Option<(NodeId, fret_core::layout::ViewportMetrics)>,
     owner: Option<(TreeId, StoreId)>,
     seat_scopes: FxHashMap<InstanceId, input::SeatScopes>,
     owned_seat_scopes: FxHashMap<SeatId, OccupantId>,
@@ -803,6 +806,7 @@ impl BaseRuntime {
         store.sync_fallback();
         self.stage_value_outputs(tree, store, mount, instance, &[]);
         let now = self.timed.now(tree);
+        let view = self.controller_view(tree, mount.root());
         let force_branch_scan = self.bundle_tabs_pending(store, mount);
         let presence = mount.flush_with_controllers(
             tree,
@@ -817,7 +821,7 @@ impl BaseRuntime {
                     candidate.bundle_parts(),
                     edits,
                 );
-                self.stage_candidate_value(now, store, instance, &candidate, edits);
+                self.stage_candidate_value(now, view, store, instance, &candidate, edits);
             },
         )?;
         self.finish_bundle_flush(tree, store, mount, &presence, &[]);
@@ -1258,6 +1262,17 @@ impl BaseRuntime {
         true
     }
 
+    fn controller_view(
+        &self,
+        tree: &UiTree,
+        root: NodeId,
+    ) -> Option<fret_core::layout::ViewportMetrics> {
+        self.frame_view
+            .filter(|(surface, _)| *surface == root || presenting_root(tree, root) == *surface)
+            .map(|(_, view)| view)
+            .or_else(|| tree.layout_view(root))
+    }
+
     fn reconcile_controls(
         &mut self,
         tree: &mut UiTree,
@@ -1298,6 +1313,17 @@ impl BaseRuntime {
             .collect();
         let first_descendant = candidates.len();
         let mut affected = std::mem::take(&mut self.affected_controls);
+        let surface = match mount {
+            ControlMount::Source(source) => source.presenting_surface(),
+            ControlMount::Bundle(bundle) => bundle.root(),
+        };
+        let view = self.controller_view(tree, surface);
+        if let Some(mounted) = self.mount_controls.get_mut(&instance)
+            && mounted.view != view
+        {
+            mounted.view = view;
+            affected.extend(mounted.relative_lengths.iter().copied());
+        }
         let mut parts_dirty = FxHashSet::default();
         let mut removed = SmallVec::<[PartBinding; 8]>::new();
         let mut added = SmallVec::<[PartBinding; 8]>::new();
@@ -1314,6 +1340,7 @@ impl BaseRuntime {
                 {
                     if let Some(controls) = self.mount_controls.get_mut(&instance) {
                         controls.ids.remove(&id);
+                        controls.relative_lengths.remove(&id);
                         controls.attached.remove(&id);
                     }
                     self.retire(tree, store, id, &mut removed);
@@ -1377,6 +1404,8 @@ impl BaseRuntime {
                 self.mount_controls
                     .entry(instance)
                     .or_insert_with(|| MountedControls {
+                        view,
+                        relative_lengths: FxHashSet::default(),
                         module: module.map(Arc::downgrade),
                         ids: FxHashSet::default(),
                         attached: FxHashSet::default(),
@@ -1707,9 +1736,26 @@ impl BaseRuntime {
             }
             let metadata = control.spec.metadata;
             let coercions = metadata.coercions.iter().chain(metadata.scalar_coercions);
+            let relative = std::cell::Cell::new(false);
             control.behavior.configure(
                 |prop| {
-                    let active = |name| mount.active_prop(store, root, name);
+                    let active = |name| {
+                        use fret_core::layout::Length;
+                        let value = mount.active_prop(store, root, name);
+                        if matches!(
+                            value,
+                            Some(UiValue::Length(
+                                Length::Rem(_)
+                                    | Length::Vw(_)
+                                    | Length::Vh(_)
+                                    | Length::Vmin(_)
+                                    | Length::Vmax(_)
+                            ))
+                        ) {
+                            relative.set(true);
+                        }
+                        value
+                    };
                     if let Some(coercion) = coercions.clone().find(|entry| entry.runtime == prop)
                         && let Some(value) = active(coercion.property)
                     {
@@ -1727,7 +1773,15 @@ impl BaseRuntime {
                     active(prop).unwrap_or_default()
                 },
                 self.timed.now(tree),
+                view,
             );
+            if let Some(mounted) = self.mount_controls.get_mut(&instance) {
+                if relative.get() {
+                    mounted.relative_lengths.insert(id);
+                } else {
+                    mounted.relative_lengths.remove(&id);
+                }
+            }
             if let Behavior::Layers(layers) = &mut control.behavior
                 && control.spec.kind == crate::ControlKind::Tooltip
             {

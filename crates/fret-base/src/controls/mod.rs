@@ -169,8 +169,13 @@ impl Behavior {
         }
     }
 
-    pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue, now: std::time::Duration) {
-        let prop = props::TypedProps::new(prop);
+    pub fn configure(
+        &mut self,
+        prop: impl Fn(&str) -> UiValue,
+        now: std::time::Duration,
+        view: Option<fret_core::layout::ViewportMetrics>,
+    ) {
+        let prop = props::TypedProps::new(prop).with_view(view);
         match self {
             Self::Toggle(toggle) => {
                 toggle.reset_on_disable = prop.bool("reset-on-disable", false);

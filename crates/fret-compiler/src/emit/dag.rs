@@ -52,11 +52,17 @@ impl Expr {
     }
 
     pub(crate) fn preorder(&self) -> impl Iterator<Item = &Self> {
+        self.preorder_with_branch_depth().map(|(expr, _)| expr)
+    }
+
+    // Conditions and receivers are lowered before opening their branch frame.
+    pub(crate) fn preorder_with_branch_depth(&self) -> impl Iterator<Item = (&Self, usize)> {
         use ExprKind::*;
 
-        let mut pending = vec![self];
+        let mut pending = vec![(self, 0)];
         std::iter::from_fn(move || {
-            let expr = pending.pop()?;
+            let (expr, depth) = pending.pop()?;
+            let child = |expr| (expr, depth);
             match &expr.kind {
                 Unary { value, .. }
                 | Field {
@@ -67,26 +73,35 @@ impl Expr {
                     receiver: value, ..
                 }
                 | Wrap(value)
-                | RichList(value) => pending.push(value),
-                Binary { left, right, .. }
-                | Coalesce { left, right }
-                | Index {
-                    receiver: left,
-                    index: right,
-                    ..
+                | RichList(value) => pending.push(child(value.as_ref())),
+                Binary { left, right, .. } => {
+                    pending.extend([child(right.as_ref()), child(left.as_ref())]);
+                }
+                Coalesce { left, right } => {
+                    pending.extend([(right.as_ref(), depth + 1), child(left.as_ref())]);
+                }
+                Index {
+                    receiver, index, ..
                 } => {
-                    pending.extend([right.as_ref(), left.as_ref()]);
+                    let nested = usize::from(is_nullable(receiver.ty));
+                    pending.extend([(index.as_ref(), depth + nested), child(receiver.as_ref())]);
                 }
                 Branch { condition, yes, no } => {
-                    pending.extend([no.as_ref(), yes.as_ref(), condition.as_ref()]);
+                    pending.extend([
+                        (no.as_ref(), depth + 1),
+                        (yes.as_ref(), depth + 1),
+                        child(condition.as_ref()),
+                    ]);
                 }
-                Composite { slots } => pending.extend(slots.iter().rev().map(|(_, expr)| expr)),
-                Enum { payload, .. } => pending.extend(payload.as_deref()),
-                Format(parts) => pending.extend(parts.iter().rev().map(|(expr, _)| expr)),
-                Apply { args, .. } | Rich(args) => pending.extend(args.iter().rev()),
+                Composite { slots } => {
+                    pending.extend(slots.iter().rev().map(|(_, expr)| child(expr)))
+                }
+                Enum { payload, .. } => pending.extend(payload.as_deref().map(child)),
+                Format(parts) => pending.extend(parts.iter().rev().map(|(expr, _)| child(expr))),
+                Apply { args, .. } | Rich(args) => pending.extend(args.iter().rev().map(child)),
                 Constant(_) | Load { .. } => {}
             }
-            Some(expr)
+            Some((expr, depth))
         })
     }
 

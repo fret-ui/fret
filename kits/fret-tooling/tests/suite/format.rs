@@ -64,3 +64,30 @@ fn damaged_and_unknown_revisions_have_the_compilers_behavior() {
         assert_eq!(format_source(input), fret_compiler::format_source(input));
     }
 }
+
+#[test]
+fn forwarding_and_slot_delegation_round_trip_through_tooling_edits() {
+    let source = r#"@fret(1)
+bus Table @deprecated(note:"Old"){extern value:Int}
+component Wrapper(){Child(){
+export on edit
+export on changed=edit
+export part trigger
+export part{caption @deprecated(note:"Old")}
+export on{save @deprecated(note:"Old")}
+fill body(value:v)=>slot editor(value:v)
+}}
+"#;
+    let doc = Source::new("wrapper.fret", source);
+    let formatted = doc
+        .apply(doc.version(), &format_edits(source).unwrap())
+        .unwrap();
+    assert_eq!(formatted.text(), format_source(source).unwrap());
+    assert!(format_edits(formatted.text()).unwrap().is_empty());
+    assert!(
+        formatted
+            .text()
+            .contains("fill body(value: v) => slot editor(value: v)")
+    );
+    assert_eq!(formatted.text().matches("@deprecated").count(), 3);
+}

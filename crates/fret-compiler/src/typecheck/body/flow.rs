@@ -438,7 +438,14 @@ impl LetSplit<'_> {
 
 fn split_pressure(value: &Expr) -> bool {
     let mut budget = SPLIT_AT;
-    for expr in value.preorder() {
+    for (expr, depth) in value.preorder_with_branch_depth() {
+        // Nullable field and record projections open a frame after their receiver.
+        let projection = matches!(&expr.kind,
+            ExprKind::Field { receiver, .. } | ExprKind::Reorder { receiver, .. }
+                if optional(receiver.ty));
+        if depth + usize::from(projection) >= MAX_BRANCH_DEPTH {
+            return true;
+        }
         let cost = match &expr.kind {
             ExprKind::Branch { .. } | ExprKind::Coalesce { .. } => 6,
             ExprKind::Field { .. } | ExprKind::Index { .. } => 7,
