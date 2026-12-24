@@ -2015,22 +2015,37 @@ class BoundaryReportTests(unittest.TestCase):
                 else:
                     self.assertEqual(status, 0, stderr)
 
-    def test_upstream_dockspace_chrome_companion_may_depend_on_dockspace(self):
+    def test_dockspace_host_is_private_to_the_bridge(self):
+        for kind in (None, "dev", "build"):
+            with self.subTest(kind=kind):
+                edge = {"name": "dockspace_host", "rename": "bridge", "kind": kind, "target": "cfg(unix)"}
+                status, _, stderr, _ = self.report(dependencies={"fret-host": [edge], "fret-core": [edge]})
+                self.assertNotEqual(status, 0)
+                for owner in ("fret-host", "fret-core"):
+                    self.assertIn(f"crates/{owner}/Cargo.toml: dockspace_host may only", stderr)
+
+    def test_upstream_dockspace_companion_edges(self):
         status, _, stderr, _ = self.report(
             dependencies={
                 "fret-dockspace": [
                     {"name": "dockspace", "kind": None},
                     {"name": "dockspace_chrome", "kind": None},
+                    {"name": "dockspace_host", "kind": None},
+                ],
+                ("kits/Cargo.toml", "dockspace_host"): [
+                    {"name": "dockspace", "kind": None}, {"name": "dockspace_chrome", "kind": None},
                 ],
                 ("kits/Cargo.toml", "dockspace_chrome"): [{"name": "dockspace", "kind": None}],
             },
             resolved={
                 "kits/Cargo.toml": {
-                    "fret-dockspace": [self.edge("dockspace"), self.edge("dockspace_chrome")],
+                    "fret-dockspace": [self.edge("dockspace"), self.edge("dockspace_chrome"), self.edge("dockspace_host")],
+                    "dockspace_host": [self.edge("dockspace"), self.edge("dockspace_chrome")],
                     "dockspace_chrome": [self.edge("dockspace")],
                 }
             },
             package_paths={
+                ("kits/Cargo.toml", "dockspace_host"): "third-party/dockspace_host/Cargo.toml",
                 ("kits/Cargo.toml", "dockspace_chrome"): "third-party/dockspace_chrome/Cargo.toml",
             },
         )

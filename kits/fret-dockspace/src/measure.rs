@@ -1,6 +1,6 @@
 //! Stable title nodes shared by tab measurement and glyph extraction, plus default pane metrics.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use dockspace::{ItemId, LayoutMetrics, LogicalSize, PaneSizing, TabKey, TabMemberInfo};
 use fret_core::{
@@ -100,48 +100,100 @@ impl LayoutMetrics for PaneMetrics {
     }
 }
 
-// Observe the actual chrome queries made by the solver, including floating roots.
-pub(crate) struct FrameMetrics<'a> {
-    pub panes: RefCell<&'a mut PaneMetrics>,
-    pub chrome: &'a dyn LayoutMetrics,
-}
-impl LayoutMetrics for FrameMetrics<'_> {
-    fn pane_sizing(&self, item: ItemId) -> PaneSizing {
-        self.panes.borrow().pane_sizing(item)
-    }
-    fn chrome_insets(
-        &self,
-        q: dockspace::ContainerChromeQuery,
-        c: &dockspace::LayoutConfig,
-    ) -> dockspace::ChromeInsets {
-        let value = self.chrome.chrome_insets(q, c);
-        let mut panes = self.panes.borrow_mut();
-        if panes.chrome_insets(q, c) != value {
-            let map = &mut Arc::make_mut(&mut panes.overrides).chrome;
-            if value == StaticMetrics::default().chrome_insets(q, c) {
-                map.remove(&q);
-            } else {
-                map.insert(q, value);
+impl PaneMetrics {
+    // Gestures replay the presented constraints. In particular, contextual pane sizing
+    // can differ from the item's fallback when zoomed or hosted in a floating frame.
+    pub(crate) fn refresh(
+        &mut self,
+        layout: &dockspace::SurfaceLayout,
+        dock: &dockspace::Dockspace,
+        metrics: &dyn LayoutMetrics,
+    ) {
+        use dockspace::{ContainerChromeKind as Kind, ContainerChromeQuery, ZoomTarget};
+        self.fallback = PaneSizing::default();
+        if Arc::get_mut(&mut self.overrides).is_none() {
+            self.overrides = Arc::default();
+        }
+        let overrides = Arc::make_mut(&mut self.overrides);
+        overrides.panes.clear();
+        overrides.chrome.clear();
+        overrides.titles.clear();
+        let config = dock.config();
+        let mut remember = |query: ContainerChromeQuery| {
+            let insets = metrics.chrome_insets(query, config);
+            if insets != StaticMetrics::default().chrome_insets(query, config) {
+                overrides.chrome.insert(query, insets);
+            }
+        };
+        let edge = |root| {
+            layout
+                .edge_docks
+                .iter()
+                .find(|e| e.root == root)
+                .map(|e| e.side)
+        };
+        for tabs in layout.all_tabs() {
+            remember(ContainerChromeQuery {
+                surface: layout.surface,
+                node: tabs.node,
+                root: tabs.root,
+                is_central: tabs.is_central,
+                is_floating: tabs.is_floating,
+                is_zoomed: tabs.is_zoomed || layout.zoomed == Some(ZoomTarget::Root(tabs.root)),
+                edge_dock: edge(tabs.root),
+                kind: if tabs.header_bounds.is_some() {
+                    Kind::TabsWithBar
+                } else {
+                    Kind::TabsWithoutBar
+                },
+                active_item: tabs.selected.and_then(TabKey::item),
+                visible_tab_count: tabs.visible_members().count(),
+            });
+        }
+        for pane in layout.all_panes() {
+            overrides.panes.insert(pane.item, pane.sizing);
+            if pane.tabs_node.is_none() && !dock.has_tabs(pane.node) {
+                remember(ContainerChromeQuery {
+                    surface: layout.surface,
+                    node: pane.node,
+                    root: pane.root,
+                    is_central: false,
+                    is_floating: layout.contained.iter().any(|frame| frame.root == pane.root),
+                    is_zoomed: layout.zoomed.is_some_and(|zoom| match zoom {
+                        ZoomTarget::Item(item) => item == pane.item,
+                        ZoomTarget::Node(node) => node == pane.node,
+                        ZoomTarget::Root(root) => root == pane.root,
+                    }),
+                    edge_dock: edge(pane.root),
+                    kind: Kind::Pane,
+                    active_item: Some(pane.item),
+                    visible_tab_count: 1,
+                });
             }
         }
-        value
-    }
-    fn floating_title_height(
-        &self,
-        q: dockspace::FloatingChromeQuery<'_>,
-        c: &dockspace::LayoutConfig,
-    ) -> f64 {
-        let value = self.chrome.floating_title_height(q, c);
-        let mut panes = self.panes.borrow_mut();
-        if panes.floating_title_height(q, c) != value {
-            let map = &mut Arc::make_mut(&mut panes.overrides).titles;
-            if value == c.floating_title_height {
-                map.remove(&q.floating);
+        for item in dock.all_items_iter() {
+            overrides
+                .panes
+                .entry(item)
+                .or_insert_with(|| metrics.pane_sizing(item));
+        }
+        for frame in &layout.contained {
+            let query = dockspace::FloatingChromeQuery {
+                surface: layout.surface,
+                floating: frame.id,
+                root: frame.root,
+                title: frame.title.as_deref(),
+            };
+            let requested = metrics.floating_title_height(query, config);
+            let height = if requested.is_finite() {
+                requested.max(0.)
             } else {
-                map.insert(q.floating, value);
+                config.floating_title_height
+            };
+            if height != config.floating_title_height {
+                overrides.titles.insert(frame.id, height);
             }
         }
-        value
     }
 }
 

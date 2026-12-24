@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, fmt};
 
 use dockspace::{
-    DockError, DockLayout, DockSide, Dockspace, EdgeDockMode, ItemId, LayoutConfig, SurfaceId,
-    ZoomTarget,
+    DockError, DockLayout, DockSide, Dockspace, EdgeDockMode, ItemId, LayoutConfig, NodeId,
+    SurfaceId, TabCapabilities, TabKey, ZoomTarget,
 };
 
 /// Errors produced when saving/applying workspace presets or toggling pane zoom.
@@ -101,6 +101,40 @@ impl WorkspaceManager {
         Ok(true)
     }
 
+    /// Pins a direct item or nested layout in the leading tab partition.
+    pub fn pin_tab(dock: &mut Dockspace, tabs: NodeId, key: TabKey) -> Result<(), DockError> {
+        dock.pin_tab(tabs, key)
+    }
+
+    /// Moves a pinned member to the start of the unpinned partition.
+    pub fn unpin_tab(dock: &mut Dockspace, tabs: NodeId, key: TabKey) -> Result<(), DockError> {
+        dock.unpin_tab(tabs, key)
+    }
+
+    /// Sets the pin state idempotently without changing the active member.
+    pub fn set_tab_pinned(
+        dock: &mut Dockspace,
+        tabs: NodeId,
+        key: TabKey,
+        pinned: bool,
+    ) -> Result<(), DockError> {
+        dock.set_tab_pinned(tabs, key, pinned)
+    }
+
+    /// Reports the current pin state of a direct member.
+    pub fn is_tab_pinned(dock: &Dockspace, tabs: NodeId, key: TabKey) -> bool {
+        dock.is_tab_pinned(tabs, key)
+    }
+
+    /// Returns live action permissions, or None for a stale member identity.
+    pub fn tab_capabilities(
+        dock: &Dockspace,
+        tabs: NodeId,
+        key: TabKey,
+    ) -> Option<TabCapabilities> {
+        dock.tab_capabilities(tabs, key)
+    }
+
     /// Switches an existing drawer through the engine's policy and event path.
     pub fn set_edge_dock_mode(
         dock: &mut Dockspace,
@@ -149,14 +183,24 @@ impl WorkspaceManager {
             dock.unzoom(surface)?;
             return Ok(None);
         }
-        if !dock.policy().allow_zoom {
-            return Err(DockError::PolicyRejected("zoom is disabled").into());
+        let maximize = |dock: &mut Dockspace| -> Result<(), DockError> {
+            if !loc.visible {
+                dock.set_item_visibility(item, true)?;
+            }
+            if loc.tab_index.is_some() {
+                dock.zoom_tab(surface, loc.node, TabKey::Item(item))
+            } else {
+                dock.can_zoom_with(surface, target, |_| true)?;
+                dock.activate_item(item)?;
+                dock.zoom(surface, target)
+            }
+        };
+        if loc.visible && loc.tab_index.is_some() {
+            maximize(dock)?;
+        } else {
+            // A rejected zoom must not leave a hidden pane revealed or activated.
+            dock.try_transaction(maximize)?;
         }
-        if !loc.visible {
-            dock.set_item_visibility(item, true)?;
-        }
-        let _ = dock.activate_item(item)?;
-        dock.zoom(surface, target)?;
         Ok(Some(target))
     }
 

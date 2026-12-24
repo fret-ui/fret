@@ -520,8 +520,7 @@ impl<A: HostApp> Driver<A> {
         };
         dock.pending_focus = key.item();
         dock.pending_reveal = key.item();
-        let effects = dock.dock.drain_effects();
-        self.run_dock_effects(event_loop, effects);
+        self.run_dock_effects(event_loop, Vec::new());
         if let Some(surface) = self
             .session
             .dock

@@ -49,6 +49,8 @@ pub(super) struct Layout {
 
 pub(super) struct Docking {
     dock: Dockspace,
+    buffers: fret_dockspace::dockspace::SolveBuffers,
+    events: Vec<fret_dockspace::dockspace::DockEvent>,
     initial: DockLayout,
     bounds: LogicalRect,
     metrics: StaticMetrics,
@@ -76,6 +78,8 @@ impl Docking {
             Dockspace::from_layout_with_config(initial.clone(), policy, config).map_err(error)?;
         Ok(Self {
             dock,
+            buffers: Default::default(),
+            events: Vec::new(),
             initial,
             bounds: LogicalRect::new(0.0, 0.0, 1.0, 1.0).map_err(error)?,
             metrics: StaticMetrics::with_min_pane_size(
@@ -90,7 +94,13 @@ impl Docking {
         self.bounds = LogicalRect::new(0.0, 0.0, width, height).map_err(error)?;
         let solved = self
             .dock
-            .solve(SURFACE, self.bounds, DIRECTION, &self.metrics)
+            .solve_frame_into(
+                SURFACE,
+                self.bounds,
+                DIRECTION,
+                &self.metrics,
+                &mut self.buffers,
+            )
             .map_err(error)?;
         let layer = |root| {
             solved
@@ -213,7 +223,8 @@ impl Docking {
             "float" => {}
             _ => return Err(error("Unknown dock command")),
         }
-        self.dock.drain_events();
+        self.dock.drain_events_into(&mut self.events);
+        self.events.clear();
         Ok(())
     }
 
@@ -273,7 +284,8 @@ impl Docking {
         } else {
             self.dock.cancel_resize();
         }
-        self.dock.drain_events();
+        self.dock.drain_events_into(&mut self.events);
+        self.events.clear();
         Ok(())
     }
 
@@ -292,7 +304,8 @@ impl Docking {
                 &self.metrics,
             )
             .map_err(error)?;
-        self.dock.drain_events();
+        self.dock.drain_events_into(&mut self.events);
+        self.events.clear();
         Ok(())
     }
 }

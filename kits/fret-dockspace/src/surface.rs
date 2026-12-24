@@ -3,17 +3,18 @@
 use std::collections::{BTreeMap, HashSet};
 
 use dockspace::{
-    Axis, ClosePolicy, DockError, DockSide, Dockspace, DragSource, FloatingId, ItemId, JunctionId,
-    LayoutDirection, LayoutMetrics, LogicalPoint, LogicalRect, NodeId, ResizeEdge, SolvedTree,
-    SplitterId, SurfaceHitOwner, SurfaceId, SurfaceLayout, TabDropSlot, TabKey, TabMemberInfo,
-    WorkspaceRevision,
+    Axis, DockError, DockSide, Dockspace, DragSource, FloatingId, ItemId, JunctionId,
+    LayoutDirection, LayoutMetrics, LogicalPoint, LogicalRect, NodeId, ResizeEdge, SolveBuffers,
+    SolvedTree, SplitterId, SurfaceHitOwner, SurfaceId, SurfaceLayout, TabDropSlot, TabKey,
+    TabMemberInfo, WorkspaceRevision,
 };
 use dockspace_chrome::{
-    ContentSlotSpec, EdgeStripHit, HeaderActionSlot, PopupMenuConfig, PopupMenuHit,
-    PopupMenuRequest, PopupRowMeasurement, SolvedContentSlots, SolvedEdgeStrip, SolvedHeader,
-    SolvedPopupMenu, SolvedTabStrip, TabMeasurement, TabStripConfig, TabStripDropHit, TabStripHit,
-    TabStripRequest, reveal_scroll_offset, solve_content_slots,
+    ContentSlotSpec, EdgeStripHit, HeaderActionSlot, MeasuredTabStrip, PopupMenuConfig,
+    PopupMenuHit, PopupMenuRequest, PopupRowMeasurement, SolvedContentSlots, SolvedEdgeStrip,
+    SolvedHeader, SolvedPopupMenu, SolvedTabStrip, TabMeasurement, TabStripConfig, TabStripDropHit,
+    TabStripHit, reveal_scroll_offset, solve_content_slots,
 };
+use dockspace_host::session::{CoreBinding, SessionState};
 use fret_core::CursorIcon;
 use fret_render::Rect;
 
@@ -202,8 +203,7 @@ struct HeaderActions {
 /// Per-surface retained chrome state (tab-strip scroll offsets and overflow popup).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DockChromeState {
-    captured: PaneMetrics,
-    items: Option<(u64, Vec<ItemId>)>,
+    scratch: FrameScratch,
     tab_strips: BTreeMap<NodeId, TabStripState>,
     header_actions: BTreeMap<NodeId, HeaderActions>,
     open_popup: Option<OpenPopup>,
@@ -212,31 +212,119 @@ pub struct DockChromeState {
     pub strip_config: TabStripConfig,
 }
 
-impl DockChromeState {
-    fn capture<'a>(
-        &'a mut self,
-        dock: &Dockspace,
-        metrics: &'a dyn LayoutMetrics,
-    ) -> crate::measure::FrameMetrics<'a> {
-        if self
-            .items
-            .as_ref()
-            .is_none_or(|(version, _)| *version != dock.version())
-        {
-            self.items = Some((dock.version(), dock.all_items()));
-            self.captured = PaneMetrics::default();
+// A presented frame can still be live while its successor is being solved.
+// Recycle only uniquely owned snapshots. Scratch is local to the solver and
+// deliberately excluded from retained chrome comparisons and copies.
+#[derive(Default)]
+struct FrameScratch {
+    session: Option<SessionState>,
+    buffers: SolveBuffers,
+    metrics: Option<PaneMetrics>,
+    measurements: BTreeMap<NodeId, StripMeasurements>,
+    frames: [Option<SolvedSurface>; 2],
+    panes: Vec<PanePlacement>,
+    tabs: Vec<PresentedTab>,
+    strips: BTreeMap<NodeId, SolvedTabStrip>,
+}
+
+// Widths come from Fret's shaping cache. Keep the upstream measurement across
+// viewport, scroll and direction changes, including hidden members' ordinals.
+#[derive(Clone, Copy, PartialEq)]
+struct StripMember {
+    key: TabKey,
+    selected: bool,
+    pinned: bool,
+    measurement: TabMeasurement,
+}
+
+#[derive(Default)]
+struct StripMeasurements {
+    inputs: Vec<Option<StripMember>>,
+    config: TabStripConfig,
+    actions: HeaderActions,
+    strip: Option<MeasuredTabStrip>,
+}
+
+impl StripMeasurements {
+    fn update(
+        &mut self,
+        members: &[TabMemberInfo],
+        config: TabStripConfig,
+        actions: Option<&HeaderActions>,
+        mut measure: impl FnMut(&TabMemberInfo) -> TabMeasurement,
+    ) -> &MeasuredTabStrip {
+        let empty = HeaderActions::default();
+        let actions = actions.unwrap_or(&empty);
+        let mut changed =
+            self.config != config || &self.actions != actions || self.inputs.len() != members.len();
+        self.inputs.resize(members.len(), None);
+        for (input, member) in self.inputs.iter_mut().zip(members) {
+            let next = member.visible.then(|| StripMember {
+                key: member.key,
+                selected: member.selected,
+                pinned: member.pinned,
+                measurement: measure(member).normalized(),
+            });
+            changed |= *input != next;
+            *input = next;
         }
-        if let Some((_, items)) = &self.items {
-            for &item in items {
-                self.captured.set(item, metrics.pane_sizing(item));
+        if changed {
+            self.strip = None;
+            self.config = config;
+            self.actions.clone_from(actions);
+        }
+        self.strip.get_or_insert_with(|| {
+            let mut visible = self.inputs.iter().flatten();
+            MeasuredTabStrip::from_measurements(members, |_| {
+                visible
+                    .next()
+                    .expect("one input per visible member")
+                    .measurement
+            })
+            .with_config(config)
+            .with_actions(&actions.leading, &actions.trailing)
+        })
+    }
+}
+
+impl Clone for FrameScratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl PartialEq for FrameScratch {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl std::fmt::Debug for FrameScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FrameScratch")
+    }
+}
+impl FrameScratch {
+    fn recycle(&mut self) -> &mut SolveBuffers {
+        for frame in &mut self.frames {
+            if frame
+                .as_ref()
+                .is_some_and(|frame| std::sync::Arc::strong_count(&frame.0) == 1)
+                && let Some(snapshot) = frame
+                    .take()
+                    .and_then(|frame| std::sync::Arc::into_inner(frame.0))
+            {
+                self.buffers.recycle_layout(snapshot.layout);
+                self.metrics = Some(snapshot.pane_metrics);
+                self.tabs = snapshot.tabs;
+                self.panes = snapshot.panes;
+                self.strips = snapshot.strips;
+                break;
             }
         }
-        crate::measure::FrameMetrics {
-            panes: std::cell::RefCell::new(&mut self.captured),
-            chrome: metrics,
-        }
+        &mut self.buffers
     }
+}
 
+impl DockChromeState {
     /// Creates empty chrome state with default strip sizing.
     pub fn new() -> Self {
         Self::default()
@@ -244,7 +332,7 @@ impl DockChromeState {
 
     /// Uses custom sizing for all groups on this surface.
     pub fn with_strip_config(mut self, strip_config: TabStripConfig) -> Self {
-        self.strip_config = strip_config;
+        self.strip_config = strip_config.normalized();
         self
     }
 
@@ -278,12 +366,9 @@ impl DockChromeState {
                 (trailing, &mut slots.trailing),
             ] {
                 output.clear();
-                output.extend(
-                    input
-                        .iter()
-                        .copied()
-                        .filter(|slot| slot.width.is_finite() && slot.width > 0.),
-                );
+                output.extend(input.iter().copied().filter_map(|slot| {
+                    HeaderActionSlot::try_new(slot.id, slot.width, slot.priority)
+                }));
             }
         }
     }
@@ -411,6 +496,23 @@ impl DockChromeState {
         std::mem::replace(&mut popup.scroll_offset, next) != next
     }
 
+    fn prepare(&mut self, dock: &Dockspace) -> &mut SolveBuffers {
+        // Node IDs may be reused after a reset, even at identical bounds.
+        if self
+            .scratch
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.is_current(dock))
+        {
+            self.reset_interaction();
+            self.scratch.session = None;
+        }
+        self.scratch
+            .session
+            .get_or_insert_with(|| SessionState::new(dock));
+        self.scratch.recycle()
+    }
+
     /// Solves a read-only snapshot of the surface and its chrome.
     pub fn solve(
         &mut self,
@@ -421,8 +523,8 @@ impl DockChromeState {
         metrics: &dyn LayoutMetrics,
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
-        let layout = dock.solve(surface, bounds, direction, &self.capture(dock, metrics))?;
-        Ok(self.solve_chrome(dock, layout, measurer, self.captured.clone()))
+        dock.solve_into(surface, bounds, direction, metrics, self.prepare(dock))?;
+        Ok(self.finish_frame(dock, metrics, measurer, false))
     }
 
     /// Solves and retains the exact pane constraints for presentation and input.
@@ -435,8 +537,13 @@ impl DockChromeState {
         metrics: PaneMetrics,
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
-        let layout = dock.solve(surface, bounds, direction, &metrics)?;
-        Ok(self.solve_chrome(dock, layout, measurer, metrics))
+        dock.solve_into(surface, bounds, direction, &metrics, self.prepare(dock))?;
+        let layout = self
+            .scratch
+            .buffers
+            .take_layout()
+            .expect("successful solve");
+        Ok(self.solve_chrome(dock, layout, measurer, metrics, false))
     }
 
     /// Solves and records the frame that drives subsequent dock gestures.
@@ -449,8 +556,50 @@ impl DockChromeState {
         metrics: &dyn LayoutMetrics,
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
-        let layout = dock.solve_frame(surface, bounds, direction, &self.capture(dock, metrics))?;
-        Ok(self.solve_chrome(dock, layout, measurer, self.captured.clone()))
+        dock.solve_frame_into(surface, bounds, direction, metrics, self.prepare(dock))?;
+        Ok(self.finish_frame(dock, metrics, measurer, false))
+    }
+
+    /// Records an animated frame using caller-supplied time and motion preference.
+    /// Dwell timers continue to advance when reduced motion is requested.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_frame_animated(
+        &mut self,
+        dock: &mut Dockspace,
+        surface: SurfaceId,
+        bounds: LogicalRect,
+        direction: LayoutDirection,
+        metrics: &dyn LayoutMetrics,
+        motion: dockspace::MotionFrame,
+        measurer: &mut TabLabelMeasurer<'_>,
+    ) -> Result<SolvedSurface, DockError> {
+        dock.solve_frame_animated_into(
+            surface,
+            bounds,
+            direction,
+            metrics,
+            motion,
+            self.prepare(dock),
+        )?;
+        let enabled = dock.effective_motion_enabled(Some(motion.settings), motion.preference);
+        Ok(self.finish_frame(dock, metrics, measurer, enabled))
+    }
+
+    fn finish_frame(
+        &mut self,
+        dock: &Dockspace,
+        metrics: &dyn LayoutMetrics,
+        measurer: &mut TabLabelMeasurer<'_>,
+        motion_enabled: bool,
+    ) -> SolvedSurface {
+        let layout = self
+            .scratch
+            .buffers
+            .take_layout()
+            .expect("successful solve");
+        let mut captured = self.scratch.metrics.take().unwrap_or_default();
+        captured.refresh(&layout, dock, metrics);
+        self.solve_chrome(dock, layout, measurer, captured, motion_enabled)
     }
 
     fn floating_headers(
@@ -498,6 +647,9 @@ impl DockChromeState {
                 key,
                 item: key.item(),
                 selected: true,
+                pinned: layout
+                    .tabs(node)
+                    .is_some_and(|tabs| tabs.members.iter().any(|m| m.key == key && m.pinned)),
                 visible: true,
                 layout_title: frame.title.clone().or_else(|| {
                     layout
@@ -528,6 +680,7 @@ impl DockChromeState {
         mut layout: SurfaceLayout,
         measurer: &mut TabLabelMeasurer<'_>,
         pane_metrics: PaneMetrics,
+        motion_enabled: bool,
     ) -> SolvedSurface {
         let SurfaceLayout {
             surface,
@@ -535,44 +688,55 @@ impl DockChromeState {
             direction,
             ..
         } = layout;
-        let mut live_tabs = HashSet::new();
-        let mut strips = BTreeMap::new();
-        let mut tabs = Vec::new();
+        self.strip_config = self.strip_config.normalized();
+        let mut strips = std::mem::take(&mut self.scratch.strips);
+        strips.retain(|node, _| {
+            layout
+                .tabs(*node)
+                .is_some_and(|tabs| tabs.header_bounds.is_some())
+        });
+        let mut tabs = std::mem::take(&mut self.scratch.tabs);
+        tabs.clear();
 
         for solved_tabs in layout.all_tabs() {
-            live_tabs.insert(solved_tabs.node);
             let Some(header) = solved_tabs.header_bounds else {
                 continue;
             };
-            let strip_config = self.strip_config.normalized();
+            let strip_config = self.strip_config;
             let state = self.tab_strips.entry(solved_tabs.node).or_default();
-            let (leading, trailing) = self
-                .header_actions
-                .get(&solved_tabs.node)
-                .map(|slots| (slots.leading.as_slice(), slots.trailing.as_slice()))
-                .unwrap_or_default();
-            let mut solve_strip = |scroll| {
-                TabStripRequest::new(header, &solved_tabs.members)
-                    .direction(direction)
-                    .scroll_offset(scroll)
-                    .config(strip_config)
-                    .leading_actions(leading)
-                    .trailing_actions(trailing)
-                    .solve(|member| {
+            let measured = self
+                .scratch
+                .measurements
+                .entry(solved_tabs.node)
+                .or_default()
+                .update(
+                    &solved_tabs.members,
+                    strip_config,
+                    self.header_actions.get(&solved_tabs.node),
+                    |member| {
                         let (leading, status) = measurer.slots(member.key);
                         TabMeasurement::new(measurer.tab_width(member))
                             .with_leading(leading)
                             .with_status(status)
-                            .with_closable(tab_is_closable(dock, member))
-                    })
+                            .with_closable(dock.can_close_tab(solved_tabs.node, member.key))
+                    },
+                );
+            let strip = match strips.entry(solved_tabs.node) {
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    let strip = entry.into_mut();
+                    measured.reproject_into(header, state.scroll_offset, direction, strip);
+                    strip
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(measured.reproject(header, state.scroll_offset, direction))
+                }
             };
-            let mut strip = solve_strip(state.scroll_offset);
             if let Some(key) = solved_tabs.selected
                 && solved_tabs.selected != state.selected
             {
                 let revealed = strip.ensure_tab_visible(key);
                 if revealed != strip.scroll_offset {
-                    strip = solve_strip(revealed);
+                    measured.reproject_into(header, revealed, direction, strip);
                 }
             }
             state.selected = solved_tabs.selected;
@@ -591,9 +755,11 @@ impl DockChromeState {
                     });
                 }
             }
-            strips.insert(solved_tabs.node, strip);
         }
-        self.tab_strips.retain(|node, _| live_tabs.contains(node));
+        self.tab_strips.retain(|node, _| dock.has_tabs(*node));
+        self.scratch
+            .measurements
+            .retain(|node, _| strips.contains_key(node));
 
         let headers = self.floating_headers(&layout, measurer);
         let mut popup = None;
@@ -612,19 +778,22 @@ impl DockChromeState {
                 let config = PopupMenuConfig {
                     max_height: (bounds.height() * 0.65).max(120.0),
                     ..Default::default()
-                };
-                let strip = self.strip_config.normalized();
+                }
+                .normalized();
+                let strip = self.strip_config;
                 let mut menu = PopupMenuRequest::new(anchor, bounds, &solved_tabs.members)
                     .config(config)
                     .direction(direction)
                     .scroll_offset(open.scroll_offset)
                     .solve_with(|member| {
                         let (leading_extent, status_extent) = measurer.slots(member.key);
-                        let closable = tab_is_closable(dock, member);
+                        let closable = dock.can_close_tab(solved_tabs.node, member.key);
                         PopupRowMeasurement {
                             leading_extent,
                             status_extent,
-                            trailing_extent: if closable || strip.reserve_close_slot {
+                            trailing_extent: if closable
+                                || (!member.pinned && strip.reserve_close_slot)
+                            {
                                 strip.close_button_extent
                             } else {
                                 0.
@@ -653,11 +822,14 @@ impl DockChromeState {
             }
         }
 
-        let panes = layout
-            .all_panes()
-            .map(|pane| PanePlacement::from_solved(surface, pane))
-            .filter(|pane| pane.visible_bounds().is_some())
-            .collect();
+        let mut panes = std::mem::take(&mut self.scratch.panes);
+        panes.clear();
+        panes.extend(
+            layout
+                .all_panes()
+                .map(|pane| PanePlacement::from_solved(surface, pane))
+                .filter(|pane| pane.visible_bounds().is_some()),
+        );
         let background_contained = layout
             .contained
             .iter()
@@ -704,11 +876,13 @@ impl DockChromeState {
                 splitters.insert(split.id, SplitterSnapshot { range, neighbors });
             }
         }
-        SolvedSurface(std::sync::Arc::new(SurfaceSnapshot {
+        let frame = SolvedSurface(std::sync::Arc::new(SurfaceSnapshot {
             splitters,
             pane_metrics,
             config: dock.config().clone(),
             surface,
+            motion_enabled,
+            binding: CoreBinding::capture(dock),
             revision: dock.revision(),
             active_drag_source: dock.active_drag_source(),
             layout,
@@ -719,7 +893,9 @@ impl DockChromeState {
             panes,
             tabs,
             background_contained,
-        }))
+        }));
+        self.scratch.frames[1] = self.scratch.frames[0].replace(frame.clone());
+        frame
     }
 }
 
@@ -740,7 +916,7 @@ fn fit_decorations(
         let mut spec = ContentSlotSpec::default()
             .with_padding(pad, pad)
             .with_status(dot, cfg.status_slot_spacing);
-        if tab.closable || cfg.reserve_close_slot {
+        if tab.closable || (!tab.pinned && cfg.reserve_close_slot) {
             spec = spec.with_trailing(
                 cfg.close_button_extent,
                 dockspace_chrome::effective_close_inset(cfg.tab_horizontal_padding),
@@ -750,19 +926,6 @@ fn fit_decorations(
     }
     if !fits(tab.slots.status, dot) {
         tab.slots.status = None;
-    }
-}
-
-pub(crate) fn tab_is_closable(dock: &Dockspace, member: &TabMemberInfo) -> bool {
-    match member.key {
-        TabKey::Item(item) => dock.policy().effective_close(item) != ClosePolicy::Disabled,
-        TabKey::Layout(node) => {
-            let items = dock.items_in_node(node);
-            !items.is_empty()
-                && items
-                    .iter()
-                    .all(|&item| dock.policy().effective_close(item) != ClosePolicy::Disabled)
-        }
     }
 }
 
@@ -782,6 +945,8 @@ struct SurfaceSnapshot {
     config: dockspace::LayoutConfig,
     pane_metrics: PaneMetrics,
     surface: SurfaceId,
+    motion_enabled: bool,
+    binding: CoreBinding,
     revision: WorkspaceRevision,
     active_drag_source: Option<DragSource>,
     layout: SurfaceLayout,
@@ -829,7 +994,8 @@ impl SolvedSurface {
     }
 
     pub(crate) fn geometry_matches(&self, other: &Self) -> bool {
-        self.layout().direction == other.layout().direction
+        self.0.binding == other.0.binding
+            && self.layout().direction == other.layout().direction
             && self.layout().bounds == other.layout().bounds
             && self.0.config == other.0.config
             && self.pane_metrics() == other.pane_metrics()
@@ -837,6 +1003,16 @@ impl SolvedSurface {
     /// Pane sizing captured when solving this surface, including hidden tabs.
     pub fn pane_metrics(&self) -> &PaneMetrics {
         &self.0.pane_metrics
+    }
+
+    /// Whether chrome motion is enabled by this frame's settings and system preference.
+    /// Timer deadlines remain valid even when this returns false.
+    pub fn motion_enabled(&self) -> bool {
+        self.0.motion_enabled
+    }
+
+    pub(crate) fn belongs_to(&self, dock: &Dockspace) -> bool {
+        self.0.binding == CoreBinding::capture(dock)
     }
 
     /// Identity of the solved surface.
@@ -907,7 +1083,7 @@ impl SolvedSurface {
     }
 
     pub(crate) fn config_matches(&self, dock: &Dockspace) -> bool {
-        dock.config() == &self.0.config
+        self.belongs_to(dock) && dock.config() == &self.0.config
     }
 
     /// Visible anchor shared by pointer tooltips and semantic header actions.

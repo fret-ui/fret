@@ -437,6 +437,13 @@ fn headless_commands(
                 session.headless_active = surface;
             }
             HostCommand::CloseTab(surface) => {
+                if let Some(dock) = &session.dock
+                    && let Some(item) = dock.bound_item(surface)
+                    && dock.is_item_open(item)
+                    && dock.dock.can_close_item(item).is_err()
+                {
+                    return Err(Error::ActionRejected);
+                }
                 let (_, lifecycle) = session
                     .surfaces
                     .get_mut(&surface)
@@ -1060,6 +1067,27 @@ mod tests {
     use fret_base::BaseRuntime;
     use fret_core::{NodeKind, NodeStyle, UiTree};
     use fret_data::DataStore;
+
+    #[test]
+    fn headless_close_tab_cannot_destroy_a_pinned_surface() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let surface = HostedSurface::new(tree, DataStore::new(), BaseRuntime::default(), root);
+        let mut session = HostSession::new(HostConfig::default(), surface);
+        let item = dockspace::ItemId::try_new(SurfaceId::ROOT.0).unwrap();
+        session
+            .set_dockspace(dockspace::DockLayout::single(
+                dockspace::DockNode::tabs([item]).with_pinned_count(1),
+            ))
+            .unwrap();
+        let commands = vec![HostCommand::CloseTab(SurfaceId::ROOT)];
+        assert!(matches!(
+            headless_commands(&mut session, &mut (), commands),
+            Err(Error::ActionRejected)
+        ));
+        assert!(session.surface(SurfaceId::ROOT).is_some());
+        assert!(!session.exiting);
+    }
 
     #[test]
     fn capture_frame_does_not_install_driver_virtual_clock() {

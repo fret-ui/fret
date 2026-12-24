@@ -146,6 +146,32 @@ fn primary_close_plan_covers_hidden_tabs_and_contained_panes() {
 }
 
 #[test]
+fn pinned_tab_vetoes_shortcut_and_accessibility_but_not_explicit_shutdown() {
+    let mut session = HostSession::new_with_fonts(
+        HostConfig::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    layout(&mut session);
+    let dock = session.dock.as_mut().unwrap();
+    let item = ItemId::try_new(INACTIVE.0).unwrap();
+    let tabs = dock.dock.item_location(item).unwrap().node;
+    let key = dockspace::TabKey::Item(item);
+    dock.dock.pin_tab(tabs, key).unwrap();
+    dock.request_close(INACTIVE).unwrap();
+    dock.request_interactive_close(key.close_scope()).unwrap();
+    assert!(dock.pending_closes.is_empty());
+    assert!(!dock.dock.has_pending_closes());
+    let root = dockspace::CloseScope::Root(RootId::const_new::<1>());
+    dock.request_close_scope(root).unwrap();
+    dock.request_close_scope(root).unwrap();
+    assert_eq!(dock.pending_closes.len(), 1);
+    let plan = dock.pending_closes.pop().unwrap();
+    dock.resolve_close_plan(plan.request_id, CloseDecision::Allow);
+    assert!(dock.closing.contains(&INACTIVE));
+}
+
+#[test]
 fn dock_close_plan_settles_all_panes_in_its_scope() {
     let mut session = HostSession::new_with_fonts(
         HostConfig::default(),
@@ -373,15 +399,27 @@ fn adopted_window_close_preserves_its_approval_across_exit_decisions() {
 }
 
 fn restored_popout() -> DockLayout {
-    DockLayout::new([DOCUMENT, INACTIVE].map(|surface| {
+    popout_layout(DockNode::pane(ItemId::try_new(INACTIVE.0).unwrap()))
+}
+
+fn pinned_popout() -> DockLayout {
+    popout_layout(DockNode::tabs([ItemId::try_new(INACTIVE.0).unwrap()]).with_pinned_count(1))
+}
+
+fn popout_layout(secondary: DockNode) -> DockLayout {
+    let window = |surface: SurfaceId, node| {
         DockSurface::new(
             DockSurfaceId::try_new(surface.0).unwrap(),
-            DockRoot::new(
-                RootId::try_new(surface.0).unwrap(),
-                DockNode::pane(ItemId::try_new(surface.0).unwrap()),
-            ),
+            DockRoot::new(RootId::try_new(surface.0).unwrap(), node),
         )
-    }))
+    };
+    DockLayout::new([
+        window(
+            DOCUMENT,
+            DockNode::pane(ItemId::try_new(DOCUMENT.0).unwrap()),
+        ),
+        window(INACTIVE, secondary),
+    ])
     .unwrap()
 }
 
@@ -416,12 +454,22 @@ fn exit_adopts_only_whole_popout_tokens_and_rolls_back_on_veto() {
             crate::FontPolicy::BundledOnly,
         );
         assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Keep));
-        session.set_dockspace(restored_popout()).unwrap();
+        session
+            .set_dockspace(if scope == whole {
+                pinned_popout()
+            } else {
+                restored_popout()
+            })
+            .unwrap();
         let identity = session.surface(INACTIVE).unwrap().paint_identity(INACTIVE);
         let dock = session.dock.as_mut().unwrap();
         let mut binding = DockWindowBinding::staging(popout, identity);
         assert!(binding.admit(identity));
         dock.native.windows.insert(window, binding);
+        if scope == whole {
+            dock.request_close(INACTIVE).unwrap();
+            assert!(dock.pending_closes.is_empty());
+        }
         dock.request_close_scope(scope).unwrap();
         let upstream = dock.pending_closes.pop().unwrap();
         let token = upstream.pending_items[0].token;
@@ -584,7 +632,7 @@ impl Driver<()> {
             session.config.decorations = false;
             assert!(session.add_tab(INACTIVE, surface(), KeepLifecycle::Keep));
             let layout = if restore {
-                restored_popout()
+                pinned_popout()
             } else {
                 DockLayout::single(DockNode::tabs(
                     [INACTIVE, DOCUMENT].map(|id| ItemId::try_new(id.0).unwrap()),
@@ -606,6 +654,15 @@ impl Driver<()> {
             let popout = &driver.session.windows[&window];
             assert!(popout.window.is_decorated() && !popout.titlebar.enabled);
             assert!(driver.session.windows[&PRIMARY].titlebar.enabled);
+            if restore {
+                driver
+                    .command(events, HostCommand::CloseTab(INACTIVE))
+                    .unwrap();
+                assert!(
+                    driver.app.plans.is_empty(),
+                    "a pinned tab must reject CloseTab"
+                );
+            }
             driver.request_close(events, window);
             let original = driver.app.plans[0].clone();
             assert_eq!(original.window(), window);

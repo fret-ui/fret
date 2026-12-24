@@ -14,6 +14,10 @@ use fret_core::text::ResolvedTextStyle;
 use fret_core::{PointerButton, PointerId, input::InputDeviceId, text::TextLayoutCache};
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_dockspace::TabLabelMeasurer;
+use fret_dockspace::dockspace_host::prelude::{
+    CloseAuthority, CloseConflictPolicy, CloseCoordinator, ExplicitMainRootClosePolicy,
+    PopOutCloseBehavior,
+};
 use fret_dockspace::{
     DockChromeState, DockInputController, PaneCapture, PanePlacement, SolvedSurface, StaticMetrics,
 };
@@ -1098,13 +1102,14 @@ struct DockSolveCache {
 struct CachedSurface {
     frame: SolvedSurface,
     chrome: DockChromeState,
-    config: dockspace::LayoutConfig,
     policy: DockPolicy,
     scale: f32,
 }
 
 pub(super) struct DockContainer {
     solve_cache: DockSolveCache,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    admission: dockspace::SolveBuffers,
     slots: ChromeBindings,
     pending_slots: ChromeBindings,
     reported_overlay: Option<SurfaceId>,
@@ -1140,6 +1145,7 @@ pub(super) struct DockContainer {
     pub(super) popup_highlight: Option<TabKey>,
     pub(super) reveal_popup_highlight: bool,
     theme: Option<DockChromeTheme>,
+    close: CloseCoordinator,
     pub(super) pending_closes: Vec<dockspace::ClosePlan>,
     pub(super) input_clock: std::time::Instant,
     pub(super) a11y: DockAccessibility,
@@ -1180,8 +1186,7 @@ impl DockContainer {
         if items.len() != bindings.len()
             || (keys.is_some()
                 && dock
-                    .all_items()
-                    .into_iter()
+                    .all_items_iter()
                     .any(|item| !bindings.contains_key(&item)))
         {
             return Err(HostError::Dock);
@@ -1192,6 +1197,8 @@ impl DockContainer {
         Ok(Self {
             dock,
             solve_cache: DockSolveCache::default(),
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+            admission: dockspace::SolveBuffers::default(),
             slots: ChromeBindings::default(),
             pending_slots: ChromeBindings::default(),
             reported_overlay: None,
@@ -1225,6 +1232,11 @@ impl DockContainer {
             popup_highlight: None,
             reveal_popup_highlight: false,
             theme: None,
+            close: CloseCoordinator::new(
+                PopOutCloseBehavior::CloseWithMain,
+                CloseConflictPolicy::BlockAll,
+                ExplicitMainRootClosePolicy::Allow,
+            ),
             pending_closes: Vec::new(),
             input_clock: std::time::Instant::now(),
             a11y: DockAccessibility::default(),
@@ -1733,7 +1745,8 @@ impl DockContainer {
             if !staged.remove_item(item)? {
                 return Err(HostError::Dock);
             }
-            staged.drain_events();
+            staged.drain_events_into(&mut self.native.event_buffer);
+            self.native.event_buffer.clear();
             Self::insert_main(&mut staged, item, self.main_anchor_node()?)?;
         }
         self.commit_activation(staged, item)
@@ -1760,12 +1773,30 @@ impl DockContainer {
 
     pub(super) fn request_close(&mut self, surface: SurfaceId) -> Result<(), HostError> {
         let item = self.dock_item(surface)?;
-        self.request_close_scope(CloseScope::Item(item))
+        self.request_interactive_close(CloseScope::Item(item))
     }
 
     pub(super) fn request_close_scope(&mut self, scope: CloseScope) -> Result<(), HostError> {
-        let outcome = self.dock.request_close(scope)?;
-        self.record_close_outcome(outcome);
+        // Whole-window and root requests retain shutdown authority over pins.
+        self.coordinate_close(scope, CloseAuthority::Explicit)
+    }
+
+    pub(super) fn request_interactive_close(&mut self, scope: CloseScope) -> Result<(), HostError> {
+        if self.dock.can_close_scope(scope).is_err() {
+            return Ok(());
+        }
+        self.coordinate_close(scope, CloseAuthority::Interactive)
+    }
+
+    fn coordinate_close(
+        &mut self,
+        scope: CloseScope,
+        authority: CloseAuthority,
+    ) -> Result<(), HostError> {
+        let result = self.close.request(&mut self.dock, scope, authority, true)?;
+        if result.pending_origin != Some(dockspace::PendingOrigin::Reused) {
+            self.record_close_outcome(result.outcome);
+        }
         Ok(())
     }
 
@@ -1880,12 +1911,12 @@ impl DockContainer {
             && self.pending_reveal.is_none()
             && !self.reveal_popup_highlight
             && let Some(cache) = &self.solve_cache.solved
+            && cache.frame.matches(&self.dock)
             && cache.frame.layout().bounds == bounds
             && cache.frame.layout().direction == environment.direction
             && cache.frame.pane_metrics() == &metrics
             && cache.scale == scale
             && cache.chrome == self.chrome
-            && &cache.config == self.dock.config()
             && &cache.policy == self.dock.policy()
         {
             return Ok(SolvedWindow {
@@ -1944,7 +1975,6 @@ impl DockContainer {
             self.solve_cache.solved = Some(CachedSurface {
                 frame: solved.clone(),
                 chrome: self.chrome.clone(),
-                config: self.dock.config().clone(),
                 policy: self.dock.policy().clone(),
                 scale,
             });
@@ -1986,11 +2016,12 @@ impl DockContainer {
                 .as_ref()
                 .is_none_or(|old| !std::ptr::eq(old.surface.layout(), layout))
         {
-            self.dock.solve_frame(
+            self.dock.solve_frame_into(
                 layout.surface,
                 layout.bounds,
                 layout.direction,
                 surface.pane_metrics(),
+                &mut self.admission,
             )?;
         }
         Ok(self.presented.as_ref().map_or([None; 3], |old| {
@@ -2326,8 +2357,7 @@ impl HostSession {
         if !self.windows.is_empty()
             || dock
                 .dock
-                .all_items()
-                .into_iter()
+                .all_items_iter()
                 .any(|item| !self.surfaces.contains_key(&dock.surface(item)))
         {
             return Err(HostError::Dock);
@@ -2835,19 +2865,7 @@ impl DockAccessibility {
                     tab.set_bounds(dock_rect(bounds, mapping));
                     tab.add_action(Action::Click);
                     tab.add_action(Action::Focus);
-                    let closable = match member.key {
-                        TabKey::Item(item) => {
-                            dock.policy().effective_close(item) != ClosePolicy::Disabled
-                        }
-                        TabKey::Layout(node) => {
-                            let items = dock.items_in_node(node);
-                            !items.is_empty()
-                                && items.iter().all(|&item| {
-                                    dock.policy().effective_close(item) != ClosePolicy::Disabled
-                                })
-                        }
-                    };
-                    if closable {
+                    if dock.can_close_tab(solved_tabs.node, member.key) {
                         let close_id = dock_chrome_node_id(3, solved_tabs.node, Some(member.key));
                         let close_bounds = popup_row
                             .map_or_else(

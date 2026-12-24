@@ -24,6 +24,7 @@ fn title_style_font_revision_and_scale_reshape_the_same_node() {
         layout_title: None,
         visible: true,
         selected: true,
+        pinned: false,
     };
     let authored = TextStyle::default().with(|style| style.font_family = "Fira Mono".into());
     let style = authored.resolve(Direction::Ltr, None, 16.0);

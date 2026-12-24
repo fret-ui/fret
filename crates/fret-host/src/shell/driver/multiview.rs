@@ -363,8 +363,12 @@ impl<A: HostApp> Driver<A> {
             return;
         };
         dock.native.effects.extend(effects);
-        dock.native.effects.extend(dock.dock.drain_effects());
-        for event in dock.dock.drain_events() {
+        dock.dock.drain_effects_into(&mut dock.native.effect_buffer);
+        dock.native
+            .effects
+            .extend(dock.native.effect_buffer.drain(..));
+        dock.dock.drain_events_into(&mut dock.native.event_buffer);
+        for event in dock.native.event_buffer.drain(..) {
             match event {
                 // The presented action rectangles survive a pure stacking change.
                 DockEvent::FloatingRaised {

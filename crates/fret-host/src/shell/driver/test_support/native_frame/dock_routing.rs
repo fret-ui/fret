@@ -530,6 +530,9 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
     .unwrap();
     let mut chrome = DockChromeState::new();
     assert!(dock.set_item_visibility(hidden, false).unwrap());
+    let pinned = TabKey::Item(items[0]);
+    dock.pin_tab(dock.item_location(items[0]).unwrap().node, pinned)
+        .unwrap();
     chrome.strip_config.min_tab_width = 120.0;
     chrome.strip_config.max_tab_width = 120.0;
     let mut text = TextLayoutCache::new();
@@ -608,6 +611,10 @@ fn dock_chrome_publishes_tablist_tabs_close_and_overflow_actions() {
         tabs.len(),
         4,
         "visible tabs including overflowed members must be exposed to AT"
+    );
+    assert!(
+        a11y.published_chrome_node(DockChromeAction::CloseTab { key: pinned })
+            .is_none()
     );
     let group = dock.item_location(hidden).unwrap().node;
     let key = TabKey::Item(hidden);

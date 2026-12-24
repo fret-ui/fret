@@ -235,7 +235,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-bindgen": {"syn", "quote", "thiserror"},
     "fret-canvas": set(),
     "fret-cpu": {"rustc-hash", "smallvec", "swash"},
-    "fret-dockspace": {"dockspace", "dockspace_chrome", "serde", "thiserror"},
+    "fret-dockspace": {"dockspace", "dockspace_chrome", "dockspace_host", "serde", "thiserror"},
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
@@ -249,6 +249,7 @@ ALLOWED_EXTERNAL_DEPS = {
 
 FEATURE_FREE_HEADLESS_DEPS = {"fret-graph": "jellyflow", "fret-table": "gridloom-core"}
 
+DOCKSPACE_PACKAGES = {"dockspace", "dockspace_chrome", "dockspace_host"}
 DOCKSPACE_OWNERS = {Path("crates/fret-host/Cargo.toml"), Path("kits/fret-dockspace/Cargo.toml")}
 BANNED_PACKAGES = {"chrono", "fret-dock"}
 MINIMAL_ROOTS = {
@@ -1430,10 +1431,16 @@ def check_dependency_policy(
         errors.append(f"{path.as_posix()}: chrono is forbidden in Fret workspace dependencies")
     if "fret-dock" in dependencies:
         errors.append(f"{path.as_posix()}: fret-dock is a retired package")
-    for dep in ("dockspace", "dockspace_chrome"):
-        if dep == "dockspace" and not workspace_member and package_name == "dockspace_chrome":
+    for dep in sorted(dependencies & DOCKSPACE_PACKAGES):
+        if not workspace_member and (
+            (package_name == "dockspace_chrome" and dep == "dockspace")
+            or (package_name == "dockspace_host" and dep in {"dockspace", "dockspace_chrome"})
+        ):
             continue
-        if dep in dependencies and path not in DOCKSPACE_OWNERS:
+        if dep == "dockspace_host":
+            if path != Path("kits/fret-dockspace/Cargo.toml"):
+                errors.append(f"{path.as_posix()}: dockspace_host may only be declared by fret-dockspace")
+        elif path not in DOCKSPACE_OWNERS:
             errors.append(f"{path.as_posix()}: {dep} may only be declared by fret-host and fret-dockspace")
 
 
@@ -4016,7 +4023,7 @@ def check_workspace(
     workspace_lints = workspace.get("lints", {})
     # Workspace pins do not create dependency edges. Check dockspace ownership on actual members.
     pins = declared_package_names(workspace.get("dependencies", {}))
-    check_dependency_policy(Path(manifest), pins - {"dockspace", "dockspace_chrome"}, errors)
+    check_dependency_policy(Path(manifest), pins - DOCKSPACE_PACKAGES, errors)
     member_manifests = {}
     check_patches(Path(manifest), root, errors)
 

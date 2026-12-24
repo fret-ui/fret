@@ -1720,6 +1720,56 @@ fn sub_slop_resize_on_motion_or_release_invalidates_double_click() {
 }
 
 #[test]
+fn stale_close_cannot_cross_a_reset_or_a_live_pin_change() {
+    use fret_dockspace::dockspace::CloseOutcome;
+    for reset in [true, false] {
+        let mut dock = make_dock([]);
+        let mut chrome = DockChromeState::new();
+        let mut input = DockInputController::new();
+        let frame = solve(
+            &dock,
+            &mut chrome,
+            &mut TabTextNodes::new(),
+            &mut TextLayoutCache::new(),
+            640.,
+        );
+        let point = tab_center(&frame, MAIN);
+        input
+            .pointer_down(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                point,
+                PointerButton::Middle,
+                CLEAR,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        let expected = if reset {
+            dock.reset_layout(dock.to_layout()).unwrap();
+            None
+        } else {
+            dock.pin_tab(dock.item_location(MAIN).unwrap().node, TabKey::Item(MAIN))
+                .unwrap();
+            Some(CloseOutcome::Vetoed)
+        };
+        let release = input
+            .pointer_up(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                point,
+                PointerButton::Middle,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert_eq!(release.close_outcome, expected);
+        assert!(dock.is_item_open(MAIN));
+        assert!(!input.owns_press(PointerButton::Middle));
+    }
+}
+
+#[test]
 fn stale_close_hit_cannot_close_a_removed_tab() {
     for button in [PointerButton::Primary, PointerButton::Middle] {
         let mut dock = make_dock([]);
@@ -1900,6 +1950,7 @@ fn keyboard_steps_cancel_equalize_and_match_constrained_pointer_in_both_directio
             }
         }
         let mut pointer = three_panes();
+        let pointer_frame = solve(&pointer);
         let mut mouse = DockInputController::new();
         let start = center(split.hit_bounds);
         let destination = LogicalPoint::new(start.x() + 40., start.y()).unwrap();
@@ -1907,32 +1958,32 @@ fn keyboard_steps_cancel_equalize_and_match_constrained_pointer_in_both_directio
             .pointer_down(
                 &mut pointer,
                 &mut DockChromeState::new(),
-                &frame,
+                &pointer_frame,
                 start,
                 PointerButton::Primary,
                 CLEAR,
-                frame.pane_metrics(),
+                pointer_frame.pane_metrics(),
             )
             .unwrap();
         mouse
             .pointer_move(
                 &mut pointer,
                 &mut DockChromeState::new(),
-                &frame,
+                &pointer_frame,
                 destination,
                 DragModifiers::default(),
                 PointerButton::Primary,
-                frame.pane_metrics(),
+                pointer_frame.pane_metrics(),
             )
             .unwrap();
         mouse
             .pointer_up(
                 &mut pointer,
                 &mut DockChromeState::new(),
-                &frame,
+                &pointer_frame,
                 destination,
                 PointerButton::Primary,
-                frame.pane_metrics(),
+                pointer_frame.pane_metrics(),
             )
             .unwrap();
         assert_eq!(solve(&pointer).layout(), solve(&dock).layout());

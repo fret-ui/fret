@@ -14,6 +14,7 @@ pub use dockspace_chrome::{
     SolvedEdgeStrip, SolvedHeader, TabStripConfigPatch, reveal_scroll_offset, solve_content_slots,
     solve_popup_placement,
 };
+pub use dockspace_host;
 
 pub mod input;
 pub mod measure;

@@ -6,7 +6,7 @@ use fret_base::RowKey;
 use fret_core::UiValue;
 
 use crate::dockspace::{
-    CloseOutcome, ClosePolicy, CloseScope, DockError, Dockspace, NodeId, TabKey, TabMemberInfo,
+    CloseOutcome, ClosePolicy, DockError, Dockspace, NodeId, TabKey, TabMemberInfo,
 };
 
 /// The authored DockReorderEdge enum order.
@@ -122,6 +122,7 @@ pub enum DockTabBarProjectionError {
 #[derive(Clone, Debug, PartialEq)]
 struct RoutedTab {
     key: TabKey,
+    pinned: bool,
     dirty: bool,
     closable: bool,
     disabled: bool,
@@ -143,6 +144,11 @@ pub struct DockTabBarProjection {
 }
 
 impl DockTabBarProjection {
+    /// Pinned state at projection time, including scrolled-out members.
+    pub fn is_tab_pinned(&self, id: &RowKey) -> Option<bool> {
+        self.routed_tabs.get(id).map(|tab| tab.pinned)
+    }
+
     /// Projects visible members in model order, including scrolled-out headers.
     /// Refresh after layout changes or changes to host metadata such as dirty state.
     pub fn from_group(
@@ -168,10 +174,11 @@ impl DockTabBarProjection {
         {
             visible_ordinals.push(ordinal);
             let mut tab = project_tab(member);
-            tab.closable &= crate::surface::tab_is_closable(dock, member);
+            tab.closable &= dock.can_close_tab(tabs_node, member.key);
             icon_names.push(tab.icon.take().map_or(UiValue::Null, UiValue::from));
             let route = RoutedTab {
                 key: member.key,
+                pinned: member.pinned,
                 dirty: tab.dirty,
                 closable: tab.closable,
                 disabled: tab.disabled,
@@ -315,17 +322,15 @@ impl DockTabBarProjection {
         let Some(tab) = self.enabled_tab(dock, id) else {
             return Ok(DockTabBarAction::Ignored);
         };
-        if !tab.closable {
+        if !tab.closable || !dock.can_close_tab(self.tabs_node, tab.key) {
             return Ok(DockTabBarAction::Ignored);
         }
-        let scope = match tab.key {
-            TabKey::Item(item) => CloseScope::Item(item),
-            TabKey::Layout(node) => CloseScope::Node(node),
-        };
+        let scope = tab.key.close_scope();
         if tab.dirty && !confirmed && has_immediate_close(dock, tab.key) {
             return Ok(DockTabBarAction::DirtyCloseConfirmationRequired { id: id.clone() });
         }
-        dock.request_close(scope).map(DockTabBarAction::Close)
+        dock.request_interactive_close(scope)
+            .map(|result| DockTabBarAction::Close(result.outcome))
     }
 
     fn enabled_tab(&self, dock: &Dockspace, id: &RowKey) -> Option<&RoutedTab> {
@@ -367,13 +372,10 @@ fn encode_tab(tab: &DockTabBarTab) -> UiValue {
 }
 
 fn has_immediate_close(dock: &Dockspace, key: TabKey) -> bool {
-    match key {
-        TabKey::Item(item) => dock.policy().effective_close(item) == ClosePolicy::Immediate,
-        TabKey::Layout(node) => dock
-            .items_in_node(node)
-            .iter()
-            .any(|&item| dock.policy().effective_close(item) == ClosePolicy::Immediate),
-    }
+    dock.any_in_scope(key.close_scope(), |item| {
+        dock.policy().effective_close(item) == ClosePolicy::Immediate
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

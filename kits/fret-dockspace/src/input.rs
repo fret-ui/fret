@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use dockspace::{
-    Axis, CloseOutcome, CloseScope, DesktopDragInput, DockEffect, DockError, Dockspace,
-    DragModifiers, DragSource, DragUpdate, FloatingId, ItemId, LayoutMetrics, LogicalPoint, NodeId,
+    Axis, CloseOutcome, DesktopDragInput, DockEffect, DockError, Dockspace, DragModifiers,
+    DragSource, DragUpdate, FloatingId, ItemId, LayoutMetrics, LogicalPoint, NodeId,
     SplitterAdjustment, SplitterId, SurfaceId, TabKey,
 };
 use dockspace_chrome::{HeaderActionId, TabStripHit};
@@ -67,14 +67,14 @@ pub struct DockInputOutcome {
 
 impl DockInputOutcome {
     fn take_effects(&mut self, dock: &mut Dockspace) {
-        for effect in dock.drain_effects() {
-            match effect {
-                DockEffect::FocusItem { surface, item } if surface == dock.primary_surface() => {
-                    self.focus_item = Some(item);
-                }
-                effect => self.window_effects.push(effect),
+        dock.drain_effects_into(&mut self.window_effects);
+        self.window_effects.retain(|effect| match *effect {
+            DockEffect::FocusItem { surface, item } if surface == dock.primary_surface() => {
+                self.focus_item = Some(item);
+                false
             }
-        }
+            _ => true,
+        });
     }
 }
 
@@ -118,6 +118,8 @@ struct HeaderPress {
 /// Hostless pointer/gesture state machine driving [`Dockspace`] and [`DockChromeState`].
 #[derive(Debug, Default)]
 pub struct DockInputController {
+    session: Option<dockspace_host::session::SessionState>,
+    resize_buffers: ResizeBuffers,
     pending_drag: Option<PendingDrag>,
     primary_press: Option<(SeatId, DockPointerButton)>,
     pressed_mode: Option<(SurfaceId, dockspace::DockSide, u64)>,
@@ -130,6 +132,15 @@ pub struct DockInputController {
     slop: f64,
     middle_press: Option<MiddlePress>,
     last_drag_update: Option<(SurfaceId, LogicalPoint, DragUpdate)>,
+}
+
+#[derive(Default)]
+struct ResizeBuffers(dockspace::SolveBuffers);
+
+impl std::fmt::Debug for ResizeBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ResizeBuffers")
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -264,6 +275,20 @@ struct MiddlePress {
 }
 
 impl DockInputController {
+    fn accepts_frame(&mut self, dock: &Dockspace, surface: &SolvedSurface) -> bool {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.is_current(dock))
+        {
+            // Never let the release from a previous installation cancel a new drag.
+            *self = Self::default();
+        }
+        self.session
+            .get_or_insert_with(|| dockspace_host::session::SessionState::new(dock));
+        surface.belongs_to(dock)
+    }
+
     /// Creates an idle input controller.
     pub fn new() -> Self {
         Self::default()
@@ -302,6 +327,9 @@ impl DockInputController {
         _metrics: &dyn LayoutMetrics,
     ) -> Result<(PointerRoute, DockInputOutcome), DockError> {
         let metrics = surface.pane_metrics();
+        if !self.accepts_frame(dock, surface) {
+            return Ok((PointerRoute::Blocked, DockInputOutcome::default()));
+        }
         let press = button.into();
         let edge = press.edge;
         let button = edge.button;
@@ -669,6 +697,9 @@ impl DockInputController {
     ) -> Result<DockInputOutcome, DockError> {
         let metrics = surface.pane_metrics();
         let mut outcome = DockInputOutcome::default();
+        if !self.accepts_frame(dock, surface) {
+            return Ok(outcome);
+        }
         let sample = sample.into();
         if self.primary_press != Some((sample.seat, sample.edge)) {
             return Ok(outcome);
@@ -676,8 +707,7 @@ impl DockInputController {
         let now = sample.time.unwrap_or_default();
         if let Some(pending) = self.pending_drag {
             let origin = pending.origin();
-            let dist = (point.x() - origin.x()).hypot(point.y() - origin.y());
-            if dist < self.slop {
+            if !dockspace_host::press::SlopMetric::Euclidean(self.slop).crossed(origin, point) {
                 outcome.manipulating = true;
                 return Ok(outcome);
             }
@@ -773,6 +803,9 @@ impl DockInputController {
     ) -> Result<DockInputOutcome, DockError> {
         let metrics = surface.pane_metrics();
         let mut outcome = DockInputOutcome::default();
+        if !self.accepts_frame(dock, surface) {
+            return Ok(outcome);
+        }
         let sample = button.into();
         let edge = sample.edge;
         let owner = (sample.seat, edge);
@@ -1025,6 +1058,9 @@ impl DockInputController {
         seat: SeatId,
         stroke: &KeyStroke,
     ) -> Result<Option<DockInputOutcome>, DockError> {
+        if !self.accepts_frame(dock, surface) {
+            return Ok(None);
+        }
         let mods = stroke.modifiers;
         if mods.alt || mods.ctrl || mods.meta {
             return Ok(None);
@@ -1056,7 +1092,7 @@ impl DockInputController {
                 .as_ref()
                 .is_some_and(|old| !old.geometry_matches(surface))
         {
-            rebase(dock, surface, id, last)?;
+            rebase(dock, surface, id, last, &mut self.resize_buffers.0)?;
             self.geometry = Some(surface.clone());
         }
         Ok(())
@@ -1206,7 +1242,13 @@ impl DockInputController {
                     .as_ref()
                     .is_some_and(|old| !old.geometry_matches(surface))
                 {
-                    resize.origin = rebase(dock, surface, resize.id, LogicalPoint::new(0., 0.)?)?;
+                    resize.origin = rebase(
+                        dock,
+                        surface,
+                        resize.id,
+                        LogicalPoint::new(0., 0.)?,
+                        &mut self.resize_buffers.0,
+                    )?;
                     resize.delta = 0.;
                     self.geometry = Some(surface.clone());
                 }
@@ -1218,8 +1260,13 @@ impl DockInputController {
                 dock.update_resize(point, metrics)?;
                 // Do not accumulate invisible overshoot at a constraint. The
                 // next opposite arrow must move immediately, even on key repeat.
-                let solved =
-                    dock.solve(layout.surface, layout.bounds, layout.direction, metrics)?;
+                let solved = dock.solve_into(
+                    layout.surface,
+                    layout.bounds,
+                    layout.direction,
+                    metrics,
+                    &mut self.resize_buffers.0,
+                )?;
                 if let Some(split) = solved.all_splitters().find(|s| s.id == resize.id) {
                     let position = match resize.axis {
                         Axis::Horizontal => split.draw_bounds.x(),
@@ -1350,6 +1397,7 @@ fn rebase(
     surface: &SolvedSurface,
     id: SplitterId,
     last: LogicalPoint,
+    buffers: &mut dockspace::SolveBuffers,
 ) -> Result<f64, DockError> {
     let layout = surface.layout();
     let metrics = surface.pane_metrics();
@@ -1368,8 +1416,14 @@ fn rebase(
     };
     let (axis, current) = position(layout)?;
     dock.cancel_resize();
-    let committed = dock.solve(layout.surface, layout.bounds, layout.direction, metrics)?;
-    let delta = current - position(&committed)?.1;
+    let committed = dock.solve_into(
+        layout.surface,
+        layout.bounds,
+        layout.direction,
+        metrics,
+        buffers,
+    )?;
+    let delta = current - position(committed)?.1;
     let anchor = match axis {
         Axis::Horizontal => LogicalPoint::new(last.x() - delta, last.y())?,
         Axis::Vertical => LogicalPoint::new(last.x(), last.y() - delta)?,
@@ -1453,10 +1507,8 @@ fn tab_press(hit: SurfaceHit) -> Option<TabPress> {
 /// (`wasm32`-clean, zero ambient clocks).
 #[derive(Debug, Clone)]
 pub struct TabSpringLoad {
-    delay: Duration,
-    hovered: Option<ItemId>,
+    timer: dockspace_host::timing::HoverRevealTimer<ItemId>,
     elapsed: Duration,
-    fired: bool,
 }
 
 impl Default for TabSpringLoad {
@@ -1469,18 +1521,15 @@ impl TabSpringLoad {
     /// Uses the specified hover delay before activating a tab.
     pub fn new(delay: Duration) -> Self {
         Self {
-            delay,
-            hovered: None,
+            timer: dockspace_host::timing::HoverRevealTimer::new(delay),
             elapsed: Duration::ZERO,
-            fired: false,
         }
     }
 
     /// Resets dwell tracking (for example when a drag ends or is cancelled).
     pub fn reset(&mut self) {
-        self.hovered = None;
+        self.timer.reset();
         self.elapsed = Duration::ZERO;
-        self.fired = false;
     }
 
     /// Advances dwell timing against the solved tab headers.
@@ -1505,18 +1554,12 @@ impl TabSpringLoad {
             self.reset();
             return None;
         };
-        if self.hovered != Some(item) {
-            self.hovered = Some(item);
-            self.elapsed = dt;
-            self.fired = false;
-        } else if !self.fired {
-            self.elapsed = self.elapsed.saturating_add(dt);
-        }
-        if !self.fired && self.elapsed >= self.delay {
-            self.fired = true;
-            return Some(item);
-        }
-        None
+        // The delta belongs to this sample, including the first sample on a new tab.
+        let before = self.timer.revealed().copied();
+        self.timer.update(Some(item), self.elapsed);
+        self.elapsed = self.elapsed.saturating_add(dt);
+        let after = self.timer.update(Some(item), self.elapsed).revealed;
+        after.filter(|_| after != before)
     }
 }
 
@@ -1540,12 +1583,16 @@ fn close_tab_key(
     {
         return Ok(());
     }
+    if !dock.can_close_tab(tab.tabs_node, tab.key) {
+        outcome.close_outcome = Some(CloseOutcome::Vetoed);
+        return Ok(());
+    }
     outcome.repaint |= chrome.close_popup();
-    let scope = match tab.key {
-        TabKey::Item(item) => CloseScope::Item(item),
-        TabKey::Layout(node) => CloseScope::Node(node),
-    };
-    let close_outcome = dock.request_close(scope)?;
+    let request = dock.request_interactive_close(tab.key.close_scope())?;
+    if request.pending_origin == Some(dockspace::PendingOrigin::Reused) {
+        return Ok(());
+    }
+    let close_outcome = request.outcome;
     outcome.repaint |= !matches!(close_outcome, CloseOutcome::Vetoed);
     outcome.close_outcome = Some(close_outcome);
     outcome.take_effects(dock);

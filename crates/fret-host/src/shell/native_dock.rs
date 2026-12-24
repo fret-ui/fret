@@ -125,6 +125,8 @@ pub(in crate::session) struct NativeDock {
     pub previews: HashMap<SurfaceId, Box<dyn Window>>,
     pub moved_device: Option<fret_core::input::InputDeviceId>,
     pub effects: VecDeque<DockEffect>,
+    pub effect_buffer: Vec<DockEffect>,
+    pub event_buffer: Vec<dockspace::DockEvent>,
     pub draining: bool,
 }
 

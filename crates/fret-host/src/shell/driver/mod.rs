@@ -1153,8 +1153,10 @@ impl<A: HostApp> Driver<A> {
             .session
             .window_for_surface(surface)
             .ok_or(HostError::SurfaceNotPresented(surface))?;
-        if id == HostWindowId::PRIMARY
-            && let Some(dock) = &mut self.session.dock
+        // A tab shortcut keeps item authority even in a standalone dock window.
+        // Only a native window request may close the whole pop-out.
+        if let Some(dock) = &mut self.session.dock
+            && (id == HostWindowId::PRIMARY || dock.native.binding(id).is_some())
         {
             dock.request_close(surface)?;
             self.approve_dock_closes(event_loop)?;
@@ -1782,11 +1784,7 @@ impl<A: HostApp> Driver<A> {
                 self.finish_dock_tab_activation(event_loop, key);
             }
             (super::docking::DockChromeAction::CloseTab { key }, accesskit::Action::Click) => {
-                let scope = match key {
-                    dockspace::TabKey::Item(item) => dockspace::CloseScope::Item(item),
-                    dockspace::TabKey::Layout(node) => dockspace::CloseScope::Node(node),
-                };
-                if let Err(error) = dock.request_close_scope(scope) {
+                if let Err(error) = dock.request_interactive_close(key.close_scope()) {
                     self.app.on_error(id, &error.to_string());
                     return;
                 }

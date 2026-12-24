@@ -715,3 +715,221 @@ fn panel_registration_cancellation_and_budget_failures_are_atomic() {
     assert_eq!(registry.slots().state(INSPECTOR), Some(&state));
     assert_eq!(registry.archive_revision(), 2);
 }
+
+#[test]
+fn pins_partition_the_strip_survive_v4_and_block_only_interactive_close() {
+    use fret_dockspace::{
+        DockTabBarAction, DockTabBarProjection, DockTabBarTab,
+        dockspace::{CloseOutcome, DockDocument, ItemKeyMap, TabKey},
+    };
+    let mut dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::central_tabs([INSPECTOR, OUTLINER, VIEWPORT])),
+        DockPolicy::default(),
+    )
+    .unwrap();
+    let group = dock.item_location(INSPECTOR).unwrap().node;
+    let key = TabKey::Item(VIEWPORT);
+    let mut keys = ItemKeyMap::new();
+    for (item, name) in [
+        (INSPECTOR, "inspect"),
+        (OUTLINER, "outline"),
+        (VIEWPORT, "view"),
+    ] {
+        keys.bind(item, name).unwrap();
+    }
+    assert!(
+        !dock
+            .save_document(&keys, None)
+            .unwrap()
+            .to_json()
+            .unwrap()
+            .contains("pinned_count")
+    );
+    WorkspaceManager::pin_tab(&mut dock, group, key).unwrap();
+    WorkspaceManager::set_tab_pinned(&mut dock, group, TabKey::Item(OUTLINER), true).unwrap();
+    assert_eq!(dock.pinned_tab_count(group), 2);
+    assert_eq!(dock.selected_tab(group), Some(TabKey::Item(INSPECTOR)));
+    let caps = WorkspaceManager::tab_capabilities(&dock, group, key).unwrap();
+    assert!(caps.pinned && caps.can_unpin && !caps.can_pin && !caps.can_close);
+    assert!(!dock.can_close_tab(group, key));
+    let mut chrome = DockChromeState::new();
+    let frame = solve(&dock, &mut chrome);
+    let strip = frame.strip(group).unwrap();
+    assert_eq!(
+        strip
+            .tabs
+            .iter()
+            .map(|t| (t.key, t.pinned))
+            .collect::<Vec<_>>(),
+        [
+            (key, true),
+            (TabKey::Item(OUTLINER), true),
+            (TabKey::Item(INSPECTOR), false)
+        ]
+    );
+    assert!(strip.tabs[0].trailing_slot_bounds().is_none());
+    chrome.open_popup(group, strip.tabs[0].full_bounds);
+    let popup = solve(&dock, &mut chrome);
+    let row = &popup.popup().unwrap().menu.rows[0];
+    assert!(row.pinned && row.close_bounds().is_none());
+    let bar = DockTabBarProjection::from_group(&dock, group, true, |member| {
+        DockTabBarTab::new(member.item.unwrap().get().into(), "pane").with_dirty(true)
+    })
+    .unwrap();
+    let id = VIEWPORT.get().into();
+    assert_eq!(bar.is_tab_pinned(&id), Some(true));
+    assert_eq!(
+        bar.apply_confirmed_close(&mut dock, &id).unwrap(),
+        DockTabBarAction::Ignored
+    );
+    let doc = dock.save_document(&keys, None).unwrap();
+    assert_eq!(doc.schema_version, 4);
+    let json = doc.to_json().unwrap();
+    WorkspaceManager::unpin_tab(&mut dock, group, key).unwrap();
+    assert!(!WorkspaceManager::is_tab_pinned(&dock, group, key));
+    assert!(dock.can_close_tab(group, key));
+    let updated = solve(&dock, &mut chrome);
+    let unpinned = updated
+        .strip(group)
+        .unwrap()
+        .tabs
+        .iter()
+        .find(|t| t.key == key)
+        .unwrap();
+    assert!(!unpinned.pinned && unpinned.closable);
+    assert!(frame.strip(group).unwrap().tabs[0].pinned);
+    dock.load_document(DockDocument::from_json(&json).unwrap(), &mut keys, |_| true)
+        .unwrap();
+    let restored = dock.item_location(VIEWPORT).unwrap().node;
+    assert_eq!(dock.pinned_tab_count(restored), 2);
+    assert!(WorkspaceManager::is_tab_pinned(&dock, restored, key));
+    assert!(!frame.matches_geometry(&dock));
+    assert!(solve(&dock, &mut chrome).popup().is_none());
+    assert!(dock.request_interactive_close(key.close_scope()).is_err());
+    dock.can_close_for_shutdown(key.close_scope()).unwrap();
+    assert!(matches!(
+        dock.request_close(key.close_scope()).unwrap(),
+        CloseOutcome::Closed { .. }
+    ));
+    assert!(dock.remove_item(OUTLINER).unwrap());
+    assert!(dock.item_location(VIEWPORT).is_none());
+}
+
+#[test]
+fn zoom_uses_the_requested_tabs_policy_and_preserves_selection_on_rejection() {
+    use fret_dockspace::dockspace::{ItemPolicyRule, TabKey, ZoomTarget};
+    let mut dock = make_studio_dock();
+    let group = dock.item_location(OUTLINER).unwrap().node;
+    let mut manager = WorkspaceManager::new();
+    dock.policy_mut()
+        .item_rules
+        .insert(OUTLINER, ItemPolicyRule::default().with_zoomable(false));
+    assert!(
+        dock.can_zoom_tab(SURFACE, group, TabKey::Item(OUTLINER))
+            .is_err()
+    );
+    assert!(
+        manager
+            .toggle_maximize(&mut dock, SURFACE, OUTLINER)
+            .is_err()
+    );
+    assert_eq!(dock.selected_tab(group), Some(TabKey::Item(INSPECTOR)));
+    assert_eq!(dock.zoomed(SURFACE), None);
+    dock.policy_mut().item_rules.clear();
+    dock.policy_mut()
+        .item_rules
+        .insert(INSPECTOR, ItemPolicyRule::default().with_zoomable(false));
+    assert!(
+        dock.can_zoom_tab(SURFACE, group, TabKey::Item(OUTLINER))
+            .is_ok()
+    );
+    assert_eq!(
+        manager
+            .toggle_maximize(&mut dock, SURFACE, OUTLINER)
+            .unwrap(),
+        Some(ZoomTarget::Node(group))
+    );
+    assert_eq!(dock.selected_tab(group), Some(TabKey::Item(OUTLINER)));
+}
+
+#[test]
+fn frame_reuses_released_layout_and_replays_contextual_pane_sizing() {
+    use fret_dockspace::dockspace::{
+        LayoutMetrics, LogicalSize, MotionFrame, MotionPreference, MotionSettings, PaneSizing,
+        PaneSizingQuery,
+    };
+    struct Contextual(PaneSizing);
+    impl LayoutMetrics for Contextual {
+        fn pane_sizing_for(&self, _: PaneSizingQuery) -> PaneSizing {
+            self.0
+        }
+    }
+    let mut dock = Dockspace::from_layout(
+        DockLayout::single(DockNode::tabs([INSPECTOR])),
+        DockPolicy::default(),
+    )
+    .unwrap();
+    let mut chrome = DockChromeState::new();
+    let mut titles = TabTextNodes::new();
+    let mut text = TextLayoutCache::new();
+    let style = TextStyle::default();
+    let mut measurer = TabLabelMeasurer::new(
+        &mut text,
+        &mut titles,
+        style.resolve(Direction::Ltr, None, 13.),
+        1.,
+    );
+    let metrics = Contextual(PaneSizing::from_minimum(
+        LogicalSize::new(320., 200.).unwrap(),
+    ));
+    let bounds = LogicalRect::new(0., 0., 180., 100.).unwrap();
+    let frame = chrome
+        .solve_frame(
+            &mut dock,
+            SURFACE,
+            bounds,
+            LayoutDirection::Ltr,
+            &metrics,
+            &mut measurer,
+        )
+        .unwrap();
+    let pane = frame.layout().all_panes().next().unwrap();
+    assert_eq!(pane.sizing, metrics.0);
+    assert!(pane.overflowed);
+    assert_eq!(frame.pane_metrics().pane_sizing(INSPECTOR), pane.sizing);
+    let storage = frame.layout().main.as_ref().unwrap().panes.as_ptr();
+    let wide = LogicalRect::new(0., 0., 640., 480.).unwrap();
+    let other = chrome
+        .solve(
+            &dock,
+            SURFACE,
+            wide,
+            LayoutDirection::Ltr,
+            &metrics,
+            &mut measurer,
+        )
+        .unwrap();
+    assert_eq!(frame.layout().bounds, bounds);
+    drop(frame);
+    let motion = MotionFrame {
+        now: Duration::from_millis(16),
+        settings: MotionSettings::default(),
+        preference: MotionPreference::Reduced,
+    };
+    let next = chrome
+        .solve_frame_animated(
+            &mut dock,
+            SURFACE,
+            wide,
+            LayoutDirection::Ltr,
+            &metrics,
+            motion,
+            &mut measurer,
+        )
+        .unwrap();
+    assert_eq!(next.layout().main.as_ref().unwrap().panes.as_ptr(), storage);
+    assert!(!next.motion_enabled());
+    assert!(!next.layout().motion_active);
+    assert!(!next.layout().all_panes().next().unwrap().overflowed);
+    assert_eq!(other.layout().bounds, wide);
+}
