@@ -35,7 +35,7 @@ export component Switch(
         gap: $AppTokens.space.md,
         align_y: .center,
         radius: $AppTokens.radius.sm,
-        cursor: .default,
+        cursor: .pointer,
         border: { width: 1px, color: #00000000 },
         skin: [AppTextSkin, FocusSkin(invalid: aria_invalid)],
         ...root,
@@ -45,8 +45,10 @@ export component Switch(
         aria_invalid: aria_invalid,
     ) as export part trigger: Skin<Paint, Typography> {
         on change(value: next) => emit self::change(next)
-        when .hover && !.disabled { bg: $AppTokens.surface.hover }
-        when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+        when .high_contrast {
+            when .hover && !.disabled { bg: $AppTokens.surface.hover }
+            when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+        }
         when aria_invalid || .invalid { border_color: $AppTokens.status.danger }
         when .focus_visible && !.disabled && !aria_invalid && !.invalid {
             border_color: $AppTokens.border.focus
@@ -79,8 +81,14 @@ export component Switch(
         )
             as export part track: Skin<Paint>
             @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
-            @transition(prop: .bg, duration: $AppTokens.motion.slide, curve: .ease_out)
-            when .pressed { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+            // The first checked projection arrives after mount. Keep the fill in sync
+            // with the thumb ink and animate only the thumb's travel.
+            when .hover && !.disabled && !.high_contrast {
+                outline: { width: 1px, color: $AppTokens.border.strong }
+            }
+            when .pressed && !.disabled && !.high_contrast {
+                outline: { width: 1px, color: $AppTokens.border.focus }
+            }
             when .high_contrast {
                 box_shadow: null
                 border: { width: 1px, color: $AppTokens.border.input }

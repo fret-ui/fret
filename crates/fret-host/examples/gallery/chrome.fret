@@ -1,5 +1,5 @@
 @fret(1)
-import { AppDensityTokens, AppTokens } from "@fret_ui/app"
+import { AppTokens, Button } from "@fret_ui/app"
 
 extern readonly status: String? = "showcase.status"
 
@@ -11,47 +11,21 @@ action change_direction() = "showcase.dir"
 
 action change_theme(String) = "showcase.theme"
 
-skin ShowcaseButtonSkin(selected: Bool, highlighted: Bool) {
-    h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp)
-    pad_x: $AppTokens.space.sm
-    pad_y: $AppTokens.space.xs
-    radius: $AppTokens.radius.sm
-    text_style: $AppTokens.font.body
-    font_size: $AppTokens.font.size_sm
-    font_weight: 500
-    color: $AppTokens.text.primary
-    bg: highlighted ? $AppTokens.surface.elevated : #00000000
-    border: {
-        width: 1px,
-        color: selected ? $AppTokens.accent.selection : highlighted ? $AppTokens.border.default : #00000000,
-    }
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    when .hover { bg: $AppTokens.surface.hover }
-    when .pressed {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
-    when .focus_visible { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } }
-}
-
 component ShowcaseButton(
     label: String,
     test_id: String,
     selected: Bool = false,
     highlighted: Bool = false,
-) wraps headless::Button {
+) {
     event activate()
-    row(
-        w: .fit,
-        align_x: .center,
-        align_y: .center,
-        skin: ShowcaseButtonSkin(selected: selected, highlighted: highlighted),
-        a11y_label: label,
+    Button(
+        label: label,
+        size: .Sm,
+        variant: selected ? .Secondary : highlighted ? .Outline : .Ghost,
         selected: selected,
         test_id: test_id,
-    ) as export part trigger: Skin<Paint, Typography> {
-        on press => emit self::activate()
-        text(label, selectable: false)
+    ) {
+        on activate => emit self::activate()
     }
 }
 
@@ -78,35 +52,19 @@ export component ShowcaseBar(view: String) {
             role: .navigation,
             a11y_label: "Registry view",
         ) {
-            ShowcaseButton(
-                test_id: "nav-app",
-                label: "App",
-                selected: view == "app",
-                highlighted: view == "app",
-            ) {
+            ShowcaseButton(test_id: "nav-app", label: "App", selected: view == "app") {
                 on activate => emit change_view("app")
             }
-            ShowcaseButton(
-                test_id: "nav-studio",
-                label: "Studio",
-                selected: view == "studio",
-                highlighted: view == "studio",
-            ) {
+            ShowcaseButton(test_id: "nav-studio", label: "Studio", selected: view == "studio") {
                 on activate => emit change_view("studio")
             }
-            ShowcaseButton(
-                test_id: "nav-dual",
-                label: "Dual",
-                selected: view == "dual",
-                highlighted: view == "dual",
-            ) {
+            ShowcaseButton(test_id: "nav-dual", label: "Dual", selected: view == "dual") {
                 on activate => emit change_view("dual")
             }
             ShowcaseButton(
                 test_id: "nav-catalog",
                 label: "All Stories",
                 selected: view == "catalog" || view == "story",
-                highlighted: view == "catalog" || view == "story",
             ) {
                 on activate => emit change_view("catalog")
             }

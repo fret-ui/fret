@@ -7,6 +7,7 @@ export theme dark for AppTokens {
         placeholder = #8C8C96
         base = #09090B
         raised = #18181B
+        outline = mix_color($AppTokens.surface.raised, $AppTokens.border.input, 0.28)
         elevated = #27272A
         overlay = #18181B
         input = #141416
@@ -36,6 +37,7 @@ export theme dark for AppTokens {
     border {
         subtle = #27272A
         default = #323238
+        outline = $AppTokens.border.input
         input = #3F3F46
         strong = #52525B
         focus = #D4D4D8
@@ -45,6 +47,9 @@ export theme dark for AppTokens {
     focus {
         ring_color = #71717B
         invalid_alpha = 0.40
+    }
+    control {
+        disabled_fill_mix = 0.5
     }
     contrast {
         high = false

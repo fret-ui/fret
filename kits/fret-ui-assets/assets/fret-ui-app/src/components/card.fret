@@ -4,17 +4,16 @@ import { AppTokens } from "../themes/light.fret"
 import { AppTextSkin } from "./button.fret"
 
 export skin PanelSkin {
-    pad: $AppTokens.space.lg
+    pad: 20dp
     gap: $AppTokens.space.md
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
-    radius: $AppTokens.radius.lg
+    radius: $AppTokens.radius.xl
     corner_smoothing: $AppTokens.radius.smoothing
     when !.high_contrast {
         box_shadow: [
-            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
             { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
             { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
         ]

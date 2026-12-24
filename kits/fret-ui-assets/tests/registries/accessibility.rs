@@ -237,8 +237,10 @@ col() {
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.tree.focused(), Some(high));
     assert_eq!(ring_width(&ui, high), 0.0);
+    assert_eq!(ui.tree.style(high).unwrap().background.a, 0.);
+    let indicator = ui.tree.find_by_key(high, "radio_indicator").unwrap();
     assert_eq!(
-        ui.tree.style(high).unwrap().background,
+        ui.tree.style(indicator).unwrap().background,
         ui.tree.style(pressed).unwrap().background
     );
     let _ = ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));

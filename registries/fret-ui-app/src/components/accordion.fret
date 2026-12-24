@@ -13,10 +13,14 @@ skin DisclosureTriggerSkin {
     pad_y: $AppTokens.space.lg
     gap: $AppTokens.space.lg
     radius: $AppTokens.radius.md
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    cursor: .pointer
+    when .high_contrast {
+        when .hover && !.disabled { bg: $AppTokens.surface.hover }
+        when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    }
     when .high_contrast { border: { width: 1px, color: #00000000 } }
     when .disabled {
+        cursor: .auto
         color: $AppTokens.text.disabled;
         when .high_contrast { border_color: $AppTokens.text.disabled; border_style: .dashed }
     }
@@ -65,7 +69,7 @@ export component Accordion<T>(
                             key: "accordion_toggle",
                             w: 100%,
                             skin: DisclosureTriggerSkin,
-                            align_x: .start,
+                            distribute: .space_between,
                             align_y: .center,
                             hit: .opaque,
                             item_key: section.id,
@@ -75,10 +79,15 @@ export component Accordion<T>(
                             text(
                                 section.label,
                                 key: "accordion_title",
-                                w: 1fr,
+                                w: flex_fit(1),
+                                border_bottom: { width: 1px, color: #00000000 },
                                 font_weight: 500,
                                 selectable: false,
-                            ) as export part title: Skin<Paint, Typography>
+                            )
+                                as export part title: Skin<Paint, Typography>
+                                @visual_from(&trigger, .hover, .disabled) {
+                                when .hover && !.disabled { border_color: $AppTokens.text.primary }
+                            }
                             icon(
                                 $Icons.chevron_down,
                                 key: "accordion_glyph",
@@ -136,13 +145,20 @@ export component Collapsible(
             key: "collapsible_toggle",
             w: 100%,
             skin: DisclosureTriggerSkin,
-            align_x: .start,
+            distribute: .space_between,
             align_y: .center,
             hit: .opaque,
             a11y_label: label,
         ) as export part trigger: Skin<Paint, Typography> {
             slot trigger {
-                text(label, w: 1fr, selectable: false)
+                text(
+                    label,
+                    w: flex_fit(1),
+                    selectable: false,
+                    border_bottom: { width: 1px, color: #00000000 },
+                ) @visual_from(&trigger, .hover, .disabled) {
+                    when .hover && !.disabled { border_color: $AppTokens.text.primary }
+                }
                 icon(
                     $Icons.chevron_down,
                     key: "collapsible_mark",

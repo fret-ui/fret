@@ -44,6 +44,7 @@ use fret_render::UiSurface;
 use fret_table::DATA_TABLE_TAG;
 use winit::window::Theme;
 
+mod capture;
 mod collections;
 mod color;
 mod datetime;
@@ -251,11 +252,13 @@ fn palette_panel(ui: &HostedSurface) -> Option<fret_core::NodeId> {
 
 fn mount_showcase(
     id: SurfaceId,
+    theme: GalleryTheme,
     blueprint: UiBlueprint,
     tags: &[CustomTagSpec],
     mounts: &mut BTreeMap<SurfaceId, MountedBlueprint>,
 ) -> Result<GallerySurface> {
     let mut ui = showcase_surface(id);
+    set_str(&mut ui.store, "showcase.theme", theme.name());
     let mount = mount_gallery_blueprint(
         id,
         blueprint,
@@ -1361,6 +1364,7 @@ fn compile_studio_showcase() -> Result<UiBlueprint> {
 }
 
 fn build_showcases(
+    theme: GalleryTheme,
     app_blueprint: UiBlueprint,
     blueprint: UiBlueprint,
 ) -> Result<(Box<GalleryApp>, GallerySurfaces)> {
@@ -1372,10 +1376,12 @@ fn build_showcases(
         (STUDIO_SURFACE, blueprint.clone()),
         (DUAL_SURFACE, blueprint),
     ] {
-        surfaces.push(mount_showcase(id, blueprint, &tags, &mut mounts)?);
+        surfaces.push(mount_showcase(id, theme, blueprint, &tags, &mut mounts)?);
     }
     let surfaces = surfaces.try_into().expect("three showcase surfaces");
-    Ok((gallery_app(mounts, &surfaces)?, surfaces))
+    let mut app = gallery_app(mounts, &surfaces)?;
+    app.theme = theme;
+    Ok((app, surfaces))
 }
 
 fn gallery_app(
@@ -1816,8 +1822,13 @@ struct HeadlessGallery {
 
 impl HeadlessGallery {
     fn new() -> Result<(Self, GallerySurfaces)> {
+        Self::with_theme(GalleryTheme::Dark)
+    }
+
+    fn with_theme(theme: GalleryTheme) -> Result<(Self, GallerySurfaces)> {
         // Keep the headless stack gate on the full cold compile and mount path.
-        let (app, surfaces) = build_showcases(compile_app_showcase()?, compile_studio_showcase()?)?;
+        let (app, surfaces) =
+            build_showcases(theme, compile_app_showcase()?, compile_studio_showcase()?)?;
         let gallery = Self {
             app,
             text_cache: headless_fonts(),
@@ -2094,29 +2105,39 @@ fn step_headless(
     ui: &mut HostedSurface,
     screen: UiSurface,
 ) -> Result<()> {
-    let (mut input, environment) = headless_frame_input(ui.root, screen, gallery.text_scale);
-    // The first frame places overlays. The next advances their motion and dwell together.
     for elapsed in [Duration::ZERO, Duration::from_millis(200)] {
-        let now = gallery.frame_times.entry(id).or_insert_with(Instant::now);
-        *now += elapsed;
-        let now = *now;
-        input.delta_seconds = elapsed.as_secs_f32();
-        prepare_headless_frame(&mut gallery.app, id, ui, input, environment);
-        if ui.store.has_pending_publication(&ui.tree) {
-            let mut response = InputResponse::default();
-            gallery.settle_input(id, ui, None, &mut response);
-            if response.suppressed {
-                return Err("Gallery frame failed to publish pending effects".into());
-            }
-        }
-        ui.step_with_app_at(
-            id,
-            input,
-            now,
-            &mut gallery.text_cache,
-            gallery.app.as_mut(),
-        )?;
+        advance_headless(gallery, id, ui, screen, elapsed)?;
     }
+    Ok(())
+}
+
+fn advance_headless(
+    gallery: &mut HeadlessGallery,
+    id: SurfaceId,
+    ui: &mut HostedSurface,
+    screen: UiSurface,
+    elapsed: Duration,
+) -> Result<()> {
+    let (mut input, environment) = headless_frame_input(ui.root, screen, gallery.text_scale);
+    let now = gallery.frame_times.entry(id).or_insert_with(Instant::now);
+    *now += elapsed;
+    let now = *now;
+    input.delta_seconds = elapsed.as_secs_f32();
+    prepare_headless_frame(&mut gallery.app, id, ui, input, environment);
+    if ui.store.has_pending_publication(&ui.tree) {
+        let mut response = InputResponse::default();
+        gallery.settle_input(id, ui, None, &mut response);
+        if response.suppressed {
+            return Err("Gallery frame failed to publish pending effects".into());
+        }
+    }
+    ui.step_with_app_at(
+        id,
+        input,
+        now,
+        &mut gallery.text_cache,
+        gallery.app.as_mut(),
+    )?;
     Ok(())
 }
 
@@ -2543,6 +2564,10 @@ pub(super) fn run() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
+            "--capture-dir" => {
+                let path = args.next().ok_or("--capture-dir requires a path")?;
+                return capture::run(Path::new(&path));
+            }
             "--dump-dir" => {
                 dump_dir = Some(PathBuf::from(
                     args.next().ok_or("--dump-dir requires a path")?,
@@ -2662,7 +2687,8 @@ fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
     })?;
     let catalog = StoryCatalog::discover()?;
     let blueprints = compile_catalog(&catalog)?;
-    let (mut app, mut surfaces) = build_showcases(app_blueprint, studio_blueprint)?;
+    let (mut app, mut surfaces) =
+        build_showcases(GalleryTheme::Dark, app_blueprint, studio_blueprint)?;
     let mut shells = blueprints.stories.into_iter();
     let stories = mount_stories(
         &mut app,
@@ -3458,14 +3484,14 @@ mod tests {
             assert!(!stage_colors.contains(&stage_color));
             stage_colors.push(stage_color);
 
-            let row_skin = gallery.app.mounts[&app.0]
-                .named_node("collection_row_style")
-                .ok_or("missing collection row style")?;
+            let cell_skin = gallery.app.mounts[&app.0]
+                .named_node("collection_cell_style")
+                .ok_or("missing collection cell style")?;
             let ink = app
                 .1
                 .tree
-                .style(row_skin)
-                .ok_or("missing collection row color")?
+                .style(cell_skin)
+                .ok_or("missing collection cell color")?
                 .text_color;
             assert_eq!(ink.a, 1.0);
             assert!(!collection_inks.contains(&ink));

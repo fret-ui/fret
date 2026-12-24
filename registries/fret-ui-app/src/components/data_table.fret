@@ -34,19 +34,37 @@ export skin TableRowSkin {
     }
     when .selected {
         bg: $AppTokens.accent.selection_subtle
-        box_shadow: { inset: true, spread: 1px, color: $AppTokens.status.info }
+        when .high_contrast {
+            box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong }
+        }
     }
     when .active { border_color: $AppTokens.accent.selection_mark }
 }
 
+skin TableTextSkin {
+    pad_start: $AppTokens.space.md
+    pad_end: $AppTokens.space.md
+    text_style: $AppTokens.font.body
+    line_height: 1.4x
+}
+
+skin TableHeadingSkin {
+    ...TableTextSkin
+    color: $AppTokens.text.secondary
+    font_weight: 500
+    when .high_contrast { color: $AppTokens.text.primary }
+}
+
 export skin TableCellSkin {
     ...FocusOutlineSkin
-    pad_start: $AppTokens.space.sm
-    pad_end: $AppTokens.space.sm
+    ...TableTextSkin
+    font_numeric: .tabular
     color: $AppTokens.text.primary
     when .selected {
         bg: $AppTokens.accent.selection_subtle
-        box_shadow: { inset: true, spread: 1px, color: $AppTokens.status.info }
+        when .high_contrast {
+            box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong }
+        }
     }
     when .hover && !.selected {
         bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.5)
@@ -179,12 +197,12 @@ export component DataTable(
     event sort(column: RowKey)
     let empty_rows: List<DataTableRow> = []
     let is_empty = empty || (adapter == null && rows != null && len(rows ?? empty_rows) == 0)
-    let column_height = max(table_row_extent(row_height), $AppTokens.font.size_md * 1.4)
+    let column_height = max(40dp, table_row_extent(row_height))
     col(
         key: "data_table",
         w: 100%,
         bg: $AppTokens.surface.raised,
-        radius: $AppTokens.radius.lg,
+        radius: $AppTokens.radius.md,
         border: { width: 1px, color: $AppTokens.border.subtle },
         overflow: .clip,
         ...root,
@@ -206,7 +224,8 @@ export component DataTable(
         row(
             key: "data_table_columns",
             w: 100%,
-            bg: $AppTokens.surface.elevated,
+            bg: $AppTokens.surface.raised,
+            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
             align_y: .center,
             role: .row,
         ) as export part columns: Skin<Paint> {
@@ -230,13 +249,10 @@ export component DataTable(
                                     key: column.id,
                                     w: 1fr,
                                     h: 100%,
-                                    pad_start: $AppTokens.space.sm,
-                                    pad_end: $AppTokens.space.sm,
                                     align_x: .center,
                                     align_y: .center,
-                                    skin: FocusOutlineSkin(validates: false),
+                                    skin: [TableHeadingSkin, FocusOutlineSkin(validates: false)],
                                     bg: #00000000,
-                                    color: $AppTokens.text.primary,
                                     border_width: 0px,
                                     item_key: column.id,
                                     role: .columnheader,
@@ -260,11 +276,9 @@ export component DataTable(
                                     key: column.id,
                                     w: 1fr,
                                     h: 100%,
-                                    pad_start: $AppTokens.space.sm,
-                                    pad_end: $AppTokens.space.sm,
-                                    color: $AppTokens.text.primary,
                                     item_key: column.id,
                                     role: .columnheader,
+                                    skin: TableHeadingSkin,
                                     aria_sort: active_sort == .Ascending ? .ascending : .descending,
                                     a11y_label: column.label,
                                 ) as export part column: Skin<Paint, Typography> {
@@ -275,10 +289,7 @@ export component DataTable(
                                     column.label,
                                     key: column.id,
                                     w: 1fr,
-                                    skin: TableCellSkin,
-                                    font_size: $AppTokens.font.size_md,
-                                    line_height: 1.4x,
-                                    font_weight: 500,
+                                    skin: TableHeadingSkin,
                                     item_key: column.id,
                                     role: .columnheader,
                                     a11y_label: column.label,
@@ -287,15 +298,31 @@ export component DataTable(
                                 ) as export part column: Skin<Paint, Typography>
                             }
                             if rows == null {
-                                frame(
+                                frame &resize_divider(
                                     key: "data_table_resize",
+                                    align_x: .center,
+                                    align_y: .center,
+                                    bg: #00000000,
                                     w: 8dp,
                                     h: 100%,
                                     cursor: .col_resize,
                                     hit: .opaque,
                                     item_key: column.id,
                                 ) as export part resize_divider: Skin<Paint> {
-                                    when .hover || .pressed { bg: $AppTokens.border.strong }
+                                    frame(
+                                        key: "data_table_resize_indicator",
+                                        w: 2dp,
+                                        h: 16dp,
+                                        radius: $AppTokens.radius.grip,
+                                        bg: #00000000,
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    ) @visual_from(&resize_divider, .hover, .pressed) {
+                                        when .hover || .high_contrast {
+                                            bg: $AppTokens.border.strong
+                                        }
+                                        when .pressed { bg: $AppTokens.accent.primary }
+                                    }
                                 }
                             }
                         }

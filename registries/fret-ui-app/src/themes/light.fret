@@ -33,6 +33,7 @@ export tokens AppTokens as app {
         placeholder: Color = #D4D4D8
         base: Color = #FFFFFF
         raised: Color = #FFFFFF
+        outline: Color = $app.surface.raised
         elevated: Color = #F4F4F5
         overlay: Color = #FFFFFF
         input: Color = #FFFFFF
@@ -74,6 +75,7 @@ export tokens AppTokens as app {
     border {
         subtle: Color = #E4E4E7
         default: Color = #E4E4E7
+        outline: Color = $app.border.default
         input: Color = #E4E4E7
         strong: Color = #71717A
         focus: Color = #52525B
@@ -159,6 +161,7 @@ export tokens AppTokens as app {
     radius {
         smoothing: Ratio = $app.radius.md == 0dp ? 0.0 : 0.6
         badge_marker: Length = 3dp
+        grip: Length = 1dp
         reveal: Length = $app.radius.md == 0dp ? 0dp : 5dp
         slider_thumb: Length = 8dp
         xs: Length = 4dp

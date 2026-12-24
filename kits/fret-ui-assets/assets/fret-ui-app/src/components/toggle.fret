@@ -45,6 +45,7 @@ skin ToggleSkin(invalid: Bool = false) {
     when .hover && !.disabled && !.checked { bg: $AppTokens.surface.hover }
     when .checked {
         bg: $AppTokens.surface.elevated
+        when !.hover { @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear) }
         when .hover && !.disabled {
             bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.4)
         }

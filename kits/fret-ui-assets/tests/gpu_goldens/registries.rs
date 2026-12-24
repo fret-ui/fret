@@ -560,6 +560,7 @@ export component Scene() {{
             ("actions-forms", "ContactActions", "button"),
             ("choices-nav-overlays", "ContactChoices", "switch"),
             ("display-datetime", "ContactDisplay", "accordion_toggle"),
+            ("table", "ContactTable", "data_table_resize"),
         ] {
             let mut columns = Vec::new();
             for (index, state) in [
@@ -575,7 +576,12 @@ export component Scene() {{
             .enumerate()
             {
                 let stress = index == 6;
-                let size = if stress { [372, 1580] } else { [428, 1580] };
+                let height = if component == "ContactTable" {
+                    440
+                } else {
+                    1580
+                };
+                let size = if stress { [372, height] } else { [428, height] };
                 let body = format!(
                     "{component}(active: {}, invalid: {}, disabled: {})",
                     index == 3,
@@ -610,7 +616,7 @@ export component Scene() {{
             }
             let mut sheet = join_frames(&columns, true);
             if component == "ContactChoices" {
-                for row in overlays.chunks_exact(5) {
+                for row in overlays.as_chunks::<5>().0 {
                     let mut panels = Vec::new();
                     for &body in row {
                         let size = [588, 460];

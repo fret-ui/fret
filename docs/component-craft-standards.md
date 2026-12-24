@@ -208,6 +208,8 @@ The commits and diagnostic IDs identify the checks used during those audits.
 
 ## 5. Dogfooding-Driven DSL Lint & Preview Oracle Candidate Ledger
 
+- **First paint and hosted tables**. Test checked controls at zero elapsed time with motion enabled. Compare the exposed track and thumb pixels as well as the projected state. A settled frame or reduced motion can hide a transition from the unchecked fill. Compare header and cell content origins in both authored and pooled rows. Hover the real resize target and measure its painted child separately from the transparent hit area. The App craft oracle and Gallery capture tests cover these cases.
+
 Record the smallest reproduction with its source, viewport, scale, theme,
 input trace, expected result, and suggested correction. The compiler rules
 below run through `fret-compiler` and manifest `[lints]`. Existing preview

@@ -19,11 +19,13 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false, coarse: Bool = fal
     text_style: $AppTokens.font.body
     line_height: 1.4x
     color: $AppTokens.text.primary
-    cursor: .default
+    cursor: .pointer
     when coarse { h: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
     ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .high_contrast {
+        when .hover && !.disabled { bg: $AppTokens.surface.hover }
+        when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
     ...FocusSkin(invalid: invalid)
 }

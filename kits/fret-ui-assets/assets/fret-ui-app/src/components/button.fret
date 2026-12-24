@@ -175,7 +175,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     ...RaisedControlSkin(enabled: variant == .Outline)
     corner_smoothing: $AppTokens.radius.smoothing
     bg: $AppTokens.surface.raised
-    color: button_ink(variant, false)
+    color: button_ink(variant)
     border: { width: 1px, color: $AppTokens.border.default }
     when variant == .Solid {
         bg: $AppTokens.accent.primary
@@ -187,8 +187,8 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     }
     when variant == .Outline {
-        bg: $AppTokens.surface.raised
-        border_color: $AppTokens.border.default
+        bg: $AppTokens.surface.outline
+        border_color: $AppTokens.border.outline
         bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     }
     when variant == .Ghost { bg: #00000000; border_color: #00000000 }
@@ -223,20 +223,33 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         }
     }
     when .disabled {
-        bg: mix_color(
-            $AppTokens.surface.raised,
-            $AppTokens.text.primary,
-            $AppTokens.control.disabled_fill_mix,
-        )
-        border_color: $AppTokens.border.default
+        // Precompose the fade per paint. A group opacity layer both costs a pass
+        // and washes light-theme captions below 3:1 in linear light.
         cursor: .auto
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
-        when variant == .Solid && !.high_contrast {
-            bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.pressed, 0.5)
+        @transition(prop: .border_color, duration: motion_instant, curve: .linear)
+        when variant == .Solid {
+            bg: mix_color(
+                $AppTokens.accent.primary,
+                $AppTokens.surface.raised,
+                $AppTokens.control.disabled_fill_mix,
+            )
+            border_color: #00000000
         }
-        when variant == .Secondary || variant == .Outline { bg: $AppTokens.surface.elevated }
-        when variant == .Ghost { bg: #00000000; border_color: #00000000 }
+        when variant == .Secondary {
+            bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.raised, 0.5)
+            border_color: mix_color($AppTokens.border.subtle, $AppTokens.surface.raised, 0.5)
+        }
+        when variant == .Outline {
+            bg: mix_color($AppTokens.surface.outline, $AppTokens.surface.raised, 0.5)
+            border_color: mix_color($AppTokens.border.outline, $AppTokens.surface.raised, 0.5)
+        }
+        when variant == .Destructive || variant == .DestructiveSolid {
+            bg: mix_color($AppTokens.status.danger_solid, $AppTokens.surface.raised, 0.12)
+            border_color: #00000000
+        }
         when .high_contrast {
+            when variant != .Ghost { bg: $AppTokens.surface.raised }
             opacity: 1.0
             border_style: .dashed
             border_color: $AppTokens.text.primary
@@ -336,16 +349,8 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
 
 keyframes rotate_loading { from { rotate: 0deg } to { rotate: 360deg } }
 
-fn button_ink(variant: ButtonVariant, disabled: Bool) -> Color {
-    disabled ? match variant {
-        .Solid => $AppTokens.contrast.high ? $AppTokens.text.primary : $AppTokens.text.secondary,
-        .Secondary | .Outline | .Ghost => mix_color(
-            $AppTokens.text.secondary,
-            $AppTokens.text.disabled,
-            0.72,
-        ),
-        _ => $AppTokens.text.primary,
-    } : match variant {
+fn button_ink(variant: ButtonVariant) -> Color {
+    match variant {
         .Solid => $AppTokens.text.on_accent,
         .Destructive | .DestructiveSolid => $AppTokens.status.danger_on_solid,
         _ => $AppTokens.text.primary,
@@ -353,8 +358,13 @@ fn button_ink(variant: ButtonVariant, disabled: Bool) -> Color {
 }
 
 export(package) skin ButtonInkSkin(variant: ButtonVariant = .Solid) {
-    color: button_ink(variant, false)
-    when .disabled { color: button_ink(variant, true) }
+    color: button_ink(variant)
+    when .disabled {
+        when variant == .Secondary || variant == .Outline || variant == .Ghost {
+            color: mix_color($AppTokens.text.secondary, $AppTokens.text.disabled, 0.72)
+        }
+        when .high_contrast { color: $AppTokens.text.primary }
+    }
 }
 
 component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant: ButtonVariant) {
@@ -721,7 +731,7 @@ export component IconButton(
         disabled: disabled,
         icon_tier: size,
         pad: 0dp,
-        color: button_ink(variant, disabled),
+        color: button_ink(variant),
         ...root,
     ) as export part trigger = trigger: Skin<Paint, Typography> {
         on activate => emit self::activate()
@@ -729,7 +739,7 @@ export component IconButton(
             Icon(
                 glyph: icon,
                 size: icon_size ?? (size == .Xs ? 12dp : 16dp),
-                color: button_ink(variant, disabled),
+                color: button_ink(variant),
                 a11y: .decorative,
             )
         }
