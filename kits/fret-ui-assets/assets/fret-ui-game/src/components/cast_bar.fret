@@ -3,7 +3,7 @@ import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
-import { HudFill, HudLabel, HudPanelSkin } from "./primitives.fret"
+import { HudFill, HudLabel, HudPanelSkin, HudSymbols } from "./primitives.fret"
 
 export struct CastTick {
     id: RowKey
@@ -43,24 +43,46 @@ export component CastBar(
         .Completed => $GameTokens.resource.health,
     }
     let remaining = f"{max(0.0, remaining_seconds):.1} {seconds_unit}"
-    col &cast(
+    // On short screens the track shares the line with the timer to leave the reticle clear.
+    let inline_track = compact && 100vh < 20rem
+    flow &cast(
         skin: HudPanelSkin,
+        dir: inline_track ? .row : .col,
+        wrap: false,
+        align_y: .center,
+        border_width: inline_track ? 0px : $GameTokens.outline_width,
         w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
-        pad_y: compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
-        gap: compact ? 2dp : $GameTokens.space_sm * $GameViewportTokens.scale,
+        pad_y: inline_track ? 0dp : compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
+        gap: inline_track ? $GameTokens.space_sm : compact ? 2dp : $GameTokens.space_sm * $GameViewportTokens.scale,
         hit: .none,
         role: casting ? .progressbar : .group,
         a11y_label: casting ? f"{spell}, {state_label}, {remaining}" : f"{spell}, {state_label}",
         aria_valuenow: casting ? fraction * 100.0 : null,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
-        row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_sm) {
+        row(
+            w: inline_track ? clamp(0dp, 1.25fr, .unbounded) : 100%,
+            align_x: .space_between,
+            align_y: .baseline,
+            gap: $GameTokens.space_sm,
+        ) {
+            if !compact {
+                slot icon {
+                    text(
+                        casting ? "◆" : status == .Completed ? "✓" : "×",
+                        font_family: $HudSymbols.font,
+                        color: ink,
+                        selectable: false,
+                        a11y: .decorative,
+                    )
+                }
+            }
             if compact {
                 text(
                     spell,
                     w: 1fr,
-                    font_size: $GameTokens.label_size,
-                    line_height: 1.2x,
+                    font_size: inline_track ? $GameTokens.font_size.radial_value : $GameTokens.label_size,
+                    line_height: inline_track ? 1.0x : 1.2x,
                     truncate: true,
                     font_weight: 700,
                     selectable: false,
@@ -69,22 +91,22 @@ export component CastBar(
                     casting ? remaining : state_label,
                     direction: casting || !$view.is_rtl ? .ltr : .rtl,
                     aria_live: casting ? .off : .polite,
-                    font_size: $GameTokens.label_size,
-                    line_height: 1.2x,
+                    font_size: inline_track ? $GameTokens.font_size.radial_value : $GameTokens.label_size,
+                    line_height: inline_track ? 1.0x : 1.2x,
                     color: ink,
                     font_numeric: .tabular,
                     truncate: true,
                     selectable: false,
                 )
             } else {
-                HudLabel(label: spell, w: 1fr, font_weight: 700)
+                HudLabel(label: spell, w: clamp(0dp, 1fr, .unbounded), font_weight: 700)
                 if casting {
                     HudLabel(label: remaining, direction: .ltr, font_numeric: .tabular)
                 }
             }
         }
         stack &track(
-            w: .fill,
+            w: inline_track ? 1fr : 100%,
             h: compact ? 4dp : 10dp * $GameViewportTokens.scale,
             bg: $GameTokens.track,
             outline: { width: 1px, color: $GameTokens.outline, offset: 0px },

@@ -12,30 +12,30 @@ export tokens GameTokens as hud {
         fast: Duration = 80ms
         normal: Duration = 120ms
     }
-    panel: Color = #0B1420F5
-    band: Color = #172735
-    local_row: Color = #193748
-    track: Color = #293948
-    curtain: Color = #060B12
-    ink: Color = #F5FAFF
-    muted: Color = #C5D3DE
-    scrim: Color = #040A129E
-    outline: Color = #9DB3C5
-    hover_outline: Color = #7196AE
-    pressed_fill: Color = #324557
-    accent: Color = #ADE8D9
-    focus_fill: Color = #ADE8D91C
-    damage_ghost: Color = #E5664C
-    halo: Color = #02050DEC
+    panel: Color = #0C0D10E0
+    band: Color = #14161BE8
+    local_row: Color = #20232B
+    track: Color = #252830
+    curtain: Color = #08090C
+    ink: Color = #F4F4F5
+    muted: Color = #B4B8C0
+    scrim: Color = #050609B8
+    outline: Color = #3F434D
+    hover_outline: Color = #C6CBD3
+    pressed_fill: Color = #383C45
+    accent: Color = #FFE6AE
+    focus_fill: Color = #FFE6AE1C
+    damage_ghost: Color = #CF4D34
+    halo: Color = #050609F0
     outline_width: Length = 1px
-    radius: Length = 8dp
+    radius: Length = 4dp
     radius_smoothing: Ratio = $hud.radius == 0dp ? 0.0 : 0.6
     marker_radius: Length = 3dp
     round_radius: Length = $hud.radius == 0dp ? 0dp : 999dp
-    halo_blur: Length = 8dp
+    halo_blur: Length = 2dp
     focus_width: Length = 2px
     high_contrast: Bool = false
-    disabled_opacity: Ratio = 0.65
+    disabled_opacity: Ratio = 1.0
     font: String = "Inter, Noto Sans, system-ui, sans-serif"
     label_size: Length = 0.875rem
     title_size: Length = 1.25rem
@@ -81,10 +81,10 @@ export tokens GameTokens as hud {
         legendary: Color = #FFE886 // 0.93, -0.015, 0.121
     }
     resource {
-        health: Color = #74DE99
-        shield: Color = #AACEF8
+        health: Color = #82F1AC
+        shield: Color = #A7DEFF
         stamina: Color = #D7EF77
-        mana: Color = #E3B1F8
+        mana: Color = #DBBEFF
     }
     signal {
         danger: Color = $hud.faction.enemy
@@ -93,4 +93,10 @@ export tokens GameTokens as hud {
     line_height: RatioScale = 1.4x
     label: TextStyle = { font_size: $hud.label_size, line_height: $hud.line_height }
     title: TextStyle = { font_size: $hud.title_size, line_height: $hud.line_height }
+}
+
+// In linear light a white scene leaks through even a 90% scrim. Protect type
+// locally while keeping the lighter panel and band available for the bezel.
+export(package) fn hud_backing(surface: Color) -> Color {
+    $GameTokens.high_contrast ? surface : with_alpha(surface, 0.98)
 }

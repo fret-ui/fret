@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
@@ -10,7 +10,7 @@ import {
     slot_activation_with_labels,
 } from "./slot_activation.fret"
 
-import { HudActionSkin, HudProgress } from "./primitives.fret"
+import { HudActionSkin, HudProgress, HudSymbols } from "./primitives.fret"
 
 export enum InventoryRarity { Common, Uncommon, Rare, Epic, Legendary }
 
@@ -24,34 +24,13 @@ fn rarity_ink(rarity: InventoryRarity) -> Color {
     }
 }
 
-skin InventorySlotSkin(rarity: InventoryRarity = .Common, inline_details: Bool = false) {
+skin InventorySlotSkin(inline_details: Bool = false) {
     ...HudActionSkin
-    let ink = rarity_ink(rarity)
-    h: max(
-        ((inline_details ? 6.5rem : 5rem) + 40dp) * $GameViewportTokens.scale,
-        92dp * $GameViewportTokens.scale,
-    )
+    h: (inline_details ? 6.5rem + 48dp : 5rem + 44dp) * $GameViewportTokens.scale
     pad: $GameTokens.space_sm * $GameViewportTokens.scale
     gap: $GameTokens.space_xs * $GameViewportTokens.scale
-    bg: $GameTokens.panel
-    border_color: ink
-    border_gradient: linear_gradient(
-        135deg,
-        [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
-    )
+    bg: hud_backing($GameTokens.panel)
     radius: $GameTokens.radius
-    when .hover && !.selected && !.disabled {
-        border_gradient: null
-        when !.high_contrast && !.focus_visible {
-            outline: { width: 1px, color: $GameTokens.ink, offset: 0px }
-        }
-    }
-    when .selected && !.pressed {
-        bg: $GameTokens.local_row
-        border_color: $GameTokens.accent
-        border_gradient: linear_gradient(135deg, [(ink, 0%), ($GameTokens.accent, 100%)])
-    }
-    when .high_contrast { border_gradient: null }
 }
 
 export struct InventorySlot {
@@ -144,8 +123,8 @@ export component InventorySlotCard(
         args: { count: quantity },
     ) : null
     col &trigger(
-        skin: InventorySlotSkin(rarity: rarity, inline_details: details != ""),
-        w: clamp(56dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
+        skin: InventorySlotSkin(inline_details: details != ""),
+        w: clamp(0dp, max(152dp, 9rem) * $GameViewportTokens.scale, 100%),
         align_y: details == "" ? .center : .start,
         selected: selected,
         disabled: !activation.enabled,
@@ -156,6 +135,15 @@ export component InventorySlotCard(
     ) as export part root: Skin<Paint, Typography, Motion> {
         on press => emit self::activate()
         stack(w: 100%, h: 100%, hit: .none) {
+            // Rarity lives inside the content box. The outer edge belongs to interaction.
+            frame(
+                key: "rarity-strip",
+                w: .fill,
+                h: 2dp,
+                anchor: .bottom,
+                bg: ink,
+                a11y: .decorative,
+            )
             slot face(
                 item: {
                     id: id,
@@ -167,24 +155,37 @@ export component InventorySlotCard(
                 activation: activation,
                 selected: selected,
             ) {
-                col(w: .fill, h: .fill, gap: $GameTokens.space_xs, align_y: .space_between) {
+                col(
+                    w: .fill,
+                    h: .fill,
+                    gap: $GameTokens.space_xs,
+                    pad_bottom: 6dp,
+                    align_y: .space_between,
+                ) {
                     slot content(id: id, label: label) {
                         if let picture = icon_ready ? icon : null {
                             image(
                                 picture,
                                 key: "slot-art",
                                 w: .fill,
-                                h: 2.5rem,
+                                h: 2.5rem * $GameViewportTokens.scale,
                                 fit: .contain,
                                 a11y: .decorative,
                                 hit: .none,
                             ) as export part art: Skin<Paint>
                         } else {
-                            frame(w: .fill, h: 2.5rem, align_y: .center) {
+                            frame(
+                                w: .fill,
+                                h: (show_rarity ? 2.5rem : 3.75rem) * $GameViewportTokens.scale,
+                                align_y: .center,
+                            ) {
                                 text(
                                     label,
                                     key: "slot-label",
                                     w: .fill,
+                                    max_lines: show_rarity ? 2 : 3,
+                                    line_height: 1.2x,
+                                    overflow_wrap: .anywhere,
                                     truncate: true,
                                     font_weight: 600,
                                     selectable: false,
@@ -193,9 +194,11 @@ export component InventorySlotCard(
                         }
                     }
                     if show_rarity {
-                        frame(w: .fill, h: 1.25rem, align_y: .center) {
+                        frame(w: .fill, h: 1.25rem * $GameViewportTokens.scale, align_y: .center) {
                             text(
                                 rarity_text,
+                                key: "slot-rarity",
+                                font_family: $HudSymbols.font,
                                 w: .fill,
                                 truncate: true,
                                 color: activation.enabled ? ink : $GameTokens.muted,
@@ -216,7 +219,13 @@ export component InventorySlotCard(
                             ) as export part details: Skin<Paint, Typography>
                         }
                     }
-                    row(w: .fill, h: 1.25rem, align_x: .space_between, align_y: .center) {
+                    row(
+                        w: .fill,
+                        h: 1.25rem * $GameViewportTokens.scale,
+                        align_x: .space_between,
+                        gap: $GameTokens.space_xs,
+                        align_y: .center,
+                    ) {
                         if quantity > 1 {
                             text(
                                 f"×{quantity}",
@@ -229,7 +238,8 @@ export component InventorySlotCard(
                         }
                         text(
                             activation.badge,
-                            w: .fill,
+                            w: 1fr,
+                            text_align: .end,
                             truncate: true,
                             color: activation.enabled ? activation_ink(activation.reason) : mix_color(
                                 activation_ink(activation.reason),

@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
@@ -47,8 +47,9 @@ export component ToastQueue(
                 w: .fill,
                 gap: $GameTokens.space_xs,
                 pad: $GameTokens.space_sm * $GameViewportTokens.scale,
-                bg: $GameTokens.panel,
-                border: { width: $GameTokens.outline_width, color: ink },
+                bg: hud_backing($GameTokens.panel),
+                border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
+                border_start_color: ink,
                 border_start_width: 3dp,
                 radius: $GameTokens.radius,
                 role: .listitem,

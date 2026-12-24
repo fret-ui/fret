@@ -1,7 +1,12 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
+
+// Keep geometric cues available even when the display face lacks these glyphs.
+export(package) tokens HudSymbols {
+    font: String = "Inter, Noto Sans, system-ui, sans-serif"
+}
 
 export skin HudTypography {
     color: $GameTokens.ink
@@ -14,7 +19,7 @@ export skin HudPanelSkin {
     ...HudTypography
     pad: $GameTokens.space_md * $GameViewportTokens.scale
     gap: $GameTokens.space_sm * $GameViewportTokens.scale
-    bg: $GameTokens.panel
+    bg: hud_backing($GameTokens.panel)
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius
     corner_smoothing: $GameTokens.radius_smoothing
@@ -23,7 +28,7 @@ export skin HudPanelSkin {
 export skin HudReadoutSkin(backing: Bool = true) {
     ...HudTypography
     when backing {
-        bg: $GameTokens.panel
+        bg: hud_backing($GameTokens.panel)
         radius: $GameTokens.radius
         corner_smoothing: $GameTokens.radius_smoothing
         pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
@@ -45,7 +50,7 @@ export skin HudActionSurfaceSkin {
     align_y: .center
     pad_x: $GameTokens.space_sm * $GameViewportTokens.scale
     pad_y: $GameTokens.space_xs * $GameViewportTokens.scale
-    bg: $GameTokens.band
+    bg: hud_backing($GameTokens.band)
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
     corner_smoothing: $GameTokens.radius_smoothing
@@ -53,12 +58,11 @@ export skin HudActionSurfaceSkin {
     @transition(prop: .bg, duration: $GameTokens.motion.fast, curve: .ease_out)
     @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
     when .hover && !.selected && !.disabled {
-        border_color: $GameTokens.ink
-        when .high_contrast { border_color: $GameTokens.hover_outline }
+        border_color: $GameTokens.hover_outline
+        when !.pressed { bg: $GameTokens.local_row }
     }
     when .pressed && !.disabled {
-        bg: $GameTokens.track
-        when .high_contrast { bg: $GameTokens.pressed_fill }
+        bg: $GameTokens.pressed_fill
         @transition(prop: .bg, duration: $GameTokens.motion.instant, curve: .linear)
     }
     when .disabled {
@@ -74,7 +78,10 @@ export skin HudActionSurfaceSkin {
 
 export skin HudActionSkin {
     ...HudActionSurfaceSkin
-    when .selected { border_color: $GameTokens.accent }
+    when .selected {
+        border_color: $GameTokens.accent
+        when !.pressed { bg: $GameTokens.local_row }
+    }
 }
 
 export component HudButton(
@@ -119,6 +126,11 @@ export component HudLabel(
     text(
         label,
         w: heading ? .fill : clamp(0dp, .fit, size * max(1, budget) * 0.65),
+        font_family: $GameTokens.font,
+        text_outline: {
+            width: $GameTokens.high_contrast || $GameTokens.halo_blur == 0dp ? 0px : 0.5px,
+            color: $GameTokens.halo,
+        },
         font_size: size,
         font_weight: heading ? 700 : 500,
         truncate: !heading,
@@ -148,6 +160,17 @@ export component HudProgress(
         ...root,
     ) as export part track: Skin<Paint> {
         HudFill(fraction: fraction, ink: ink) as export part fill_ink = ink: Skin<Paint>
+        // Keep the fill transform exact for controlled holds. A retained leading
+        // pixel makes even subpixel progress visible without measuring the track.
+        frame(
+            w: 1px,
+            h: .fill,
+            anchor: .top_start,
+            bg: ink,
+            opacity: fraction > 0.0 ? 1.0 : 0.0,
+            hit: .none,
+            a11y: .decorative,
+        )
     }
 }
 

@@ -11,14 +11,19 @@ export component SubtitleOverlay(
     label: String = t("fret-ui-game-subtitles"),
     reduced_transparency: Bool = $env.prefers_reduced_transparency,
     compact: Bool = false,
+    scrim_opacity: Number = 0.98,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col &subtitles(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 640dp * $GameViewportTokens.scale),
         gap: 2dp * $GameViewportTokens.scale,
-        bg: reduced_transparency ? $GameTokens.curtain : $GameTokens.panel,
-        pad_y: compact ? 3dp : $GameTokens.space_md * $GameViewportTokens.scale,
+        bg: reduced_transparency || $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : with_alpha(
+            $GameTokens.panel,
+            clamp(0.0, scrim_opacity, 1.0),
+        ),
+        pad_y: compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
+        border_width: compact && !$GameTokens.high_contrast ? 0px : $GameTokens.outline_width,
         display: caption == "" ? .none : .auto,
         hit: .none,
         role: .group,
@@ -33,6 +38,7 @@ export component SubtitleOverlay(
         }
         text(
             caption,
+            text_outline: { width: $GameTokens.high_contrast ? 0px : 1px, color: $GameTokens.halo },
             aria_live: .polite,
             w: .fill,
             font_size: compact ? $GameTokens.font_size.subtitle : $GameTokens.title_size * $GameViewportTokens.scale,

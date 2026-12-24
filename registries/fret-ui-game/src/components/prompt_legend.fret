@@ -116,7 +116,13 @@ export component PromptLegend(
             } else {
                 let glyph = prompt_glyph(device, prompt.keyboard, prompt.gamepad)
                 if glyph != "" {
-                    ActionPromptChip(glyph: glyph, action_label: prompt.action_label)
+                    ActionPromptChip(
+                        glyph: glyph,
+                        action_label: prompt.action_label,
+                        face_button: device != .Keyboard && (
+                            prompt.gamepad == "A" || prompt.gamepad == "B" || prompt.gamepad == "X" || prompt.gamepad == "Y"
+                        ),
+                    )
                 }
             }
         }

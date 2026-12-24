@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
@@ -45,11 +45,12 @@ export component TurnTimeline(
                 w: clamp(106dp * $GameViewportTokens.scale, .fit, .unbounded),
                 pad: $GameTokens.space_sm * $GameViewportTokens.scale,
                 gap: $GameTokens.space_xs,
-                bg: current ? $GameTokens.local_row : $GameTokens.panel,
+                bg: current ? $GameTokens.local_row : hud_backing($GameTokens.panel),
                 border: {
                     width: $GameTokens.outline_width,
                     color: current ? $GameTokens.accent : ink,
                 },
+                border_top_width: current ? 3dp : $GameTokens.outline_width,
                 radius: $GameTokens.radius,
                 role: .listitem,
                 aria_current: current,

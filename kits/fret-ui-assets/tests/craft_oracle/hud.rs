@@ -847,7 +847,10 @@ export component Scene() {
     let y = (track.y + track.height / 2.0) as u32;
     let magenta = Some([255, 0, 255, 255]);
     assert_eq!(image.pixel(x, y), magenta);
-    assert_ne!(image.pixel(x, (track.y + track.height).ceil() as u32 + 2), magenta);
+    assert_ne!(
+        image.pixel(x, (track.y + track.height).ceil() as u32 + 2),
+        magenta
+    );
 }
 
 #[test]
@@ -2214,15 +2217,22 @@ export component Scene() {
 }"#;
     let mut store = DataStore::new();
     let paths = ResourceBarPaths::bind_with_damage(&mut store, "health").unwrap();
-    let mut bar = ResourceBar::new(1.0, 0.25, TrailDecay::Linear { units_per_second: 2.0 });
+    let mut bar = ResourceBar::new(
+        1.0,
+        0.25,
+        TrailDecay::Linear {
+            units_per_second: 2.0,
+        },
+    );
     bar.set_hit_flash_duration(0.2);
     paths.publish(&mut store, bar.project());
 
-    let mut ui = SceneBuilder::new(source, [280, 120])
-        .store(store)
-        .mount();
+    let mut ui = SceneBuilder::new(source, [280, 120]).store(store).mount();
     assert_eq!(
-        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        ui.tree
+            .text_content(keyed(&ui, "damage-probe"))
+            .unwrap()
+            .as_str(),
         "flash=0.00 settled"
     );
 
@@ -2230,7 +2240,10 @@ export component Scene() {
     assert!(paths.publish(&mut ui.store, bar.project()));
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(
-        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        ui.tree
+            .text_content(keyed(&ui, "damage-probe"))
+            .unwrap()
+            .as_str(),
         "flash=1.00 after=0.60 before=1.00"
     );
 
@@ -2239,7 +2252,10 @@ export component Scene() {
     assert!(paths.publish(&mut ui.store, bar.project()));
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(
-        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        ui.tree
+            .text_content(keyed(&ui, "damage-probe"))
+            .unwrap()
+            .as_str(),
         "flash=1.00 after=0.30 before=1.00"
     );
 
@@ -2248,7 +2264,306 @@ export component Scene() {
     assert!(paths.publish(&mut ui.store, bar.project()));
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(
-        ui.tree.text_content(keyed(&ui, "damage-probe")).unwrap().as_str(),
+        ui.tree
+            .text_content(keyed(&ui, "damage-probe"))
+            .unwrap()
+            .as_str(),
         "flash=0.00 settled"
     );
+}
+
+#[test]
+fn hud_progress_keeps_subpixel_ink_at_the_logical_start() {
+    const SOURCE: &str = r##"@fret(1)
+import { HudProgress } from "@fret_ui/game"
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 4dp, gap: 4dp) {
+        HudProgress(label: "Empty", progress: 0.0, ink: #FF00FF)
+        HudProgress(label: "Started", progress: 0.0001, ink: #FF00FF)
+    }
+}"##;
+    let module = craft_harness::compile_scene(SOURCE, "subpixel progress");
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let ui = SceneBuilder::from_compiled(Arc::clone(&module), [108, 20])
+            .direction(direction)
+            .mount();
+        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        let ink = Some([255, 0, 255, 255]);
+        let start = if direction == Direction::Ltr { 4 } else { 103 };
+        for x in 4..104 {
+            assert_ne!(image.pixel(x, 6), ink);
+            assert_eq!(image.pixel(x, 14) == ink, x == start, "{direction:?} {x}");
+        }
+    }
+}
+
+#[test]
+fn hud_chrome_and_readouts_contrast_over_snow_and_interiors() {
+    use craft_harness::color_contrast;
+    use fret_render::Color;
+    let assert_color = |actual: Color, hex: &str| {
+        let expected = Color::from_hex(hex).unwrap();
+        for (a, b) in actual.to_array().into_iter().zip(expected.to_array()) {
+            assert!((a - b).abs() < 1e-6, "{actual:?} expected {hex}");
+        }
+    };
+    const SOURCE: &str = r##"@fret(1)
+import { GameTokens, VitalBar, hud_high_contrast, hud_parchment_rpg } from "@fret_ui/game"
+export component Scene() {
+    col(w: 100vw, h: 100vh, bg: BACKDROP, pad: 8dp) @theme(apply: PALETTE) {
+        VitalBar(key: "bar", label: "Health", current: 0.52, ghost: 0.72, shield: 0.24,
+            readout: "52 / 100", w: .fill)
+        row {
+            frame(key: "panel", size: 8dp, bg: $GameTokens.panel)
+            frame(key: "band", size: 8dp, bg: $GameTokens.band)
+            frame(key: "ink", size: 8dp, bg: $GameTokens.ink)
+            frame(key: "edge", size: 8dp, bg: $GameTokens.outline)
+            frame(key: "hover", size: 8dp, bg: $GameTokens.hover_outline)
+            frame(key: "divider", size: 8dp, bg: $GameTokens.curtain)
+        }
+    }
+}"##;
+    for (theme, minimum) in [
+        ("GameTokens", 10.),
+        ("hud_high_contrast", 7.),
+        ("hud_parchment_rpg", 10.),
+    ] {
+        for backdrop in ["#FFFFFF", "#000000"] {
+            let source = SOURCE
+                .replace("BACKDROP", backdrop)
+                .replace("PALETTE", theme);
+            let ui = SceneBuilder::new(&source, [296, 100]).mount();
+            let bg = |node| ui.tree.style(node).unwrap().background;
+            let token = |key| bg(keyed(&ui, key));
+            match theme {
+                "GameTokens" => {
+                    for (name, hex) in [
+                        ("panel", "#0C0D10E0"),
+                        ("band", "#14161BE8"),
+                        ("ink", "#F4F4F5"),
+                        ("edge", "#3F434D"),
+                    ] {
+                        assert_color(token(name), hex);
+                    }
+                }
+                "hud_high_contrast" => {
+                    assert_eq!(token("bar").a, 1.);
+                    assert!(color_contrast(token("edge"), token("hover")) >= 3.);
+                }
+                _ => {
+                    assert_color(token("ink"), "#241710");
+                    assert!(token("bar").r > token("bar").b);
+                }
+            }
+            let bar = keyed(&ui, "bar");
+            let track = ui.tree.children(ui.tree.children(bar)[1])[0];
+            let layers = ui.tree.children(track);
+            for &layer in layers {
+                for surface in [bg(track), token("divider")] {
+                    assert!(
+                        color_contrast(bg(layer), surface) >= 3.,
+                        "{theme} {layer:?} {surface:?}"
+                    );
+                }
+            }
+            let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+            let rect = required_bounds(&ui, required_text(&ui, "Health"));
+            let surface =
+                pixel_luminance(image.pixel(12, (rect.y + rect.height / 2.) as u32).unwrap());
+            let mut best = 0.0_f32;
+            for y in rect.y.ceil() as u32..(rect.y + rect.height).floor() as u32 {
+                for x in rect.x.ceil() as u32..(rect.x + rect.width).floor() as u32 {
+                    best = best.max(contrast_ratio(
+                        surface,
+                        pixel_luminance(image.pixel(x, y).unwrap()),
+                    ));
+                }
+            }
+            assert!(best >= minimum, "{theme} {backdrop} {best}:1");
+        }
+    }
+}
+
+#[test]
+fn hud_equipment_preserves_rarity_clearance_hover_and_stat_columns() {
+    const SOURCE: &str = r#"@fret(1)
+import { InventorySlotCard, StatDiffCard, GameTokens, hud_parchment_rpg, hud_high_contrast } from "@fret_ui/game"
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 8dp, gap: 12dp, bg: $GameTokens.curtain) @theme(apply: PALETTE) {
+        InventorySlotCard(key: "blade", label: "Relay blade", rarity: .Epic, show_rarity: true, quantity: 2)
+        StatDiffCard(key: "rig", label: "Frost-Guard Rig", stats: [
+            { id: 1u64, label: "Power", equipped: 42, candidate: 51 },
+            { id: 2u64, label: "Armor", equipped: 20, candidate: 17 },
+        ])
+    }
+}"#;
+    for theme in ["GameTokens", "hud_parchment_rpg", "hud_high_contrast"] {
+        let module = craft_harness::compile_scene(&SOURCE.replace("PALETTE", theme), theme);
+        for (width, scale) in [(448, 1.), (320, 1.), (480, 2.)] {
+            for dir in [Direction::Ltr, Direction::Rtl] {
+                let mut ui = SceneBuilder::from_compiled(Arc::clone(&module), [width, 960])
+                    .direction(dir)
+                    .font_scale(scale)
+                    .mount();
+                let card = keyed(&ui, "blade");
+                let bounds = required_bounds(&ui, card);
+                assert!(
+                    (bounds.width - (144. * scale).max(152.)).abs() <= 1.,
+                    "{bounds:?}"
+                );
+                assert!(
+                    (bounds.height - (80. * scale + 44.)).abs() <= 1.,
+                    "{bounds:?}"
+                );
+                let label = required_bounds(&ui, keyed(&ui, "slot-label"));
+                let badge = required_bounds(&ui, keyed(&ui, "slot-rarity"));
+                let stripe = required_bounds(&ui, keyed(&ui, "rarity-strip"));
+                assert!(
+                    label.y + label.height + 3. <= badge.y && badge.y + badge.height < stripe.y
+                );
+                let count = required_bounds(&ui, required_text(&ui, "×2"));
+                assert!(badge.y + badge.height <= count.y && count.y + count.height <= stripe.y);
+                for rect in [label, badge, count, stripe] {
+                    assert_hud_contains(bounds, rect);
+                }
+                let rig = required_bounds(&ui, keyed(&ui, "rig"));
+                assert!(
+                    (rig.width - (width - 16) as f32).abs() <= 1.,
+                    "{theme} {rig:?}"
+                );
+                let title = required_bounds(&ui, required_text(&ui, "Frost-Guard Rig"));
+                assert_hud_contains(rig, title);
+                assert!(title.height <= 30. * scale, "{theme} {title:?}");
+                let headers = Finder::Role(SemanticsRole::ColumnHeader).find(&ui.snapshot());
+                let cells = Finder::Role(SemanticsRole::Cell).find(&ui.snapshot());
+                assert_eq!((headers.len(), cells.len()), (4, 8));
+                for (&cell, &header) in cells.iter().zip(headers.iter().cycle()) {
+                    let a = required_bounds(&ui, cell);
+                    let b = required_bounds(&ui, header);
+                    assert_hud_contains(rig, a);
+                    assert!(b.y >= title.y + title.height + 4.);
+                    if scale == 2. {
+                        assert!(b.height <= 44., "{theme} {b:?}");
+                    }
+                    if width == 448 {
+                        assert!(a.height <= 22. && b.height <= 22., "{theme} {a:?} {b:?}");
+                    }
+                    assert!(
+                        (a.x - b.x).abs() <= 1. && (a.width - b.width).abs() <= 1.,
+                        "{theme} {a:?} {b:?}"
+                    );
+                }
+                let rest = ui.tree.style(card).unwrap().border_color;
+                ui.hover(&Finder::Id(card), true).unwrap();
+                ui.pump(Duration::from_millis(120)).unwrap();
+                let style = ui.tree.style(card).unwrap();
+                assert_ne!(style.border_color, rest);
+                assert!(
+                    style
+                        .decoration
+                        .as_ref()
+                        .is_none_or(|d| d.border_gradient.is_none())
+                );
+                if dir == Direction::Ltr && width == 448 {
+                    save_hud_capture(
+                        &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+                        &format!("equipment-{theme}.png"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_compact_inventory_uses_the_available_title_lines() {
+    const SOURCE: &str = r#"@fret(1)
+import { InventoryGrid } from "@fret_ui/game"
+export component Scene() {
+    InventoryGrid(w: 152dp, slots: [
+        { id: 8u64, label: "Frost-Guard Rig", rarity: .Epic },
+        { id: 9u64, label: "Medkit", quantity: 3, rarity: .Rare },
+    ])
+}"#;
+    let module = craft_harness::compile_scene(SOURCE, "compact inventory");
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        let ui = SceneBuilder::from_compiled(Arc::clone(&module), [152, 140])
+            .direction(dir)
+            .mount();
+        let card = |name| {
+            required_bounds(
+                &ui,
+                only(
+                    &ui,
+                    Finder::Label(name).and(Finder::Role(SemanticsRole::Button)),
+                ),
+            )
+        };
+        let rig = card("Frost-Guard Rig");
+        let kit = card("Medkit");
+        assert_eq!(rig.y, kit.y);
+        assert!((rig.x - kit.x).abs() >= rig.width + 8.);
+        let title = required_bounds(&ui, required_text(&ui, "Frost-Guard Rig"));
+        assert_hud_contains(rig, title);
+        assert!(title.height >= 48., "{title:?}");
+        assert_hud_contains(kit, required_bounds(&ui, required_text(&ui, "×3")));
+        if dir == Direction::Ltr {
+            save_hud_capture(
+                &CpuGoldenRenderer::default().capture(&ui).unwrap().image,
+                "compact-inventory.png",
+            );
+        }
+    }
+}
+
+#[test]
+fn hud_safe_frame_protects_local_seats_on_desktop_and_handheld() {
+    const SOURCE: &str = r#"@fret(1)
+import { HudSafeFrame, HudButton, VitalBar } from "@fret_ui/game"
+export component Scene() {
+    stack(w: 100vw, h: 100vh) {
+        HudSafeFrame(key: "seat", viewport: .PROFILE, band: .Title, anchor: .top_end, w: WIDTH, h: 100%) {
+            fill content {
+                VitalBar(key: "hp", current: 0.74, readout: "740 / 1000", w: 50%, anchor: .top_start)
+                HudButton(key: "back", label: "Resume", anchor: .bottom_end, margin: 8dp)
+            }
+        }
+    }
+}"#;
+    for (size, profile, width, share, margin) in [
+        ([1920, 1080], "Desktop", "100%", 1., 0.),
+        ([1280, 720], "Handheld", "100%", 1., 0.05),
+        ([1920, 1080], "Tv", "50%", 0.5, 0.05),
+        ([1280, 720], "Handheld", "50%", 0.5, 0.05),
+    ] {
+        let source = SOURCE.replace("PROFILE", profile).replace("WIDTH", width);
+        let module = craft_harness::compile_scene(&source, profile);
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for scale in [1., 2.] {
+                let ui = SceneBuilder::from_compiled(Arc::clone(&module), size)
+                    .direction(direction)
+                    .font_scale(scale)
+                    .mount();
+                let seat = required_bounds(&ui, keyed(&ui, "seat"));
+                let safe = required_bounds(&ui, keyed(&ui, "game-safe-inner"));
+                assert!(
+                    (seat.width - size[0] as f32 * share).abs() <= 1.,
+                    "{profile} {direction:?} {seat:?}"
+                );
+                for delta in [
+                    safe.x - seat.x - seat.width * margin,
+                    safe.y - seat.y - seat.height * margin,
+                    safe.width - seat.width * (1. - 2. * margin),
+                    safe.height - seat.height * (1. - 2. * margin),
+                ] {
+                    assert!(delta.abs() <= 1., "{profile} {seat:?} {safe:?}");
+                }
+                for (key, caption) in [("hp", "740 / 1000"), ("back", "Resume")] {
+                    let widget = required_bounds(&ui, keyed(&ui, key));
+                    assert_hud_contains(safe, widget);
+                    assert_hud_contains(widget, required_bounds(&ui, required_text(&ui, caption)));
+                }
+            }
+        }
+    }
 }

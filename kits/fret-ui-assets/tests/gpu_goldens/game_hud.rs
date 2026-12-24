@@ -81,17 +81,35 @@ fn mount(case: HudCase, scale: f32, mixed: bool) -> FretTester {
     } else {
         ""
     };
+    mount_over(
+        case,
+        scale,
+        background,
+        "GameTokens",
+        crate::craft_harness::APP_FONTS,
+    )
+}
+
+fn mount_over(
+    case: HudCase,
+    scale: f32,
+    background: &str,
+    palette: &str,
+    fonts: &'static [&'static [u8]],
+) -> FretTester {
     let source = format!(
         r#"@fret(1)
 import {{ FullscreenHud }} from "@fret_ui/stories/game/tactical_hud.fret"
-import {{ AuraEffect }} from "@fret_ui/game"
+import {{ AuraEffect, GameTokens, hud_parchment_rpg }} from "@fret_ui/game"
 extern readonly show_hud: Bool
 extern readonly active_effects: List<AuraEffect>
 extern readonly hidden_count: Int
 extern readonly dialogue: String
 export component Scene() {{
-    FullscreenHud(viewport: .{}, show_hud: show_hud, objective: "{OBJECTIVE}", caption: dialogue,
-        effects: active_effects, overflow_count: hidden_count){background}
+    stack(size: .fill) @theme(apply: {palette}) {{
+        FullscreenHud(viewport: .{}, show_hud: show_hud, objective: "{OBJECTIVE}", caption: dialogue,
+            effects: active_effects, overflow_count: hidden_count){background}
+    }}
 }}"#,
         case.theme
     );
@@ -136,6 +154,7 @@ export component Scene() {{
         assert!(store.set(path, value));
     }
     SceneBuilder::new(&source, case.size)
+        .fonts(fonts)
         .direction(case.direction)
         .high_contrast(case.high_contrast)
         .viewport(viewport)
@@ -177,7 +196,7 @@ fn assert_safe_layout(ui: &FretTester, case: HudCase, scale: f32) -> (Rect, [Rec
     let inset = case.safe_area;
     let w = width - inset.left - inset.right;
     let h = height - inset.top - inset.bottom;
-    let margin = if case.theme == "Tv" { 0.05 } else { 0. };
+    let margin = if case.theme == "Desktop" { 0. } else { 0.05 };
     for delta in [
         safe.x - inset.left - w * margin,
         safe.y - inset.top - h * margin,
@@ -324,6 +343,8 @@ fn assert_text_contrast(
         "+18",
         "Iris",
         "Arc relay",
+        "HP",
+        "MP",
         "740 / 1000",
     ]
     .map(|caption| {
@@ -488,7 +509,9 @@ fn game_hud_default_primitives_gpu_goldens() {
             .iter()
             .filter_map(|command| list.resolve_cmd(command)?.decoration?.border_gradient)
             .collect();
-        assert_eq!(gradients.len(), if high_contrast { 0 } else { 5 });
+        // Only the selected ability and two live auras own gradients.
+        // Inventory uses an independent strip so hover always wins the edge.
+        assert_eq!(gradients.len(), if high_contrast { 0 } else { 3 });
         for gradient in gradients {
             let stops = gradient.stops();
             assert_ne!(stops[0].color, stops[1].color);
@@ -661,4 +684,144 @@ fn game_hud_fullscreen_sightlines_at_four_text_scales() {
             assert!(check_fullscreen_hud(case, scale, true, None).is_none());
         }
     }
+}
+
+// Run with --features registry-goldens --test gpu_goldens game_hud_contact -- --ignored.
+#[test]
+#[ignore = "requires RTX 4090 and FRET_GAME_CONTACT_OUT_DIR"]
+fn game_hud_contact_sheets() {
+    let Some(directory) = std::env::var_os("FRET_GAME_CONTACT_OUT_DIR") else {
+        return;
+    };
+    // SceneBuilder pins sans and mono. Register the system serif only for this
+    // opt-in proof so the deterministic golden font set stays unchanged.
+    static SERIF: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    static FONTS: std::sync::OnceLock<[&[u8]; 3]> = std::sync::OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let serif = SERIF.get_or_init(|| {
+            let file = std::env::var_os("FRET_GAME_SERIF_FONT")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("WINDIR")
+                        .map(|root| std::path::PathBuf::from(root).join("Fonts/georgia.ttf"))
+                })
+                .expect("set FRET_GAME_SERIF_FONT to Georgia or Noto Serif");
+            std::fs::read(file).expect("read RPG serif typeface")
+        });
+        [
+            crate::craft_harness::INTER,
+            crate::craft_harness::MONO,
+            serif.as_slice(),
+        ]
+    });
+    let directory = std::path::PathBuf::from(directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let save = |ui: &FretTester, size, name: &str| {
+        let capture = capture_gpu(ui, size).unwrap();
+        assert!(
+            capture.adapter.name.contains("4090"),
+            "expected RTX 4090, got {}",
+            capture.adapter.name
+        );
+        assert!(capture.stats.glyph_instances > 0);
+        assert!(
+            ui.draw_list()
+                .glyphs()
+                .iter()
+                .all(|glyph| glyph.key.glyph_id != 0),
+            "missing glyph in {name}"
+        );
+        crate::craft_harness::save_capture(&capture.image, &directory.join(format!("{name}.png")));
+    };
+    let desktop = HudCase {
+        size: [1920, 1080],
+        ..DESKTOP
+    };
+    for (name, case, scale, theme, sky) in [
+        ("obsidian-snow", desktop, 1., "GameTokens", "#FFFFFF"),
+        ("obsidian-interior", desktop, 1., "GameTokens", "#050609"),
+        (
+            "high-contrast",
+            HudCase {
+                high_contrast: true,
+                ..desktop
+            },
+            1.,
+            "GameTokens",
+            "#F4F4F5",
+        ),
+        (
+            "rtl",
+            HudCase {
+                direction: Direction::Rtl,
+                ..DESKTOP
+            },
+            1.,
+            "GameTokens",
+            "#474950",
+        ),
+        (
+            "handheld-720p",
+            HudCase {
+                size: [1280, 720],
+                ..HANDHELD
+            },
+            1.,
+            "GameTokens",
+            "#868A90",
+        ),
+        ("double-text", desktop, 2., "GameTokens", "#111217"),
+        ("parchment-rpg", desktop, 1., "hud_parchment_rpg", "#413226"),
+    ] {
+        let backdrop = format!("{{ fill backdrop {{ stack(size: .fill, bg: {sky}) }} }}");
+        let mut ui = mount_over(case, scale, &backdrop, theme, fonts);
+        save(&ui, case.size, name);
+        assert_safe_layout(&ui, case, scale);
+        key_down(&mut ui, KeyCode::Tab);
+        ui.pump_until_settled().unwrap();
+        save(&ui, case.size, &format!("{name}-focus"));
+    }
+    const EQUIPMENT: &str = r##"@fret(1)
+import "@fret_ui/game" as game
+import "@fret_ui/hud_recipes" as hud
+component Loadout() {
+    col(w: 440dp, gap: 16dp) {
+        row(gap: 12dp) {
+            game::InventorySlotCard(label: "Relay blade", rarity: .Epic, show_rarity: true)
+            game::InventorySlotCard(label: "Ward", w: 128dp, rarity: .Rare, selected: true, show_rarity: true)
+            game::InventorySlotCard(label: "Medkit", w: 136dp, disabled: true, quantity: 3)
+        }
+        game::StatDiffCard(label: "Frost-Guard Rig", w: .fill, stats: [
+            {id: 1u64, label: "Armor", equipped: 40, candidate: 52},
+            {id: 2u64, label: "Speed", equipped: 32, candidate: 28},
+        ])
+        game::VitalBar(current: 0.61, ghost: 0.84, shield: 0.37, readout: "610 / 1000", w: .fill)
+        hud::Hotbar(current: 1u64, slots: [
+            {id: 1u64, label: "Dash", binding: "Q"},
+            {id: 2u64, label: "Guard", binding: "E", cooldown: 0.4, cooldown_text: "2s"},
+        ])
+        game::CastBar(spell: "Restoration", remaining_seconds: 1.4, progress: 0.6, w: .fill)
+        game::PromptLegend(device: .PlayStation, prompts: [{id: 1u64, action_label: "Equip", keyboard: "E", gamepad: "A"}])
+    }
+}
+export component Scene() {
+    row(w: 100vw, h: 100vh, pad: 32dp, gap: 28dp, bg: $game::GameTokens.outline) {
+        Loadout()
+        Loadout() @theme(apply: game::hud_high_contrast)
+        Loadout() @theme(apply: game::hud_parchment_rpg)
+    }
+}"##;
+    let size = [1440, 800];
+    let mut ui = SceneBuilder::new(EQUIPMENT, size).fonts(fonts).mount();
+    save(&ui, size, "equipment");
+    let blades = Finder::Label("Relay blade, ◆ Epic")
+        .and(Finder::Role(SemanticsRole::Button))
+        .find(&ui.snapshot());
+    assert_eq!(blades.len(), 3);
+    for blade in blades {
+        ui.tree
+            .set_pseudo_state(blade, fret_core::PseudoState::HOVERED, true);
+    }
+    ui.pump_until_settled().unwrap();
+    save(&ui, size, "equipment-hover");
 }

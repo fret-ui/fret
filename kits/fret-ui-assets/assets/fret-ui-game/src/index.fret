@@ -40,3 +40,48 @@ export import "./components/transition_curtain.fret"
 export import "./components/turn_timeline.fret"
 
 export import "./components/world_marker_pin.fret"
+
+export theme hud_parchment_rpg for GameTokens {
+    font = "Georgia, Noto Serif, Inter, serif"
+    panel = #F5E5C2F7
+    band = #ECD6A9F7
+    local_row = #E4C68C
+    track = #FBECCB
+    curtain = #F4E4C1
+    ink = #241710
+    muted = #57432F
+    scrim = #271608C4
+    outline = #98703A
+    hover_outline = #3C1B0E
+    pressed_fill = #D5AF72
+    accent = #862B22
+    focus_fill = #8B311A22
+    damage_ghost = #B96E4B
+    halo = #FFF7DA
+    halo_blur = 0px
+    radius = 2dp
+    radius_smoothing = 0.0
+    faction {
+        friendly = #234766
+        enemy = #861F27
+        neutral = #53412C
+        squad = #634408
+    }
+    rarity {
+        common = #4B4337
+        uncommon = #22522C
+        rare = #194C74
+        epic = #62336F
+        legendary = #764206
+    }
+    resource {
+        health = #143821
+        shield = #102C53
+        stamina = #493610
+        mana = #422148
+    }
+    signal {
+        danger = #811B1F
+        warning = #704000
+    }
+}

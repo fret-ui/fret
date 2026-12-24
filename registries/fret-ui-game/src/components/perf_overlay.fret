@@ -29,6 +29,8 @@ export component PerfOverlay(
         dir: .row,
         wrap: true,
         skin: HudPanelSkin,
+        pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
+        border_width: $GameTokens.high_contrast ? $GameTokens.outline_width : 0px,
         hit: .passthrough,
         role: .group,
         a11y_label: label,

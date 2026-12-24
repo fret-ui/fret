@@ -178,6 +178,8 @@ export component Scoreboard(
                     row &team_header(
                         w: .fill,
                         bg: $GameTokens.band,
+                        border_start_width: 2dp,
+                        border_color: faction_ink(team.faction),
                         pad_x: $GameTokens.space_sm,
                         pad_y: $GameTokens.space_xs,
                         role: .row,

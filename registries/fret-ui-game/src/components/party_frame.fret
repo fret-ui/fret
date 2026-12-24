@@ -65,7 +65,17 @@ export component PartyFrame(
                 a11y_label: compact ? f"{member.name}, {member.role_label}{member.leader ? f", {leader_label}" : ""}" : member.name,
             ) as export part member: Skin<Paint, Typography, Motion> {
                 if !compact {
-                    HudLabel(label: member.name, font_weight: 700)
+                    row(w: .fill, align_y: .center, gap: $GameTokens.space_xs) {
+                        if member.leader || member.downed {
+                            text(
+                                member.downed ? "×" : "★",
+                                color: member.downed ? $GameTokens.signal.danger : $GameTokens.faction.squad,
+                                a11y: .decorative,
+                                selectable: false,
+                            )
+                        }
+                        HudLabel(label: member.name, w: 1fr, font_weight: 700)
+                    }
                     flow(dir: .row, wrap: true, gap: $GameTokens.space_xs) {
                         PartyBadge(label: member.role_label, ink: $GameTokens.muted)
                         if member.leader {

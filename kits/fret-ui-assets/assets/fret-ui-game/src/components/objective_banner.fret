@@ -18,13 +18,15 @@ export component ObjectiveBanner(
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    // Reserve the central sightline when two scaled title lines share the HUD with subtitles.
+    let dense = compact && 100vh < 20rem
     let status = match urgency {
         .Normal => normal_label,
         .Urgent => urgent_label,
         .Complete => complete_label,
     }
     let ink = match urgency {
-        .Normal => $GameTokens.faction.friendly,
+        .Normal => $GameTokens.ink,
         .Urgent => $GameTokens.signal.warning,
         .Complete => $GameTokens.resource.health,
     }
@@ -38,10 +40,11 @@ export component ObjectiveBanner(
                 key: "game-objective",
                 skin: HudPanelSkin,
                 w: .fill,
-                pad_y: compact ? 3dp : $GameTokens.space_md * $GameViewportTokens.scale,
-                gap: compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
+                pad_y: compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
+                gap: dense ? 2dp : compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
                 border_top_width: compact ? $GameTokens.outline_width : $GameTokens.track_height,
-                border_color: ink,
+                border_color: $GameTokens.outline,
+                border_top_color: ink,
                 role: .group,
                 a11y_label: title,
             )
@@ -65,8 +68,8 @@ export component ObjectiveBanner(
                             title,
                             role: .heading,
                             w: 1fr,
-                            font_size: $GameTokens.font_size.body,
-                            line_height: 1.2x,
+                            font_size: dense ? $GameTokens.font_size.caption : $GameTokens.font_size.body,
+                            line_height: dense ? 1.1x : 1.2x,
                             font_weight: 700,
                             overflow_wrap: .anywhere,
                             max_lines: 2,

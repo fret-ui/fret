@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
@@ -13,7 +13,7 @@ fn aura_ink(polarity: AuraPolarity, expired: Bool) -> Color {
 
 skin AuraBadgeSkin(polarity: AuraPolarity, expired: Bool, expiring: Bool) {
     let ink = expiring ? $GameTokens.signal.warning : aura_ink(polarity, expired)
-    bg: expired ? $GameTokens.track : $GameTokens.panel
+    bg: expired ? $GameTokens.track : hud_backing($GameTokens.panel)
     border: { width: $GameTokens.outline_width, color: ink }
     border_style: expired ? .dashed : .solid
     radius: $GameTokens.radius
@@ -91,6 +91,9 @@ export component AuraStrip(
                 if aura.stacks > 1 {
                     text(
                         f"×{aura.stacks}",
+                        pad_x: $GameTokens.space_xs,
+                        bg: $GameTokens.curtain,
+                        radius: $GameTokens.radius / 2,
                         color: ink,
                         direction: .ltr,
                         font_numeric: .tabular,
@@ -117,7 +120,7 @@ export component AuraStrip(
                 direction: .ltr,
                 font_numeric: .tabular,
                 font_weight: 700,
-                bg: $GameTokens.band,
+                bg: hud_backing($GameTokens.band),
                 radius: $GameTokens.radius,
                 pad_x: $GameTokens.space_sm,
                 pad_y: 3dp,

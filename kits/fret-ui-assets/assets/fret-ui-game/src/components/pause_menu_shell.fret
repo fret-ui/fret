@@ -52,13 +52,13 @@ export component PauseMenuShell(
                 @animation(
                     frames: hud_fade_in,
                     track: "arrival",
-                    duration: $GameTokens.motion.popup_enter,
+                    duration: $GameTokens.motion.modal_enter,
                     phase: .enter,
                 )
                 @animation(
                     frames: hud_fade_out,
                     track: "departure",
-                    duration: $GameTokens.motion.normal,
+                    duration: $GameTokens.motion.modal_exit,
                     curve: .ease_out,
                     phase: .exit,
                 )
@@ -81,7 +81,7 @@ export component PauseMenuShell(
                                 pad: $GameTokens.space_sm,
                                 bg: $GameTokens.band,
                                 border_start_width: $GameTokens.outline_width,
-                                border_color: $GameTokens.faction.friendly,
+                                border_color: $GameTokens.accent,
                             ) as export part status: Skin<Paint, Typography> {
                                 HudLabel(label: status, role: .status, aria_live: .polite)
                             }

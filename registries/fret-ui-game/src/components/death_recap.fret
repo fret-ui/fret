@@ -35,7 +35,13 @@ export component DeathRecap(
     ) as export part root: Skin<Paint, Typography, Motion> {
         HudLabel(label: title, heading: true, role: .heading)
         if killer != "" {
-            HudLabel(label: f"{killer_label} · {killer}", color: $GameTokens.signal.danger)
+            HudLabel(
+                label: f"{killer_label} · {killer}",
+                font_weight: 700,
+                truncate: false,
+                w: .fill,
+                color: $GameTokens.signal.danger,
+            )
         }
         if lethal_source != "" {
             HudLabel(
@@ -80,6 +86,8 @@ export component DeathRecap(
                 pad_x: $GameTokens.space_sm,
                 pad_y: $GameTokens.space_xs,
                 bg: $GameTokens.band,
+                border_top_width: $GameTokens.outline_width,
+                border_color: $GameTokens.signal.warning,
             ) as export part respawn: Skin<Paint, Typography, Motion> {
                 HudLabel(
                     label: respawn_countdown,

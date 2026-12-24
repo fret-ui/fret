@@ -3,7 +3,7 @@ import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
-import { HudLabel, HudPanelSkin } from "./primitives.fret"
+import { HudLabel, HudPanelSkin, HudSymbols } from "./primitives.fret"
 
 export struct StatDiff {
     id: RowKey
@@ -29,6 +29,7 @@ component StatNumber(
         a11y_label: description ?? readout,
         role: header ? .columnheader : .cell,
         color: ink,
+        font_family: strong ? $HudSymbols.font : $GameTokens.font,
         font_weight: strong ? 700 : 500,
         direction: numeric || !$view.is_rtl ? .ltr : .rtl,
         font_numeric: .tabular,
@@ -52,19 +53,12 @@ export component StatDiffCard(
 ) {
     let large_text = $view.text_a11y_scale > 1.0
     let label_width: Size = clamp(0dp, 1fr, .unbounded)
-    let value_width: Size = large_text ? label_width : clamp(
-        0dp,
-        24%,
-        76dp * $GameViewportTokens.scale,
-    )
-    let wide_value_width: Size = large_text ? clamp(0dp, 1.15fr, .unbounded) : value_width
+    let value_width: Size = clamp(0dp, 0.70fr, .unbounded)
+    let equipped_width: Size = clamp(0dp, 1.36fr, .unbounded)
+    let delta_width: Size = clamp(0dp, 1.12fr, .unbounded)
     col &comparison(
         skin: HudPanelSkin,
-        border_color: $GameTokens.high_contrast ? $GameTokens.outline : with_alpha(
-            $GameTokens.outline,
-            0.32,
-        ),
-        w: clamp(0dp, 100%, max(368dp, 18rem) * $GameViewportTokens.scale),
+        w: clamp(0dp, max(432dp, 22rem) * $GameViewportTokens.scale, 100%),
         line_height: large_text ? 1.2x : $GameTokens.line_height,
         hit: .none,
         role: .table,
@@ -76,15 +70,10 @@ export component StatDiffCard(
             heading: true,
             role: .heading,
             w: .fill,
-            truncate: !large_text,
+            truncate: false,
             overflow_wrap: .anywhere,
         )
-        row(
-            w: 100%,
-            gap: $GameTokens.space_xs,
-            align_y: large_text ? .start : .baseline,
-            role: .row,
-        ) {
+        row(w: 100%, gap: $GameTokens.space_sm, align_y: .start, role: .row) {
             text(
                 t("fret-ui-game-stat-name"),
                 w: label_width,
@@ -96,7 +85,7 @@ export component StatDiffCard(
             )
             StatNumber(
                 readout: equipped_label,
-                width: wide_value_width,
+                width: equipped_width,
                 header: true,
                 ink: $GameTokens.muted,
             )
@@ -108,7 +97,7 @@ export component StatDiffCard(
             )
             StatNumber(
                 readout: delta_label,
-                width: wide_value_width,
+                width: delta_width,
                 header: true,
                 ink: $GameTokens.muted,
             )
@@ -121,17 +110,17 @@ export component StatDiffCard(
             let sign = delta > 0.0 ? "+" : ""
             let change = f"{sign}{delta:.1}{stat.unit}"
             let cue = delta == 0.0 ? "" : delta > 0.0 ? "▲ " : "▼ "
-            let meaning = improvement == 0.0 ? unchanged_label : improvement > 0.0 ? better_label : worse_label
             let signifier = improvement == 0.0 ? "=" : improvement > 0.0 ? "▲" : "▼"
+            let meaning = improvement == 0.0 ? unchanged_label : improvement > 0.0 ? better_label : worse_label
             let ink = improvement == 0.0 ? $GameTokens.muted : improvement > 0.0 ? $GameTokens.resource.health : $GameTokens.signal.danger
             row &stat_row(
                 w: 100%,
-                gap: $GameTokens.space_xs,
-                align_y: large_text ? .start : .baseline,
+                gap: $GameTokens.space_sm,
+                align_y: .start,
                 role: .row,
                 border_top_width: $GameTokens.outline_width,
-                border_color: $GameTokens.track,
-                pad_top: $GameTokens.space_xs,
+                border_color: $GameTokens.outline,
+                pad_top: $GameTokens.space_sm,
             ) as export part stat_row: Skin<Paint, Typography> {
                 HudLabel(
                     label: stat.label,
@@ -140,9 +129,9 @@ export component StatDiffCard(
                     truncate: false,
                     overflow_wrap: .anywhere,
                 )
-                StatNumber(readout: f"{stat.equipped}{stat.unit}", width: wide_value_width)
+                StatNumber(readout: f"{stat.equipped}{stat.unit}", width: equipped_width)
                 StatNumber(readout: f"{stat.candidate}{stat.unit}", width: value_width)
-                col(w: wide_value_width, align_x: .end, gap: 2dp) {
+                col(w: delta_width, align_x: .end, gap: 2dp) {
                     StatNumber(
                         readout: f"{cue}{change}",
                         description: t(
@@ -155,6 +144,8 @@ export component StatDiffCard(
                     )
                     text(
                         f"{signifier} {meaning}",
+                        font_family: $HudSymbols.font,
+                        font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
                         w: .fill,
                         text_align: .end,
                         overflow_wrap: .anywhere,

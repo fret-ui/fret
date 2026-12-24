@@ -18,6 +18,8 @@ export fn resource_ink(kind: ResourceKind) -> Color {
     }
 }
 
+keyframes danger_pulse { from { opacity: 1.0 } to { opacity: 0.72 } }
+
 component VitalTrack(
     current: Number,
     ghost: Number,
@@ -38,6 +40,16 @@ component VitalTrack(
         overflow: .clip,
         ...root,
     ) as export part segment: Skin<Paint> {
+        when critical && current > 0.0 && !.reduced_motion && !.high_contrast {
+            @animation(
+                frames: danger_pulse,
+                duration: $GameTokens.motion.hold_confirm,
+                iterations: .infinite,
+                direction: .alternate,
+                track: "critical-health",
+                curve: .ease_in_out,
+            )
+        }
         HudFill(fraction: ghost, ink: $GameTokens.damage_ghost)
             as export part trail = ink: Skin<Paint>
         HudFill(
@@ -92,6 +104,8 @@ export component VitalBar(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_sm) {
+            // Keep the resource name beside four-digit values in a narrow party lane.
+            when !backing && 100vh < 20rem { font_size: $GameTokens.font_size.radial_label }
             text(
                 name,
                 w: 1fr,
@@ -105,7 +119,8 @@ export component VitalBar(
                     readout,
                     font_numeric: .tabular,
                     direction: .ltr,
-                    color: $GameTokens.muted,
+                    color: $GameTokens.ink,
+                    font_weight: 600,
                     selectable: false,
                 ) as export part readout: Skin<Paint, Typography>
             }
@@ -152,17 +167,23 @@ export component ActionPromptChip(
     glyph: String = "A",
     action_label: String = t("fret-ui-game-interact"),
     tone: PromptTone = .Default,
+    face_button: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let ink = match tone {
-        .Default => $GameTokens.accent,
+        .Default => $GameTokens.ink,
         .Primary => $GameTokens.resource.health,
         .Danger => $GameTokens.signal.danger,
     }
+    // At large text sizes avoid compounding the viewport and accessibility multipliers.
+    let scale = $view.text_a11y_scale > 1.5 ? 1.0 : $GameViewportTokens.scale
     row &chip(
         skin: HudPanelSkin,
-        pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
-        pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
+        w: clamp(0dp, .fit, 100%),
+        font_size: $GameTokens.label_size * scale,
+        gap: $GameTokens.space_sm * scale,
+        pad_x: $GameTokens.space_sm * scale,
+        pad_y: $GameTokens.space_xs * scale,
         align_y: .center,
         hit: .none,
         role: .group,
@@ -172,9 +193,13 @@ export component ActionPromptChip(
         text(
             glyph,
             direction: .ltr,
-            pad_x: 6dp,
+            pad_x: face_button ? 0dp : 5dp,
+            w: face_button ? 1.55rem * scale : .fit,
+            h: 1.55rem * scale,
+            text_align: .center,
+            border: { width: 1px, color: $GameTokens.muted },
             bg: $GameTokens.band,
-            radius: $GameTokens.radius / 2,
+            radius: face_button ? $GameTokens.round_radius : $GameTokens.radius / 2,
             color: ink,
             font_weight: 700,
             selectable: false,

@@ -2,18 +2,31 @@
 import { GameTokens } from "../tokens.fret"
 
 export theme hud_high_contrast for GameTokens @high_contrast {
+    motion {
+        popup_enter = 0ms
+        modal_enter = 0ms
+        dialog_enter = 0ms
+        toast_exit = 0ms
+        curtain = 0ms
+        modal_exit = 0ms
+        hold_confirm = 0ms
+        fast = 0ms
+        normal = 0ms
+    }
     panel = #000000
     band = #101010
-    local_row = #142B3C
+    local_row = #252525
     track = #151515
     curtain = #000000
     ink = #FFFFFF
     muted = #EEEEEE
-    scrim = #000000E6
-    outline = #FFFFFF
+    scrim = #000000
+    outline = #848484
+    hover_outline = #FFFFFF
+    pressed_fill = #484848
     accent = #FFFF90
-    focus_fill = #FFFF9029
-    damage_ghost = #CB533D
+    focus_fill = #333322
+    damage_ghost = #C84631
     halo = #000000
     outline_width = 2px
     halo_blur = 0px

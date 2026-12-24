@@ -1,5 +1,5 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
@@ -23,7 +23,7 @@ export component WorldMarkerPin(
         pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
         gap: 2dp * $GameViewportTokens.scale,
         align_x: .center,
-        bg: $GameTokens.panel,
+        bg: hud_backing($GameTokens.panel),
         border: {
             width: $GameTokens.outline_width,
             color: offscreen ? $GameTokens.accent : faction_ink(faction),
@@ -44,7 +44,13 @@ export component WorldMarkerPin(
                 a11y: .decorative,
             )
         }
-        text(label, truncate: true, font_weight: 600, selectable: false)
+        text(
+            label,
+            text_outline: { width: $GameTokens.high_contrast ? 0px : 1px, color: $GameTokens.halo },
+            truncate: true,
+            font_weight: 600,
+            selectable: false,
+        )
         if distance != "" {
             text(
                 distance,
