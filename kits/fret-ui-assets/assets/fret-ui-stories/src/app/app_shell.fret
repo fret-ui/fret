@@ -100,7 +100,7 @@ skin PanelValueSkin {
     color: $AppTokens.text.primary
     font_weight: 500
     font_size: $AppTokens.font.size_sm
-    when .rtl { text_align: .right }
+    text_align: .start
 }
 
 skin PanelCopySkin {
@@ -108,7 +108,6 @@ skin PanelCopySkin {
     font_size: $AppTokens.font.size_sm
     line_height: 1.4x
     text_align: .start
-    when .rtl { text_align: .right }
 }
 
 computed large_text: Bool = 1rem > 20dp
@@ -160,7 +159,7 @@ component Metric(
                         radius: $AppTokens.radius.pill,
                         bg: index + 1 == len(week) ? ink : with_alpha(ink, 0.35),
                     ) {
-                        when $AppTokens.contrast.high || .high_contrast { bg: ink }
+                        when .high_contrast { bg: ink }
                     }
                 }
             }
@@ -189,9 +188,14 @@ component FileRow(name: String, current: Bool) wraps headless::Button {
             outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
         }
         Icon(glyph: $Icons.file, size: 15dp, color: null, a11y: .decorative)
-        text(name, w: 1fr, font_size: $AppTokens.font.size_sm, truncate: true, selectable: false) {
-            when .rtl { text_align: .right }
-        }
+        text(
+            name,
+            w: 1fr,
+            font_size: $AppTokens.font.size_sm,
+            text_align: .start,
+            truncate: true,
+            selectable: false,
+        )
     }
 }
 

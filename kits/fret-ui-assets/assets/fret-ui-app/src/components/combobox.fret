@@ -80,8 +80,6 @@ export component Combobox(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event retry()
-    event dismiss()
-    event create(String)
 
     Field(
         label: label,
@@ -116,19 +114,20 @@ export component Combobox(
                 open <=>? open,
                 disabled: disabled,
             ) {
-                on dismiss => emit self::dismiss()
-                on create(query) => emit self::create(query)
-                export part trigger = trigger
-                export part value_label = value_label
-                export part content = content
-                export part input = input
-                export part option = option
-                export part option_label = option_label
-                export part group = group
-                export part group_label = group_label
-                export part group_separator = group_separator
-                export part create_option = create_option
-                export part create_label = create_label
+                export on { dismiss, create }
+                export part {
+                    trigger,
+                    value_label,
+                    content,
+                    input,
+                    option,
+                    option_label,
+                    group,
+                    group_label,
+                    group_separator,
+                    create_option,
+                    create_label,
+                }
                 fill loading(relay: true) {
                     slot loading {
                         text(loading_label, role: .status, a11y_live: .polite, selectable: false)
@@ -172,9 +171,7 @@ export component Combobox(
                 }
             }
         }
-        fill error(relay: true) {
-            slot error
-        }
+        fill error => slot
     }
 }
 
@@ -266,11 +263,7 @@ component ComboboxControl(
                     virtualized: virtualized,
                     adapter: adapter,
                 ) {
-                    export part group = group
-                    export part group_label = group_label
-                    export part group_separator = group_separator
-                    export part option = option
-                    export part option_label = option_label
+                    export part { group, group_label, group_separator, option, option_label }
                 }
                 slot loading(part: loading)
                 if load_error != "" {
@@ -332,9 +325,6 @@ export component TagInput(
     close_on_select: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Field {
-    event retry()
-    event dismiss()
-    event create(String)
     consume form_message_mode as inherited_mode
     let resolved_mode = message_mode ?? inherited_mode ?? .Auto
     col &field(
@@ -372,18 +362,18 @@ export component TagInput(
             local_filter: local_filter,
             close_on_select: close_on_select,
         ) as part input = host {
-            on retry => emit self::retry()
-            on dismiss => emit self::dismiss()
-            on create(query) => emit self::create(query)
-            export part error_banner = error_banner
-            export part error_retry = error_retry
-            export part frame = frame
-            export part chip = chip
-            export part chip_remove = chip_remove
-            export part input = input
-            export part content = content
-            export part option = option
-            export part option_label = option_label
+            export on { retry, dismiss, create }
+            export part {
+                error_banner = error_banner,
+                error_retry = error_retry,
+                frame = frame,
+                chip = chip,
+                chip_remove = chip_remove,
+                input = input,
+                content = content,
+                option = option,
+                option_label = option_label,
+            }
             fill loading(relay: true) {
                 slot loading {
                     text(loading_label, role: .status, a11y_live: .polite, selectable: false)
@@ -482,6 +472,7 @@ component TagEditor(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         multiple: true,
+        local_chip_items: remote ? null : items,
         remove_prefix: remote ? remote_prefix : remove_prefix,
         local_filter: local_filter,
         close_on_select: close_on_select,
@@ -490,7 +481,7 @@ component TagEditor(
         loading: loading || (query_revision != null && query_revision != results_revision),
         value <=>? value,
         open <=>? open,
-        placement_gap: 4,
+        placement_gap: 4dp,
         disabled: disabled,
         aria_invalid: error != "",
         a11y_label: label,
@@ -518,7 +509,7 @@ component TagEditor(
             h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
             aria_invalid: error != "",
         ) as export part frame: Skin<Paint> @visual_from(&input, .focused, .invalid, .disabled) {
-            for tag in value key tag {
+            for tag, index in value key tag {
                 if remote {
                     row(
                         w: clamp(0dp, .fit, 100%),
@@ -568,46 +559,43 @@ component TagEditor(
                         }
                     }
                 } else {
-                    for item in items key item.id {
-                        if item.id == tag {
-                            let label = item.label
-                            row(
-                                w: clamp(0dp, .fit, 100%),
-                                skin: TagBorder,
-                                pad_start: $AppTokens.space.sm,
-                                gap: $AppTokens.space.xs,
-                                align_y: .center,
-                                bg: $AppTokens.accent.subtle,
-                                radius: $AppTokens.radius.xs,
+                    if let label = &host.selected_labels?.[index] {
+                        row(
+                            w: clamp(0dp, .fit, 100%),
+                            skin: TagBorder,
+                            pad_start: $AppTokens.space.sm,
+                            gap: $AppTokens.space.xs,
+                            align_y: .center,
+                            bg: $AppTokens.accent.subtle,
+                            radius: $AppTokens.radius.xs,
+                            item_key: tag,
+                        ) as export part chip: Skin<Paint, Typography> {
+                            when .active && !.disabled {
+                                border_color: $AppTokens.border.focus
+                                outline: { width: 2px, color: $AppTokens.border.focus }
+                            }
+                            text(
+                                label,
+                                w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
+                                truncate: true,
+                                selectable: false,
+                            )
+                            frame &remove_chip(
+                                skin: ChipCloseSkin,
+                                size: close_size,
                                 item_key: tag,
-                            ) as export part chip: Skin<Paint, Typography> {
-                                when .active && !.disabled {
-                                    border_color: $AppTokens.border.focus
-                                    outline: { width: 2px, color: $AppTokens.border.focus }
-                                }
-                                text(
-                                    label,
-                                    w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
-                                    truncate: true,
-                                    selectable: false,
-                                )
-                                frame &remove_chip(
-                                    skin: ChipCloseSkin,
-                                    size: close_size,
-                                    item_key: tag,
-                                    a11y_label: remove_prefix == null ? t(
-                                        "fret-ui-app-remove-tag",
-                                        args: { label: label },
-                                    ) : f"{remove_prefix ?? ""} {label}",
-                                ) as export part chip_remove: Skin<Paint> {
-                                    Icon(
-                                        glyph: $Icons.close,
-                                        size: 12dp,
-                                        color: $AppTokens.text.secondary,
-                                        a11y: .decorative,
-                                    ) @visual_from(&remove_chip, .disabled) {
-                                        when .disabled { color: $AppTokens.text.disabled }
-                                    }
+                                a11y_label: remove_prefix == null ? t(
+                                    "fret-ui-app-remove-tag",
+                                    args: { label: label },
+                                ) : f"{remove_prefix ?? ""} {label}",
+                            ) as export part chip_remove: Skin<Paint> {
+                                Icon(
+                                    glyph: $Icons.close,
+                                    size: 12dp,
+                                    color: $AppTokens.text.secondary,
+                                    a11y: .decorative,
+                                ) @visual_from(&remove_chip, .disabled) {
+                                    when .disabled { color: $AppTokens.text.disabled }
                                 }
                             }
                         }
@@ -795,11 +783,7 @@ export component Autocomplete<T>(
                     virtualized: virtualized,
                     adapter: adapter,
                 ) {
-                    export part group = group
-                    export part group_label = group_label
-                    export part group_separator = group_separator
-                    export part option = option
-                    export part option_label = option_label
+                    export part { group, group_label, group_separator, option, option_label }
                 }
                 if !virtualized {
                     for option in options key option.id {

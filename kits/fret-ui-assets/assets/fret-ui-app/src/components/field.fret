@@ -43,7 +43,7 @@ export skin FieldSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
-    when !.disabled && !.focused && !($AppTokens.contrast.high || .high_contrast) {
+    when !.disabled && !.focused && !.high_contrast {
         box_shadow: [
             { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
             { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
@@ -58,7 +58,7 @@ export skin FieldSkin(invalid: Bool = false) {
             width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
         }
         when invalid || .invalid {
@@ -67,14 +67,14 @@ export skin FieldSkin(invalid: Bool = false) {
                 width: $AppTokens.focus.halo_width,
                 color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
             }
-            when $AppTokens.contrast.high || .high_contrast {
+            when .high_contrast {
                 outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
             }
         }
     }
     when .disabled {
         bg: mix_color($AppTokens.surface.input, $AppTokens.surface.elevated, 0.25)
-        when $AppTokens.contrast.high || .high_contrast { border_style: .dashed }
+        when .high_contrast { border_style: .dashed }
     }
 }
 
@@ -344,9 +344,7 @@ export component Input(
                 slot suffix
             }
         }
-        fill error(relay: true) {
-            slot error
-        }
+        fill error => slot
     }
 }
 
@@ -496,10 +494,7 @@ export component NumberField(
                 disabled: disabled,
             ) @visual_from(&number_field, .invalid) {
                 on change(next) => emit self::change(next)
-                export part frame = frame
-                export part input = input
-                export part decrease = decrease
-                export part increase = increase
+                export part { frame, input, decrease, increase }
                 fill prefix {
                     slot prefix
                 }
@@ -508,8 +503,6 @@ export component NumberField(
                 }
             }
         }
-        fill error(relay: true) {
-            slot error
-        }
+        fill error => slot
     }
 }

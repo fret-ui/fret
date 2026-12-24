@@ -1,7 +1,7 @@
 @fret(1)
 import { GameTokens } from "../tokens.fret"
 
-export theme hud_high_contrast for GameTokens {
+export theme hud_high_contrast for GameTokens @high_contrast {
     panel = #000000
     band = #101010
     local_row = #142B3C

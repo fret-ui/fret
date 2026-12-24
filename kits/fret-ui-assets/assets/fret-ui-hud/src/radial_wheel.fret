@@ -33,7 +33,7 @@ skin RadialWedgeSkin(unavailable: Bool, cue: HudCueProfile? = null) {
         bg: $GameTokens.track
         border_color: $GameTokens.muted
         color: $GameTokens.muted
-        when .high_contrast || $GameTokens.high_contrast { border_style: .dashed }
+        when .high_contrast { border_style: .dashed }
         when .selected {
             border_color: $GameTokens.signal.warning
             border_style: .dashed
@@ -48,7 +48,7 @@ skin RadialPointerSkin(reduced_transparency: Bool) {
         display: .auto
         drop_shadow: { x: 1dp, y: 1dp, blur: 2dp, color: $GameTokens.halo }
     }
-    when .high_contrast || $GameTokens.high_contrast || reduced_transparency { drop_shadow: null }
+    when .high_contrast || reduced_transparency { drop_shadow: null }
 }
 
 component RadialMenuView(

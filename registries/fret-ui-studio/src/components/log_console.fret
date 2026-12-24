@@ -15,7 +15,15 @@ import { StudioInputSkin } from "./scrub_number.fret"
 
 import { LogDetails, LogSelection, LogTimeSkin } from "./log_console_rows.fret"
 
-import { LogScan, LogLevels, log_visible, log_selected, metadata_at } from "./log_console_scan.fret"
+import {
+    LogPage,
+    LogRun,
+    log_step,
+    LogLevels,
+    log_visible,
+    log_selected,
+    metadata_at,
+} from "./log_console_scan.fret"
 
 import { LogToolbar, LogFilter, LogPanes, LogDetailsToggle } from "./log_console_chrome.fret"
 
@@ -79,13 +87,9 @@ export component LogConsole(
     event select(key: RowKey)
     event details_change(open: Bool)
     state fallback: Int = 0
-    state local_selected: RowKey? = null
-    state local_open: Bool = false
     let virtualized = virtual_rows != null || adapter != null
     let entries: List<LogEntry> = virtualized ? [] : (rows ?? [])
     let controlled = is_provided(selected)
-    let current = controlled ? selected : local_selected
-    let expanded = is_provided(details_open) ? details_open : local_open
     event clear()
     event latest()
     event search(query: String)
@@ -105,7 +109,7 @@ export component LogConsole(
         !success || severity_counts.success?.raw == 0
     )
     let show_empty = empty || (!virtualized && len(entries) == 0) || no_visible_levels
-    let has_selection = current != null && (rows == null || !show_empty)
+    let has_selection = selected != null && (rows == null || !show_empty)
     let check_filtered = filters && !(info && warning && error && success) && (
         (info && severity_counts.info == null) || (warning && severity_counts.warning == null) || (
             error && severity_counts.error == null
@@ -239,10 +243,10 @@ export component LogConsole(
                     ) {
                         on activate => {
                             if !controlled {
-                                set local_selected = null
+                                emit write_intent(selected, null)
                             }
                             if !is_provided(details_open) {
-                                set local_open = false
+                                emit write_intent(details_open, false)
                             }
                             emit self::clear()
                         }
@@ -250,16 +254,13 @@ export component LogConsole(
                 }
                 if has_selection {
                     for match_row, index in entries key match_row.id {
-                        if log_selected(match_row, index, current, controlled, fallback, levels) {
+                        if log_selected(match_row, index, selected, controlled, fallback, levels) {
                             LogDetailsToggle(
-                                open: expanded,
-                                label: expanded ? hide_details_label : details_label,
+                                open: details_open,
+                                label: details_open ? hide_details_label : details_label,
                                 height: header_action_height,
                             ) {
                                 on toggle(next) => {
-                                    if !is_provided(details_open) {
-                                        set local_open = next
-                                    }
                                     emit write_intent(details_open, next)
                                     emit self::details_change(next)
                                 }
@@ -268,16 +269,13 @@ export component LogConsole(
                     }
                     if virtualized || rows == null {
                         IconButton(
-                            label: expanded ? hide_details_label : details_label,
-                            icon: expanded ? $Icons.chevron_down : $Icons.chevron_up,
+                            label: details_open ? hide_details_label : details_label,
+                            icon: details_open ? $Icons.chevron_down : $Icons.chevron_up,
                             w: header_action_height,
                             h: header_action_height,
                         ) {
                             on activate => {
-                                let next = !expanded
-                                if !is_provided(details_open) {
-                                    set local_open = next
-                                }
+                                let next = !details_open
                                 emit write_intent(details_open, next)
                                 emit self::details_change(next)
                             }
@@ -290,7 +288,7 @@ export component LogConsole(
         LogPanes(
             resize_label: resize_details_label,
             inline_rows: virtualized || rows != null,
-            open: expanded && has_selection,
+            open: details_open && has_selection,
             height: view_height,
         ) {
             fill list(view_size) {
@@ -322,23 +320,17 @@ export component LogConsole(
                                         let entry_meta = item.metadata
                                         LogSelection(
                                             entry: entry,
-                                            selected: current == entry.id,
+                                            selected: selected == entry.id,
                                             w: 100%,
                                             overflow: .clip,
                                         ) {
                                             on select => {
-                                                if !is_provided(selected) {
-                                                    set local_selected = entry.id
-                                                }
-                                                if !is_provided(details_open) {
-                                                    set local_open = true
-                                                }
                                                 emit self::select(entry.id)
                                                 emit write_intent(selected, entry.id)
                                                 emit write_intent(details_open, true)
                                                 emit self::details_change(true)
                                             }
-                                            if expanded && current == entry.id {
+                                            if details_open && selected == entry.id {
                                                 frame(size: 100%) @portal(to: &detail_host) {
                                                     StudioScrollArea(
                                                         label: details_view_label,
@@ -380,23 +372,17 @@ export component LogConsole(
                                     ) {
                                         LogSelection(
                                             entry: entry,
-                                            selected: current == entry.id,
+                                            selected: selected == entry.id,
                                             w: 100%,
                                             overflow: .clip,
                                         ) {
                                             on select => {
-                                                if !is_provided(selected) {
-                                                    set local_selected = entry.id
-                                                }
-                                                if !is_provided(details_open) {
-                                                    set local_open = true
-                                                }
                                                 emit self::select(entry.id)
                                                 emit write_intent(selected, entry.id)
                                                 emit write_intent(details_open, true)
                                                 emit self::details_change(true)
                                             }
-                                            if expanded && current == entry.id {
+                                            if details_open && selected == entry.id {
                                                 frame(size: 100%) @portal(to: &detail_host) {
                                                     StudioScrollArea(
                                                         label: details_view_label,
@@ -441,92 +427,77 @@ export component LogConsole(
                                             if !show_empty {
                                                 for entry, index in entries key entry.id {
                                                     if log_visible(entry.level, levels) {
-                                                        let offset = index % 16
-                                                        LogScan(
+                                                        let first = index - index % 16
+                                                        let page: LogPage = {
+                                                            entry: entry,
+                                                            current: metadata_at(metadata, index),
                                                             rows: entries,
                                                             metadata: metadata,
-                                                            entry: entry,
                                                             levels: levels,
                                                             index: index,
-                                                            step: -1,
-                                                            limit: collapse ? offset : 0,
-                                                        ) {
-                                                            fill result(repeats: previous) {
-                                                                if previous == 0 {
-                                                                    LogScan(
-                                                                        rows: entries,
-                                                                        metadata: metadata,
-                                                                        entry: entry,
-                                                                        levels: levels,
-                                                                        index: index,
-                                                                        step: 1,
-                                                                        limit: collapse ? 15 - offset : 0,
-                                                                        selected: current,
-                                                                        fallback: controlled ? -1 : fallback,
-                                                                    ) {
-                                                                        fill result(
-                                                                            repeats: following,
-                                                                            selected: group_selected,
-                                                                        ) {
-                                                                            let repeats = max(
-                                                                                1,
-                                                                                entry.repeats,
-                                                                            ) + following
-
-                                                                            LogSelection(
-                                                                                entry: entry,
-                                                                                selected: group_selected || log_selected(
-                                                                                    entry,
-                                                                                    index,
-                                                                                    current,
-                                                                                    controlled,
-                                                                                    fallback,
-                                                                                    levels,
-                                                                                ),
-                                                                                w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
-                                                                            ) {
-                                                                                on select => {
-                                                                                    emit self::select(
-                                                                                        entry.id,
-                                                                                    )
-                                                                                    if !is_provided(
-                                                                                        selected,
-                                                                                    ) {
-                                                                                        set fallback = index
-                                                                                        set local_selected = entry.id
-                                                                                    }
-                                                                                    if !is_provided(
-                                                                                        details_open,
-                                                                                    ) {
-                                                                                        set local_open = true
-                                                                                    }
-                                                                                    emit write_intent(
-                                                                                        selected,
-                                                                                        entry.id
-                                                                                    )
-                                                                                    emit write_intent(
-                                                                                        details_open,
-                                                                                        true
-                                                                                    )
-                                                                                    emit self::details_change(
-                                                                                        true,
-                                                                                    )
-                                                                                }
-                                                                                LogRow(
-                                                                                    selectable: true,
-                                                                                    icon_name: metadata_at(
-                                                                                        metadata,
-                                                                                        index,
-                                                                                    ).icon_name,
-                                                                                    entry: entry,
-                                                                                    w: 1fr,
-                                                                                    pad_end: check_filtered ? 0dp : $StudioTokens.space.sm,
-                                                                                    repeat_label: repeats > 1 ? f"×{repeats}" : "",
-                                                                                )
-                                                                            }
-                                                                        }
+                                                            selected: selected,
+                                                            fallback: controlled ? -1 : fallback,
+                                                        }
+                                                        let start: LogRun = {
+                                                            done: !collapse,
+                                                            repeats: max(1, entry.repeats),
+                                                        }
+                                                        let s1 = log_step(page, start, first)
+                                                        let s2 = log_step(page, s1, first + 1)
+                                                        let s3 = log_step(page, s2, first + 2)
+                                                        let s4 = log_step(page, s3, first + 3)
+                                                        let s5 = log_step(page, s4, first + 4)
+                                                        let s6 = log_step(page, s5, first + 5)
+                                                        let s7 = log_step(page, s6, first + 6)
+                                                        let s8 = log_step(page, s7, first + 7)
+                                                        let s9 = log_step(page, s8, first + 8)
+                                                        let s10 = log_step(page, s9, first + 9)
+                                                        let s11 = log_step(page, s10, first + 10)
+                                                        let s12 = log_step(page, s11, first + 11)
+                                                        let s13 = log_step(page, s12, first + 12)
+                                                        let s14 = log_step(page, s13, first + 13)
+                                                        let s15 = log_step(page, s14, first + 14)
+                                                        let group = log_step(page, s15, first + 15)
+                                                        if group.head {
+                                                            let repeats = group.repeats
+                                                            LogSelection(
+                                                                entry: entry,
+                                                                selected: group.selected || log_selected(
+                                                                    entry,
+                                                                    index,
+                                                                    selected,
+                                                                    controlled,
+                                                                    fallback,
+                                                                    levels,
+                                                                ),
+                                                                w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
+                                                            ) {
+                                                                on select => {
+                                                                    emit self::select(entry.id)
+                                                                    if !is_provided(selected) {
+                                                                        set fallback = index
                                                                     }
+                                                                    emit write_intent(
+                                                                        selected,
+                                                                        entry.id
+                                                                    )
+                                                                    emit write_intent(
+                                                                        details_open,
+                                                                        true
+                                                                    )
+                                                                    emit self::details_change(true)
                                                                 }
+                                                                LogRow(
+                                                                    selectable: true,
+                                                                    icon_name: metadata_at(
+                                                                        metadata,
+                                                                        index,
+                                                                    ).icon_name,
+                                                                    entry: entry,
+                                                                    w: 1fr,
+                                                                    pad_end: check_filtered ? 0dp : $StudioTokens.space.sm,
+                                                                    repeat_label: repeats > 1 ? f"×{repeats}" : "",
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -571,7 +542,7 @@ export component LogConsole(
                     }
                 } else {
                     for entry, index in entries key entry.id {
-                        if log_selected(entry, index, current, controlled, fallback, levels) {
+                        if log_selected(entry, index, selected, controlled, fallback, levels) {
                             StudioScrollArea(label: details_view_label, h: 1fr) {
                                 fill {
                                     slot details {

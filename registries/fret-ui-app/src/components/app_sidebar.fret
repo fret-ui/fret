@@ -24,7 +24,6 @@ export struct AppSidebarItem {
 
 skin SidebarLabelSkin {
     text_align: .start
-    when .rtl { text_align: .right }
 }
 
 skin SidebarCanvasSkin(inset: Bool) {
@@ -37,7 +36,7 @@ skin SidebarCanvasSkin(inset: Bool) {
             { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
             { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
         ]
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             border_color: $AppTokens.border.default
             box_shadow: null
         }
@@ -64,7 +63,7 @@ skin SidebarButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
         font_weight: 600
         when .hover && !.disabled { border_color: $AppTokens.border.default }
     }
-    when current && ($AppTokens.contrast.high || .high_contrast) {
+    when current && .high_contrast {
         bg: $AppTokens.accent.selection_subtle
         border_color: $AppTokens.accent.selection
         box_shadow: null
@@ -116,8 +115,7 @@ component SidebarHint(label: String, collapsed: Bool) wraps headless::Tooltip {
         trigger_wrapper: true,
         only_when_truncated: !collapsed,
         delay: 500ms,
-        side: "right",
-        align: "center",
+        placement: .right,
     ) {
         row(w: 100%, h: .fit, hit: .passthrough) as part trigger {
             slot
@@ -164,7 +162,7 @@ export component AppSidebar(
         step: 8.0,
         min_first: collapsed ? rail_width : min_width,
         max_first: collapsed ? rail_width : max_width,
-        min_second: collapsed ? 0.0 : 128.0,
+        min_second: collapsed ? 0dp : 128dp,
     ) as export part root: Skin<Paint> {
         when inset { bg: $AppTokens.surface.base }
         col(

@@ -196,7 +196,7 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
         delay: 450ms,
         warm_group: "studio-tools",
         trigger_wrapper: true,
-        side: "bottom",
+        side: .bottom,
     ) {
         row(w: .fit, h: .fit, hit: .passthrough) as part trigger {
             slot

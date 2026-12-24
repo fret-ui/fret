@@ -25,71 +25,41 @@ export(package) fn log_visible(level: LogSeverity, levels: LogLevels) -> Bool {
     }
 }
 
-// Each inline fold stays within the v1 expression budget. Bound work to a
-// 16-entry page and start a fresh group at a page boundary, retaining every
-// occurrence. Streaming hosts can project arbitrary runs through the rows slot.
-struct LogRun {
-    index: Int
-    remaining: Int
+// Each 16-row page starts a fresh group. The last visible predecessor
+// determines whether to render this row. Count matching successors until
+// the first different visible message, carrying selection across the run.
+export(package) struct LogRun {
+    head: Bool = true
+    done: Bool = false
     repeats: Int = 0
     selected: Bool = false
 }
 
-fn log_step(
-    rows: List<LogEntry>,
-    metadata: List<LogMetadata>,
-    entry: LogEntry,
-    current: LogMetadata,
-    levels: LogLevels,
-    run: LogRun,
-    step: Int,
-    selected: RowKey?,
-    fallback: Int,
-) -> LogRun {
-    let i = run.index
-    run.remaining == 0 || i < 0 || i >= len(rows) ? run : !log_visible(rows[i].level, levels) ? {
-        ...run,
-        index: i + step,
-        remaining: run.remaining - 1,
-    } : same_log_message(rows[i], entry, metadata_at(metadata, i), current) ? {
-        index: i + step,
-        remaining: run.remaining - 1,
-        repeats: run.repeats + max(1, rows[i].repeats),
-        selected: run.selected || (selected == rows[i].id && (selected != 0u64 || i == fallback)),
-    } : { ...run, remaining: 0 }
+export(package) struct LogPage {
+    rows: List<LogEntry>
+    metadata: List<LogMetadata>
+    levels: LogLevels
+    index: Int
+    entry: LogEntry
+    current: LogMetadata
+    selected: RowKey?
+    fallback: Int
 }
 
-// Keep each step in its own expression. A nested fold would exceed the v1
-// instruction budget. The same scan finds a predecessor and sums followers.
-export(package) component LogScan(
-    rows: List<LogEntry>,
-    metadata: List<LogMetadata>,
-    entry: LogEntry,
-    levels: LogLevels,
-    index: Int,
-    step: Int,
-    limit: Int,
-    selected: RowKey? = null,
-    fallback: Int = -1,
-) {
-    let current = metadata_at(metadata, index)
-    let start: LogRun = { index: index + step, remaining: limit }
-    let s1 = log_step(rows, metadata, entry, current, levels, start, step, selected, fallback)
-    let s2 = log_step(rows, metadata, entry, current, levels, s1, step, selected, fallback)
-    let s3 = log_step(rows, metadata, entry, current, levels, s2, step, selected, fallback)
-    let s4 = log_step(rows, metadata, entry, current, levels, s3, step, selected, fallback)
-    let s5 = log_step(rows, metadata, entry, current, levels, s4, step, selected, fallback)
-    let s6 = log_step(rows, metadata, entry, current, levels, s5, step, selected, fallback)
-    let s7 = log_step(rows, metadata, entry, current, levels, s6, step, selected, fallback)
-    let s8 = log_step(rows, metadata, entry, current, levels, s7, step, selected, fallback)
-    let s9 = log_step(rows, metadata, entry, current, levels, s8, step, selected, fallback)
-    let s10 = log_step(rows, metadata, entry, current, levels, s9, step, selected, fallback)
-    let s11 = log_step(rows, metadata, entry, current, levels, s10, step, selected, fallback)
-    let s12 = log_step(rows, metadata, entry, current, levels, s11, step, selected, fallback)
-    let s13 = log_step(rows, metadata, entry, current, levels, s12, step, selected, fallback)
-    let s14 = log_step(rows, metadata, entry, current, levels, s13, step, selected, fallback)
-    let s15 = log_step(rows, metadata, entry, current, levels, s14, step, selected, fallback)
-    slot result(repeats: s15.repeats, selected: s15.selected)
+export(package) fn log_step(page: LogPage, run: LogRun, i: Int) -> LogRun {
+    let row = page.rows[i]
+    let same = same_log_message(row, page.entry, metadata_at(page.metadata, i), page.current)
+    run.done || i == page.index || i >= len(page.rows) || !log_visible(row.level, page.levels) ? run : !same ? {
+        ...run,
+        head: i < page.index || run.head,
+        done: i > page.index,
+    } : i < page.index ? { ...run, head: false } : {
+        ...run,
+        repeats: run.repeats + max(1, row.repeats),
+        selected: run.selected || (
+            page.selected == row.id && (row.id != 0u64 || i == page.fallback)
+        ),
+    }
 }
 
 export(package) fn log_selected(

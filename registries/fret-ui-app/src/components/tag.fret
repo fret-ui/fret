@@ -3,10 +3,10 @@ import { AppTokens } from "../themes/light.fret"
 
 export(package) skin TagBorder {
     border: { width: 1px, color: $AppTokens.border.subtle }
-    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
+    when .high_contrast { border_color: $AppTokens.border.strong }
     when .disabled {
         color: $AppTokens.text.disabled
-        when $AppTokens.contrast.high || .high_contrast { border_style: .dashed }
+        when .high_contrast { border_style: .dashed }
     }
 }
 

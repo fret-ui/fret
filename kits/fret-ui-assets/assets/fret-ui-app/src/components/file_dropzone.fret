@@ -23,7 +23,6 @@ export component FileDropzone(
 ) {
     event browse()
     event drop()
-    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     col(w: 100%, gap: $AppTokens.space.xs, skin: AppTextSkin, ...root, disabled: disabled)
         as export part root: Skin<Paint> {
         button &target(
@@ -64,9 +63,10 @@ export component FileDropzone(
             when .invalid && .drop_target { bg: $AppTokens.status.danger_tint }
             when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
             when .disabled {
-                opacity: contrast ? 1.0 : 0.55
+                opacity: 0.55
                 color: $AppTokens.text.disabled
-                when contrast {
+                when .high_contrast {
+                    opacity: 1.0
                     border_color: $AppTokens.border.strong
                     border_style: .dashed
                 }

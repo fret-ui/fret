@@ -120,10 +120,10 @@ component TimelineSplitPanel(
         orientation: .vertical,
         value <=>? split_ratio ?? ratio_value,
         reset_ratio: 0.5,
-        min_first: split ? 64.0 * $view.hud_scale : 0.0,
-        min_second: split ? 64.0 * $view.hud_scale : 0.0,
-        max_first: mode == "CurveEditor" ? 0 : null,
-        max_second: mode == "DopeSheet" ? 0 : null,
+        min_first: split ? 64dp * $view.hud_scale : 0dp,
+        min_second: split ? 64dp * $view.hud_scale : 0dp,
+        max_first: mode == "CurveEditor" ? 0dp : null,
+        max_second: mode == "DopeSheet" ? 0dp : null,
     ) {
         col(
             w: 1fr,

@@ -101,14 +101,14 @@ skin CalendarNavSkin {
     text_style: $AppTokens.font.body
     bg: #00000000
     border: { width: 1px, color: #00000000 }
-    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.default }
+    when .high_contrast { border_color: $AppTokens.border.default }
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled {
         opacity: 0.6
         color: $AppTokens.text.disabled
         cursor: .auto
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             opacity: 1.0
             border_style: .dashed
         }
@@ -223,16 +223,18 @@ export component Calendar(
                 next_year_label: next_year_label,
                 drill_up_label: drill_up_label,
             ) {
-                export part grid = grid
-                export part week = week
-                export part day = day
-                export part previous_year = previous_year
-                export part previous_month = previous_month
-                export part next_year = next_year
-                export part next_month = next_month
-                export part drill_up = drill_up
-                export part month_jump = month_jump
-                export part year_jump = year_jump
+                export part {
+                    grid,
+                    week,
+                    day,
+                    previous_year,
+                    previous_month,
+                    next_year,
+                    next_month,
+                    drill_up,
+                    month_jump,
+                    year_jump,
+                }
             }
         }
         row(gap: $AppTokens.space.xs, align_y: .center) as export part footer: Skin<Paint> {
@@ -409,9 +411,7 @@ export component CalendarBody(
                                     @visual_from(&grid, .focus_visible) {
                                     when band && (!solid || joined) && !.pressed {
                                         bg: day.is_in_range ? $AppTokens.accent.selection_subtle : $AppTokens.surface.hover
-                                        when $AppTokens.contrast.high || .high_contrast {
-                                            bg: $AppTokens.text.selection
-                                        }
+                                        when .high_contrast { bg: $AppTokens.text.selection }
                                     }
                                     when band && day.joins_before {
                                         radius_top_start: 0dp

@@ -41,13 +41,6 @@ export component PreviewInspector(
     feedback: String = "",
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event open()
-    event dismiss()
-    event pick(key: RowKey)
-    event clear()
-    event search(query: String)
-
-    state local_open: Bool = false
     let has_inline = inventory.inline_items != null
     let is_empty = empty ?? (
         windowed ? false : has_inline ? len(inventory.inline_items ?? []) == 0 : len(
@@ -65,7 +58,8 @@ export component PreviewInspector(
             PropertyRow(label: t("fret-ui-studio-preview-mesh"), reason: reason) {
                 fill control {
                     AssetPickerPopover(
-                        open <=>? open ?? local_open,
+                        open <=>? open,
+                        delegate_open: is_provided(open),
                         query <=>? query,
                         label: t("fret-ui-studio-preview-mesh"),
                         reference: inventory.label,
@@ -74,16 +68,7 @@ export component PreviewInspector(
                         items: windowed ? null : inventory.inline_items ?? [],
                     ) as export part picker = content: Skin<Paint> {
                         export part results = results: Skin<Layout, Paint>
-                        on open => {
-                            if !is_provided(open) {
-                                set local_open = true
-                            }
-                            emit self::open()
-                        }
-                        on dismiss => emit self::dismiss()
-                        on pick(key) => emit self::pick(key)
-                        on clear => emit self::clear()
-                        on search(query) => emit self::search(query)
+                        export on { open, dismiss, pick, clear, search }
                         fill results {
                             if windowed {
                                 slot results

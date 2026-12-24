@@ -77,7 +77,7 @@ export(package) skin OptionSkin {
     when .active && !.disabled {
         bg: $AppTokens.accent.subtle
         border_start_color: $AppTokens.accent.primary
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             border_color: $AppTokens.border.strong
             border_start_color: $AppTokens.accent.selection
         }
@@ -197,8 +197,7 @@ export(package) component ChoiceRows(
     } else {
         for section in groups key section.id {
             ChoiceGroup(heading: section.heading) as export part group = group {
-                export part group_label = group_label
-                export part group_separator = group_separator
+                export part { group_label, group_separator }
                 for item in section.items key item.id {
                     ChoiceRow(
                         key_value: item.id,
@@ -311,11 +310,7 @@ component SelectControl<K>(
                     adapter: adapter,
                     pad_x: option_pad_x,
                 ) {
-                    export part group = group
-                    export part group_label = group_label
-                    export part group_separator = group_separator
-                    export part option = option
-                    export part option_label = option_label
+                    export part { group, group_label, group_separator, option, option_label }
                 }
                 if !virtualized {
                     for item in items key item {
@@ -389,19 +384,19 @@ export component Select<K>(
                 empty_label: empty_label,
             ) {
                 on dismiss => emit self::dismiss()
-                export part trigger = trigger
-                export part value_label = value_label
-                export part content = content
-                export part group = group
-                export part group_label = group_label
-                export part group_separator = group_separator
-                export part option = option
-                export part option_label = option_label
-                export part empty = empty
+                export part {
+                    trigger,
+                    value_label,
+                    content,
+                    group,
+                    group_label,
+                    group_separator,
+                    option,
+                    option_label,
+                    empty,
+                }
             }
         }
-        fill error(relay: true) {
-            slot error
-        }
+        fill error => slot
     }
 }

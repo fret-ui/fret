@@ -59,7 +59,7 @@ skin CommandOptionSkin {
             spread: 2px,
             color: $AppTokens.contrast.high ? $AppTokens.border.strong : $AppTokens.border.subtle,
         }
-        when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.strong }
+        when .high_contrast { border_color: $AppTokens.border.strong }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
@@ -72,7 +72,7 @@ skin CommandSearchSkin {
     pad_y: $AppTokens.space.xs
     bg: #00000000
     when .focused && !.disabled {
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
         }
     }
@@ -440,9 +440,7 @@ component CommandPalettePanel(
                 ) {
                     CommandOption(item: item, compact_secondary: true, h: command_row_extent)
                         as export part option = option {
-                        export part option_label = option_label
-                        export part shortcut = shortcut
-                        export part disabled_reason = disabled_reason
+                        export part { option_label, shortcut, disabled_reason }
                         on select(key) => emit self::select(key)
                     }
                 }
@@ -557,16 +555,18 @@ export component CommandPalette(
                 virtualized: virtualized,
                 adapter: adapter,
             ) {
-                export part close = close
-                export part input = input
-                export part results = results
-                export part loading = loading
-                export part failure = failure
-                export part empty = empty
-                export part option = option
-                export part option_label = option_label
-                export part shortcut = shortcut
-                export part disabled_reason = disabled_reason
+                export part {
+                    close,
+                    input,
+                    results,
+                    loading,
+                    failure,
+                    empty,
+                    option,
+                    option_label,
+                    shortcut,
+                    disabled_reason,
+                }
                 on select(key) => emit self::select(key)
                 on back => emit self::back()
                 fill results(relay: true) {
@@ -578,9 +578,7 @@ export component CommandPalette(
                                     export part group_label = group_label
                                     for item in section.items key item.id {
                                         CommandOption(item: item) as export part option = option {
-                                            export part option_label = option_label
-                                            export part shortcut = shortcut
-                                            export part disabled_reason = disabled_reason
+                                            export part { option_label, shortcut, disabled_reason }
                                             on select(key) => emit self::select(key)
                                         }
                                     }
@@ -589,17 +587,14 @@ export component CommandPalette(
                         } else {
                             for item in matches ?? rows key item.id {
                                 CommandOption(item: item) as export part option = option {
-                                    export part option_label = option_label
-                                    export part shortcut = shortcut
-                                    export part disabled_reason = disabled_reason
+                                    export part { option_label, shortcut, disabled_reason }
                                     on select(key) => emit self::select(key)
                                 }
                             }
                             if items == null && matches == null {
                                 for index in [0, 1, 2, 3, 4, 5] key index {
                                     RegisteredCommandRow() as export part option = option {
-                                        export part option_label = option_label
-                                        export part shortcut = shortcut
+                                        export part { option_label, shortcut }
                                     }
                                 }
                             }

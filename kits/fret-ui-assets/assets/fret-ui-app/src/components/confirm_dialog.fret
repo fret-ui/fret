@@ -199,11 +199,7 @@ export component AlertDialog(
         dismiss_on_backdrop: dismiss_on_backdrop,
         ...root,
     ) {
-        export part root = root
-        export part trigger = trigger
-        export part content = content
-        export part body = body
-        export part footer = footer
+        export part { root, trigger, content, body, footer }
         on open => emit self::open()
         on cancel => emit self::cancel()
         on open_change => emit self::open_change()

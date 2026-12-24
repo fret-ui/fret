@@ -24,13 +24,12 @@ export(package) skin AppTextSkin {
 }
 
 export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = true) {
-    let contrast = $AppTokens.contrast.high
     when .focus_visible && !.disabled {
         outline: {
             width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
-        when contrast || .high_contrast {
+        when .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
         }
         when validates && (invalid || .invalid) {
@@ -38,7 +37,7 @@ export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = t
                 width: $AppTokens.focus.halo_width,
                 color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
             }
-            when contrast || .high_contrast {
+            when .high_contrast {
                 outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
             }
         }
@@ -79,7 +78,7 @@ export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
 }
 
 skin RaisedControlSkin(enabled: Bool = true) {
-    when enabled && !.disabled && !.focus_visible && !($AppTokens.contrast.high || .high_contrast) {
+    when enabled && !.disabled && !.focus_visible && !.high_contrast {
         when !.pressed {
             box_shadow: [
                 { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
@@ -114,7 +113,7 @@ export(package) skin AppControl(coarse: Bool = false) {
     when .disabled {
         opacity: 0.55
         color: $AppTokens.text.disabled
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             opacity: 1.0
             border_style: .dashed
         }
@@ -181,13 +180,12 @@ export(package) skin ActionButtonSkin(variant: ButtonVariant = .Solid) {
 export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     ...InstantPressMotionSkin
     ...RaisedControlSkin(enabled: variant == .Secondary || variant == .Outline)
-    let contrast = $AppTokens.contrast.high
     corner_smoothing: $AppTokens.radius.smoothing
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     border: { width: 1px, color: $AppTokens.border.default }
     when variant == .Solid || variant == .Destructive || variant == .DestructiveSolid {
-        when !.pressed && !.disabled && !.focus_visible && !(contrast || .high_contrast) {
+        when !.pressed && !.disabled && !.focus_visible && !.high_contrast {
             box_shadow: [
                 { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_solid },
                 { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
@@ -251,12 +249,12 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         border_color: $AppTokens.border.default
         cursor: .auto
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
-        when variant == .Solid && !(contrast || .high_contrast) {
+        when variant == .Solid && !.high_contrast {
             bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.pressed, 0.5)
         }
         when variant == .Secondary || variant == .Outline { bg: $AppTokens.surface.input }
         when variant == .Ghost { bg: #00000000; border_color: #00000000 }
-        when contrast || .high_contrast {
+        when .high_contrast {
             border_style: .dashed
             border_color: $AppTokens.text.primary
         }
@@ -269,7 +267,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
             offset: $AppTokens.focus.button_offset,
             color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
-        when contrast || .high_contrast {
+        when .high_contrast {
             outline: {
                 width: $AppTokens.focus.halo_width,
                 offset: $AppTokens.focus.button_offset,
@@ -283,7 +281,6 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
 }
 
 export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
-    let contrast = $AppTokens.contrast.high
     when .invalid && !.disabled {
         border_color: $AppTokens.status.danger
         when .selected {
@@ -301,7 +298,7 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
                 offset: (variant == .Destructive || variant == .DestructiveSolid) ? 2px : 0px,
                 color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
             }
-            when contrast || .high_contrast {
+            when .high_contrast {
                 outline: {
                     width: $AppTokens.focus.halo_width,
                     offset: (variant == .Destructive || variant == .DestructiveSolid) ? 2px : 0px,
@@ -481,12 +478,8 @@ export(package) component PressButton(
         on press => emit self::activate()
         ButtonContent(label: label, loading: loading, size: size, variant: variant) {
             export part caption = caption
-            fill prefix(relay: true) {
-                slot prefix
-            }
-            fill suffix(relay: true) {
-                slot suffix
-            }
+            fill prefix => slot
+            fill suffix => slot
         }
     }
 }
@@ -574,12 +567,8 @@ export component HoldButton(
             when .checked { opacity: 0.0 }
             ButtonContent(label: label, loading: loading, size: size, variant: variant) {
                 export part caption = caption
-                fill prefix(relay: true) {
-                    slot prefix
-                }
-                fill suffix(relay: true) {
-                    slot suffix
-                }
+                fill prefix => slot
+                fill suffix => slot
             }
         }
         text(
@@ -669,12 +658,8 @@ export component Button(
             ) as export part trigger = trigger: Skin<Paint, Typography> {
                 on activate => emit self::activate()
                 export part caption = caption
-                fill prefix(relay: true) {
-                    slot prefix
-                }
-                fill suffix(relay: true) {
-                    slot suffix
-                }
+                fill prefix => slot
+                fill suffix => slot
             }
         } else {
             HoldButton(
@@ -709,15 +694,9 @@ export component Button(
                 aria_roledescription: aria_roledescription,
             ) as export part trigger = trigger: Skin<Paint, Typography> {
                 on activate => emit self::activate()
-                export part caption = caption
-                export part hold_fill = hold_fill
-                export part hold_ready = hold_ready
-                fill prefix(relay: true) {
-                    slot prefix
-                }
-                fill suffix(relay: true) {
-                    slot suffix
-                }
+                export part { caption, hold_fill, hold_ready }
+                fill prefix => slot
+                fill suffix => slot
             }
         }
     }

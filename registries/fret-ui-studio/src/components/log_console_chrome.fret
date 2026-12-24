@@ -102,9 +102,9 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
         orientation: .vertical,
         value <=> ratio,
         reset_ratio: 0.5,
-        min_first: open ? 32.0 * $view.hud_scale : 0.0,
-        min_second: open ? 48.0 * $view.hud_scale : 0.0,
-        max_second: open ? null : 0,
+        min_first: open ? 32dp * $view.hud_scale : 0dp,
+        min_second: open ? 48dp * $view.hud_scale : 0dp,
+        max_second: open ? null : 0dp,
         collapse_when_empty: true,
     ) {
         col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as part first {

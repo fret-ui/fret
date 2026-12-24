@@ -22,7 +22,7 @@ export struct ScrollBounce {
     damping: Number
 }
 
-component ChatScrollEdgeFade(contrast: Bool, ...root: Props<Layout>) {
+component ChatScrollEdgeFade(...root: Props<Layout>) {
     let ink = with_alpha($GameTokens.ink, 1.0)
     frame(
         size: 100%,
@@ -30,8 +30,8 @@ component ChatScrollEdgeFade(contrast: Bool, ...root: Props<Layout>) {
         ...root,
         hit: .none,
         a11y: .decorative,
-        mask: !contrast && scroll.can_scroll_y ? .clip : .none,
-        opacity: !contrast && scroll.can_scroll_y ? 1.0 : 0.0,
+        mask: scroll.can_scroll_y ? .clip : .none,
+        opacity: scroll.can_scroll_y ? 1.0 : 0.0,
         bg: linear_gradient(
             90deg,
             [
@@ -42,7 +42,7 @@ component ChatScrollEdgeFade(contrast: Bool, ...root: Props<Layout>) {
             ],
         ),
     ) {
-        when .focus_visible {
+        when .high_contrast || .focus_visible {
             mask: .none
             opacity: 0.0
         }
@@ -165,9 +165,7 @@ export component ChatOverlay(
                             }
                         }
                     }
-                    ChatScrollEdgeFade(
-                        contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
-                    ) @visual_from(&log, .focus_visible)
+                    ChatScrollEdgeFade() @visual_from(&log, .focus_visible)
                 }
                 frame(key: "hud-chat-focus", size: 100%, hit: .none, a11y: .decorative)
                     @visual_from(&log, .focus_visible) {

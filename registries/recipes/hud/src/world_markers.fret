@@ -14,7 +14,7 @@ fn label_offset(x: Number, width: Number) -> Length {
 
 skin MarkerGlyphSkin(directional: Bool, reduced_transparency: Bool) {
     when directional { drop_shadow: { x: 1dp, y: 1dp, blur: 2dp, color: $GameTokens.halo } }
-    when .high_contrast || $GameTokens.high_contrast || reduced_transparency { drop_shadow: null }
+    when .high_contrast || reduced_transparency { drop_shadow: null }
 }
 
 export enum MarkerFaction { Friendly, Hostile, Neutral }
@@ -89,13 +89,14 @@ export component WorldMarkerPool(
                     width: $GameTokens.outline_width,
                     color: behind_camera ? $GameTokens.signal.warning : offscreen ? $GameTokens.accent : faction_ink,
                 },
-                border_style: occluded && ($env.prefers_high_contrast || $GameTokens.high_contrast) ? .dashed : .solid,
+                border_style: .solid,
                 radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
-                opacity: marker == null ? 0.0 : occluded && !$env.prefers_high_contrast && !$GameTokens.high_contrast ? 0.35 : 1.0,
+                opacity: marker == null ? 0.0 : occluded ? 0.35 : 1.0,
                 role: .group,
                 a11y: marker == null ? .decorative : .auto,
                 a11y_label: caption == "" ? distance : distance == "" ? caption : f"{caption}, {distance}",
             ) as export part slot: Skin<Paint, Typography, Motion> {
+                when occluded && .high_contrast { border_style: .dashed; opacity: 1.0 }
                 text(
                     offscreen ? "→" : "◆",
                     skin: MarkerGlyphSkin(

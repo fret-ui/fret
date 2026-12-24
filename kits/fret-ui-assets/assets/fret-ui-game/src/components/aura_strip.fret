@@ -23,7 +23,7 @@ skin AuraBadgeSkin(polarity: AuraPolarity, expired: Bool, expiring: Bool) {
             [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
         )
     }
-    when .high_contrast || $GameTokens.high_contrast { border_gradient: null }
+    when .high_contrast { border_gradient: null }
 }
 
 export struct AuraEffect {

@@ -54,16 +54,16 @@ export skin HudActionSurfaceSkin {
     @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
     when .hover && !.selected && !.disabled {
         border_color: $GameTokens.ink
-        when .high_contrast || $GameTokens.high_contrast { border_color: $GameTokens.hover_outline }
+        when .high_contrast { border_color: $GameTokens.hover_outline }
     }
     when .pressed && !.disabled {
         bg: $GameTokens.track
-        when .high_contrast || $GameTokens.high_contrast { bg: $GameTokens.pressed_fill }
+        when .high_contrast { bg: $GameTokens.pressed_fill }
         @transition(prop: .bg, duration: $GameTokens.motion.instant, curve: .linear)
     }
     when .disabled {
         opacity: $GameTokens.disabled_opacity
-        when .high_contrast || $GameTokens.high_contrast {
+        when .high_contrast {
             opacity: 1.0
             border_style: .dashed
         }

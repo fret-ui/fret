@@ -96,9 +96,7 @@ skin MenuTriggerSkin(nested: Bool = false) {
         radius: $StudioTokens.radius.md
         border_color: #0000
         when !.hover && !.pressed && !.open { bg: #0000 }
-        when $StudioTokens.high_contrast || .high_contrast {
-            border_color: $StudioTokens.border.strong
-        }
+        when .high_contrast { border_color: $StudioTokens.border.strong }
     }
     when nested {
         pad_start: $StudioTokens.space.sm
@@ -765,55 +763,52 @@ component PluginBranches(
     depth_label: String,
     palette_label: String,
     close_on_select: Bool? = null,
-) {
+) @max_depth(4, remaining as rem) {
     event select(key: RowKey)
     event fallback(key: RowKey)
-    PluginLevel(items: items, close_on_select: close_on_select) {
-        on select(key) => emit self::select(key)
-        fill branch(third) {
-            PluginLevel(items: third, close_on_select: close_on_select) {
-                on select(key) => emit self::select(key)
-                fill branch(fourth) {
-                    PluginLevel(items: fourth, close_on_select: close_on_select) {
-                        on select(key) => emit self::select(key)
-                        fill branch(fifth) {
-                            for command in fifth key command.id {
-                                let overflow = len(command.items) > 0
-                                if overflow {
-                                    row(
-                                        w: 1fr,
-                                        align_y: .center,
-                                        skin: MenuRowSkin(),
-                                        a11y_role: .menu_item,
-                                        a11y_label: f"{command.label} · {depth_label}",
-                                        disabled: true,
-                                    ) as part entry {
-                                        MenuCaption(
-                                            label: f"{command.label} · {depth_label}",
-                                            disabled: true,
-                                        )
-                                    }
-                                    ActionMenuOption(
-                                        close_on_select: true,
-                                        item: {
-                                            id: command.id,
-                                            label: f"{palette_label} · {command.label}",
-                                            disabled: command.disabled,
-                                        },
-                                    ) as part entry {
-                                        on select(key) => emit self::fallback(key)
-                                    }
-                                } else {
-                                    ActionMenuOption(
-                                        close_on_select: close_on_select,
-                                        item: plugin_option(command),
-                                    ) as part entry {
-                                        on select(key) => emit self::select(key)
-                                    }
-                                }
-                            }
-                        }
-                    }
+    if rem > 0 {
+        PluginLevel(items: items, close_on_select: close_on_select) {
+            on select(key) => emit self::select(key)
+            fill branch(children) {
+                PluginBranches(
+                    items: children,
+                    depth_label: depth_label,
+                    palette_label: palette_label,
+                    close_on_select: close_on_select,
+                ) {
+                    on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
+                }
+            }
+        }
+    } else {
+        for command in items key command.id {
+            let overflow = len(command.items) > 0
+            if overflow {
+                row(
+                    w: 1fr,
+                    align_y: .center,
+                    skin: MenuRowSkin(),
+                    a11y_role: .menu_item,
+                    a11y_label: f"{command.label} · {depth_label}",
+                    disabled: true,
+                ) as part entry {
+                    MenuCaption(label: f"{command.label} · {depth_label}", disabled: true)
+                }
+                ActionMenuOption(
+                    close_on_select: true,
+                    item: {
+                        id: command.id,
+                        label: f"{palette_label} · {command.label}",
+                        disabled: command.disabled,
+                    },
+                ) as part entry {
+                    on select(key) => emit self::fallback(key)
+                }
+            } else {
+                ActionMenuOption(close_on_select: close_on_select, item: plugin_option(command))
+                    as part entry {
+                    on select(key) => emit self::select(key)
                 }
             }
         }

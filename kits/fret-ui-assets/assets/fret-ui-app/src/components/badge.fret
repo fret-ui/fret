@@ -74,12 +74,7 @@ export component Badge(
         gap: $AppTokens.space.xs,
         align_y: .center,
         bg: status_tint(tone),
-        border: {
-            width: 1px,
-            color: tone == .Neutral && !($AppTokens.contrast.high || $env.prefers_high_contrast) ? #00000000 : status_border(
-                tone,
-            ),
-        },
+        border: { width: 1px, color: status_border(tone) },
         radius: pill ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.sm,
         color: ink,
         font_size: $AppTokens.font.size_xs,
@@ -88,6 +83,7 @@ export component Badge(
         hit: .none,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
+        when tone == .Neutral && !.high_contrast { border_color: #00000000 }
         slot prefix {
             if dot {
                 frame(

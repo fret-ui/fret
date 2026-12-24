@@ -112,7 +112,7 @@ export component ToggleGroup<T>(
         value <=>? selected,
         multiple: multiple,
         allow_empty: allow_empty,
-        orientation: orientation == .Vertical ? "vertical" : "horizontal",
+        orientation: orientation == .Vertical ? .vertical : .horizontal,
         disabled: disabled,
         aria_invalid: aria_invalid,
         a11y_label: label,

@@ -122,9 +122,7 @@ export component ToastViewport(
                 action_label: action_label,
                 row_index: row_index,
             ) as export part item = item {
-                export part message = message
-                export part toast_action = toast_action
-                export part toast_dismiss = toast_dismiss
+                export part { message, toast_action, toast_dismiss }
             }
         }
     }
@@ -228,9 +226,7 @@ export component Toast(
                         },
                         skin: [ElevatedSurfaceBaseSkin, PopupMotionSkin],
                     ) as export part panel = panel {
-                        export part title = title
-                        export part indicator = indicator
-                        export part content = content
+                        export part { title, indicator, content }
                         fill body(relay: true) {
                             slot body {
                                 if message != "" {
@@ -262,9 +258,7 @@ export component Toast(
                     loading: loading,
                     has_description: message != "",
                 ) as export part panel = panel {
-                    export part title = title
-                    export part indicator = indicator
-                    export part content = content
+                    export part { title, indicator, content }
                     fill body(relay: true) {
                         slot body {
                             if message != "" {
@@ -323,11 +317,7 @@ export component UndoToast(
         dismiss_label: dismiss_label,
         ...root,
     ) {
-        export part root = root
-        export part panel = panel
-        export part title = title
-        export part content = content
-        export part indicator = indicator
+        export part { root, panel, title, content, indicator }
         on dismiss => emit self::dismiss()
         fill body(relay: true) {
             slot body {
@@ -376,9 +366,7 @@ export component UndoToast(
                         bg: $AppTokens.border.default,
                         a11y: .decorative,
                     ) {
-                        when $AppTokens.contrast.high || .high_contrast {
-                            bg: $AppTokens.control.countdown_track
-                        }
+                        when .high_contrast { bg: $AppTokens.control.countdown_track }
                         frame(
                             key: "remaining_fill",
                             w: pct(clamp(0.0, fraction, 1.0) * 100.0),

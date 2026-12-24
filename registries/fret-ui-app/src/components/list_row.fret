@@ -24,10 +24,7 @@ skin ListRowSkin(selected: Bool, disabled: Bool) {
     when .pressed && !.disabled && !disabled { bg: $AppTokens.surface.pressed }
     when disabled || .disabled {
         color: $AppTokens.text.disabled
-        when $AppTokens.contrast.high || .high_contrast {
-            border_color: $AppTokens.text.primary;
-            border_style: .dashed
-        }
+        when .high_contrast { border_color: $AppTokens.text.primary; border_style: .dashed }
     }
     ...FocusSkin(validates: false)
 }
@@ -80,8 +77,7 @@ component ListRowTrigger(
         on press => emit self::activate()
         slot leading
         ListRowText(title: title, subtitle: subtitle, disabled: disabled) {
-            export part title = title
-            export part subtitle = subtitle
+            export part { title = title, subtitle = subtitle }
         }
     }
 }
@@ -123,8 +119,7 @@ export component ListRow(
         if item_key != null {
             slot leading
             ListRowText(title: title, subtitle: subtitle, disabled: disabled) {
-                export part title = title
-                export part subtitle = subtitle
+                export part { title, subtitle }
             }
         } else {
             ListRowTrigger(
@@ -136,11 +131,8 @@ export component ListRow(
                 link: link,
             ) as export part trigger = trigger {
                 on activate => emit self::activate()
-                export part title = title
-                export part subtitle = subtitle
-                fill leading(relay: true) {
-                    slot leading
-                }
+                export part { title, subtitle }
+                fill leading => slot
             }
         }
         slot trailing

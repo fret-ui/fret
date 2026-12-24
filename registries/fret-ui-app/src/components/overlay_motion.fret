@@ -56,12 +56,12 @@ export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popu
             { offset_y: 4dp, blur: 12dp, color: $AppTokens.shadow.modal_ambient },
         ]
     }
-    when $AppTokens.contrast.high || .high_contrast { box_shadow: null }
+    when .high_contrast { box_shadow: null }
 }
 
 export skin ElevatedSurfaceSkin(elevation: OverlayElevation = .Popup) {
     ...ElevatedSurfaceBaseSkin(elevation: elevation)
-    when $AppTokens.contrast.high || .high_contrast { border_color: $AppTokens.border.default }
+    when .high_contrast { border_color: $AppTokens.border.default }
 }
 
 export skin OverlayTitleSkin {

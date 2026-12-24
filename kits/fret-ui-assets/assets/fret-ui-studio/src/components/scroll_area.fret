@@ -5,11 +5,7 @@ export { ScrollBounce } from "@fret_ui/app"
 
 import { ScrollBounce } from "@fret_ui/app"
 
-component StudioScrollEdgeFade(
-    vertical: Bool = true,
-    contrast: Bool = false,
-    ...root: Props<Layout>,
-) {
+component StudioScrollEdgeFade(vertical: Bool = true, ...root: Props<Layout>) {
     let ink = with_alpha($StudioTokens.text.primary, 1.0)
     frame(
         size: 100%,
@@ -17,8 +13,8 @@ component StudioScrollEdgeFade(
         ...root,
         hit: .none,
         a11y: .decorative,
-        mask: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? .clip : .none,
-        opacity: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? 1.0 : 0.0,
+        mask: (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? .clip : .none,
+        opacity: (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? 1.0 : 0.0,
         bg: linear_gradient(
             vertical ? 90deg : 0deg,
             [
@@ -48,7 +44,7 @@ component StudioScrollEdgeFade(
         ),
     ) {
         when !vertical && .rtl { transform: { scale_x: -1.0 } }
-        when .focus_visible {
+        when .high_contrast || .focus_visible {
             mask: .none
             opacity: 0.0
         }
@@ -133,15 +129,10 @@ export component StudioScrollArea(
                 }
             }
         }
-        StudioScrollEdgeFade(
-            key: "studio_scroll_area_fade_y",
-            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
-        ) @visual_from(&viewport, .focus_visible)
-        StudioScrollEdgeFade(
-            key: "studio_scroll_area_fade_x",
-            vertical: false,
-            contrast: $StudioTokens.high_contrast || $env.prefers_high_contrast,
-        ) @visual_from(&viewport, .focus_visible)
+        StudioScrollEdgeFade(key: "studio_scroll_area_fade_y")
+            @visual_from(&viewport, .focus_visible)
+        StudioScrollEdgeFade(key: "studio_scroll_area_fade_x", vertical: false)
+            @visual_from(&viewport, .focus_visible)
         slot empty(part: empty) {
             col(display: .none)
         }
@@ -201,7 +192,7 @@ export(package) component StudioCollectionScrollBar(label: String, visibility: S
         w: $StudioTokens.scrollbar.track_width,
         h: 100%,
         anchor: .top_end,
-        orientation: "vertical",
+        orientation: .vertical,
         visibility: visibility,
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
     ) {
@@ -229,7 +220,7 @@ export(package) component TableScrollBar(label: String, height: Size) wraps head
         key: "studio_scroll_area",
         w: 1fr,
         h: height,
-        orientation: "vertical",
+        orientation: .vertical,
         visibility: "hover",
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
     ) {

@@ -114,14 +114,14 @@ skin EdgeMotion(edge: OverlayEdge) {
     }
 }
 
-fn physical_side(edge: OverlayEdge, rtl: Bool) -> String {
+fn physical_side(edge: OverlayEdge, rtl: Bool) -> AnchorSide {
     match edge {
-        .Start => rtl ? "right" : "left",
-        .End => rtl ? "left" : "right",
-        .Left => "left",
-        .Right => "right",
-        .Top => "top",
-        .Bottom => "bottom",
+        .Start => rtl ? .right : .left,
+        .End => rtl ? .left : .right,
+        .Left => .left,
+        .Right => .right,
+        .Top => .top,
+        .Bottom => .bottom,
     }
 }
 
@@ -270,9 +270,7 @@ export component Sheet(
             swipe: swipe,
             side: side,
         ) as export part content = content {
-            export part handle = handle
-            export part body = body
-            export part close = close
+            export part { handle = handle, body = body, close = close }
             on dismiss => emit self::dismiss()
             fill {
                 slot
@@ -332,9 +330,7 @@ export component Drawer(
             swipe: swipe,
             side: side,
         ) as export part content = content {
-            export part handle = handle
-            export part body = body
-            export part close = close
+            export part { handle = handle, body = body, close = close }
             on dismiss => emit self::dismiss()
             fill {
                 slot

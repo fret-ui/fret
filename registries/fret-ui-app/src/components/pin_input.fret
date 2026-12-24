@@ -95,7 +95,7 @@ skin PinSlotSkin(invalid: Bool) {
     when .disabled {
         opacity: 0.55
         color: $AppTokens.text.disabled
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             opacity: 1.0
             border_style: .dashed
         }

@@ -10,12 +10,11 @@ import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
-    let contrast = $AppTokens.contrast.high
     bg: $AppTokens.surface.base
     border: { width: 1.5px, color: $AppTokens.accent.primary }
     box_shadow: { offset_y: 1dp, blur: 3dp, color: with_alpha($AppTokens.shadow.overlay, 0.22) }
     when .hover && !.disabled { border_color: $AppTokens.accent.hover }
-    when contrast || .high_contrast {
+    when .high_contrast {
         bg: $AppTokens.surface.raised
         border_color: $AppTokens.border.strong
         box_shadow: null
@@ -29,7 +28,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
     when (.pressed || .active) && !.disabled {
         bg: $AppTokens.accent.primary
         border_color: $AppTokens.accent.selection
-        when contrast || .high_contrast {
+        when .high_contrast {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }
@@ -81,7 +80,7 @@ export component Slider<T>(
         max: max,
         step: step,
         large_step: large_step,
-        orientation: orientation == .Vertical ? "vertical" : "horizontal",
+        orientation: orientation == .Vertical ? .vertical : .horizontal,
         collision: collision,
         min_steps_between_values: min_steps_between_values,
         a11y_label: label,
@@ -138,7 +137,7 @@ export component Slider<T>(
                     a11y: .decorative,
                     hit: .none,
                 ) as export part fill: Skin<Paint> {
-                    when ($env.prefers_high_contrast || $AppTokens.contrast.high) && !.disabled {
+                    when .high_contrast && !.disabled {
                         box_shadow: { color: $AppTokens.surface.base, spread: 1px, inset: true }
                     }
                     when .disabled { bg: $AppTokens.text.disabled }
@@ -207,13 +206,7 @@ export component RangeSlider(
         ...root,
     ) {
         on change(next) => emit self::change(next)
-        export part label = label
-        export part value = value
-        export part track = track
-        export part thumb = thumb
-        export part fill = fill
-        fill value(relay: true) {
-            slot value
-        }
+        export part { label, value, track, thumb, fill }
+        fill value => slot
     }
 }

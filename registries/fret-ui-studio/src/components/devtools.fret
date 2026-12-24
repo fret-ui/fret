@@ -349,8 +349,6 @@ export component DevTools(
 
     state local_overlays: List<Bool> = [false, false, false, false]
     state local_previews: List<Bool> = [false, false, false, false]
-    state local_view: RowKey? = 1u64
-    state local_event_filter: String = all_events
     let devtools_tabs: List<DockTab> = [
         { id: 1u64, label: t("fret-ui-studio-elements") },
         { id: 2u64, label: t("fret-ui-studio-cascade") },
@@ -382,9 +380,7 @@ export component DevTools(
         { id: .Pressed, label: t("fret-ui-studio-pressed") },
         { id: .Disabled, label: t("fret-ui-studio-disabled") },
     ]
-    let active_key = is_provided(view) ? view : local_view
-    let show_elements = active_key != 2u64 && active_key != 3u64 && active_key != 4u64 && active_key != 5u64
-    let active_event_filter = is_provided(event_filter) ? event_filter : local_event_filter
+    let show_elements = view != 2u64 && view != 3u64 && view != 4u64 && view != 5u64
 
     devtools_panel(
         w: 1fr,
@@ -409,12 +405,7 @@ export component DevTools(
             text_style: $StudioTokens.font.body,
             a11y_label: tools_label,
         ) as export part devtools: Skin<Paint> {
-            DockTabBar(
-                label: tools_label,
-                tabs: devtools_tabs,
-                active <=>? view ?? local_view,
-                h: .fit,
-            ) {
+            DockTabBar(label: tools_label, tabs: devtools_tabs, active <=>? view, h: .fit) {
                 export part tabs = strip: Skin<Paint>
                 on change(key) => emit self::select_view(key)
                 fill tools {
@@ -554,7 +545,7 @@ export component DevTools(
                         ) as export part accessibility_details = table: Skin<Paint>
                     }
                 }
-                col(w: 1fr, h: 1fr, display: active_key == 2u64 ? .auto : .none)
+                col(w: 1fr, h: 1fr, display: view == 2u64 ? .auto : .none)
                     as export part style: Skin<Paint> {
                     DataTable(
                         label: t("fret-ui-studio-cascade"),
@@ -568,7 +559,7 @@ export component DevTools(
                 col(
                     w: 1fr,
                     h: 1fr,
-                    display: active_key == 3u64 ? .auto : .none,
+                    display: view == 3u64 ? .auto : .none,
                     gap: $StudioTokens.space.sm,
                     pad: $StudioTokens.space.sm,
                 ) as export part store: Skin<Paint> {
@@ -671,7 +662,7 @@ export component DevTools(
                         )
                     }
                 }
-                col(w: 1fr, h: 1fr, display: active_key == 4u64 ? .auto : .none)
+                col(w: 1fr, h: 1fr, display: view == 4u64 ? .auto : .none)
                     as export part events: Skin<Paint> {
                     flow(
                         w: 1fr,
@@ -685,16 +676,9 @@ export component DevTools(
                         a11y_label: t("fret-ui-studio-event-filter"),
                     ) {
                         for chip in devtools_event_filters key chip.id {
-                            DevToolsToggle(
-                                label: chip.label,
-                                checked: active_event_filter == chip.id,
-                            ) {
+                            DevToolsToggle(label: chip.label, checked: event_filter == chip.id) {
                                 on activate => {
-                                    if is_provided(event_filter) {
-                                        emit write_intent(event_filter, chip.id)
-                                    } else {
-                                        set local_event_filter = chip.id
-                                    }
+                                    emit write_intent(event_filter, chip.id)
                                     emit self::filter_events(chip.id)
                                 }
                             }
@@ -720,7 +704,7 @@ export component DevTools(
                         }
                     }
                 }
-                col(w: 1fr, h: 1fr, display: active_key == 5u64 ? .auto : .none)
+                col(w: 1fr, h: 1fr, display: view == 5u64 ? .auto : .none)
                     as export part perf: Skin<Paint> {
                     col(w: 1fr, h: 1fr, gap: $StudioTokens.space.sm)
                         as export part performance: Skin<Paint> {

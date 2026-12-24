@@ -63,7 +63,7 @@ export component RadioGroup(
         skin: AppTextSkin,
         ...root,
         value <=>? selected,
-        orientation: orientation == .Vertical ? "vertical" : "horizontal",
+        orientation: orientation == .Vertical ? .vertical : .horizontal,
         activation: activation == .Manual ? "manual" : "automatic",
         enter_activates: enter_activates,
         disabled: disabled,

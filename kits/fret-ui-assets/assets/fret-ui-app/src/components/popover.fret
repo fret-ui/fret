@@ -11,12 +11,12 @@ export enum PopupSide { Top, Right, Bottom, Left }
 
 export enum PopupAlign { Start, Center, End }
 
-export(package) fn popup_side_name(side: PopupSide) -> String {
-    match side { .Top => "top", .Right => "right", .Bottom => "bottom", .Left => "left" }
+export(package) fn anchor_side(side: PopupSide) -> AnchorSide {
+    match side { .Top => .top, .Right => .right, .Bottom => .bottom, .Left => .left }
 }
 
-export(package) fn popup_align_name(align: PopupAlign) -> String {
-    match align { .Start => "start", .Center => "center", .End => "end" }
+export(package) fn anchor_align(align: PopupAlign) -> AnchorAlign {
+    match align { .Start => .start, .Center => .center, .End => .end }
 }
 
 export component Popover(
@@ -45,13 +45,13 @@ export component Popover(
         ...root,
         open <=>? open,
         auto_focus: auto_focus,
-        side: popup_side_name(side),
-        align: popup_align_name(align),
+        side: anchor_side(side),
+        align: anchor_align(align),
         spring_load_delay: spring_load_delay,
         delegate_open: request_open,
         delegate_dismiss: request_dismiss,
-        placement_gap: placement_gap,
-        placement_margin: placement_margin,
+        placement_gap: 1dp * placement_gap,
+        placement_margin: 1dp * placement_margin,
         trigger_wrapper: attached,
     ) as export part root: Skin<Paint> {
         row(

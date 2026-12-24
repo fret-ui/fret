@@ -46,7 +46,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     font_weight: 500
     color: $AppTokens.text.secondary
     cursor: .default
-    when $AppTokens.contrast.high || .high_contrast { color: $AppTokens.text.primary }
+    when .high_contrast { color: $AppTokens.text.primary }
     when (.hover || .active || .pressed || .selected) && !.disabled {
         color: $AppTokens.text.primary
     }
@@ -61,9 +61,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                 border_color: $AppTokens.border.default
             }
             when !.disabled {
-                when !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
-                    z_index: -1
-                }
+                when !.reduced_motion && !.high_contrast { z_index: -1 }
                 when .reduced_motion {
                     box_shadow: [
                         { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
@@ -71,7 +69,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                         { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
                     ]
                 }
-                when $AppTokens.contrast.high || .high_contrast {
+                when .high_contrast {
                     bg: $AppTokens.accent.primary
                     color: $AppTokens.text.on_accent
                     border_color: $AppTokens.border.strong
@@ -82,7 +80,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         when .pressed && !.disabled {
             bg: $AppTokens.surface.pressed
             box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
-            when $AppTokens.contrast.high || .high_contrast {
+            when .high_contrast {
                 border_color: $AppTokens.border.strong
                 box_shadow: null
             }
@@ -91,7 +89,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     when .disabled {
         color: $AppTokens.text.disabled
         cursor: .auto
-        when $AppTokens.contrast.high || .high_contrast {
+        when .high_contrast {
             border_style: .dashed
             border_color: $AppTokens.text.primary
         }
@@ -111,7 +109,7 @@ skin TabSelectionSkin {
     border: { width: 1px, color: #00000000 }
     when .selected && !.disabled {
         display: .auto
-        when !.pressed && !.reduced_motion && !($AppTokens.contrast.high || .high_contrast) {
+        when !.pressed && !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.raised
             border_color: $AppTokens.border.default
             box_shadow: [
@@ -158,7 +156,7 @@ export component Tabs(
         ...root,
         value <=>? selected,
         activation: activation == .Manual ? "manual" : "automatic",
-        orientation: orientation == .Vertical ? "vertical" : "horizontal",
+        orientation: orientation == .Vertical ? .vertical : .horizontal,
         lock_close_width: lock_close_width,
         keep_lifecycle: match keep_lifecycle {
             .Keep => "keep",
@@ -302,10 +300,10 @@ export component Tabs(
                                                 as export part close: Skin<Paint>
                                                 @visual_from(&tab_row, .selected) {
                                                 // A selected high-contrast tab uses the accent surface.
-                                                when contrast && !underline && .selected && !.hover && !.pressed && !.disabled {
+                                                when .high_contrast && !underline && .selected && !.hover && !.pressed && !.disabled {
                                                     color: $AppTokens.text.on_accent
                                                 }
-                                                when contrast && !underline && .selected && .focus_visible && !.disabled {
+                                                when .high_contrast && !underline && .selected && .focus_visible && !.disabled {
                                                     outline: {
                                                         width: 2px,
                                                         color: $AppTokens.text.on_accent,
@@ -360,7 +358,7 @@ export component Tabs(
                     ) as export part indicator: Skin<Paint>
                 }
             }
-            ScrollEdgeFade(key: "tabs_fade", vertical: vertical, contrast: contrast)
+            ScrollEdgeFade(key: "tabs_fade", vertical: vertical)
                 @visual_from(&strip, .focus_visible)
         }
         for tab in items key tab.id {

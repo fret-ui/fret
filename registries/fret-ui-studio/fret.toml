@@ -20,6 +20,8 @@ canonical = "locales/en.ftl"
 locales = ["fr", "de"]
 
 [lints]
+# Bounded submenus use the popup layer owned by headless::Menu.
+recursive_component_without_portal = "allow"
 no_raw_color = "deny"
 no_raw_font_size = "deny"
 no_raw_radius = "deny"

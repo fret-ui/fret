@@ -9,7 +9,7 @@ import { OverlayTitleSkin, OverlayDescriptionSkin, PopupMotionSkin } from "./ove
 
 import { PopupArrow, PopupPanelSkin, PopupSurfaceSkin } from "./popup_chrome.fret"
 
-import { PopupSide, PopupAlign, popup_side_name, popup_align_name } from "./popover.fret"
+import { PopupSide, PopupAlign, anchor_side, anchor_align } from "./popover.fret"
 
 context tooltip_delay: Int = 500
 
@@ -92,14 +92,10 @@ export component Tooltip(
                 interactive: interactive,
                 follow_cursor: follow_cursor,
             ) {
-                export part trigger = trigger
-                export part content = content
-                export part arrow = arrow
-                fill trigger(tooltip_text: tooltip_text, relay: true) {
-                    slot trigger(tooltip_text: tooltip_text) {
-                        if !attached {
-                            TooltipCaption(label: trigger_label)
-                        }
+                export part { trigger, content, arrow }
+                fill trigger => slot {
+                    if !attached {
+                        TooltipCaption(label: trigger_label)
                     }
                 }
             }
@@ -135,10 +131,10 @@ component TooltipPopup(
         close_delay: close_delay,
         warm_group: warm_group,
         trigger_wrapper: attached,
-        side: popup_side_name(side),
-        align: popup_align_name(align),
-        placement_gap: placement_gap,
-        placement_margin: placement_margin,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: 1dp * placement_gap,
+        placement_margin: 1dp * placement_margin,
         only_when_truncated: only_when_truncated,
         interactive: interactive,
         follow_cursor: follow_cursor,
@@ -215,10 +211,10 @@ export component HoverCard(
         delay: delay,
         close_delay: close_delay,
         warm_group: warm_group,
-        side: popup_side_name(side),
-        align: popup_align_name(align),
-        placement_gap: placement_gap,
-        placement_margin: placement_margin,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: 1dp * placement_gap,
+        placement_margin: 1dp * placement_margin,
         follow_cursor: follow_cursor,
         trigger_wrapper: attached,
     )

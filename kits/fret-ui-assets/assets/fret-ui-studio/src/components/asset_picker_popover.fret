@@ -261,15 +261,13 @@ export component AssetPickerPopover(
     event clear()
     event search(query: String)
 
-    state local_open: Bool = false
     state last_pick: RowKey? = null
-    let expanded = is_provided(open) ? open : local_open
     let is_empty = empty ?? (adapter == null && items != null && len(items ?? []) == 0)
 
     col &host(
         w: 1fr,
         ...root,
-        open <=>? open ?? local_open,
+        open <=>? open,
         delegate_open: delegate_open ?? is_provided(open),
         delegate_dismiss: delegate_dismiss,
         disabled: disabled,
@@ -280,11 +278,11 @@ export component AssetPickerPopover(
                 align_y: .center,
                 skin: StudioButtonSkin,
                 disabled: disabled,
-                aria_expanded: expanded,
+                aria_expanded: open,
                 a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             ) as export part trigger: Skin<Paint> {
                 on click => {
-                    if !disabled && !expanded {
+                    if !disabled && !open {
                         emit self::open()
                     }
                 }
@@ -370,24 +368,20 @@ export component AssetPickerPopover(
                     matches_label: matches_label,
                     hidden: is_empty,
                     adapter: adapter,
-                    expanded: expanded,
-                    selected: expanded ? null : last_pick,
+                    expanded: open,
+                    selected: open ? null : last_pick,
                     disabled: disabled,
                 ) as export part results = content: Skin<Layout, Paint> {
                     on pick(key) => {
                         if !disabled {
                             // Acknowledge the listbox request on close. Each open starts unselected.
                             set last_pick = key
-                            if is_provided(open) {
-                                emit write_intent(open, false)
-                            } else {
-                                set local_open = false
-                            }
+                            emit write_intent(open, false)
                             emit self::pick(key)
                         }
                     }
                     fill {
-                        if expanded {
+                        if open {
                             slot results {
                                 for item in (items ?? []) key item.id {
                                     AssetPickerRow(
@@ -408,11 +402,7 @@ export component AssetPickerPopover(
                 ) as export part results = content: Skin<Layout, Paint> {
                     on activate(key) => {
                         if !disabled {
-                            if is_provided(open) {
-                                emit write_intent(open, false)
-                            } else {
-                                set local_open = false
-                            }
+                            emit write_intent(open, false)
                             emit self::pick(key)
                         }
                     }

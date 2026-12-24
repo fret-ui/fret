@@ -79,9 +79,7 @@ export component DateField(
             selectable: false,
         )
         DateSegments(view: view) {
-            export part year = year
-            export part month = month
-            export part date_day = date_day
+            export part { year, month, date_day }
         }
         if view.invalid && view.error != null {
             DateValidationMessage(message: view.error ?? "")

@@ -21,7 +21,7 @@ export enum MenuItemKind { Action, Checkbox, Radio, Submenu, Separator, Label }
 
 export enum MenuItemVariant { Default, Destructive }
 
-// Menu data has five authored levels, matching the finite component graph.
+// The root and three nested levels can open submenus. The fifth level handles overflow.
 // The items slots allow callers to compose additional levels.
 export struct MenuItem {
     id: RowKey
@@ -129,9 +129,7 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
             hit: .none,
         ) as export part indicator: Skin<Paint>
         MenuCaption(item: item) {
-            export part label = label;
-            export part icon = icon;
-            export part shortcut = shortcut
+            export part { label, icon, shortcut }
         }
     }
 }
@@ -173,9 +171,7 @@ component MenuCheckbox(
             when .disabled { color: $AppTokens.text.disabled }
         }
         MenuCaption(item: item) {
-            export part label = label;
-            export part icon = icon;
-            export part shortcut = shortcut
+            export part { label = label, icon = icon, shortcut = shortcut }
         }
     }
 }
@@ -221,9 +217,7 @@ component MenuRadio(
             )
         }
         MenuCaption(item: item) {
-            export part label = label;
-            export part icon = icon;
-            export part shortcut = shortcut
+            export part { label = label, icon = icon, shortcut = shortcut }
         }
     }
 }
@@ -250,14 +244,12 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
                 as export part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
-                export part indicator = indicator
-                export part label = label
+                export part { indicator, label }
             }
         } else {
             MenuRadio(item: item, close_on_select: close_on_select) as export part entry = entry {
                 on select(key) => emit self::select(key)
-                export part indicator = indicator
-                export part label = label
+                export part { indicator, label }
             }
         }
     } else if item.kind == .Checkbox || item.checked != null || item.default_checked != null {
@@ -266,23 +258,20 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
                 as export part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
-                export part indicator = indicator
-                export part label = label
+                export part { indicator, label }
             }
         } else {
             MenuCheckbox(item: item, close_on_select: close_on_select)
                 as export part entry = entry {
                 on select(key) => emit self::select(key)
-                export part indicator = indicator
-                export part label = label
+                export part { indicator, label }
             }
         }
     } else {
         MenuOption(item: item, selected: selected, close_on_select: close_on_select)
             as export part entry = entry {
             on select(key) => emit self::select(key)
-            export part indicator = indicator
-            export part label = label
+            export part { indicator, label }
         }
     }
 }
@@ -394,8 +383,7 @@ component MenuLimit(
                 as export part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
-                export part indicator = indicator
-                export part label = label
+                export part { indicator, label }
             }
         }
     }
@@ -411,8 +399,7 @@ component MenuLevel(items: List<MenuItem>, selected: RowKey?, close_on_select: B
         if item.kind == .Submenu || len(item.items) > 0 {
             SubmenuPopup(item: item, show_arrow: show_arrow, safe_corridor: safe_corridor)
                 as export part entry = entry {
-                export part trigger = trigger
-                export part content = content
+                export part { trigger, content }
                 fill items {
                     slot child(
                         items: item.items,
@@ -425,8 +412,7 @@ component MenuLevel(items: List<MenuItem>, selected: RowKey?, close_on_select: B
                 as export part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
-                export part indicator = indicator
-                export part label = label
+                export part { indicator, label }
             }
         }
     }
@@ -438,40 +424,40 @@ component MenuChildren(
     close_on_select: Bool?,
     depth_label: String,
     palette_label: String,
-) {
+) @max_depth(4, remaining as rem) {
     event select(RowKey)
     event fallback(RowKey)
     event check_request(MenuCheckRequest)
-    MenuLevel(items: items, selected: selected, close_on_select: close_on_select)
-        as export part entry = entry {
-        on select(key) => emit self::select(key)
-        on check_request(request) => emit self::check_request(request)
-        fill child(items: next, close_on_select: next_close) {
-            MenuLevel(items: next, selected: selected, close_on_select: next_close)
-                as part entry = entry {
-                on select(key) => emit self::select(key)
-                on check_request(request) => emit self::check_request(request)
-                fill child(items: next, close_on_select: next_close) {
-                    MenuLevel(items: next, selected: selected, close_on_select: next_close)
-                        as part entry = entry {
-                        on select(key) => emit self::select(key)
-                        on check_request(request) => emit self::check_request(request)
-                        fill child(items: next, close_on_select: next_close) {
-                            MenuLimit(
-                                items: next,
-                                selected: selected,
-                                close_on_select: next_close,
-                                depth_label: depth_label,
-                                palette_label: palette_label,
-                            ) as part entry = entry {
-                                on select(key) => emit self::select(key)
-                                on fallback(key) => emit self::fallback(key)
-                                on check_request(request) => emit self::check_request(request)
-                            }
-                        }
-                    }
+    if rem > 0 {
+        MenuLevel(items: items, selected: selected, close_on_select: close_on_select)
+            as export part entry = entry {
+            on select(key) => emit self::select(key)
+            on check_request(request) => emit self::check_request(request)
+            fill child(items: next, close_on_select: next_close) {
+                MenuChildren(
+                    items: next,
+                    selected: selected,
+                    close_on_select: next_close,
+                    depth_label: depth_label,
+                    palette_label: palette_label,
+                ) as part entry = entry {
+                    on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
+                    on check_request(request) => emit self::check_request(request)
                 }
             }
+        }
+    } else {
+        MenuLimit(
+            items: items,
+            selected: selected,
+            close_on_select: close_on_select,
+            depth_label: depth_label,
+            palette_label: palette_label,
+        ) as export part entry = entry {
+            on select(key) => emit self::select(key)
+            on fallback(key) => emit self::fallback(key)
+            on check_request(request) => emit self::check_request(request)
         }
     }
 }
@@ -488,8 +474,7 @@ component MenuItems(
     event check_request(MenuCheckRequest)
     MenuLevel(items: items, selected: selected, close_on_select: close_on_select)
         as export part entry = entry {
-        export part label = label
-        export part indicator = indicator
+        export part { label, indicator }
         on select(key) => emit self::select(key)
         on check_request(request) => emit self::check_request(request)
         fill child(items: next, close_on_select: next_close) {
@@ -524,14 +509,8 @@ export component Submenu(
     event check_request(MenuCheckRequest)
     SubmenuPopup(item: item, show_arrow: show_arrow, safe_corridor: safe_corridor, ...root)
         as export part entry = entry {
-        export part trigger = trigger
-        export part content = content
-        export part arrow = arrow
-        fill trigger(relay: true) {
-            slot trigger {
-                SubmenuCaption(item: item)
-            }
-        }
+        export part { trigger, content, arrow }
+        fill trigger => slot
         fill items {
             slot items {
                 MenuChildren(
@@ -628,9 +607,7 @@ export component Menu(
                         on select(key) => emit self::select(key)
                         on fallback(key) => emit self::fallback(key)
                         on check_request(request) => emit self::check_request(request)
-                        export part entry = entry
-                        export part label = label
-                        export part indicator = indicator
+                        export part { entry = entry, label = label, indicator = indicator }
                     }
                 }
             }
@@ -694,9 +671,7 @@ export component ContextMenu(
                         on select(key) => emit self::select(key)
                         on fallback(key) => emit self::fallback(key)
                         on check_request(request) => emit self::check_request(request)
-                        export part entry = entry
-                        export part label = label
-                        export part indicator = indicator
+                        export part { entry = entry, label = label, indicator = indicator }
                     }
                 }
             }

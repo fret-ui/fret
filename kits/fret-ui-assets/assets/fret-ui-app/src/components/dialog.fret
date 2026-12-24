@@ -71,11 +71,7 @@ export component Dialog(
                 request_dismiss: request_dismiss,
                 dismiss_on_backdrop: dismiss_on_backdrop,
             ) as export part content = content {
-                export part trigger = trigger
-                export part close = close
-                export part footer = footer
-                export part title = title
-                export part body = body
+                export part { trigger, close, footer, title, body }
                 on open => emit self::open()
                 on close => emit self::close()
                 on dismiss => emit self::dismiss()
@@ -121,10 +117,7 @@ export component Dialog(
                     role: role,
                     w: 100%,
                 ) as export part content = content {
-                    export part close = close
-                    export part footer = footer
-                    export part title = title
-                    export part body = body
+                    export part { close, footer, title, body }
                     on dismiss => {
                         if request_dismiss {
                             emit self::dismiss()
@@ -221,10 +214,7 @@ component ModalDialog(
             skin: [OverlaySurfaceSkin, ModalMotionSkin],
             anchor: .center,
         ) as export part content = content {
-            export part close = close
-            export part footer = footer
-            export part title = title
-            export part body = body
+            export part { close = close, footer = footer, title = title, body = body }
             on dismiss => {
                 if request_dismiss {
                     emit self::dismiss()
@@ -241,9 +231,7 @@ component ModalDialog(
             fill body {
                 slot body
             }
-            fill footer(relay: true) {
-                slot footer
-            }
+            fill footer => slot
         }
     }
 }

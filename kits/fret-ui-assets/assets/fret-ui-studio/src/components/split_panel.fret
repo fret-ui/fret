@@ -42,7 +42,8 @@ export component SplitPanel(
     label: String = t("fret-ui-studio-resize-panes"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::SplitPane {
-    let vertical = orientation == .Vertical
+    let axis: Orientation = orientation == .Vertical ? .vertical : .horizontal
+    let vertical = axis == .vertical
 
     flow &split(
         w: 1fr,
@@ -50,7 +51,7 @@ export component SplitPanel(
         ...root,
         dir: vertical ? .col : .row,
         wrap: false,
-        orientation: vertical ? .vertical : .horizontal,
+        orientation: axis,
         value <=>? value,
         reset_ratio: reset_ratio,
         min_first: min_first,

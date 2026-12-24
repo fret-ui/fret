@@ -19,7 +19,7 @@ export component Skeleton(
         hit: .none,
         a11y: .decorative,
     ) as export part root: Skin<Paint> {
-        when !$env.prefers_reduced_motion && !$env.prefers_high_contrast {
+        when !.reduced_motion && !.high_contrast {
             @animation(
                 frames: skeleton_pulse,
                 duration: $AppTokens.motion.skeleton_pulse,

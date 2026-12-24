@@ -110,10 +110,7 @@ export component TimePicker(
             second_label: second_label,
             meridiem_label: meridiem_label,
         ) {
-            export part hour = hour
-            export part minute = minute
-            export part second = second
-            export part meridiem = meridiem
+            export part { hour, minute, second, meridiem }
         }
         if show_slots && len(view.slots) > 0 {
             TimeSlotList(slots: view.slots, selected: view.value, label: slots_label) {

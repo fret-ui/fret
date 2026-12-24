@@ -495,7 +495,13 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
                 schema_ids.contains(&header.u16_le(4).unwrap()),
                 "{name} schema"
             );
-            assert_eq!(header.u8_at(7), Some(1), "{name} must be exported");
+            // Flag bit 0 = exported, bit 1 = @high_contrast.
+            let expected_flags = if name.ends_with("high_contrast") {
+                0b11
+            } else {
+                0b01
+            };
+            assert_eq!(header.u8_at(7), Some(expected_flags), "{name} theme flags");
             let fields = header.u32_le(8).unwrap();
             assert_eq!(
                 fields == 0,

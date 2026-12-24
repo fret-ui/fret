@@ -41,7 +41,7 @@ export component Carousel(
         text_style: $AppTokens.font.body,
         ...root,
         page <=> page,
-        orientation: vertical ? "vertical" : "horizontal",
+        orientation: vertical ? .vertical : .horizontal,
         wrap: wrap,
         slides_per_page: per_page,
         slides_per_move: per_move,

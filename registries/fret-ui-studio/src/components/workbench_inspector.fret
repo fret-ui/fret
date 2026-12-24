@@ -7,8 +7,6 @@ import { ToggleButton } from "./toggle_button.fret"
 
 import { InspectorSection } from "./inspector_section.fret"
 
-import { ColorChannel, ColorPlaneMode, ColorReadout } from "./color_picker_popover.fret"
-
 import { PropertyRow, studio_aligned_labels, studio_label_ratio } from "./property_row.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
@@ -32,26 +30,6 @@ export component WorkbenchInspector(
     event filter(query: String)
     event pin()
     event toggle_section(id: RowKey, expanded: Bool)
-    event edit(request: InspectorEditRequest)
-    event color_preview(request: InspectorColorEdit)
-    event color_edit(request: InspectorColorEdit)
-    event color_cancel(field: RowKey)
-    event color_choose(field: RowKey, color: Color)
-    event color_open(row: RowKey?)
-    event color_dismiss(field: RowKey)
-    event color_save_swatch(field: RowKey)
-    event color_eyedropper(field: RowKey)
-    event color_cancel_eyedropper(field: RowKey)
-    event color_channel_change(field: RowKey, channel: ColorChannel, value: Number)
-    event color_hex_change(field: RowKey, hex: String)
-    event color_plane_mode_change(field: RowKey, mode: ColorPlaneMode)
-    event color_readout_change(field: RowKey, mode: ColorReadout)
-    event asset_choose(field: RowKey, path: String?)
-    event asset_clear(field: RowKey, path: String?)
-    event collection_add(path: String)
-    event collection_remove(path: String, index: Int)
-    event collection_move(path: String, from: Int, to: Int)
-    event collection_set_present(path: String, present: Bool)
     event revert_override(path: String)
     event keyframe(address: String)
     event copy(field: RowKey, path: String?)
@@ -156,83 +134,30 @@ export component WorkbenchInspector(
                                     fill control {
                                         slot editor(field: field) {
                                             InspectorFieldEditor(field: field, disabled: disabled) {
-                                                fill asset(
-                                                    field: asset_field,
-                                                    reference: reference,
-                                                    relay: true,
-                                                ) {
-                                                    slot asset(
-                                                        field: asset_field,
-                                                        reference: reference,
-                                                    )
+                                                fill asset => slot
+                                                fill collection => slot
+                                                export on {
+                                                    edit,
+                                                    color_preview,
+                                                    color_edit,
+                                                    color_cancel,
+                                                    color_choose,
+                                                    color_open,
+                                                    color_dismiss,
+                                                    color_save_swatch,
+                                                    color_eyedropper,
+                                                    color_cancel_eyedropper,
+                                                    color_channel_change,
+                                                    color_hex_change,
+                                                    color_plane_mode_change,
+                                                    color_readout_change,
+                                                    asset_choose,
+                                                    asset_clear,
+                                                    collection_add,
+                                                    collection_remove,
+                                                    collection_move,
+                                                    collection_set_present,
                                                 }
-                                                fill collection(field: coll_field, relay: true) {
-                                                    slot collection(field: coll_field)
-                                                }
-                                                on edit(request) => emit self::edit(request)
-                                                on color_preview(request) => emit self::color_preview(
-                                                    request,
-                                                )
-                                                on color_edit(request) => emit self::color_edit(
-                                                    request,
-                                                )
-                                                on color_cancel(id) => emit self::color_cancel(id)
-                                                on color_choose(id, color) => emit self::color_choose(
-                                                    id,
-                                                    color,
-                                                )
-                                                on color_open(row) => emit self::color_open(row)
-                                                on color_dismiss(id) => emit self::color_dismiss(id)
-                                                on color_save_swatch(id) => emit self::color_save_swatch(
-                                                    id,
-                                                )
-                                                on color_eyedropper(id) => emit self::color_eyedropper(
-                                                    id,
-                                                )
-                                                on color_cancel_eyedropper(id) => emit self::color_cancel_eyedropper(
-                                                    id,
-                                                )
-                                                on color_channel_change(id, channel, value) => emit self::color_channel_change(
-                                                    id,
-                                                    channel,
-                                                    value,
-                                                )
-                                                on color_hex_change(id, hex) => emit self::color_hex_change(
-                                                    id,
-                                                    hex,
-                                                )
-                                                on color_plane_mode_change(id, mode) => emit self::color_plane_mode_change(
-                                                    id,
-                                                    mode,
-                                                )
-                                                on color_readout_change(id, mode) => emit self::color_readout_change(
-                                                    id,
-                                                    mode,
-                                                )
-                                                on asset_choose(id, path) => emit self::asset_choose(
-                                                    id,
-                                                    path,
-                                                )
-                                                on asset_clear(id, path) => emit self::asset_clear(
-                                                    id,
-                                                    path,
-                                                )
-                                                on collection_add(path) => emit self::collection_add(
-                                                    path,
-                                                )
-                                                on collection_remove(path, index) => emit self::collection_remove(
-                                                    path,
-                                                    index,
-                                                )
-                                                on collection_move(path, from, to) => emit self::collection_move(
-                                                    path,
-                                                    from,
-                                                    to,
-                                                )
-                                                on collection_set_present(path, present) => emit self::collection_set_present(
-                                                    path,
-                                                    present,
-                                                )
                                             }
                                         }
                                     }
@@ -269,33 +194,6 @@ export component PropertyInspector(
     label_ratio: Ratio = 0.34,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event filter(query: String)
-    event pin()
-    event toggle_section(id: RowKey, expanded: Bool)
-    event edit(request: InspectorEditRequest)
-    event color_preview(request: InspectorColorEdit)
-    event color_edit(request: InspectorColorEdit)
-    event color_cancel(field: RowKey)
-    event color_choose(field: RowKey, color: Color)
-    event color_open(row: RowKey?)
-    event color_dismiss(field: RowKey)
-    event color_save_swatch(field: RowKey)
-    event color_eyedropper(field: RowKey)
-    event color_cancel_eyedropper(field: RowKey)
-    event color_channel_change(field: RowKey, channel: ColorChannel, value: Number)
-    event color_hex_change(field: RowKey, hex: String)
-    event color_plane_mode_change(field: RowKey, mode: ColorPlaneMode)
-    event color_readout_change(field: RowKey, mode: ColorReadout)
-    event asset_choose(field: RowKey, path: String?)
-    event asset_clear(field: RowKey, path: String?)
-    event collection_add(path: String)
-    event collection_remove(path: String, index: Int)
-    event collection_move(path: String, from: Int, to: Int)
-    event collection_set_present(path: String, present: Bool)
-    event revert_override(path: String)
-    event keyframe(address: String)
-    event copy(field: RowKey, path: String?)
-
     WorkbenchInspector(
         inspector_label: inspector_label,
         filter_label: filter_label,
@@ -307,54 +205,40 @@ export component PropertyInspector(
         feedback: feedback,
         label_ratio: label_ratio,
         ...root,
-    ) as export part inspector = inspector: Skin<Paint> {
-        export part filter = filter: Skin<Paint, Typography>
-        export part sections = sections: Skin<Paint>
-        export part feedback = feedback: Skin<Paint, Typography>
-        fill section_actions(group: group, relay: true) {
-            slot section_actions(group: group)
+    ) {
+        export part { inspector, filter, sections, feedback }
+        export on {
+            filter,
+            pin,
+            toggle_section,
+            edit,
+            color_preview,
+            color_edit,
+            color_cancel,
+            color_choose,
+            color_open,
+            color_dismiss,
+            color_save_swatch,
+            color_eyedropper,
+            color_cancel_eyedropper,
+            color_channel_change,
+            color_hex_change,
+            color_plane_mode_change,
+            color_readout_change,
+            asset_choose,
+            asset_clear,
+            collection_add,
+            collection_remove,
+            collection_move,
+            collection_set_present,
+            revert_override,
+            keyframe,
+            copy,
         }
-        fill override_marker(field: field, relay: true) {
-            slot override_marker(field: field)
-        }
-        fill editor(field: field, relay: true) {
-            slot editor(field: field)
-        }
-        fill asset(field: field, reference: reference, relay: true) {
-            slot asset(field: field, reference: reference)
-        }
-        fill collection(field: field, relay: true) {
-            slot collection(field: field)
-        }
-        on keyframe(address) => emit self::keyframe(address)
-        on copy(field, path) => emit self::copy(field, path)
-        on filter(query) => emit self::filter(query)
-        on pin => emit self::pin()
-        on toggle_section(id, expanded) => emit self::toggle_section(id, expanded)
-        on edit(request) => emit self::edit(request)
-        on color_preview(request) => emit self::color_preview(request)
-        on color_edit(request) => emit self::color_edit(request)
-        on color_cancel(field) => emit self::color_cancel(field)
-        on color_choose(field, color) => emit self::color_choose(field, color)
-        on color_open(row) => emit self::color_open(row)
-        on color_dismiss(field) => emit self::color_dismiss(field)
-        on color_save_swatch(field) => emit self::color_save_swatch(field)
-        on color_eyedropper(field) => emit self::color_eyedropper(field)
-        on color_cancel_eyedropper(field) => emit self::color_cancel_eyedropper(field)
-        on color_channel_change(field, channel, value) => emit self::color_channel_change(
-            field,
-            channel,
-            value,
-        )
-        on color_hex_change(field, hex) => emit self::color_hex_change(field, hex)
-        on color_plane_mode_change(field, mode) => emit self::color_plane_mode_change(field, mode)
-        on color_readout_change(field, mode) => emit self::color_readout_change(field, mode)
-        on asset_choose(field, path) => emit self::asset_choose(field, path)
-        on asset_clear(field, path) => emit self::asset_clear(field, path)
-        on collection_add(path) => emit self::collection_add(path)
-        on collection_remove(path, index) => emit self::collection_remove(path, index)
-        on collection_move(path, from, to) => emit self::collection_move(path, from, to)
-        on collection_set_present(path, present) => emit self::collection_set_present(path, present)
-        on revert_override(path) => emit self::revert_override(path)
+        fill section_actions => slot
+        fill override_marker => slot
+        fill editor => slot
+        fill asset => slot
+        fill collection => slot
     }
 }

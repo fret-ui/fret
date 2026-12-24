@@ -12,7 +12,7 @@ export skin PanelSkin {
     border: { width: 1px, color: $AppTokens.border.subtle }
     radius: $AppTokens.radius.lg
     corner_smoothing: $AppTokens.radius.smoothing
-    when !($AppTokens.contrast.high || .high_contrast) {
+    when !.high_contrast {
         box_shadow: [
             { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
             { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
@@ -36,9 +36,7 @@ component FrameHeading(
                 text_align: .start,
                 overflow_wrap: .anywhere,
                 selectable: false,
-            ) as export part title: Skin<Paint, Typography> {
-                when .rtl { text_align: .right }
-            }
+            ) as export part title: Skin<Paint, Typography>
         }
         if description != "" {
             text(
@@ -48,9 +46,7 @@ component FrameHeading(
                 text_align: .start,
                 overflow_wrap: .anywhere,
                 selectable: true,
-            ) as export part description: Skin<Paint, Typography> {
-                when .rtl { text_align: .right }
-            }
+            ) as export part description: Skin<Paint, Typography>
         }
     }
 }

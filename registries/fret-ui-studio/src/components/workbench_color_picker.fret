@@ -30,17 +30,8 @@ export component WorkbenchColorPicker(
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event open(row: RowKey?)
-    event dismiss()
-    event preview(color: Color)
-    event commit(color: Color)
-    event cancel()
     event plane_mode_change(mode: ColorPlaneMode)
     event readout_change(mode: ColorReadout)
-    event channel_change(channel: ColorChannel, value: Number)
-    event hex_change(hex: String)
-    event save_swatch()
-    event eyedropper()
-    event cancel_eyedropper()
     event choose(color: Color)
 
     let locked = read_only || disabled
@@ -67,15 +58,17 @@ export component WorkbenchColorPicker(
         export part plane = plane: Skin<Paint>
         export part hex = hex: Skin<Paint, Typography>
         on open => emit self::open(row)
-        on dismiss => emit self::dismiss()
-        on preview(color) => emit self::preview(color)
-        on commit(color) => emit self::commit(color)
-        on cancel => emit self::cancel()
-        on channel_change(channel, value) => emit self::channel_change(channel, value)
-        on hex_change(value) => emit self::hex_change(value)
-        on save_swatch => emit self::save_swatch()
-        on eyedropper => emit self::eyedropper()
-        on cancel_eyedropper => emit self::cancel_eyedropper()
+        export on {
+            dismiss,
+            preview,
+            commit,
+            cancel,
+            channel_change,
+            hex_change,
+            save_swatch,
+            eyedropper,
+            cancel_eyedropper,
+        }
         on saved_swatch(color) => emit self::choose(color)
         on recent_swatch(color) => emit self::choose(color)
         fill trigger {

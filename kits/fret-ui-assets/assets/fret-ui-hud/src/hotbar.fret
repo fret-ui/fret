@@ -20,7 +20,7 @@ skin HotbarSlotSkin {
             [(mix_color($GameTokens.accent, $GameTokens.ink, 0.5), 0%), ($GameTokens.accent, 100%)],
         )
     }
-    when .high_contrast || $GameTokens.high_contrast { border_gradient: null }
+    when .high_contrast { border_gradient: null }
 }
 
 export struct HotbarSlot {

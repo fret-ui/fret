@@ -19,7 +19,6 @@ export component Switch(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Switch {
     event change(Bool)
-    let high_contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     let track_width = 36dp
     let track_height = 20dp
     let thumb_size = 16dp
@@ -57,7 +56,7 @@ export component Switch(
         when .disabled {
             color: $AppTokens.text.disabled
             cursor: .auto
-            when high_contrast {
+            when .high_contrast {
                 border_style: .dashed
                 when !aria_invalid && !.invalid { border_color: $AppTokens.border.default }
             }
@@ -76,15 +75,13 @@ export component Switch(
                 track_height,
             ),
             bg: $AppTokens.surface.track,
-            border: {
-                width: track_border,
-                color: high_contrast ? $AppTokens.border.input : $AppTokens.border.choice,
-            },
+            border: { width: track_border, color: $AppTokens.border.choice },
             a11y: .decorative,
             hit: .none,
         )
             as export part track: Skin<Paint>
             @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
+            when .high_contrast { border_color: $AppTokens.border.input }
             when .checked {
                 bg: $AppTokens.accent.selection;
                 border_color: $AppTokens.accent.selection
@@ -111,7 +108,7 @@ export component Switch(
                         ) - inset,
                     ),
                 ),
-                bg: high_contrast ? $AppTokens.text.muted : (
+                bg: (
                     $AppTokens.surface.clip == .BorderBox ? $AppTokens.text.primary : $AppTokens.text.on_selection
                 ),
                 box_shadow: {
@@ -126,7 +123,7 @@ export component Switch(
                 as export part thumb: Skin<Paint>
                 @visual_from(&trigger, .checked, .disabled)
                 @transition(prop: .x, duration: $AppTokens.motion.normal, curve: .ease_out) {
-                when high_contrast { box_shadow: null }
+                when .high_contrast { bg: $AppTokens.text.muted; box_shadow: null }
                 when .checked {
                     bg: $AppTokens.text.on_selection
                     transform: { x: thumb_travel }

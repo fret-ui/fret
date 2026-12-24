@@ -205,8 +205,7 @@ component StudioCommandResults(
                         command: command,
                         pad_end: $StudioTokens.scrollbar.track_width + $StudioTokens.space.sm,
                     ) as export part option = option {
-                        export part option_label = option_label
-                        export part shortcut = shortcut
+                        export part { option_label, shortcut }
                         on select(key) => emit self::select(key)
                     }
                 }
@@ -246,7 +245,6 @@ export component CommandPalette(
     event submit()
     event back()
 
-    state local_query: String = query
     let empty_commands: List<CommandItem> = []
     let flat_commands = commands ?? empty_commands
 
@@ -254,7 +252,7 @@ export component CommandPalette(
         w: .fit,
         ...root,
         open <=>? open,
-        query: is_provided(query) ? query : local_query,
+        query: query,
         authored_results: virtualized || commands != null || groups != null,
         loading: loading,
         error: error != "" && !loading,
@@ -350,7 +348,7 @@ export component CommandPalette(
                     key: "studio_command_palette_search",
                     w: 1fr,
                     skin: StudioCommandSearchSkin,
-                    value <=>? query ?? local_query using .change,
+                    value <=>? query using .change,
                     a11y_label: search_label,
                     placeholder: t("fret-ui-studio-command-placeholder"),
                 ) as export part input: Skin<Paint, Typography> {
@@ -389,10 +387,7 @@ export component CommandPalette(
                 virtualized: virtualized,
                 adapter: adapter,
             ) {
-                export part results = results
-                export part option = option
-                export part option_label = option_label
-                export part shortcut = shortcut
+                export part { results, option, option_label, shortcut }
                 on select(key) => emit self::select(key)
                 fill results(relay: true) {
                     if let sections = groups {
@@ -402,8 +397,7 @@ export component CommandPalette(
                                 for command in section.items key command.id @bounded(max: 256) {
                                     CommandOption(item_key: command.id, command: command)
                                         as part option = option {
-                                        export part option_label = option_label
-                                        export part shortcut = shortcut
+                                        export part { option_label, shortcut }
                                         on select(key) => emit self::select(key)
                                     }
                                 }
@@ -416,8 +410,7 @@ export component CommandPalette(
                                 command: command,
                                 key: f"command-{index}",
                             ) as part option = option {
-                                export part option_label = option_label
-                                export part shortcut = shortcut
+                                export part { option_label, shortcut }
                                 on select(key) => emit self::select(key)
                             }
                         }
@@ -425,8 +418,7 @@ export component CommandPalette(
                         slot results {
                             for result_slot in [1u64, 2u64, 3u64, 4u64, 5u64] key result_slot {
                                 CommandOption() as part option = option {
-                                    export part option_label = option_label
-                                    export part shortcut = shortcut
+                                    export part { option_label, shortcut }
                                 }
                             }
                         }

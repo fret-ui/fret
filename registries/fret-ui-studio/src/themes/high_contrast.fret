@@ -1,7 +1,7 @@
 @fret(1)
 import { StudioTokens } from "./dark.fret"
 
-export theme studio_high_contrast for StudioTokens {
+export theme studio_high_contrast for StudioTokens @high_contrast {
     high_contrast = true
     action {
         idle = #00000000

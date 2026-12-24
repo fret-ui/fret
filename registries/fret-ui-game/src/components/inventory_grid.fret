@@ -42,7 +42,7 @@ skin InventorySlotSkin(rarity: InventoryRarity = .Common, inline_details: Bool =
     radius: $GameTokens.radius
     when .hover && !.selected && !.disabled {
         border_gradient: null
-        when !.high_contrast && !$GameTokens.high_contrast && !.focus_visible {
+        when !.high_contrast && !.focus_visible {
             outline: { width: 1px, color: $GameTokens.ink, offset: 0px }
         }
     }
@@ -51,7 +51,7 @@ skin InventorySlotSkin(rarity: InventoryRarity = .Common, inline_details: Bool =
         border_color: $GameTokens.accent
         border_gradient: linear_gradient(135deg, [(ink, 0%), ($GameTokens.accent, 100%)])
     }
-    when .high_contrast || $GameTokens.high_contrast { border_gradient: null }
+    when .high_contrast { border_gradient: null }
 }
 
 export struct InventorySlot {

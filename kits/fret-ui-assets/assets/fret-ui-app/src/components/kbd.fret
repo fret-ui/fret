@@ -126,7 +126,7 @@ skin KbdSkin() {
     color: $AppTokens.text.secondary
     text_style: $AppTokens.font.code
     font_size: $AppTokens.font.size_xs
-    when $AppTokens.contrast.high || .high_contrast {
+    when .high_contrast {
         border_color: $AppTokens.text.primary
         color: $AppTokens.text.primary
         box_shadow: null

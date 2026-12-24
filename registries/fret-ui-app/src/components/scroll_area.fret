@@ -13,11 +13,7 @@ export struct ScrollBounce {
     damping: Number
 }
 
-export(package) component ScrollEdgeFade(
-    vertical: Bool = true,
-    contrast: Bool = false,
-    ...root: Props<Layout>,
-) {
+export(package) component ScrollEdgeFade(vertical: Bool = true, ...root: Props<Layout>) {
     let ink = with_alpha($AppTokens.text.primary, 1.0)
     frame(
         size: 100%,
@@ -25,8 +21,8 @@ export(package) component ScrollEdgeFade(
         ...root,
         hit: .none,
         a11y: .decorative,
-        mask: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? .clip : .none,
-        opacity: !contrast && (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? 1.0 : 0.0,
+        mask: (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? .clip : .none,
+        opacity: (vertical ? scroll.can_scroll_y : scroll.can_scroll_x) ? 1.0 : 0.0,
         bg: linear_gradient(
             vertical ? 90deg : 0deg,
             [
@@ -56,7 +52,7 @@ export(package) component ScrollEdgeFade(
         ),
     ) {
         when !vertical && .rtl { transform: { scale_x: -1.0 } }
-        when .focus_visible {
+        when .high_contrast || .focus_visible {
             mask: .none
             opacity: 0.0
         }
@@ -119,15 +115,9 @@ export component ScrollArea(
                 slot
             }
         }
-        ScrollEdgeFade(
-            key: "scroll_area_fade_y",
-            contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
-        ) @visual_from(&viewport, .focus_visible)
-        ScrollEdgeFade(
-            key: "scroll_area_fade_x",
-            vertical: false,
-            contrast: $AppTokens.contrast.high || $env.prefers_high_contrast,
-        ) @visual_from(&viewport, .focus_visible)
+        ScrollEdgeFade(key: "scroll_area_fade_y") @visual_from(&viewport, .focus_visible)
+        ScrollEdgeFade(key: "scroll_area_fade_x", vertical: false)
+            @visual_from(&viewport, .focus_visible)
         frame(key: "scroll_area_focus", size: 100%, hit: .none, a11y: .decorative)
             @visual_from(&viewport, .focus_visible) {
             when .focus_visible {

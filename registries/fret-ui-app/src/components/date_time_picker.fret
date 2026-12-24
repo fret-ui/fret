@@ -35,15 +35,10 @@ export component DateTimePicker(
         text &field_label(label, font_weight: 500, selectable: false)
         flow(dir: .row, wrap: true, gap: $AppTokens.space.sm) {
             DateSegments(view: view.date) {
-                export part year = year
-                export part month = month
-                export part date_day = date_day
+                export part { year, month, date_day }
             }
             TimeSegments(view: view.time, invalid: view.time.invalid) {
-                export part hour = hour
-                export part minute = minute
-                export part second = second
-                export part meridiem = meridiem
+                export part { hour, minute, second, meridiem }
             }
         }
         if view.invalid && view.error != null {
@@ -59,16 +54,18 @@ export component DateTimePicker(
             view: view.calendar,
             w: clamp(0dp, 100%, calendar_page_width(view.calendar.visible_months)),
         ) {
-            export part grid = grid
-            export part week = week
-            export part day = day
-            export part previous_year = previous_year
-            export part previous_month = previous_month
-            export part next_year = next_year
-            export part next_month = next_month
-            export part drill_up = drill_up
-            export part month_jump = month_jump
-            export part year_jump = year_jump
+            export part {
+                grid,
+                week,
+                day,
+                previous_year,
+                previous_month,
+                next_year,
+                next_month,
+                drill_up,
+                month_jump,
+                year_jump,
+            }
         }
     }
 }

@@ -101,8 +101,7 @@ export component Progress(
         show_value: show_value,
         ...root,
     ) {
-        export part track = track
-        export part fill = fill
+        export part { track, fill }
     }
 }
 

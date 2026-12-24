@@ -19,11 +19,11 @@ export struct ResizablePanelSize {
 
 skin ResizableDividerSkin(quiet: Bool) {
     bg: $AppTokens.border.default
-    when $AppTokens.contrast.high || .high_contrast { bg: $AppTokens.text.secondary }
+    when .high_contrast { bg: $AppTokens.text.secondary }
     when quiet { bg: #00000000 }
     when .hover && !.disabled {
         bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.65)
-        when $AppTokens.contrast.high || .high_contrast { bg: $AppTokens.text.primary }
+        when .high_contrast { bg: $AppTokens.text.primary }
     }
     when .active && !.disabled { bg: $AppTokens.accent.primary }
     when .focus_visible {
@@ -41,7 +41,7 @@ skin ResizableGripSkin {
         bg: $AppTokens.surface.hover;
         border_color: $AppTokens.border.strong
     }
-    when $AppTokens.contrast.high || .high_contrast {
+    when .high_contrast {
         border_color: $AppTokens.text.secondary
         box_shadow: null
     }
@@ -118,13 +118,14 @@ export component ResizablePanelGroup(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::ResizablePanelGroup {
     event resize(List<ResizablePanelSize>)
-    let vertical = orientation == .Vertical
+    let axis: Orientation = orientation == .Vertical ? .vertical : .horizontal
+    let vertical = axis == .vertical
     flow(
         w: 1fr,
         h: 1fr,
         ...root,
         dir: vertical ? .col : .row,
-        orientation: vertical ? .vertical : .horizontal,
+        orientation: axis,
         wrap: false,
         step: step,
         panels: panels,

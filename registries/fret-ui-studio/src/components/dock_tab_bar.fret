@@ -71,15 +71,12 @@ export component DockTabBar(
     event close(key: RowKey)
     event change(key: RowKey?)
 
-    state local_active: RowKey? = active
-    let selected = is_provided(active) ? active : local_active
-
     col &tabs(
         w: 1fr,
         bg: $StudioTokens.surface.frame,
         text_style: $StudioTokens.font.body,
         ...root,
-        value <=>? active ?? local_active,
+        value <=>? active,
         selection_fallback: .recent,
         a11y_label: label,
         key: "tabs",
@@ -222,6 +219,6 @@ export component DockTabBar(
             }
             slot tools
         }
-        slot panels(active_key: selected)
+        slot panels(active_key: active)
     }
 }
