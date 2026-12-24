@@ -2424,8 +2424,15 @@ export component Scene() {
         let hc = palette == "studio_high_contrast";
         let mut ui = SceneBuilder::new(&source.replace("PALETTE", palette), [520, 360]).mount();
         let fill = package_fixtures::part(&ui, "fill");
-        let bar = required_bounds(&ui, fill);
+        let [body, endpoint] = *ui.tree.children(fill) else {
+            panic!("range body and endpoint")
+        };
+        let bar = required_bounds(&ui, body);
+        let marker = required_bounds(&ui, endpoint);
         let track = required_bounds(&ui, ui.tree.parent(fill).unwrap());
+        assert_eq!(marker.height, track.height);
+        assert_eq!(marker.width, 2.);
+        assert_eq!(marker.x + marker.width, bar.x + bar.width);
         assert_eq!(bar.height, if hc { 2.0 } else { track.height });
         assert!((bar.width - track.width / 2.).abs() <= 1.0);
         ui.click(

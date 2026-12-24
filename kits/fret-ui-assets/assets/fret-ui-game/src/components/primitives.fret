@@ -155,10 +155,12 @@ export component HudProgress(
         a11y_label: label,
         aria_valuenow: fraction * 100.0,
         bg: $GameTokens.track,
-        outline: { width: 1px, color: $GameTokens.outline, offset: 0px },
+        outline: { width: 1px, color: $GameTokens.progress_outline, offset: 0px },
         overflow: .clip,
         ...root,
     ) as export part track: Skin<Paint> {
+        // On bare snow the dark outer pixel separates the light edge from the scene.
+        when fraction == 0.0 { box_shadow: { spread: 2px, color: $GameTokens.track } }
         HudFill(fraction: fraction, ink: ink) as export part fill_ink = ink: Skin<Paint>
         // Keep the fill transform exact for controlled holds. A retained leading
         // pixel makes even subpixel progress visible without measuring the track.

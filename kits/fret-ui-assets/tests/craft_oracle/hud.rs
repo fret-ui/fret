@@ -1600,6 +1600,60 @@ export component Scene() {
 }
 
 #[test]
+fn hud_high_contrast_hold_confirmation_is_visible_for_half_a_second_then_parks() {
+    let source = r#"@fret(1)
+import { HoldAction } from "@fret_ui/hud_recipes"
+import { hud_high_contrast } from "@fret_ui/game"
+action confirmed()
+export component Scene() {
+    HoldAction(label: "Extract", hold_ms: 200) @theme(apply: hud_high_contrast) {
+        on press => emit confirmed()
+    }
+}"#;
+    for reduced in [false, true] {
+        let mut ui = SceneBuilder::new(source, [360, 180])
+            .high_contrast(true)
+            .reduced_motion(reduced)
+            .mount();
+        let trigger = only(&ui, Finder::Role(SemanticsRole::Button));
+        let caption = find_plain_text(&ui.tree, "Confirmed").unwrap();
+        let row = ui.tree.parent(caption).unwrap();
+        assert_eq!(ui.tree.style(row).unwrap().opacity, 0.);
+        assert!(ui.tree.set_focus_in(ui.root(), trigger));
+        let confirm = InputEvent::Confirm {
+            device: fret_core::ActiveInputDevice::Gamepad,
+            seat: SeatId::PRIMARY,
+        };
+        ui.dispatch(confirm.clone());
+        for _ in 0..8 {
+            ui.pump(Duration::from_millis(32)).unwrap();
+        }
+        assert_eq!(ui.tree.state_attr(trigger, "data-state"), Some("ready"));
+        ui.dispatch(confirm);
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(&mut ui, "confirmed", None);
+        for step in 0..=20 {
+            if step > 0 {
+                ui.pump(Duration::from_millis(25)).unwrap();
+            }
+            let visible = step < 20;
+            assert_eq!(
+                ui.tree.style(row).unwrap().opacity,
+                if visible { 1. } else { 0. },
+                "step {step}, reduced={reduced}"
+            );
+            if visible {
+                assert!(ui.tree.is_painted(caption));
+            }
+        }
+        assert_eq!(
+            ui.pump(Duration::ZERO).unwrap().wake,
+            fret_core::WakeDemand::Parked
+        );
+    }
+}
+
+#[test]
 fn hud_uncontrolled_confirmation_keeps_the_original_action_name() {
     let source = r#"@fret(1)
 import { HoldAction } from "@fret_ui/hud_recipes"

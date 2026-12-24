@@ -193,7 +193,8 @@ export component DockTabBar(
                                                     duration: $StudioTokens.motion.hover_duration,
                                                     curve: .ease_out,
                                                 )
-                                                when .hover || .focused || .high_contrast {
+                                                when .high_contrast { opacity: 1.0 }
+                                                when .hover || .focused {
                                                     display: .auto;
                                                     opacity: 1.0
                                                 }

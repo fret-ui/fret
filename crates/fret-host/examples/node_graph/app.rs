@@ -20,8 +20,9 @@ use fret_render::Color;
 use jellyflow::{
     CanvasEngine, CanvasPoint, CanvasProfile, CanvasRect, CanvasSize, ChangeBatch, Edge,
     EdgeAnchor, EdgeCrossingPolicy, EdgeId, EdgeMarkerKind, EdgeRoute, EdgeVisualRole,
-    FocusOptions, Graph, GraphChange, GraphSource, GraphStore, Node, NodeId as CardId,
-    OffscreenIndicatorPolicy, Port, PortDirection, TabNavigationPolicy, ViewPoint,
+    FocusOptions, Graph, GraphChange, GraphSource, GraphStore, KeyChord, KeymapOverrides,
+    LogicalKey, Node, NodeId as CardId, OffscreenIndicatorPolicy, Port, PortDirection,
+    TabNavigationPolicy, ViewPoint,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,7 +273,6 @@ fn mount_graph(
     mount: &MountedBlueprint,
     pane: NodeId,
     graph: Document,
-    view: Option<jellyflow::ViewState>,
     minimap: bool,
 ) -> Option<Bridge> {
     let mut profile = CanvasProfile::shader_graph();
@@ -287,33 +287,35 @@ fn mount_graph(
     profile.scene.overview_zoom = Some(0.32);
     profile.scene.minimap_margin_px = 18.;
     let mut engine = CanvasEngine::new(profile);
+    // The authored catalog has no retained card for a newly allocated node ID.
+    engine.set_keymap_overrides(
+        KeymapOverrides::new()
+            .with_unbind(KeyChord::secondary(LogicalKey::Char('d')))
+            .with_unbind(KeyChord::secondary(LogicalKey::Char('v'))),
+    );
     if !minimap {
         engine.set_minimap_override(Some(None), None);
     }
     let store =
         GraphStore::new(graph).with_edge_defaults(EdgeRoute::shader_noodle(), EdgeMarkerKind::None);
     engine.sync(&store);
-    if let Some(state) = view {
-        engine.restore_view_state(&store, state);
-    } else {
-        engine.select_node(
-            &store,
-            store
-                .graph()
-                .nodes
-                .values()
-                .find(|n| n.data == "PBR Shader")
-                .map(|n| n.id),
-        );
-    }
+    engine.select_node(
+        &store,
+        store
+            .graph()
+            .nodes
+            .values()
+            .find(|n| n.data == "PBR Shader")
+            .map(|n| n.id),
+    );
     let mut bridge = JellyflowFretBridge::mount(tree, mount, pane, engine, store)?
         .with_node_title(|s| s)
         .with_edge_style(resolve_edge_ink)
         .with_node_accent(resolve_node_accent)
         .with_custom_card_chrome(true);
     let feedback = tree.find_by_key(mount.root(), "graph-overlay")?;
-    bridge
-        .set_feedback_slot(tree, Some(feedback))
+    let minimap_hit = tree.find_by_key(mount.root(), "graph-minimap-hit")?;
+    (bridge.set_feedback_slot(tree, Some(feedback)) && bridge.bind_minimap_hit(tree, minimap_hit))
         .then_some(bridge)
 }
 
@@ -459,7 +461,7 @@ impl Workbench {
         let pane = tree
             .find_by_key(mount.root(), "graph-canvas")
             .ok_or("Studio canvas missing")?;
-        let bridge = mount_graph(tree, &mount, pane, document(), None, true)
+        let bridge = mount_graph(tree, &mount, pane, document(), true)
             .ok_or("Cannot mount Shader Studio")?;
         let cards = CardViews::bind(tree, mount.root(), bridge.store().graph())?;
         let sphere = tree
@@ -625,20 +627,15 @@ impl Workbench {
                 self.bridge
                     .set_host_reduce_motion(tree, !self.bridge.engine().host_reduce_motion());
             }
-            "reset" | "minimap" => {
+            "minimap" => {
+                self.minimap = !self.minimap;
+                self.bridge.set_minimap_visible(self.minimap);
+            }
+            "reset" => {
                 let reduced = self.bridge.engine().host_reduce_motion();
-                let (graph, state) = if id == "reset" {
-                    self.material = Material::default();
-                    (document(), None)
-                } else {
-                    self.minimap = !self.minimap;
-                    (
-                        self.bridge.store().graph().clone(),
-                        Some(self.bridge.engine().save_view_state()),
-                    )
-                };
+                self.material = Material::default();
                 self.bridge.retire(tree);
-                self.bridge = mount_graph(tree, &self.mount, self.pane, graph, state, self.minimap)
+                self.bridge = mount_graph(tree, &self.mount, self.pane, document(), self.minimap)
                     .expect("live workbench pane");
                 self.cards = CardViews::bind(tree, self.mount.root(), self.bridge.store().graph())
                     .expect("shader library");

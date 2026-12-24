@@ -143,7 +143,35 @@ fn canonical_workbench_compiles_without_diagnostics() -> Result<()> {
     Ok(())
 }
 #[test]
-fn drag_and_history_update_inspector() -> Result<()> {
+fn fixed_catalog_rejects_duplicate_and_paste() -> Result<()> {
+    let mut r = Rig::new()?;
+    r.click(r.local(150., 160.))?;
+    assert_eq!(r.ui.tree.focused(), Some(r.app.pane));
+    assert_eq!(r.value("graph.title").as_str(), Some("Albedo Map"));
+    let ids: Vec<_> = r.app.bridge.store().graph().nodes.keys().copied().collect();
+    for key in ["d", "c", "v"] {
+        let stroke = KeyStroke::logical(
+            KeyCode::Character(key.into()),
+            Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        r.send(InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        })?;
+        r.send(InputEvent::KeyUp { stroke })?;
+        let store = r.app.bridge.store();
+        assert_eq!(store.graph().nodes.len(), ids.len());
+        assert!(ids.iter().all(|id| store.graph().nodes.contains_key(id)));
+        assert!(!store.can_undo());
+    }
+    Ok(())
+}
+
+#[test]
+fn minimap_toggle_preserves_drag_history_and_inspector() -> Result<()> {
     let mut r = Rig::new()?;
     let start = r.local(150., 160.);
     let end = r.local(186., 184.);
@@ -154,9 +182,13 @@ fn drag_and_history_update_inspector() -> Result<()> {
     assert_eq!(r.value("graph.x"), &UiValue::F64(128.));
     assert_eq!(r.value("graph.y"), &UiValue::F64(154.));
     assert_eq!(r.value("graph.can_undo"), &UiValue::Bool(true));
+    r.button("minimap", KeyCode::Enter)?;
+    assert!(r.app.bridge.store().can_undo());
     r.button("undo", KeyCode::Enter)?;
     r.settle()?;
     assert_eq!(r.value("graph.x"), &UiValue::F64(92.));
+    r.button("minimap", KeyCode::Enter)?;
+    assert!(r.app.bridge.store().can_redo());
     r.button("redo", KeyCode::Space)?;
     r.settle()?;
     assert_eq!(r.value("graph.x"), &UiValue::F64(128.));
@@ -400,6 +432,70 @@ fn retained_cards_publish_layout_socket_centers_and_keep_roots_across_zoom() -> 
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn minimap_occludes_stepper_for_click_and_drag() -> Result<()> {
+    let mut r = Rig::new()?;
+    let control = r.ui.tree.find_by_key(r.ui.root, "rough-more").unwrap();
+    let rect = r.ui.tree.visual_bounds(control).unwrap();
+    let panel = r
+        .app
+        .bridge
+        .frame()
+        .unwrap()
+        .minimap_projection
+        .unwrap()
+        .panel_rect;
+    let point = r.local(
+        panel.origin.x + panel.size.width * 0.5,
+        panel.origin.y + panel.size.height * 0.5,
+    );
+    let pan = jellyflow::CanvasPoint::new(
+        point[0] - rect.x - rect.width * 0.5,
+        point[1] - rect.y - rect.height * 0.5,
+    );
+    let viewport = jellyflow::ViewportTransform::new(pan, 1.).unwrap();
+    let before = r.value("graph.wgsl").clone();
+    for drag in [false, true] {
+        r.app.bridge.set_viewport(&mut r.ui.tree, viewport);
+        r.step()?;
+        assert!(
+            r.ui.tree
+                .visual_bounds(control)
+                .unwrap()
+                .contains(point[0], point[1])
+        );
+        let hit =
+            r.ui.tree
+                .find_by_key(r.ui.root, "graph-minimap-hit")
+                .unwrap();
+        assert_eq!(
+            r.ui.tree.hit_test(r.ui.root, point),
+            Some(hit),
+            "{point:?} {:?} button={control:?}",
+            r.ui.tree.visual_bounds(hit)
+        );
+        r.mouse(PointerPhase::Down(PointerButton::Primary), point)?;
+        assert!(r.app.bridge.engine().is_minimap_dragging());
+        let clicked = r.app.bridge.engine().viewport();
+        assert_ne!(clicked, viewport);
+        let mut end = point;
+        if drag {
+            end[0] += 16.;
+            r.mouse(PointerPhase::Move([16., 0.]), end)?;
+            assert_ne!(r.app.bridge.engine().viewport(), clicked);
+        }
+        r.mouse(PointerPhase::Up(PointerButton::Primary), end)?;
+        assert!(!r.app.bridge.engine().has_active_gesture());
+        assert_eq!(r.value("graph.wgsl"), &before);
+    }
+    r.button("minimap", KeyCode::Enter)?;
+    r.app.bridge.set_viewport(&mut r.ui.tree, viewport);
+    r.step()?;
+    r.click(point)?;
+    assert_ne!(r.value("graph.wgsl"), &before);
     Ok(())
 }
 

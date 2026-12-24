@@ -9,7 +9,7 @@ export theme hud_high_contrast for GameTokens @high_contrast {
         toast_exit = 0ms
         curtain = 0ms
         modal_exit = 0ms
-        hold_confirm = 0ms
+        hold_confirm = 500ms
         fast = 0ms
         normal = 0ms
     }
@@ -21,6 +21,7 @@ export theme hud_high_contrast for GameTokens @high_contrast {
     ink = #FFFFFF
     muted = #EEEEEE
     scrim = #000000
+    progress_outline = #848484
     outline = #848484
     hover_outline = #FFFFFF
     pressed_fill = #484848

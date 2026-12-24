@@ -107,6 +107,7 @@ pub type NodeAccentFn<N> = fn(&Node<N>, bool, &GraphPaint) -> Option<Color>;
 pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     pane: OccupantId,
     feedback_slot: Option<OccupantId>,
+    minimap_hit: Option<OccupantId>,
     surface: NodeId,
     mount: InstanceId,
     retired: bool,
@@ -125,6 +126,7 @@ pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     last_tick_ns: Option<u64>,
     settle: Option<(ViewportSettleWake, u64)>,
     bounds: Rect,
+    suspended: bool,
     dirty: bool,
     plan: MountPlan,
     pending: bool,
@@ -168,6 +170,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         Some(Self {
             pane: occupant,
             feedback_slot: None,
+            minimap_hit: None,
             surface: tree.interaction_root(pane),
             mount: mounted.root_instance(),
             retired: false,
@@ -186,6 +189,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             last_tick_ns: None,
             settle: None,
             bounds: Rect::default(),
+            suspended: false,
             dirty: true,
             plan: MountPlan::default(),
             pending: false,
@@ -385,9 +389,9 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         let wake = self.engine.wake_demand();
         if self.retired {
             WakeDemand::Parked
-        } else if wake.motion.needs_visual_frame() {
+        } else if !self.suspended && wake.motion.needs_visual_frame() {
             WakeDemand::ContinuousFrame
-        } else if self.dirty || wake.redraw {
+        } else if !self.suspended && (self.dirty || wake.redraw) {
             WakeDemand::OneShotDeadline {
                 deadline_ns: self.now_ns,
             }
@@ -436,11 +440,14 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
 
     /// Starts a new layout pass. Complete it before painting or handling more input.
     pub fn begin_frame(&mut self, bounds: Rect) -> Option<&MountPlan> {
-        if self.retired || !paint::valid_bounds(bounds) {
+        // A collapsed pane cannot acknowledge a redraw. Keep the settle timer live.
+        self.suspended = !paint::valid_bounds(bounds);
+        if self.retired || self.suspended {
             self.bounds = Rect::default();
             self.pending = false;
             self.frame.clear();
-            self.dirty = false;
+            self.debug_scene = None;
+            self.dirty = true;
             return None;
         }
         self.bounds = bounds;
@@ -500,6 +507,13 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         } else {
             self.frame()
         }
+    }
+
+    /// Hide the minimap or restore the profile's placement without replacing the document.
+    pub fn set_minimap_visible(&mut self, visible: bool) {
+        self.engine
+            .set_minimap_override((!visible).then_some(None), None);
+        self.request_frame();
     }
 
     /// Change this pane's camera using Jellyflow's normal constraints and scheduling.

@@ -412,7 +412,13 @@ export component Fixture() {
         let scrub = keyed(&tester, key);
         let input = controller_part(&tester, scrub, "input");
         let fill = controller_part(&tester, scrub, "fill");
-        let fill_bounds = tester.tree.visual_bounds(fill).unwrap();
+        let [body, endpoint] = *tester.tree.children(fill) else {
+            panic!("range body and endpoint")
+        };
+        let fill_bounds = tester.tree.visual_bounds(body).unwrap();
+        let marker = tester.tree.visual_bounds(endpoint).unwrap();
+        assert_eq!(marker.width, 2.);
+        assert_eq!(marker.x + marker.width, fill_bounds.x + fill_bounds.width);
         let input_bounds = tester.tree.visual_bounds(input).unwrap();
         assert!(
             fill_bounds.width >= input_bounds.width,

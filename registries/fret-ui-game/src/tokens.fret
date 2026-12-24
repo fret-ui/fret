@@ -20,6 +20,7 @@ export tokens GameTokens as hud {
     ink: Color = #F4F4F5
     muted: Color = #B4B8C0
     scrim: Color = #050609B8
+    progress_outline: Color = #B8BEC9
     outline: Color = #3F434D
     hover_outline: Color = #C6CBD3
     pressed_fill: Color = #383C45
