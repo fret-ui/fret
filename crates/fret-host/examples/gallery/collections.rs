@@ -3,7 +3,7 @@ use fret_core::{
     InputDeviceId, InputEvent, InputResponse, NodeId, PathId, PointerButton, PseudoState, SeatId,
     UiTree, UiValue,
     input::PointerCapture,
-    layout::Length,
+    layout::{EdgeInsets, Length},
     semantics::{SemanticActionRequest, SemanticsRole},
     text::TextVerticalAlign,
 };
@@ -49,6 +49,7 @@ pub(super) struct GalleryCollections {
     table_window: Option<TableWindow>,
     export_split: Option<(ColumnKey, f32)>,
     export_resize: Option<ExportResize>,
+    hovered_row: Option<NodeId>,
     page_path: Option<PathId>,
     page: usize,
     bound_page: Option<usize>,
@@ -86,6 +87,10 @@ impl ExportResize {
 #[derive(Clone, Copy, PartialEq)]
 struct Palette {
     row: Color,
+    hover: Color,
+    padding: EdgeInsets,
+    font_size: Length,
+    cell_probe: NodeId,
     tile: Color,
     selected: Color,
     line: Color,
@@ -102,15 +107,25 @@ impl Palette {
                 .ok_or_else(|| format!("missing collection style {name}"))
         };
         let row = style("collection_row_style")?;
+        let cell = style("collection_cell_style")?;
+        let probe = mount
+            .named_node("collection_cell_style")
+            .ok_or("missing table cell probe")?;
         let tile = style("collection_tile_style")?;
         let selected = style("collection_selected_style")?;
         Ok(Self {
             row: row.background,
+            hover: style("collection_hover_style")?.background,
+            padding: cell.padding,
+            cell_probe: probe,
+            font_size: tree
+                .effective_font_size(probe)
+                .ok_or("missing table cell font")?,
             tile: tile.background,
             selected: selected.background,
             line: row.border_color,
             focus: selected.border_color,
-            ink: row.text_color,
+            ink: cell.text_color,
         })
     }
 }
@@ -230,6 +245,17 @@ impl GalleryCollections {
             }
         }
         let geometry = viewport(tree);
+        // Hover is routed by the tree even when the table model has no changes.
+        let hovered = tree
+            .pointer_hit_in(input.root, fret_core::PointerId::Mouse)
+            .filter(|&node| {
+                tree.pseudo_state(node).contains(PseudoState::HOVERED)
+                    && tree
+                        .semantic_node(node)
+                        .is_some_and(|s| s.role == SemanticsRole::Row)
+            });
+        self.dirty |= self.hovered_row != hovered;
+        self.hovered_row = hovered;
         if !self.dirty
             && self.geometry == Some(geometry)
             && self.palette == Some(palette)
@@ -360,11 +386,13 @@ impl GalleryCollections {
             let Some(node) = table.row_node(&row.row.key) else {
                 continue;
             };
-            let selected = tree.pseudo_state(node).contains(PseudoState::SELECTED);
+            let state = tree.pseudo_state(node);
             tree.set_control_activation(node, true);
             let mut row_node = tree.node_mut(node)?;
-            row_node.set_background(if selected {
+            row_node.set_background(if state.contains(PseudoState::SELECTED) {
                 palette.selected
+            } else if state.contains(PseudoState::HOVERED) {
+                palette.hover
             } else {
                 palette.row
             })?;
@@ -384,7 +412,7 @@ impl GalleryCollections {
                     row: key.clone(),
                     column: column.key.clone(),
                 }) {
-                    style_caption(tree, node, palette.ink, false)?;
+                    style_caption(tree, node, palette, false)?;
                 }
             }
         }
@@ -423,7 +451,7 @@ impl GalleryCollections {
         for tile in &plan.tiles {
             if let Some(id) = grid.node(&tile.slot) {
                 let selected = tree.pseudo_state(id).contains(PseudoState::SELECTED);
-                style_caption(tree, id, palette.ink, true)?;
+                style_caption(tree, id, palette, true)?;
                 let mut node = tree.node_mut(id)?;
                 node.set_background(if selected {
                     palette.selected
@@ -679,14 +707,25 @@ fn couple_export_widths(
     Some((table.columns()[changed].key.clone(), size / width))
 }
 
-fn style_caption(tree: &mut UiTree, id: NodeId, ink: Color, centered: bool) -> Result<()> {
+fn style_caption(tree: &mut UiTree, id: NodeId, palette: Palette, centered: bool) -> Result<()> {
+    let family = if centered {
+        "Inter Variable, Noto Sans, sans-serif"
+    } else {
+        tree.effective_font_family(palette.cell_probe)
+            .ok_or("missing table font family")?
+    };
+    let family = UiValue::from(family);
     let mut node = tree.node_mut(id)?;
-    node.set_text_color(ink)?;
-    let _ = node.apply_property("font-size", &UiValue::Length(Length::Rem(0.8125)));
+    node.set_text_color(palette.ink)?;
     let _ = node.apply_property(
-        "font-family",
-        &"Inter Variable, Noto Sans, sans-serif".into(),
+        "font-size",
+        &UiValue::Length(if centered {
+            Length::Rem(0.8125)
+        } else {
+            palette.font_size
+        }),
     );
+    let _ = node.apply_property("font-family", &family);
     let _ = node.apply_property("font-variant-numeric", &"tabular".into());
     let _ = node.apply_property("wrap", &false.into());
     let _ = node.apply_property("text-overflow", &"ellipsis".into());
@@ -695,8 +734,7 @@ fn style_caption(tree: &mut UiTree, id: NodeId, ink: Color, centered: bool) -> R
     } else {
         let _ = node.apply_property("pointer-filter", &"ignore-tree".into());
         node.edit_style(|style| {
-            style.padding.left = Some(Length::Px(12.0));
-            style.padding.right = Some(Length::Px(12.0));
+            style.padding = palette.padding;
         })?;
     }
     let _ = tree.set_text_vertical_align(id, Some(TextVerticalAlign::Center));

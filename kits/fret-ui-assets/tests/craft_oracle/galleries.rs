@@ -487,10 +487,7 @@ fn top_pinned_single_line_text_is_centered_in_app_and_studio_components() {
         );
     }
 
-    let page_status = app_ui
-        .tree
-        .find_by_key(app_ui.root(), "pagination_page")
-        .expect("pagination_page");
+    assert!(app_ui.tree.find_by_key(app_ui.root(), "pagination_page").is_none());
     let [next_btn] = Finder::Label("Next")
         .and(Finder::Role(SemanticsRole::Button))
         .find(&app_ui.snapshot())
@@ -501,13 +498,8 @@ fn top_pinned_single_line_text_is_centered_in_app_and_studio_components() {
         .find(&app_ui.snapshot())
         .try_into()
         .expect("Pagination Page 1 button");
-    let status_rect = app_ui.tree.bounds(page_status).unwrap();
     let next_rect = app_ui.tree.bounds(next_btn).unwrap();
     let page_one_rect = app_ui.tree.bounds(page_one).unwrap();
-    assert!(
-        (mid_y(status_rect) - mid_y(next_rect)).abs() <= 1.5,
-        "Pagination status ({status_rect:?}) must center vertically with Next ({next_rect:?})"
-    );
     assert!(
         (mid_y(page_one_rect) - mid_y(next_rect)).abs() <= 1.5,
         "Pagination page pill ({page_one_rect:?}) must center vertically with Next ({next_rect:?})"

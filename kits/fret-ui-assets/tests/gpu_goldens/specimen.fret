@@ -12,6 +12,7 @@ import {
     Combobox,
     CommandPalette,
     ConfirmDialog,
+    DataTable,
     DateField,
     DateFieldView,
     DateSegments,
@@ -417,6 +418,26 @@ component MotionSamples(active: Bool) {
             auto_focus: false,
             title: "Project settings",
             description: "Preview publication settings.",
+        )
+    }
+}
+
+component ContactTable(active: Bool, disabled: Bool, invalid: Bool) {
+    col(w: 100%, gap: 16dp, disabled: disabled, aria_invalid: invalid) {
+        DataTable(
+            show_header: false,
+            viewport_height: 80,
+            columns: [{ id: 1u64, label: "Export" }, { id: 2u64, label: "State" }],
+            selected: active ? 1u64 : null,
+            rows: [
+                { id: 1u64, cells: [{ id: 1u64, label: "File A" }, { id: 2u64, label: "Ready" }] },
+                { id: 2u64, cells: [{ id: 1u64, label: "File B" }, { id: 2u64, label: "Draft" }] },
+            ],
+        )
+        DataTable(
+            show_header: false,
+            viewport_height: 40,
+            columns: [{ id: 1u64, label: "Resize" }, { id: 2u64, label: "State" }],
         )
     }
 }

@@ -190,6 +190,17 @@ impl SceneBuilder {
 
     #[track_caller]
     fn mount_named(self, context: &str) -> FretTester {
+        self.mount_frames(context, &[Duration::ZERO, Duration::from_millis(16)])
+    }
+
+    /// Inspect the very first painted frame before any transitions advance.
+    #[track_caller]
+    pub fn mount_first_frame(self) -> FretTester {
+        self.mount_frames("Scene", &[Duration::ZERO])
+    }
+
+    #[track_caller]
+    fn mount_frames(self, context: &str, frames: &[Duration]) -> FretTester {
         let Self {
             module,
             environment,
@@ -215,7 +226,7 @@ impl SceneBuilder {
             .set_reduced_motion(environment.reduced_motion == Some(true));
         pin_fonts(&mut ui, fonts);
         ui.set_screen_overlay(screen_overlay);
-        for frame in [Duration::ZERO, Duration::from_millis(16)] {
+        for &frame in frames {
             ui.pump(frame)
                 .unwrap_or_else(|err| panic!("{context}: {err:?}"));
         }

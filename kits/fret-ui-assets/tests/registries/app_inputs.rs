@@ -371,11 +371,12 @@ fn app_form_publishes_edits_and_accessible_names_without_host_glue() {
     let ink = tester.tree.style(*caption).unwrap().text_color;
     assert!(contrast_over(ink, fill) >= 3.0);
     let paint = registry_palette("app", "light");
-    let secondary = paint("$text.secondary");
-    let disabled = paint("$text.disabled");
+    let style = tester.tree.style(publish).unwrap();
+    assert_eq!(fill, paint("$surface.raised"));
+    assert!(luminance(style.border_color) > luminance(paint("$border.default")));
     assert!(
-        luminance(ink) > luminance(secondary) && luminance(ink) < luminance(disabled),
-        "caption {ink:?}, secondary {secondary:?}, disabled {disabled:?}"
+        luminance(ink) > luminance(paint("$text.secondary"))
+            && luminance(ink) < luminance(paint("$text.disabled"))
     );
     let root = tester.root();
     assert!(!tester.tree.activate_semantic(root, publish));

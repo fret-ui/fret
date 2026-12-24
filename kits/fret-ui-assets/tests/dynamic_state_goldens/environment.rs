@@ -262,7 +262,7 @@ import { Carousel } from "@fret_ui/app/core"
 export component Scene() {
     state page: Int = 1
     col(w: 100%, h: 100%, pad: 20px, gap: 20px, bg: $AppTokens.surface.base, align_x: .start) {
-        Pagination(page <=> page, page_count: 2)
+        Pagination(page <=> page, page_count: 2, show_status: true)
         Carousel(page <=> page, slides: [{ id: 1, label: "First" }, { id: 2, label: "Second" }])
     }
 }

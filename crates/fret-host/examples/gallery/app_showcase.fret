@@ -1,5 +1,5 @@
 @fret(1)
-import { AppTokens, dark, high_contrast, light } from "@fret_ui/app"
+import { AppTokens, TableRowSkin, TableCellSkin, dark, high_contrast, light } from "@fret_ui/app"
 
 import { Gallery } from "@fret_ui/app/gallery"
 
@@ -19,9 +19,21 @@ export component AppShowcase() {
             h: 0px,
             a11y: .decorative,
             hit: .none,
-            bg: $AppTokens.surface.raised,
+            skin: TableRowSkin,
             border_color: $AppTokens.border.subtle,
-            color: $AppTokens.text.primary,
+        )
+        frame &collection_hover_style(
+            size: 0px,
+            a11y: .decorative,
+            hit: .none,
+            bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.5),
+        )
+        text &collection_cell_style(
+            "",
+            size: 0px,
+            a11y: .decorative,
+            hit: .none,
+            skin: TableCellSkin,
         )
         frame &collection_tile_style(
             w: 0px,
@@ -35,7 +47,7 @@ export component AppShowcase() {
             h: 0px,
             a11y: .decorative,
             hit: .none,
-            bg: $AppTokens.accent.subtle,
+            bg: $AppTokens.accent.selection_subtle,
             border_color: $AppTokens.border.focus,
         )
     }

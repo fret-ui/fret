@@ -1,4 +1,6 @@
 @fret(1)
+import { AppTokens } from "../themes/light.fret"
+
 import { EditorInk, Field, FieldSkin } from "./field.fret"
 
 component TextAreaFrame(height: Int) {
@@ -7,6 +9,7 @@ component TextAreaFrame(height: Int) {
         w: 100%,
         h: height * 1dp,
         skin: FieldSkin,
+        pad_y: $AppTokens.space.sm,
         focus_mode: .click,
         forward_focus: &editor,
     )

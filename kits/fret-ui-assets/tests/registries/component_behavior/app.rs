@@ -28,12 +28,12 @@ fn interactive_surfaces_inherit_fast_hover_and_instant_press() {
             "app",
             theme,
             r#"import "@fret_ui/app/core""#,
-            "Checkbox()",
+            r#"Toggle(key: "toggle", label: "Pinned")"#,
             DataStore::new(),
         );
         ui.tree.set_reduced_motion(false);
         ui.pump_until_settled().unwrap();
-        let trigger = keyed(&ui, "checkbox");
+        let trigger = keyed(&ui, "toggle");
         let point = center(&ui, trigger);
         let palette = registry_palette("app", theme);
         let background = |ui: &FretTester| ui.tree.style(trigger).unwrap().background;
@@ -1076,6 +1076,9 @@ import "@fret_ui/app/core"
         );
         let secondary_style = tester.tree.style(secondary).unwrap();
         let palette = registry_palette("app", theme);
+        if theme == "dark" {
+            assert_ne!(outline_style.background, palette("$surface.raised"));
+        }
         assert_eq!(secondary_style.border_color, palette("$border.subtle"));
         assert_ne!(secondary_style.background, outline_style.background);
 
@@ -1134,7 +1137,7 @@ import "@fret_ui/app/core"
                     palette(if theme == "high-contrast" {
                         "$border.strong"
                     } else {
-                        "$border.default"
+                        "$border.outline"
                     })
                 );
             }
@@ -1762,8 +1765,11 @@ fn p32_toggle_icon_size_and_checked_pressed_contrast() {
         let caption = ui.tree.children(pinned)[0];
         let min_ratio = if theme == "high-contrast" { 7.0 } else { 4.5 };
         let rest_bg = ui.tree.style(pinned).unwrap().background;
+        assert_eq!(rest_bg, registry_palette("app", theme)("$surface.elevated"));
         ui.hover(&Finder::Id(pinned), true).unwrap();
-        ui.pump(Duration::from_millis(120)).unwrap();
+        // Resolve hover at t=0 before advancing the transition clock.
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(80)).unwrap();
         let hover_bg = ui.tree.style(pinned).unwrap().background;
         let hover_fg = ui.tree.node_foreground(caption);
         assert_ne!(hover_bg, rest_bg, "{theme}");

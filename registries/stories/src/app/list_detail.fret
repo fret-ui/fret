@@ -204,13 +204,9 @@ component ItemEditor(
                         a11y_label: caption,
                         disabled: save_disabled,
                     ) as part trigger {
-                        text(
-                            caption,
-                            color: save_disabled ? (
-                                $app::AppTokens.contrast.high ? $app::AppTokens.text.primary : $app::AppTokens.text.secondary
-                            ) : $app::AppTokens.text.on_accent,
-                            selectable: false,
-                        )
+                        text(caption, selectable: false) {
+                            when .disabled && .high_contrast { color: $app::AppTokens.text.primary }
+                        }
                     }
                 }
             }

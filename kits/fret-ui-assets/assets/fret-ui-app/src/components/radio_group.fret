@@ -26,6 +26,7 @@ export(package) skin RadioIndicatorSkin {
     }
     when .hover && !.checked && !.disabled { border_color: $AppTokens.border.focus }
     when .pressed && !.disabled {
+        bg: $AppTokens.accent.subtle
         border_color: $AppTokens.accent.selection_mark
         @transition(prop: .border_color, duration: $AppTokens.motion.instant, curve: .linear)
     }
@@ -101,7 +102,6 @@ export component RadioGroup(
                     disabled: item.disabled,
                     aria_invalid: aria_invalid,
                 ) as export part item: Skin<Paint, Typography> {
-                    when .pressed && !.disabled { bg: $AppTokens.accent.subtle }
                     frame(
                         w: 16dp,
                         h: max(16dp, $AppTokens.font.size_md * 1.4),

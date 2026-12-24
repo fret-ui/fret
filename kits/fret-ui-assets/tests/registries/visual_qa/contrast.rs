@@ -60,7 +60,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     let border = palette(if registry == "studio" {
         "$border.control"
     } else {
-        "$border.default"
+        "$border.outline"
     });
     let strong = palette("$border.strong");
     let focus = palette("$border.focus");
@@ -126,7 +126,11 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
         let (fill, widths, paint) = quad(&ui, rect);
         assert_eq!(
             fill,
-            if app { raised } else { input },
+            if app {
+                palette("$surface.outline")
+            } else {
+                input
+            },
             "{registry}/{theme}/{surface} control fill"
         );
         assert_eq!(widths, BorderWidths::all(1.0));

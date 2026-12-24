@@ -610,6 +610,35 @@ fn assert_parked(ui: &mut FretTester) {
 }
 
 #[test]
+fn horizontal_tab_trays_fit_segments_and_span_underlines() {
+    const SOURCE: &str = r#"@fret(1)
+import { Tabs } from "@fret_ui/app"
+export component Scene() {
+    col(w: 480dp) {
+        Tabs(variant: .VARIANT, selected: 1u64, items: [{ id: 1u64, label: "Overview" }, { id: 2u64, label: "History" }])
+    }
+}"#;
+    for variant in ["Segmented", "Underline"] {
+        let ui = SceneBuilder::new(&SOURCE.replace("VARIANT", variant), [480, 160]).mount();
+        let tray = required_bounds(&ui, keyed(&ui, "tabs_list"));
+        assert_eq!(required_bounds(&ui, keyed(&ui, "tabs")).width, 480.);
+        if variant == "Underline" {
+            assert_eq!(tray.width, 480.);
+        } else {
+            let end = package_fixtures::parts(&ui, "tab")
+                .map(|tab| required_bounds(&ui, tab))
+                .map(|r| r.x + r.width)
+                .reduce(f32::max)
+                .unwrap();
+            assert!(
+                (tray.x + tray.width - end - 3.).abs() <= 0.5,
+                "{tray:?}, end {end}"
+            );
+        }
+    }
+}
+
+#[test]
 fn zinc_control_anatomy_and_contrast_only_chrome() {
     const SOURCE: &str = r#"@fret(1)
 import { Button, Switch, Toggle, Tabs, ProgressBar, Input, PALETTE } from "@fret_ui/app"
@@ -904,4 +933,218 @@ export component Scene() {{
             }
         }
     }
+}
+
+#[test]
+fn checked_switch_and_gallery_autosave_paint_selection_on_frame_zero() {
+    for theme in ["dark", "light"] {
+        for body in [
+            "Switch(checked: true)",
+            "Gallery(hosted_collections: true, w: 100%, h: 100%)",
+        ] {
+            let source = format!(
+                r#"@fret(1)
+import {{ AppTokens, Switch, {theme} }} from "@fret_ui/app"
+import {{ Gallery }} from "@fret_ui/app/gallery"
+export component Scene() {{
+    stack(w: 1440px, h: 860px, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+        {body}
+        frame(key: "reference", size: 1dp, bg: $AppTokens.accent.selection)
+    }}
+}}"#
+            );
+            let ui = SceneBuilder::new(&source, [1440, 860])
+                .reduced_motion(false)
+                .mount_first_frame();
+            let trigger = keyed(&ui, "switch");
+            assert!(ui.tree.pseudo_state(trigger).contains(PseudoState::CHECKED));
+            let track = keyed(&ui, "switch_track");
+            let expected = ui.tree.style(keyed(&ui, "reference")).unwrap().background;
+            assert_eq!(
+                ui.tree.style(track).unwrap().background,
+                expected,
+                "{theme} {body}"
+            );
+            let thumb = keyed(&ui, "switch_thumb");
+            assert_ne!(ui.tree.style(thumb).unwrap().background, expected);
+            // Sample the exposed half, away from rounded edges and the thumb shadow.
+            let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+            let pixel = |id| {
+                let r = ui.tree.visual_bounds(id).unwrap();
+                image
+                    .pixel((r.x + 8.) as u32, (r.y + r.height / 2.) as u32)
+                    .unwrap()
+            };
+            assert!(
+                pixel(track)[3] > 0,
+                "{theme} {body} {:?} {:?}",
+                ui.tree.visual_bounds(track),
+                ui.tree.visual_bounds(thumb)
+            );
+            assert_contrast(pixel(track), pixel(thumb));
+            assert!(
+                ui.tree.visual_bounds(thumb).unwrap().x
+                    > ui.tree.visual_bounds(track).unwrap().x + 10.
+            );
+        }
+    }
+}
+
+#[test]
+fn choice_and_disclosure_labels_stay_clear_through_pointer_feedback() {
+    use fret_core::{PointerButton, input::PointerPhase};
+    for theme in ["dark", "light"] {
+        let source = r#"@fret(1)
+import { Accordion, Collapsible, Switch, Checkbox, RadioGroup, PALETTE } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100%, gap: 8dp) @theme(apply: PALETTE) {
+        Switch(label: "Sync")
+        Checkbox(label: "Grid")
+        RadioGroup(items: [{id: 1u64, label: "Fine"}])
+        Accordion::<RowKey>(expanded: null, items: [{id: 1u64, label: "Options"}])
+        Collapsible(label: "More", open: false)
+    }
+}"#
+        .replace("PALETTE", theme);
+        let mut ui = SceneBuilder::new(&source, [480, 480]).mount();
+        for key in [
+            "switch",
+            "checkbox",
+            "radio_option",
+            "accordion_toggle",
+            "collapsible_toggle",
+        ] {
+            let node = keyed(&ui, key);
+            let r = required_bounds(&ui, node);
+            let center = [r.x + r.width / 2., r.y + r.height / 2.];
+            for (phase, state) in [
+                (PointerPhase::Move([0.; 2]), PseudoState::HOVERED),
+                (
+                    PointerPhase::Down(PointerButton::Primary),
+                    PseudoState::ACTIVE,
+                ),
+            ] {
+                ui.dispatch(phase.at(PointerId::Mouse, center));
+                ui.pump(Duration::from_millis(250)).unwrap();
+                assert!(
+                    ui.tree.pseudo_state(node).contains(state),
+                    "{theme} {key} {state:?}"
+                );
+                assert_eq!(
+                    ui.tree.style(node).unwrap().background.a,
+                    0.,
+                    "{theme} {key} {state:?}"
+                );
+            }
+            ui.dispatch(InputEvent::PointerCancel {
+                id: PointerId::Mouse,
+            });
+            ui.pump(Duration::ZERO).unwrap();
+        }
+    }
+}
+
+#[test]
+fn table_text_origins_selection_and_resize_feedback_match_the_theme() {
+    for theme in ["dark", "light"] {
+        let source = r#"@fret(1)
+import { AppTokens, DataTable, PALETTE } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100%, gap: 12dp) @theme(apply: PALETTE) {
+        DataTable(show_header: false,
+            columns: [{ id: 1u64, label: "Export" }, { id: 2u64, label: "State" }],
+            rows: [{ id: 1u64, cells: [{ id: 1u64, label: "Photo" }, { id: 2u64, label: "Ready" }] }],
+            selected: 1u64,
+        )
+        DataTable(show_header: false, columns: [{ id: 1u64, label: "Resizable" }])
+        frame(key: "selected_fill", size: 1dp, bg: $AppTokens.accent.selection_subtle)
+        frame(key: "handle_fill", size: 1dp, bg: $AppTokens.border.strong)
+    }
+}"#.replace("PALETTE", theme);
+        let mut ui = SceneBuilder::new(&source, [480, 420]).mount();
+        for (heading, value) in [("Export", "Photo"), ("State", "Ready")] {
+            let header = required_text(&ui, heading);
+            let cell = required_text(&ui, value);
+            let x = |node| ui.tree.content_bounds(node).unwrap().x;
+            assert!(
+                (x(header) - x(cell)).abs() <= 0.5,
+                "{theme} {heading} {} vs {}",
+                x(header),
+                x(cell)
+            );
+            assert!((x(cell) - ui.tree.bounds(cell).unwrap().x - 12.).abs() <= 0.5);
+            let row = ui.tree.parent(cell).unwrap();
+            assert!(ui.tree.pseudo_state(row).contains(PseudoState::SELECTED));
+            assert_eq!(
+                ui.tree.style(row).unwrap().background,
+                ui.tree
+                    .style(keyed(&ui, "selected_fill"))
+                    .unwrap()
+                    .background
+            );
+            for node in [row, cell] {
+                assert!(
+                    !ui.tree
+                        .style(node)
+                        .unwrap()
+                        .decoration
+                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset)),
+                    "{theme} {heading} selection inset"
+                );
+            }
+        }
+        let divider = keyed(&ui, "data_table_resize");
+        let mark = keyed(&ui, "data_table_resize_indicator");
+        assert_eq!(ui.tree.style(mark).unwrap().background.a, 0.);
+        ui.hover(&Finder::Id(divider), true).unwrap();
+        ui.pump(Duration::from_millis(250)).unwrap();
+        assert!(ui.tree.pseudo_state(divider).contains(PseudoState::HOVERED));
+        assert!(required_bounds(&ui, divider).width >= 8.);
+        let pill = required_bounds(&ui, mark);
+        assert!(pill.width > 0. && pill.width <= 2.5 && (pill.height - 16.).abs() < 0.5);
+        assert_eq!(ui.tree.style(divider).unwrap().background.a, 0.);
+        assert_eq!(
+            ui.tree.style(mark).unwrap().background,
+            ui.tree.style(keyed(&ui, "handle_fill")).unwrap().background
+        );
+    }
+}
+
+#[test]
+fn dark_toggle_and_joined_outline_buttons_have_distinct_surfaces_and_one_seam() {
+    let ui = SceneBuilder::new(
+        r#"@fret(1)
+import { AppTokens, Button, ButtonGroup, Toggle, dark } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100%, gap: 12dp, bg: $AppTokens.surface.raised) @theme(apply: dark) {
+        ButtonGroup() {
+            Button(label: "Copy", variant: .Outline)
+            Button(label: "Paste", variant: .Outline)
+        }
+        Toggle(label: "Off", key: "off")
+        Toggle(label: "On", key: "on", checked: true)
+        frame(key: "elevated", size: 1dp, bg: $AppTokens.surface.elevated)
+    }
+}"#,
+        [400, 240],
+    )
+    .reduced_motion(false)
+    .mount_first_frame();
+    let fill = |key| ui.tree.style(keyed(&ui, key)).unwrap().background;
+    assert_eq!(fill("off").a, 0.);
+    assert_eq!(fill("on"), fill("elevated"));
+    let [left, right] = ["Copy", "Paste"].map(|label| {
+        let id = only(
+            &ui,
+            Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+        );
+        let style = ui.tree.style(id).unwrap();
+        assert_eq!(style.border_width, 1.);
+        assert!(craft_harness::contrast_over(style.border_color, style.background) >= 1.2);
+        required_bounds(&ui, id)
+    });
+    assert!(
+        (left.x + left.width - right.x - 1.).abs() <= 0.5,
+        "{left:?} {right:?}"
+    );
 }

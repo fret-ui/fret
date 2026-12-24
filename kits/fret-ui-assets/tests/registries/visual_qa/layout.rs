@@ -529,9 +529,9 @@ DataGrid(key: "data_grid", viewport_height: 56, tile_width: 106, w: 264px) {
         settle(&mut ui);
         let table = bounds(&ui, "data_table");
         let grid = bounds(&ui, "data_grid");
-        let panels = [table, grid].map(|panel| {
+        let panels = [(table, 8.0), (grid, 10.0)].map(|(panel, expected)| {
             let radius = quad(&ui, panel).2.unwrap().corners.top_left;
-            assert_eq!(radius, 10.0 * SCALE, "{theme}");
+            assert_eq!(radius, expected * SCALE, "{theme}");
             (panel, corners(panel, radius))
         });
         let labels = [

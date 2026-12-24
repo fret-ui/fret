@@ -202,17 +202,21 @@ DataTable(viewport_height: 120, rows: [{{ id: 1u64, cells: [{{ id: 1u64, label: 
             settle(&mut ui);
             let selection = ui.tree.style(node).unwrap();
             assert_ne!(selection.background, hovered, "{theme}/{key}");
-            assert!(
-                selection.decoration.as_ref().is_some_and(|decoration| {
-                    decoration.shadows.iter().any(|shadow| {
-                        shadow.inset
-                            && shadow.spread > 0.0
-                            && color_contrast(shadow.color, hovered) >= 3.0
-                            && color_contrast(shadow.color, selection.background) >= 3.0
-                    })
-                }),
-                "{theme}/{key}: selection needs a distinguishable edge"
-            );
+            let inset = selection
+                .decoration
+                .as_ref()
+                .and_then(|decoration| decoration.shadows.iter().find(|shadow| shadow.inset));
+            if theme == "high_contrast" {
+                let edge = inset.expect("high contrast selection edge");
+                assert!(edge.spread > 0.0);
+                assert!(color_contrast(edge.color, hovered) >= 3.0);
+                assert!(color_contrast(edge.color, selection.background) >= 3.0);
+            } else {
+                assert!(
+                    inset.is_none(),
+                    "{theme}/{key} must use only the selected fill"
+                );
+            }
             if key == "cell" {
                 assert!(
                     color_contrast(selection.text_color, selection.background) >= 4.5,

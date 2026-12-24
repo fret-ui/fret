@@ -347,7 +347,7 @@ extern readonly show_pages: Bool
 export component Fixture() {
     state current: Int = 6
     col(w: 560px, h: 180px, bg: $AppTokens.surface.base) {
-        Pagination(page <=> current, page_count: count, show_pages: show_pages)
+        Pagination(page <=> current, page_count: count, show_pages: show_pages, show_status: true)
     }
 }
 "#

@@ -1,7 +1,7 @@
 @fret(1)
 import "./core.fret"
 
-import { AppTextSkin, ButtonSizeSkin, ButtonSurfaceSkin } from "./components/button.fret"
+import { AppTextSkin } from "./components/button.fret"
 
 import { ChoiceControlSkin } from "./components/checkbox.fret"
 
@@ -264,27 +264,8 @@ component GalleryWorkspace(
                             submit_label: "Apply settings",
                         ) {
                             on submit => emit gallery_apply()
-                            fill submit {
-                                flow(
-                                    w: 100%,
-                                    wrap: true,
-                                    distribute: .end,
-                                    gap: $AppTokens.space.sm,
-                                ) {
-                                    Button(
-                                        label: "Publish preview",
-                                        variant: .Outline,
-                                        disabled: true,
-                                    )
-                                    row(
-                                        skin: [ButtonSurfaceSkin, ButtonSizeSkin],
-                                        align_x: .center,
-                                        align_y: .center,
-                                        a11y_label: "Apply settings",
-                                    ) as part trigger {
-                                        text("Apply settings", selectable: false)
-                                    }
-                                }
+                            fill reset {
+                                Button(label: "Publish preview", variant: .Outline, disabled: true)
                             }
                             fill {
                                 Input(
@@ -317,7 +298,12 @@ component GalleryWorkspace(
                                 )
                                 Fieldset() {
                                     Checkbox(label: "Show grid", checked <=> show_grid)
-                                    Switch(label: "Auto-save", checked <=> autosave)
+                                    Switch(
+                                        label: "Auto-save",
+                                        checked <=> autosave,
+                                        block: true,
+                                        pad_x: $AppTokens.space.xs,
+                                    )
                                 }
                             }
                         }
@@ -647,7 +633,7 @@ component GalleryCollections(hosted_collections: Bool) {
                     }
                 }
                 DataTable(
-                    variant: .Card,
+                    variant: .Default,
                     show_header: false,
                     row_height: 32,
                     viewport_height: 96,
