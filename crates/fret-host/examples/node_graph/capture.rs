@@ -52,7 +52,8 @@ pub(crate) fn capture(dir: &Path) -> Result<()> {
     let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
     fs::create_dir_all(dir)?;
     let mut now = Instant::now();
-    for theme in ["dark", "light"] {
+    let mut sphere = super::app::Sphere::new(&device, &mut renderer);
+    for theme in ["dark", "light", "contrast"] {
         app.command(&mut ui, theme);
         for delta in [
             Duration::ZERO,
@@ -62,6 +63,9 @@ pub(crate) fn capture(dir: &Path) -> Result<()> {
             now += delta;
             step(&mut app, &mut ui, &mut text, now, delta)?;
         }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        sphere.draw(&queue, &mut encoder, app.material);
+        queue.submit([encoder.finish()]);
         render_png(
             &device,
             &queue,
@@ -172,6 +176,13 @@ fn render_png(
     );
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
-    png.write_header()?.write_image_data(&pixels)?;
+    let mut writer = png.write_header()?;
+    writer.write_image_data(&pixels)?;
+    writer.finish()?;
+    println!(
+        "{} {width}x{height}, {} deferred glyphs",
+        out_path.display(),
+        stats.deferred_glyph_rasters
+    );
     Ok(())
 }

@@ -56,8 +56,319 @@ extern readonly depth: Int = "graph.depth"
 
 action command(String) = "graph.command"
 
+extern readonly roughness: Number = "graph.roughness"
+
+extern readonly metallic: Number = "graph.metallic"
+
+extern readonly bloom: Number = "graph.bloom"
+
+extern readonly exposure: Number = "graph.exposure"
+
+extern readonly wgsl: String = "graph.wgsl"
+
+extern readonly lod: String = "graph.lod"
+
+tokens ShaderTokens {
+    indigo: Color = #353989
+    orchid: Color = #b260ed
+    coral: Color = #ffb67c
+    violet: Color = #514bce
+    periwinkle: Color = #819fff
+    iris: Color = #8d64d5
+    coal: Color = #24242a
+    gray: Color = #828290
+    snow: Color = #fafaff
+    navy: Color = #304282
+    rose: Color = #de7c96
+    cream: Color = #ffebad
+    card: Length = 6dp
+    header: Length = 5dp
+    ramp: Length = 3dp
+    code: Length = 4dp
+    body: Length = 12dp
+    caption: Length = 11dp
+    tag: Length = 10dp
+}
+
+skin Shell {
+    bg: $StudioTokens.surface.raised
+    border: { width: 1px, color: $StudioTokens.border.strong }
+    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+    when .high_contrast { box_shadow: null }
+    when $StudioTokens.high_contrast { box_shadow: null }
+}
+
+component ShaderCard(name: String, badge: String, accent: Color, tint: Color) {
+    stack(
+        key: name,
+        skin: Shell,
+        radius: $ShaderTokens.card * zoom,
+        corner_smoothing: 0.3,
+        hit: .passthrough,
+        font_size: $ShaderTokens.body * zoom,
+        direction: .ltr,
+    ) {
+        // Keep the content origin in canvas units while the stroke stays one pixel.
+        col(size: .fill, margin_top: 1dp * zoom - 1px, hit: .passthrough) {
+            row(
+                w: 1fr,
+                h: 28dp * zoom,
+                pad_x: 9dp * zoom,
+                gap: 6dp * zoom,
+                align_y: .center,
+                bg: $StudioTokens.high_contrast ? $StudioTokens.surface.section : tint,
+                radius: $ShaderTokens.header * zoom,
+                hit: .none,
+            ) {
+                frame(size: 6dp * zoom, radius: $StudioTokens.radius.full, bg: accent)
+                text(name, w: 1fr, truncate: true, font_weight: 600, selectable: false)
+                text(
+                    muted && title == name ? "MUTE" : badge,
+                    key: "badge",
+                    color: accent,
+                    font_size: $ShaderTokens.tag * zoom,
+                    font_family: $StudioTokens.font.mono,
+                    selectable: false,
+                )
+            }
+            col(key: "detail", w: 1fr, h: 1fr, hit: .passthrough) {
+                slot
+            }
+        }
+        frame(
+            key: "ring",
+            size: .fill,
+            radius: $ShaderTokens.header * zoom,
+            outline: { width: 2px, offset: 1px, color: $StudioTokens.focus.color },
+            hit: .none,
+            a11y: .decorative,
+        )
+    }
+}
+
+component Socket(name: String, input: Bool = false) {
+    frame(
+        key: f"port-{name}",
+        size: 11dp * zoom,
+        radius: $StudioTokens.radius.full,
+        margin_start: input ? -5.5dp * zoom - 1px : 0dp,
+        margin_end: input ? 0dp : -5.5dp * zoom - 1px,
+        border: { width: 1px, color: $StudioTokens.surface.viewport },
+        hit: .none,
+        a11y: .decorative,
+    )
+}
+
+component PortRow(left: String = "", right: String = "", kind: String = "") {
+    row(w: 1fr, h: 30dp * zoom, align_y: .center, gap: 6dp * zoom, hit: .none) {
+        if left != "" {
+            Socket(name: left, input: true)
+            text(left, selectable: false)
+        }
+        if kind != "" {
+            text(
+                kind,
+                margin_start: left == "" ? 10dp * zoom : 0dp,
+                font_family: $StudioTokens.font.mono,
+                font_size: $ShaderTokens.tag * zoom,
+                color: $StudioTokens.text.muted,
+                selectable: false,
+            )
+        }
+        frame(w: 1fr, h: 1dp)
+        if right != "" {
+            text(right, selectable: false)
+            Socket(name: right)
+        }
+    }
+}
+
+component Stepper(label: String, value: Number, minus: String, plus: String) {
+    row(
+        w: 1fr,
+        h: 30dp * zoom,
+        pad_x: 9dp * zoom,
+        align_y: .center,
+        gap: 4dp * zoom,
+        hit: .passthrough,
+    ) {
+        text(
+            label,
+            w: 1fr,
+            truncate: true,
+            color: $StudioTokens.text.secondary,
+            selectable: false,
+            hit: .none,
+        )
+        Command(
+            label: "−",
+            id: minus,
+            w: 24dp * zoom,
+            h: 24dp * zoom,
+            pad_x: 0dp,
+            a11y_label: f"Decrease {label}",
+        )
+        text(
+            f"{value:.2}",
+            font_family: $StudioTokens.font.mono,
+            font_numeric: .tabular,
+            color: $StudioTokens.accent.text,
+            selectable: false,
+            hit: .none,
+        )
+        Command(
+            label: "+",
+            id: plus,
+            w: 24dp * zoom,
+            h: 24dp * zoom,
+            pad_x: 0dp,
+            a11y_label: f"Increase {label}",
+        )
+    }
+}
+
+component Ramp(start: Color, mid: Color, end: Color) {
+    frame(
+        w: 1fr,
+        h: 20dp * zoom,
+        margin_x: 10dp * zoom,
+        margin_top: 10dp * zoom,
+        radius: $ShaderTokens.ramp * zoom,
+        hit: .none,
+        bg: linear_gradient(0deg, [(start, 0.0), (mid, 0.5), (end, 1.0)]),
+    )
+}
+
+component ShaderNodes() {
+    stack(key: "cards", size: .fill, hit: .passthrough, overflow: .clip) {
+        row(key: "group-label", gap: 7dp, align_y: .center, pad_x: 12dp, hit: .none) {
+            Icon(
+                glyph: $Icons.layers,
+                size: 13dp,
+                color: $StudioTokens.text.muted,
+                a11y: .decorative,
+            )
+            text(
+                "PBR Surface",
+                font_size: $StudioTokens.font.size_sm,
+                font_weight: 600,
+                color: $StudioTokens.text.secondary,
+                truncate: true,
+                w: 1fr,
+                selectable: false,
+            )
+        }
+        ShaderCard(
+            name: "Albedo Map",
+            badge: "TEX",
+            accent: $StudioTokens.axis.z.ink,
+            tint: $StudioTokens.axis.z.fill,
+        ) {
+            Ramp(start: $ShaderTokens.indigo, mid: $ShaderTokens.orchid, end: $ShaderTokens.coral)
+            PortRow(right: "sRGB", kind: "texture_2d")
+        }
+        ShaderCard(
+            name: "Normal Map",
+            badge: "TEX",
+            accent: $StudioTokens.axis.z.ink,
+            tint: $StudioTokens.axis.z.fill,
+        ) {
+            Ramp(
+                start: $ShaderTokens.violet,
+                mid: $ShaderTokens.periwinkle,
+                end: $ShaderTokens.iris,
+            )
+            PortRow(right: "Vector", kind: "vec2f")
+        }
+        ShaderCard(
+            name: "Roughness",
+            badge: "F32",
+            accent: $StudioTokens.axis.y.ink,
+            tint: $StudioTokens.axis.y.fill,
+        ) {
+            frame(h: 6dp * zoom, hit: .none)
+            Stepper(label: "Value", value: roughness, minus: "rough-less", plus: "rough-more")
+            PortRow(right: "Value", kind: "f32")
+        }
+        ShaderCard(
+            name: "PBR Shader",
+            badge: "BSDF",
+            accent: $StudioTokens.axis.w.ink,
+            tint: $StudioTokens.axis.w.fill,
+        ) {
+            text(
+                "GGX  /  Schlick",
+                h: 24dp * zoom,
+                pad_start: 10dp * zoom,
+                pad_top: 6dp * zoom,
+                font_size: $ShaderTokens.caption * zoom,
+                color: $StudioTokens.text.muted,
+                hit: .none,
+                selectable: false,
+            )
+            PortRow(left: "Base color", right: "Color")
+            PortRow(left: "Normal", kind: "vec3f")
+            PortRow(left: "Roughness", kind: "f32")
+            Stepper(label: "Metal", value: metallic, minus: "metal-less", plus: "metal-more")
+            PortRow(right: "Beauty", kind: "vec3f")
+        }
+        ShaderCard(
+            name: "Bloom Mask",
+            badge: "TEX",
+            accent: $StudioTokens.axis.z.ink,
+            tint: $StudioTokens.axis.z.fill,
+        ) {
+            Ramp(start: $ShaderTokens.coal, mid: $ShaderTokens.gray, end: $ShaderTokens.snow)
+            PortRow(right: "Alpha", kind: "f32")
+        }
+        ShaderCard(
+            name: "Bloom Pass",
+            badge: "FX",
+            accent: $StudioTokens.status.warning,
+            tint: $StudioTokens.status.warning_tint,
+        ) {
+            PortRow(left: "HDR", right: "Glow")
+            PortRow(left: "Mask", kind: "f32")
+            Stepper(label: "Gain", value: bloom, minus: "bloom-less", plus: "bloom-more")
+        }
+        ShaderCard(
+            name: "Tone Mapper",
+            badge: "LDR",
+            accent: $StudioTokens.axis.x.ink,
+            tint: $StudioTokens.axis.x.fill,
+        ) {
+            PortRow(left: "Bloom", kind: "vec3f")
+            PortRow(left: "Source", right: "LDR")
+            Stepper(label: "EV", value: exposure, minus: "ev-less", plus: "ev-more")
+        }
+        ShaderCard(
+            name: "LUT Export",
+            badge: "OUT",
+            accent: $StudioTokens.status.danger,
+            tint: $StudioTokens.status.danger_tint,
+        ) {
+            Ramp(start: $ShaderTokens.navy, mid: $ShaderTokens.rose, end: $ShaderTokens.cream)
+            PortRow(left: "RGB", kind: "vec4f")
+        }
+        stack(key: "Reroute", skin: Shell, radius: $StudioTokens.radius.full, hit: .none) {
+            row(size: .fill, align_y: .center, hit: .none) {
+                Socket(name: "In", input: true)
+                frame(w: 1fr, h: 2dp * zoom, bg: $StudioTokens.axis.w.ink)
+                Socket(name: "Out")
+            }
+            frame(
+                key: "ring",
+                size: .fill,
+                radius: $StudioTokens.radius.full,
+                outline: { width: 2px, offset: 1px, color: $StudioTokens.focus.color },
+                hit: .none,
+            )
+        }
+    }
+}
+
 skin CommandSkin {
-    h: clamp(28dp, .fit, 54dp)
+    h: clamp(24dp, .fit, 54dp)
     pad_x: 9dp
     gap: 6dp
     radius: $StudioTokens.radius.md
@@ -105,8 +416,8 @@ component Command(
 component Section(label: String) {
     col(
         w: 1fr,
-        pad: 16dp,
-        gap: 12dp,
+        pad: 14dp,
+        gap: 9dp,
         border_bottom_width: 1px,
         border_bottom_color: $StudioTokens.border.separator,
     ) {
@@ -125,7 +436,13 @@ component Section(label: String) {
 component Metric(label: String, value: String) {
     row(w: 1fr, align_y: .center) {
         text(label, w: 1fr, color: $StudioTokens.text.secondary, selectable: false)
-        text(value, direction: .ltr, font_family: $StudioTokens.font.mono, selectable: true)
+        text(
+            value,
+            direction: .ltr,
+            font_family: $StudioTokens.font.mono,
+            font_numeric: .tabular,
+            selectable: true,
+        )
     }
 }
 
@@ -141,9 +458,9 @@ export component Workbench() {
         @theme(
             apply: theme_name == "light" ? studio_light : theme_name == "contrast" ? studio_high_contrast : studio_dark,
         ) {
-        flow(
+        row(
             w: 1fr,
-            wrap: true,
+            h: 44dp,
             gap: 6dp,
             pad_x: 14dp,
             pad_y: 8dp,
@@ -165,22 +482,11 @@ export component Workbench() {
                 selectable: false,
             )
             Command(label: "Fit View", id: "fit", glyph: $Icons.scale_tool)
-            Command(label: "Reset Zoom", id: "zoom", glyph: $Icons.reset)
+            Command(label: "100%", id: "zoom", glyph: $Icons.reset)
             Command(label: "Undo", id: "undo", glyph: $Icons.undo, disabled: !can_undo)
             Command(label: "Redo", id: "redo", glyph: $Icons.redo, disabled: !can_redo)
             frame(w: 1fr, h: 1dp, a11y: .decorative)
-            text(
-                f"{zoom * 100.0:.0}%   ·   {selected} selected",
-                font_numeric: .tabular,
-                direction: .ltr,
-                pad_x: 10dp,
-                pad_y: 4dp,
-                radius: $StudioTokens.radius.pill,
-                color: $StudioTokens.accent.text,
-                bg: $StudioTokens.accent.subtle,
-                selectable: false,
-            )
-            row(gap: 2dp, pad_start: 8dp) {
+            row(gap: 4dp, pad_start: 8dp) {
                 Command(label: "Dark", id: "dark", active: theme_name == "dark")
                 Command(label: "Light", id: "light", active: theme_name == "light")
                 Command(label: "High Contrast", id: "contrast", active: theme_name == "contrast")
@@ -189,9 +495,24 @@ export component Workbench() {
         row(w: 1fr, h: 1fr) {
             NodeGraph(
                 title: "PBR Shader Graph",
-                projection: { zoom: zoom, selection_count: selected, active_descendant_name: title },
+                projection: {
+                    lod: lod,
+                    zoom: zoom,
+                    selection_count: selected,
+                    active_descendant_name: title,
+                },
             ) {
+                fill canvas {
+                    ShaderNodes()
+                }
                 fill actions {
+                    frame(
+                        w: 1px,
+                        h: 14dp,
+                        margin_x: 6dp,
+                        bg: $StudioTokens.border.separator,
+                        a11y: .decorative,
+                    )
                     Command(label: "Grid", id: "grid", active: grid_on)
                     Command(
                         label: "Minimap",
@@ -202,7 +523,7 @@ export component Workbench() {
                     Command(label: "Reduced Motion", id: "motion", active: reduced)
                 }
             }
-            col(w: 276dp, h: 1fr, bg: $StudioTokens.surface.panel) {
+            col(w: 292dp, h: 1fr, bg: $StudioTokens.surface.panel) {
                 row(
                     w: 1fr,
                     pad: 14dp,
@@ -220,7 +541,20 @@ export component Workbench() {
                 }
                 scroll_view(w: 1fr, h: 1fr) {
                     col(w: 1fr, h: .fit) {
-                        Section(label: "SELECTION") {
+                        Section(label: "MATERIAL PREVIEW") {
+                            viewport(
+                                key: "sphere",
+                                w: 1fr,
+                                h: 172dp,
+                                hit: .none,
+                                a11y_label: "PBR sphere",
+                            )
+                            Metric(label: "Roughness", value: f"{roughness:.2}")
+                            Metric(label: "Metallic", value: f"{metallic:.2}")
+                            Metric(label: "Bloom gain", value: f"{bloom:.2}")
+                            Metric(label: "Exposure", value: f"{exposure:.2} EV")
+                        }
+                        Section(label: "NODE") {
                             text(
                                 title,
                                 key: "inspector-title",
@@ -230,39 +564,44 @@ export component Workbench() {
                             )
                             Metric(label: "Category", value: category)
                             Metric(
-                                label: "Mute status",
-                                value: !has_node ? "—" : muted ? "Muted" : "Active",
+                                label: "Position",
+                                value: has_node ? f"{pos_x:.0}, {pos_y:.0}" : "—",
                             )
+                            Metric(label: "Connections", value: f"{incoming} in   {outgoing} out")
+                            row(w: 1fr, gap: 6dp) {
+                                Command(
+                                    label: muted ? "Unmute" : "Mute",
+                                    id: "mute",
+                                    glyph: $Icons.volume_off,
+                                    active: muted,
+                                    disabled: !has_node,
+                                    w: 1fr,
+                                )
+                                Command(
+                                    label: "Focus",
+                                    id: "focus",
+                                    glyph: $Icons.select,
+                                    disabled: !has_node,
+                                    w: 1fr,
+                                )
+                                Command(label: "Reset", id: "reset", glyph: $Icons.refresh, w: 1fr)
+                            }
                         }
-                        Section(label: "CANVAS POSITION") {
-                            Metric(label: "X", value: has_node ? f"{pos_x:.1}" : "—")
-                            Metric(label: "Y", value: has_node ? f"{pos_y:.1}" : "—")
-                        }
-                        Section(label: "CONNECTIONS") {
-                            Metric(label: "Incoming", value: has_node ? f"{incoming}" : "—")
-                            Metric(label: "Outgoing", value: has_node ? f"{outgoing}" : "—")
-                        }
-                        Section(label: "ACTIONS") {
-                            Command(
-                                label: "Toggle Mute",
-                                id: "mute",
-                                glyph: $Icons.volume_off,
-                                active: muted,
-                                disabled: !has_node,
+                        Section(label: "GENERATED WGSL") {
+                            text(
+                                wgsl,
+                                key: "wgsl",
                                 w: 1fr,
-                            )
-                            Command(
-                                label: "Focus Selected",
-                                id: "focus",
-                                glyph: $Icons.select,
-                                disabled: !has_node,
-                                w: 1fr,
-                            )
-                            Command(
-                                label: "Reset Graph",
-                                id: "reset",
-                                glyph: $Icons.refresh,
-                                w: 1fr,
+                                pad: 10dp,
+                                font_family: $StudioTokens.font.mono,
+                                font_size: $ShaderTokens.body,
+                                line_height: 1.5x,
+                                font_numeric: .tabular,
+                                direction: .ltr,
+                                bg: $StudioTokens.surface.input,
+                                radius: $ShaderTokens.code,
+                                color: $StudioTokens.accent.text,
+                                selectable: true,
                             )
                         }
                     }

@@ -7,8 +7,11 @@ use fret_core::{
 };
 use fret_data::DataStore;
 use fret_graph::{
-    ConnectionRejectReason, EdgeDraft, GraphConfig, GraphController, GraphInput, GraphMount,
-    GraphNode, GraphNodeId, GraphProjection, GraphSnapshot, GraphTransaction, GraphValidator,
+    GraphBinding, GraphProjection, JellyflowFretBridge,
+    jellyflow::{
+        self as jf, CanvasEngine, CanvasPoint, CanvasProfile, CanvasSize, Graph, GraphStore,
+        MotionProfile, Node,
+    },
 };
 use fret_render::Rect;
 use fret_test::{Finder, FretTester};
@@ -34,12 +37,15 @@ impl<Edit> TransactionSink<Edit> for Journal<Edit> {
     }
 }
 
-struct GraphHost;
-
-impl GraphValidator for GraphHost {
-    fn can_connect(&self, _: &GraphSnapshot, _: EdgeDraft) -> Result<(), ConnectionRejectReason> {
-        Ok(())
-    }
+type Bridge = JellyflowFretBridge<String>;
+fn send_graph(
+    ui: &mut FretTester,
+    bridge: &mut Bridge,
+    event: fret_core::InputEvent,
+) -> jf::CanvasEffects {
+    let root = ui.root();
+    let response = ui.dispatch_raw(event.clone());
+    bridge.handle_input(&mut ui.tree, root, &event, &response, 0, false)
 }
 
 fn mount(source: &str, store: DataStore) -> FretTester {
@@ -60,26 +66,9 @@ fn press(ui: &mut FretTester, code: KeyCode) {
 
 #[test]
 fn node_graph_minimap_and_canvas_focus_keep_the_active_node_through_cancel_and_nudge() {
-    let texture = GraphNodeId(1);
-    let baseline = [0.0, 0.0];
-    let snapshot = GraphSnapshot::new(
-        [
-            GraphNode::new(texture, "Texture", baseline, [96.0, 56.0]),
-            GraphNode::new(GraphNodeId(2), "Material", [150.0, 0.0], [96.0, 56.0]),
-        ],
-        [],
-        [],
-    )
-    .unwrap();
-    let mut graph = GraphController::new(
-        snapshot,
-        Rect::new(0.0, 0.0, 1.0, 1.0),
-        GraphConfig::default(),
-    )
-    .unwrap();
     let mut store = DataStore::new();
     let projection = store.path("graph.view");
-    assert!(store.set(projection, GraphProjection::read(&graph).to_value()));
+    assert!(store.set(projection, GraphProjection::default().to_value()));
     let mut ui = mount(
         r#"@fret(1)
 
@@ -100,23 +89,43 @@ export component Main() {
         .find_by_key(ui.root(), "graph-feedback")
         .expect("decorative graph focus ring");
     let minimap = Finder::Label("Minimap").find(&ui.snapshot())[0];
-    assert!(graph.set_viewport(ui.tree.bounds(canvas).unwrap()));
-    assert!(graph.set_view([125.0, 28.0], 1.0));
-    let binding = ui
+    let pane = ui.tree.bounds(canvas).unwrap();
+    let mut doc = Graph::new();
+    let mut add = |x, name: &str| {
+        doc.add_node(
+            Node::new("Operator", CanvasPoint::new(x, 30.), name.to_owned())
+                .with_fixed_size(CanvasSize::new(96., 56.)),
+        )
+    };
+    let texture = add(30., "Texture");
+    let mut profile = CanvasProfile::shader_graph().with_motion(MotionProfile::instant());
+    profile.scene.overview_zoom = Some(0.3);
+    profile.bindings.arrow_key_mode = jf::ArrowKeyMode::NudgeSelection;
+    let (mut graph, mut binding) = ui
         .with_mount(|tree, store, _, mounted| {
-            GraphMount::bind(tree, store, mounted, canvas, projection)
+            (
+                JellyflowFretBridge::mount(
+                    tree,
+                    mounted,
+                    canvas,
+                    CanvasEngine::new(profile),
+                    GraphStore::new(doc),
+                )
+                .unwrap()
+                .with_node_title(String::as_str),
+                GraphBinding::bind(tree, store, mounted, canvas, projection).unwrap(),
+            )
         })
-        .unwrap()
         .unwrap();
-    let publish = |ui: &mut FretTester, graph: &GraphController| {
+    let mut publish = |ui: &mut FretTester, graph: &mut Bridge| {
+        graph.update_frame(pane, |_, _, _| {}).unwrap();
         assert!(
-            ui.with_mount(|tree, store, _, mounted| {
-                binding.publish(graph, tree, store, mounted)
-            })
-            .unwrap()
+            ui.with_mount(|tree, store, _, mounted| binding.publish(graph, tree, store, mounted))
+                .unwrap()
         );
         ui.pump(Duration::ZERO).unwrap();
     };
+    publish(&mut ui, &mut graph);
     press(&mut ui, KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(minimap));
     press(&mut ui, KeyCode::Space);
@@ -133,118 +142,58 @@ export component Main() {
             > 0.0
     );
 
-    let mut journal = Journal(Vec::<GraphTransaction>::new());
     let mut live = LiveAccess::new(&ui);
     assert_eq!(live.focus(), Some(live.id(canvas)));
-    let start = graph
-        .view()
-        .data_to_screen([48.0, 28.0])
-        .map(|value| value as f32);
-    let end = [start[0] + 34.0, start[1] + 18.0];
+    let start = [pane.x + 78., pane.y + 58.];
+    let end = [start[0] + 34., start[1] + 18.];
+    let baseline = graph.store().graph().nodes[&texture].pos;
     let pointer = PointerId::Mouse;
     let button = PointerButton::Primary;
-    for (phase, point, routed) in [
-        (
-            PointerPhase::Down(button),
-            start,
-            GraphInput::Press {
-                pointer,
-                button,
-                position: start,
-                modifiers: Modifiers::default(),
-                space_held: false,
-                selection_tool: Default::default(),
-            },
-        ),
-        (
-            PointerPhase::Move([34.0, 18.0]),
-            end,
-            GraphInput::Move {
-                pointer,
-                position: end,
-            },
-        ),
-    ] {
-        assert_eq!(ui.dispatch(phase.at(pointer, point)).target, Some(canvas));
-        assert!(
-            graph
-                .handle_input(routed, &GraphHost, &mut journal)
-                .unwrap()
-        );
-    }
-    assert_ne!(graph.snapshot().node(texture).unwrap().position, baseline);
-    publish(&mut ui, &graph);
+    send_graph(
+        &mut ui,
+        &mut graph,
+        PointerPhase::Down(button).at(pointer, start),
+    );
+    send_graph(
+        &mut ui,
+        &mut graph,
+        PointerPhase::Move([34., 18.]).at(pointer, end),
+    );
+    publish(&mut ui, &mut graph);
+    assert!(
+        graph
+            .frame()
+            .unwrap()
+            .presentation
+            .dragging_nodes
+            .contains(&texture)
+    );
     live.replay(&ui);
     assert_eq!(
         live.node(canvas).data().description(),
         Some("Active node: Texture")
     );
 
-    // Route consumed canvas shortcuts before Core's default spatial navigation.
-    let route_key =
-        |ui: &FretTester, graph: &mut GraphController, journal: &mut Journal<_>, key, pressed| {
-            assert_eq!(ui.tree.focused(), Some(canvas));
-            assert!(
-                graph
-                    .handle_input(
-                        GraphInput::Key {
-                            key,
-                            modifiers: Modifiers::default(),
-                            pressed
-                        },
-                        &GraphHost,
-                        journal,
-                    )
-                    .unwrap()
-            );
-        };
-    route_key(&ui, &mut graph, &mut journal, KeyCode::Escape, true);
-    ui.dispatch(PointerPhase::Up(button).at(pointer, end));
-    graph
-        .handle_input(
-            GraphInput::Release {
-                pointer,
-                button,
-                position: end,
-            },
-            &GraphHost,
-            &mut journal,
-        )
-        .unwrap();
-    assert_eq!(graph.snapshot().node(texture).unwrap().position, baseline);
-    assert_eq!(
-        journal
-            .0
-            .iter()
-            .map(|entry| entry.phase)
-            .collect::<Vec<_>>(),
-        [EditPhase::Begin, EditPhase::Live, EditPhase::Cancel]
-    );
-    let cancelled = journal.0[0].id;
-    assert!(journal.0.iter().all(|entry| entry.id == cancelled));
-    for pressed in [true, false] {
-        route_key(
-            &ui,
-            &mut graph,
-            &mut journal,
-            KeyCode::Arrow(NavDirection::Right),
-            pressed,
-        );
-    }
-    assert_eq!(
-        graph.snapshot().node(texture).unwrap().position,
-        [10.0, 0.0]
-    );
-    let [begin, update, commit] = &journal.0[3..] else {
-        panic!("one keyboard edit expected, got {:?}", journal.0);
+    let key = |k| InputEvent::KeyDown {
+        stroke: KeyStroke::logical(k, Modifiers::default()),
+        repeat: false,
     };
-    assert_eq!(
-        [begin.phase, update.phase, commit.phase],
-        [EditPhase::Begin, EditPhase::Live, EditPhase::Commit]
+    send_graph(&mut ui, &mut graph, key(KeyCode::Escape));
+    send_graph(
+        &mut ui,
+        &mut graph,
+        PointerPhase::Up(button).at(pointer, end),
     );
-    assert_eq!([begin.id, update.id], [commit.id; 2]);
-    assert_ne!(commit.id, cancelled);
-    publish(&mut ui, &graph);
+    assert_eq!(graph.store().graph().nodes[&texture].pos, baseline);
+    assert_eq!(graph.store().undo_len(), 0);
+    send_graph(
+        &mut ui,
+        &mut graph,
+        key(KeyCode::Arrow(NavDirection::Right)),
+    );
+    assert!(graph.store().graph().nodes[&texture].pos.x > baseline.x);
+    assert_eq!(graph.store().undo_len(), 1);
+    publish(&mut ui, &mut graph);
     live.replay(&ui);
     assert_eq!(
         live.node(canvas).data().description(),

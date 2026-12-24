@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use fret_canvas::{CURVE_SDF_SHADER_WGSL, SdfCurveInstance};
+use crate::{NOOP_GPU, PRIMARY_GPU, gpu_pool::GpuPool};
 use fret_core::input::CaptureRequest;
 use fret_core::{
     FocusMode, FocusOnPointer, FrameClockSample, InputEvent, KeyCode, KeyStroke, NodeId, NodeKind,
@@ -36,13 +36,13 @@ use fret_game::{
     spatial::WorldMarker,
 };
 use fret_graph::{
-    EdgeId, GraphConfig, GraphController, GraphEdge, GraphLodTier, GraphNode, GraphNodeId,
-    GraphPaint, GraphRenderOutput, GraphSnapshot, GraphWirePaint, PortDirection, PortId, PortRef,
-    PortSide, PortSlot, PortSpec, record_graph_sandwich,
+    JellyflowFretBridge,
+    jellyflow::{
+        CanvasEngine, CanvasPoint, CanvasProfile, CanvasSize, Edge, EdgeRoute, Graph, GraphStore,
+        Node, NodeLod, ViewportTransform,
+    },
 };
-use fret_render::{Color, DrawCmd, DrawList, MaterialId, QUAD_SHADER_PRELUDE, Rect};
-
-use crate::{NOOP_GPU, PRIMARY_GPU, gpu_pool::GpuPool};
+use fret_render::{Color, DrawCmd, DrawList, Rect};
 
 const SIZE: [f32; 2] = [900.0, 540.0];
 const HZ: u64 = 120;
@@ -168,77 +168,27 @@ fn restricted_mod(
     mount
 }
 
-fn graph_controller(viewport: Rect) -> GraphController {
-    let port = PortId(1);
-    let nodes = [
-        (
-            GraphNodeId(1),
-            "View",
-            [-132.0, -48.0],
-            PortDirection::Output,
-            PortSide::Right,
-        ),
-        (
-            GraphNodeId(2),
-            "Exposure",
-            [44.0, 16.0],
-            PortDirection::Input,
-            PortSide::Left,
-        ),
-    ]
-    .map(|(id, title, position, direction, side)| {
-        let mut node = GraphNode::new(id, title, position, [92.0, 40.0]);
-        node.ports.push(PortSpec {
-            key: port,
-            direction,
-            label: "Color".into(),
-            type_tag: "rgba".into(),
-            slot: PortSlot::Anchored {
-                side,
-                fraction: 0.5,
-            },
-        });
-        node
-    });
-    let edge = GraphEdge::new(
-        EdgeId(1),
-        PortRef::new(nodes[0].id, port),
-        PortRef::new(nodes[1].id, port),
-    );
-    let snapshot = GraphSnapshot::new(nodes, [edge], []).unwrap();
-    GraphController::new(snapshot, viewport, GraphConfig::default()).unwrap()
-}
-
 struct GraphPane {
     node: NodeId,
-    controller: GraphController,
-    output: GraphRenderOutput,
-    curve: MaterialId,
+    bridge: JellyflowFretBridge,
     retained_calls: usize,
 }
-
 impl PaintOverlay for GraphPane {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
         (node == self.node).then_some(bounds)
     }
-
     fn paint(&mut self, _: &UiTree, context: PaintOverlayContext, list: &mut DrawList) {
-        assert_eq!(context.bounds, self.controller.viewport());
-        assert_eq!(context.opacity, 1.0);
-        record_graph_sandwich(
-            &self.controller,
-            &GraphPaint::default(),
-            GraphWirePaint::Analytic {
-                curve: self.curve,
-                stroke: self.curve,
-            },
-            &mut self.output,
-            list,
-            |_, widget| {
-                assert!(!widget.labels.is_empty());
+        assert_eq!(context.opacity, 1.);
+        self.bridge
+            .update_frame(context.bounds, |_, _, _| {})
+            .unwrap();
+        self.bridge.record_sandwich(list, |_, frame, _| {
+            assert_eq!(frame.foreground_nodes.len(), 2);
+            assert_eq!(frame.edge_plan.resting_edges.len(), 1);
+            if frame.foreground_nodes.iter().any(|n| n.shows_full_detail()) {
                 self.retained_calls += 1;
-            },
-        );
+            }
+        });
     }
 }
 
@@ -325,19 +275,41 @@ fn run_play_in_editor(pool: &GpuPool) {
         .unwrap();
 
     let graph_rect = dock_rect(GRAPH);
-    let graph_node = tree
-        .spawn_child(
-            scene,
-            NodeKind::Box,
-            NodeStyle::default().with(|style| positioned(graph_rect, style)),
-        )
+    let graph_mount=parse_blueprint(r#"@fret(1)
+export component Main() { render_slot(key:"graph",size:.fill,hit: .opaque, focusable: true, a11y_label: "Graph") }
+"#).unwrap().compile(&[]).unwrap().mount(&mut tree,&mut store,"Main",MountOptions{track_changes:true,..Default::default()}).unwrap();
+    let graph_node = tree.find_by_key(graph_mount.root(), "graph").unwrap();
+    tree.append_child(scene, graph_mount.root()).unwrap();
+    tree.node_mut(graph_mount.root())
+        .unwrap()
+        .edit_style(|style| {
+            style.w = None;
+            style.h = None;
+            positioned(graph_rect, style)
+        })
         .unwrap();
-    let mut gpu = CurveRenderer::new(pool);
+    let mut gpu = SceneRenderer::new(pool);
+    let mut document = Graph::new();
+    let [a, b] = [("View", 18., 60.), ("Exposure", 194., 124.)].map(|(kind, x, y)| {
+        document.add_node(
+            Node::new(kind, CanvasPoint::new(x, y), ()).with_fixed_size(CanvasSize::new(92., 40.)),
+        )
+    });
+    document.add_edge(Edge::between_nodes(a, b).with_route(EdgeRoute::shader_noodle()));
+    let mut profile = CanvasProfile::shader_graph();
+    profile.scene.overview_zoom = Some(0.4);
+    profile.scene.compact_zoom = Some(0.7);
+    let bridge = JellyflowFretBridge::mount(
+        &mut tree,
+        &graph_mount,
+        graph_node,
+        CanvasEngine::new(profile),
+        GraphStore::new(document),
+    )
+    .unwrap();
     let mut graph = GraphPane {
         node: graph_node,
-        controller: graph_controller(graph_rect),
-        output: GraphRenderOutput::default(),
-        curve: gpu.curve,
+        bridge,
         retained_calls: 0,
     };
 
@@ -506,6 +478,7 @@ export component Main() {
     show(
         &mut tree, &mut store, &mut text, &mut paint, &mut draw, &mut graph, 1,
     );
+    assert_eq!(tree.bounds(graph_node), Some(graph_rect));
     assert_eq!(graph.retained_calls, 1);
     assert!(
         draw.commands()
@@ -513,7 +486,7 @@ export component Main() {
             .any(|command| matches!(command, DrawCmd::GlyphRun { .. }))
     );
     if let Some(first) = gpu.prepare(&draw, &text) {
-        assert_eq!(first.custom_materials, 1);
+        assert_eq!(first.custom_materials, 0);
         assert!(first.glyph_instances > 0 && first.atlas_rasterizations > 0);
     }
 
@@ -588,8 +561,11 @@ export component Main() {
     assert!(resident_probe.width > 0.0);
     let work = Arc::new(FrameWork::default());
     tree.set_observer(Some(work.clone()));
-    assert!(graph.controller.set_view([0.0, 0.0], 0.34));
-    assert_eq!(graph.controller.lod(), GraphLodTier::Overview);
+    graph.bridge.set_viewport(
+        &mut tree,
+        ViewportTransform::new(CanvasPoint::default(), 0.34).unwrap(),
+    );
+    assert_eq!(graph.bridge.engine().lod(), NodeLod::Overview);
 
     let glyph_flood = (0x4e00..0x4e80)
         .filter_map(char::from_u32)
@@ -642,7 +618,10 @@ export component Main() {
         )
         .unwrap();
         assert!(damage.project_damage(&mut tree, &pool));
-        assert!(graph.controller.set_view([frame as f64 * 0.125, 0.0], 0.34));
+        graph.bridge.set_viewport(
+            &mut tree,
+            ViewportTransform::new(CanvasPoint::new(frame as f32 * 0.125, 0.), 0.34).unwrap(),
+        );
         assert!(
             show(
                 &mut tree, &mut store, &mut text, &mut paint, &mut draw, &mut graph, frame
@@ -664,21 +643,16 @@ export component Main() {
             "frame {frame}: Taffy relayout"
         );
         assert_eq!(graph.retained_calls, 1, "schematic frame shaped detail");
-        assert!(graph.output.labels().is_empty());
-        let Some(DrawCmd::CustomMaterial { payload, .. }) = draw
-            .commands()
-            .iter()
-            .find(|cmd| matches!(cmd, DrawCmd::CustomMaterial { .. }))
-        else {
-            panic!("analytic wire missing")
-        };
-        assert_eq!(
-            draw.material_payload(*payload).unwrap().len(),
-            SdfCurveInstance::BYTE_SIZE
+        let plan = graph.bridge.frame().unwrap();
+        let edge = &plan.edge_plan.resting_edges[0];
+        assert!(
+            plan.edge_plan
+                .path(edge, graph.bridge.engine().view())
+                .is_some()
         );
         assert_ne!(tree.paint_bounds(damage_slot), Some(initial_damage));
         if let Some(stats) = gpu.prepare(&draw, &text) {
-            assert_eq!(stats.custom_materials, 1);
+            assert_eq!(stats.custom_materials, 0);
             if let Some(glyph_count) = warm {
                 assert_eq!(stats.glyph_instances, glyph_count);
                 assert_eq!(
@@ -692,68 +666,18 @@ export component Main() {
     }
 }
 
-struct CurveRenderer {
+struct SceneRenderer {
     renderer: fret_wgpu::WgpuUiRenderer,
     state: Option<fret_wgpu::UiPassState>,
     queue: wgpu::Queue,
     target: fret_wgpu::PassTargetKey,
-    curve: MaterialId,
 }
 
-impl CurveRenderer {
+impl SceneRenderer {
     fn new(pool: &GpuPool) -> Self {
         let (adapter, device, queue) = pool.get();
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter).unwrap();
         let target = fret_wgpu::PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("PIE analytic graph wire"),
-            source: wgpu::ShaderSource::Wgsl(
-                format!("{QUAD_SHADER_PRELUDE}\n{CURVE_SDF_SHADER_WGSL}").into(),
-            ),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(renderer.material_layout())],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target.color_format(),
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let curve = renderer.register_material(
-            "pie.graph.curve",
-            fret_wgpu::MaterialDesc::new(target, pipeline)
-                .with_shader_clipping(true)
-                .with_batching(true),
-        );
-        if let Some(error) = pollster::block_on(validation.pop()) {
-            panic!("PIE analytic curve pipeline: {error}");
-        }
         let state = (adapter.get_info().backend != wgpu::Backend::Noop)
             .then(|| renderer.create_pass_state());
         Self {
@@ -761,7 +685,6 @@ impl CurveRenderer {
             state,
             queue,
             target,
-            curve,
         }
     }
 

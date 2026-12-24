@@ -1,96 +1,85 @@
 # fret-graph
 
-Hostless node graph and animation state machine shell built directly over `fret-canvas`, `fret-core`, and `fret-base`.
+`JellyflowFretBridge` binds one Jellyflow 0.19 `CanvasEngine` and `GraphStore` to a
+live Fret pane. Import engine types from `fret_graph::jellyflow`. The store owns the
+document, validation and undo history. The engine owns camera, selection, gestures,
+routing and hit testing. The host owns the clock, card components and their mount lifetime.
 
+## Mount a retained canvas
 
-Route `GraphInput::Key` while the canvas owns keyboard focus. Tab and Shift+Tab cycle visible
-nodes. Arrow keys move the selected unlocked nodes by ten world units, or one with Shift.
-Held arrows share a transaction that settles when the last arrow is released. Escape rolls back
-an active gesture. Delete and Backspace propose removal of selected nodes and edges, including
-the incident edges of removed nodes. F frames the selection or the whole graph when the
-selection is empty, and Shift+F always frames the whole graph.
+1. Register `GRAPH_CANVAS_TAG` alongside `fret_base::CONTROL_TAGS` before compiling a
+   Studio graph. Mount with change tracking. Bind `JellyflowFretBridge::mount` to the
+   focusable, opaque `graph-canvas` render slot. Configure `CanvasProfile::shader_graph()`
+   or another profile before mounting. Set `scene.compact_zoom` and `scene.overview_zoom`
+   explicitly when using simplified cards.
+2. Put a clipped, zero-padding stack over the pane in the Studio `canvas` slot. Give it
+   the same origin and extent as the pane. Use `hit: .passthrough` on passive containers
+   and `hit: .none` on decorative fills, headers and socket glyphs. Buttons, sliders and
+   editors retain their normal hits. Use `with_custom_card_chrome(true)` when the
+   components paint their own shells. To keep the minimap, marquee and connection preview
+   above the cards, bind a final `render_slot(size: .fill, hit: .none)` in the stack with
+   `set_feedback_slot`. Clear the binding when removing that slot.
+3. Keep one `RetainedCards` per pane. After `begin_frame(bounds)`, reconcile
+   `foreground_nodes` and `measure_only_nodes` by Jellyflow node ID in plan order.
+   For each new or replaced component, call `CardSlot::new(tree, root)`, bind socket
+   parts to their stable `PortId` with `bind_socket`, then `insert` the slot. Remove its
+   binding on unmount. Reuse the same roots across camera changes. Keep the summary
+   outside the `bind_detail` branch. Gate optional actions with `bind_adornment`.
+4. Call `cards.sync_cards(tree, plan)` and run normal Fret layout. Card roots use
+   absolute pane-local coordinates and the plan's screen size. Use
+   `with_intrinsic_height()` for a content-sized height. Scale internal metrics with
+   the plan's zoom. Measure-only cards participate in layout without painting or picking.
+5. Call `bridge.finish_frame_from_tree(tree, &cards)`. Fret's `UiTree::bounds` gives
+   untransformed surface boxes. The bridge subtracts the card origin and divides by zoom
+   so each wire lands at the socket center. Only resting full-detail cards write canonical
+   geometry. Use `project_slot_semantics` when a sibling card is mounted, renamed or
+   selected. A rejected pass returns `None`. Start a new pass before painting.
 
-Press `[` or `]` to focus a port on the selected node. Enter starts a wire at that port, defaulting
-to the first output or bidirectional port and then the first input. Tab and Shift+Tab cycle
-compatible destinations. Enter commits and Escape cancels.
+The [retained card tests](tests/jellyflow_bridge.rs) exercise this sequence with a real
+`@fret(1)` component, including zoom, culling, pointer capture and cold versus warm frames.
+`update_frame` is a synchronous alternative for hosts with a custom measurement pass.
+`request_frame` invalidates that path after authored content changes.
 
-`SelectionTool::Knife` takes a primary-pointer stroke and proposes one `DisconnectEdges` edit.
-Route `GraphInput::InsertReroute` from a canvas command at the pointer to insert at the nearest
-point on the picked wire. A single eligible node dragged over a compatible wire previews a
-splice. The move and splice settle in one `GraphEdit::Batch`. The transaction sink owns document
-validation, new keys, and Undo. Once it accepts a topology edit, publish the result through
-`GraphController::replace_snapshot`.
+## Input and scheduling
 
-Marquee and lasso gestures query world geometry across the full auto-pan gesture. Captured
-samples beyond the pane stay bounded by the world extent visited during the gesture.
-Both the spatial query and lasso tests use that inclusive extent. Edge or corner contact
-counts for intersection. A lasso must enclose the visited part of a card or group, including
-when only a boundary is visible. Touching a visible wire chord selects it. A containment
-marquee requires the entire item, while a crossing marquee accepts boundary contact.
+Route through Core/Base first. Pass the original event and response to `handle_input`,
+including releases, cancellation and window blur. Only the pane takes canvas presses,
+wheel zoom and canvas shortcuts. A captured drag can cross other controls. Choose
+`TabNavigationPolicy::ExitAtBoundary` to let Tab leave the pane. Use `port_compatibility`
+to color individual sockets during a wire drag. Deliver `CanvasEffects` events and
+`apply_outcomes` in order, including undo conflicts. Forward mount deltas to `sync_mount`
+and retire the bridge before discarding the pane.
 
-`SnapConfig` enables world-grid snapping and screen-space alignment magnets. The display
-can skip grid lines at low zoom. Drag and resize use the original interval. In-range guides
-win over grid points, then size and group constraints take priority. Selected nodes share
-one translation. Equal guide distances favor the lowest node ID. A single selected
-expanded node or group exposes corner and edge grips. A node grip respects the parent group's
-content bounds, and a group grip retains its member nodes inside those bounds. Move and resize
-samples are cumulative from `Begin`. The read-only projections for guides, the knife stroke,
-splice feedback, and resize grips feed `build_graph_scene` and are available to custom painters.
+Call `advance` with monotonic nanoseconds on wakes and preference changes. Schedule
+`wake_demand()` after input, advancement and frame completion. Motion requests continuous
+frames. A pending redraw requests an immediate one-shot. The independent settle timer
+keeps its deadline until the generation changes. Stop requesting frames at `Parked`.
 
-Use `build_graph_sandwich` for a standalone pane, or `record_graph_sandwich` to append the same
-paint to a surface `DrawList`. The graph records its background, wires, and card silhouettes
-before calling the host to paint retained widgets. Ports and editing feedback follow the widgets.
-Cull card layout to `GraphWidgetLayer::card` and apply its opacity to the widget output. With the
-default zoom tiers, widget opacity fades through `0.45x` to `0.35x`. Schematic frames below that
-range keep silhouettes and wires while skipping the widget callback and label projection.
+## Painting and Studio state
 
-For GPU analytic wires, register a batchable, shader-clipped triangle strip by appending
-`fret_canvas::CURVE_SDF_SHADER_WGSL` to `fret_render::QUAD_SHADER_PRELUDE`. Pass its material to
-`GraphWirePaint::Analytic` along with the existing vertex-pulled stroke material for directed
-arrowheads. Each cubic has a 48-byte payload. `build_graph_scene` retains the vertex-pulled stroke
-path for callers already using it. Both paths query the headless `jellyflow` spatial index before
-projecting visible geometry.
+Use the bridge as a `PaintOverlay` or use `record_sandwich` to place a custom pass
+between chrome and interaction feedback. `GraphPaint::default()` supplies adaptive dots.
+Adjust `grid_minor`, `grid_major`, `dot_size` and `scale_factor` for high contrast and
+physical resolution. `with_node_accent` colors frames and minimap thumbnails.
+`with_edge_style` accepts `EdgeInk::gradient` or `EdgeInk::solid`. Jellyflow's default
+open target arrow is suppressed for shader wires. Request it per edge with
+`EdgeInk::with_target_marker(EdgeMarkerKind::Arrow)` or globally with
+`GraphPaint::show_default_arrows`. Other authored markers are preserved.
 
-Use `GraphController::set_motion_profile` with `MotionProfile::for_preset` to choose Snappy,
-Fluid, or Instant camera motion. A configured profile drives keyboard framing,
-`frame_bounds_with_motion`, and cursor-anchored `zoom_at`. Call `coast_pan` with the release
-velocity in logical pixels per second when the host tracks pan velocity. Advance motion with
-`advance_viewport` while `is_viewport_moving` is true. Call `set_reduced_motion(true)` to settle
-the active transition, make subsequent framing and zoom instant, and stop coasting.
+Seed a host path with `GraphProjection::default().to_value()` and pass it to Studio
+`NodeGraph(projection: ...)`. Use `GraphBinding::bind` and `publish` after a completed
+frame, before flushing Base. The binding skips unchanged revisions and updates the
+canvas attributes and accessible description together. Rebind on mount reset.
+`GraphProjection::read` also exposes the snapshot separately. Studio uses 64-bit display
+keys. IDs created with `from_u64` round-trip, while UUID halves are folded for display.
+Use Jellyflow IDs for edits. Supply `with_node_title` for accessible names and
+`with_a11y_formatter` for localized labels and announcements.
 
-`GraphRenderOptions` enables centered side-port fan-out, wire crossing gaps, and offscreen
-direction indicators through `GraphController::set_render_options`. All three default to off.
-Fan-out offsets tangent handles while keeping wire tips attached to their ports. Crossing gaps
-cut the lower wire's paint in both rendering modes and preserve its full hit geometry.
-Indicators cluster near the pane edge and can be limited to selected nodes. In all-node mode,
-the renderer samples the spatial index near each edge and prioritizes selected cards within
-each sector. The sample has a fixed work budget per edge, so a dense graph may omit distant
-cards. The retained Jellyflow bridge uses the engine's interactive indicators instead.
+## Allocation bounds
 
-`GraphMinimap::new` reuses content bounds across camera changes. Pan and zoom project the
-viewport lens from the current camera, while edits invalidate the content bounds cache.
-Read `GraphController::diagnostics` on demand for graph and selection counts, route and spatial
-index sizes, invalidation revisions, and camera wake state.
-
-`GraphController::solve_layout` sends immutable node bounds and edges to a `GraphLayoutSolver`.
-`LayeredLayoutSolver` assigns topological ranks with deterministic key ordering. Apply returned
-placements through the same document transaction path as other graph edits.
-
-## Retained Jellyflow panes
-
-Mount one `JellyflowFretBridge` per pane. Set `profile.bindings.tab_navigation` before
-mounting. `Host` leaves Tab traversal to Fret, `CycleNodes` cycles inside the canvas, and
-`ExitAtBoundary` returns traversal to Fret at either end. Retained children keep their own
-keys. Call `end_edit_with_policy` with `Preserve` when another editor owns composition.
-
-Pass the original Fret response to `handle_input`. Read all returned `CanvasEffects` events
-in order, including `CanvasEvent::UndoConflict` even when replay also produced a receipt.
-Use `set_host_reduce_motion` for application settings and `advance` after a system preference
-change. Schedule `wake_demand` in the same monotonic clock domain as input.
-
-After layout, `update_frame` runs mount, measurement and hit publication on dirty frames.
-It reuses the completed plan at rest. Jellyflow 0.17 still creates owned plans on camera
-changes. Project cards and the visible minimap group onto retained children with
-`project_card_semantics` and `project_minimap_semantics`. Supply localized labels through
-`with_a11y_formatter`. After the first frame, `focus_node` accepts `FocusOptions` including
-a safe-area `ViewportAnchor`.
+Reuse the bridge, slots and draw list. The retained layout test covers 100 warm frames
+including port measurements and projection reads. On the tested Windows toolchain,
+forcing 500 visible nodes and 1,000 edges through Jellyflow 0.19's `begin_frame_into`
+allocates once for visible-node ordering. The overview regression compares the bridge
+against the same unwrapped engine. Cached updates, finishing, hit publication and
+painting allocate nothing in that scene. The 200-node forced rebuild also stays at zero.

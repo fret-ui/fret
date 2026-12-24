@@ -15,13 +15,16 @@ use fret_data::patch::{InstanceId, MountDelta, MountedBlueprint};
 use fret_render::{Color, DrawList, Rect};
 use jellyflow::{
     ApplyOutcome, CanvasA11yFormatter, CanvasEffects, CanvasEngine, CanvasInput, ChangeBatch,
-    DebugOverlayLayers, DebugOverlayScene, DefaultCanvasA11yFormatter, EdgeId, EdgeVisualRole,
-    FocusOptions, FrameHits, FramePlan, Graph, GraphStore, InputContext, MiniMapOptions,
-    MiniMapScene, MountPlan, Node, NodeMeasurement, PointerCaptureEffect, ViewSize,
-    ViewportSettleWake,
+    DebugOverlayLayers, DebugOverlayScene, EdgeId, EdgeVisualRole, FinishFrameStatus, FocusOptions,
+    FrameHits, FramePlan, Graph, GraphStore, InputContext, MiniMapOptions, MiniMapScene, MountPlan,
+    Node, NodeMeasurement, PointerCaptureEffect, PublishHitsOutcome, ViewSize, ViewportSettleWake,
 };
 
-use crate::GraphPaint;
+pub use paint::GraphPaint;
+mod cards;
+pub use cards::{CardSlot, RetainedCards};
+mod projection;
+pub use projection::{GRAPH_CANVAS_TAG, GraphBinding, GraphProjection};
 
 /// Per-edge stroke appearance returned by [`JellyflowFretBridge::with_edge_style`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +32,7 @@ pub struct EdgeInk {
     start: Color,
     end: Color,
     width_px: Option<f32>,
+    target_marker: Option<jellyflow::EdgeMarkerKind>,
 }
 
 impl EdgeInk {
@@ -39,6 +43,7 @@ impl EdgeInk {
             start: color,
             end: color,
             width_px: None,
+            target_marker: None,
         }
     }
 
@@ -49,6 +54,7 @@ impl EdgeInk {
             start,
             end,
             width_px: None,
+            target_marker: None,
         }
     }
 
@@ -56,6 +62,13 @@ impl EdgeInk {
     #[must_use]
     pub const fn with_width(mut self, width_px: f32) -> Self {
         self.width_px = Some(width_px);
+        self
+    }
+
+    /// Request a target marker explicitly, including Jellyflow's default open arrow.
+    #[must_use]
+    pub const fn with_target_marker(mut self, marker: jellyflow::EdgeMarkerKind) -> Self {
+        self.target_marker = Some(marker);
         self
     }
 
@@ -93,6 +106,7 @@ pub type NodeAccentFn<N> = fn(&Node<N>, bool, &GraphPaint) -> Option<Color>;
 /// [`Self::record_sandwich`].
 pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     pane: OccupantId,
+    feedback_slot: Option<OccupantId>,
     surface: NodeId,
     mount: InstanceId,
     retired: bool,
@@ -112,7 +126,10 @@ pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     settle: Option<(ViewportSettleWake, u64)>,
     bounds: Rect,
     dirty: bool,
-    frame: Option<FramePlan>,
+    plan: MountPlan,
+    pending: bool,
+    frame: FramePlan,
+    hits: FrameHits,
     measurements: Vec<NodeMeasurement>,
     debug_layers: Option<DebugOverlayLayers>,
     debug_scene: Option<DebugOverlayScene>,
@@ -150,12 +167,13 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         engine.set_reduce_motion_with_effects(tree.reduced_motion());
         Some(Self {
             pane: occupant,
+            feedback_slot: None,
             surface: tree.interaction_root(pane),
             mount: mounted.root_instance(),
             retired: false,
             engine,
             store,
-            formatter: Rc::new(DefaultCanvasA11yFormatter),
+            formatter: Rc::new(semantics::English),
             pinch: None,
             node_title: None,
             edge_style: None,
@@ -169,7 +187,10 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             settle: None,
             bounds: Rect::default(),
             dirty: true,
-            frame: None,
+            plan: MountPlan::default(),
+            pending: false,
+            frame: FramePlan::default(),
+            hits: FrameHits::default(),
             measurements: Vec::new(),
             debug_layers: None,
             debug_scene: None,
@@ -212,6 +233,26 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     pub fn with_custom_card_chrome(mut self, enabled: bool) -> Self {
         self.custom_card_chrome = enabled;
         self
+    }
+
+    /// Split the paint overlay around real card subtrees. Place this non-interactive
+    /// render slot above them at the same bounds as the pane. Clear it on unmount.
+    pub fn set_feedback_slot(&mut self, tree: &UiTree, slot: Option<NodeId>) -> bool {
+        if !self.is_live(tree) {
+            return false;
+        }
+        self.feedback_slot = match slot {
+            None => None,
+            Some(id) if id != self.pane.node && tree.interaction_root(id) == self.surface => {
+                let Some(slot) = tree.occupant_id(id) else {
+                    return false;
+                };
+                Some(slot)
+            }
+            _ => return false,
+        };
+        self.request_frame();
+        true
     }
 
     /// Frames a node using Jellyflow's safe-area anchor, zoom and selection options.
@@ -277,7 +318,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
 
     /// Returns the current completed frame after measurement and hit publication.
     pub fn frame(&self) -> Option<&FramePlan> {
-        self.frame.as_ref().filter(|_| !self.retired && !self.dirty)
+        (!self.retired && !self.dirty && self.frame.mount_accepted).then_some(&self.frame)
     }
 
     /// Consumes mount deltas from `BaseRuntime::flush_with_mount_deltas`. A pane whose session
@@ -309,7 +350,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             tree.set_control_keys(self.pane.node, Default::default());
         }
         self.retired = true;
-        self.frame = None;
+        self.pending = false;
+        self.frame.clear();
         self.debug_scene = None;
         effects
     }
@@ -334,17 +376,18 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             self.accept_effects(tree, &remote);
             effects.merge(remote);
         }
-        effects.apply_outcome = Some(outcome);
+        effects.apply_outcomes.push(outcome);
         effects
     }
 
     /// Reports frame and timer work in the same monotonic nanosecond domain as input.
     pub fn wake_demand(&self) -> WakeDemand {
+        let wake = self.engine.wake_demand();
         if self.retired {
             WakeDemand::Parked
-        } else if self.engine.needs_visual_frame() || self.engine.needs_tick() {
+        } else if wake.motion.needs_visual_frame() {
             WakeDemand::ContinuousFrame
-        } else if self.dirty {
+        } else if self.dirty || wake.redraw {
             WakeDemand::OneShotDeadline {
                 deadline_ns: self.now_ns,
             }
@@ -367,12 +410,16 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         {
             self.cancel_pointer(tree, &mut effects);
         }
+        let pending = self.engine.take_pending_effects();
+        self.accept_effects(tree, &pending);
+        effects.merge(pending);
         if let Some(last_tick) = self.last_tick_ns
             && last_tick < self.now_ns
         {
             self.last_tick_ns = Some(self.now_ns);
             let dt_secs = (self.now_ns - last_tick) as f32 * 1e-9;
-            let tick = self.dispatch(tree, CanvasInput::Tick { dt_secs }, InputContext::default());
+            let tick = self.engine.tick(&self.store, dt_secs);
+            self.accept_effects(tree, &tick);
             effects.merge(tick);
         }
         if let Some((wake, deadline)) = self.settle
@@ -387,58 +434,97 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         effects
     }
 
-    /// Runs the two-phase pipeline when dirty or resized. Use the mount plan to lay out retained
-    /// cards, including measure-only cards, and write world-space measurements to the supplied
-    /// scratch vector. Idle calls reuse the completed plan without allocation. Even camera-only
-    /// changes require fresh owned Jellyflow mount and hit plans. Draw storage is reused separately.
-    /// A painter-only host can pass `|_, _, _| {}`.
+    /// Starts a new layout pass. Complete it before painting or handling more input.
+    pub fn begin_frame(&mut self, bounds: Rect) -> Option<&MountPlan> {
+        if self.retired || !paint::valid_bounds(bounds) {
+            self.bounds = Rect::default();
+            self.pending = false;
+            self.frame.clear();
+            self.dirty = false;
+            return None;
+        }
+        self.bounds = bounds;
+        self.dirty = true;
+        self.pending = true;
+        self.engine.begin_frame_into(
+            &self.store,
+            ViewSize::new(bounds.width, bounds.height),
+            &mut self.plan,
+        );
+        Some(&self.plan)
+    }
+
+    fn finish(&mut self, count: usize) -> Option<&FramePlan> {
+        if !std::mem::take(&mut self.pending) {
+            return None;
+        }
+        let status = self.engine.finish_frame_measurements_into(
+            &self.store,
+            &mut self.plan,
+            &self.measurements[..count],
+            &mut self.frame,
+        );
+        if status != FinishFrameStatus::Accepted
+            || self
+                .engine
+                .publish_frame_hits_reusing(&mut self.frame, &mut self.hits)
+                != PublishHitsOutcome::Published
+        {
+            self.update_wakes();
+            return None;
+        }
+        self.debug_scene = self.debug_layers.map(|layers| {
+            self.engine
+                .build_debug_overlay_scene(&self.store, &self.frame, layers, [])
+        });
+        self.dirty = false;
+        self.update_wakes();
+        self.frame()
+    }
+
+    /// Synchronous alternative for hosts supplying their own measurement pass.
     pub fn update_frame(
         &mut self,
         bounds: Rect,
         measure: impl FnOnce(&GraphStore<N, E, P>, &MountPlan, &mut Vec<NodeMeasurement>),
     ) -> Option<&FramePlan> {
-        if self.retired {
-            return None;
-        }
-        if !paint::valid_bounds(bounds) {
-            self.bounds = Rect::default();
-            self.frame = None;
-            self.dirty = false;
-            return None;
-        }
-        let size = ViewSize::new(bounds.width, bounds.height);
-        self.bounds = bounds;
         if self.dirty
-            || self
-                .frame
-                .as_ref()
-                .is_none_or(|frame| frame.viewport_size != size)
+            || self.bounds != bounds
+            || !self.frame.mount_accepted
+            || self.engine.wake_demand().redraw
         {
-            let mount = self.engine.begin_frame(&self.store, size);
+            self.begin_frame(bounds)?;
             self.measurements.clear();
-            measure(&self.store, &mount, &mut self.measurements);
-            let mut frame =
-                self.engine
-                    .finish_frame(&self.store, mount, self.measurements.drain(..));
-            self.engine
-                .publish_frame_hits(&mut frame, FrameHits::default());
-            self.debug_scene = self.debug_layers.map(|layers| {
-                self.engine
-                    .build_debug_overlay_scene(&self.store, &frame, layers, [])
-            });
-            self.frame = Some(frame);
-            self.dirty = false;
-            self.update_wakes();
+            measure(&self.store, &self.plan, &mut self.measurements);
+            self.finish(self.measurements.len())
+        } else {
+            self.frame()
         }
-        self.frame()
+    }
+
+    /// Change this pane's camera using Jellyflow's normal constraints and scheduling.
+    pub fn set_viewport(
+        &mut self,
+        tree: &mut UiTree,
+        viewport: jellyflow::ViewportTransform,
+    ) -> CanvasEffects {
+        if !self.is_live(tree) {
+            return CanvasEffects::default();
+        }
+        let effects = self.engine.set_viewport(viewport);
+        self.accept_effects(tree, &effects);
+        effects
+    }
+
+    /// Compatibility with the current wire, including the store's custom validator.
+    pub fn port_compatibility(&self, id: jellyflow::PortId) -> Option<bool> {
+        self.engine.port_compatibility(&self.store, id)
     }
 
     /// Borrows the cached minimap. Camera-only changes reuse the arrays and update the lens.
     pub fn minimap_scene(&mut self) -> Option<&MiniMapScene> {
-        let frame = self
-            .frame
-            .as_ref()
-            .filter(|_| !self.dirty && !self.retired)?;
+        self.frame()?;
+        let frame = &self.frame;
         let options = minimap_options(&self.engine);
         Some(self.engine.build_minimap_scene_cached(
             &self.store,
@@ -462,7 +548,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         out: &mut DrawList,
         retained: impl FnOnce(&mut DrawList, &FramePlan, f32),
     ) {
-        self.record(out, self.bounds, 1.0, retained);
+        self.record(out, self.bounds, 1.0, Pass::Both, retained);
     }
 
     fn record(
@@ -470,11 +556,13 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         out: &mut DrawList,
         bounds: Rect,
         opacity: f32,
+        pass: Pass,
         retained: impl FnOnce(&mut DrawList, &FramePlan, f32),
     ) {
-        let Some(frame) = self.frame.as_ref().filter(|_| !self.dirty && !self.retired) else {
+        if self.frame().is_none() {
             return;
-        };
+        }
+        let frame = &self.frame;
         if !paint::valid_bounds(bounds)
             || frame.viewport_size != ViewSize::new(bounds.width, bounds.height)
         {
@@ -494,17 +582,23 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             let resolver = edge_style?;
             resolver(graph, edge_id, role, &palette)
         };
-        self.painter.underlay(
-            out,
-            panel,
-            palette,
-            frame,
-            self.engine.view(),
-            self.custom_card_chrome,
-            &resolve_accent,
-            &resolve_edge,
-        );
-        retained(out, frame, opacity);
+        if !matches!(pass, Pass::Feedback) {
+            self.painter.underlay(
+                out,
+                panel,
+                palette,
+                frame,
+                self.engine.view(),
+                self.custom_card_chrome,
+                &resolve_accent,
+                &resolve_edge,
+            );
+            retained(out, frame, opacity);
+        }
+        if matches!(pass, Pass::Underlay) {
+            paint::end_pane(out, bounds);
+            return;
+        }
         self.painter.feedback(out, palette, frame);
         if let Some(projection) = frame.minimap_projection {
             let options = minimap_options(&self.engine);
@@ -604,12 +698,13 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     }
 
     fn update_wakes(&mut self) {
-        if self.engine.needs_tick() || self.engine.needs_visual_frame() {
+        let wake = self.engine.wake_demand();
+        if wake.motion.needs_visual_frame() {
             self.last_tick_ns.get_or_insert(self.now_ns);
         } else {
             self.last_tick_ns = None;
         }
-        let pending = self.engine.pending_viewport_settle_wake();
+        let pending = wake.settle;
         if pending != self.settle.map(|(wake, _)| wake) {
             self.settle = pending.map(|wake| {
                 let delay_ns = (f64::from(wake.delay_secs) * 1e9).ceil() as u64;
@@ -619,15 +714,33 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     }
 }
 
+enum Pass {
+    Both,
+    Underlay,
+    Feedback,
+}
+
 impl<N: Clone, E: Clone + Default, P: Clone> PaintOverlay for JellyflowFretBridge<N, E, P> {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
-        (node == self.pane.node && self.frame().is_some()).then_some(bounds)
+        ((node == self.pane.node || self.feedback_slot.is_some_and(|s| s.node == node))
+            && self.frame().is_some())
+        .then_some(bounds)
     }
 
     fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
-        if context.node == self.pane.node && self.is_live(tree) {
-            self.record(out, context.bounds, context.opacity, |_, _, _| {});
+        if !self.is_live(tree) {
+            return;
         }
+        let slot = self
+            .feedback_slot
+            .filter(|s| s.is_live_in(tree) && tree.interaction_root(s.node) == self.surface);
+        let pass = match slot {
+            Some(slot) if slot.node == context.node => Pass::Feedback,
+            Some(_) if context.node == self.pane.node => Pass::Underlay,
+            None if context.node == self.pane.node => Pass::Both,
+            _ => return,
+        };
+        self.record(out, context.bounds, context.opacity, pass, |_, _, _| {});
     }
 }
 

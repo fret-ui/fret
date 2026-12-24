@@ -584,7 +584,7 @@ constructing its format result.
 | --- | --- |
 | `fret-table` | Keep sorted and filtered rows in the kit. Mount visible stable row keys and map changes back through `UiAction`. |
 | `fret-grid` | Plan lanes and visible bands with `VirtualAxis`, then reconcile reusable element nodes with `NodePool`. Use pinned indices for editing and sticky headings. |
-| `fret-graph` | Publish the host's node and port snapshot to `GraphController`. Draw wires and retained card widgets with `record_graph_sandwich`. |
+| `fret-graph` | Mount `JellyflowFretBridge` on the canvas. Reconcile keyed `.fret` cards from `begin_frame`, call `RetainedCards::sync_cards` before layout, then `finish_frame_from_tree` to publish measured sockets and hits. See the [pane integration guide](../kits/fret-graph/README.md). |
 | `RadialMenu` | Compose focus, sectors, and a modal or dismissible overlay. Map a hit angle to an action, including gamepad navigation. |
 
 Attach Rust-owned children to a trusted `host_slot` or a container registered through
