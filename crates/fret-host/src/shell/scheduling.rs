@@ -1,5 +1,10 @@
 //! Dock pane admission. The draw list and paint cache stay on their owning surface.
 
+// The pane scheduler is retained in the host's common session type so the
+// public scheduling policy has one definition across backends. Its state and
+// admission methods are only exercised by a rendering backend or unit tests.
+#![allow(dead_code)]
+
 use super::{
     HostApp, HostedSurface,
     environment::{AppliedWindowEnvironment, NativeSurfaceEnvironment},

@@ -1341,5 +1341,4 @@ fn modal_and_focus_scope_block_every_background_semantic_request() {
     }
 }
 use super::common::test_text;
-#[path = "../../examples/support/package.rs"]
-mod package;
+use super::package;

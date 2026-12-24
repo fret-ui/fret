@@ -2650,7 +2650,7 @@ fn compile_catalog(catalog: &StoryCatalog) -> Result<CatalogBlueprints> {
     // Tests share only immutable default inputs. Discovery still runs for each caller,
     // and the small-stack test calls compile_story directly for every story.
     #[cfg(test)]
-    if std::env::var_os("FRET_REGISTRIES_DIR").is_none() {
+    if package::cache_enabled() && std::env::var_os("FRET_REGISTRIES_DIR").is_none() {
         use std::sync::Mutex;
         static DEFAULT: Mutex<Option<(StoryCatalog, CatalogBlueprints)>> = Mutex::new(None);
         let mut cache = DEFAULT.lock().unwrap_or_else(|e| e.into_inner());
@@ -3725,6 +3725,25 @@ mod tests {
 
     #[test]
     fn gallery_mount_and_paint_fit_on_a_one_mib_stack() -> Result<()> {
+        // Isolate the opt-out from other tests, including all scoped story workers.
+        if package::cache_enabled() {
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .env("FRET_WORKBENCH_STACK_CHILD", "1")
+                .args([
+                    "--exact",
+                    "native::tests::gallery_mount_and_paint_fit_on_a_one_mib_stack",
+                    "--nocapture",
+                ])
+                .output()?;
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && stdout.contains("1 MiB stack: gallery complete"),
+                "cold gallery stack child failed: {}\n{stdout}\n{}",
+                child.status,
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return Ok(());
+        }
         std::thread::Builder::new()
             .stack_size(STACK_BYTES)
             .spawn(|| {
@@ -3780,6 +3799,7 @@ mod tests {
                 }
                 verify_story_store_isolation(&mut gallery, &mut stories, &surfaces);
                 verify_gallery_tabs(surfaces, stories);
+                println!("1 MiB stack: gallery complete");
                 Ok::<(), String>(())
             })?
             .join()

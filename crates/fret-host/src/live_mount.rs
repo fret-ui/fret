@@ -48,7 +48,19 @@ pub(crate) fn mount_group<'a>(
 }
 
 #[cfg(feature = "hot-reload")]
-type WakeTarget = Arc<Mutex<Option<(HostEventProxy, SurfaceId)>>>;
+type WakeTarget = Arc<Mutex<Option<std::task::Waker>>>;
+
+#[cfg(feature = "hot-reload")]
+struct RedrawOnSave(HostEventProxy, SurfaceId);
+
+#[cfg(feature = "hot-reload")]
+impl std::task::Wake for RedrawOnSave {
+    fn wake(self: Arc<Self>) {
+        let _ = self
+            .0
+            .send_event(HostEvent::Commands(vec![HostCommand::Redraw(self.1)]));
+    }
+}
 
 #[cfg(feature = "hot-reload")]
 #[derive(Debug)]
@@ -196,8 +208,8 @@ impl LiveMount {
         let proxy = Arc::clone(&wake);
         let mut assets = FsAssetProvider::with_atomic_save_wakeup(directory, move || {
             let target = proxy.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            if let Some((proxy, surface)) = target {
-                let _ = proxy.send_event(HostEvent::Commands(vec![HostCommand::Redraw(surface)]));
+            if let Some(waker) = target {
+                waker.wake();
             }
         })?;
         let LoadOutcome::Ready(blueprint) = load_blueprint(&mut assets, &uri)? else {
@@ -227,12 +239,21 @@ impl LiveMount {
         self
     }
 
+    /// Routes file changes to a custom event loop. Replaces any previous wake target.
+    /// Call [`Self::reload_if_changed`] on the owning thread after waking.
+    #[cfg(feature = "hot-reload")]
+    pub fn set_reload_waker(&mut self, waker: std::task::Waker) {
+        if let Some(watch) = &mut self.watch {
+            let watch = watch.get_mut().unwrap_or_else(PoisonError::into_inner);
+            *watch.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker);
+        }
+    }
+
     /// Connects file watcher wakeups to the surface's native event queue.
     pub fn set_event_proxy(&mut self, proxy: HostEventProxy, surface: SurfaceId) {
         #[cfg(feature = "hot-reload")]
-        if let Some(watch) = &mut self.watch {
-            let watch = watch.get_mut().unwrap_or_else(PoisonError::into_inner);
-            *watch.wake.lock().unwrap_or_else(PoisonError::into_inner) = Some((proxy, surface));
+        if self.watch.is_some() {
+            self.set_reload_waker(Arc::new(RedrawOnSave(proxy, surface)).into());
         }
         #[cfg(not(feature = "hot-reload"))]
         let _ = (proxy, surface);
@@ -374,6 +395,7 @@ impl LiveMount {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn has_pending_container_feedback(&self, tree: &UiTree, root: NodeId) -> bool {
         match &self.mount {
             Mount::Blueprint(mount) => mount.has_pending_container_feedback(tree, root),

@@ -7,7 +7,34 @@ use std::{
 
 use fret_data::UiBlueprint;
 
-type PackageFiles = Arc<[(String, Vec<u8>)]>;
+#[cfg(test)]
+#[path = "cache.rs"]
+mod cache;
+
+struct Registry {
+    files: Vec<(String, Vec<u8>)>,
+    #[cfg(test)]
+    digest: OnceLock<[u8; 32]>,
+}
+
+type PackageFiles = Arc<Registry>;
+
+fn registry(directory: &Path, mounted_at: &str) -> io::Result<PackageFiles> {
+    let mut files = Vec::new();
+    read_package(directory, mounted_at, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Arc::new(Registry {
+        files,
+        #[cfg(test)]
+        digest: OnceLock::new(),
+    }))
+}
+
+#[cfg(test)]
+pub(super) fn cache_enabled() -> bool {
+    std::env::var_os("FRET_WORKBENCH_STACK_CHILD").is_none()
+        && std::env::var_os("FRET_NO_TEST_CACHE").is_none()
+}
 
 pub(super) fn repository() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -38,9 +65,7 @@ pub(super) fn read_package(
 
 fn cached_registry_package(directory: &Path, mounted_at: &str) -> io::Result<PackageFiles> {
     if std::env::var_os("FRET_REGISTRIES_DIR").is_some() {
-        let mut files = Vec::new();
-        read_package(directory, mounted_at, &mut files)?;
-        return Ok(Arc::from(files));
+        return registry(directory, mounted_at);
     }
     static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), PackageFiles>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -52,9 +77,7 @@ fn cached_registry_package(directory: &Path, mounted_at: &str) -> io::Result<Pac
     {
         return Ok(Arc::clone(existing));
     }
-    let mut files = Vec::new();
-    read_package(directory, mounted_at, &mut files)?;
-    let shared: PackageFiles = Arc::from(files);
+    let shared = registry(directory, mounted_at)?;
     cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -116,6 +139,9 @@ pub(super) fn compile<'a>(
             source.as_bytes().to_vec(),
         )
     }));
+    // The manifest includes the entry, registries and lint levels.
+    #[cfg(test)]
+    let mut inputs = cache_enabled().then(|| vec![cache::digest(&files)]);
     let root = registries_dir();
     for directory in [
         "fret-ui-app",
@@ -137,8 +163,16 @@ pub(super) fn compile<'a>(
             let package = root.join(directory);
             let cached = cached_registry_package(&package, &format!("registries/{directory}"))
                 .map_err(|error| format!("read package at {}: {error}", package.display()))?;
-            files.extend(cached.iter().cloned());
+            #[cfg(test)]
+            if let Some(inputs) = &mut inputs {
+                inputs.push(*cached.digest.get_or_init(|| cache::digest(&cached.files)));
+            }
+            files.extend(cached.files.iter().cloned());
         }
+    }
+    #[cfg(test)]
+    if let Some(inputs) = inputs {
+        return cache::compile(files, &inputs, tags);
     }
     Ok(UiBlueprint::from_package_files_with_tags(
         "host-example",

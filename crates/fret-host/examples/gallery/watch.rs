@@ -217,7 +217,10 @@ fn disk_sources_follow_nested_edits_without_embedding_or_caching_them() -> Resul
     let theme = temp.path().join("themes/dark.fret");
     fs::write(&theme, "before")?;
     fs::write(temp.path().join("mod.rs"), "ignored")?;
-    let mut sources = Sources::new(temp.path().to_owned(), || {})?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut sources = Sources::new(temp.path().to_owned(), move || {
+        let _ = tx.send(());
+    })?;
     let mut files = Vec::new();
     sources.load("src", &mut files)?;
     assert_eq!(files, [("src/themes/dark.fret".into(), b"before".to_vec())]);
@@ -225,7 +228,7 @@ fn disk_sources_follow_nested_edits_without_embedding_or_caching_them() -> Resul
     let deadline = Instant::now() + Duration::from_secs(5);
     while !sources.changed() {
         assert!(Instant::now() < deadline, "missed filesystem change");
-        thread::sleep(Duration::from_millis(10));
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
     }
     files.clear();
     sources.load("src", &mut files)?;

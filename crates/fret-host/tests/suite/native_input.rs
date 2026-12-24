@@ -162,3 +162,16 @@ fn pressed_cursor_reversal_flushes_the_excursion_before_it_can_be_coalesced_away
     batch.cursor_moved(id, InputDeviceId(1), LockOwner::None, &mut cursor, returned);
     assert_eq!(batch.take().unwrap().delta, [-4.0, 0.0]);
 }
+
+#[test]
+fn native_coordinates_normalize_invalid_scales_before_hit_testing() {
+    for dpi in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-40] {
+        let coordinates = fret_host::session::SurfaceCoordinates::new([200, 100], dpi, 2.0);
+        assert_eq!(coordinates.scale(), 2.0);
+        assert_eq!(coordinates.logical([12.0, 24.0]), [6.0, 12.0]);
+        assert_eq!(coordinates.surface().logical_size(), (100.0, 50.0));
+    }
+    let saturated = fret_host::session::SurfaceCoordinates::new([200, 100], 1e30, 1e30);
+    assert_eq!(saturated.scale(), 1.0);
+    assert_eq!(saturated.surface().logical_size(), (200.0, 100.0));
+}

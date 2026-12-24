@@ -2770,7 +2770,10 @@ fn load_editor_sources() -> Result<EditorSources> {
             preview: compile_preview_inspector()?,
         });
     }
-    if examples.is_some() || std::env::var_os("FRET_REGISTRIES_DIR").is_some() {
+    if examples.is_some()
+        || std::env::var_os("FRET_REGISTRIES_DIR").is_some()
+        || std::env::var_os("FRET_NO_TEST_CACHE").is_some()
+    {
         return compile_editor_sources(&source);
     }
     cached_editor_sources(source)

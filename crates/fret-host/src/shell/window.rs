@@ -163,6 +163,7 @@ records! {
         #[cfg(target_os = "windows")]
         windows_ime: Option<fret_platform_windows::WindowsIme>,
         #[cfg(all(test, target_os = "windows"))]
+        #[allow(dead_code)]
         fake_winit_ime: bool,
         pub(super) window: Arc<dyn Window>, inner_size: PhysicalSize<u32>,
         #[cfg(feature = "backend-wgpu")]

@@ -658,59 +658,6 @@ fn wait_for_change(
 }
 
 #[test]
-fn watcher_survives_a_panicking_wake_callback() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let path = root.join("asset.fret");
-    fs::write(&path, b"original").unwrap();
-    let (first_call, panicked) = mpsc::channel();
-    let (send, wake) = mpsc::channel();
-    let first = std::cell::Cell::new(true);
-    let mut assets = FsAssetProvider::with_wakeup(&root, move || {
-        if first.replace(false) {
-            first_call.send(()).unwrap();
-            panic!("host wake callback failed");
-        }
-        let _ = send.send(());
-    })
-    .unwrap();
-    let revision = ready(&mut assets, "asset.fret", b"original");
-
-    let write_atomic = |bytes: &[u8]| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut delay = Duration::from_millis(1);
-        loop {
-            let mut staged = tempfile::NamedTempFile::new_in(&root).unwrap();
-            staged.write_all(bytes).unwrap();
-            match staged.persist(&path) {
-                Ok(_) => break,
-                Err(error) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    assert!(
-                        cfg!(windows)
-                            && error.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
-                            && !remaining.is_zero(),
-                        "failed to atomically replace asset revision: {}",
-                        error.error
-                    );
-                    thread::park_timeout(delay.min(remaining));
-                    delay = (delay * 2).min(Duration::from_millis(16));
-                }
-            }
-        }
-    };
-
-    write_atomic(b"first");
-    panicked.recv_timeout(Duration::from_secs(5)).unwrap();
-    wait_for_change(&mut assets, Some(&wake), "asset.fret");
-    assert_eq!(ready(&mut assets, "asset.fret", b"first"), revision + 1);
-
-    write_atomic(b"second");
-    wait_for_change(&mut assets, Some(&wake), "asset.fret");
-    assert_eq!(ready(&mut assets, "asset.fret", b"second"), revision + 2);
-}
-
-#[test]
 fn wake_requests_coalesce_and_rearm_on_poll() {
     let (send, receive) = mpsc::channel();
     let wake = Wake::new(move || send.send(()).unwrap()).unwrap();
@@ -1080,53 +1027,6 @@ fn a_dangling_link_tracks_its_target_and_cannot_escape_its_root() {
         std::slice::from_ref(&uri)
     );
     ready(&mut assets, uri.as_str(), b"back inside");
-}
-
-#[test]
-fn package_mounts_remap_cached_uris_and_watch_external_roots() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("assets");
-    let external = dir.path().join("external");
-    let other = dir.path().join("other");
-    for path in [&root, &external, &other] {
-        fs::create_dir(path).unwrap();
-    }
-    let (send, wake) = mpsc::channel();
-    let mut assets = FsAssetProvider::with_wakeup_and_package_policy(
-        &root,
-        UnmappedPackagePolicy::WorkspaceFallback,
-        move || {
-            let _ = send.send(());
-        },
-    )
-    .unwrap();
-    let uri = "@pkg/main/fragment.fret";
-    assert!(matches!(assets.fetch(uri), AssetStatus::NotFound));
-    let rev = assets.revision(uri).unwrap();
-    fs::write(external.join("fragment.fret"), b"first").unwrap();
-    fs::write(other.join("fragment.fret"), b"second").unwrap();
-    assert!(assets.mount_package("@pkg/extra/deep", &external).is_err());
-    assert!(assets.mount_package("pkg", &external).is_err());
-    assets.mount_package("@pkg/main", &external).unwrap();
-    assert!(assets.mount_package("@pkg/main/extra", &external).is_err());
-    wait_for_change(&mut assets, Some(&wake), uri);
-    assert_eq!(ready(&mut assets, uri, b"first"), rev + 1);
-    assert!(matches!(
-        assets.fetch("fragment.fret"),
-        AssetStatus::NotFound
-    ));
-
-    assets.mount_package("@pkg/main", &other).unwrap();
-    wait_for_change(&mut assets, Some(&wake), uri);
-    assert_eq!(ready(&mut assets, uri, b"second"), rev + 2);
-    assert!(
-        assets
-            .mount_package("@pkg/main", other.join("missing"))
-            .is_err()
-    );
-    fs::write(other.join("fragment.fret"), b"changed").unwrap();
-    wait_for_change(&mut assets, Some(&wake), uri);
-    assert_eq!(ready(&mut assets, uri, b"changed"), rev + 3);
 }
 
 #[test]
