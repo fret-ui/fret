@@ -1170,165 +1170,169 @@ impl<'r, 'a> Read<'r, 'a> {
 }
 
 #[cfg(all(test, feature = "source"))]
-#[test]
-fn repeated_empty_localized_slots_do_not_expand() {
-    use super::{InputValue, OP_BYTES, VmInputs};
-    use core::cell::Cell;
-    use fret_compiler::{CompileOptions, MemoryPackageFs};
-    use fret_loader::{MountProfile, OP_LOAD_I18N, SectionKind};
+mod tests {
+    use super::*;
+    #[test]
+    fn repeated_empty_localized_slots_do_not_expand() {
+        use super::super::{InputValue, OP_BYTES, VmInputs};
+        use core::cell::Cell;
+        use fret_compiler::{CompileOptions, MemoryPackageFs};
+        use fret_loader::{MountProfile, OP_LOAD_I18N, SectionKind};
 
-    #[derive(Default)]
-    struct RepeatedSlots(Cell<usize>);
-    impl VmInputs for RepeatedSlots {
-        fn load(&self, _: Source) -> Option<InputValue<'_>> {
-            None
+        #[derive(Default)]
+        struct RepeatedSlots(Cell<usize>);
+        impl VmInputs for RepeatedSlots {
+            fn load(&self, _: Source) -> Option<InputValue<'_>> {
+                None
+            }
+
+            fn localize(
+                &self,
+                _: LocaleRequest<'_>,
+                writer: &mut TextScratch<'_, '_>,
+            ) -> Option<Localized> {
+                for _ in 0..8 {
+                    writer.push_inline(0).ok()?;
+                }
+                let calls = self.0.get() + 1;
+                self.0.set(calls);
+                if calls == 9 {
+                    writer.push_text(Text::Borrowed("ok")).ok()?;
+                }
+                Some(Localized::Rich)
+            }
         }
 
-        fn localize(
-            &self,
-            _: LocaleRequest<'_>,
-            writer: &mut TextScratch<'_, '_>,
-        ) -> Option<Localized> {
-            for _ in 0..8 {
-                writer.push_inline(0).ok()?;
-            }
-            let calls = self.0.get() + 1;
-            self.0.set(calls);
-            if calls == 9 {
-                writer.push_text(Text::Borrowed("ok")).ok()?;
-            }
-            Some(Localized::Rich)
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text("fret.toml", "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[i18n]\ncanonical = 'en.ftl'\n");
+        let slots = r#"<strong data-l10n-name="mark"/>"#.repeat(8);
+        fs.insert_text("en.ftl", format!("repeat = {slots}\nend = {slots}ok\n"));
+        let mut empty = String::from("rich([])");
+        for _ in 0..8 {
+            empty = format!(r#"t("repeat", inline: {{ mark: {empty} }})"#);
         }
-    }
-
-    let mut fs = MemoryPackageFs::new();
-    fs.insert_text("fret.toml", "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[i18n]\ncanonical = 'en.ftl'\n");
-    let slots = r#"<strong data-l10n-name="mark"/>"#.repeat(8);
-    fs.insert_text("en.ftl", format!("repeat = {slots}\nend = {slots}ok\n"));
-    let mut empty = String::from("rich([])");
-    for _ in 0..8 {
-        empty = format!(r#"t("repeat", inline: {{ mark: {empty} }})"#);
-    }
-    fs.insert_text(
-        "src/main.fret",
-        format!(
-            r#"@fret(1)
+        fs.insert_text(
+            "src/main.fret",
+            format!(
+                r#"@fret(1)
 export component App() {{
     rich_text(t("end", inline: {{ mark: {empty} }}))
 }}
 "#
-        ),
-    );
-    let compiled = fret_compiler::compile_package(&fs, "", None, &CompileOptions::default());
-    let bytes = compiled
-        .fretb
-        .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
-    let bundle = super::FretBundle::from_fretb(&bytes, &MountProfile::default()).unwrap();
-    let dag = (0..bundle
-        .section_entry(SectionKind::FlatExprDag)
-        .unwrap()
-        .elem_count)
-        .find(|&id| {
-            bundle.dag(id).is_some_and(|dag| {
-                dag.result_ty == TY_RICH_TEXT_ID
-                    && dag
-                        .ops
-                        .as_chunks::<OP_BYTES>()
-                        .0
-                        .iter()
-                        .filter(|op| op[0] == OP_LOAD_I18N)
-                        .count()
-                        == 9
+            ),
+        );
+        let compiled = fret_compiler::compile_package(&fs, "", None, &CompileOptions::default());
+        let bytes = compiled
+            .fretb
+            .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
+        let bundle =
+            super::super::FretBundle::from_fretb(&bytes, &MountProfile::default()).unwrap();
+        let dag = (0..bundle
+            .section_entry(SectionKind::FlatExprDag)
+            .unwrap()
+            .elem_count)
+            .find(|&id| {
+                bundle.dag(id).is_some_and(|dag| {
+                    dag.result_ty == TY_RICH_TEXT_ID
+                        && dag
+                            .ops
+                            .as_chunks::<OP_BYTES>()
+                            .0
+                            .iter()
+                            .filter(|op| op[0] == OP_LOAD_I18N)
+                            .count()
+                            == 9
+                })
             })
-        })
-        .unwrap();
-    let mut tree = UiTree::new();
-    tree.begin_frame();
-    let inputs = RepeatedSlots::default();
-    let result = super::evaluate(&bundle, dag, &inputs, &mut tree).unwrap();
-    assert_eq!(inputs.0.get(), 9);
-    let mut spans = Read {
-        scope: result.scope,
-        slots: &result.slots,
-        pieces: &result.pieces,
-    }
-    .spans(result.root);
-    let span = spans.next().unwrap().unwrap();
-    assert_eq!(span.text.resolve(&tree, bundle.text_bytes()), Some("ok"));
-    assert!(spans.next().is_none());
-    assert_eq!(spans.stack.visits, 11);
-
-    let stored = result.value().to_owned_value(&tree, false).unwrap();
-    let [span] = stored.as_list().unwrap() else {
-        panic!("expected a single stored span");
-    };
-    assert_eq!(span.as_list().unwrap()[0].as_str(), Some("ok"));
-}
-
-#[cfg(all(test, feature = "source"))]
-#[test]
-fn chained_spans_are_visited_in_order_without_allocation() {
-    use super::{InputValue, VmInputs, value::Type};
-
-    struct NoInputs;
-    impl VmInputs for NoInputs {
-        fn load(&self, _: Source) -> Option<InputValue<'_>> {
-            None
-        }
-    }
-
-    let bundle =
-        super::FretBundle::compile_single_module("@fret(1)\nexport component Main() { frame }")
             .unwrap();
-    let ty = |id| Type {
-        id,
-        inner: id,
-        taint: TAINT_PUBLIC,
-    };
-    for count in [32, 240] {
-        let mut slots = vec![ValSlot::new(
-            ty(TY_RICH_SPAN_ID),
-            Payload::Span(Span::plain(Text::Borrowed("span"))),
-        )];
-        for index in 0..count {
-            slots.push(ValSlot::new(
-                ty(TY_RICH_TEXT_ID),
-                Payload::Rich(Rich::Chained {
-                    previous: (index != 0).then_some(index as Register),
-                    next: [Some(0), None],
-                    len: index + 1,
-                }),
-            ));
+        let mut tree = UiTree::new();
+        tree.begin_frame();
+        let inputs = RepeatedSlots::default();
+        let result = super::super::evaluate(&bundle, dag, &inputs, &mut tree).unwrap();
+        assert_eq!(inputs.0.get(), 9);
+        let mut spans = Read {
+            scope: result.scope,
+            slots: &result.slots,
+            pieces: &result.pieces,
         }
-        let read = Read {
-            scope: Scope {
-                bundle: &bundle,
-                inputs: &NoInputs,
-                is_mod: false,
-                mod_hdr: false,
-            },
-            slots: &slots,
-            pieces: &[],
+        .spans(result.root);
+        let span = spans.next().unwrap().unwrap();
+        assert_eq!(span.text.resolve(&tree, bundle.text_bytes()), Some("ok"));
+        assert!(spans.next().is_none());
+        assert_eq!(spans.stack.visits, 11);
+
+        let stored = result.value().to_owned_value(&tree, false).unwrap();
+        let [span] = stored.as_list().unwrap() else {
+            panic!("expected a single stored span");
         };
-        let allocations = allocation_counter::measure(|| {
-            let mut spans = read.spans(slots[count]);
-            for _ in 0..count {
-                assert!(matches!(
-                    spans.next(),
-                    Some(Ok(Span {
-                        text: Text::Borrowed("span"),
-                        ..
-                    }))
+        assert_eq!(span.as_list().unwrap()[0].as_str(), Some("ok"));
+    }
+
+    #[test]
+    fn chained_spans_are_visited_in_order_without_allocation() {
+        use super::super::{InputValue, VmInputs, value::Type};
+
+        struct NoInputs;
+        impl VmInputs for NoInputs {
+            fn load(&self, _: Source) -> Option<InputValue<'_>> {
+                None
+            }
+        }
+
+        let bundle = super::super::FretBundle::compile_single_module(
+            "@fret(1)\nexport component Main() { frame }",
+        )
+        .unwrap();
+        let ty = |id| Type {
+            id,
+            inner: id,
+            taint: TAINT_PUBLIC,
+        };
+        for count in [32, 240] {
+            let mut slots = vec![ValSlot::new(
+                ty(TY_RICH_SPAN_ID),
+                Payload::Span(Span::plain(Text::Borrowed("span"))),
+            )];
+            for index in 0..count {
+                slots.push(ValSlot::new(
+                    ty(TY_RICH_TEXT_ID),
+                    Payload::Rich(Rich::Chained {
+                        previous: (index != 0).then_some(index as Register),
+                        next: [Some(0), None],
+                        len: index + 1,
+                    }),
                 ));
             }
-            assert!(spans.next().is_none());
-            assert_eq!(spans.stack.visits, count * 2);
-        });
-        assert_eq!(allocations.count_total, 0);
+            let read = Read {
+                scope: Scope {
+                    bundle: &bundle,
+                    inputs: &NoInputs,
+                    is_mod: false,
+                    mod_hdr: false,
+                },
+                slots: &slots,
+                pieces: &[],
+            };
+            let allocations = allocation_counter::measure(|| {
+                let mut spans = read.spans(slots[count]);
+                for _ in 0..count {
+                    assert!(matches!(
+                        spans.next(),
+                        Some(Ok(Span {
+                            text: Text::Borrowed("span"),
+                            ..
+                        }))
+                    ));
+                }
+                assert!(spans.next().is_none());
+                assert_eq!(spans.stack.visits, count * 2);
+            });
+            assert_eq!(allocations.count_total, 0);
+        }
+        assert!(
+            core::mem::size_of::<SpanTask<'_>>() <= 24,
+            "SpanTask grew to {} bytes and threatens the 1 MiB unoptimized stack budget",
+            core::mem::size_of::<SpanTask<'_>>()
+        );
     }
-    assert!(
-        core::mem::size_of::<SpanTask<'_>>() <= 24,
-        "SpanTask grew to {} bytes and threatens the 1 MiB unoptimized stack budget",
-        core::mem::size_of::<SpanTask<'_>>()
-    );
 }

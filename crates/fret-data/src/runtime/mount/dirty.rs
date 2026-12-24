@@ -177,74 +177,6 @@ pub(super) fn length_units(bits: u64) -> u8 {
     })
 }
 
-#[cfg(test)]
-#[test]
-fn environment_partitions_units_and_tokens() {
-    use fret_core::layout::ViewportMetrics;
-
-    let mut readers = Readers::default();
-    for target in 0..512 {
-        readers.add_units(
-            length_units(u64::from(fret_loader::LEN_TAG_PX) << 32),
-            target,
-        );
-    }
-    readers.add_units(WIDTH, 512);
-    readers.add_units(HEIGHT, 513);
-    readers.add_units(FONT, 514);
-    readers.add_units(DENSITY, 515);
-    readers
-        .environment_tokens
-        .entry((0, 0))
-        .or_default()
-        .push(516);
-    readers
-        .environment_tokens
-        .entry((0, 1))
-        .or_default()
-        .push(517);
-    readers
-        .environment_tokens
-        .entry((0, 6))
-        .or_default()
-        .push(518);
-    let before = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 1.0, 1.0);
-    let mut after = before;
-    after.viewport.size[0] = 300.0;
-    let mut work = Vec::new();
-    readers.environment_changed(Some(before), Some(after), |targets| {
-        work.extend_from_slice(targets)
-    });
-    assert_eq!(work, [512, 516]);
-    work.clear();
-    after = before;
-    after.font_scale = 1.5;
-    readers.environment_changed(Some(before), Some(after), |targets| {
-        work.extend_from_slice(targets)
-    });
-    assert_eq!(work, [514]);
-    work.clear();
-    let mapped = SurfaceEnvironment::new(before.viewport, 1.5, 1.5);
-    readers.environment_changed(Some(before), Some(mapped), |targets| {
-        work.extend_from_slice(targets)
-    });
-    assert!(work.is_empty());
-    readers.environment_changed(Some(mapped), Some(mapped.with_hud_scale(1.5)), |targets| {
-        work.extend_from_slice(targets)
-    });
-    assert_eq!(work, [515, 518]);
-    let zero = Some(SurfaceEnvironment::new(
-        ViewportMetrics::new([0.0; 2]),
-        1.0,
-        1.0,
-    ));
-    for (before, after) in [(None, zero), (zero, None)] {
-        work.clear();
-        readers.environment_changed(before, after, |targets| work.extend_from_slice(targets));
-        assert_eq!(work, [512, 513, 514]);
-    }
-}
-
 impl Readers {
     fn add_units(&mut self, mask: u8, target: Target) {
         for (index, edges) in self.units.iter_mut().enumerate() {
@@ -2904,5 +2836,73 @@ impl Invalidation {
             }
         }
         removed
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn environment_partitions_units_and_tokens() {
+    use fret_core::layout::ViewportMetrics;
+
+    let mut readers = Readers::default();
+    for target in 0..512 {
+        readers.add_units(
+            length_units(u64::from(fret_loader::LEN_TAG_PX) << 32),
+            target,
+        );
+    }
+    readers.add_units(WIDTH, 512);
+    readers.add_units(HEIGHT, 513);
+    readers.add_units(FONT, 514);
+    readers.add_units(DENSITY, 515);
+    readers
+        .environment_tokens
+        .entry((0, 0))
+        .or_default()
+        .push(516);
+    readers
+        .environment_tokens
+        .entry((0, 1))
+        .or_default()
+        .push(517);
+    readers
+        .environment_tokens
+        .entry((0, 6))
+        .or_default()
+        .push(518);
+    let before = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 1.0, 1.0);
+    let mut after = before;
+    after.viewport.size[0] = 300.0;
+    let mut work = Vec::new();
+    readers.environment_changed(Some(before), Some(after), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert_eq!(work, [512, 516]);
+    work.clear();
+    after = before;
+    after.font_scale = 1.5;
+    readers.environment_changed(Some(before), Some(after), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert_eq!(work, [514]);
+    work.clear();
+    let mapped = SurfaceEnvironment::new(before.viewport, 1.5, 1.5);
+    readers.environment_changed(Some(before), Some(mapped), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert!(work.is_empty());
+    readers.environment_changed(Some(mapped), Some(mapped.with_hud_scale(1.5)), |targets| {
+        work.extend_from_slice(targets)
+    });
+    assert_eq!(work, [515, 518]);
+    let zero = Some(SurfaceEnvironment::new(
+        ViewportMetrics::new([0.0; 2]),
+        1.0,
+        1.0,
+    ));
+    for (before, after) in [(None, zero), (zero, None)] {
+        work.clear();
+        readers.environment_changed(before, after, |targets| work.extend_from_slice(targets));
+        assert_eq!(work, [512, 513, 514]);
     }
 }

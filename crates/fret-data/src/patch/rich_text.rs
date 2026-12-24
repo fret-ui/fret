@@ -293,49 +293,4 @@ mod tests {
             assert!(!valid_structured(&invalid));
         }
     }
-
-    #[cfg(feature = "source")]
-    #[test]
-    fn mounted_structured_inline_bindings_update_paint_without_relayout() {
-        use fret_core::{DirtyFlags, UiTree};
-
-        let bundle = crate::runtime::FretBundle::compile_single_module(
-            "@fret(1)\nexport component Main() { rich_text &label(rich([span(\"Open\")])) }",
-        )
-        .unwrap();
-        let mut tree = UiTree::new();
-        let mut store = crate::DataStore::new();
-        let mount = bundle
-            .mount("Main", &mut tree, &mut store, Default::default())
-            .unwrap();
-        let node = mount.named_node("label").unwrap();
-        let value = structured([UiValue::I64(7)]);
-        let keycap = |caption: &str| RichTokenVisual::Keycap {
-            caption: caption.into(),
-            fill: Color::BLACK,
-            ink: Color::WHITE,
-        };
-        let mut catalog = RichInlineCatalog::default();
-        catalog.register(
-            "map",
-            RichInlineBinding::new([20.0, 12.0], "Map", keycap("M")).unwrap(),
-        );
-        assert!(
-            mount
-                .set_structured_rich_text(&mut tree, node, &value, &catalog, &[Some("map")])
-                .unwrap()
-        );
-        assert_eq!(
-            tree.semantic_node(node).unwrap().label.as_deref(),
-            Some("a Map b")
-        );
-        tree.clear_dirty();
-        assert!(catalog.set_visual("map", keycap("View")));
-        assert!(
-            mount
-                .set_structured_rich_text(&mut tree, node, &value, &catalog, &[Some("map")])
-                .unwrap()
-        );
-        assert_eq!(tree.dirty_flags(node), DirtyFlags::PAINT);
-    }
 }

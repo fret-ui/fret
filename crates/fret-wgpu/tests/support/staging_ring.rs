@@ -83,7 +83,7 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
     use fret_render::{DrawCmd, UiSurface};
     use fret_wgpu::{GpuAdmissionLimits, GpuAdmissionResource};
 
-    let (adapter, device, queue) = isolated_gpu();
+    let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let mut ring = StagingRing::new(&device);
@@ -166,7 +166,7 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
 
 #[test]
 fn rejected_combined_recording_keeps_staged_state_dirty_after_a_swap() {
-    let (adapter, device, queue) = isolated_gpu();
+    let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let spare = renderer.create_pass_state();
@@ -411,7 +411,7 @@ fn abandoned_and_rejected_ring_prepares_reupload_indexed_paint_and_both_atlas_fo
 
 #[test]
 fn async_readback_preserves_odd_rows_and_reuses_slots() {
-    let (_, device, queue) = isolated_gpu();
+    let (_, device, queue) = headless_gpu();
     let mut copies = AsyncReadbackQueue::new(2);
     let mut ring = StagingRing::new(&device);
     for width in [7, 3, 5] {

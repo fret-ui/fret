@@ -11,12 +11,11 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 
 [[profile.default.overrides]]
 filter = """
-    binary(=pixel_tests) | binary(=pixel_goldens) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    (package(=fret-wgpu) & binary(=pixel_tests))
+    | (package(=fret-wgpu) & binary(=gpu_regressions))
+    | (package(=fret-wgpu) & binary(=vello_layer))
     | (package(=fret-host) & binary(=engine_embedding_contract))
-    | binary(=wave6_plan15a) | binary(=wave6_multisurface)
-    | binary(=wave6_plan15c_wesl) | binary(=plan39_material_admission)
-    | binary(=plan39_gpu_debug_and_stats) | binary(=plan39_world_sdf) | binary(=plan40_world_mtsdf)
-    | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
+    | (package(=fret-host) & binary(=wave6_multisurface))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
     | (package(=fret-host) & kind(=lib)
         & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
@@ -31,22 +30,21 @@ threads-required = 4
 [profile.fast]
 inherits = "default"
 default-filter = """
-    not (binary(=pixel_tests) | binary(=pixel_goldens) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    not ((package(=fret-wgpu) & binary(=pixel_tests))
+    | (package(=fret-wgpu) & binary(=gpu_regressions))
+    | (package(=fret-wgpu) & binary(=vello_layer))
     | (package(=fret-host) & binary(=engine_embedding_contract))
-    | binary(=wave6_plan15a) | binary(=wave6_multisurface)
-    | binary(=wave6_plan15c_wesl) | binary(=plan39_material_admission)
-    | binary(=plan39_gpu_debug_and_stats) | binary(=plan39_world_sdf) | binary(=plan40_world_mtsdf)
-    | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
+    | (package(=fret-host) & binary(=wave6_multisurface))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
     | (package(=fret-host) & kind(=lib)
         & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
     | (package(=fret-host) & kind(=example) & (binary(=editor) | binary(=gallery)))
-    | (package(=fret-data) & binary(=wave_r2_perf_and_reload))
+    | (package(=fret-data) & binary(=integration) & test(/^wave_r2_perf_and_reload::/))
     | (package(=fret-a11y) & binary(=suite)
         & test(=virtual_row_pool::scrolling_ten_thousand_rows_reuses_mounts_and_retires_the_recycled_identity))
     | (package(=fret-base) & binary(=controls)
         & (test(=selection_commands::virtual_listbox_reuses_mounts_and_retires_stale_actions_across_ten_thousand_rows)
-        | test(=tree_catalog::replacement_skin_scrolls_ten_thousand_rows_with_persistent_slots)))
+        | test(=tree_catalog::skin::replacement_skin_scrolls_ten_thousand_rows_with_persistent_slots)))
     | (package(=fret-compiler) & binary(=registries) & test(/^registry_stories::/)))
 """
 slow-timeout = { period = "20s", terminate-after = 4 }
@@ -63,12 +61,11 @@ inherits = "ci"
 
 [[profile.ci-sw-gpu.overrides]]
 filter = """
-    binary(=pixel_tests) | binary(=pixel_goldens) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    (package(=fret-wgpu) & binary(=pixel_tests))
+    | (package(=fret-wgpu) & binary(=gpu_regressions))
+    | (package(=fret-wgpu) & binary(=vello_layer))
     | (package(=fret-host) & binary(=engine_embedding_contract))
-    | binary(=wave6_plan15a) | binary(=wave6_multisurface)
-    | binary(=wave6_plan15c_wesl) | binary(=plan39_material_admission)
-    | binary(=plan39_gpu_debug_and_stats) | binary(=plan39_world_sdf) | binary(=plan40_world_mtsdf)
-    | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
+    | (package(=fret-host) & binary(=wave6_multisurface))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
     | (package(=fret-host) & kind(=lib)
         & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))

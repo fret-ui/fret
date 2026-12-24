@@ -351,6 +351,144 @@ impl ContainerQueries {
     }
 }
 
+impl UiTree {
+    /// Replaces a container's breakpoint registration. Rule targets must be in its retained
+    /// subtree and share its layout root. Self queries can only change child arrangement.
+    pub fn set_container_query_scope(
+        &mut self,
+        host: NodeId,
+        scope: Option<ContainerQueryScope>,
+    ) -> Result<(), TreeError> {
+        self.kind(host).ok_or(TreeError::MissingNode)?;
+        let scope = if let Some(mut scope) = scope {
+            if self.styles.flags[host].display() == Display::Contents
+                || scope.breakpoints.len() > 8
+                || !valid_breakpoints(&scope.breakpoints)
+            {
+                return Err(TreeError::InvalidContainerQuery);
+            }
+            for rule in &mut scope.rules {
+                let target = rule.target;
+                let layout = &mut rule.layout;
+                self.kind(target).ok_or(TreeError::MissingNode)?;
+                if usize::from(rule.breakpoint) >= scope.breakpoints.len()
+                    || layout.display == Some(DisplayMode::Contents)
+                    || layout.display.is_some()
+                        && self.styles.flags[target].display() == Display::Contents
+                    || target == host
+                        && (layout.w.is_some() || layout.h.is_some() || layout.display.is_some())
+                    || !self.is_within(target, host)
+                    || self.layout.root_of(target) != self.layout.root_of(host)
+                {
+                    return Err(TreeError::InvalidContainerQuery);
+                }
+                layout.w = layout.w.map(super::node::sanitize);
+                layout.h = layout.h.map(super::node::sanitize);
+            }
+            // Mount-time sorting retains author order for updates on the same subscriber.
+            let mut siblings = FxHashSet::default();
+            let mut ordinals = FxHashMap::default();
+            let mut preorder_key = |target| {
+                let mut path = SmallVec::<[usize; 8]>::new();
+                let mut node = target;
+                while node != host {
+                    let Some(parent) = self.parent(node) else {
+                        break;
+                    };
+                    if siblings.insert(parent) {
+                        ordinals.extend(self.children(parent).iter().copied().zip(0..));
+                    }
+                    path.push(ordinals.get(&node).copied().unwrap_or_default());
+                    node = parent;
+                }
+                path.reverse();
+                path
+            };
+            scope
+                .rules
+                .sort_by_cached_key(|rule| preorder_key(rule.target));
+            Some(scope)
+        } else {
+            None
+        };
+        let previous = self.layout.queries.clear_scope(host);
+        if previous.is_none() && scope.is_none() {
+            return Ok(());
+        }
+        if let Some(previous) = previous {
+            for rule in previous.rules {
+                if self.kind(rule.target).is_some()
+                    && self.layout.queries.refresh(&self.layout.nodes, rule.target)
+                {
+                    self.mark_dirty(rule.target, DirtyFlags::STYLE | DirtyFlags::LAYOUT);
+                }
+            }
+        }
+        if let Some(definition) = scope {
+            self.layout
+                .queries
+                .scopes
+                .insert(host, Scope::new(definition));
+        }
+        self.mark_dirty(host, DirtyFlags::LAYOUT);
+        Ok(())
+    }
+
+    /// Updates the predicates of a registered container while retaining its rule order and
+    /// target index. The caller must preserve each breakpoint's ordinal and the rule list.
+    #[doc(hidden)]
+    pub fn update_container_query_breakpoints(
+        &mut self,
+        host: NodeId,
+        breakpoints: &[ContainerBreakpoint],
+    ) -> Result<bool, TreeError> {
+        self.kind(host).ok_or(TreeError::MissingNode)?;
+        let Some(scope) = self.layout.queries.scopes.get_mut(host) else {
+            return Ok(false);
+        };
+        if scope.definition.breakpoints.len() != breakpoints.len() {
+            return Ok(false);
+        }
+        if self.styles.flags[host].display() == Display::Contents || !valid_breakpoints(breakpoints)
+        {
+            return Err(TreeError::InvalidContainerQuery);
+        }
+        if scope.definition.breakpoints != breakpoints {
+            scope.definition.breakpoints.copy_from_slice(breakpoints);
+            self.mark_dirty(host, DirtyFlags::LAYOUT);
+        }
+        Ok(true)
+    }
+
+    /// Returns the last evaluated breakpoint mask. Bit zero corresponds to the first breakpoint.
+    pub fn container_query_matches(&self, host: NodeId) -> Option<u8> {
+        self.layout.queries.scopes.get(host)?.active
+    }
+
+    /// Returns settled border-box extents on axes whose sizes were assigned independently of
+    /// descendant content. Other axes are unavailable to size queries.
+    pub fn container_query_extents(&self, host: NodeId) -> [Option<f32>; 2] {
+        let Some(bounds) = self.local_bounds(host) else {
+            return [None; 2];
+        };
+        let flags = self.layout.nodes[host].flags;
+        [
+            flags
+                .contains(LayoutFlags::EXTRINSIC_WIDTH)
+                .then_some(bounds.width),
+            flags
+                .contains(LayoutFlags::EXTRINSIC_HEIGHT)
+                .then_some(bounds.height),
+        ]
+    }
+}
+
+fn valid_breakpoints(breakpoints: &[ContainerBreakpoint]) -> bool {
+    breakpoints
+        .iter()
+        .all(|bp| bp.predicate.valid() && bp.and.is_none_or(ContainerPredicate::valid))
+}
+
 #[cfg(test)]
 #[test]
 fn target_index_keeps_rule_order_across_disjoint_runs() {
@@ -610,142 +748,4 @@ fn transition_visits_one_rule_per_target() -> Result<(), TreeError> {
         assert_eq!(layout.queries.presentation.len(), count);
     }
     Ok(())
-}
-
-impl UiTree {
-    /// Replaces a container's breakpoint registration. Rule targets must be in its retained
-    /// subtree and share its layout root. Self queries can only change child arrangement.
-    pub fn set_container_query_scope(
-        &mut self,
-        host: NodeId,
-        scope: Option<ContainerQueryScope>,
-    ) -> Result<(), TreeError> {
-        self.kind(host).ok_or(TreeError::MissingNode)?;
-        let scope = if let Some(mut scope) = scope {
-            if self.styles.flags[host].display() == Display::Contents
-                || scope.breakpoints.len() > 8
-                || !valid_breakpoints(&scope.breakpoints)
-            {
-                return Err(TreeError::InvalidContainerQuery);
-            }
-            for rule in &mut scope.rules {
-                let target = rule.target;
-                let layout = &mut rule.layout;
-                self.kind(target).ok_or(TreeError::MissingNode)?;
-                if usize::from(rule.breakpoint) >= scope.breakpoints.len()
-                    || layout.display == Some(DisplayMode::Contents)
-                    || layout.display.is_some()
-                        && self.styles.flags[target].display() == Display::Contents
-                    || target == host
-                        && (layout.w.is_some() || layout.h.is_some() || layout.display.is_some())
-                    || !self.is_within(target, host)
-                    || self.layout.root_of(target) != self.layout.root_of(host)
-                {
-                    return Err(TreeError::InvalidContainerQuery);
-                }
-                layout.w = layout.w.map(super::node::sanitize);
-                layout.h = layout.h.map(super::node::sanitize);
-            }
-            // Mount-time sorting retains author order for updates on the same subscriber.
-            let mut siblings = FxHashSet::default();
-            let mut ordinals = FxHashMap::default();
-            let mut preorder_key = |target| {
-                let mut path = SmallVec::<[usize; 8]>::new();
-                let mut node = target;
-                while node != host {
-                    let Some(parent) = self.parent(node) else {
-                        break;
-                    };
-                    if siblings.insert(parent) {
-                        ordinals.extend(self.children(parent).iter().copied().zip(0..));
-                    }
-                    path.push(ordinals.get(&node).copied().unwrap_or_default());
-                    node = parent;
-                }
-                path.reverse();
-                path
-            };
-            scope
-                .rules
-                .sort_by_cached_key(|rule| preorder_key(rule.target));
-            Some(scope)
-        } else {
-            None
-        };
-        let previous = self.layout.queries.clear_scope(host);
-        if previous.is_none() && scope.is_none() {
-            return Ok(());
-        }
-        if let Some(previous) = previous {
-            for rule in previous.rules {
-                if self.kind(rule.target).is_some()
-                    && self.layout.queries.refresh(&self.layout.nodes, rule.target)
-                {
-                    self.mark_dirty(rule.target, DirtyFlags::STYLE | DirtyFlags::LAYOUT);
-                }
-            }
-        }
-        if let Some(definition) = scope {
-            self.layout
-                .queries
-                .scopes
-                .insert(host, Scope::new(definition));
-        }
-        self.mark_dirty(host, DirtyFlags::LAYOUT);
-        Ok(())
-    }
-
-    /// Updates the predicates of a registered container while retaining its rule order and
-    /// target index. The caller must preserve each breakpoint's ordinal and the rule list.
-    #[doc(hidden)]
-    pub fn update_container_query_breakpoints(
-        &mut self,
-        host: NodeId,
-        breakpoints: &[ContainerBreakpoint],
-    ) -> Result<bool, TreeError> {
-        self.kind(host).ok_or(TreeError::MissingNode)?;
-        let Some(scope) = self.layout.queries.scopes.get_mut(host) else {
-            return Ok(false);
-        };
-        if scope.definition.breakpoints.len() != breakpoints.len() {
-            return Ok(false);
-        }
-        if self.styles.flags[host].display() == Display::Contents || !valid_breakpoints(breakpoints)
-        {
-            return Err(TreeError::InvalidContainerQuery);
-        }
-        if scope.definition.breakpoints != breakpoints {
-            scope.definition.breakpoints.copy_from_slice(breakpoints);
-            self.mark_dirty(host, DirtyFlags::LAYOUT);
-        }
-        Ok(true)
-    }
-
-    /// Returns the last evaluated breakpoint mask. Bit zero corresponds to the first breakpoint.
-    pub fn container_query_matches(&self, host: NodeId) -> Option<u8> {
-        self.layout.queries.scopes.get(host)?.active
-    }
-
-    /// Returns settled border-box extents on axes whose sizes were assigned independently of
-    /// descendant content. Other axes are unavailable to size queries.
-    pub fn container_query_extents(&self, host: NodeId) -> [Option<f32>; 2] {
-        let Some(bounds) = self.local_bounds(host) else {
-            return [None; 2];
-        };
-        let flags = self.layout.nodes[host].flags;
-        [
-            flags
-                .contains(LayoutFlags::EXTRINSIC_WIDTH)
-                .then_some(bounds.width),
-            flags
-                .contains(LayoutFlags::EXTRINSIC_HEIGHT)
-                .then_some(bounds.height),
-        ]
-    }
-}
-
-fn valid_breakpoints(breakpoints: &[ContainerBreakpoint]) -> bool {
-    breakpoints
-        .iter()
-        .all(|bp| bp.predicate.valid() && bp.and.is_none_or(ContainerPredicate::valid))
 }
