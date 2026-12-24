@@ -26,6 +26,13 @@ pub fn derive_ui_reflect(input: TokenStream) -> TokenStream {
 }
 
 /// Derives the canonical Fret value codec and package-qualified type layout hash.
+///
+/// A shadowed scalar name must not change the wire kind, even inside a list.
+/// ```compile_fail,E0080
+/// type Color = u64;
+/// #[derive(fret_derive::UiCodec)]
+/// struct Bad { colors: Vec<Option<Color>> }
+/// ```
 #[proc_macro_derive(UiCodec, attributes(ui_codec))]
 pub fn derive_ui_codec(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);

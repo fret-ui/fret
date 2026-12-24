@@ -76,6 +76,9 @@ pub(super) fn code(
         .filter(|(_, g)| !g.paths.is_empty())
         .map(|(m, _)| m.as_str())
         .collect::<Vec<_>>();
+    if !paths.is_empty() {
+        body.push_str(view_model::PUBLISH);
+    }
     view_model::render(&mut body, &locals, None, &models);
     let commands = groups
         .iter()

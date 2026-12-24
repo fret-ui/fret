@@ -698,3 +698,46 @@ fn mouse_back_yields_to_preedit_and_managed_popovers() {
         }
     }
 }
+
+#[test]
+fn incompatible_watched_action_preserves_the_editable_mount() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("fret.toml"), MANIFEST).unwrap();
+    let path = dir.path().join("settings.fret");
+    fs::write(&path, SOURCE).unwrap();
+    let (mut tree, mut store, mut controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let (settings, mut mount) = Settings::mount((&mut tree, &mut store, &mut controls), |parts| {
+        watch_settings(parts, dir.path())
+    })
+    .unwrap();
+    let root = mount.root();
+    let toggle = tree.find_by_key(root, "details-toggle").unwrap();
+    let changed = SOURCE.replace("action back()", "action back()\n    action extra()");
+    package(&changed);
+    fs::write(path, changed).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match mount.reload_if_changed((&mut tree, &mut store, &mut controls), root) {
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Err(err) => {
+                assert!(
+                    err.to_string().contains("host schema hash mismatch"),
+                    "{err}"
+                );
+                break;
+            }
+            result => panic!("expected rejected save, got {result:?}"),
+        }
+    }
+    assert_eq!(tree.find_by_key(root, "details-toggle"), Some(toggle));
+    let mut app = App {
+        settings,
+        ui: HostedSurface::from_live_mount(tree, store, controls, mount),
+        text: TextLayoutCache::with_bundled_fonts(),
+    };
+    app.layout();
+    app.dirty_network();
+    assert!(app.proxy());
+}

@@ -200,10 +200,33 @@ impl Settings {
             .update_guard(LeaveGuard::dirty("Discard proxy changes?"), revision);
     }
 
-    fn write(&mut self, ui: &mut HostedSurface, action: &UiAction) {
+    fn write(&mut self, ui: &mut HostedSurface, action: &PublishedAction) {
         let mut committed = false;
-        let dispatch = self.bindings.settle_write(
-            ui,
+        let (tree, store, controls, mount) = ui.source_parts_mut().expect("settings source mount");
+        let mut backend = fret_data::MountSettleContext::new(
+            mount,
+            tree,
+            store,
+            |tree, store, action, receipt| {
+                if let Some(key) = controls.edit_key_for_action(action) {
+                    let outcome = match receipt {
+                        Ok((canonical, revision)) => fret_base::WriteOutcome::Accepted {
+                            canonical,
+                            revision,
+                        },
+                        Err(WriteRejection { code, message }) => {
+                            fret_base::WriteOutcome::Rejected(fret_base::WriteRejection {
+                                code,
+                                message,
+                            })
+                        }
+                    };
+                    controls.acknowledge_write(tree, store, key, outcome);
+                }
+            },
+        );
+        let dispatch = self.bindings.settle_published_write(
+            &mut backend,
             action,
             |ctx, WriteIntent::Settings(write)| match write {
                 Write::ShowDetails(edit) => Ok(edit.commit_only(Ok)),
@@ -289,26 +312,13 @@ impl Settings {
     ) -> Result<(), BlueprintError> {
         // A second click in the same batch cannot approve a refreshed prompt.
         let displayed = self.prompt;
-        for mut published in actions {
+        for published in actions {
             let live = published.is_deliverable_in(&ui.tree);
             if !live {
                 continue;
             }
             let UiAction::Trigger { source, .. } = &published.action else {
-                // Publication merges field edits into the host record. Give the generated
-                // lens the original proposal so the switch receives a scalar receipt.
-                if let (
-                    UiAction::SetPath { path, mode, .. },
-                    Some(fret_core::WriterAuthority::HostPath(bound)),
-                    Some(edit),
-                ) = (&mut published.action, published.writer, published.edit)
-                    && *path != bound
-                    && ui.store.row_source_path(bound) == *path
-                {
-                    *path = bound;
-                    *mode = edit.mode;
-                }
-                self.write(ui, &published.action);
+                self.write(ui, &published);
                 continue;
             };
             let Some(ui::Action::Settings(action)) = self.bindings.decode_action(&published.action)
@@ -423,6 +433,20 @@ fn ui_directory() -> PathBuf {
         .unwrap_or(source)
 }
 
+fn watch_settings(
+    parts: (&mut UiTree, &mut DataStore, &mut BaseRuntime),
+    directory: &Path,
+) -> Result<LiveMount, Box<dyn Error>> {
+    Ok(LiveMount::watch_source(
+        parts,
+        directory,
+        AssetUri::new("settings.fret")?,
+        ui::Entries::SETTINGSPAGE,
+        Default::default(),
+    )?
+    .with_expected_host_schema_hash(ui::HOST_SCHEMA_HASH))
+}
+
 fn build_host(directory: &Path) -> Result<(AppHost, Settings), Box<dyn Error>> {
     let mut config = HostConfig::new("Fret Settings", 420, 260);
     config.min_size = Some([320, 200]);
@@ -433,15 +457,7 @@ fn build_host(directory: &Path) -> Result<(AppHost, Settings), Box<dyn Error>> {
     };
     let mut app = None;
     let host = AppHost::with_mount(config, |parts| {
-        let (settings, mount) = Settings::mount(parts, |parts| {
-            Ok(LiveMount::watch_source(
-                parts,
-                directory,
-                AssetUri::new("settings.fret")?,
-                ui::Entries::SETTINGSPAGE,
-                Default::default(),
-            )?)
-        })?;
+        let (settings, mount) = Settings::mount(parts, |parts| watch_settings(parts, directory))?;
         app = Some(settings);
         Ok::<_, Box<dyn Error>>(mount)
     })?;

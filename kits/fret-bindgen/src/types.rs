@@ -524,6 +524,18 @@ impl<'a> Codecs<'a> {
         codec
     }
 
+    pub fn reserve_name(&mut self, identifier: &str, source: &str) -> Result<(), Error> {
+        if !self.names.insert(identifier.to_owned()) {
+            return Err(Error::NameCollision {
+                kind: "generated type",
+                first: identifier.to_owned(),
+                second: source.to_owned(),
+                identifier: identifier.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     fn nominal_name(&mut self, hint: &str) -> String {
         let base = type_identifier(hint);
         if self.names.insert(base.clone()) {
@@ -898,7 +910,7 @@ fn length_codec(allow_auto: bool) -> (String, String) {
             "match value {{\n    {VALUE}::Length({fit}) if !WIRE => {OPTION}::Some({fit}),\n    _ => {portable},\n}}"
         )
     } else {
-        portable
+        format!("{portable}.filter(|length| ::fret_data::validate_abi_length(*length))")
     };
     let encode = format!(
         r#"let stored = {VALUE}::Length(value);

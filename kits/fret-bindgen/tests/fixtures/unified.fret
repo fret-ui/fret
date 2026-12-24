@@ -2,6 +2,8 @@
 export tokens Palette { ink: Color = #fff }
 export struct Item { count: Int, label: String }
 export struct Cart { selected: Item, items: List<Item> }
+export struct Order { cart: Cart }
+extern order: Order
 export struct ReadOnly { id: u64 }
 bus Table {
     extern rows: List<Item>

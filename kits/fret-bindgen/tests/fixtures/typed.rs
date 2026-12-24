@@ -213,13 +213,13 @@ fn fret_decode_11<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiVa
 fn fret_encode_14<const WIRE: ::core::primitive::bool>(value: ::fret_core::layout::Length) -> ::core::option::Option<::fret_data::UiValue> {
     let stored = ::fret_data::UiValue::Length(value);
     let value = &stored;
-    ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)?;
+    ::fret_data::ActionWireEnvelope::decode_length_payload(value, false).filter(|length| ::fret_data::validate_abi_length(*length))?;
     if WIRE { ::fret_data::ActionWireEnvelope::encode_payload_with_codec("length-text", stored) } else { ::core::option::Option::Some(stored) }
 }
 
 #[allow(dead_code)]
 fn fret_decode_14<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
-    ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)
+    ::fret_data::ActionWireEnvelope::decode_length_payload(value, false).filter(|length| ::fret_data::validate_abi_length(*length))
 }
 
 #[allow(dead_code)]
@@ -1164,6 +1164,30 @@ impl PathWriter<'_> {
     }
 }
 
+#[inline(never)]
+fn publish(
+    store: &mut ::fret_data::DataStore,
+    key: ::fret_data::PathId,
+    path: &::core::primitive::str,
+    privacy: ::fret_data::PathPrivacy,
+    value: ::fret_data::UiValue,
+) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
+    let rejected = ViewModelSyncError::Rejected(key);
+    if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
+        || store.privacy(key) != ::core::option::Option::Some(privacy) {
+        return ::core::result::Result::Err(rejected);
+    }
+    // A newly interned slot reads as null even when its contract disallows null.
+    if ::core::matches!(value, ::fret_data::UiValue::Null) {
+        store.try_key::<()>(path).map_err(|_| rejected)?;
+    }
+    let changed = store.set(key, ::core::clone::Clone::clone(&value));
+    if !changed && store.get(key) != ::core::option::Option::Some(&value) {
+        return ::core::result::Result::Err(rejected);
+    }
+    ::core::result::Result::Ok(changed)
+}
+
 #[allow(deprecated)]
 #[derive(::core::fmt::Debug, ::core::default::Default)]
 struct ViewModelState {
@@ -1347,57 +1371,65 @@ impl ViewModel {
                 let changed = match word * 64 + bit {
                     0 => {
                         let key = self.key_0;
-                        let value = self.pending.hud_alpha.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.alpha", ::fret_data::PathPrivacy::Public, value, fret_encode_1)?;
+                        let value = self.pending.hud_alpha.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_1(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.alpha", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.hud_alpha = self.pending.hud_alpha.take();
                         changed
                     }
                     1 => {
                         let key = self.key_1;
-                        let value = self.pending.hud_optional_alpha.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.optional_alpha", ::fret_data::PathPrivacy::Public, value, fret_encode_3)?;
+                        let value = self.pending.hud_optional_alpha.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_3(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.optional_alpha", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.hud_optional_alpha = self.pending.hud_optional_alpha.take();
                         changed
                     }
                     2 => {
                         let key = self.key_2;
-                        let value = self.pending.hud_optional_scale.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.optional_scale", ::fret_data::PathPrivacy::Public, value, fret_encode_6)?;
+                        let value = self.pending.hud_optional_scale.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_6(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.optional_scale", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.hud_optional_scale = self.pending.hud_optional_scale.take();
                         changed
                     }
                     3 => {
                         let key = self.key_3;
-                        let value = self.pending.hud_pending.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.pending", ::fret_data::PathPrivacy::Public, value, fret_encode_11::<false>)?;
+                        let value = self.pending.hud_pending.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_11::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.pending", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.hud_pending = self.pending.hud_pending.take();
                         changed
                     }
                     4 => {
                         let key = self.key_4;
-                        let value = self.pending.hud_player.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.player", ::fret_data::PathPrivacy::Public, value, fret_encode_12::<false>)?;
+                        let value = self.pending.hud_player.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_12::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.player", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.hud_player = self.pending.hud_player.take();
                         changed
                     }
                     5 => {
                         let key = self.key_5;
-                        let value = self.pending.hud_scale.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.scale", ::fret_data::PathPrivacy::Public, value, fret_encode_19)?;
+                        let value = self.pending.hud_scale.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_19(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.scale", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.hud_scale = self.pending.hud_scale.take();
                         changed
                     }
                     6 => {
                         let key = self.key_6;
-                        let value = self.pending.hud_width.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "hud.width", ::fret_data::PathPrivacy::Public, value, fret_encode_20)?;
+                        let value = self.pending.hud_width.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_20(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "hud.width", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.hud_width = self.pending.hud_width.take();
                         changed
                     }
                     7 => {
                         let key = self.key_7;
-                        let value = self.pending.report.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "report", ::fret_data::PathPrivacy::Public, value, fret_encode_21::<false>)?;
+                        let value = self.pending.report.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_21::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "report", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.report = self.pending.report.take();
                         changed
                     }
@@ -1408,31 +1440,6 @@ impl ViewModel {
             }
         }
         ::core::result::Result::Ok(changed_count)
-    }
-
-    fn publish<T: ::core::clone::Clone>(
-        store: &mut ::fret_data::DataStore,
-        key: ::fret_data::PathId,
-        path: &::core::primitive::str,
-        privacy: ::fret_data::PathPrivacy,
-        value: &T,
-        encode: impl ::core::ops::FnOnce(T) -> ::core::option::Option<::fret_data::UiValue>,
-    ) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
-        let rejected = ViewModelSyncError::Rejected(key);
-        if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
-            || store.privacy(key) != ::core::option::Option::Some(privacy) {
-            return ::core::result::Result::Err(rejected);
-        }
-        let value = encode(::core::clone::Clone::clone(value)).ok_or(rejected)?;
-        // A newly interned slot reads as null even when its contract disallows null.
-        if ::core::matches!(value, ::fret_data::UiValue::Null) {
-            store.try_key::<()>(path).map_err(|_| rejected)?;
-        }
-        let changed = store.set(key, ::core::clone::Clone::clone(&value));
-        if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-            return ::core::result::Result::Err(rejected);
-        }
-        ::core::result::Result::Ok(changed)
     }
 }
 
@@ -1662,37 +1669,136 @@ impl Actions {
     }
 }
 
+#[allow(dead_code)]
+impl Bindings {
+    pub fn settle_published_write(&self, backend: &mut impl ::fret_data::SettleBackend, published: &::fret_data::frame::PublishedAction,
+        handler: impl for<'s> FnOnce(::fret_data::WriteContext<'s>, WriteIntent<'s>) -> Result<::fret_data::Settled<'s>, ::fret_data::WriteRejection>,
+    ) -> ::fret_data::SettleDispatch {
+        let ::core::option::Option::Some(action) = backend.resolve_published_write(published) else {
+            return match published.action {
+                ::fret_data::UiAction::SetPath { .. } => ::fret_data::SettleDispatch::UnmatchedMount,
+                _ => ::fret_data::SettleDispatch::NotWrite,
+            };
+        };
+        self.settle_write(backend, &action, handler)
+    }
+}
+
+/// A record leaf whose staging boundary is chosen by the consuming lens.
+#[derive(Debug)]
+pub struct FieldEdit<'s, P, C = P> {
+    edit: ::fret_data::Edit<'s, P, C>,
+    path: ::fret_data::StackPath,
+}
+
+#[allow(dead_code)]
+impl<'s, P, C> FieldEdit<'s, P, C> {
+    fn new(value: P, token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath) -> Self {
+        Self { edit: ::fret_data::Edit::new(value, token), path }
+    }
+
+    // The path was checked on descent. Count only edges traversed by this
+    // settlement, so a child staged directly retains its full parent prefix.
+    fn at(self, depth: usize) -> ::fret_data::Edit<'s, P, C> {
+        let (proposal, mut token) = self.edit.into_parts();
+        let steps = self.path.full_steps();
+        let (prefix, leaf) = steps.split_at(steps.len() - depth);
+        for step in prefix { token = token.descend(*step).expect("validated record path"); }
+        token = token.at_subtree();
+        for step in leaf { token = token.descend(*step).expect("validated record path"); }
+        ::fret_data::Edit::new(proposal, token)
+    }
+
+    pub fn into_edit(self) -> ::fret_data::Edit<'s, P, C> { self.at(0) }
+    pub fn proposed(&self) -> &P { self.edit.proposed() }
+    pub fn copied(&self) -> P where P: ::core::marker::Copy { self.edit.copied() }
+    pub fn context(&self) -> ::fret_data::WriteContext<'s> { self.edit.context() }
+    pub fn into_parts(self) -> (P, ::fret_data::SettleToken<'s>) { self.into_edit().into_parts() }
+    pub fn commit(self, value: impl ::fret_data::IntoCanonical<C>) -> ::fret_data::Settled<'s> { self.into_edit().commit(value) }
+    pub fn preview(self, value: impl ::fret_data::IntoCanonical<C>) -> ::fret_data::Settled<'s> { self.into_edit().preview(value) }
+    pub fn restore(self, value: impl ::fret_data::IntoCanonical<C>) -> ::fret_data::Settled<'s> { self.into_edit().restore(value) }
+    pub fn reject(self, error: ::fret_data::WriteRejection) -> ::fret_data::Settled<'s> { self.edit.reject(error) }
+    pub fn defer_until_commit(self) -> ::fret_data::Settled<'s> { self.edit.defer_until_commit() }
+    pub fn cancel_unchanged(self) -> ::fret_data::Settled<'s> { self.edit.cancel_unchanged() }
+    pub fn commit_only(self, apply: impl FnOnce(P) -> Result<C, ::fret_data::WriteRejection>) -> ::fret_data::Settled<'s>
+    where C: ::fret_data::IntoCanonical<C> { self.into_edit().commit_only(apply) }
+}
+
+/// A borrowed record or collection. Decoding runs only when the proposal is applied.
+#[derive(Debug)]
+pub struct PendingEdit<'s, T> {
+    field: FieldEdit<'s, &'s ::fret_data::UiValue, T>,
+    decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
+}
+
+#[allow(dead_code)]
+impl<'s, T> PendingEdit<'s, T> {
+    fn new(value: &'s ::fret_data::UiValue, token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath,
+        decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
+    ) -> Self {
+        Self { field: FieldEdit::new(value, token, path), decode }
+    }
+
+    fn apply_at(self, target: &mut T, depth: usize) -> Result<::fret_data::SettleToken<'s>, ::fret_data::WriteRejection> {
+        let (raw, token) = self.field.at(depth).into_parts();
+        let ::core::option::Option::Some(value) = (self.decode)(raw) else {
+            let reason = invalid_write();
+            let _settled = token.reject(reason.clone());
+            return Err(reason);
+        };
+        *target = value;
+        Ok(token)
+    }
+
+    pub fn context(&self) -> ::fret_data::WriteContext<'s> { self.field.context() }
+    pub fn reject(self, error: ::fret_data::WriteRejection) -> ::fret_data::Settled<'s> { self.field.reject(error) }
+    pub fn defer_until_commit(self) -> ::fret_data::Settled<'s> { self.field.defer_until_commit() }
+    pub fn cancel_unchanged(self) -> ::fret_data::Settled<'s> { self.field.cancel_unchanged() }
+    pub fn commit_only(self, apply: impl FnOnce(T) -> Result<T, ::fret_data::WriteRejection>) -> ::fret_data::Settled<'s>
+    where T: ::fret_data::IntoCanonical<T> {
+        let (raw, token) = self.field.into_parts();
+        token.decode_on_commit(
+            || apply((self.decode)(raw).ok_or_else(invalid_write)?),
+            |value, token| token.commit_raw(::fret_data::IntoCanonical::into_canonical(&value)),
+        )
+    }
+}
+
 #[derive(Debug)]
 pub enum PlayerStatsWrite<'s> {
-    Replace(::fret_data::Edit<'s, PlayerStats>),
-    Measure(::fret_data::Edit<'s, Measurement>),
-    Sizes(::fret_data::Edit<'s, ::std::vec::Vec<::core::option::Option<::fret_core::layout::Length>>>),
+    Replace(PendingEdit<'s, PlayerStats>),
+    Measure(PendingEdit<'s, Measurement>),
+    Sizes(PendingEdit<'s, ::std::vec::Vec<::core::option::Option<::fret_core::layout::Length>>>),
 }
 impl<'s> PlayerStatsWrite<'s> {
-    fn decode(token: ::fret_data::SettleToken<'s>, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {
+    fn decode(token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {
         Ok(match steps {
-            [] => Self::Replace(::fret_data::Edit::new(fret_decode_12::<false>(value).ok_or_else(invalid_write)?, token)),
-            [::fret_data::ValueStep::Index(0) | ::fret_data::ValueStep::Field("measure"), steps @ ..] => { let token=token.descend(::fret_data::PathStep::Index(0))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_13::<false>(value).ok_or_else(invalid_write)?,token); Self::Measure(edit) } },
-            [::fret_data::ValueStep::Index(1) | ::fret_data::ValueStep::Field("sizes"), steps @ ..] => { let token=token.descend(::fret_data::PathStep::Index(1))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_18::<false>(value).ok_or_else(invalid_write)?,token); Self::Sizes(edit) } },
+            [] => Self::Replace(PendingEdit::new(value, token, path, fret_decode_12::<false>)),
+            [::fret_data::ValueStep::Index(0) | ::fret_data::ValueStep::Field("measure"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(0))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=PendingEdit::new(value,token,path,fret_decode_13::<false>); Self::Measure(edit) } },
+            [::fret_data::ValueStep::Index(1) | ::fret_data::ValueStep::Field("sizes"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(1))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=PendingEdit::new(value,token,path,fret_decode_18::<false>); Self::Sizes(edit) } },
             _ => return Err(invalid_write()),
+        })
+    }
+    fn token_at(self, depth: usize) -> ::fret_data::SettleToken<'s> {
+        match self {
+            Self::Replace(edit) => edit.field.at(depth).into_parts().1,
+            Self::Measure(edit) => {edit.field.at(depth+1).into_parts().1},
+            Self::Sizes(edit) => {edit.field.at(depth+1).into_parts().1},
+        }
+    }
+    fn apply_at(self, staged: &mut PlayerStats, depth: usize) -> Result<::fret_data::SettleToken<'s>, ::fret_data::WriteRejection> {
+        Ok(match self {
+            Self::Replace(edit) => edit.apply_at(staged, depth)?,
+            Self::Measure(edit) => {let field=&mut staged.measure; edit.apply_at(field,depth+1)? },
+            Self::Sizes(edit) => {let field=&mut staged.sizes; edit.apply_at(field,depth+1)? },
         })
     }
 }
 impl<'s> ::fret_data::WriteLens<'s> for PlayerStatsWrite<'s> {
     type Target=PlayerStats;
-    fn into_token(self) -> ::fret_data::SettleToken<'s> {
-        match self {
-            Self::Replace(edit) => edit.into_parts().1,
-            Self::Measure(edit) => edit.into_parts().1,
-            Self::Sizes(edit) => edit.into_parts().1,
-        }
-    }
+    fn into_token(self) -> ::fret_data::SettleToken<'s> { self.token_at(0) }
     fn apply_and_extract(self, staged: &mut Self::Target) -> Result<(::fret_data::SettleToken<'s>, ::fret_data::ExtractLeaf<Self::Target>), ::fret_data::WriteRejection> {
-        let token=match self {
-            Self::Replace(edit) => {let (value,token)=edit.into_parts(); *staged=value; token},
-            Self::Measure(edit) => {let field=&mut staged.measure; let (proposed,token)=edit.into_parts(); *field=proposed; token },
-            Self::Sizes(edit) => {let field=&mut staged.sizes; let (proposed,token)=edit.into_parts(); *field=proposed; token },
-        };
+        let token=self.apply_at(staged,0)?;
         Ok((token, |staged, steps| {
             let root=staged.clone().into_ui_value()?;
             let mut value=&root;
@@ -1708,43 +1814,47 @@ impl<'s> ::fret_data::WriteLens<'s> for PlayerStatsWrite<'s> {
 
 #[derive(Debug)]
 pub enum ReportWrite<'s> {
-    Replace(::fret_data::Edit<'s, Report>),
-    Sequence(::fret_data::Edit<'s, ::core::primitive::u64>),
-    Status(::fret_data::Edit<'s, Status>),
-    Note(::fret_data::Edit<'s, ::core::option::Option<::std::sync::Arc<::core::primitive::str>>>),
-    Aliases(::fret_data::Edit<'s, ::std::vec::Vec<::core::option::Option<::std::sync::Arc<::core::primitive::str>>>>),
+    Replace(PendingEdit<'s, Report>),
+    Sequence(FieldEdit<'s, ::core::primitive::u64>),
+    Status(PendingEdit<'s, Status>),
+    Note(FieldEdit<'s, ::core::option::Option<::std::sync::Arc<::core::primitive::str>>>),
+    Aliases(PendingEdit<'s, ::std::vec::Vec<::core::option::Option<::std::sync::Arc<::core::primitive::str>>>>),
 }
 impl<'s> ReportWrite<'s> {
-    fn decode(token: ::fret_data::SettleToken<'s>, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {
+    fn decode(token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {
         Ok(match steps {
-            [] => Self::Replace(::fret_data::Edit::new(fret_decode_21::<false>(value).ok_or_else(invalid_write)?, token)),
-            [::fret_data::ValueStep::Index(0) | ::fret_data::ValueStep::Field("sequence"), steps @ ..] => { let token=token.descend(::fret_data::PathStep::Index(0))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_8(value).ok_or_else(invalid_write)?,token); Self::Sequence(edit) } },
-            [::fret_data::ValueStep::Index(1) | ::fret_data::ValueStep::Field("status"), steps @ ..] => { let token=token.descend(::fret_data::PathStep::Index(1))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_7::<false>(value).ok_or_else(invalid_write)?,token); Self::Status(edit) } },
-            [::fret_data::ValueStep::Index(2) | ::fret_data::ValueStep::Field("note"), steps @ ..] => { let token=token.descend(::fret_data::PathStep::Index(2))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_10(value).ok_or_else(invalid_write)?,token); Self::Note(edit) } },
-            [::fret_data::ValueStep::Index(3) | ::fret_data::ValueStep::Field("aliases"), steps @ ..] => { let token=token.descend(::fret_data::PathStep::Index(3))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_22(value).ok_or_else(invalid_write)?,token); Self::Aliases(edit) } },
+            [] => Self::Replace(PendingEdit::new(value, token, path, fret_decode_21::<false>)),
+            [::fret_data::ValueStep::Index(0) | ::fret_data::ValueStep::Field("sequence"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(0))?; { if !steps.is_empty() {return Err(invalid_write())}; let edit=FieldEdit::new(fret_decode_8(value).ok_or_else(invalid_write)?,token,path); Self::Sequence(edit) } },
+            [::fret_data::ValueStep::Index(1) | ::fret_data::ValueStep::Field("status"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(1))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=PendingEdit::new(value,token,path,fret_decode_7::<false>); Self::Status(edit) } },
+            [::fret_data::ValueStep::Index(2) | ::fret_data::ValueStep::Field("note"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(2))?; { if !steps.is_empty() {return Err(invalid_write())}; let edit=FieldEdit::new(fret_decode_10(value).ok_or_else(invalid_write)?,token,path); Self::Note(edit) } },
+            [::fret_data::ValueStep::Index(3) | ::fret_data::ValueStep::Field("aliases"), steps @ ..] => { let path=path.descend(::fret_data::PathStep::Index(3))?; { if !steps.is_empty() {return Err(invalid_write())} let edit=PendingEdit::new(value,token,path,fret_decode_22); Self::Aliases(edit) } },
             _ => return Err(invalid_write()),
+        })
+    }
+    fn token_at(self, depth: usize) -> ::fret_data::SettleToken<'s> {
+        match self {
+            Self::Replace(edit) => edit.field.at(depth).into_parts().1,
+            Self::Sequence(edit) => {edit.at(depth+1).into_parts().1},
+            Self::Status(edit) => {edit.field.at(depth+1).into_parts().1},
+            Self::Note(edit) => {edit.at(depth+1).into_parts().1},
+            Self::Aliases(edit) => {edit.field.at(depth+1).into_parts().1},
+        }
+    }
+    fn apply_at(self, staged: &mut Report, depth: usize) -> Result<::fret_data::SettleToken<'s>, ::fret_data::WriteRejection> {
+        Ok(match self {
+            Self::Replace(edit) => edit.apply_at(staged, depth)?,
+            Self::Sequence(edit) => {let field=&mut staged.sequence; let (proposed,token)=edit.at(depth+1).into_parts(); *field=proposed; token },
+            Self::Status(edit) => {let field=&mut staged.status; edit.apply_at(field,depth+1)? },
+            Self::Note(edit) => {let field=&mut staged.note; let (proposed,token)=edit.at(depth+1).into_parts(); *field=proposed; token },
+            Self::Aliases(edit) => {let field=&mut staged.aliases; edit.apply_at(field,depth+1)? },
         })
     }
 }
 impl<'s> ::fret_data::WriteLens<'s> for ReportWrite<'s> {
     type Target=Report;
-    fn into_token(self) -> ::fret_data::SettleToken<'s> {
-        match self {
-            Self::Replace(edit) => edit.into_parts().1,
-            Self::Sequence(edit) => edit.into_parts().1,
-            Self::Status(edit) => edit.into_parts().1,
-            Self::Note(edit) => edit.into_parts().1,
-            Self::Aliases(edit) => edit.into_parts().1,
-        }
-    }
+    fn into_token(self) -> ::fret_data::SettleToken<'s> { self.token_at(0) }
     fn apply_and_extract(self, staged: &mut Self::Target) -> Result<(::fret_data::SettleToken<'s>, ::fret_data::ExtractLeaf<Self::Target>), ::fret_data::WriteRejection> {
-        let token=match self {
-            Self::Replace(edit) => {let (value,token)=edit.into_parts(); *staged=value; token},
-            Self::Sequence(edit) => {let field=&mut staged.sequence; let (proposed,token)=edit.into_parts(); *field=proposed; token },
-            Self::Status(edit) => {let field=&mut staged.status; let (proposed,token)=edit.into_parts(); *field=proposed; token },
-            Self::Note(edit) => {let field=&mut staged.note; let (proposed,token)=edit.into_parts(); *field=proposed; token },
-            Self::Aliases(edit) => {let field=&mut staged.aliases; let (proposed,token)=edit.into_parts(); *field=proposed; token },
-        };
+        let token=self.apply_at(staged,0)?;
         Ok((token, |staged, steps| {
             let root=staged.clone().into_ui_value()?;
             let mut value=&root;
@@ -1771,6 +1881,7 @@ pub enum WriteIntent<'s> {
 #[derive(Debug, Clone)]
 struct MountedPaths {
     id: ::fret_data::MountId,
+    entry: ::core::option::Option<::std::string::String>,
     ports: ::std::vec::Vec<(::fret_data::PathId, u16)>,
     lenses: ::std::collections::HashMap<::fret_data::PathId, (::fret_data::PathId, ::fret_data::StackPath)>,
 }
@@ -1786,11 +1897,12 @@ impl Bindings {
     pub fn bind_mount(mount: &dyn ::fret_data::HostBindableMount, tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore) -> Result<Self, SchemaMismatch> {
         Self::verify_mount(mount)?;
         let mut result = Self::intern(store);
+        let entry = mount.mounted_entry_name().map(str::to_owned);
         let ports: ::std::vec::Vec<_> = ENTRY_PORTS.iter().filter(|port| port.inout).filter_map(|port| {
             mount.claim_entry_port(tree, store, port.id).map(|path| (path, port.id))
         }).collect();
         let lenses = store.write_lenses().filter(|(_,base,_)| mount.owns_extern(tree,store,*base) || ports.iter().any(|(p,_)|p==base)).map(|(path,base,steps)|(path,(base,steps))).collect();
-        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), ports, lenses});
+        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports, lenses});
         Ok(result)
     }
 
@@ -1837,6 +1949,10 @@ impl Bindings {
         let UiAction::SetPath {path, phase, seat, tx, mode, channel, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
         let mounted = self.mounted.as_ref();
+        let entry = mounted.and_then(|m| m.entry.as_deref());
+        if entry.zip(backend.mounted_entry_name()).is_some_and(|(expected, actual)| expected != actual) {
+            return Dispatch::UnmatchedMount;
+        }
         let (root, projection) = mounted.and_then(|m|m.lenses.get(path)).copied().unwrap_or((*path, StackPath::default()));
         let steps = if projection.full_steps().is_empty() {steps} else {projection.full_steps()};
         let port = mounted.and_then(|m|m.ports.iter().find(|(p,_)|*p==root).map(|(_,id)|(&m.id,*id)));
@@ -1847,7 +1963,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_1(value).ok_or_else(invalid_write)?,token); WriteIntent::HudAlpha(edit) };
+                let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_1(value).ok_or_else(invalid_write)?,token); WriteIntent::HudAlpha(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
@@ -1855,7 +1971,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_3(value).ok_or_else(invalid_write)?,token); WriteIntent::HudOptionalAlpha(edit) };
+                let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_3(value).ok_or_else(invalid_write)?,token); WriteIntent::HudOptionalAlpha(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
@@ -1863,7 +1979,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_6(value).ok_or_else(invalid_write)?,token); WriteIntent::HudOptionalScale(edit) };
+                let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_6(value).ok_or_else(invalid_write)?,token); WriteIntent::HudOptionalScale(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
@@ -1871,7 +1987,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { let edit=PlayerStatsWrite::decode(token,value,steps)?; WriteIntent::HudPlayer(edit) };
+                let intent = { let path=::fret_data::StackPath::default();let edit=PlayerStatsWrite::decode(token,path,value,steps)?; WriteIntent::HudPlayer(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
@@ -1879,7 +1995,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_19(value).ok_or_else(invalid_write)?,token); WriteIntent::HudScale(edit) };
+                let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_19(value).ok_or_else(invalid_write)?,token); WriteIntent::HudScale(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
@@ -1887,7 +2003,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_20(value).ok_or_else(invalid_write)?,token); WriteIntent::HudWidth(edit) };
+                let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_20(value).ok_or_else(invalid_write)?,token); WriteIntent::HudWidth(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }
@@ -1895,7 +2011,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { let edit=ReportWrite::decode(token,value,steps)?; WriteIntent::Report(edit) };
+                let intent = { let path=::fret_data::StackPath::default();let edit=ReportWrite::decode(token,path,value,steps)?; WriteIntent::Report(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }

@@ -10,6 +10,7 @@ mod generate;
 mod navigation;
 mod push_constants;
 pub mod readme;
+mod showcase;
 #[path = "../support/mod.rs"]
 mod support;
 mod symbol_index;

@@ -347,12 +347,22 @@ fn groups(
     options: &Options,
 ) -> Result<BTreeMap<String, Group>, Error> {
     let mut groups = BTreeMap::<String, Group>::new();
+    let mut modules = BTreeMap::new();
+    let mut variants = BTreeMap::new();
     for (name, action) in paths
         .iter()
         .map(|p| (&p.name, None))
         .chain(actions.iter().map(|a| (&a.name, Some(a))))
     {
         let Some(member) = blueprint.host_bus_member(action.is_some(), &name.source) else {
+            if let Some(action) = action {
+                unique(
+                    &mut variants,
+                    "action variant",
+                    &name.source,
+                    &action.variant,
+                )?;
+            }
             continue;
         };
         let mut module = String::new();
@@ -363,10 +373,21 @@ fn groups(
             module.push(ch.to_ascii_lowercase());
         }
         let module = default_identifier(&module, options.edition);
+        if modules.get(&module).map(String::as_str) != Some(member.bus()) {
+            unique(&mut modules, "bus module", member.bus(), &module)?;
+        }
         let group = groups.entry(module).or_default();
         group.variant = type_identifier(member.bus());
         let ident = default_identifier(member.member(), options.edition);
         if let Some(action) = action {
+            if group.actions.is_empty() {
+                unique(
+                    &mut variants,
+                    "action variant",
+                    member.bus(),
+                    &group.variant,
+                )?;
+            }
             let mut local = action.clone();
             local.name.ident = ident;
             local.variant = type_identifier(&local.name.ident);

@@ -66,21 +66,21 @@ struct FieldCodec {
     decode: TokenStream,
 }
 
-fn field(ty: &Type, data: &syn::Path) -> Result<FieldCodec> {
+fn field(ty: &Type, data: &syn::Path, checks: &mut TokenStream) -> Result<FieldCodec> {
     let unsupported = || Error::new_spanned(ty, "expected a Fret scalar, Option<T> or Vec<T>");
     let Type::Path(path) = ty else {
         return Err(unsupported());
     };
     let segment = path.path.segments.last().ok_or_else(unsupported)?;
     let name = segment.ident.to_string();
-    let id = match name.as_str() {
-        "bool" => 0,
-        "i32" | "i64" | "u32" => 1,
-        "u64" => 2,
-        "f32" | "f64" => 3,
-        "Length" => 6,
-        "Color" => 9,
-        "String" | "SmolStr" => 11,
+    let (id, kind) = match name.as_str() {
+        "bool" => (0, quote!(Bool)),
+        "i32" | "i64" | "u32" => (1, quote!(I64)),
+        "u64" => (2, quote!(U64)),
+        "f32" | "f64" => (3, quote!(F64)),
+        "Length" => (6, quote!(Length)),
+        "Color" => (9, quote!(Color)),
+        "String" | "SmolStr" => (11, quote!(Str)),
         "Arc" | "Vec" | "Option" => {
             let PathArguments::AngleBracketed(args) = &segment.arguments else {
                 return Err(unsupported());
@@ -92,13 +92,20 @@ fn field(ty: &Type, data: &syn::Path) -> Result<FieldCodec> {
                 if !matches!(inner, Type::Path(t) if t.path.is_ident("str")) {
                     return Err(unsupported());
                 }
-                11
+                (11, quote!(Str))
             } else {
                 let FieldCodec {
                     shape,
                     encode,
                     decode,
-                } = field(inner, data)?;
+                } = field(inner, data, checks)?;
+                // Containers have structural codecs, not blanket UiValueCodec impls.
+                let expected = if name == "Vec" {
+                    quote!(::std::vec::Vec<#inner>)
+                } else {
+                    quote!(::core::option::Option<#inner>)
+                };
+                checks.extend(quote!(let _: fn(#ty) -> #expected = |value| value;));
                 return Ok(if name == "Vec" {
                     FieldCodec {
                         shape: Shape::Node(3, String::new(), vec![(String::new(), Some(shape))]),
@@ -119,6 +126,16 @@ fn field(ty: &Type, data: &syn::Path) -> Result<FieldCodec> {
         }
         _ => return Err(unsupported()),
     };
+    checks.extend(quote! {
+        ::core::assert!(::core::matches!(<#ty as #data::UiValueCodec>::KIND, #data::ValueKind::#kind), "Fret field codec kind mismatch");
+    });
+    if id == 6 {
+        return Ok(FieldCodec {
+            shape: Shape::Scalar(id),
+            encode: quote!(#data::validate_abi_length(value).then_some(#data::UiValue::Length(value))?),
+            decode: quote!({ let value = <#ty as #data::UiValueCodec>::decode(value)?; #data::validate_abi_length(value).then_some(value)? }),
+        });
+    }
     Ok(FieldCodec {
         shape: Shape::Scalar(id),
         encode: quote!(<#ty as #data::UiValueCodec>::encode(value)?),
@@ -151,6 +168,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             "UiCodec requires a concrete type",
         ));
     }
+    let mut checks = TokenStream::new();
     let mut members = Vec::new();
     let mut arms = Vec::new();
     let mut cases = Vec::new();
@@ -185,7 +203,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 shape,
                 encode,
                 decode,
-            } = field(&f.ty, &data)?;
+            } = field(&f.ty, &data, &mut checks)?;
             let var = format_ident!("field_{i}");
             let key = f.ident.as_ref().map(|ident| quote!(#ident:));
             shapes.push((
@@ -272,6 +290,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         cases.remove(0)
     };
     Ok(quote! {
+        const _: () = { #checks };
         impl #name { pub const TYPE_LAYOUT_HASH: u64 = #hash; }
         impl #data::UiCodecLayout for #name {
             const TYPE_LAYOUT_HASH: u64 = #hash;

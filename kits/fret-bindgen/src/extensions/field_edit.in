@@ -1,0 +1,80 @@
+
+/// A record leaf whose staging boundary is chosen by the consuming lens.
+#[derive(Debug)]
+pub struct FieldEdit<'s, P, C = P> {
+    edit: ::fret_data::Edit<'s, P, C>,
+    path: ::fret_data::StackPath,
+}
+
+#[allow(dead_code)]
+impl<'s, P, C> FieldEdit<'s, P, C> {
+    fn new(value: P, token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath) -> Self {
+        Self { edit: ::fret_data::Edit::new(value, token), path }
+    }
+
+    // The path was checked on descent. Count only edges traversed by this
+    // settlement, so a child staged directly retains its full parent prefix.
+    fn at(self, depth: usize) -> ::fret_data::Edit<'s, P, C> {
+        let (proposal, mut token) = self.edit.into_parts();
+        let steps = self.path.full_steps();
+        let (prefix, leaf) = steps.split_at(steps.len() - depth);
+        for step in prefix { token = token.descend(*step).expect("validated record path"); }
+        token = token.at_subtree();
+        for step in leaf { token = token.descend(*step).expect("validated record path"); }
+        ::fret_data::Edit::new(proposal, token)
+    }
+
+    pub fn into_edit(self) -> ::fret_data::Edit<'s, P, C> { self.at(0) }
+    pub fn proposed(&self) -> &P { self.edit.proposed() }
+    pub fn copied(&self) -> P where P: ::core::marker::Copy { self.edit.copied() }
+    pub fn context(&self) -> ::fret_data::WriteContext<'s> { self.edit.context() }
+    pub fn into_parts(self) -> (P, ::fret_data::SettleToken<'s>) { self.into_edit().into_parts() }
+    pub fn commit(self, value: impl ::fret_data::IntoCanonical<C>) -> ::fret_data::Settled<'s> { self.into_edit().commit(value) }
+    pub fn preview(self, value: impl ::fret_data::IntoCanonical<C>) -> ::fret_data::Settled<'s> { self.into_edit().preview(value) }
+    pub fn restore(self, value: impl ::fret_data::IntoCanonical<C>) -> ::fret_data::Settled<'s> { self.into_edit().restore(value) }
+    pub fn reject(self, error: ::fret_data::WriteRejection) -> ::fret_data::Settled<'s> { self.edit.reject(error) }
+    pub fn defer_until_commit(self) -> ::fret_data::Settled<'s> { self.edit.defer_until_commit() }
+    pub fn cancel_unchanged(self) -> ::fret_data::Settled<'s> { self.edit.cancel_unchanged() }
+    pub fn commit_only(self, apply: impl FnOnce(P) -> Result<C, ::fret_data::WriteRejection>) -> ::fret_data::Settled<'s>
+    where C: ::fret_data::IntoCanonical<C> { self.into_edit().commit_only(apply) }
+}
+
+/// A borrowed record or collection. Decoding runs only when the proposal is applied.
+#[derive(Debug)]
+pub struct PendingEdit<'s, T> {
+    field: FieldEdit<'s, &'s ::fret_data::UiValue, T>,
+    decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
+}
+
+#[allow(dead_code)]
+impl<'s, T> PendingEdit<'s, T> {
+    fn new(value: &'s ::fret_data::UiValue, token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath,
+        decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
+    ) -> Self {
+        Self { field: FieldEdit::new(value, token, path), decode }
+    }
+
+    fn apply_at(self, target: &mut T, depth: usize) -> Result<::fret_data::SettleToken<'s>, ::fret_data::WriteRejection> {
+        let (raw, token) = self.field.at(depth).into_parts();
+        let ::core::option::Option::Some(value) = (self.decode)(raw) else {
+            let reason = invalid_write();
+            let _settled = token.reject(reason.clone());
+            return Err(reason);
+        };
+        *target = value;
+        Ok(token)
+    }
+
+    pub fn context(&self) -> ::fret_data::WriteContext<'s> { self.field.context() }
+    pub fn reject(self, error: ::fret_data::WriteRejection) -> ::fret_data::Settled<'s> { self.field.reject(error) }
+    pub fn defer_until_commit(self) -> ::fret_data::Settled<'s> { self.field.defer_until_commit() }
+    pub fn cancel_unchanged(self) -> ::fret_data::Settled<'s> { self.field.cancel_unchanged() }
+    pub fn commit_only(self, apply: impl FnOnce(T) -> Result<T, ::fret_data::WriteRejection>) -> ::fret_data::Settled<'s>
+    where T: ::fret_data::IntoCanonical<T> {
+        let (raw, token) = self.field.into_parts();
+        token.decode_on_commit(
+            || apply((self.decode)(raw).ok_or_else(invalid_write)?),
+            |value, token| token.commit_raw(::fret_data::IntoCanonical::into_canonical(&value)),
+        )
+    }
+}

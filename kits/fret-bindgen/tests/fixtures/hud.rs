@@ -5,13 +5,13 @@ pub mod bindings {
     fn fret_encode_0<const WIRE: ::core::primitive::bool>(value: ::fret_core::layout::Length) -> ::core::option::Option<::fret_data::UiValue> {
         let stored = ::fret_data::UiValue::Length(value);
         let value = &stored;
-        ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)?;
+        ::fret_data::ActionWireEnvelope::decode_length_payload(value, false).filter(|length| ::fret_data::validate_abi_length(*length))?;
         if WIRE { ::fret_data::ActionWireEnvelope::encode_payload_with_codec("length-text", stored) } else { ::core::option::Option::Some(stored) }
     }
 
     #[allow(dead_code)]
     fn fret_decode_0<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiValue) -> ::core::option::Option<::fret_core::layout::Length> {
-        ::fret_data::ActionWireEnvelope::decode_length_payload(value, false)
+        ::fret_data::ActionWireEnvelope::decode_length_payload(value, false).filter(|length| ::fret_data::validate_abi_length(*length))
     }
 
     #[allow(dead_code)]
@@ -303,6 +303,30 @@ pub mod bindings {
         }
     }
 
+    #[inline(never)]
+    fn publish(
+        store: &mut ::fret_data::DataStore,
+        key: ::fret_data::PathId,
+        path: &::core::primitive::str,
+        privacy: ::fret_data::PathPrivacy,
+        value: ::fret_data::UiValue,
+    ) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
+        let rejected = ViewModelSyncError::Rejected(key);
+        if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
+            || store.privacy(key) != ::core::option::Option::Some(privacy) {
+            return ::core::result::Result::Err(rejected);
+        }
+        // A newly interned slot reads as null even when its contract disallows null.
+        if ::core::matches!(value, ::fret_data::UiValue::Null) {
+            store.try_key::<()>(path).map_err(|_| rejected)?;
+        }
+        let changed = store.set(key, ::core::clone::Clone::clone(&value));
+        if !changed && store.get(key) != ::core::option::Option::Some(&value) {
+            return ::core::result::Result::Err(rejected);
+        }
+        ::core::result::Result::Ok(changed)
+    }
+
     #[allow(deprecated)]
     #[derive(::core::fmt::Debug, ::core::default::Default)]
     struct ViewModelState {
@@ -487,57 +511,65 @@ pub mod bindings {
                     let changed = match word * 64 + bit {
                         0 => {
                             let key = self.key_0.id();
-                            let value = self.pending.card_tint.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "card.tint", ::fret_data::PathPrivacy::Public, value, <::fret_render::Color as ::fret_data::UiValueCodec>::encode)?;
+                            let value = self.pending.card_tint.as_ref().cloned().expect("dirty view model field");
+                            let encoded = <::fret_render::Color as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "card.tint", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.card_tint = self.pending.card_tint.take();
                             changed
                         }
                         1 => {
                             let key = self.key_1;
-                            let value = self.pending.card_width.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "card.width", ::fret_data::PathPrivacy::Public, value, fret_encode_1)?;
+                            let value = self.pending.card_width.as_ref().cloned().expect("dirty view model field");
+                            let encoded = fret_encode_1(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "card.width", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.card_width = self.pending.card_width.take();
                             changed
                         }
                         2 => {
                             let key = self.key_2.id();
-                            let value = self.pending.hud_zoom.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "hud.zoom", ::fret_data::PathPrivacy::Public, value, <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::encode)?;
+                            let value = self.pending.hud_zoom.as_ref().cloned().expect("dirty view model field");
+                            let encoded = <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "hud.zoom", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.hud_zoom = self.pending.hud_zoom.take();
                             changed
                         }
                         3 => {
                             let key = self.key_3.id();
-                            let value = self.pending.player_health.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "player.health", ::fret_data::PathPrivacy::Public, value, <::core::primitive::f64 as ::fret_data::UiValueCodec>::encode)?;
+                            let value = self.pending.player_health.as_ref().cloned().expect("dirty view model field");
+                            let encoded = <::core::primitive::f64 as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "player.health", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.player_health = self.pending.player_health.take();
                             changed
                         }
                         4 => {
                             let key = self.key_4.id();
-                            let value = self.pending.player_level.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "player.level", ::fret_data::PathPrivacy::Public, value, <crate :: Level as ::fret_data::UiValueCodec>::encode)?;
+                            let value = self.pending.player_level.as_ref().cloned().expect("dirty view model field");
+                            let encoded = <crate :: Level as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "player.level", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.player_level = self.pending.player_level.take();
                             changed
                         }
                         5 => {
                             let key = self.key_5.id();
-                            let value = self.pending.player_name.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "player.name", ::fret_data::PathPrivacy::Public, value, <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::encode)?;
+                            let value = self.pending.player_name.as_ref().cloned().expect("dirty view model field");
+                            let encoded = <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "player.name", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.player_name = self.pending.player_name.take();
                             changed
                         }
                         6 => {
                             let key = self.key_6.id();
-                            let value = self.pending.player_score.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "player.score", ::fret_data::PathPrivacy::Public, value, <:: core :: primitive :: i32 as ::fret_data::UiValueCodec>::encode)?;
+                            let value = self.pending.player_score.as_ref().cloned().expect("dirty view model field");
+                            let encoded = <:: core :: primitive :: i32 as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "player.score", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.player_score = self.pending.player_score.take();
                             changed
                         }
                         7 => {
                             let key = self.key_7.id();
-                            let value = self.pending.ready.as_ref().expect("dirty view model field");
-                            let changed = Self::publish(store, key, "ready", ::fret_data::PathPrivacy::Public, value, <::core::primitive::bool as ::fret_data::UiValueCodec>::encode)?;
+                            let value = self.pending.ready.as_ref().cloned().expect("dirty view model field");
+                            let encoded = <::core::primitive::bool as ::fret_data::UiValueCodec>::encode(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                            let changed = publish(store, key, "ready", ::fret_data::PathPrivacy::Public, encoded)?;
                             self.state.ready = self.pending.ready.take();
                             changed
                         }
@@ -548,31 +580,6 @@ pub mod bindings {
                 }
             }
             ::core::result::Result::Ok(changed_count)
-        }
-
-        fn publish<T: ::core::clone::Clone>(
-            store: &mut ::fret_data::DataStore,
-            key: ::fret_data::PathId,
-            path: &::core::primitive::str,
-            privacy: ::fret_data::PathPrivacy,
-            value: &T,
-            encode: impl ::core::ops::FnOnce(T) -> ::core::option::Option<::fret_data::UiValue>,
-        ) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
-            let rejected = ViewModelSyncError::Rejected(key);
-            if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
-                || store.privacy(key) != ::core::option::Option::Some(privacy) {
-                return ::core::result::Result::Err(rejected);
-            }
-            let value = encode(::core::clone::Clone::clone(value)).ok_or(rejected)?;
-            // A newly interned slot reads as null even when its contract disallows null.
-            if ::core::matches!(value, ::fret_data::UiValue::Null) {
-                store.try_key::<()>(path).map_err(|_| rejected)?;
-            }
-            let changed = store.set(key, ::core::clone::Clone::clone(&value));
-            if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-                return ::core::result::Result::Err(rejected);
-            }
-            ::core::result::Result::Ok(changed)
         }
     }
 
@@ -666,6 +673,21 @@ pub mod bindings {
             ::core::option::Option::None
         }
     }
+
+    #[allow(dead_code)]
+    impl Bindings {
+        pub fn settle_published_write(&self, backend: &mut impl ::fret_data::SettleBackend, published: &::fret_data::frame::PublishedAction,
+            handler: impl for<'s> FnOnce(::fret_data::WriteContext<'s>, WriteIntent<'s>) -> Result<::fret_data::Settled<'s>, ::fret_data::WriteRejection>,
+        ) -> ::fret_data::SettleDispatch {
+            let ::core::option::Option::Some(action) = backend.resolve_published_write(published) else {
+                return match published.action {
+                    ::fret_data::UiAction::SetPath { .. } => ::fret_data::SettleDispatch::UnmatchedMount,
+                    _ => ::fret_data::SettleDispatch::NotWrite,
+                };
+            };
+            self.settle_write(backend, &action, handler)
+        }
+    }
     #[allow(dead_code)]
     #[derive(Debug)]
     pub enum WriteIntent<'s> {
@@ -679,6 +701,7 @@ pub mod bindings {
     #[derive(Debug, Clone)]
     struct MountedPaths {
         id: ::fret_data::MountId,
+        entry: ::core::option::Option<::std::string::String>,
         ports: ::std::vec::Vec<(::fret_data::PathId, u16)>,
         lenses: ::std::collections::HashMap<::fret_data::PathId, (::fret_data::PathId, ::fret_data::StackPath)>,
     }
@@ -694,11 +717,12 @@ pub mod bindings {
         pub fn bind_mount(mount: &dyn ::fret_data::HostBindableMount, tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore) -> Result<Self, SchemaMismatch> {
             Self::verify_mount(mount)?;
             let mut result = Self::intern(store);
+            let entry = mount.mounted_entry_name().map(str::to_owned);
             let ports: ::std::vec::Vec<_> = ENTRY_PORTS.iter().filter(|port| port.inout).filter_map(|port| {
                 mount.claim_entry_port(tree, store, port.id).map(|path| (path, port.id))
             }).collect();
             let lenses = store.write_lenses().filter(|(_,base,_)| mount.owns_extern(tree,store,*base) || ports.iter().any(|(p,_)|p==base)).map(|(path,base,steps)|(path,(base,steps))).collect();
-            result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), ports, lenses});
+            result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports, lenses});
             Ok(result)
         }
 
@@ -745,6 +769,10 @@ pub mod bindings {
             let UiAction::SetPath {path, phase, seat, tx, mode, channel, ..} = action else {return Dispatch::NotWrite};
             if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
             let mounted = self.mounted.as_ref();
+            let entry = mounted.and_then(|m| m.entry.as_deref());
+            if entry.zip(backend.mounted_entry_name()).is_some_and(|(expected, actual)| expected != actual) {
+                return Dispatch::UnmatchedMount;
+            }
             let (root, projection) = mounted.and_then(|m|m.lenses.get(path)).copied().unwrap_or((*path, StackPath::default()));
             let steps = if projection.full_steps().is_empty() {steps} else {projection.full_steps()};
             let port = mounted.and_then(|m|m.ports.iter().find(|(p,_)|*p==root).map(|(_,id)|(&m.id,*id)));
@@ -755,7 +783,7 @@ pub mod bindings {
                     let value = proposal()?;
                     let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                    let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_2::<false>(value).ok_or_else(invalid_write)?,token); WriteIntent::CardTint(edit) };
+                    let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_2::<false>(value).ok_or_else(invalid_write)?,token); WriteIntent::CardTint(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
@@ -763,7 +791,7 @@ pub mod bindings {
                     let value = proposal()?;
                     let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                    let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_1(value).ok_or_else(invalid_write)?,token); WriteIntent::CardWidth(edit) };
+                    let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_1(value).ok_or_else(invalid_write)?,token); WriteIntent::CardWidth(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
@@ -771,7 +799,7 @@ pub mod bindings {
                     let value = proposal()?;
                     let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                    let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_3(value).ok_or_else(invalid_write)?,token); WriteIntent::HudZoom(edit) };
+                    let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_3(value).ok_or_else(invalid_write)?,token); WriteIntent::HudZoom(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
@@ -779,7 +807,7 @@ pub mod bindings {
                     let value = proposal()?;
                     let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                    let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_4(value).ok_or_else(invalid_write)?,token); WriteIntent::PlayerLevel(edit) };
+                    let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_4(value).ok_or_else(invalid_write)?,token); WriteIntent::PlayerLevel(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
@@ -787,7 +815,7 @@ pub mod bindings {
                     let value = proposal()?;
                     let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                    let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_5(value).ok_or_else(invalid_write)?,token); WriteIntent::PlayerScore(edit) };
+                    let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_5(value).ok_or_else(invalid_write)?,token); WriteIntent::PlayerScore(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }
@@ -795,7 +823,7 @@ pub mod bindings {
                     let value = proposal()?;
                     let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                     let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                    let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_6(value).ok_or_else(invalid_write)?,token); WriteIntent::Ready(edit) };
+                    let intent = { if !steps.is_empty() {return Err(invalid_write())}; let edit=::fret_data::Edit::new(fret_decode_6(value).ok_or_else(invalid_write)?,token); WriteIntent::Ready(edit) };
                     let _settled = handler(ctx,intent)?;
                     return Ok(Dispatch::Handled);
                 }

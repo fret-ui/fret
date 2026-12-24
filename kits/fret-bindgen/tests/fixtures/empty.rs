@@ -145,6 +145,21 @@ impl Actions {
         ::core::option::Option::None
     }
 }
+
+#[allow(dead_code)]
+impl Bindings {
+    pub fn settle_published_write(&self, backend: &mut impl ::fret_data::SettleBackend, published: &::fret_data::frame::PublishedAction,
+        handler: impl for<'s> FnOnce(::fret_data::WriteContext<'s>, WriteIntent<'s>) -> Result<::fret_data::Settled<'s>, ::fret_data::WriteRejection>,
+    ) -> ::fret_data::SettleDispatch {
+        let ::core::option::Option::Some(action) = backend.resolve_published_write(published) else {
+            return match published.action {
+                ::fret_data::UiAction::SetPath { .. } => ::fret_data::SettleDispatch::UnmatchedMount,
+                _ => ::fret_data::SettleDispatch::NotWrite,
+            };
+        };
+        self.settle_write(backend, &action, handler)
+    }
+}
 #[allow(dead_code)]
 #[derive(Debug)]
 pub enum WriteIntent<'s> {

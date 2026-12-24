@@ -1,12 +1,12 @@
 use fret_data::{UiValue, UiValueCodec, parse_blueprint, runtime::FretBundle};
 use fret_derive::UiCodec;
-#[derive(Debug, PartialEq, UiCodec)]
+#[derive(Clone, Debug, PartialEq, UiCodec)]
 struct Row {
     count: i64,
     labels: Vec<Option<String>>,
     more: Vec<Option<String>>,
 }
-#[derive(Debug, PartialEq, UiCodec)]
+#[derive(Clone, Debug, PartialEq, UiCodec)]
 enum Status {
     Empty,
     Number(u64),
@@ -67,18 +67,33 @@ export component App() { row }
         labels: vec![None, Some("abc".into())],
         more: vec![],
     };
-    let raw = row.encode().unwrap();
-    assert_eq!(Row::decode(&raw).unwrap().encode(), Some(raw));
-    for status in [
-        Status::Empty,
-        Status::Number(u64::MAX),
-        Status::Detail {
-            reason: "ok".into(),
-            retry: false,
-        },
+    let list = |items: Vec<UiValue>| UiValue::List(items.into());
+    let raw = list(vec![
+        UiValue::I64(i64::MIN),
+        list(vec![UiValue::Null, UiValue::from("abc")]),
+        list(vec![]),
+    ]);
+    assert_eq!(row.clone().encode(), Some(raw.clone()));
+    assert_eq!(Row::decode(&raw), Some(row));
+    for (status, raw) in [
+        (Status::Empty, UiValue::U64(0)),
+        (
+            Status::Number(u64::MAX),
+            list(vec![UiValue::U64(1), UiValue::U64(u64::MAX)]),
+        ),
+        (
+            Status::Detail {
+                reason: "ok".into(),
+                retry: false,
+            },
+            list(vec![
+                UiValue::U64(2),
+                list(vec![UiValue::from("ok"), UiValue::Bool(false)]),
+            ]),
+        ),
     ] {
-        let raw = status.encode().unwrap();
-        assert_eq!(Status::decode(&raw).unwrap().encode(), Some(raw));
+        assert_eq!(status.clone().encode(), Some(raw.clone()));
+        assert_eq!(Status::decode(&raw), Some(status));
     }
     assert_eq!(Status::decode(&UiValue::U64(2)), None);
     assert_eq!(Row::decode(&UiValue::Null), None);

@@ -1,0 +1,6 @@
+@fret(1)
+export struct Node { label: String, tags: List<String>, children: List<Node> }
+export struct Domain { width: Length, lengths: List<Length?> }
+extern root: Node
+extern domain: Domain
+export component Main() { row }

@@ -184,8 +184,9 @@ impl ViewModel {{
                 out,
                 r#"                    {index} => {{
                         let key = {key};
-                        let value = self.pending.{name}.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, {base:?}, ::fret_data::PathPrivacy::{privacy}, value, {encode})?;
+                        let value = self.pending.{name}.as_ref().cloned().expect("dirty view model field");
+                        let encoded = {encode}(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, {base:?}, ::fret_data::PathPrivacy::{privacy}, encoded)?;
                         self.state.{name} = self.pending.{name}.take();
                         changed
                     }}"#,
@@ -199,7 +200,7 @@ impl ViewModel {{
             "        changed_count += self.{bus}.sync_to_store(store)?;"
         );
     }
-    out.push_str(SYNC_PUBLISH);
+    out.push_str("        ::core::result::Result::Ok(changed_count)\n    }\n}\n");
 }
 
 const SYNC_ERROR: &str = r#"
@@ -241,32 +242,28 @@ const SYNC_END: &str = r#"                    _ => ::core::unreachable!("dirty v
             }
         }
 "#;
-const SYNC_PUBLISH: &str = r#"        ::core::result::Result::Ok(changed_count)
+pub(super) const PUBLISH: &str = r#"
+#[inline(never)]
+fn publish(
+    store: &mut ::fret_data::DataStore,
+    key: ::fret_data::PathId,
+    path: &::core::primitive::str,
+    privacy: ::fret_data::PathPrivacy,
+    value: ::fret_data::UiValue,
+) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
+    let rejected = ViewModelSyncError::Rejected(key);
+    if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
+        || store.privacy(key) != ::core::option::Option::Some(privacy) {
+        return ::core::result::Result::Err(rejected);
     }
-
-    fn publish<T: ::core::clone::Clone>(
-        store: &mut ::fret_data::DataStore,
-        key: ::fret_data::PathId,
-        path: &::core::primitive::str,
-        privacy: ::fret_data::PathPrivacy,
-        value: &T,
-        encode: impl ::core::ops::FnOnce(T) -> ::core::option::Option<::fret_data::UiValue>,
-    ) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
-        let rejected = ViewModelSyncError::Rejected(key);
-        if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
-            || store.privacy(key) != ::core::option::Option::Some(privacy) {
-            return ::core::result::Result::Err(rejected);
-        }
-        let value = encode(::core::clone::Clone::clone(value)).ok_or(rejected)?;
-        // A newly interned slot reads as null even when its contract disallows null.
-        if ::core::matches!(value, ::fret_data::UiValue::Null) {
-            store.try_key::<()>(path).map_err(|_| rejected)?;
-        }
-        let changed = store.set(key, ::core::clone::Clone::clone(&value));
-        if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-            return ::core::result::Result::Err(rejected);
-        }
-        ::core::result::Result::Ok(changed)
+    // A newly interned slot reads as null even when its contract disallows null.
+    if ::core::matches!(value, ::fret_data::UiValue::Null) {
+        store.try_key::<()>(path).map_err(|_| rejected)?;
     }
+    let changed = store.set(key, ::core::clone::Clone::clone(&value));
+    if !changed && store.get(key) != ::core::option::Option::Some(&value) {
+        return ::core::result::Result::Err(rejected);
+    }
+    ::core::result::Result::Ok(changed)
 }
 "#;

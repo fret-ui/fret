@@ -1,6 +1,7 @@
 #[derive(Debug, Clone)]
 struct MountedPaths {
     id: ::fret_data::MountId,
+    entry: ::core::option::Option<::std::string::String>,
     ports: ::std::vec::Vec<(::fret_data::PathId, u16)>,
     lenses: ::std::collections::HashMap<::fret_data::PathId, (::fret_data::PathId, ::fret_data::StackPath)>,
 }
@@ -16,11 +17,12 @@ impl Bindings {
     pub fn bind_mount(mount: &dyn ::fret_data::HostBindableMount, tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore) -> Result<Self, SchemaMismatch> {
         Self::verify_mount(mount)?;
         let mut result = Self::intern(store);
+        let entry = mount.mounted_entry_name().map(str::to_owned);
         let ports: ::std::vec::Vec<_> = ENTRY_PORTS.iter().filter(|port| port.inout).filter_map(|port| {
             mount.claim_entry_port(tree, store, port.id).map(|path| (path, port.id))
         }).collect();
         let lenses = store.write_lenses().filter(|(_,base,_)| mount.owns_extern(tree,store,*base) || ports.iter().any(|(p,_)|p==base)).map(|(path,base,steps)|(path,(base,steps))).collect();
-        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), ports, lenses});
+        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports, lenses});
         Ok(result)
     }
 
@@ -67,6 +69,10 @@ impl Bindings {
         let UiAction::SetPath {path, phase, seat, tx, mode, channel, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
         let mounted = self.mounted.as_ref();
+        let entry = mounted.and_then(|m| m.entry.as_deref());
+        if entry.zip(backend.mounted_entry_name()).is_some_and(|(expected, actual)| expected != actual) {
+            return Dispatch::UnmatchedMount;
+        }
         let (root, projection) = mounted.and_then(|m|m.lenses.get(path)).copied().unwrap_or((*path, StackPath::default()));
         let steps = if projection.full_steps().is_empty() {steps} else {projection.full_steps()};
         let port = mounted.and_then(|m|m.ports.iter().find(|(p,_)|*p==root).map(|(_,id)|(&m.id,*id)));

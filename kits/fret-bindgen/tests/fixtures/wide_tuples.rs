@@ -201,6 +201,30 @@ impl PathWriter<'_> {
     }
 }
 
+#[inline(never)]
+fn publish(
+    store: &mut ::fret_data::DataStore,
+    key: ::fret_data::PathId,
+    path: &::core::primitive::str,
+    privacy: ::fret_data::PathPrivacy,
+    value: ::fret_data::UiValue,
+) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
+    let rejected = ViewModelSyncError::Rejected(key);
+    if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
+        || store.privacy(key) != ::core::option::Option::Some(privacy) {
+        return ::core::result::Result::Err(rejected);
+    }
+    // A newly interned slot reads as null even when its contract disallows null.
+    if ::core::matches!(value, ::fret_data::UiValue::Null) {
+        store.try_key::<()>(path).map_err(|_| rejected)?;
+    }
+    let changed = store.set(key, ::core::clone::Clone::clone(&value));
+    if !changed && store.get(key) != ::core::option::Option::Some(&value) {
+        return ::core::result::Result::Err(rejected);
+    }
+    ::core::result::Result::Ok(changed)
+}
+
 #[derive(::core::fmt::Debug, ::core::default::Default)]
 struct ViewModelState {
     samples: ::core::option::Option<SamplesTuple>,
@@ -283,8 +307,9 @@ impl ViewModel {
                 let changed = match word * 64 + bit {
                     0 => {
                         let key = self.key_0;
-                        let value = self.pending.samples.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, "samples", ::fret_data::PathPrivacy::Public, value, fret_encode_2::<false>)?;
+                        let value = self.pending.samples.as_ref().cloned().expect("dirty view model field");
+                        let encoded = fret_encode_2::<false>(value).ok_or(ViewModelSyncError::Rejected(key))?;
+                        let changed = publish(store, key, "samples", ::fret_data::PathPrivacy::Public, encoded)?;
                         self.state.samples = self.pending.samples.take();
                         changed
                     }
@@ -295,31 +320,6 @@ impl ViewModel {
             }
         }
         ::core::result::Result::Ok(changed_count)
-    }
-
-    fn publish<T: ::core::clone::Clone>(
-        store: &mut ::fret_data::DataStore,
-        key: ::fret_data::PathId,
-        path: &::core::primitive::str,
-        privacy: ::fret_data::PathPrivacy,
-        value: &T,
-        encode: impl ::core::ops::FnOnce(T) -> ::core::option::Option<::fret_data::UiValue>,
-    ) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
-        let rejected = ViewModelSyncError::Rejected(key);
-        if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
-            || store.privacy(key) != ::core::option::Option::Some(privacy) {
-            return ::core::result::Result::Err(rejected);
-        }
-        let value = encode(::core::clone::Clone::clone(value)).ok_or(rejected)?;
-        // A newly interned slot reads as null even when its contract disallows null.
-        if ::core::matches!(value, ::fret_data::UiValue::Null) {
-            store.try_key::<()>(path).map_err(|_| rejected)?;
-        }
-        let changed = store.set(key, ::core::clone::Clone::clone(&value));
-        if !changed && store.get(key) != ::core::option::Option::Some(&value) {
-            return ::core::result::Result::Err(rejected);
-        }
-        ::core::result::Result::Ok(changed)
     }
 }
 
@@ -408,6 +408,20 @@ impl Actions {
         ::core::option::Option::None
     }
 }
+
+impl Bindings {
+    pub fn settle_published_write(&self, backend: &mut impl ::fret_data::SettleBackend, published: &::fret_data::frame::PublishedAction,
+        handler: impl for<'s> FnOnce(::fret_data::WriteContext<'s>, WriteIntent<'s>) -> Result<::fret_data::Settled<'s>, ::fret_data::WriteRejection>,
+    ) -> ::fret_data::SettleDispatch {
+        let ::core::option::Option::Some(action) = backend.resolve_published_write(published) else {
+            return match published.action {
+                ::fret_data::UiAction::SetPath { .. } => ::fret_data::SettleDispatch::UnmatchedMount,
+                _ => ::fret_data::SettleDispatch::NotWrite,
+            };
+        };
+        self.settle_write(backend, &action, handler)
+    }
+}
 #[derive(Debug)]
 pub enum WriteIntent<'s> {
     Samples(::fret_data::Edit<'s, SamplesTuple>),
@@ -415,6 +429,7 @@ pub enum WriteIntent<'s> {
 #[derive(Debug, Clone)]
 struct MountedPaths {
     id: ::fret_data::MountId,
+    entry: ::core::option::Option<::std::string::String>,
     ports: ::std::vec::Vec<(::fret_data::PathId, u16)>,
     lenses: ::std::collections::HashMap<::fret_data::PathId, (::fret_data::PathId, ::fret_data::StackPath)>,
 }
@@ -429,11 +444,12 @@ impl Bindings {
     pub fn bind_mount(mount: &dyn ::fret_data::HostBindableMount, tree: &::fret_data::UiTree, store: &mut ::fret_data::DataStore) -> Result<Self, SchemaMismatch> {
         Self::verify_mount(mount)?;
         let mut result = Self::intern(store);
+        let entry = mount.mounted_entry_name().map(str::to_owned);
         let ports: ::std::vec::Vec<_> = ENTRY_PORTS.iter().filter(|port| port.inout).filter_map(|port| {
             mount.claim_entry_port(tree, store, port.id).map(|path| (path, port.id))
         }).collect();
         let lenses = store.write_lenses().filter(|(_,base,_)| mount.owns_extern(tree,store,*base) || ports.iter().any(|(p,_)|p==base)).map(|(path,base,steps)|(path,(base,steps))).collect();
-        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), ports, lenses});
+        result.mounted = ::core::option::Option::Some(MountedPaths {id:mount.mount_id(), entry, ports, lenses});
         Ok(result)
     }
 
@@ -480,6 +496,10 @@ impl Bindings {
         let UiAction::SetPath {path, phase, seat, tx, mode, channel, ..} = action else {return Dispatch::NotWrite};
         if backend.expected_host_schema_hash() != Some(HOST_SCHEMA_HASH) { return Dispatch::UnmatchedMount; }
         let mounted = self.mounted.as_ref();
+        let entry = mounted.and_then(|m| m.entry.as_deref());
+        if entry.zip(backend.mounted_entry_name()).is_some_and(|(expected, actual)| expected != actual) {
+            return Dispatch::UnmatchedMount;
+        }
         let (root, projection) = mounted.and_then(|m|m.lenses.get(path)).copied().unwrap_or((*path, StackPath::default()));
         let steps = if projection.full_steps().is_empty() {steps} else {projection.full_steps()};
         let port = mounted.and_then(|m|m.ports.iter().find(|(p,_)|*p==root).map(|(_,id)|(&m.id,*id)));
@@ -490,7 +510,7 @@ impl Bindings {
                 let value = proposal()?;
                 let ctx = WriteContext::new(*phase,*seat,*tx,ValueTaint::Public).with_edit_key(action);
                 let token = SettleToken::new(&mut backend, TargetSlot::Extern(root), StackPath::default(), ctx);
-                let intent = { if !steps.is_empty() {return Err(invalid_write())} let edit=::fret_data::Edit::new(fret_decode_2::<false>(value).ok_or_else(invalid_write)?,token); WriteIntent::Samples(edit) };
+                let intent = { if !steps.is_empty() {return Err(invalid_write())}; if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; let edit=::fret_data::Edit::new(fret_decode_2::<false>(value).ok_or_else(invalid_write)?,token); WriteIntent::Samples(edit) };
                 let _settled = handler(ctx,intent)?;
                 return Ok(Dispatch::Handled);
             }

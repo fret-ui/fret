@@ -49,6 +49,7 @@ fn recursive_lists_box_only_the_back_edge() {
 
 const PANEL: &str = r#"@fret(1)
 export tokens Palette { ink: Color = #fff }
+export component Dialog(inout active: Bool = false) { row }
 export component Panel(inout selection: Int = 0) {
     event changed(Int)
     out result: Int = selection
@@ -112,6 +113,21 @@ fn panel_instances_claim_distinct_paths_and_resolve_live_tokens() {
         .unwrap();
     let first = panel::Bindings::bind_mount(&a, &tree, &mut store).unwrap();
     let second = panel::Bindings::bind_mount(&b, &tree, &mut store).unwrap();
+    let dialog = bundle
+        .mount(
+            "Dialog",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default(),
+        )
+        .unwrap();
+    let third = panel::Bindings::bind_mount(&dialog, &tree, &mut store).unwrap();
+    assert!(first.dialog_ports().is_none());
+    assert!(third.panel_ports().is_none());
+    assert_eq!(
+        third.dialog_ports().unwrap().active.mount,
+        dialog.mount_id()
+    );
     let port = first.panel_ports().unwrap().selection;
     assert_ne!(port.mount, second.panel_ports().unwrap().selection.mount);
     let x = a.entry_port_path(&tree, &store, port.id).unwrap();
@@ -133,7 +149,9 @@ fn panel_instances_claim_distinct_paths_and_resolve_live_tokens() {
     );
     assert_eq!(
         first.settle_write(&mut ctx, &event, |_, intent| {
-            let panel::WriteIntent::PanelSelection { mount, edit } = intent;
+            let panel::WriteIntent::PanelSelection { mount, edit } = intent else {
+                panic!()
+            };
             assert_eq!(mount, port.mount);
             Ok(edit.commit_only(Ok))
         }),
@@ -373,9 +391,15 @@ fn a_trusted_submit_can_be_consumed_only_once() {
     let event = store
         .publish_frame(&mut tree, [&mut mount])
         .unwrap()
-        .into_actions()
+        .actions
+        .into_iter()
         .next()
         .unwrap();
+    assert_eq!(
+        bindings.settle_published_write(&mut Backend::default(), &event, |_, _| panic!()),
+        SettleDispatch::NotWrite
+    );
+    let event = event.action;
     let mut receipt = bindings
         .submit_receipt(&mut grant, &mount, &tree, &mut store, &event)
         .unwrap();
@@ -392,5 +416,232 @@ fn a_trusted_submit_can_be_consumed_only_once() {
     assert_eq!(
         grant.consume(&mut receipt, &mount, &tree, &store, "recipient", tx),
         Err(fret_data::patch::SubmitReceiptError::Used)
+    );
+}
+
+#[test]
+fn generated_names_are_checked_before_emitting_rust() {
+    for (declarations, identifier) in [
+        (
+            "export struct Row { count: Int }\nexport struct RowWrite { name: String }\nextern row_value: Row\nextern other: RowWrite",
+            "RowWrite",
+        ),
+        ("bus Store { extern count: Int }", "store"),
+        ("action save()\nbus Save { action run() }", "Save"),
+    ] {
+        let source = format!("@fret(1)\n{declarations}\nexport component App() {{ row }}\n");
+        let error = generate(&parse_blueprint(&source).unwrap(), &Options::default()).unwrap_err();
+        assert!(
+            matches!(&error, fret_bindgen::Error::NameCollision { identifier: found, .. } if found == identifier),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn multiple_buses_share_one_erased_publisher() {
+    let source = "@fret(1)\nextern label: String\nbus First { extern count: Int }\nbus Second { extern on_flag: Bool }\nexport component App() { row }";
+    let code = generate(&parse_blueprint(source).unwrap(), &Options::default())
+        .unwrap()
+        .code;
+    assert_eq!(code.matches("#[inline(never)]\nfn publish(").count(), 1);
+    assert_eq!(code.matches("let changed = publish(").count(), 3);
+    assert!(!code.contains("fn publish<"));
+}
+
+#[test]
+fn owned_write_bindings() {
+    let source = include_str!("../fixtures/owned.fret");
+    let options = Options::default().with(|options| {
+        options
+            .path_types
+            .insert("domain".into(), "crate::Domain".into());
+    });
+    let output = generate(&parse_blueprint(source).unwrap(), &options).unwrap();
+    super::support::assert_fixture("owned.rs", &output);
+}
+
+const SWITCH: &str = r#"@fret(1)
+export struct Network { proxy: Bool }
+bus Settings { extern network: Network }
+export component Main() {
+    switch(value <=> Settings::network.proxy) {
+        row &toggle(a11y_label: "Proxy") as export part trigger: Skin<Paint> { text("Proxy") }
+    }
+}
+"#;
+
+#[test]
+fn switch_bindings() {
+    let output = generate(&parse_blueprint(SWITCH).unwrap(), &Options::default()).unwrap();
+    super::support::assert_fixture("switch.rs", &output);
+}
+
+mod switch {
+    include!("../fixtures/switch.rs");
+}
+
+#[test]
+fn published_switch_field_acknowledges_the_scalar_controller_proposal() {
+    use fret_base::{BaseRuntime, WriteOutcome};
+    use fret_core::{InputEvent, KeyCode, KeyStroke};
+    let (mut tree, mut store, mut controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let mut network = switch::Network { proxy: false };
+    let paths = switch::Paths::intern(&mut store);
+    assert!(paths.settings_network.set(&mut store, network.clone()));
+    let mut mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(SWITCH).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let bindings = switch::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
+    let toggle = mount.named_node("toggle").unwrap();
+    assert!(tree.set_focus_in(mount.root(), toggle));
+    let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
+    for event in [
+        InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        },
+        InputEvent::KeyUp { stroke },
+    ] {
+        controls.dispatch(
+            &mut tree,
+            &mut store,
+            mount.root(),
+            event,
+            Default::default(),
+        );
+    }
+    let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let mut accepted = 0;
+    for published in &batch.actions {
+        assert_eq!(
+            bindings.settle_published_write(&mut Backend::default(), published, |_, _| panic!()),
+            SettleDispatch::UnmatchedMount
+        );
+        if published.edit_phase() == Some(EditPhase::Commit) {
+            assert!(
+                matches!(&published.action,UiAction::SetPath {path,mode:EditMode::Absolute(UiValue::List(_)),..} if *path == paths.settings_network.id())
+            );
+        }
+        let mut backend = MountSettleContext::new(
+            &mount,
+            &mut tree,
+            &mut store,
+            |tree, store, key, outcome| {
+                let (canonical, revision) = outcome.unwrap();
+                assert_eq!(canonical, UiValue::Bool(true));
+                let edit = controls.edit_key_for_action(key).unwrap();
+                assert!(controls.acknowledge_write(
+                    tree,
+                    store,
+                    edit,
+                    WriteOutcome::Accepted {
+                        canonical,
+                        revision
+                    }
+                ));
+                accepted += 1;
+            },
+        );
+        assert_eq!(
+            bindings.settle_published_write(
+                &mut backend,
+                published,
+                |ctx, switch::WriteIntent::Settings(switch::settings::Write::Network(edit))| {
+                    edit.settle_commit_only(&mut network, ctx, |_| Ok(()))
+                }
+            ),
+            SettleDispatch::Handled
+        );
+    }
+    assert_eq!(accepted, 1);
+    assert!(network.proxy);
+    assert_eq!(paths.settings_network.get(&store), Some(network));
+}
+
+#[test]
+fn independent_and_composed_record_lenses_stage_only_the_selected_subtree() {
+    use fret_data::ValueStep::{Field, Index};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    let bindings = ui::Bindings::intern(&mut DataStore::new());
+    let mut backend = Backend::default();
+    let item = ui::Item {
+        count: 0,
+        label: "unchanged".into(),
+    };
+    let mut cart = ui::Cart {
+        selected: item.clone(),
+        items: vec![item],
+    };
+    let action = write(
+        &tree,
+        root,
+        bindings.paths.table_cart.id(),
+        UiValue::I64(11),
+    );
+    assert_eq!(
+        bindings.settle_subpath(
+            &mut backend,
+            &action,
+            &[Field("selected"), Field("count")],
+            |ctx, intent| {
+                let ui::WriteIntent::Table(ui::table::Write::Cart(ui::CartWrite::Selected(
+                    item_edit,
+                ))) = intent
+                else {
+                    panic!()
+                };
+                item_edit.settle_commit_only(&mut cart.selected, ctx, |item| {
+                    item.count += 1;
+                    Ok(())
+                })
+            }
+        ),
+        SettleDispatch::Handled
+    );
+    assert_eq!(cart.selected.count, 12);
+    assert_eq!(backend.writes[0].1, [Index(0)]);
+    assert_eq!(
+        backend.writes[0].2,
+        cart.selected.clone().into_ui_value().unwrap()
+    );
+    let action = write(&tree, root, bindings.paths.order.id(), UiValue::I64(21));
+    let steps = [Field("cart"), Field("items"), Index(0), Field("count")];
+    for stage_cart in [false, true] {
+        assert_eq!(
+            bindings.settle_subpath(&mut backend, &action, &steps, |ctx, intent| {
+                let ui::WriteIntent::Order(ui::OrderWrite::Cart(edit)) = intent else {
+                    panic!()
+                };
+                if stage_cart {
+                    edit.settle_commit_only(&mut cart, ctx, |cart| {
+                        cart.items[0].count += 1;
+                        Ok(())
+                    })
+                } else {
+                    let ui::CartWrite::Items { index, edit } = edit else {
+                        panic!()
+                    };
+                    edit.settle_commit_only(&mut cart.items[index], ctx, |_| Ok(()))
+                }
+            }),
+            SettleDispatch::Handled
+        );
+    }
+    assert_eq!(cart.items[0].count, 22);
+    assert_eq!(backend.writes[1].1, [Index(0), Index(1), Index(0)]);
+    assert_eq!(backend.writes[2].1, [Index(0)]);
+    assert_eq!(backend.writes[2].2, cart.into_ui_value().unwrap());
+    assert_eq!(
+        backend.receipts,
+        [12, 21, 22].map(|count| Ok((UiValue::I64(count), 8)))
     );
 }

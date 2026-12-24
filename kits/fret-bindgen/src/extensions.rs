@@ -53,11 +53,36 @@ pub(super) fn render<'a>(
     groups: &BTreeMap<String, Group>,
     options: &Options,
 ) -> Result<String, Error> {
-    let mut out = String::new();
+    let mut out = String::from(PUBLISHED);
     let source = module.documents();
     layout::materials(&mut out, source, bundle, options.edition)?;
     layout::tokens(&mut out, source, bundle, options.edition)?;
     let slots = bundle.externs()?;
+    let mut model_fields = BTreeMap::new();
+    for field in ["store", "state", "pending", "dirty_words"] {
+        crate::unique(&mut model_fields, "ViewModel field", "ViewModel", field)?;
+    }
+    let locals = paths.len()
+        - groups
+            .values()
+            .map(|group| group.paths.len())
+            .sum::<usize>();
+    for index in 0..locals {
+        crate::unique(
+            &mut model_fields,
+            "ViewModel field",
+            "ViewModel",
+            &format!("key_{index}"),
+        )?;
+    }
+    for (name, group) in groups {
+        codecs.reserve_name(name, &group.variant)?;
+        codecs.reserve_name(&format!("{}BusWrite", group.variant), name)?;
+        if !group.paths.is_empty() {
+            crate::unique(&mut model_fields, "ViewModel field", &group.variant, name)?;
+        }
+    }
+    let mut write_names = BTreeMap::new();
     let mut lenses = lens::Lenses {
         module,
         codecs,
@@ -109,7 +134,13 @@ pub(super) fn render<'a>(
             .iter()
             .find_map(|(name, g)| Some((name, g, g.paths.get(key)?)));
         let variant = type_identifier(group.map_or(&path.name.ident, |(_, _, local)| local));
-        let member = lenses.member(id, &variant, &codec, true)?;
+        let member = lenses.member(
+            id,
+            &variant,
+            &codec,
+            true,
+            override_type && id & 0x7fff >= 32,
+        )?;
         let intent = if let Some((name, g, _)) = group {
             let _ = writeln!(
                 grouped.entry(name.clone()).or_default(),
@@ -122,6 +153,7 @@ pub(super) fn render<'a>(
                 member.construct(&format!("{name}::Write"), false)
             )
         } else {
+            crate::unique(&mut write_names, "write variant", key, &variant)?;
             let _ = writeln!(top, "{}", member.declaration(false));
             member.construct("WriteIntent", false)
         };
@@ -137,6 +169,7 @@ pub(super) fn render<'a>(
         let body = grouped.remove(module).unwrap_or_default();
         enumeration(&mut out, &format!("{}BusWrite", group.variant), &body);
         if !body.is_empty() {
+            crate::unique(&mut write_names, "write variant", module, &group.variant)?;
             let _ = writeln!(top, "    {}({module}::Write<'s>),", group.variant);
         }
     }
@@ -147,6 +180,9 @@ pub(super) fn render<'a>(
             continue;
         }
         let prefix = type_identifier(&entry.source);
+        lenses
+            .codecs
+            .reserve_name(&format!("{prefix}Ports"), &entry.source)?;
         let mut fields = String::new();
         let mut init = String::new();
         for port in ports {
@@ -181,11 +217,15 @@ pub(super) fn render<'a>(
             if desc.flags & 2 != 0 {
                 let id = id.ok_or(Error::InvalidHostMetadata("inout type"))?;
                 let codec = lenses.codecs.codec(id, &variant)?;
-                let member = lenses.member(id, &variant, &codec, true)?;
+                let member = lenses.member(id, &variant, &codec, true, false)?;
+                crate::unique(&mut write_names, "write variant", &name, &variant)?;
                 let _ = writeln!(top, "{}", member.declaration(true));
                 route(
                     &mut routes,
-                    &format!("let Some((mount,{port_id})) = port"),
+                    &format!(
+                        "let Some((mount,{port_id})) = port.filter(|_| entry == Some({:?}))",
+                        entry.source
+                    ),
                     &format!("TargetSlot::EntryPort {{mount:mount.clone(),port_id:{port_id}}}"),
                     taint(bundle, id),
                     &member.construct("WriteIntent", true),
@@ -193,13 +233,16 @@ pub(super) fn render<'a>(
             }
         }
         let method = &entry.ident;
+        let source = &entry.source;
         let _ = writeln!(
             handles,
             "#[allow(dead_code)]\n#[derive(Debug, Clone)]\npub struct {prefix}Ports {{\n{fields}}}
 #[allow(dead_code)]
 impl Bindings {{
     pub fn {method}_ports(&self) -> ::core::option::Option<{prefix}Ports> {{
-        let mount=&self.mounted.as_ref()?.id;
+        let mounted = self.mounted.as_ref()?;
+        if mounted.entry.as_deref() != ::core::option::Option::Some({source:?}) {{ return ::core::option::Option::None; }}
+        let mount = &mounted.id;
         ::core::option::Option::Some({prefix}Ports {{
 {init}        }})
     }}
@@ -210,7 +253,14 @@ impl Bindings {{
         out.push_str(PORT);
         out.push_str(&handles);
     }
-    out.push_str(&lenses.output);
+    if !lenses.output.is_empty() {
+        lenses.codecs.reserve_name("FieldEdit", "record fields")?;
+        lenses
+            .codecs
+            .reserve_name("PendingEdit", "record proposals")?;
+        out.push_str(include_str!("extensions/field_edit.in"));
+        out.push_str(&lenses.output);
+    }
     enumeration(&mut out, "WriteIntent", &top);
     if paths.is_empty()
         && bundle
@@ -280,6 +330,23 @@ impl Bindings {{
     }
     Ok(())
 }
+
+const PUBLISHED: &str = r#"
+#[allow(dead_code)]
+impl Bindings {
+    pub fn settle_published_write(&self, backend: &mut impl ::fret_data::SettleBackend, published: &::fret_data::frame::PublishedAction,
+        handler: impl for<'s> FnOnce(::fret_data::WriteContext<'s>, WriteIntent<'s>) -> Result<::fret_data::Settled<'s>, ::fret_data::WriteRejection>,
+    ) -> ::fret_data::SettleDispatch {
+        let ::core::option::Option::Some(action) = backend.resolve_published_write(published) else {
+            return match published.action {
+                ::fret_data::UiAction::SetPath { .. } => ::fret_data::SettleDispatch::UnmatchedMount,
+                _ => ::fret_data::SettleDispatch::NotWrite,
+            };
+        };
+        self.settle_write(backend, &action, handler)
+    }
+}
+"#;
 
 const EMPTY: &str = r#"
 #[allow(dead_code)]

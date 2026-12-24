@@ -21,6 +21,7 @@ pub(super) struct Member {
     apply: String,
     token: String,
     list: bool,
+    recursive: bool,
 }
 impl Member {
     pub fn declaration(&self, mount: bool) -> String {
@@ -63,36 +64,40 @@ impl Lenses<'_, '_> {
         variant: &str,
         codec: &Codec,
         root: bool,
+        external: bool,
     ) -> Result<Member, Error> {
         let view = self
             .module
             .binding_type(id)
             .ok_or(Error::InvalidHostMetadata("write type"))?;
         let mut list = false;
+        let mut recursive = false;
         let mut child = id;
         let mut decode = String::new();
-        if view.nonnull.is_none()
+        if !external
+            && view.nonnull.is_none()
             && let Some(item) = view.element()
             && self.record(item)
         {
             list = true;
             child = item;
-            decode.push_str("let [::fret_data::ValueStep::Index(index), rest @ ..] = steps else {return Err(invalid_write())}; let index=*index; let steps=rest; let token=token.descend(::fret_data::PathStep::Index(index))?;");
-            if root {
-                decode.push_str("let token=token.at_subtree();");
-            }
+            decode.push_str("let [::fret_data::ValueStep::Index(index), rest @ ..] = steps else {return Err(invalid_write())}; let index=*index; let steps=rest; let path=path.descend(::fret_data::PathStep::Index(index))?;");
         }
-        let (ty, apply, token) = if self.record(child) {
+        let (ty, apply, token) = if !external && self.record(child) {
+            if root {
+                decode.insert_str(0, "let path=::fret_data::StackPath::default();");
+            }
             let record = self.codecs.codec(child, variant)?;
             let name = format!("{}Write", record.rust);
             // Only a back edge needs indirection. Ordinary nested writes stay inline.
-            let recursive = self.active.contains(&child);
+            recursive = self.active.contains(&child);
             if self.seen.insert(child) {
+                self.codecs.reserve_name(&name, &record.rust)?;
                 self.active.insert(child);
                 self.lens(child, &record, &name)?;
                 self.active.remove(&child);
             }
-            let _ = write!(decode, "let edit={name}::decode(token,value,steps)?;");
+            let _ = write!(decode, "let edit={name}::decode(token,path,value,steps)?;");
             if recursive {
                 decode.push_str("let edit=::std::boxed::Box::new(edit);");
             }
@@ -103,18 +108,26 @@ impl Lenses<'_, '_> {
             };
             let ty = format!("{name}<'s>");
             let unbox = if recursive { "let edit=*edit;" } else { "" };
+            let width = if list { 2 } else { 1 };
             (
                 if recursive {
                     format!("::std::boxed::Box<{ty}>")
                 } else {
                     ty
                 },
-                format!("{unbox}{target} ::fret_data::WriteLens::apply_and_extract(edit,field)?.0"),
-                if recursive {
-                    "::fret_data::WriteLens::into_token(*edit)"
-                } else {
-                    "::fret_data::WriteLens::into_token(edit)"
-                },
+                format!("{unbox}{target} edit.apply_at(field, depth+{width})?"),
+                format!("{unbox} edit.token_at(depth+{width})"),
+            )
+        } else if !root && id & 0x7fff >= 32 && view.kind() != Some(Kind::SecretWrap) {
+            let _ = write!(
+                decode,
+                "if !steps.is_empty() {{return Err(invalid_write())}} let edit=PendingEdit::new(value,token,path,{});",
+                codec.decode()
+            );
+            (
+                format!("PendingEdit<'s, {}>", codec.rust),
+                "edit.apply_at(field,depth+1)?".into(),
+                "edit.field.at(depth+1).into_parts().1".into(),
             )
         } else {
             let secret = view.kind() == Some(Kind::SecretWrap) && view.child_type(0) == Some(11);
@@ -140,18 +153,32 @@ impl Lenses<'_, '_> {
                     "proposed",
                 )
             };
-            let _ = write!(
-                decode,
-                "if !steps.is_empty() {{return Err(invalid_write())}} let edit=::fret_data::Edit::new({read},token);"
-            );
+            if external {
+                decode.push_str(r#"if !steps.is_empty() {return Err(::fret_data::WriteRejection { code: "unsupported_subpath".into(), message: "External codecs require a whole-value write".into() })}; "#);
+            } else {
+                decode.push_str("if !steps.is_empty() {return Err(invalid_write())}; ");
+            }
+            // Top-level owned edits expose the configured domain type directly.
+            if root && (external || (id & 0x7fff >= 32 && view.kind() != Some(Kind::SecretWrap))) {
+                decode.push_str("if !ctx.is_commit() {let _settled=token.defer_raw(); return Ok(Dispatch::Handled)}; ");
+            }
+            let edit = if root {
+                "::fret_data::Edit"
+            } else {
+                "FieldEdit"
+            };
+            let path = if root { "" } else { ",path" };
+            let _ = write!(decode, "let edit={edit}::new({read},token{path});");
             (
                 if proposal == canonical {
-                    format!("::fret_data::Edit<'s, {proposal}>")
+                    format!("{edit}<'s, {proposal}>")
                 } else {
-                    format!("::fret_data::Edit<'s, {proposal}, {canonical}>")
+                    format!("{edit}<'s, {proposal}, {canonical}>")
                 },
-                format!("let (proposed,token)=edit.into_parts(); *field={convert}; token"),
-                "edit.into_parts().1",
+                format!(
+                    "let (proposed,token)=edit.at(depth+1).into_parts(); *field={convert}; token"
+                ),
+                "edit.at(depth+1).into_parts().1".into(),
             )
         };
         Ok(Member {
@@ -159,8 +186,9 @@ impl Lenses<'_, '_> {
             ty,
             decode,
             apply,
-            token: token.into(),
+            token,
             list,
+            recursive,
         })
     }
     fn record(&self, id: u16) -> bool {
@@ -177,6 +205,7 @@ impl Lenses<'_, '_> {
         let (fields, _) = view
             .fields()
             .ok_or(Error::InvalidHostMetadata("write fields"))?;
+        let mut has_back_edge = false;
         let mut variants = String::new();
         let mut decode = String::new();
         let mut apply = String::new();
@@ -185,16 +214,22 @@ impl Lenses<'_, '_> {
             let child = child.ok_or(Error::InvalidHostMetadata("field type"))?;
             let ident = default_identifier(key, self.edition);
             let mut variant = type_identifier(&ident);
-            if variant == "Replace" {
+            if matches!(variant.as_str(), "Replace" | "Deferred") {
                 variant.push('_');
             }
             let field = self.codecs.codec(child, key)?;
-            let member = self.member(child, &variant, &field, false)?;
+            let member = self.member(child, &variant, &field, false, false)?;
             let _ = writeln!(variants, "{}", member.declaration(false));
             let construct = member.construct("Self", false);
+            let defer = if member.recursive {
+                has_back_edge = true;
+                "if !token.context().is_commit() {return Ok(Self::Deferred(FieldEdit::new((),token,path)))} "
+            } else {
+                ""
+            };
             let _ = writeln!(
                 decode,
-                "            [::fret_data::ValueStep::Index({index}) | ::fret_data::ValueStep::Field({key:?}), steps @ ..] => {{ let token=token.descend(::fret_data::PathStep::Index({index}))?; {construct} }},"
+                "            [::fret_data::ValueStep::Index({index}) | ::fret_data::ValueStep::Field({key:?}), steps @ ..] => {{ {defer}let path=path.descend(::fret_data::PathStep::Index({index}))?; {construct} }},"
             );
             let (pat, ignore) = if member.list {
                 ("{index,edit}", "{edit,..}")
@@ -208,9 +243,14 @@ impl Lenses<'_, '_> {
             );
             let _ = writeln!(
                 token,
-                "            Self::{variant}{ignore} => {},",
+                "            Self::{variant}{ignore} => {{{}}},",
                 member.token
             );
+        }
+        if has_back_edge {
+            variants.push_str("    #[doc(hidden)] Deferred(FieldEdit<'s, ()>),\n");
+            token.push_str("            Self::Deferred(edit) => edit.at(depth).into_parts().1,\n");
+            apply.push_str("            Self::Deferred(edit) => { let reason=invalid_write(); let _settled=edit.reject(reason.clone()); return Err(reason); },\n");
         }
         let dec = codec.decode();
         let _ = writeln!(
@@ -218,27 +258,31 @@ impl Lenses<'_, '_> {
             r#"
 #[derive(Debug)]
 pub enum {name}<'s> {{
-    Replace(::fret_data::Edit<'s, {rust}>),
+    Replace(PendingEdit<'s, {rust}>),
 {variants}}}
 impl<'s> {name}<'s> {{
-    fn decode(token: ::fret_data::SettleToken<'s>, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {{
+    fn decode(token: ::fret_data::SettleToken<'s>, path: ::fret_data::StackPath, value: &'s ::fret_data::UiValue, steps: &[::fret_data::ValueStep<'_>]) -> Result<Self, ::fret_data::WriteRejection> {{
         Ok(match steps {{
-            [] => Self::Replace(::fret_data::Edit::new({dec}(value).ok_or_else(invalid_write)?, token)),
+            [] => Self::Replace(PendingEdit::new(value, token, path, {dec})),
 {decode}            _ => return Err(invalid_write()),
         }})
+    }}
+    fn token_at(self, depth: usize) -> ::fret_data::SettleToken<'s> {{
+        match self {{
+            Self::Replace(edit) => edit.field.at(depth).into_parts().1,
+{token}        }}
+    }}
+    fn apply_at(self, staged: &mut {rust}, depth: usize) -> Result<::fret_data::SettleToken<'s>, ::fret_data::WriteRejection> {{
+        Ok(match self {{
+            Self::Replace(edit) => edit.apply_at(staged, depth)?,
+{apply}        }})
     }}
 }}
 impl<'s> ::fret_data::WriteLens<'s> for {name}<'s> {{
     type Target={rust};
-    fn into_token(self) -> ::fret_data::SettleToken<'s> {{
-        match self {{
-            Self::Replace(edit) => edit.into_parts().1,
-{token}        }}
-    }}
+    fn into_token(self) -> ::fret_data::SettleToken<'s> {{ self.token_at(0) }}
     fn apply_and_extract(self, staged: &mut Self::Target) -> Result<(::fret_data::SettleToken<'s>, ::fret_data::ExtractLeaf<Self::Target>), ::fret_data::WriteRejection> {{
-        let token=match self {{
-            Self::Replace(edit) => {{let (value,token)=edit.into_parts(); *staged=value; token}},
-{apply}        }};
+        let token=self.apply_at(staged,0)?;
         Ok((token, |staged, steps| {{
             let root=staged.clone().into_ui_value()?;
             let mut value=&root;

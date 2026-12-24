@@ -23,6 +23,8 @@ winit = "0.31.0-beta.5"
 fret-bindgen = { path = "../../kits/fret-bindgen" }
 
 [dev-dependencies]
+allocation-counter = "0.8"
+fret-derive = { path = "../../kits/fret-derive" }
 tempfile = "=3.27.0"
 
 [lints.rust]

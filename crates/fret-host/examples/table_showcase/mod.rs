@@ -9,19 +9,19 @@ use std::{
 use fret_base::{BaseRuntime, CONTROL_TAGS, PoolChange, UiSurfaceRuntime};
 use fret_core::{
     InputEvent, InputResponse, KeyCode, NodeId, NodeKind, NodeStyle, PointerButton, PointerId,
-    PseudoState, UiAction, UiTree, UiValue,
+    PseudoState, UiTree, UiValue,
     input::PointerPhase,
     layout::{AxisSizing, Direction, Length, Overflow, Position},
     semantics::SemanticActionRequest,
     text::{Blob, GenericFamily, TextLayoutCache, TextVerticalAlign},
 };
 use fret_data::{
-    BlueprintError, ColorScheme, DataStore, HostBindableMount, SurfaceEnvironment, UiBlueprint,
+    BlueprintError, ColorScheme, DataStore, IntoCanonical, SurfaceEnvironment, UiBlueprint,
     frame::SurfaceFrameInput,
     patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint},
 };
 use fret_host::{
-    AppHost, HostWindowId, SurfaceId,
+    AppHost, HostWindowId, LiveMount, SurfaceId,
     session::{
         ClipboardService, FrameRequests, HostApp, HostCommand, HostConfig, HostEnvironment,
         HostedSurface, RedrawPolicy,
@@ -36,6 +36,10 @@ use fret_table::{
 };
 use winit::window::Theme;
 
+mod bindings {
+    include!("bindings.rs");
+}
+use bindings::{Bindings, Paths, TableColItem, table::Action};
 mod data;
 #[path = "../support/package.rs"]
 mod package;
@@ -109,42 +113,41 @@ struct Palette {
 }
 
 impl Palette {
-    fn read(tree: &UiTree, mount: &MountedBlueprint, scope: NodeId) -> Result<Self> {
-        let color = |key| {
+    fn read(tree: &UiTree, mount: &LiveMount, scope: NodeId) -> Result<Self> {
+        let color = |handle| {
             mount
-                .token_handle::<Color>(key)
-                .and_then(|handle| mount.resolve_token(tree, scope, handle))
-                .ok_or_else(|| format!("missing table color {key}"))
+                .resolve_token(tree, scope, handle)
+                .ok_or_else(|| format!("missing table color {handle:?}"))
         };
-        let elevated = color("$AppTokens.surface.elevated")?;
+        let elevated = color(bindings::APPTOKENS_SURFACE_ELEVATED)?;
         Ok(Self {
-            row_bg: color("$AppTokens.surface.raised")?,
-            row_alt_bg: color("$AppTokens.surface.base")?,
+            row_bg: color(bindings::APPTOKENS_SURFACE_RAISED)?,
+            row_alt_bg: color(bindings::APPTOKENS_SURFACE_BASE)?,
             group_bg: elevated,
             pinned_bg: elevated,
-            selected_bg: color("$AppTokens.accent.selection_subtle")?,
-            selected_border: color("$AppTokens.accent.selection")?,
-            border_subtle: color("$AppTokens.border.subtle")?,
-            border_default: color("$AppTokens.border.default")?,
-            border_strong: color("$AppTokens.border.strong")?,
-            ink_primary: color("$AppTokens.text.primary")?,
-            ink_secondary: color("$AppTokens.text.secondary")?,
-            ink_muted: color("$AppTokens.text.muted")?,
+            selected_bg: color(bindings::APPTOKENS_ACCENT_SELECTION_SUBTLE)?,
+            selected_border: color(bindings::APPTOKENS_ACCENT_SELECTION)?,
+            border_subtle: color(bindings::APPTOKENS_BORDER_SUBTLE)?,
+            border_default: color(bindings::APPTOKENS_BORDER_DEFAULT)?,
+            border_strong: color(bindings::APPTOKENS_BORDER_STRONG)?,
+            ink_primary: color(bindings::APPTOKENS_TEXT_PRIMARY)?,
+            ink_secondary: color(bindings::APPTOKENS_TEXT_SECONDARY)?,
+            ink_muted: color(bindings::APPTOKENS_TEXT_MUTED)?,
             ready: (
-                color("$AppTokens.status.success_tint")?,
-                color("$AppTokens.status.success_ink")?,
+                color(bindings::APPTOKENS_STATUS_SUCCESS_TINT)?,
+                color(bindings::APPTOKENS_STATUS_SUCCESS_INK)?,
             ),
             review: (
-                color("$AppTokens.status.info_tint")?,
-                color("$AppTokens.status.info_ink")?,
+                color(bindings::APPTOKENS_STATUS_INFO_TINT)?,
+                color(bindings::APPTOKENS_STATUS_INFO_INK)?,
             ),
             draft: (
-                color("$AppTokens.status.warning_tint")?,
-                color("$AppTokens.status.warning_ink")?,
+                color(bindings::APPTOKENS_STATUS_WARNING_TINT)?,
+                color(bindings::APPTOKENS_STATUS_WARNING_INK)?,
             ),
             blocked: (
-                color("$AppTokens.status.danger_tint")?,
-                color("$AppTokens.status.danger_ink")?,
+                color(bindings::APPTOKENS_STATUS_DANGER_TINT)?,
+                color(bindings::APPTOKENS_STATUS_DANGER_INK)?,
             ),
         })
     }
@@ -161,7 +164,7 @@ impl Palette {
 }
 
 struct TableShowcaseApp {
-    mount: MountedBlueprint,
+    bindings: Bindings,
     tables: Tables,
     table_node: Option<NodeId>,
     group_header_node: Option<NodeId>,
@@ -197,9 +200,9 @@ struct TableShowcaseApp {
 }
 
 impl TableShowcaseApp {
-    fn new(mount: MountedBlueprint) -> Self {
+    fn new(bindings: Bindings) -> Self {
         Self {
-            mount,
+            bindings,
             tables: Tables::default(),
             table_node: None,
             group_header_node: None,
@@ -239,10 +242,11 @@ impl TableShowcaseApp {
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
+        mount: &MountedBlueprint,
         delta: &MountDelta,
-    ) -> std::result::Result<(), BlueprintError> {
+    ) {
         self.tables
-            .apply_delta(tree, store, Some(&self.mount), delta, |_, _| {});
+            .apply_delta(tree, store, Some(mount), delta, |_, _| {});
         if self
             .table_node
             .is_some_and(|id| self.tables.get(id).is_none())
@@ -252,7 +256,7 @@ impl TableShowcaseApp {
             self.initialized_table = false;
         }
         for &node in delta.spawned.iter().chain(&delta.props_changed) {
-            match (self.mount.tag(node), tree.key(node)) {
+            match (mount.tag(node), tree.key(node)) {
                 (Some(tag), Some("data_table_viewport")) if tag == DATA_TABLE_TAG.tag => {
                     self.table_node = Some(node);
                     self.table_dirty = true;
@@ -268,7 +272,6 @@ impl TableShowcaseApp {
                 _ => {}
             }
         }
-        Ok(())
     }
 
     fn configure_initial_table(&mut self) -> Result<()> {
@@ -313,22 +316,23 @@ impl TableShowcaseApp {
         if !self.store_dirty && !self.header_labels_dirty {
             return;
         }
-        set_str(store, "table.current_theme", self.theme.as_str());
-        set_str(
+        let paths = &self.bindings.paths;
+        publish_text(store, paths.table_current_theme, self.theme.as_str());
+        publish_text(
             store,
-            "table.group_mode",
+            paths.table_group_mode,
             self.group_by.as_deref().unwrap_or("none"),
         );
-        set_str(
+        publish_text(
             store,
-            "table.status_filter",
+            paths.table_status_filter,
             self.status_filter.as_deref().unwrap_or("all"),
         );
-        set_bool(store, "table.pin_left_on", self.pin_left);
-        set_bool(store, "table.pin_right_on", self.pin_right);
-        set_bool(store, "table.variable_height_on", self.variable_height);
-        set_bool(store, "table.large_scale_on", self.large_scale);
-        set_str(store, "table.status_banner", &self.status_banner);
+        publish(store, paths.table_pin_left_on, self.pin_left);
+        publish(store, paths.table_pin_right_on, self.pin_right);
+        publish(store, paths.table_variable_height_on, self.variable_height);
+        publish(store, paths.table_large_scale_on, self.large_scale);
+        publish_text(store, paths.table_status_banner, &self.status_banner);
 
         if let Some(table_id) = self.table_node
             && let Some(mounted) = self.tables.get_mut(table_id)
@@ -348,25 +352,29 @@ impl TableShowcaseApp {
                     }
                 }
             }
-            set_str(store, "table.facet_all_label", &format!("All ({total})"));
-            set_str(
+            publish_text(
                 store,
-                "table.facet_ready_label",
+                paths.table_facet_all_label,
+                &format!("All ({total})"),
+            );
+            publish_text(
+                store,
+                paths.table_facet_ready_label,
                 &format!("Ready ({})", counts.get("Ready").copied().unwrap_or(0)),
             );
-            set_str(
+            publish_text(
                 store,
-                "table.facet_review_label",
+                paths.table_facet_review_label,
                 &format!("Review ({})", counts.get("Review").copied().unwrap_or(0)),
             );
-            set_str(
+            publish_text(
                 store,
-                "table.facet_draft_label",
+                paths.table_facet_draft_label,
                 &format!("Draft ({})", counts.get("Draft").copied().unwrap_or(0)),
             );
-            set_str(
+            publish_text(
                 store,
-                "table.facet_blocked_label",
+                paths.table_facet_blocked_label,
                 &format!("Blocked ({})", counts.get("Blocked").copied().unwrap_or(0)),
             );
 
@@ -400,9 +408,9 @@ impl TableShowcaseApp {
                 .get("draw_calls")
                 .and_then(UiValue::as_i64)
                 .unwrap_or(0);
-            set_str(
+            publish_text(
                 store,
-                "table.footer_summary",
+                paths.table_footer_summary,
                 &format!(
                     "Aggregates: {} rows · {} KB (avg {}) · {} tris · max {} draws",
                     format_int(count as i64),
@@ -423,9 +431,9 @@ impl TableShowcaseApp {
                 || "win 0x0".to_owned(),
                 |w| format!("win {}x{}", w.rows.len(), w.columns.len()),
             );
-            set_str(
+            publish_text(
                 store,
-                "table.engine_telemetry",
+                paths.table_engine_telemetry,
                 &format!(
                     "engine: epoch={epoch} · rows={projected} · {win_summary} · sel={selected_rows}r/{selected_cells}c · scroll=({:.0},{:.0})",
                     self.scroll[0], self.scroll[1]
@@ -434,7 +442,7 @@ impl TableShowcaseApp {
 
             if self.header_labels_dirty {
                 let sort = mounted.table.sort_spec().to_vec();
-                let col_items: Vec<UiValue> = COLUMNS
+                let col_items: Vec<TableColItem> = COLUMNS
                     .iter()
                     .map(|spec| {
                         let pin_tag = match mounted.table.column(spec.key).map(|c| c.pin) {
@@ -458,21 +466,21 @@ impl TableShowcaseApp {
                             })
                             .unwrap_or_default();
                         let label = format!("{pin_tag}{}{sort_tag}", spec.label);
-                        record([
-                            ("id", text(spec.key)),
-                            ("label", text(&label)),
-                            ("align", text(column_align(spec.key, spec.numeric))),
-                        ])
+                        TableColItem {
+                            id: spec.key.into(),
+                            label: label.into(),
+                            align: column_align(spec.key, spec.numeric).into(),
+                        }
                     })
                     .collect();
-                set_list(store, "table.columns", col_items);
+                publish(store, paths.table_columns, col_items);
                 self.header_labels_dirty = false;
             }
         }
         self.store_dirty = false;
     }
 
-    fn sync_table(&mut self, runtime: &mut UiSurfaceRuntime<'_>) -> Result<()> {
+    fn sync_table(&mut self, runtime: &mut UiSurfaceRuntime<'_>, mount: &LiveMount) -> Result<()> {
         let Some(table_id) = self.table_node else {
             return Ok(());
         };
@@ -483,7 +491,7 @@ impl TableShowcaseApp {
             self.configure_initial_table()?;
         }
         let tree = &mut *runtime.frame.tree;
-        let palette = Palette::read(tree, &self.mount, table_id)?;
+        let palette = Palette::read(tree, mount, table_id)?;
         let rtl = tree.root_direction() == Direction::Rtl;
         let viewport = tree
             .content_bounds(table_id)
@@ -1077,15 +1085,10 @@ impl TableShowcaseApp {
         self.store_dirty = true;
     }
 
-    fn handle_showcase_action(
-        &mut self,
-        name: &str,
-        arg: &str,
-        clipboard: Option<&mut ClipboardService>,
-    ) {
-        match name {
-            "table.set_theme" => {
-                self.theme = match arg {
+    fn handle_showcase_action(&mut self, action: Action, clipboard: Option<&mut ClipboardService>) {
+        match action {
+            Action::SetTheme(arg) => {
+                self.theme = match arg.as_ref() {
                     "light" => ShowcaseTheme::Light,
                     "high-contrast" => ShowcaseTheme::HighContrast,
                     _ => ShowcaseTheme::Dark,
@@ -1094,7 +1097,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.toggle_dir" => {
+            Action::ToggleDir => {
                 self.rtl = !self.rtl;
                 self.status_banner = format!(
                     "Layout direction: {} (pinned columns & headers mirror automatically)",
@@ -1103,9 +1106,9 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.set_group" => {
-                self.group_by = match arg {
-                    "category" | "owner" | "status" => Some(arg.into()),
+            Action::SetGroup(arg) => {
+                self.group_by = match arg.as_ref() {
+                    "category" | "owner" | "status" => Some(arg.as_ref().into()),
                     _ => None,
                 };
                 if let Some(table_id) = self.table_node
@@ -1123,11 +1126,11 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.set_status_filter" => {
-                self.status_filter = if arg == "all" {
+            Action::SetStatusFilter(arg) => {
+                self.status_filter = if arg.as_ref() == "all" {
                     None
                 } else {
-                    Some(arg.to_owned())
+                    Some(arg.to_string())
                 };
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1154,7 +1157,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.toggle_pin_left" => {
+            Action::TogglePinLeft => {
                 self.pin_left = !self.pin_left;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1174,7 +1177,7 @@ impl TableShowcaseApp {
                     if self.pin_left { "ON" } else { "OFF" }
                 );
             }
-            "table.toggle_pin_right" => {
+            Action::TogglePinRight => {
                 self.pin_right = !self.pin_right;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1194,8 +1197,8 @@ impl TableShowcaseApp {
                     if self.pin_right { "ON" } else { "OFF" }
                 );
             }
-            "table.expand_all" | "table.collapse_all" => {
-                let expand = name == "table.expand_all";
+            Action::ExpandAll | Action::CollapseAll => {
+                let expand = matches!(action, Action::ExpandAll);
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
                 {
@@ -1224,7 +1227,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.toggle_var_height" => {
+            Action::ToggleVarHeight => {
                 self.variable_height = !self.variable_height;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1253,7 +1256,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.toggle_scale" => {
+            Action::ToggleScale => {
                 self.large_scale = !self.large_scale;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1298,61 +1301,24 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.copy_tsv" => self.export_visible_or_selected(false, clipboard),
-            "table.copy_csv" => self.export_visible_or_selected(true, clipboard),
-            _ => {}
+            Action::CopyTsv => self.export_visible_or_selected(false, clipboard),
+            Action::CopyCsv => self.export_visible_or_selected(true, clipboard),
         }
     }
 }
 
 impl HostApp for TableShowcaseApp {
-    fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
-        std::iter::once(&mut self.mount)
-    }
-
-    fn flush_surface_mounts(
+    fn flush_live_mounts(
         &mut self,
         _id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
+        mount: &mut LiveMount,
     ) -> std::result::Result<(), BlueprintError> {
-        let mount = &mut self.mount;
-        let tables = &mut self.tables;
-        let table_node = &mut self.table_node;
-        let group_header_node = &mut self.group_header_node;
-        let vscroll_track = &mut self.vscroll_track;
-        let vscroll_thumb = &mut self.vscroll_thumb;
-        let hscroll_track = &mut self.hscroll_track;
-        let hscroll_thumb = &mut self.hscroll_thumb;
-        let table_dirty = &mut self.table_dirty;
-        let table_window = &mut self.table_window;
-        let initialized_table = &mut self.initialized_table;
-        runtime.flush_with_mount_deltas([mount], |tree, store, mount, delta| {
-            tables.apply_delta(tree, store, Some(mount), delta, |_, _| {});
-            if table_node.is_some_and(|id| tables.get(id).is_none()) {
-                *table_node = None;
-                *table_window = None;
-                *initialized_table = false;
-            }
-            for &node in delta.spawned.iter().chain(&delta.props_changed) {
-                match (mount.tag(node), tree.key(node)) {
-                    (Some(tag), Some("data_table_viewport")) if tag == DATA_TABLE_TAG.tag => {
-                        *table_node = Some(node);
-                        *table_dirty = true;
-                    }
-                    (_, Some("table_group_header")) => {
-                        *group_header_node = Some(node);
-                        *table_dirty = true;
-                    }
-                    (_, Some("table_vscroll_track")) => *vscroll_track = Some(node),
-                    (_, Some("table_vscroll_thumb")) => *vscroll_thumb = Some(node),
-                    (_, Some("table_hscroll_track")) => *hscroll_track = Some(node),
-                    (_, Some("table_hscroll_thumb")) => *hscroll_thumb = Some(node),
-                    _ => {}
-                }
-            }
+        mount.flush_with_mount_deltas(runtime, ([], []), |tree, store, source, delta| {
+            self.apply_mount_delta(tree, store, source, delta);
         })?;
         if runtime.is_layout_feedback() {
-            self.sync_table(runtime)
+            self.sync_table(runtime, mount)
                 .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
             self.sync_store_controls(runtime.frame.store);
         }
@@ -1527,26 +1493,11 @@ impl HostApp for TableShowcaseApp {
             if !published.is_deliverable_in(&ui.tree) {
                 continue;
             }
-            let UiAction::Trigger {
-                action: action_id,
-                payload,
-                ..
-            } = published.action
-            else {
-                continue;
-            };
-            let name = ui
-                .store
-                .action_interner()
-                .resolve(action_id)
-                .unwrap_or("")
-                .to_owned();
-            let arg = payload
-                .as_ref()
-                .and_then(UiValue::as_str)
-                .unwrap_or("")
-                .to_owned();
-            self.handle_showcase_action(&name, &arg, Some(clipboard));
+            if let Some(bindings::Action::Table(action)) =
+                self.bindings.decode_action(&published.action)
+            {
+                self.handle_showcase_action(action, Some(clipboard));
+            }
         }
 
         if let Some(event) = event
@@ -1724,25 +1675,20 @@ fn text(value: &str) -> UiValue {
     UiValue::Str(Arc::from(value))
 }
 
-fn record(values: impl IntoIterator<Item = (&'static str, UiValue)>) -> UiValue {
-    UiValue::Object(Arc::new(
-        values.into_iter().map(|(k, v)| (k.into(), v)).collect(),
-    ))
+fn publish_text(
+    store: &mut DataStore,
+    path: bindings::ReadSchemaPath<Option<Arc<str>>>,
+    value: &str,
+) {
+    let _ = store.set(path.id(), text(value));
 }
 
-fn set_str(store: &mut DataStore, name: &str, value: &str) {
-    let path = store.path(name);
-    let _ = store.set(path, text(value));
-}
-
-fn set_bool(store: &mut DataStore, name: &str, value: bool) {
-    let path = store.path(name);
-    let _ = store.set(path, UiValue::Bool(value));
-}
-
-fn set_list(store: &mut DataStore, name: &str, items: impl IntoIterator<Item = UiValue>) {
-    let path = store.path(name);
-    let _ = store.set(path, UiValue::List(items.into_iter().collect()));
+fn publish<T: IntoCanonical<T>>(
+    store: &mut DataStore,
+    path: bindings::ReadSchemaPath<Option<T>>,
+    value: T,
+) {
+    let _ = store.set(path.id(), value.into_canonical());
 }
 
 fn format_group_value(value: &fret_table::GroupValue) -> String {
@@ -1806,52 +1752,48 @@ fn build_showcase() -> Result<(TableShowcaseApp, Box<HostedSurface>)> {
     )?;
 
     let mut store = DataStore::new();
-    set_str(&mut store, "table.current_theme", "dark");
-    set_str(&mut store, "table.group_mode", "none");
-    set_str(&mut store, "table.status_filter", "all");
-    set_bool(&mut store, "table.pin_left_on", true);
-    set_bool(&mut store, "table.pin_right_on", true);
-    set_bool(&mut store, "table.variable_height_on", false);
-    set_bool(&mut store, "table.large_scale_on", false);
-    set_list(
+    let paths = Paths::intern(&mut store);
+    publish_text(&mut store, paths.table_current_theme, "dark");
+    publish_text(&mut store, paths.table_group_mode, "none");
+    publish_text(&mut store, paths.table_status_filter, "all");
+    publish(&mut store, paths.table_pin_left_on, true);
+    publish(&mut store, paths.table_pin_right_on, true);
+    publish(&mut store, paths.table_variable_height_on, false);
+    publish(&mut store, paths.table_large_scale_on, false);
+    publish(
         &mut store,
-        "table.columns",
-        COLUMNS.iter().map(|spec| {
-            let pin_tag = match spec.default_pin {
-                ColumnPin::Left => "[L] ",
-                ColumnPin::Right => "[R] ",
-                ColumnPin::None => "",
-            };
-            record([
-                ("id", text(spec.key)),
-                ("label", text(&format!("{pin_tag}{}", spec.label))),
-                ("align", text(column_align(spec.key, spec.numeric))),
-            ])
-        }),
+        paths.table_columns,
+        COLUMNS
+            .iter()
+            .map(|spec| {
+                let pin_tag = match spec.default_pin {
+                    ColumnPin::Left => "[L] ",
+                    ColumnPin::Right => "[R] ",
+                    ColumnPin::None => "",
+                };
+                TableColItem {
+                    id: spec.key.into(),
+                    label: format!("{pin_tag}{}", spec.label).into(),
+                    align: column_align(spec.key, spec.numeric).into(),
+                }
+            })
+            .collect(),
     );
 
     let mut tree = UiTree::new();
-    let mount = blueprint.compile(&tags)?.mount(
-        &mut tree,
-        &mut store,
-        "TableShowcaseRoot",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+    let mut controls = BaseRuntime::default();
+    let mount = LiveMount::mount_compiled(
+        (&mut tree, &mut store, &mut controls),
+        &blueprint.compile(&tags)?,
+        bindings::Entries::TABLESHOWCASEROOT,
+        MountOptions::default(),
     )?;
-    let root = mount.root();
-    let mut ui = Box::new(HostedSurface::new(
-        tree,
-        store,
-        BaseRuntime::default(),
-        root,
-    ));
-    ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
-
-    let mut app = TableShowcaseApp::new(mount);
-    let delta = app.mount.take_delta(&mut ui.store);
-    app.apply_mount_delta(&mut ui.tree, &ui.store, &delta)?;
+    let bindings = Bindings::bind_mount(&mount, &tree, &mut store)?;
+    let mut ui = Box::new(HostedSurface::from_live_mount(tree, store, controls, mount));
+    let mut app = TableShowcaseApp::new(bindings);
+    let (tree, store, _, source) = ui.source_parts_mut().ok_or("missing table source")?;
+    let delta = source.take_delta(store);
+    app.apply_mount_delta(tree, store, source, &delta);
     app.configure_initial_table()?;
     app.sync_store_controls(&mut ui.store);
     Ok((app, ui))
@@ -2092,7 +2034,7 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     }
 
     // Scenario 2: Grouped by Category + Vertical & Horizontal Scroll + Sticky Group Header
-    app.handle_showcase_action("table.set_group", "category", None);
+    app.handle_showcase_action(Action::SetGroup("category".into()), None);
     app.scroll = [90.0, 110.0];
     app.table_dirty = true;
     step_headless(&mut app, &mut ui, &mut text_cache, screen)?;
@@ -2121,10 +2063,10 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     }
 
     // Scenario 3: Light theme + Status Facet Filter + Variable Row Height
-    app.handle_showcase_action("table.set_theme", "light", None);
-    app.handle_showcase_action("table.set_group", "none", None);
-    app.handle_showcase_action("table.set_status_filter", "Ready", None);
-    app.handle_showcase_action("table.toggle_var_height", "", None);
+    app.handle_showcase_action(Action::SetTheme("light".into()), None);
+    app.handle_showcase_action(Action::SetGroup("none".into()), None);
+    app.handle_showcase_action(Action::SetStatusFilter("Ready".into()), None);
+    app.handle_showcase_action(Action::ToggleVarHeight, None);
     step_headless(&mut app, &mut ui, &mut text_cache, screen)?;
     assert_clean_frame(&ui, "light-filtered-varheight")?;
     {
@@ -2150,10 +2092,10 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     }
 
     // Scenario 4: RTL + High-Contrast + 10,000 Flat Rows + CSV Export
-    app.handle_showcase_action("table.set_theme", "high-contrast", None);
-    app.handle_showcase_action("table.toggle_dir", "", None);
-    app.handle_showcase_action("table.set_status_filter", "all", None);
-    app.handle_showcase_action("table.toggle_scale", "", None);
+    app.handle_showcase_action(Action::SetTheme("high-contrast".into()), None);
+    app.handle_showcase_action(Action::ToggleDir, None);
+    app.handle_showcase_action(Action::SetStatusFilter("all".into()), None);
+    app.handle_showcase_action(Action::ToggleScale, None);
     app.scroll = [60.0, 2400.0];
     app.table_dirty = true;
     step_headless(&mut app, &mut ui, &mut text_cache, screen)?;
@@ -2166,7 +2108,7 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
             "10K rows must remain virtually windowed"
         );
     }
-    app.handle_showcase_action("table.copy_csv", "", None);
+    app.handle_showcase_action(Action::CopyCsv, None);
     assert!(
         app.last_export_preview.lines().count() == 12,
         "CSV export should produce 12 lines"
@@ -2275,7 +2217,12 @@ mod tests {
         for name in [
             "row", "row_alt", "group", "selected", "pinned", "ready", "review", "draft", "blocked",
         ] {
-            assert!(app.mount.named_node(&format!("probe_{name}")).is_none());
+            assert!(
+                ui.live_mount()
+                    .unwrap()
+                    .named_node(&format!("probe_{name}"))
+                    .is_none()
+            );
         }
         let mut text = showcase_fonts(true);
         let screen = UiSurface::Offscreen {
@@ -2289,13 +2236,67 @@ mod tests {
             ("high-contrast", [10, 10, 10], [16, 42, 32]),
             ("dark", [17, 17, 19], [16, 43, 32]),
         ] {
-            app.handle_showcase_action("table.set_theme", theme, None);
+            app.handle_showcase_action(Action::SetTheme(theme.into()), None);
             step_headless(&mut app, &mut ui, &mut text, screen)?;
             let palette = app.palette.ok_or("missing table palette")?;
             let rgb = |[r, g, b]: [u8; 3]| Color::from_srgb8(r, g, b, 255);
             assert_eq!(palette.row_bg, rgb(raised), "{theme}");
             assert_eq!(palette.ready.0, rgb(success), "{theme}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn published_theme_button_changes_the_resolved_table_palette() -> Result<()> {
+        use fret_core::KeyStroke;
+        let (mut app, mut ui) = build_showcase()?;
+        let mut text = showcase_fonts(true);
+        let screen = UiSurface::Offscreen {
+            width: WINDOW_SIZE[0] as f32,
+            height: WINDOW_SIZE[1] as f32,
+            scale_factor: 1.0,
+        };
+        step_headless(&mut app, &mut ui, &mut text, screen)?;
+        assert_eq!(
+            app.palette.unwrap().row_bg,
+            Color::from_srgb8(17, 17, 19, 255)
+        );
+        let light = ui
+            .tree
+            .node_ids()
+            .find(|&id| {
+                ui.tree
+                    .authored_semantics(id)
+                    .and_then(|node| node.test_id.as_deref())
+                    == Some("theme-light")
+            })
+            .ok_or("missing theme button")?;
+        assert!(ui.tree.set_focus_in(ui.root, light));
+        let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
+        let mut clipboard = ClipboardService::default();
+        for event in [
+            InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            },
+            InputEvent::KeyUp { stroke },
+        ] {
+            let root = ui.root;
+            let (tree, store, controls) = ui.parts_mut();
+            let mut response =
+                controls.dispatch(tree, store, root, event.clone(), Default::default());
+            ui.settle_input_with_app(
+                &mut app,
+                &mut clipboard,
+                (HostWindowId::PRIMARY, SurfaceId::ROOT),
+                Some(&event),
+                &mut response,
+                &mut text,
+            );
+        }
+        assert_eq!(app.theme, ShowcaseTheme::Light);
+        step_headless(&mut app, &mut ui, &mut text, screen)?;
+        assert_eq!(app.palette.unwrap().row_bg, Color::WHITE);
         Ok(())
     }
 
