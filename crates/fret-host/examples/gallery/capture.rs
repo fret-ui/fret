@@ -307,3 +307,54 @@ fn hosted_table_text_and_resize_geometry_follow_the_skin() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn segmented_control_selection_pill_matches_segment_bounds_after_click() -> Result<()> {
+    for scale in [1.0_f32, 1.5, 2.0] {
+        let screen = UiSurface::Offscreen {
+            width: 1440.,
+            height: 860.,
+            scale_factor: scale,
+        };
+        let (mut gallery, [(id, mut ui), ..]) = HeadlessGallery::with_theme(GalleryTheme::Dark)?;
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        let group = verification::by_role_label(&ui, SemanticsRole::RadioGroup, "Preview view")?;
+        let history = ui
+            .tree
+            .children(group)
+            .iter()
+            .copied()
+            .find(|&n| {
+                ui.tree
+                    .semantic_node(n)
+                    .is_some_and(|s| s.label.as_deref() == Some("History"))
+            })
+            .ok_or("missing History segment")?;
+        click_node(&mut gallery, id, &mut ui, history, screen)?;
+        for _ in 0..8 {
+            advance_headless(&mut gallery, id, &mut ui, screen, Duration::from_millis(40))?;
+        }
+        let seg_bounds = ui.tree.visual_bounds(history).ok_or("missing seg bounds")?;
+        let pill = find_node_by_key(&ui.tree, history, "segment_selection")
+            .ok_or("missing segment_selection")?;
+        let pill_bounds = ui.tree.visual_bounds(pill).ok_or("missing pill bounds")?;
+        let seg_style = ui.tree.style(history).unwrap();
+        let pill_style = ui.tree.style(pill).unwrap();
+        assert_eq!(
+            seg_style.border_color.a, 0.0,
+            "scale={scale}: segment must not draw a second border alongside segment_selection"
+        );
+        assert!(
+            pill_style.border_color.a > 0.0,
+            "scale={scale}: active segment_selection pill must draw the single border"
+        );
+        assert!(
+            (seg_bounds.x - pill_bounds.x).abs() <= 0.5
+                && (seg_bounds.y - pill_bounds.y).abs() <= 0.5
+                && (seg_bounds.width - pill_bounds.width).abs() <= 0.5
+                && (seg_bounds.height - pill_bounds.height).abs() <= 0.5,
+            "scale={scale}: segment_selection pill {pill_bounds:?} diverged from segment {seg_bounds:?}"
+        );
+    }
+    Ok(())
+}

@@ -658,9 +658,9 @@ fn exports_coexisting_token_schemas_and_their_reexported_themes() {
         "Bool"
     );
     assert_eq!(app["contrast"]["high"]["$value"], "false");
-    assert_eq!(app["slider"]["track"]["$value"]["hex"], "#35353b");
-    assert_eq!(app["control"]["disabled_fill_mix"]["$value"], 0.22);
-    assert_eq!(app["status"]["danger_solid"]["$value"]["hex"], "#dc2626");
+    assert_eq!(app["slider"]["track"]["$value"]["hex"], "#333333");
+    assert_eq!(app["control"]["disabled_fill_mix"]["$value"], 0.5);
+    assert_eq!(app["status"]["danger_solid"]["$value"]["hex"], "#a24547");
     assert_eq!(app["font"]["line_height"]["$value"], 1.4);
     assert_eq!(app["radius"]["full"]["$type"], "string");
     assert_eq!(
@@ -677,9 +677,9 @@ fn exports_coexisting_token_schemas_and_their_reexported_themes() {
     assert_eq!(studio["radius"]["smoothing"]["$type"], "string");
     assert_eq!(
         studio["radius"]["smoothing"]["$value"],
-        "$studio.radius.md == 0dp ? 0.0 : 0.6"
+        "$studio.radius.md == 0dp ? 0.0 : 0.3"
     );
-    assert_eq!(studio["scrub"]["fill"]["$value"]["hex"], "#252f3e");
+    assert_eq!(studio["scrub"]["fill"]["$value"]["hex"], "#303741");
     assert_eq!(studio["axis"]["x"]["base"]["$value"]["hex"], "#ef7676");
     assert_eq!(studio["axis"]["x"]["ink"]["$value"]["hex"], "#fe8786");
     let icon_catalog: serde_json::Value = serde_json::from_str(&fret(&[

@@ -48,19 +48,19 @@ impl StudioChromeTokens {
     /// Studio dark palette.
     pub fn dark() -> Self {
         Self {
-            surface_frame: Color::from_srgb8(22, 22, 25, 255),
-            surface_panel: Color::from_srgb8(27, 27, 31, 255),
-            surface_hover: Color::from_srgb8(46, 46, 53, 255),
-            surface_pressed: Color::from_srgb8(53, 53, 62, 255),
-            surface_overlay: Color::from_srgb8(32, 32, 37, 255),
+            surface_frame: Color::from_srgb8(20, 20, 22, 255),
+            surface_panel: Color::from_srgb8(24, 24, 27, 255),
+            surface_hover: Color::from_srgb8(46, 46, 50, 255),
+            surface_pressed: Color::from_srgb8(56, 56, 61, 255),
+            surface_overlay: Color::from_srgb8(30, 30, 34, 255),
             text_primary: Color::from_srgb8(250, 250, 250, 255),
             text_secondary: Color::from_srgb8(212, 212, 216, 255),
             text_on_accent: Color::from_srgb8(9, 9, 11, 255),
             accent_primary: Color::from_srgb8(59, 130, 246, 255),
             accent_text: Color::from_srgb8(128, 186, 255, 255),
-            border_strong: Color::from_srgb8(134, 134, 144, 255),
+            border_strong: Color::from_srgb8(134, 134, 142, 255),
             border_focus: Color::from_srgb8(96, 165, 250, 255),
-            border_default: Color::from_srgb8(115, 115, 125, 31),
+            border_default: Color::from_srgb8(63, 63, 70, 255),
             shadow_overlay: Color::from_srgb8(0, 0, 0, 102),
             dirty_indicator: Color::from_srgb8(255, 170, 144, 255),
         }
@@ -97,7 +97,7 @@ impl StudioChromeTokens {
             accent_text: Color::from_srgb8(29, 78, 216, 255),
             border_strong: Color::from_srgb8(117, 117, 126, 255),
             border_focus: Color::from_srgb8(37, 99, 235, 255),
-            border_default: Color::from_srgb8(9, 9, 11, 31),
+            border_default: Color::from_srgb8(212, 212, 216, 255),
             shadow_overlay: Color::from_srgb8(9, 9, 11, 41),
             dirty_indicator: Color::from_srgb8(148, 57, 32, 255),
         }
@@ -108,7 +108,7 @@ impl StudioChromeTokens {
         Self {
             surface_frame: Color::from_srgb8(5, 5, 6, 255),
             surface_panel: Color::from_srgb8(17, 17, 20, 255),
-            surface_hover: Color::from_srgb8(42, 42, 52, 255),
+            surface_hover: Color::from_srgb8(42, 42, 46, 255),
             surface_pressed: Color::from_srgb8(20, 20, 26, 255),
             surface_overlay: Color::from_srgb8(20, 20, 24, 255),
             text_primary: Color::from_srgb8(255, 255, 255, 255),
@@ -118,7 +118,7 @@ impl StudioChromeTokens {
             accent_text: Color::from_srgb8(138, 197, 255, 255),
             border_strong: Color::from_srgb8(220, 220, 232, 255),
             border_focus: Color::from_srgb8(255, 212, 59, 255),
-            border_default: Color::from_srgb8(130, 130, 148, 255),
+            border_default: Color::from_srgb8(180, 180, 192, 255),
             shadow_overlay: Color::from_srgb8(0, 0, 0, 0),
             dirty_indicator: Color::from_srgb8(255, 173, 146, 255),
         }

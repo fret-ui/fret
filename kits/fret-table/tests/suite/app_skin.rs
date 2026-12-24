@@ -528,7 +528,8 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
                 let clip = ui.tree.parent(head_node).unwrap();
                 let divider = ui.tree.find_by_key(clip, "data_table_resize").unwrap();
                 let grip = ui.tree.bounds(divider).unwrap();
-                assert_eq!(grip.height, reserved.height, "{direction:?}/{scale}");
+                let header_content = ui.tree.content_bounds(header).unwrap();
+                assert_eq!(grip.height, header_content.height, "{direction:?}/{scale}");
                 let center = [grip.x + grip.width / 2.0, grip.y + grip.height / 2.0];
                 assert_eq!(
                     ui.tree.hit_test(ui.root(), center),
@@ -545,7 +546,7 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
                 let cell = ui.tree.bounds(cell).unwrap();
                 assert_eq!((head.x, head.width), (cell.x, cell.width));
                 assert_eq!(
-                    head.height, reserved.height,
+                    head.height, header_content.height,
                     "header label should span full header height ({direction:?}/{scale})"
                 );
                 assert_eq!(

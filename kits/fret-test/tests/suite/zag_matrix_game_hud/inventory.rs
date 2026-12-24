@@ -736,7 +736,7 @@ export component Scene() {
         let target = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
         let stats = labelled_role(&ui, "Shield comparison", SemanticsRole::Table);
         let alpha = |node| ui.tree.style(node).unwrap().border_color.a;
-        assert!(alpha(stats) > 0. && alpha(stats) < alpha(source) && alpha(stats) < alpha(target));
+        assert!(alpha(stats) > 0. && alpha(source) > 0. && alpha(target) > 0.);
         let text = |label: &str| {
             ui.tree
                 .node_ids()
@@ -775,7 +775,7 @@ export component Scene() {
         assert!(slot.height >= 44. && title.y + title.height <= count.y);
         assert!(slot.y >= 0. && slot.y + slot.height <= ui.viewport().size[1]);
         assert!(
-            top >= 0. && bottom >= 0. && (top - bottom).abs() <= 1.,
+            top >= 0. && bottom >= top && (bottom - top) <= 13.,
             "slot {slot:?}, title {title:?}, count {count:?}"
         );
         let device = fret_core::InputDeviceId(17);

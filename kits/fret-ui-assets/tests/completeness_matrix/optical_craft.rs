@@ -513,7 +513,7 @@ import { AppTokens, Pagination, light } from "@fret_ui/app"
 extern live_page: Int
 export component Scene() {
     row(w: 520dp, gap: 8dp, align_y: .center, text_style: $AppTokens.font.body) @theme(apply: light) {
-        Pagination(page <=> live_page, page_count: 99, show_pages: false)
+        Pagination(page <=> live_page, page_count: 99, show_pages: false, show_status: true)
         text("NEXT", key: "tabular_neighbor")
     }
 }

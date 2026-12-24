@@ -83,18 +83,22 @@ export component Switch(
             @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
             // The first checked projection arrives after mount. Keep the fill in sync
             // with the thumb ink and animate only the thumb's travel.
+            when .checked { bg: $AppTokens.accent.selection }
             when .hover && !.disabled && !.high_contrast {
+                bg: mix_color($AppTokens.surface.track, $AppTokens.border.strong, 0.25)
                 outline: { width: 1px, color: $AppTokens.border.strong }
+                when .checked { bg: $AppTokens.accent.hover }
             }
             when .pressed && !.disabled && !.high_contrast {
+                bg: mix_color($AppTokens.surface.track, $AppTokens.border.strong, 0.38)
                 outline: { width: 1px, color: $AppTokens.border.focus }
+                when .checked { bg: $AppTokens.accent.active }
             }
             when .high_contrast {
                 box_shadow: null
                 border: { width: 1px, color: $AppTokens.border.input }
                 pad_x: 0dp
             }
-            when .checked { bg: $AppTokens.accent.selection }
             when .disabled { bg: $AppTokens.surface.elevated }
             frame(
                 key: "switch_thumb",

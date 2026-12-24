@@ -972,9 +972,17 @@ fn single_tree_pie_preserves_lexical_themes_and_updates_live_accesskit() {
     assert!(health.project_resource(&mut ui.tree, bar.project()));
     ui.pump(Duration::ZERO).unwrap();
     let background = |ui: &FretTester, node| ui.tree.style(node).unwrap().background;
-    let game_panel = Color::from_hex("#0B1420F5").unwrap();
-    assert_eq!(background(&ui, studio), Color::from_hex("#161619").unwrap());
-    assert_eq!(background(&ui, banner), game_panel);
+    let mut expected_panel = Color::from_hex("#0C0D10").unwrap();
+    expected_panel.a = 0.98;
+    assert_eq!(background(&ui, studio), Color::from_hex("#141416").unwrap());
+    let game_panel = background(&ui, banner);
+    assert!(
+        (game_panel.r - expected_panel.r).abs() < 1e-6
+            && (game_panel.g - expected_panel.g).abs() < 1e-6
+            && (game_panel.b - expected_panel.b).abs() < 1e-6
+            && (game_panel.a - expected_panel.a).abs() < 1e-5,
+        "banner={game_panel:?} expected={expected_panel:?}"
+    );
     let width = ui.tree.bounds(objective).unwrap().width;
 
     let mut bridge = Accessibility::default();
@@ -1312,7 +1320,7 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
         assert!(ui.tree.style(glyph).unwrap().drop_shadow.is_some());
         assert_eq!(
             ui.tree.style(pin).unwrap().border_color,
-            fret_render::Color::from_hex("#ADE8D9").unwrap()
+            fret_render::Color::from_hex("#FFE6AE").unwrap()
         );
         let bounds = ui.tree.paint_bounds(pin).unwrap();
         assert_rendered_arrow(&ui, pin, edge.position, [dx, dy]);

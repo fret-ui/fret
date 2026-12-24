@@ -189,7 +189,7 @@ export component DopesheetEditor(
             overscroll: .contain,
             bg: $StudioTokens.surface.section,
         ) as export part transport: Skin<Paint> {
-            when container.w < 680dp { h: max(64dp, 2rem + 12dp) }
+            when container.w < 800dp { h: max(64dp, 2rem + 12dp) }
             flow(
                 w: 1fr,
                 h: .fit,

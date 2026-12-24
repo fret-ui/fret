@@ -2231,10 +2231,10 @@ mod tests {
             scale_factor: 1.0,
         };
         for (theme, raised, success) in [
-            ("dark", [17, 17, 19], [16, 43, 32]),
+            ("dark", [23, 23, 23], [16, 43, 32]),
             ("light", [255, 255, 255], [234, 246, 238]),
             ("high-contrast", [10, 10, 10], [16, 42, 32]),
-            ("dark", [17, 17, 19], [16, 43, 32]),
+            ("dark", [23, 23, 23], [16, 43, 32]),
         ] {
             app.handle_showcase_action(Action::SetTheme(theme.into()), None);
             step_headless(&mut app, &mut ui, &mut text, screen)?;
@@ -2259,7 +2259,7 @@ mod tests {
         step_headless(&mut app, &mut ui, &mut text, screen)?;
         assert_eq!(
             app.palette.unwrap().row_bg,
-            Color::from_srgb8(17, 17, 19, 255)
+            Color::from_srgb8(23, 23, 23, 255)
         );
         let light = ui
             .tree

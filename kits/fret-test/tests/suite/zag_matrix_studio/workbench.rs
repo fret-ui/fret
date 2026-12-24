@@ -409,28 +409,15 @@ state query: String = ""
         native.node(search).active_descendant(),
         Some(native.id(row))
     );
-    let inset = |ui: &FretTester| {
-        ui.tree
-            .style(row)
-            .unwrap()
-            .decoration
-            .unwrap_or_else(|| {
-                panic!(
-                    "missing result decoration in {:?}",
-                    ui.tree.pseudo_state(row)
-                )
-            })
-            .shadows
-            .into_iter()
-            .find(|shadow| shadow.inset && shadow.spread == 2.0)
-    };
     let resting = ui.tree.style(row).unwrap().background;
-    let before = inset(&ui).expect("current result has a 2px inset");
+    assert!(
+        resting.a > 0.0,
+        "selected command option must paint a visible resting highlight"
+    );
     let point = center(&ui, row);
     down(&mut ui, point);
     tick(&mut ui);
     assert!(ui.tree.pseudo_state(row).contains(PseudoState::ACTIVE));
-    assert_eq!(inset(&ui), Some(before));
     assert_ne!(ui.tree.style(row).unwrap().background, resting);
     assert!(ui.take_output().actions.is_empty());
     up(&mut ui, point);

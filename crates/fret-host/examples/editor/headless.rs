@@ -1398,7 +1398,8 @@ mod tests {
         let original = scene.tree.style(results).unwrap().h;
         editor.scaled_frame(SCENE, &mut scene, SIZE, 2.0, 1.0)?;
         assert!(whole_visible_count(&scene) < count);
-        editor.scaled_frame(SCENE, &mut scene, SIZE, 1.5, 1.0)?;
+        editor.scaled_frame(SCENE, &mut scene, SIZE, 1.75, 1.0)?;
+        assert!(whole_visible_count(&scene) < count);
         assert_ne!(scene.tree.style(results).unwrap().h, original);
         editor.scaled_frame(SCENE, &mut scene, SIZE, 1.0, 1.0)?;
         assert_eq!(scene.tree.style(results).unwrap().h, original);

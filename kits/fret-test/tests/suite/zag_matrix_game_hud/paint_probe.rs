@@ -15,7 +15,9 @@ pub(super) fn assert_full_ink(ui: &mut FretTester, expected: &[(NodeId, &str)], 
         ui.scale_factor(),
         |node, run, _| {
             if let Some(index) = expected.iter().position(|(target, _)| *target == node) {
-                counts[index] += run.glyphs.len();
+                if run.stroke_width == 0.0 {
+                    counts[index] += run.glyphs.len();
+                }
                 if ui.tree.is_text_selectable(node) {
                     assert!(
                         run.glyphs.iter().all(|glyph| {

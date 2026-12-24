@@ -172,7 +172,15 @@ export component Main() {
 
 fn fill_fraction(ui: &FretTester, track: NodeId, fill: NodeId) -> f64 {
     let width = ui.tree.content_bounds(track).unwrap().width;
-    assert_eq!(ui.tree.local_bounds(track).unwrap().width - width, 2.0);
+    let expected_border = if ui.tree.style(track).unwrap().border_width > 0.0 {
+        2.0
+    } else {
+        0.0
+    };
+    assert_eq!(
+        ui.tree.local_bounds(track).unwrap().width - width,
+        expected_border
+    );
     assert!(width > 0.0);
     f64::from(ui.tree.visual_bounds(fill).map_or(0.0, |rect| rect.width) / width)
 }

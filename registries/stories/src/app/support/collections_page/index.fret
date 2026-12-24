@@ -72,7 +72,7 @@ export component CollectionsPage(hosted_collections: Bool = false) {
                         }
                     }
                     app::DataTable &exports_table(
-                        variant: .Card,
+                        variant: .Default,
                         show_header: false,
                         row_height: 32,
                         viewport_height: 96,

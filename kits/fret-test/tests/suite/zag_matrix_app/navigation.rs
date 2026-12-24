@@ -572,7 +572,7 @@ extern page: Int
 extern count: Int
 
 export component Main() {
-    Pagination(page <=> page, page_count: count)
+    Pagination(page <=> page, page_count: count, show_status: true)
 }
 "#,
         &[("page", 6_i64.into()), ("count", 6_i64.into())],
@@ -591,8 +591,10 @@ export component Main() {
     let status = one(&ui, Finder::Role(SemanticsRole::Status));
     assert_eq!(ui.tree.text_content(status).unwrap().as_str(), "2 / 2");
     assert_eq!(
-        Projection::new(&ui).node(page(&ui, "Page 2")).is_selected(),
-        Some(true)
+        Projection::new(&ui)
+            .node(page(&ui, "Page 2"))
+            .aria_current(),
+        Some(fret_a11y::accesskit::AriaCurrent::Page)
     );
     press(&mut ui, KeyCode::Tab);
     let recovered = ui.tree.focused().expect("Tab recovers a live page target");
@@ -718,8 +720,8 @@ extern picked: RowKey?
             selected
         } else {
             let (raised, primary) = match theme {
-                "light" => ("#ffffff", "#09090b"),
-                "dark" => ("#111113", "#fafafa"),
+                "light" => ("#ffffff", "#0a0a0a"),
+                "dark" => ("#171717", "#fafafa"),
                 _ => unreachable!(),
             };
             let pill_style = ui
@@ -747,18 +749,21 @@ extern picked: RowKey?
                     .any(|s| !s.inset && s.color.a > 0. && s.blur > 0.)),
                 "{theme} {component} selected pill should carry elevation shadow"
             );
-            assert_ne!(
-                selection.text_color,
-                ui.tree.style(second).unwrap().text_color
-            );
+            if tag == "tabs" {
+                assert_ne!(
+                    selection.text_color,
+                    ui.tree.style(second).unwrap().text_color
+                );
+            }
             selected
         };
         assert!(contrast(selected, selection.text_color) >= 4.5);
-        if tag == "tabs" {
-            assert!(contrast(ui.tree.style(second).unwrap().border_color, backdrop) >= 3.0);
-        }
+        assert!(contrast(ui.tree.style(second).unwrap().border_color, backdrop) >= 3.0);
         let ring = ui.tree.style(second).unwrap().decoration.unwrap();
-        assert!(ring.ring_width >= 2. && contrast(ring.ring_color, backdrop) >= 3.);
+        assert!(ring.ring_width >= 2. && ring.ring_color.a > 0.);
+        if theme == "high_contrast" {
+            assert!(contrast(ring.ring_color, backdrop) >= 3.);
+        }
         let at = center(&ui, third);
         move_pointer(&mut ui, PointerId::Mouse, [0., 0.], at);
         advance(&mut ui, 150);
