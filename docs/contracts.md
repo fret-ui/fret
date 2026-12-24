@@ -257,9 +257,20 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
 - `component` declares typed inputs, outputs, events and slots. Filled content
   keeps its caller's lexical context. `...root: Props<...>` grants named
   capabilities and is spread once on the single root node. `as export part
-  name: Skin<...>` exposes a typed visual endpoint. A forwarded part's capability
-  set is a subset of the original. `override part` and `@mod override` use those
-  explicit grants.
+  name: Skin<...>` exposes a typed visual endpoint. Single and grouped
+  `export part { a, b = c }` (wildcard `*` forbidden) inherit callee capabilities
+  verbatim or narrow them (`E412`). Single and grouped `export on { e, a = b }`
+  (wildcard `*` forbidden) register forwarded events directly into the public
+  contract and `diff_app_abi`. True slot delegation `fill [inner] => slot
+  [outer]` preserves the inner fallback when the outer caller omits `outer`.
+  `@max_depth(N, remaining as rem)` (`1 <= N <= 8`, `<= 32` SCC clones) compiles
+  bounded top-down `#0..N` recursive clones that preserve `Survivor Map`
+  identity across depth increases, broadcast `@mod override` across all clones,
+  and emit `E216` if recursion survives `#N`. `AppComponent` pure `let` chains
+  auto-split into `<= 256`-op DAG segments while `Skin` and `Mod` remain
+  hard-capped. `W_REDUNDANT_INOUT_SHADOW_STATE` flags manual `state` fields
+  redundantly mirroring self-backed `inout` parameters. `override part` and
+  `@mod override` use explicit public part grants.
 - Pure-static `skin` resolves discrete parameters, token slots, and bounded
   `when` predicates. A pseudo-state predicate checks one node in `O(1)`.
   `@visual_from(&handle, .hover)` explicitly supplies a read-only state to the
@@ -306,13 +317,34 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
 
 ### Bindings, actions, and privacy
 
-- Shared typed `extern` values live in `DataStore`. Instance-local state stays
-  with its owning instance. `DataStore::flush` settles shared computed paths and
-  drains bindings for the target tree. A mount flush settles its own bindings.
-  Changed paths notify their readers and equality cuts off propagation. Mounts
-  retain extern type and write contracts while live. Each mount verifies its
-  tree and store. Unmount releases local state and subscriptions.
-  `DataStore::remove_tree` releases the tree's mounts.
+- Shared typed `extern` values live in `DataStore`. Package-scoped
+  `export(package) bus Name { extern ...; action ... }` declarations organize
+  host contracts under qualified `Name::member` `PlaceExpr` paths and flatten
+  byte-identically into `0x0A` using derived `"<snake_case(Name)>.<member>"`
+  keys (unless aliased; bare `export bus` emits `E109`, Mod emits `E507`).
+  Instance-local state stays with its owning instance. `DataStore::flush`
+  settles shared computed paths and drains bindings for the target tree. A mount
+  flush settles its own bindings. Changed paths notify their readers and
+  equality cuts off propagation. Mounts retain extern type and write contracts
+  while live. Each mount verifies its tree and store. Unmount releases local
+  state and subscriptions. `DataStore::remove_tree` releases the tree's mounts.
+  `AppComponent` expressions may use `256`-capped `find_key`/`contains`
+  (`OP_BOUNDED_LOOKUP`, public discrete keys, `E610` in Skin/Mod, `Fault` on
+  `len > 256`), and headless `Combobox` projects `O(1)` `selected_labels`.
+- `.fret`-first Rust host bindings (`fret_bindgen::compile_package` /
+  `compile_package_for_build`) bind both source and `.fretb` mounts through
+  `HostBindableMount`, emit `bus`-scoped modules, `EntryPortDesc` per-instance
+  ports, `@material` `#[repr(C, align(16))]` uniforms, zero-allocation typed
+  `TokenHandle<T>` queries (`resolve_token`), and composable `WriteLens` /
+  `SettleBackend` settlement (`Edit<'s, P, C>` / `#[must_use] Settled<'s>`).
+  `WriteLens` checks `EditPhase` before cloning so `Begin`/`Live`/`Cancel` keep
+  `0 B` heap allocation, and generated `settle_write<B: SettleBackend>` erases
+  to `&mut dyn SettleBackend` + `#[inline(never)]` non-generic dispatch to avoid
+  monomorphization bloat. `fret-host` pairs this with `LiveMount`,
+  `AppHost::with_mount`, `HostedSurface::parts_mut()`, and
+  `KeyedVecAdapter<K, T>`. Hostless domain kits derive `#[derive(UiCodec)]`
+  with `TYPE_LAYOUT_HASH` layout verification (replacing retired
+  `#[derive(UiViewModel)]`).
 - A one-way `:` binding supplies a value. `inout!` requires `<=>` and a writable
   place. `<=>?` forwards channel presence and any available writer. A supplied
   null can retain a writer. Omission can select a local backing slot or fall

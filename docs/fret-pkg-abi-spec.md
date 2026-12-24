@@ -237,6 +237,8 @@ Single-pass verification on `0x06`/`0x08` enforces: (1) unset payloads all zero,
 
 ### 3.5 `HostBusBindings` (`0x0A`, App Only, 5 Lexicographically Sorted `32 B` Tables)
 
+`bus Name { extern ...; action ... }` declarations flatten byte-identically into the existing `0x0A` extern and action tables using derived `"<snake_case(Name)>.<member>"` keys (unless explicitly aliased with `= "key"`), adding zero new binary sections; source-side `PublicInterfaceModel::host_bus_namespaces()` preserves bus grouping for `fret-bindgen`.
+
 `32 B` header: `(extern_count: u32, action_count: u32, control_wrap_count: u32, material_count: u32, entry_port_count: u32, reserved: [u32; 3])` (`reserved == 0`), followed by 5 UTF-8 key-sorted `32 B` tables:
 1. **`ExternSlotDesc` (`32 B`)**: `key_hash: u64`, `type_layout_hash: u64`, `slot_id: u32`, `byte_size: u32`, `byte_align: u16`, `flags: u16` (`bit 0 = READONLY`, `bit 1 = IS_OUTER_SECRET`, `bit 2 = CONTAINS_SECRET`), `secret_mask_table_offset: u32`;
 2. **`ActionDesc` (`32 B`)**: `key_hash: u64`, `payload_layout_hash: u64`, `action_id: u32`, `payload_byte_size: u32`, `flags: u32` (`bit 0 = HAS_SECRET_FIELD`), `reserved: u32`;
@@ -286,7 +288,10 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
     returns `Ratio` and the latter returns `Bool`. Both are paint-phase sources
     and the verifier rejects them in layout, text-measurement, and control-flow
     sinks. They do not add a section or change the v1 DAG header.
-  - **`OP_KEY_CHORD = 0x23`** is legal only in `AppComponent` DAGs. All operands must be public and non-nullable. A is a `String` hint register and B is a `Bool` register selecting Command (true) or Control (false). With register mask `0b011`, immediate C is `0` for `key_chord_caption` or `1` for `key_chord_aria`. With mask `0b111`, C is a register of type `(String, List<(String, String)>)` for `key_chord_spoken`. Its elements are a sequence separator and logical-name/translation pairs. All other masks and immediate modes are invalid. The result is public `String?` in all three forms.
+  - **`OP_KEY_CHORD = 0x23`** is legal only in `AppComponent` DAGs. All operands must be public and non-nullable. A is a `String` hint register and B is a `Bool` register selecting Command (true) or Control (false). With register mask `0b011`, immediate C is `0` for `key_chord_caption` or `1` for `key_chord_aria`. With mask `0b111`, C is a register of type `(String, List<(String, String)>)` for `key_chord_spoken`. Its elements are a sequence separator and logical-name/translation pairs. The result is public `String?` in all three forms.
+  - **`OP_BOUNDED_LOOKUP = 0x23`** shares wire byte `0x23` with `OP_KEY_CHORD` under the disjoint register mask `LOOKUP_REG_MASK = 0b101` (`a_is_reg && !b_is_reg && c_is_reg`, `AppComponent` only; `E610` in Skin/Mod). A is a non-null `List<T>` register, C is a non-null public discrete key register (`E501` on `Secret`), and immediate B is either a public struct field ordinal (`find_key`, returning `T?`, permitting `ContainsSecret` list elements when the projected field is public) or `LOOKUP_CONTAINS = u16::MAX` (`contains`, returning public `Bool`). All other register masks or immediate modes on `0x23` are invalid. Runtime scans are strictly capped at `256` elements (lists with `len > 256` emit a single-slot VM `Fault`).
+  - **`AppComponent` `let` DAG auto-split**: long pure `let` chains in `AppComponent` bodies are partitioned by the compiler into sequenced `<= 256`-op `0x0D` DAGs so the binary verifier keeps its fixed `1 <= op_len <= 256` and `[u64; 4]` `live_mask` invariants unchanged (`AppSkin`, `ModOverride`, and `ModSkin` remain unsplit and hard-capped).
+  - **`@max_depth(N)` Mod broadcast**: `@mod override` rules targeting a `@max_depth`-specialized component broadcast cleanly across all top-down `#0..N` specialized clones at mount time with zero extra binary sections.
   - **`OP_LOAD_TOKEN`** reads `$env.shortcut_uses_command` as a public `Bool` with immediate operands `(1, 8, 0)`. The presenting tree supplies its primary shortcut convention. The nine `$env` slots are indexed `0..=8`. Higher indices are invalid, and even an HDR grant leaves slot 8 unavailable to Mods.
 
 #### 3. Unified `SecretWrap` Monadic Projection, Atomic `Enum` Construction, Dual-Layer Null Check, Chained Rich Text, and `OP_FORMAT`
@@ -1420,6 +1425,9 @@ pub const OP_FORMAT: u8              = 0x20; // Format string f"..." (E210 6-sca
 pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21; // AppComponent, immediate axis 0 = X or 1 = Y, zero B and C, public Ratio
 pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
 pub const OP_KEY_CHORD: u8 = 0x23;
+pub const OP_BOUNDED_LOOKUP: u8 = 0x23; // Distinct reg mask LOOKUP_REG_MASK = 0b101
+pub const LOOKUP_REG_MASK: u8 = 0b101;
+pub const LOOKUP_CONTAINS: u16 = u16::MAX;
 pub const KEY_CHORD_CAPTION: u16 = 0;
 pub const KEY_CHORD_ARIA: u16 = 1;
 

@@ -81,17 +81,19 @@ LetPat         = LocalBind | "(" LetPat "," L(LetPat) ")" ;
 
 (* === 1. Top-level modules & re-exports === *)
 Module         = Header NL { Top NL } EOF ;
-Top            = Import | ExportDecl | Decl | Extern | Action | State
+Top            = Import | ExportDecl | Decl | BusDecl | Extern | Action | State
                | Computed | ConstDecl | ContextDecl | FnDecl | PureAlias
                | Keymap | ModOverride | Directive ;
 
 Visibility     = "export" [ "(" "package" ")" ] ;
-(* Extern / Action permit only export(package); bare export emits E109_PUBLIC_EXPORT_HOST_BINDING *)
+(* Extern / Action / BusDecl permit only export(package); bare export emits E109_PUBLIC_EXPORT_HOST_BINDING;
+   role = "mod" forbids BusDecl/Extern/Action -> E507 *)
 ExportDecl     = Visibility ( Decl
                             | Import
                             | BraceList(ImportItem) "from" S End
                             | ConstDecl | ContextDecl | FnDecl
-                            | Extern | Action ) ;
+                            | BusDecl | Extern | Action ) ;
+BusDecl        = "bus" T { [ NL ] DeclSuffix } [ NL ] B(Extern | Action) Done ;
 Decl           = Enum | Struct | TypeAlias | TokenDecl | Theme | Component | Skin | Keyframes ;
 
 Import         = "import" (S [ "as" BindableV ] | BraceList(ImportItem) "from" S) End ;
@@ -182,7 +184,9 @@ Keymap         = "keymap" [ T ] { [ NL ] DeclSuffix } [ NL ] B(Directive) Done ;
 
 (* === 5. Components, nodes & closed slot/fill contracts (E410) === *)
 Component      = "component" T [ TypeParams ] "(" [ L(CompParam) ] ")" [ [ NL ] WrapsClause ]
-                 { [ NL ] DeclSuffix } [ NL ] B(CompItem) Done ;
+                 { [ NL ] ( DeclSuffix | MaxDepthAttr ) } [ NL ] B(CompItem) Done ;
+(* 1 <= N <= 8, <= 32 SCC clones; constant-folded/pruned at compile time -> E216 if recursion survives #N *)
+MaxDepthAttr   = "@" "max_depth" "(" UINT [ "," "remaining" "as" BindableV ] ")" ;
 (* inout! forbids = default (E414_DEFAULT_ON_REQUIRED_INOUT); unbacked inout without default requires flow narrowing before read (E415) *)
 CompParam      = "inout" ( "!" BindableV ":" Type
                          | BindableV ":" Type [ "=" Expr ] ) { [ NL ] DeclSuffix }
@@ -204,8 +208,8 @@ PropItem       = "..." "root" | V Binding | Expr | ScrollScope | Flip ;
    trailing ?? after an unconditionally Writable<T> emits dead-branch E407 *)
 Binding        = ":" Expr | "<=>" PlaceExpr Policy | "<=>?" Expr Policy ;
 Policy         = [ "using" "." V { "|" "." V } ] ;       (* CommitPolicy = { .change, .blur, .enter }, default .change *)
-(* Syntactically named PlaceExpr (distinct from semantic Writable<T>/MaybeWritable<T>); raw-slice tuple-index splitting applies *)
-PlaceExpr      = BindableV { "." (V | UINT) | "[" Expr "]" } ;
+(* Syntactically named PlaceExpr (distinct from semantic Writable<T>/MaybeWritable<T>); supports qualified module/bus :: prefixes and raw-slice tuple-index splitting *)
+PlaceExpr      = [ SymId "::" { SymId "::" } ] BindableV { "." (V | UINT) | "[" Expr "]" } ;
 (* Channel-existence coalescing in write_intent only; every non-final item must be MaybeWritable<T> (dead ?? after Writable -> E407) *)
 ChannelTarget  = PlaceExpr { "??" PlaceExpr } ;
 
@@ -224,13 +228,21 @@ PartSpec       = V [ "=" V ] [ ":" "Skin" AngleList(T) ] { [ NL ] DeclSuffix } ;
 NodeBody       = B(NodeItem) ;
 (* Let/Provide/Consume may precede NodeHeadItem; all NodeHeadItem entries must precede the first structural child (Node/If/Match/For/SlotDecl) *)
 NodeItem       = NodeHeadItem | BodyItem ;
-NodeHeadItem   = On | WhenBlock(NodeWhenItem) | OverridePart | ExportPartFwd | FillSlot | CommandContext | Directive ;
+NodeHeadItem   = On | WhenBlock(NodeWhenItem) | OverridePart | ExportPartFwd | ExportOnFwd | FillSlot | CommandContext | Directive ;
 NodeWhenItem   = Let | SkinProp | WhenBlock(NodeWhenItem) | SkinDirective ;
 (* Overrides only callee public export part V; properties/motion subset of Caps(V) (E412); forbids container.* *)
 OverridePart   = "override" "part" V [ NL ] SkinLeafBody Done ;
-(* Explicit alias = inner_part required (omitting : Skin<...> inherits Caps(inner_part); explicit ReqCaps <= Caps(inner_part) -> E412) *)
-ExportPartFwd  = "export" "part" V "=" V [ ":" "Skin" AngleList(T) ] { [ NL ] DeclSuffix } End ;
-FillSlot       = "fill" [ V ] [ "(" L(FillArg) ")" ] Finish(BodyItem) ;
+(* Single or grouped forwarding (wildcard * forbidden); omitting = inner forwards same-name part;
+   omitting : Skin<...> inherits Caps(inner), explicit ReqCaps <= Caps(inner) -> E412 *)
+ExportPartItem = V [ "=" V ] [ ":" "Skin" AngleList(T) ] { [ NL ] DeclSuffix } ;
+ExportPartFwd  = "export" "part" ( BraceList(ExportPartItem) Done | ExportPartItem End ) ;
+(* Single or grouped event forwarding (wildcard * forbidden); registers exported events directly into public contract & diff_app_abi *)
+ExportOnItem   = V [ "=" V ] { [ NL ] DeclSuffix } ;
+ExportOnFwd    = "export" "on" ( BraceList(ExportOnItem) Done | ExportOnItem End ) ;
+(* True slot delegation `fill [inner] => slot [outer]` preserves inner fallback when outer omits `outer`, with optional custom fallback override *)
+FillSlot       = "fill" [ V ] [ "(" L(FillArg) ")" ]
+                 ( "=>" "slot" [ V ] [ "(" L(SlotDeclArg) ")" ] Finish(BodyItem)
+                 | Finish(BodyItem) ) ;
 (* A fill without parentheses binds zero fields. Named binders may select a non-empty subset.
    Positional binders and fills with relay: true require full payload arity. Empty () and duplicate field keys emit E410.
    Mixing named and positional binders emits E101. Binding distinct fields to the same local name emits E207. *)
@@ -613,7 +625,7 @@ heap allocation after warm-up, and parks its wake demand after settling.
   - `Skin` `SkinProp`/`Let` may reference only `SkinParam`, `ConstExpr`, `$Token`, and stateless Prelude pure functions (no module `state`/`extern` or `container.*`).
   - **Top-level `Keyframes` pure-static scope & `Emit` gate**: property values accept only `ConstExpr`, static user `$Token` (`TokenSchemaId >= 2`), and stateless Prelude pure functions (no `state`/`extern`/`$view`/`$env`/`Secret`); first-party `Keyframes` `Emit` permits only top-level `Action` with `ConstExpr` arguments (no `write_intent`/local `event`), and **`Keyframes` containing `Emit` cannot be referenced by `Skin` or `@mod override` `@animation` (`E504`)**.
   - `Skin` is not a first-class runtime value; `skin:` accepts static `SkinExpr` only; `...BaseSkin(args)` accepts outer `SkinParam` and compile-time discrete constants, expanding inlines as an acyclic DAG per atomic slot; `DiscreteType` covers `Bool`, finite unit-only `enum`, and nullable `?` (cardinality `N + 1`).
-  - **Multi-host/multi-site part consistency**: (1) nested ancestors within one component template cannot both attach `Skin`s defining the same `part P` over the same descendant (**`E416_OVERLAPPING_ANCESTOR_PART_SKIN`**, preserving single-hop `O(1)` host lookup); (2) multiple lexical `export part P` sites in one component must declare identical `Skin<...>` capability sets (**`E417_INCONSISTENT_PART_CAPABILITY`**); (3) `PartSpec` `= inner` is valid only on child component calls, `ExportPartFwd` requires explicit `alias = inner_part`, omitting `: Skin<...>` inherits `Caps(inner)`, and explicit `: Skin<ReqCaps>` enforces `ReqCaps ⊆ Caps(inner)` (`E412`).
+  - **Multi-host/multi-site part consistency & grouped forwarding**: (1) nested ancestors within one component template cannot both attach `Skin`s defining the same `part P` over the same descendant (**`E416_OVERLAPPING_ANCESTOR_PART_SKIN`**, preserving single-hop `O(1)` host lookup); (2) multiple lexical `export part P` sites in one component must declare identical `Skin<...>` capability sets (**`E417_INCONSISTENT_PART_CAPABILITY`**); (3) `PartSpec` `= inner` is valid only on child component calls; `ExportPartFwd` supports single (`export part a = b` / `export part a`) and grouped (`export part { a, b = c }`, wildcard `*` forbidden) forwarding where omitting `: Skin<...>` inherits `Caps(inner)` and explicit `: Skin<ReqCaps>` enforces `ReqCaps ⊆ Caps(inner)` (`E412`); (4) `ExportOnFwd` supports single (`export on e` / `export on outer = inner`) and grouped (`export on { e, outer = inner }`, wildcard `*` forbidden) event forwarding, registering forwarded events directly into the component's public contract and `diff_app_abi` with exact payload and `Secret` signature matching.
   - **Two independent budgets**: (1) discrete variant product of `SkinParam` + `SkinExpr` `<= 64`; (2) compiled pseudo-state LUT per `Skin` `<= 512` entries (`512 × 2 B = 1 KB` shared ROM, `0 B/node`).
 - **Canonical `PseudoState` Closed Vocabulary & `when` `Bool` Resolution (`E211`)**:
   - Frozen **15 canonical visual pseudo-states**:
@@ -636,7 +648,7 @@ heap allocation after warm-up, and parks its wake demand after settling.
      - `<=> w`: direct read/write to `w` (`is_provided(x) == true`);
      - `: expr`: read-only `expr` (`is_provided(x) == true`, `write_intent` silently no-ops);
      - `<=>? chain`: with terminal `?? Writable<T>` or `?? Expr<T>`, **`is_provided(x)` is always `true`** (never falls back to self-backing slot; read-only terminal `write_intent` no-ops); without terminal fallback, `is_provided(x)` reflects whether any upstream chain link is provided;
-     - **Omitted at call site (uncontrolled, `is_provided(x) == false`)**: standalone consumption (`Expr` read, `emit write_intent(x, v)`, single-target `Child(p <=>? x)`, or `provide ctx <=>? x`) binds the component's own backing slot (parent/child 100% synchronized); as a non-final prefix in `x ?? fallback`, falls through to `fallback`.
+     - **Omitted at call site (uncontrolled, `is_provided(x) == false`)**: standalone consumption (`Expr` read, `emit write_intent(x, v)`, single-target `Child(p <=>? x)`, or `provide ctx <=>? x`) binds the component's own backing slot (parent/child 100% synchronized); as a non-final prefix in `x ?? fallback`, falls through to `fallback`. Authoring a manual `state local_x` that redundantly shadows a self-backed `inout x: T = default` emits **`W_REDUNDANT_INOUT_SHADOW_STATE`**.
   3. **`inout x: T` (unbacked pure-relay `MaybeWritable<T>`)**: `0` state-slot cost; valid in `is_provided(x)`, `<=>?` (including `provide ctx <=>? x`), and `ChannelTarget`; readable as `T` only along paths proven `is_provided(x) == true` by standard `(when_true, when_false)` boolean flow facts (across `!`, `&&`, `||`, `?:`, `if / else`), otherwise emits **`E415_READ_UNBACKED_INOUT`**.
   4. **`consume [inout] ctx as v [= fallback]` and `is_provided(ch) -> Bool`**: for `consume`, `is_provided(v)` tests strictly whether a live ancestor mounts a provided `provide ctx` (unaffected by `ContextDecl`/`Consume` defaults, aligned 1:1 with `ChannelTarget` routing); if neither `ContextDecl` nor `Consume` has a default, shares the same `(when_true, when_false)` narrowing and `E415` rule.
 - **`&handle` Compile-Time Anchor Boundary, `E216` Acyclicity, Root Cardinality (`E411`), `...root`, `E410` Slot Contracts, and `Survivor Map`**:
@@ -647,7 +659,9 @@ heap allocation after warm-up, and parks its wake demand after settling.
     - `anchor`, `handle`, `part`, and `relay` are reserved slot config keys. A non-relaying `fill header { ... }` binds zero payload fields. A non-relaying `fill header(title: label) { ... }` can bind any non-empty subset of the slot's fields by name. Unknown or duplicate field keys emit `E410`. Non-empty positional binders (`local_var` or `_`) bind every field in declaration order. A fill with `relay: true` must supply one binder per payload field, so `fill header(relay: true)` is valid only for a slot with no payload. Empty `()` emits `E410`. Mixing named and positional binders emits `E101`. Binding distinct fields to the same local name emits `E207`. All forms retain the slot's required-fill, root-cardinality, and part capability checks.
     - **`E410_INVALID_SLOT_CONTRACT`** enforces: (1) no duplicate slot names (or duplicate anonymous slots) across non-mutually-exclusive branches; (2) identical parameter signatures and reserved configs for same-name slots across mutually-exclusive `if/else`/`match` branches; (3) no unknown/duplicate `fill`s or signature mismatches (free children with no anonymous `slot` emit `E_NO_DEFAULT_SLOT`); (4) **Exact single-root constraint (`slot_cardinality == ExactOne`)**: any `SlotDecl` with `anchor: true`, `handle: &h`, or `part: p` (and any upstream `SlotDecl` relayed into it via `fill(relay: true)`) requires both fallback (if present; if absent, caller cannot omit fill) and every caller fill to statically yield **exact 1 flow root `Node` (`min == 1 && max == 1` -> `E410`; child component fills obey `E412`)**.
     - **Loop-repeated slots (`slot_is_repeated` & `E_LOOP_SCOPED_HANDLE`)**: any `slot` inside a `for` loop (or relayed into one) sets `slot_is_repeated = true` in the link-time DAG summary: (1) runtime projection pushes the callee's active loop key segment onto the projected subtree's `InlineLoopKeyStack`; (2) caller code outside the `fill` block cannot reference `&id` declared inside it (**`E_LOOP_SCOPED_HANDLE`**; intra-iteration references and outward `@portal(to: &root)` remain legal).
-    - **Anonymous default slot fallback**: omitting `NodeBody` or providing only `NodeHeadItem`/`Let`/`Provide`/`Consume` preserves the anonymous `slot`'s default fallback; explicit empty `Comp() {}`, `fill {}`, or `fill header {}` suppresses the corresponding fallback.
+    - **True slot delegation & anonymous default slot fallback**: `fill [inner] => slot [outer]` forwards an outer slot directly into an inner slot while preserving the inner slot's default fallback whenever the outer caller omits `outer` (an optional body supplies a custom fallback override). Otherwise, omitting `NodeBody` or providing only `NodeHeadItem`/`Let`/`Provide`/`Consume` preserves the anonymous `slot`'s default fallback; explicit empty `Comp() {}`, `fill {}`, or `fill header {}` suppresses the corresponding fallback.
+    - **Bounded recursion (`@max_depth`) & `AppComponent` `let` DAG auto-split**: `@max_depth(N)` / `@max_depth(N, remaining as rem)` (`1 <= N <= 8`, `<= 32` SCC template clones) specializes recursive components top-down into `#0..N` clones (preserving `Survivor Map` stability across depth increases and broadcasting `@mod override` across all clones), constant-folding/pruning `rem` and emitting `E216` if any recursive call survives at depth `#N`. Pure `let` chains in `AppComponent` bodies auto-split into sequenced `<= 256`-op DAG segments (preserving the verifier's hard per-DAG ceiling while keeping `Skin`/`Mod` unsplit and hard-capped).
+    - **Package-scoped `bus` namespaces**: `bus Name { extern ...; action ... }` (package-only `export(package) bus`, bare `export bus` -> `E109`, forbidden in Mod -> `E507`) groups host externs and actions under qualified `Name::member` `PlaceExpr` paths (writing `Name.member` emits a quick-fix to `Name::member`), flattening byte-identically into `0x0A` using derived `"<snake_case(Name)>.<member>"` keys unless overridden by explicit `= "key"` aliases (`E207` on collision).
   - `for ... key` requires non-null non-`Secret` `RowKey | Int | u64 | String | DiscreteEnum` (duplicate runtime keys emit `W_DUPLICATE_LOOP_KEY` disambiguated by `(key, dup_ordinal)`).
   - **`Survivor Map` two-tier identity**: (1) explicit `&id` matches on `(ComponentInstanceId, InlineLoopKeyStack, HandleSymbol)` across parent restructures; (2) anonymous stateful nodes/components match on `(ComponentInstanceId, InlineLoopKeyStack, LexicalCallSiteOrdinal, CalleeOrTagId)` where **`LexicalCallSiteOrdinal` is strictly a compile-time static AST call-site index** (never a dynamic runtime branch counter), preventing `if` branch toggles from stealing focus or IME preedit state from sibling `TextInput`s.
 
@@ -1840,6 +1854,7 @@ pub struct NodeTypographySlots {
 | `@attach_to` | Behavioral decorator node | Positional `target: Handle`; optional `route: .context \| .hover \| ...`; legal within the same loop / repeated `fill` iteration. |
 | `@visual_from` | Retained child node | Positional `target: Handle` + 1 or more `PseudoState` channels (e.g., `.hover`, `.open`); explicitly subscribes to target node pseudo-states in the same component. |
 | `@high_contrast` | Theme header | Bare, at most once. Contributes to `.high_contrast` through lexical theme selection. |
+| `@max_depth` | Component header (`AppComponent` only) | Positional `N: UINT` (`1 <= N <= 8`, `<= 32` SCC clones); optional `remaining as rem` binds remaining depth `Int`. Constant-folded top-down `#0..N` clones preserve `Survivor Map` across depth increases, broadcast `@mod override` across all clones, and emit `E216` if an unpruned recursive call survives at `#N`. |
 | `@theme` | Any retained node | `apply: ThemeExpr` (`ThemeRef`, `TokenDecl`, non-`Secret`/non-`container.*` `? :` / `match`, or `[ThemeExpr?]` list [left-to-right last wins]); `0 B/node` indirection via `ThemeScopePool(u16)` + `LexicalScopeFrame`; `O(1)` token-only `PAINT` switch with unchanged contrast + monotonic sticky `SUBTREE_USES_THEME_GEOM` `0 B` cursor DFS for `LAYOUT`/`METRICS`; captures `8 B` `theme_baseline` after host resolves own typography. |
 | `@transition` | Node, `skin`, `NodeWhenItem`, or `@mod` | **`prop: .V`** (atomic dedup/override key; discrete props emit `E212_NON_ANIMATABLE_PROP`; `.bg` interpolates `Color <-> Color` and snaps across `Gradient`), `duration: Duration`, optional `curve: CurveEnum` (default `.ease_out`); obeys `$env.prefers_reduced_motion`; premultiplied linear color interpolation; Mod requires `prop` in authorized `Skin<...>` and total duration `<= 2000ms`. |
 | `@animation` | Node, `skin`, `NodeWhenItem`, or `@mod` | Required `frames: KeyframesRef` (pure static scope), `duration: Duration`, **`track: S`** (non-empty `ConstExpr` string atomic dedup/override key); optional `curve`, `delay`, `restart`, `iterations`, `direction`, `fill`, `phase` (`.enter` defaults `fill: .backwards`; `.exit` defaults `fill: .forwards`, enables exiting snapshot, forbids `Layout` -> `E212`), **`reduced_motion: .reduce \| .keep`** (default `.reduce`; `.keep` first-party only, forbidden in Mod); `Skin` and `@mod` forbid `Keyframes` with `Emit` (`E504`); Mod enforces `delay + duration * iterations <= 2000ms` (`.exit <= 500ms`), `iterations <= 16.0` (`<= 1.0` when `duration == 0`), concurrent tracks `<= 4`, no `.infinite`. |
@@ -1892,6 +1907,7 @@ pub struct NodeTypographySlots {
 - **Inline rich text, localization & input prompts**:
   - **`rich(spans: List<RichSpan>) -> RichText`** and **`span(text: String, font_family?, font_size?, font_weight?, font_style?, font_numeric?, letter_spacing?, lang?, color?) -> RichSpan`** (shares Parley inline pipeline with `t(...)`, uses `InkSlotId` as Parley `Brush`, marks `SUBTREE_USES_THEME_GEOM` on metrics/font token spans, rejects nullable `String?`, promotes `Secret<String>` → `Secret<RichSpan>` → `Secret<RichText>`, forbids `Secret` in style args -> `E501`);
   - **`t(key, args?, inline?)`** (**forbids outer `Secret<U>` and deep `ContainsSecret(τ)` in `args`/`inline` -> `E501`**), `input_prompt(action, seat?)`.
+- **Bounded `AppComponent` lookups (`OP_BOUNDED_LOOKUP`, `<= 256` elements)**: **`find_key(list, field, key) -> Elem?`** and **`contains(list, key) -> Bool`** are `AppComponent`-only (`E610` in `Skin`/`Mod`), require a public discrete key (`E501` on `Secret`; `ContainsSecret` list elements are permitted when projecting a public struct field), and evaluate in bounded linear scan capped at `256` elements (lists with `len > 256` return a single-slot VM `Fault`). Headless `Combobox` additionally projects an `O(1)` read-only **`selected_labels: List<String?>?`** output to avoid nested DOM loops over selected tags.
 - **Layout & tracks**: `repeat(n, track)` (`1..=64` -> `E309`), `minmax(min: TrackMin, max: TrackMax)` (forbids `minmax(1fr, ...)`), `fit_content(len: NonPercentLength)`, `flex_fit(n)` (Flex main axis only -> `E302`, clamps `< 0`/non-finite to `0.0`), `fr(n)` (clamps `< 0`/non-finite to `0.0`), `pct(n)` (`pct(50.0) == 50%`).
 
 ### Appendix C: Four Scalar Tiers and Dimensional Type Algebra
