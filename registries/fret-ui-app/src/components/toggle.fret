@@ -1,4 +1,6 @@
 @fret(1)
+import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
 import { app_target } from "../themes/comfortable.fret"
 
 import { LayoutOrientation } from "./separator.fret"
@@ -10,7 +12,6 @@ import { ChoiceItem } from "./select.fret"
 import {
     button_extent,
     button_height_limit,
-    AppControl,
     ButtonSizeSkin,
     ButtonSize,
     FocusSkin,
@@ -24,6 +25,11 @@ fn button_size(size: ToggleSize) -> ButtonSize {
 
 skin ToggleSizeSkin(size: ButtonSize, coarse: Bool) {
     ...ButtonSizeSkin(size: size)
+    w: clamp(button_extent(size, coarse), .fit, .unbounded)
+    pad_x: size == .Sm ? 6dp : size == .Lg ? 10dp : 8dp
+    gap: 8dp
+    align_x: .center
+    align_y: .center
     when coarse {
         w: clamp(app_target(coarse, 0dp), .fit, .unbounded)
         h: clamp(button_extent(size, true), .fit, button_height_limit(size))
@@ -32,23 +38,26 @@ skin ToggleSizeSkin(size: ButtonSize, coarse: Bool) {
 }
 
 skin ToggleSkin(invalid: Bool = false) {
-    ...AppControl
+    ...InteractiveSurfaceMotionSkin
+    color: $AppTokens.text.primary
+    bg: #00000000
+    border: { width: 1px, color: #00000000 }
+    when .hover && !.disabled && !.checked { bg: $AppTokens.surface.hover }
     when .checked {
-        bg: $AppTokens.accent.selection_subtle
-        border_color: $AppTokens.accent.selection_mark
-        box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
+        bg: $AppTokens.surface.elevated
         when .hover && !.disabled {
-            bg: mix_color($AppTokens.accent.selection_subtle, $AppTokens.accent.selection, 0.10)
-        }
-        when .pressed && !.disabled {
-            bg: mix_color(
-                $AppTokens.accent.selection_subtle,
-                $AppTokens.accent.selection_active,
-                0.20,
-            )
+            bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.4)
         }
     }
-    when invalid || .invalid { border_color: $AppTokens.status.danger }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .focus_visible && !.disabled { z_index: 10; border_color: $AppTokens.focus.edge_color }
+    when .high_contrast {
+        border: { width: 1px, color: $AppTokens.border.default }
+        when .checked {
+            box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
+        }
+    }
+    when invalid || .invalid { outline: { width: 1px, color: $AppTokens.status.danger } }
     when .disabled {
         opacity: 1.0
         color: $AppTokens.text.disabled
@@ -94,6 +103,7 @@ export component ToggleGroup<T>(
     items: List<ChoiceItem>,
     inout selected: T,
     label: String = t("fret-ui-app-options"),
+    spaced: Bool = false,
     multiple: Bool = false,
     allow_empty: Bool = true,
     orientation: LayoutOrientation = .Horizontal,
@@ -107,7 +117,7 @@ export component ToggleGroup<T>(
         dir: orientation == .Vertical ? .col : .row,
         wrap: false,
         w: .fit,
-        gap: $AppTokens.space.xs,
+        gap: spaced ? $AppTokens.space.xs : 0dp,
         ...root,
         value <=>? selected,
         multiple: multiple,
@@ -117,17 +127,36 @@ export component ToggleGroup<T>(
         aria_invalid: aria_invalid,
         a11y_label: label,
     ) as export part root: Skin<Layout, Paint> {
-        for item in items key item.id {
+        for item, index in items key item.id {
             frame(
                 skin: [
                     ToggleSkin(invalid: aria_invalid),
                     ToggleSizeSkin(size: button_size(size), coarse: $env.pointer_coarse),
                 ],
+                pad_x: 12dp,
                 item_key: item.id,
                 disabled: item.disabled,
                 a11y_label: item.label,
                 aria_invalid: aria_invalid,
             ) as export part item: Skin<Paint, Typography> {
+                when !spaced {
+                    when index > 0 && orientation == .Horizontal {
+                        radius_top_start: 0dp;
+                        radius_bottom_start: 0dp
+                    }
+                    when index + 1 < len(items) && orientation == .Horizontal {
+                        radius_top_end: 0dp;
+                        radius_bottom_end: 0dp
+                    }
+                    when index > 0 && orientation == .Vertical {
+                        radius_top_start: 0dp;
+                        radius_top_end: 0dp
+                    }
+                    when index + 1 < len(items) && orientation == .Vertical {
+                        radius_bottom_start: 0dp;
+                        radius_bottom_end: 0dp
+                    }
+                }
                 text(item.label, selectable: false)
             }
         }

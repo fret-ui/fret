@@ -21,6 +21,9 @@ export(package) skin RadioIndicatorSkin {
     a11y: .decorative
     hit: .none
     @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when !.high_contrast && !.disabled {
+        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
+    }
     when .hover && !.checked && !.disabled { border_color: $AppTokens.border.focus }
     when .pressed && !.disabled {
         border_color: $AppTokens.accent.selection_mark
@@ -82,7 +85,7 @@ export component RadioGroup(
             w: 100%,
             dir: orientation == .Vertical ? .col : .row,
             wrap: orientation != .Vertical,
-            gap: $AppTokens.space.xs,
+            gap: $AppTokens.space.md,
         ) {
             for item in items key item.id {
                 row &option(

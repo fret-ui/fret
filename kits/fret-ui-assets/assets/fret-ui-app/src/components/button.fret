@@ -27,7 +27,7 @@ export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = t
     when .focus_visible && !.disabled {
         outline: {
             width: $AppTokens.focus.halo_width,
-            color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
         }
         when .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
@@ -35,7 +35,7 @@ export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = t
         when validates && (invalid || .invalid) {
             outline: {
                 width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
             }
             when .high_contrast {
                 outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
@@ -66,29 +66,20 @@ export(package) skin CloseButtonSkin(coarse: Bool) {
 
 export(package) skin NeutralFocusSkin {
     ...FocusOutlineSkin(validates: false)
-    when .focus_visible && !.disabled { border_color: $AppTokens.border.focus }
+    when .focus_visible && !.disabled { border_color: $AppTokens.focus.edge_color }
 }
 
 export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
     ...FocusOutlineSkin(invalid: invalid, validates: validates)
     when .focus_visible && !.disabled {
-        border_color: $AppTokens.border.focus
+        border_color: $AppTokens.focus.edge_color
         when validates && (invalid || .invalid) { border_color: $AppTokens.status.danger }
     }
 }
 
 skin RaisedControlSkin(enabled: Bool = true) {
-    when enabled && !.disabled && !.focus_visible && !.high_contrast {
-        when !.pressed {
-            box_shadow: [
-                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
-                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
-            ]
-        }
-        when .pressed && !.selected && !.checked {
-            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
-        }
+    when enabled && !.disabled && !.focus_visible && !.high_contrast && !.pressed {
+        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
 }
 
@@ -132,9 +123,9 @@ export skin ButtonSizeSkin(size: ButtonSize = .Md) {
     h: clamp($AppDensityTokens.control.height, .fit, 80dp)
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.xs
-    radius: $AppTokens.radius.sm
+    radius: $AppTokens.radius.md
     text_style: $AppTokens.font.body
-    pad_x: 14dp
+    pad_x: 16dp
     font_weight: 500
     when size == .Xs {
         h: clamp($AppDensityTokens.control.height_xs, .fit, 80dp);
@@ -142,14 +133,14 @@ export skin ButtonSizeSkin(size: ButtonSize = .Md) {
         font_size: $AppTokens.font.size_xs
     }
     when size == .Sm {
-        h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp);
-        pad_x: $AppTokens.space.sm;
-        font_size: $AppTokens.font.size_sm
+        h: clamp($AppDensityTokens.control.height_sm + 2dp, .fit, 80dp);
+        pad_x: 12dp;
+        font_size: $AppTokens.font.size_md
     }
     when size == .Lg {
         h: clamp($AppDensityTokens.control.height_lg, .fit, 88dp);
-        pad_x: $AppTokens.space.lg;
-        font_size: $AppTokens.font.size_lg;
+        pad_x: 24dp;
+        font_size: $AppTokens.font.size_md;
         pad_y: 3dp
     }
     when size == .Xl {
@@ -178,23 +169,16 @@ export(package) skin ActionButtonSkin(variant: ButtonVariant = .Solid) {
 }
 
 export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
+    @transition(prop: .bg, duration: $AppTokens.motion.normal, curve: .ease_out)
+    @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
     ...InstantPressMotionSkin
-    ...RaisedControlSkin(enabled: variant == .Secondary || variant == .Outline)
+    ...RaisedControlSkin(enabled: variant == .Outline)
     corner_smoothing: $AppTokens.radius.smoothing
     bg: $AppTokens.surface.raised
-    color: $AppTokens.text.primary
+    color: button_ink(variant, false)
     border: { width: 1px, color: $AppTokens.border.default }
-    when variant == .Solid || variant == .Destructive || variant == .DestructiveSolid {
-        when !.pressed && !.disabled && !.focus_visible && !.high_contrast {
-            box_shadow: [
-                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_solid },
-                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
-            ]
-        }
-    }
     when variant == .Solid {
         bg: $AppTokens.accent.primary
-        color: $AppTokens.text.on_accent
         border_color: $AppTokens.accent.primary
     }
     when variant == .Secondary {
@@ -210,7 +194,6 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     when variant == .Ghost { bg: #00000000; border_color: #00000000 }
     when variant == .Destructive || variant == .DestructiveSolid {
         bg: $AppTokens.status.danger_solid
-        color: $AppTokens.status.danger_on_solid
         border_color: $AppTokens.status.danger_solid
     }
     when .hover && !.disabled {
@@ -218,7 +201,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         when variant == .Secondary {
             bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.5)
         }
-        when variant == .Outline { border_color: $AppTokens.border.strong }
+        when variant == .Outline && .high_contrast { border_color: $AppTokens.border.strong }
         when variant == .Solid {
             bg: $AppTokens.accent.hover
             border_color: $AppTokens.accent.hover
@@ -245,27 +228,31 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
             $AppTokens.text.primary,
             $AppTokens.control.disabled_fill_mix,
         )
-        color: button_ink(variant, true)
         border_color: $AppTokens.border.default
         cursor: .auto
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
         when variant == .Solid && !.high_contrast {
             bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.pressed, 0.5)
         }
-        when variant == .Secondary || variant == .Outline { bg: $AppTokens.surface.input }
+        when variant == .Secondary || variant == .Outline { bg: $AppTokens.surface.elevated }
         when variant == .Ghost { bg: #00000000; border_color: #00000000 }
         when .high_contrast {
+            opacity: 1.0
             border_style: .dashed
             border_color: $AppTokens.text.primary
         }
     }
     when .focus_visible && !.disabled {
         z_index: 2
-        border_color: $AppTokens.border.focus
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+        border_color: $AppTokens.focus.edge_color
+        when variant == .Solid || variant == .Destructive || variant == .DestructiveSolid {
+            border_color: $AppTokens.text.on_accent
+        }
         outline: {
             width: $AppTokens.focus.halo_width,
             offset: $AppTokens.focus.button_offset,
-            color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
         }
         when .high_contrast {
             outline: {
@@ -274,9 +261,9 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
                 color: $AppTokens.border.focus,
             }
         }
-        when variant == .Solid || (variant == .Destructive || variant == .DestructiveSolid) {
-            outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
-        }
+        when .high_contrast && (
+            variant == .Solid || variant == .Destructive || variant == .DestructiveSolid
+        ) { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } }
     }
 }
 
@@ -296,7 +283,7 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
             outline: {
                 width: $AppTokens.focus.halo_width,
                 offset: (variant == .Destructive || variant == .DestructiveSolid) ? 2px : 0px,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
             }
             when .high_contrast {
                 outline: {
@@ -310,9 +297,9 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
             }
         }
     }
-    when .invalid && .focus_visible && !.disabled && (variant == .Solid || variant == .Outline) {
-        outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
-    }
+    when .high_contrast && .invalid && .focus_visible && !.disabled && (
+        variant == .Solid || variant == .Outline
+    ) { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } }
 }
 
 export skin ButtonSkin(variant: ButtonVariant = .Solid) {
@@ -374,7 +361,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
     row(
         key: "button_content",
         anchor: .center,
-        gap: $AppTokens.space.xs,
+        gap: size == .Xs ? 4dp : size == .Sm ? 6dp : 8dp,
         align_y: .center,
         opacity: loading ? 0.0 : 1.0,
         aria_hidden: loading,
@@ -398,14 +385,17 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
     }
     if loading {
         frame(key: "button_spinner", size: 16dp, anchor: .center, a11y: .decorative, hit: .none) {
-            icon($Icons.refresh, size: 16dp, a11y: .decorative)
-                @animation(
-                    frames: rotate_loading,
-                    duration: $AppTokens.motion.spin,
-                    track: "loading",
-                    iterations: .infinite,
-                    curve: .linear,
-                )
+            icon($Icons.refresh, size: 16dp, a11y: .decorative) {
+                when !.reduced_motion && !.high_contrast {
+                    @animation(
+                        frames: rotate_loading,
+                        duration: $AppTokens.motion.spin,
+                        track: "loading",
+                        iterations: .infinite,
+                        curve: .linear,
+                    )
+                }
+            }
         }
     }
 }
@@ -413,7 +403,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
 export(package) fn button_extent(size: ButtonSize, coarse: Bool) -> Length {
     let extent = match size {
         .Xs => $AppDensityTokens.control.height_xs,
-        .Sm => $AppDensityTokens.control.height_sm,
+        .Sm => $AppDensityTokens.control.height_sm + 2dp,
         .Lg => $AppDensityTokens.control.height_lg,
         .Xl => $AppDensityTokens.control.height_xl,
         _ => $AppDensityTokens.control.height,
@@ -431,6 +421,7 @@ export(package) component PressButton(
     label: String,
     variant: ButtonVariant,
     size: ButtonSize,
+    detent: Bool = true,
     icon_tier: ButtonSize = .Md,
     block: Bool = false,
     disabled: Bool = false,
@@ -473,6 +464,13 @@ export(package) component PressButton(
         when size == .Icon { h: icon_side }
         when coarse && size != .Icon {
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        when detent && !joined && !.high_contrast && !.reduced_motion {
+            @transition(prop: .y, duration: $AppTokens.motion.normal, curve: .ease_out)
+            when .pressed && !.disabled {
+                transform: { y: 1px }
+                @transition(prop: .y, duration: 0ms, curve: .linear)
+            }
         }
         when joined { radius: 0dp }
         on press => emit self::activate()
@@ -630,6 +628,9 @@ export component Button(
         when joined_orientation == .Vertical { margin_top: -1px }
         if hold_ms == null {
             PressButton(
+                detent: aria_expanded == null && aria_pressed == null && (
+                    role == .Auto || role == .Button
+                ),
                 label: label,
                 variant: variant,
                 size: size,
@@ -708,7 +709,7 @@ export component IconButton(
     a11y_label: String,
     variant: ButtonVariant = .Ghost,
     size: ButtonSize = .Md,
-    icon_size: Length = 16dp,
+    icon_size: Length? = null,
     disabled: Bool = false,
     ...root: Props<Paint, Motion, A11y>,
 ) {
@@ -726,7 +727,7 @@ export component IconButton(
         fill prefix {
             Icon(
                 glyph: icon,
-                size: icon_size,
+                size: icon_size ?? (size == .Xs ? 12dp : 16dp),
                 color: button_ink(variant, disabled),
                 a11y: .decorative,
             )

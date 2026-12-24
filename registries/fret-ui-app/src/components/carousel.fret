@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, AppControl } from "./button.fret"
+import { AppTextSkin, AppControl, SolidFocusSkin } from "./button.fret"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -10,7 +10,15 @@ export struct CarouselSlide {
     label: String
 }
 
+skin CarouselArrow(coarse: Bool) {
+    ...AppControl(coarse: coarse)
+    size: coarse ? 44dp : 32dp
+    pad: 0dp
+    radius: $AppTokens.radius.pill
+}
+
 export component Carousel(
+    bare: Bool = true,
     start_label: String = t("fret-ui-app-carousel-start"),
     pause_label: String = t("fret-ui-app-carousel-pause"),
     unavailable_label: String = t("fret-ui-app-carousel-unavailable"),
@@ -36,7 +44,7 @@ export component Carousel(
     )
     col &carousel(
         w: 100%,
-        gap: $AppTokens.space.sm,
+        gap: 16dp,
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
@@ -65,11 +73,11 @@ export component Carousel(
                 }
                 when .checked && !.focus_visible { border_color: $AppTokens.accent.selection_mark }
                 when autoplay > 0.0 && .checked { a11y_label: start_label }
-                icon($Icons.pause, size: 14dp, a11y: .decorative)
+                icon($Icons.pause, size: 16dp, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .none }
                 }
-                icon($Icons.play, size: 14dp, display: .none, a11y: .decorative)
+                icon($Icons.play, size: 16dp, display: .none, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .auto }
                 }
@@ -89,16 +97,16 @@ export component Carousel(
             dir: vertical ? .col : .row,
             wrap: false,
             align_y: .stretch,
-            gap: $AppTokens.space.sm,
+            gap: 16dp,
             w: 100%,
             overflow: .clip,
         ) as part viewport {
             for slide in slides key slide.id {
                 col(
                     w: vertical ? 100% : 1fr,
-                    pad: $AppTokens.space.md,
+                    pad: bare ? 0dp : $AppTokens.space.md,
                     radius: $AppTokens.radius.md,
-                    bg: $AppTokens.surface.elevated,
+                    bg: bare ? #00000000 : $AppTokens.surface.elevated,
                     item_key: f"{slide.id}",
                     hit: .opaque,
                     a11y_label: slide.label,
@@ -111,17 +119,16 @@ export component Carousel(
         }
         flow(dir: .row, wrap: true, gap: $AppTokens.space.xs, align_y: .center, w: 100%) {
             row(
-                skin: AppControl(coarse: $env.pointer_coarse),
+                skin: CarouselArrow(coarse: $env.pointer_coarse),
                 hit: .opaque,
                 a11y_label: previous_label,
             ) as export part previous: Skin<Paint> {
                 icon(
                     vertical ? $Icons.chevron_up : $Icons.chevron_left,
-                    size: 14dp,
+                    size: 16dp,
                     mirror_rtl: !vertical,
                     a11y: .decorative,
                 )
-                text(previous_label, selectable: false)
             }
             text(
                 f"{clamp(min(1.0, page_count), (&carousel.page ?? page) * 1.0, page_count):.0} / {page_count:.0}",
@@ -131,12 +138,14 @@ export component Carousel(
                 direction: .ltr,
                 selectable: false,
             ) as export part status: Skin<Paint, Typography>
-            row(skin: AppControl(coarse: $env.pointer_coarse), hit: .opaque, a11y_label: next_label)
-                as export part next: Skin<Paint> {
-                text(next_label, selectable: false)
+            row(
+                skin: CarouselArrow(coarse: $env.pointer_coarse),
+                hit: .opaque,
+                a11y_label: next_label,
+            ) as export part next: Skin<Paint> {
                 icon(
                     vertical ? $Icons.chevron_down : $Icons.chevron_right,
-                    size: 14dp,
+                    size: 16dp,
                     mirror_rtl: !vertical,
                     a11y: .decorative,
                 )
@@ -150,17 +159,20 @@ export component Carousel(
                         page_count,
                     ) == dot_page
                     frame(
-                        skin: AppControl(coarse: $env.pointer_coarse),
+                        skin: SolidFocusSkin,
+                        size: $env.pointer_coarse ? 44dp : 24dp,
                         item_key: f"{slide.id}",
                         a11y_label: f"{page_prefix} {dot_page:.0}",
                     ) as export part dot: Skin<Paint> {
-                        when current && !.pressed && !.disabled {
-                            bg: $AppTokens.accent.selection_subtle
-                        }
-                        when current && !.focus_visible && !.disabled {
-                            border_color: $AppTokens.accent.selection_mark
-                        }
-                        text(f"{dot_page:.0}", font_numeric: .tabular, selectable: false)
+                        frame(
+                            key: "carousel_dot",
+                            size: 7dp,
+                            anchor: .center,
+                            radius: $AppTokens.radius.pill,
+                            bg: current ? $AppTokens.accent.primary : $AppTokens.border.input,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
                     }
                 }
             }

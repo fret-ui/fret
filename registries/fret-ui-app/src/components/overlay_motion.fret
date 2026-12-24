@@ -44,16 +44,14 @@ export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popu
     ...OverlaySurfaceSkin
     when elevation == .Popup {
         box_shadow: [
-            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-            { offset_y: 8dp, blur: 24dp, spread: -4dp, color: $AppTokens.shadow.popup_key },
-            { offset_y: 2dp, blur: 6dp, color: $AppTokens.shadow.popup_ambient },
+            { offset_y: 4dp, blur: 6dp, spread: -1dp, color: $AppTokens.shadow.popup_key },
+            { offset_y: 2dp, blur: 4dp, spread: -2dp, color: $AppTokens.shadow.popup_ambient },
         ]
     }
     when elevation == .Modal {
         box_shadow: [
-            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-            { offset_y: 16dp, blur: 40dp, spread: -6dp, color: $AppTokens.shadow.modal_key },
-            { offset_y: 4dp, blur: 12dp, color: $AppTokens.shadow.modal_ambient },
+            { offset_y: 10dp, blur: 15dp, spread: -3dp, color: $AppTokens.shadow.modal_key },
+            { offset_y: 4dp, blur: 6dp, spread: -4dp, color: $AppTokens.shadow.modal_ambient },
         ]
     }
     when .high_contrast { box_shadow: null }
@@ -70,6 +68,11 @@ export skin OverlayTitleSkin {
     font_weight: 600
 }
 
+export(package) skin DialogTitleSkin {
+    ...OverlayTitleSkin
+    font_size: $AppTokens.font.size_xl
+}
+
 export skin OverlayDescriptionSkin {
     color: $AppTokens.text.secondary
     font_size: $AppTokens.font.size_sm
@@ -77,38 +80,39 @@ export skin OverlayDescriptionSkin {
 }
 
 export(package) keyframes popup_enter {
-    from { opacity: 0.0; scale: 0.97 }
+    from { opacity: 0.0; scale: 0.95 }
     to { opacity: 1.0; scale: 1.0 }
 }
 
 export(package) keyframes popup_exit {
     from { opacity: 1.0; scale: 1.0 }
-    to { opacity: 0.0; scale: 0.97 }
+    to { opacity: 0.0; scale: 0.95 }
 }
 
 export(package) keyframes modal_enter {
-    from { opacity: 0.0; scale: 0.98 }
+    from { opacity: 0.0; scale: 0.95 }
     to { opacity: 1.0; scale: 1.0 }
 }
 
 export(package) keyframes modal_exit {
     from { opacity: 1.0; scale: 1.0 }
-    to { opacity: 0.0; scale: 0.98 }
+    to { opacity: 0.0; scale: 0.95 }
 }
 
-export skin PopupMotionSkin {
+// Collision-adjusted anchors can flip. Keep the entrance centered until the resolved side is available.
+export skin PopupMotionSkin(menu: Bool = false, combo: Bool = false, tooltip: Bool = false) {
     @animation(
         frames: popup_enter,
-        duration: $AppTokens.motion.normal,
+        duration: tooltip ? $AppTokens.motion.tooltip_enter : combo ? $AppTokens.motion.combobox_enter : menu ? $AppTokens.motion.menu_enter : $AppTokens.motion.popup_enter,
         track: "popup.enter",
-        curve: .ease_out,
+        curve: .cubic_bezier(0.25, 0.1, 0.25, 1.0),
         phase: .enter,
     )
     @animation(
         frames: popup_exit,
-        duration: $AppTokens.motion.popup_exit,
+        duration: tooltip ? $AppTokens.motion.tooltip_exit : $AppTokens.motion.popup_exit,
         track: "popup.exit",
-        curve: .ease_out,
+        curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
         phase: .exit,
     )
 }
@@ -118,14 +122,14 @@ export skin ModalMotionSkin {
         frames: modal_enter,
         duration: $AppTokens.motion.modal_enter,
         track: "modal.enter",
-        curve: .ease_out,
+        curve: .cubic_bezier(0.25, 0.1, 0.25, 1.0),
         phase: .enter,
     )
     @animation(
         frames: modal_exit,
-        duration: $AppTokens.motion.normal,
+        duration: $AppTokens.motion.modal_exit,
         track: "modal.exit",
-        curve: .ease_out,
+        curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
         phase: .exit,
     )
 }

@@ -44,6 +44,8 @@ skin RatingSkin(invalid: Bool = false) {
 
 skin RatingItemSkin {
     color: $AppTokens.status.warning_ink
+    @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when .selected { @transition(prop: .color, duration: 0ms, curve: .linear) }
     when .selected { color: $AppTokens.accent.selection_mark }
     when .readonly { color: $AppTokens.text.primary }
     when .disabled { color: $AppTokens.text.disabled }

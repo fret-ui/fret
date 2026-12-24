@@ -13,6 +13,7 @@ import {
     Field,
     FieldMessageMode,
     FieldSkin,
+    EditorInk,
     SingleLineEditorInk,
     form_message_mode,
 } from "./field.fret"
@@ -30,6 +31,18 @@ import {
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
+
+skin ComboboxSearchSkin {
+    ...EditorInk
+    h: clamp(32dp, .fit, 88dp)
+    pad_x: $AppTokens.space.sm
+    pad_y: $AppTokens.space.xs
+    bg: $AppTokens.surface.input
+    border: { width: 1px, color: $AppTokens.border.subtle }
+    radius: $AppTokens.radius.xs
+    box_shadow: null
+    when .high_contrast && .focused { border_color: $AppTokens.focus.edge_color }
+}
 
 // Selection metadata stays available when the option page changes.
 export struct SelectedItem {
@@ -237,15 +250,14 @@ component ComboboxControl(
         }
         col(
             w: clamp(0dp, 272dp, 100vw),
-            skin: PopupPanelSkin,
+            skin: PopupPanelSkin(combo: true),
             pad: $AppTokens.space.xs,
             gap: $AppTokens.space.xs,
         ) as export part content: Skin<Paint> {
             on dismiss => emit self::dismiss()
             text_input(
                 w: 100%,
-                skin: FieldSkin,
-                radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs),
+                skin: ComboboxSearchSkin,
                 a11y_label: search_label,
                 placeholder: search_label,
             ) as export part input: Skin<Paint, Typography>
@@ -514,11 +526,11 @@ component TagEditor(
                     row(
                         w: clamp(0dp, .fit, 100%),
                         skin: TagBorder,
-                        pad_start: $AppTokens.space.sm,
+                        pad_start: 6dp,
                         gap: $AppTokens.space.xs,
                         align_y: .center,
                         bg: $AppTokens.accent.subtle,
-                        radius: $AppTokens.radius.xs,
+                        radius: $AppTokens.radius.sm,
                     ) @visual_from(&chip_text, .active, .disabled) {
                         when .active && !.disabled {
                             outline: { width: 2px, color: $AppTokens.border.focus }
@@ -563,11 +575,11 @@ component TagEditor(
                         row(
                             w: clamp(0dp, .fit, 100%),
                             skin: TagBorder,
-                            pad_start: $AppTokens.space.sm,
+                            pad_start: 6dp,
                             gap: $AppTokens.space.xs,
                             align_y: .center,
                             bg: $AppTokens.accent.subtle,
-                            radius: $AppTokens.radius.xs,
+                            radius: $AppTokens.radius.sm,
                             item_key: tag,
                         ) as export part chip: Skin<Paint, Typography> {
                             when .active && !.disabled {
@@ -669,7 +681,11 @@ component TagEditor(
         } else if message_mode == .Reserve {
             frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
-        col(w: clamp(0dp, 272dp, 100vw), skin: PopupPanelSkin, pad: $AppTokens.space.xs)
+        col(
+            w: clamp(0dp, 272dp, 100vw),
+            skin: PopupPanelSkin(combo: true),
+            pad: $AppTokens.space.xs,
+        )
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
@@ -764,7 +780,11 @@ export component Autocomplete<T>(
             as export part input = input {
             on edited => set edits = edits + 1
         }
-        col(w: clamp(0dp, 272dp, 100vw), skin: PopupPanelSkin, pad: $AppTokens.space.xs)
+        col(
+            w: clamp(0dp, 272dp, 100vw),
+            skin: PopupPanelSkin(combo: true),
+            pad: $AppTokens.space.xs,
+        )
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {

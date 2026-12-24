@@ -30,8 +30,8 @@ export component FileDropzone(
             align_x: .center,
             align_y: .center,
             w: 100%,
-            pad: $AppTokens.space.lg,
-            bg: $AppTokens.surface.elevated,
+            pad: $AppTokens.space.xl,
+            bg: $AppTokens.surface.raised,
             radius: $AppTokens.radius.lg,
             border: { width: 1px, color: $AppTokens.border.default },
             border_style: .dashed,
@@ -51,18 +51,24 @@ export component FileDropzone(
             ),
             aria_errormessage: error != "" ? &dropzone_error : null,
         ) as export part target: Skin<Paint> {
+            @transition(prop: .bg, duration: $AppTokens.motion.border, curve: .ease_out)
             on click => emit self::browse()
             on drop => emit self::drop()
             when .hover && !.disabled { bg: $AppTokens.surface.hover }
             when .drop_target && !.disabled {
                 bg: $AppTokens.accent.selection_subtle;
+                @transition(prop: .bg, duration: 0ms, curve: .linear)
                 border_color: $AppTokens.accent.selection_mark;
                 border_style: .solid
             }
             when .invalid { border_color: $AppTokens.status.danger }
             when .invalid && .drop_target { bg: $AppTokens.status.danger_tint }
-            when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+            when .pressed && !.disabled {
+                bg: $AppTokens.surface.pressed;
+                @transition(prop: .bg, duration: 0ms, curve: .linear)
+            }
             when .disabled {
+                @transition(prop: .bg, duration: 0ms, curve: .linear)
                 opacity: 0.55
                 color: $AppTokens.text.disabled
                 when .high_contrast {
@@ -82,7 +88,7 @@ export component FileDropzone(
                         when .disabled { color: $AppTokens.text.disabled }
                     }
                 }
-                text(label, font_weight: 600, selectable: false, overflow_wrap: .anywhere)
+                text(label, font_weight: 500, selectable: false, overflow_wrap: .anywhere)
                     as export part label: Skin<Paint, Typography>
                     @visual_from(&target, .disabled) {
                     when .disabled { color: $AppTokens.text.disabled }
@@ -111,7 +117,7 @@ export component FileDropzone(
                             when .disabled { color: $AppTokens.text.disabled }
                         }
                     }
-                    text(browse_label, font_weight: 600, selectable: false)
+                    text(browse_label, font_weight: 500, selectable: false)
                         as export part browse: Skin<Paint>
                 }
             }

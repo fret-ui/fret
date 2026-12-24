@@ -9,9 +9,40 @@ import { Button, CloseButtonSkin, AppControl } from "./button.fret"
 
 import { Kbd, ShortcutBinding, shortcut_keys } from "./kbd.fret"
 
-import { ElevatedSurfaceBaseSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceBaseSkin } from "./overlay_motion.fret"
 
 import { Spinner } from "./progress.fret"
+
+skin ToastSurfaceSkin {
+    ...ElevatedSurfaceBaseSkin
+    pad: 16dp
+    radius: $AppTokens.radius.lg
+    font_size: $AppTokens.font.size_sm
+}
+
+keyframes toast_enter {
+    from { opacity: 0.0; transform: { y: 8dp } }
+    to { opacity: 1.0; transform: { y: 0dp } }
+}
+
+keyframes toast_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
+
+skin ToastMotionSkin {
+    @animation(
+        frames: toast_enter,
+        duration: $AppTokens.motion.edge_enter,
+        track: "toast.enter",
+        curve: .ease_out,
+        phase: .enter,
+    )
+    @animation(
+        frames: toast_exit,
+        duration: $AppTokens.motion.slide,
+        track: "toast.exit",
+        curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
+        phase: .exit,
+    )
+}
 
 export enum ToastPlacement { TopStart, TopCenter, TopEnd, BottomStart, BottomCenter, BottomEnd }
 
@@ -32,7 +63,7 @@ fn toast_ink(tone: StatusTone) -> Color {
 }
 
 fn toast_border(tone: StatusTone) -> Color {
-    match tone { .Neutral => $AppTokens.border.default, _ => status_border(tone) }
+    match tone { .Neutral => $AppTokens.border.subtle, _ => status_border(tone) }
 }
 
 component ToastCard(
@@ -46,10 +77,10 @@ component ToastCard(
         w: 100%,
         h: clamp(48dp, .fit, .unbounded),
         grid_row: row_index,
-        skin: ElevatedSurfaceBaseSkin,
+        skin: ToastSurfaceSkin,
         gap: $AppTokens.space.sm,
         align_y: .center,
-        bg: status_tint(tone),
+        bg: tone == .Neutral ? $AppTokens.surface.overlay : status_tint(tone),
         border_color: toast_border(tone),
         ...root,
     ) as export part item: Skin<Paint, Typography> {
@@ -87,7 +118,7 @@ export component ToastViewport(
 ) wraps headless::ToastViewport {
     grid &toast_deck(
         key: "toast_viewport",
-        w: clamp(0dp, 320dp, 100%),
+        w: clamp(0dp, 356dp, 100%),
         cols: [1fr],
         rows: [.fit, .fit, .fit, .fit],
         gap: $AppTokens.space.xs,
@@ -137,9 +168,9 @@ component ToastPanel(
 ) {
     row(
         w: 100%,
-        skin: ElevatedSurfaceBaseSkin,
+        skin: ToastSurfaceSkin,
         gap: $AppTokens.space.sm,
-        bg: status_tint(tone),
+        bg: tone == .Neutral ? $AppTokens.surface.overlay : status_tint(tone),
         border_color: toast_border(tone),
         align_y: .start,
         ...root,
@@ -215,7 +246,7 @@ export component Toast(
                         tone: tone,
                         loading: loading,
                         has_description: message != "",
-                        w: clamp(0dp, 320dp, 100%),
+                        w: clamp(0dp, 356dp, 100%),
                         anchor: match placement {
                             .TopStart => .top_start,
                             .TopCenter => .top_center,
@@ -224,7 +255,7 @@ export component Toast(
                             .BottomCenter => .bottom_center,
                             .BottomEnd => .bottom_end,
                         },
-                        skin: [ElevatedSurfaceBaseSkin, PopupMotionSkin],
+                        skin: [ToastSurfaceSkin, ToastMotionSkin],
                     ) as export part panel = panel {
                         export part { title, indicator, content }
                         fill body(relay: true) {

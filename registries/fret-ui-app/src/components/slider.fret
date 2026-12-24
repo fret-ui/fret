@@ -10,9 +10,12 @@ import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
-    bg: $AppTokens.surface.base
-    border: { width: 1.5px, color: $AppTokens.accent.primary }
-    box_shadow: { offset_y: 1dp, blur: 3dp, color: with_alpha($AppTokens.shadow.overlay, 0.22) }
+    bg: $AppTokens.slider.thumb
+    border: { width: 1px, color: $AppTokens.accent.primary }
+    box_shadow: [
+        { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+        { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
+    ]
     when .hover && !.disabled { border_color: $AppTokens.accent.hover }
     when .high_contrast {
         bg: $AppTokens.surface.raised
@@ -26,7 +29,6 @@ skin SliderThumbSkin(invalid: Bool = false) {
     cursor: .default
     ...InteractiveSurfaceMotionSkin
     when (.pressed || .active) && !.disabled {
-        bg: $AppTokens.accent.primary
         border_color: $AppTokens.accent.selection
         when .high_contrast {
             bg: $AppTokens.surface.base
@@ -45,6 +47,12 @@ skin SliderThumbSkin(invalid: Bool = false) {
     }
     ...FocusSkin(invalid: invalid)
     when .focus_visible { box_shadow: null }
+    when (.hover || .focus_visible || .pressed || .active) && !.disabled && !.high_contrast && !invalid && !.invalid {
+        outline: {
+            width: 4px,
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+        }
+    }
 }
 
 export component Slider<T>(

@@ -7,14 +7,16 @@ import { Icons } from "@fret_ui/icons"
 
 import { ChoiceItem } from "./select.fret"
 
-import { AppTextSkin, ButtonSizeSkin, ButtonSurfaceSkin, NeutralFocusSkin } from "./button.fret"
+import { AppTextSkin, SolidFocusSkin } from "./button.fret"
 
 component BreadcrumbLink(label: String, disabled: Bool) wraps headless::Button {
     event activate()
 
     row(
         key: "breadcrumb-link",
-        skin: [ButtonSurfaceSkin(variant: .Ghost), ButtonSizeSkin(size: .Xs), NeutralFocusSkin],
+        skin: SolidFocusSkin,
+        color: $AppTokens.text.muted,
+        font_weight: 400,
         w: clamp(app_target($env.pointer_coarse, 0dp), .fit, 1fr),
         align_y: .center,
         overflow: .clip,
@@ -24,6 +26,13 @@ component BreadcrumbLink(label: String, disabled: Bool) wraps headless::Button {
         cursor: .pointer,
         disabled: disabled,
     ) as export part trigger: Skin<Paint, Typography> {
+        @transition(prop: .color, duration: $AppTokens.motion.normal, curve: .ease_out)
+        when .hover && !.disabled { color: $AppTokens.text.primary }
+        when .pressed && !.disabled {
+            color: $AppTokens.text.primary;
+            @transition(prop: .color, duration: 0ms, curve: .linear)
+        }
+        when .disabled { color: $AppTokens.text.disabled }
         on press => emit self::activate()
         text(label, w: clamp(0dp, .fit, 1fr), truncate: true, selectable: false)
     }
@@ -45,20 +54,13 @@ export component Breadcrumb(
         role: .navigation,
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
-        flow(
-            dir: .row,
-            wrap: wrap,
-            w: 100%,
-            gap: $AppTokens.space.xs,
-            align_y: .center,
-            role: .list,
-        ) {
+        flow(dir: .row, wrap: wrap, w: 100%, gap: 6dp, align_y: .center, role: .list) {
             for item, index in items key item.id {
                 row(
                     role: .listitem,
                     w: clamp(0dp, .fit, 100%),
                     align_y: .center,
-                    gap: $AppTokens.space.xs,
+                    gap: 6dp,
                     overflow: .clip,
                 ) {
                     when !wrap { w: clamp(0dp, .fit, 1fr) }
@@ -75,7 +77,7 @@ export component Breadcrumb(
                         text(
                             item.label,
                             color: $AppTokens.text.primary,
-                            font_weight: 600,
+                            font_weight: 400,
                             aria_current: .page,
                             w: clamp(0dp, .fit, 1fr),
                             truncate: true,
@@ -89,7 +91,7 @@ export component Breadcrumb(
                     } else {
                         text(
                             item.label,
-                            color: $AppTokens.text.secondary,
+                            color: $AppTokens.text.muted,
                             selectable: false,
                             w: clamp(0dp, .fit, 1fr),
                             truncate: true,

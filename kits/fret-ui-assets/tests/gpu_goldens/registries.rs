@@ -351,6 +351,7 @@ fn specimen_review() {
     let dir =
         PathBuf::from(std::env::var_os("FRET_SPECIMEN_OUT_DIR").expect("FRET_SPECIMEN_OUT_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
+    app_review(&dir);
     let save = |tester: &fret_test::FretTester, size, name: &str| {
         let glyphs = tester.draw_list().glyphs();
         assert!(
@@ -469,4 +470,183 @@ fn enterprise_dashboard_captures() {
             .save_png(&dir.join(format!("{name}.png")))
             .unwrap();
     }
+}
+
+// Compose real GPU frames without resampling. Every column has a separate focus and layer stack.
+fn join_frames(
+    frames: &[fret_test::golden::RgbaImage],
+    horizontal: bool,
+) -> fret_test::golden::RgbaImage {
+    let mut size = frames[0].size();
+    let axis = usize::from(!horizontal);
+    size[axis] = 0;
+    let mut bytes = Vec::new();
+    for frame in frames {
+        assert_eq!(size[1 - axis], frame.size()[1 - axis]);
+        size[axis] += frame.size()[axis];
+    }
+    let rows = if horizontal { size[1] as usize } else { 1 };
+    for y in 0..rows {
+        for frame in frames {
+            let stride = frame.bytes().len() / rows;
+            bytes.extend_from_slice(&frame.bytes()[y * stride..(y + 1) * stride]);
+        }
+    }
+    fret_test::golden::RgbaImage::from_rgba8(size, bytes).unwrap()
+}
+
+fn review_frame(ui: &fret_test::FretTester, size: [u32; 2]) -> fret_test::golden::RgbaImage {
+    let capture = capture_gpu(ui, size).unwrap();
+    assert_ne!(
+        capture.adapter.device_type,
+        fret_test::golden::wgpu::DeviceType::Cpu
+    );
+    assert!(capture.stats.glyph_instances > 0);
+    capture.image
+}
+
+fn app_review(dir: &std::path::Path) {
+    use crate::craft_harness::{SceneBuilder, keyed, required_bounds};
+    use fret_core::{KeyCode, PointerButton, PointerId, input::PointerPhase, layout::Direction};
+    // The same working controls drive both the contact sheets and the time samples.
+    let source = |theme: &str, title: &str, body: &str| {
+        format!(
+            r#"{}
+extern readonly active_sample: Bool = "review.active"
+extern readonly sample_label: String = "review.label"
+export component Scene() {{
+    state opened: Bool = true
+    col(w: 100vw, h: 100vh, pad: 20dp, gap: 16dp, bg: $AppTokens.surface.base,
+        text_style: $AppTokens.font.body, color: $AppTokens.text.primary) @theme(apply: {theme}) {{
+        text({title}, skin: Caption)
+        {body}
+    }}
+}}"#,
+            include_str!("specimen.fret")
+        )
+    };
+    let overlays = [
+        r#"Popover(open: true, title: "Share", description: "Invite a collaborator.")"#,
+        r#"Menu(open: true, items: [{ id: 1u64, label: "Copy" }, { id: 2u64, label: "Paste" }])"#,
+        r#"Select::<RowKey>(open: true, label: "Quality", value: 1u64, options: [{id: 1u64, label: "Draft"}, {id: 2u64, label: "Final"}])"#,
+        r#"Combobox(open: true, label: "Preset", items: [{id: 1u64, label: "Print"}, {id: 2u64, label: "Screen"}])"#,
+        r#"Tooltip(message: "Publish this project", attached: true) { fill trigger { Button(key: "publish", label: "Publish") } }"#,
+        r#"Dialog(open <=> opened, title: "Publish changes", description: "Publish the latest version?", show_cancel: true, show_confirm: true)"#,
+        r#"CommandPalette(open <=> opened, items: [{ id: 1u64, label: "Publish", shortcut: "Ctrl+P" }, { id: 2u64, label: "Duplicate" }])"#,
+        r#"Sheet(open <=> opened, title: "Preferences", description: "Account and appearance")"#,
+        r#"Drawer(open <=> opened, title: "Details", description: "Swipe to close")"#,
+        r#"ConfirmDialog(open <=> opened, title: "Delete file?", description: "This cannot be undone.", destructive: true)"#,
+    ];
+    for (theme, suffix) in [
+        ("light", "light"),
+        ("dark", "dark"),
+        ("high_contrast", "hc"),
+    ] {
+        for (family, component, target) in [
+            ("actions-forms", "ContactActions", "button"),
+            ("choices-nav-overlays", "ContactChoices", "switch"),
+            ("display-datetime", "ContactDisplay", "accordion_toggle"),
+        ] {
+            let mut columns = Vec::new();
+            for (index, state) in [
+                "Default",
+                "Hover",
+                "Keyboard focus",
+                "Pressed / active",
+                "Invalid",
+                "Disabled",
+                "RTL / 2×",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let stress = index == 6;
+                let size = if stress { [372, 1580] } else { [428, 1580] };
+                let body = format!(
+                    "{component}(active: {}, invalid: {}, disabled: {})",
+                    index == 3,
+                    index == 4,
+                    index == 5
+                );
+                let mut ui =
+                    SceneBuilder::new(&source(theme, &format!(r#""{state}""#), &body), size)
+                        .font_scale(if stress { 2.0 } else { 1.0 })
+                        .direction(if stress {
+                            Direction::Rtl
+                        } else {
+                            Direction::Ltr
+                        })
+                        .high_contrast(suffix == "hc")
+                        .mount();
+                if index == 1 || index == 3 {
+                    let node = keyed(&ui, target);
+                    ui.hover(&Finder::Id(node), true).unwrap();
+                    if index == 3 {
+                        let r = required_bounds(&ui, node);
+                        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(
+                            PointerId::Mouse,
+                            [r.x + r.width / 2.0, r.y + r.height / 2.0],
+                        ));
+                    }
+                } else if index == 2 {
+                    crate::craft_harness::key_down(&mut ui, KeyCode::Tab);
+                }
+                ui.pump(Duration::from_millis(300)).unwrap();
+                columns.push(review_frame(&ui, size));
+            }
+            let mut sheet = join_frames(&columns, true);
+            if component == "ContactChoices" {
+                for row in overlays.chunks_exact(5) {
+                    let mut panels = Vec::new();
+                    for &body in row {
+                        let size = [588, 460];
+                        let mut ui = SceneBuilder::new(&source(theme, r#""Overlay""#, body), size)
+                            .high_contrast(suffix == "hc")
+                            .mount();
+                        if body.starts_with("Tooltip") {
+                            ui.hover(&Finder::Key("publish"), true).unwrap();
+                        }
+                        ui.pump(Duration::ZERO).unwrap();
+                        ui.pump(Duration::from_millis(600)).unwrap();
+                        assert!(ui.tree.surface_layers(ui.root()).next().is_some(), "{body}");
+                        panels.push(review_frame(&ui, size));
+                    }
+                    sheet = join_frames(&[sheet, join_frames(&panels, true)], false);
+                }
+            }
+            sheet
+                .save_png(&dir.join(format!("app-contact-{family}-{suffix}.png")))
+                .unwrap();
+        }
+    }
+    let size = [364, 520];
+    let mut store = fret_data::DataStore::new();
+    let active = store.path("review.active");
+    let label = store.path("review.label");
+    assert!(store.set(active, false.into()));
+    assert!(store.set(label, UiValue::Str("Ready".into())));
+    let mut ui = SceneBuilder::new(
+        &source(
+            "light",
+            "sample_label",
+            "MotionSamples(active: active_sample)",
+        ),
+        size,
+    )
+    .store(store)
+    .reduced_motion(false)
+    .mount();
+    ui.pump(Duration::from_millis(600)).unwrap();
+    assert!(ui.store.set(active, true.into()));
+    let mut previous = 0;
+    let mut frames = Vec::new();
+    for ms in [0, 32, 64, 120, 200] {
+        assert!(ui.store.set(label, UiValue::Str(format!("{ms} ms").into())));
+        ui.pump(Duration::from_millis(ms - previous)).unwrap();
+        frames.push(review_frame(&ui, size));
+        previous = ms;
+    }
+    join_frames(&frames, true)
+        .save_png(&dir.join("app-motion-filmstrip.png"))
+        .unwrap();
 }

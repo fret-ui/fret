@@ -126,6 +126,7 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
             let raised = paint("$surface.raised");
             let high_contrast = theme == "high-contrast";
             match theme {
+                "light" if registry == "app" => assert_eq!(paint("$surface.base"), raised),
                 "light" | "pine_light" => assert!(
                     luminance(paint("$surface.base")) < luminance(raised),
                     "{registry}: light panel must stand above the canvas"
@@ -152,7 +153,13 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                     for border in ["$border.default", "$border.subtle"] {
                         let ratio = contrast_over(paint(border), paint(surface));
                         assert!(
-                            ratio >= if border == "$border.subtle" { 1.06 } else { 1.12 } && ratio <= 2.2,
+                            ratio
+                                >= if border == "$border.subtle" {
+                                    1.06
+                                } else {
+                                    1.12
+                                }
+                                && ratio <= 2.2,
                             "{theme}: {border} over {surface}: {ratio:.2}"
                         );
                     }
@@ -166,10 +173,24 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
             for surface in ["$surface.input", "$surface.raised", "$surface.overlay"] {
                 let ground = paint(surface);
                 for affordance in ["$border.strong", "$border.focus"] {
-                    check(affordance, ground, surface, if high_contrast || affordance == "$border.focus" { 3.0 } else { 1.20 });
+                    check(
+                        affordance,
+                        ground,
+                        surface,
+                        if high_contrast || affordance == "$border.focus" {
+                            3.0
+                        } else {
+                            1.20
+                        },
+                    );
                 }
                 if registry == "app" {
-                    check("$border.input", ground, surface, if high_contrast { 3.0 } else { 1.12 });
+                    check(
+                        "$border.input",
+                        ground,
+                        surface,
+                        if high_contrast { 3.0 } else { 1.12 },
+                    );
                 }
                 if high_contrast {
                     check("$border.default", ground, surface, 3.0);
@@ -261,7 +282,16 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                         if high_contrast { 7.0 } else { 1.12 },
                     );
                     for border in ["$border.strong", "$border.focus", "$border.input"] {
-                        check(border, ground, surface, if high_contrast || border == "$border.focus" { 3.0 } else { 1.12 });
+                        check(
+                            border,
+                            ground,
+                            surface,
+                            if high_contrast || border == "$border.focus" {
+                                3.0
+                            } else {
+                                1.12
+                            },
+                        );
                     }
                 }
                 for fill in [
@@ -599,7 +629,7 @@ export component Scene() {{
             });
             assert_eq!(
                 samples.iter().all(|&value| value == samples[0]),
-                reduced,
+                reduced || palette == "high-contrast",
                 "{palette}: {samples:?}"
             );
         }
@@ -774,11 +804,11 @@ export component Fixture() {{
         for key in ["input_frame", "switch_track"] {
             // Decorative track nodes are absent from the semantics snapshot.
             let node = ui.tree.find_by_key(ui.root(), key).unwrap();
-            let border = match (key, expected_hc, theme_expr) {
-                ("switch_track", false, "matching_border") => "$text.primary",
-                ("switch_track", false, _) => "$border.choice",
-                _ => "$border.input",
-            };
+            if key == "switch_track" && !expected_hc {
+                assert_eq!(ui.tree.style(node).unwrap().border_width, 0.0);
+                continue;
+            }
+            let border = "$border.input";
             assert_eq!(
                 ui.tree.style(node).unwrap().border_color,
                 palette(border),

@@ -1,5 +1,52 @@
 @fret(1)
 import {
+    Accordion,
+    ActionBar,
+    Alert,
+    Avatar,
+    Breadcrumb,
+    ButtonGroup,
+    CapacityMeter,
+    Carousel,
+    Collapsible,
+    Combobox,
+    CommandPalette,
+    ConfirmDialog,
+    DateField,
+    DateFieldView,
+    DateSegments,
+    Drawer,
+    Empty,
+    EmptyState,
+    FileDropzone,
+    Form,
+    HoldButton,
+    Menu,
+    Meter,
+    PageHeader,
+    Pagination,
+    PasswordInput,
+    PinInput,
+    Popover,
+    Progress,
+    ProgressBar,
+    RangeSlider,
+    Rating,
+    SecretPinInput,
+    SegmentedControl,
+    Sheet,
+    Skeleton,
+    SparkBar,
+    Spinner,
+    Stepper,
+    Tag,
+    TimePicker,
+    TimePickerView,
+    TimeSegments,
+    Toggle,
+    ToggleGroup,
+    Toolbar,
+    Tooltip,
     Badge,
     Button,
     Card,
@@ -16,7 +63,7 @@ import {
     Toast,
 } from "@fret_ui/app"
 
-import { AppTokens, dark, light } from "@fret_ui/app/themes"
+import { AppTokens, dark, light, high_contrast } from "@fret_ui/app/themes"
 
 import { Icons } from "@fret_ui/icons"
 
@@ -168,5 +215,208 @@ export component Fixture() {
                 )
             }
         }
+    }
+}
+
+computed sample_time: TimePickerView = {
+    value: "09:30:00",
+    text: "09:30 AM",
+    segments: [
+        { key: "hour", text: "09", value: 9, min: 1, max: 12, step: 1, active: true },
+        { key: "minute", text: "30", value: 30, min: 0, max: 59, step: 1, active: false },
+        { key: "meridiem", text: "AM", value: 0, min: 0, max: 1, step: 1, active: false },
+    ],
+    slots: [
+        { time: "09:00:00", label: "09:00 AM" },
+        { time: "09:30:00", label: "09:30 AM" },
+        { time: "10:00:00", label: "10:00 AM" },
+        { time: "10:30:00", label: "10:30 AM" },
+    ],
+}
+
+computed sample_date_field: DateFieldView = {
+    value: "2026-02-14",
+    separator: "-",
+    segments: [
+        { key: "year", text: "2026", value: 2026, min: 1, max: 9999, step: 1, active: true },
+        { key: "month", text: "02", value: 2, min: 1, max: 12, step: 1, active: false },
+        { key: "day", text: "14", value: 14, min: 1, max: 28, step: 1, active: false },
+    ],
+    invalid: false,
+    error: null,
+}
+
+// Each column is mounted separately so pointer capture, focus and modal layers are real.
+component ContactActions(active: Bool, disabled: Bool, invalid: Bool) {
+    state password: Secret<String> = ""
+    state pin: Secret<String> = ""
+    col(w: 100%, gap: 16dp) {
+        row(gap: 8dp, align_y: .center) {
+            Button(label: "Publish", disabled: disabled, aria_invalid: invalid)
+            Button(label: "Save", variant: .Outline, size: .Sm, disabled: disabled)
+            IconButton(icon: $Icons.settings, a11y_label: "Settings", disabled: disabled)
+        }
+        HoldButton(label: "Hold to remove", variant: .Destructive, disabled: disabled)
+        ButtonGroup(disabled: disabled) {
+            Button(label: "Copy", variant: .Outline)
+            Button(label: "Paste", variant: .Outline)
+        }
+        Toolbar(framed: true, disabled: disabled) {
+            Toggle(label: "Bold", checked: active, aria_invalid: invalid)
+            Toggle(label: "Italic", size: .Sm)
+        }
+        ToggleGroup(
+            selected: active ? 2u64 : 1u64,
+            disabled: disabled,
+            aria_invalid: invalid,
+            items: [{ id: 1u64, label: "Left" }, { id: 2u64, label: "Right" }],
+        )
+        Form(show_submit: true, show_reset: true, disabled: disabled) {
+            Input(
+                label: "Name",
+                placeholder: "Workspace",
+                error: invalid ? "Required" : "",
+                disabled: disabled,
+            )
+            PasswordInput(
+                value <=> password,
+                allow_reveal: true,
+                disabled: disabled,
+                error: invalid ? "Required" : "",
+            )
+        }
+        PinInput(
+            length: 6,
+            separator_at: 3,
+            value: "123",
+            disabled: disabled,
+            error: invalid ? "Try again" : "",
+        )
+        SecretPinInput(length: 6, value <=> pin, disabled: disabled)
+        FileDropzone(
+            label: "Drop files here",
+            hint: "PNG or JPEG",
+            disabled: disabled,
+            invalid: invalid,
+        )
+        ActionBar() {
+            Button(label: "Continue", disabled: disabled)
+        }
+    }
+}
+
+component ContactChoices(active: Bool, disabled: Bool, invalid: Bool) {
+    state page: Int = 2
+    col(w: 100%, gap: 12dp) {
+        Switch(label: "Auto-save", checked: active, disabled: disabled, aria_invalid: invalid)
+        Checkbox(label: "Show guides", checked: active, disabled: disabled, aria_invalid: invalid)
+        RadioGroup(
+            label: "Format",
+            selected: active ? 2u64 : 1u64,
+            disabled: disabled,
+            aria_invalid: invalid,
+            items: [{ id: 1u64, label: "PNG" }, { id: 2u64, label: "JPEG" }],
+        )
+        Slider::<Number>(value: active ? 85.0 : 36.0, disabled: disabled, aria_invalid: invalid)
+        RangeSlider(value: [18.0, 72.0], disabled: disabled, aria_invalid: invalid)
+        Rating(
+            value: active ? 4.5 : 2.0,
+            allow_half: true,
+            disabled: disabled,
+            aria_invalid: invalid,
+        )
+        Select::<RowKey>(
+            label: "Quality",
+            value: 1u64,
+            disabled: disabled,
+            error: invalid ? "Unavailable" : "",
+            options: [{ id: 1u64, label: "Draft" }, { id: 2u64, label: "Final" }],
+        )
+        Combobox(label: "Preset", disabled: disabled, items: [{ id: 1u64, label: "Print" }])
+        Tabs(
+            selected: active ? 2u64 : 1u64,
+            items: [{ id: 1u64, label: "Files" }, { id: 2u64, label: "Activity" }],
+        )
+        SegmentedControl(
+            selected: active ? 2u64 : 1u64,
+            disabled: disabled,
+            items: [{ id: 1u64, label: "Day" }, { id: 2u64, label: "Week" }],
+        )
+        Breadcrumb(
+            interactive: true,
+            items: [{ id: 1u64, label: "Library" }, { id: 2u64, label: "Files" }],
+        )
+        Pagination(page <=> page, page_count: 3, disabled: disabled)
+        Stepper(
+            current: 2u64,
+            steps: [{ id: 1u64, label: "Edit", completed: true }, { id: 2u64, label: "Ship" }],
+        )
+        PageHeader(title: "Library", description: "Your published projects")
+        Toast(open: true, title: "Saved", message: "Project updated.", show_dismiss: true)
+    }
+}
+
+component ContactDisplay(active: Bool, disabled: Bool, invalid: Bool) {
+    state page: Int = 1
+    col(w: 100%, gap: 12dp) {
+        Accordion::<RowKey>(
+            expanded: active ? 1u64 : null,
+            items: [
+                { id: 1u64, label: "Details", content: "Private workspace", disabled: disabled },
+            ],
+        )
+        Collapsible(open: active, label: "More options") {
+            text("Keep originals")
+        }
+        Alert(
+            title: "Version saved",
+            description: "Restore this version at any time.",
+            tone: invalid ? .Danger : .Neutral,
+        )
+        row(gap: 10dp, align_y: .center) {
+            Avatar(label: "Ada", initials: "AL")
+            Tag(label: "Research", disabled: disabled)
+            Spinner()
+            Skeleton(w: 96dp, h: 16dp)
+        }
+        Progress(value: active ? 82.0 : 27.0)
+        ProgressBar(value: 55.0, label: "Upload")
+        Meter(value: 61.0)
+        SparkBar(value: 48.0)
+        CapacityMeter(value: invalid ? 98.0 : 43.0)
+        EmptyState(title: "No projects", description: "Create your first project.") {
+            Button(label: "New project", disabled: disabled)
+        }
+        Empty(title: "No messages", compact: true, icon: null, show_actions: false)
+        Carousel(
+            page <=> page,
+            disabled: disabled,
+            slides: [{ id: 1u64, label: "Slide one" }, { id: 2u64, label: "Slide two" }],
+        )
+        DateField(view: sample_date_field, disabled: disabled)
+        TimePicker(view: sample_time, disabled: disabled)
+        DateSegments(view: sample_date_field)
+        TimeSegments(view: sample_time, invalid: invalid)
+    }
+}
+
+component MotionSamples(active: Bool) {
+    col(w: 100%, gap: 16dp) {
+        Switch(label: "Live preview", checked: active)
+        ProgressBar(label: "Upload", value: active ? 90.0 : 10.0)
+        Tabs(
+            selected: active ? 2u64 : 1u64,
+            items: [{ id: 1u64, label: "Files" }, { id: 2u64, label: "Activity" }],
+        )
+        Accordion::<RowKey>(
+            expanded: active ? 1u64 : null,
+            items: [{ id: 1u64, label: "Details", content: "Private workspace" }],
+        )
+        Popover(
+            open: active,
+            auto_focus: false,
+            title: "Project settings",
+            description: "Preview publication settings.",
+        )
     }
 }

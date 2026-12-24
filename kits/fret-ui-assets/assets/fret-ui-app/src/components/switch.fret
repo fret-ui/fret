@@ -19,12 +19,10 @@ export component Switch(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Switch {
     event change(Bool)
-    let track_width = 36dp
-    let track_height = 20dp
+    let track_width = 32dp
+    let track_height = 18.4dp
     let thumb_size = 16dp
-    let track_padding = 1dp
-    let track_border = 1px
-    let inset = track_padding + track_border
+    let inset = 1dp
     let thumb_travel = track_width - thumb_size - 2 * inset
     row &trigger(
         key: "switch",
@@ -67,7 +65,7 @@ export component Switch(
             key: "switch_track",
             w: track_width,
             h: track_height,
-            pad: track_padding,
+            pad_x: inset,
             align_y: .center,
             radius: resolved_track_radius(
                 $AppTokens.radius.md,
@@ -75,24 +73,21 @@ export component Switch(
                 track_height,
             ),
             bg: $AppTokens.surface.track,
-            border: { width: track_border, color: $AppTokens.border.choice },
+            box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
             a11y: .decorative,
             hit: .none,
         )
             as export part track: Skin<Paint>
             @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
-            when .high_contrast { border_color: $AppTokens.border.input }
-            when .checked {
-                bg: $AppTokens.accent.selection;
-                border_color: $AppTokens.accent.selection
-                when (.hover || .pressed) && !.disabled {
-                    border_color: $AppTokens.accent.selection_mark
-                }
+            @transition(prop: .bg, duration: $AppTokens.motion.slide, curve: .ease_out)
+            when .pressed { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+            when .high_contrast {
+                box_shadow: null
+                border: { width: 1px, color: $AppTokens.border.input }
+                pad_x: 0dp
             }
-            when .disabled {
-                bg: $AppTokens.surface.elevated
-                border_color: $AppTokens.text.disabled
-            }
+            when .checked { bg: $AppTokens.accent.selection }
+            when .disabled { bg: $AppTokens.surface.elevated }
             frame(
                 key: "switch_thumb",
                 w: thumb_size,
@@ -111,18 +106,18 @@ export component Switch(
                 bg: (
                     $AppTokens.surface.clip == .BorderBox ? $AppTokens.text.primary : $AppTokens.text.on_selection
                 ),
-                box_shadow: {
-                    offset_y: 1dp,
-                    blur: 2dp,
-                    color: with_alpha($AppTokens.shadow.overlay, 0.22),
-                },
+                box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
                 transform: { x: 0px },
                 a11y: .decorative,
                 hit: .none,
             )
                 as export part thumb: Skin<Paint>
                 @visual_from(&trigger, .checked, .disabled)
-                @transition(prop: .x, duration: $AppTokens.motion.normal, curve: .ease_out) {
+                @transition(
+                    prop: .x,
+                    duration: $AppTokens.motion.slide,
+                    curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
+                ) {
                 when .high_contrast { bg: $AppTokens.text.muted; box_shadow: null }
                 when .checked {
                     bg: $AppTokens.text.on_selection

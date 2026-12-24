@@ -191,7 +191,7 @@ export theme square for AppTokens { radius { md = 0dp } }
     )
     .unwrap();
     let imports = archive.bundle().schema_metadata().unwrap();
-    let expected = ["md", "full", "pill", "smoothing"]
+    let expected = ["md", "full", "pill", "smoothing", "reveal"]
         .map(|key| blake3_64(format!("AppTokens.radius.{key}").as_bytes()));
     assert_eq!(imports.len(), 24 * expected.len());
     for hash in expected {
@@ -678,10 +678,10 @@ frame(w: 220px) {
     let track = visual(&app, part_in(&app, switch, "track"));
     let thumb = visual(&app, part_in(&app, switch, "thumb"));
     assert!(
-        thumb.x > track.x && thumb.x + thumb.width < center(track)[0] + 1.0,
+        thumb.x > track.x && thumb.x + thumb.width <= center(track)[0] + SCALE + 0.01,
         "checked RTL thumb {thumb:?} inside track {track:?}"
     );
-    assert_eq!(thumb.x - track.x, SCALE + 1.0);
+    assert_eq!(thumb.x - track.x, SCALE);
     assert_eq!(track.intersection(thumb), Some(thumb));
     assert_eq!(center(thumb)[1], center(track)[1]);
     let trigger = keyed(&app, "select_trigger");

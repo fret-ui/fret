@@ -22,11 +22,11 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
     align_y: .center
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
-    radius: max(0dp, $AppTokens.radius.md - $AppDensityTokens.control.tray_pad)
+    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
     text_style: $AppTokens.font.body
-    font_size: $AppTokens.font.size_sm
-    font_weight: 600
-    color: $AppTokens.text.secondary
+    font_size: $AppTokens.font.size_md
+    font_weight: 500
+    color: $AppTokens.text.primary
     border: { width: 1px, color: #00000000 }
     cursor: .default
     when .high_contrast { color: $AppTokens.text.primary }
@@ -44,9 +44,8 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
             bg: $AppTokens.surface.raised
             border_color: $AppTokens.border.default
             box_shadow: [
-                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
-                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+                { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
             ]
             when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.25) }
         }
@@ -87,7 +86,6 @@ skin SegmentSkin(invalid: Bool = false, coarse: Bool = false) {
     ...FocusSkin(invalid: invalid)
     when .focus_visible && !.disabled { box_shadow: null }
     when .focus_visible && .checked && !.disabled && !.pressed {
-        box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         when .high_contrast {
             box_shadow: { color: $AppTokens.text.on_accent, spread: 2px, inset: true }
         }
@@ -101,7 +99,7 @@ skin SegmentSelectionSkin(invalid: Bool) {
     display: .none
     hit: .none
     a11y: .decorative
-    radius: max(0dp, $AppTokens.radius.md - $AppDensityTokens.control.tray_pad)
+    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
     border: { width: 1px, color: #00000000 }
     when .checked && !.disabled {
         display: .auto
@@ -109,9 +107,8 @@ skin SegmentSelectionSkin(invalid: Bool) {
             bg: $AppTokens.surface.raised
             border_color: $AppTokens.border.default
             box_shadow: [
-                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
-                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+                { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
             ]
             when .hover { bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.25) }
             when invalid || .invalid || .focus_visible {
@@ -139,11 +136,12 @@ export component SegmentedControl(
     row(
         w: equal_width ? 100% : clamp(0dp, .fit, 100%),
         wrap: true,
+        h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
         align_y: .stretch,
         pad: $AppDensityTokens.control.tray_pad,
         gap: $AppDensityTokens.control.tray_gap,
         bg: $AppTokens.surface.elevated,
-        radius: $AppTokens.radius.md,
+        radius: $AppTokens.radius.lg,
         ...root,
         orientation: .horizontal,
         activation: activation == .Manual ? "manual" : "automatic",

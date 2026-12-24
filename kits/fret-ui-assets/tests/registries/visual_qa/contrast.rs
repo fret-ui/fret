@@ -84,7 +84,9 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
             );
         }
     }
-    if matches!(theme, "light" | "pine_light") {
+    if app && theme == "light" {
+        assert_eq!(base, raised);
+    } else if matches!(theme, "light" | "pine_light") {
         assert_ne!(base, raised, "{registry}: canvas and raised surface");
     } else if theme == "dark" {
         assert!(
@@ -105,7 +107,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     };
     gpu_only! { let image = pixels::capture(&ui); }
     for (surface, app_light_ground) in SURFACES.into_iter().zip([
-        Color::from_srgb8(250, 250, 250, 255),
+        Color::WHITE,
         Color::WHITE,
         Color::from_srgb8(244, 244, 245, 255),
     ]) {
@@ -226,7 +228,12 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     let (_, widths, paint) = hover_quad;
     assert_eq!(widths, BorderWidths::all(1.0));
     let paint = paint.unwrap();
-    assert_eq!(paint.border_color, strong, "{registry}/{theme} hover");
+    let hover_edge = if app && !high_contrast {
+        border
+    } else {
+        strong
+    };
+    assert_eq!(paint.border_color, hover_edge, "{registry}/{theme} hover");
     gpu_only! {
         let (hover_fill, _, _) = hover_quad;
         let hovered = pixels::capture(&ui);
@@ -249,7 +256,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
         } else {
             composite_over(hover_fill, pixels::linear(outside))
         };
-        let expected_edge = pixels::srgb(composite_over(strong, under));
+        let expected_edge = pixels::srgb(composite_over(hover_edge, under));
         if has_outer_shadow && background_clip == BackgroundClip::PaddingBox {
             assert_eq!(edge[3], expected_edge[3]);
             assert!(
@@ -263,7 +270,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
             pixels::assert_color(edge, expected_edge);
         }
         let ratio = pixels::contrast_ratio(edge, outside);
-        assert!(ratio >= hover_minimum, "{registry}/{theme} hover: {ratio:.2}:1");
+        assert!(ratio >= if app {resting_minimum} else {hover_minimum}, "{registry}/{theme} hover: {ratio:.2}:1");
     }
 }
 
@@ -612,20 +619,19 @@ cpu_only! {
             let minimum = if theme == "dark" { 4.5 } else { 3.0 };
             assert!(color_contrast(ink, palette("$surface.base")) >= minimum, "{theme}");
             let selected = "$accent.selection_subtle";
-            let choice = [selected, "$accent.subtle"];
+            let choice = if theme == "high-contrast" { [selected, selected] } else { ["$surface.overlay", "$surface.elevated"] };
             for (component, role, backgrounds, body) in [
                 ("Select", SemanticsRole::Option, choice, r#"Select(open <=> opened, value <=> chosen,
                     options: [{id: 1u64, label: "Select"}, {id: 2u64, label: "Other"}])"#),
                 ("Combobox", SemanticsRole::Option, choice, r#"Combobox(open <=> opened, value <=> chosen,
                     items: [{id: 1u64, label: "Combobox"}, {id: 2u64, label: "Other"}])"#),
-                // Menu keeps the selected fill when the pointer moves onto the item.
-                ("Menu", SemanticsRole::MenuItem, [selected, selected], r#"Menu(open <=> opened, selected: 1u64,
+                ("Menu", SemanticsRole::MenuItem, choice, r#"Menu(open <=> opened, selected: 1u64,
                     items: [{id: 1u64, label: "Menu"}, {id: 2u64, label: "Other"}])"#),
-                ("Menu", SemanticsRole::MenuItemCheckBox, ["$surface.overlay", "$surface.hover"],
+                ("Menu", SemanticsRole::MenuItemCheckBox, ["$surface.overlay", "$surface.elevated"],
                     r#"Menu(open <=> opened, items: [
                         {id: 1u64, label: "Menu checkbox", checked: true}, {id: 2u64, label: "Other"}
                     ])"#),
-                ("Menu", SemanticsRole::MenuItemRadio, ["$surface.overlay", "$surface.hover"],
+                ("Menu", SemanticsRole::MenuItemRadio, ["$surface.overlay", "$surface.elevated"],
                     r#"Menu(open <=> opened, items: [
                         {id: 1u64, label: "Menu radio", kind: .Radio, group: "view", checked: true},
                         {id: 2u64, label: "Other"}

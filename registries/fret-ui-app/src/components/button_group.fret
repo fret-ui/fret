@@ -17,7 +17,7 @@ export skin JoinedButtonSkin(orientation: LayoutOrientation = .Horizontal) {
 export component ButtonGroup(
     label: String = t("fret-ui-app-actions"),
     orientation: LayoutOrientation = .Horizontal,
-    attached: Bool = false,
+    attached: Bool = true,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -34,6 +34,8 @@ export component ButtonGroup(
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint> {
         when attached {
+            radius: $AppTokens.radius.md
+            overflow: .clip
             pad_start: vertical ? 0px : 1px
             pad_top: vertical ? 1px : 0px
         }

@@ -77,7 +77,7 @@ const pin_indices: List<Int> = [
 skin PinSlotSkin(invalid: Bool) {
     align_x: .center
     align_y: .center
-    radius: $AppTokens.radius.sm
+    radius: $AppTokens.radius.md
     bg: $AppTokens.surface.input
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
@@ -85,10 +85,17 @@ skin PinSlotSkin(invalid: Bool) {
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .active && !.disabled {
         border_color: $AppTokens.border.focus
-        outline: { width: 2px, color: $AppTokens.border.focus }
+        z_index: 10
+        outline: {
+            width: $AppTokens.focus.halo_width,
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+        }
         when invalid || .invalid {
             border_color: $AppTokens.status.danger
-            outline: { width: 2px, color: $AppTokens.status.danger }
+            outline: {
+                width: $AppTokens.focus.halo_width,
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
+            }
         }
     }
     when .selected && !.disabled { bg: $AppTokens.accent.selection_subtle }
@@ -107,6 +114,7 @@ skin PinSlotSkin(invalid: Bool) {
 component PinSeparator(label: String) {
     text(
         label,
+        margin_x: 4dp,
         w: clamp(label == "–" ? 1rem : 4rem, .fit, 100%),
         overflow_wrap: .anywhere,
         text_align: .center,
@@ -115,7 +123,14 @@ component PinSeparator(label: String) {
     )
 }
 
-component PinSlot(private: Bool = false, invalid: Bool, digit_width: Length, digit_height: Length) {
+component PinSlot(
+    first: Bool,
+    last: Bool,
+    private: Bool = false,
+    invalid: Bool,
+    digit_width: Length,
+    digit_height: Length,
+) {
     stack &pin_slot(
         w: clamp(max(22dp, 1rem), 1fr, digit_width),
         h: clamp(digit_height, .fit, .unbounded),
@@ -126,9 +141,15 @@ component PinSlot(private: Bool = false, invalid: Bool, digit_width: Length, dig
         skin: PinSlotSkin(invalid: invalid),
         a11y: .decorative,
     ) as export part slot: Skin<Paint, Typography> {
+        when !first {
+            radius_top_start: 0dp;
+            radius_bottom_start: 0dp;
+            border_start_color: #00000000
+        }
+        when !last { radius_top_end: 0dp; radius_bottom_end: 0dp }
         text(private ? "•" : "", w: 100%, text_align: .center, selectable: false, a11y: .decorative)
         if !private {
-            frame(w: 2dp, h: 1rem, bg: $AppTokens.text.caret, visible: false, a11y: .decorative)
+            frame(w: 1px, h: 1rem, bg: $AppTokens.text.caret, visible: false, a11y: .decorative)
                 as export part caret: Skin<Paint> {
                 when .active && !.disabled { visible: true }
             }
@@ -150,7 +171,7 @@ component PinInputControl(
     event complete(String)
     col(
         w: 100%,
-        gap: $AppTokens.space.xs,
+        gap: 0dp,
         value <=>? value,
         length: slot_count,
         pattern: match pattern {
@@ -169,7 +190,7 @@ component PinInputControl(
             w: clamp(0dp, .fit, 100%),
             h: .fit,
             direction: .ltr,
-            radius: $AppTokens.radius.sm,
+            radius: $AppTokens.radius.md,
             skin: FocusOutlineSkin,
         ) @visual_from(&pin_editor, .focus_visible, .invalid) {
             slot
@@ -209,8 +230,11 @@ export component PinInput(
     event change(String)
     event complete(String)
     let slot_count = clamp(1, length, 64)
-    let digit_width = max(36dp, 1.5rem)
-    let digit_height = max(44dp, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
+    let digit_width = max($env.pointer_coarse ? 44dp : 36dp, 1.5rem)
+    let digit_height = max(
+        digit_width,
+        $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs,
+    )
     Field &pin_field(
         label: label,
         description: description,
@@ -237,7 +261,7 @@ export component PinInput(
                 row(
                     wrap: true,
                     w: clamp(0dp, .fit, 100%),
-                    gap: $AppTokens.space.xs,
+                    gap: 0dp,
                     align_y: .center,
                     a11y: .decorative,
                     hit: .none,
@@ -248,6 +272,10 @@ export component PinInput(
                                 PinSeparator(label: separator)
                             }
                             PinSlot(
+                                first: index == 0 || (separator != "" && index == separator_at),
+                                last: index + 1 == slot_count || (
+                                    separator != "" && index + 1 == separator_at
+                                ),
                                 invalid: invalid,
                                 digit_width: digit_width,
                                 digit_height: digit_height,
@@ -274,7 +302,7 @@ component SecretPinControl(
     event complete()
     col(
         w: 100%,
-        h: clamp(44dp + 2 * $AppTokens.focus.halo_width, .fit, .unbounded),
+        h: clamp(36dp + 2 * $AppTokens.focus.halo_width, .fit, .unbounded),
         pad: $AppTokens.focus.halo_width,
         align_y: .center,
         overflow: .clip,
@@ -311,11 +339,14 @@ export component SecretPinInput(
 ) {
     event complete()
     let slot_count = clamp(1, length, 64)
-    let digit_width = max(36dp, 1.5rem)
+    let digit_width = max($env.pointer_coarse ? 44dp : 36dp, 1.5rem)
     let split = separator_at ?? 0
     let has_separator = split > 0 && split < slot_count && separator != ""
-    let row_width: Length = has_separator ? 100% : (digit_width + $AppTokens.space.xs) * slot_count - $AppTokens.space.xs
-    let digit_height = max(44dp, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
+    let row_width: Length = has_separator ? 100% : digit_width * slot_count
+    let digit_height = max(
+        digit_width,
+        $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs,
+    )
     Field &pin_field(
         label: label,
         description: description,
@@ -338,13 +369,13 @@ export component SecretPinInput(
                     w: clamp(0dp, row_width, 100%),
                     h: .fit,
                     direction: .ltr,
-                    radius: $AppTokens.radius.sm,
+                    radius: $AppTokens.radius.md,
                     skin: FocusOutlineSkin,
                 ) @visual_from(&pin_editor, .focus_visible, .invalid) {
                     row(
                         wrap: true,
                         w: clamp(0dp, .fit, 100%),
-                        gap: $AppTokens.space.xs,
+                        gap: 0dp,
                         align_y: .center,
                         a11y: .decorative,
                         hit: .none,
@@ -355,6 +386,10 @@ export component SecretPinInput(
                                     PinSeparator(label: separator)
                                 }
                                 PinSlot(
+                                    first: index == 0 || (separator != "" && index == separator_at),
+                                    last: index + 1 == slot_count || (
+                                        separator != "" && index + 1 == separator_at
+                                    ),
                                     private: true,
                                     invalid: invalid,
                                     digit_width: digit_width,

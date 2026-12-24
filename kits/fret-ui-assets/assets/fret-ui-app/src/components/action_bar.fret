@@ -13,10 +13,10 @@ export component ActionBar(divider: Bool = true, ...root: Props<Layout, Paint, T
         align_y: .center,
         distribute: .space_between,
         gap: $AppDensityTokens.control.pad_x,
-        pad_y: $AppDensityTokens.control.pad_y,
+        pad_y: $AppTokens.space.sm,
         border_top: {
             width: divider ? $AppTokens.space.hairline : 0px,
-            color: $AppTokens.border.default,
+            color: $AppTokens.border.subtle,
         },
         bg: $AppTokens.surface.base,
         text_style: $AppTokens.font.body,

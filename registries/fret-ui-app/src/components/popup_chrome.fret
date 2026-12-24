@@ -9,14 +9,14 @@ export(package) skin PopupSurfaceSkin(inverted: Bool = false) {
         bg: $AppTokens.text.primary
         color: $AppTokens.surface.overlay
         border_color: $AppTokens.text.primary
-        radius: $AppTokens.radius.sm
-        font_size: $AppTokens.font.size_sm
+        radius: $AppTokens.radius.md
+        font_size: $AppTokens.font.size_xs
     }
 }
 
-export(package) skin PopupPanelSkin {
+export(package) skin PopupPanelSkin(menu: Bool = false, combo: Bool = false) {
     ...PopupSurfaceSkin
-    ...PopupMotionSkin
+    ...PopupMotionSkin(menu: menu, combo: combo)
 }
 
 const popup_arrow_size: Length = 10dp

@@ -29,13 +29,13 @@ export component EmptyState(
                 w: 40dp,
                 margin_bottom: $AppTokens.space.sm,
                 h: 40dp,
-                radius: $AppTokens.radius.md,
+                radius: $AppTokens.radius.lg,
                 bg: $AppTokens.surface.elevated,
                 a11y: .decorative,
             ) as export part icon: Skin<Paint> {
                 Icon(
                     glyph: glyph,
-                    size: 20dp,
+                    size: 24dp,
                     color: $AppTokens.text.muted,
                     anchor: .center,
                     a11y: .decorative,
@@ -46,21 +46,22 @@ export component EmptyState(
             dir: .row,
             w: 100%,
             wrap: true,
-            gap_y: $AppTokens.space.sm,
+            gap_y: compact ? 8dp : 24dp,
             align_x: .center,
             align_y: .center,
         ) {
             col(
-                w: 100%,
+                w: clamp(0dp, 100%, 384dp),
                 role: .status,
                 labelled_by: &status_title,
                 described_by: description != "" ? &status_description : null,
                 align_x: .center,
-                gap: $AppTokens.space.xs,
+                gap: 8dp,
             ) {
                 text &status_title(
                     title,
-                    font_weight: 600,
+                    font_size: $AppTokens.font.size_xl,
+                    font_weight: 500,
                     color: $AppTokens.text.primary,
                     selectable: false,
                 ) as export part title: Skin<Paint, Typography>

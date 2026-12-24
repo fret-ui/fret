@@ -40,26 +40,19 @@ export struct CommandGroupSection {
 // The fixed-window adapter uses the same scalable baseline as its authored row.
 const command_row_extent: Length = 4.25rem
 
-skin CommandOptionSkin {
+skin CommandOptionSkin(modal: Bool = false) {
     ...InstantPressMotionSkin
     ...FocusSkin
-    border: { width: 1px, color: #00000000 }
-    h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
+    h: clamp(modal ? 44dp : $AppDensityTokens.control.row_height, .fit, .unbounded)
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.xs
+    radius: $AppTokens.radius.sm
     color: $AppTokens.text.primary
-    when .hover && !.disabled && !.selected { bg: $AppTokens.surface.hover }
-    when .selected { bg: $AppTokens.accent.selection_subtle }
-    when .active && !.disabled {
-        bg: $AppTokens.surface.hover
-        box_shadow: {
-            inset: true,
-            spread: 2px,
-            color: $AppTokens.contrast.high ? $AppTokens.border.strong : $AppTokens.border.subtle,
-        }
-        when .high_contrast { border_color: $AppTokens.border.strong }
+    when (.hover || .active) && !.disabled { bg: $AppTokens.surface.elevated }
+    when .high_contrast {
+        border: { width: 1px, color: #00000000 }
+        when .active && !.disabled { border_color: $AppTokens.border.strong }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
@@ -79,7 +72,7 @@ skin CommandSearchSkin {
 }
 
 export component CommandGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) {
-    col(w: 100%, h: .fit, gap: 2dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, gap: 0dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if heading != "" {
             text(
@@ -90,7 +83,7 @@ export component CommandGroup(heading: String, ...root: Props<Layout, Paint, Typ
                 pad_bottom: 4dp,
                 color: $AppTokens.text.muted,
                 font_size: $AppTokens.font.size_xs,
-                font_weight: 560,
+                font_weight: 500,
                 truncate: true,
                 selectable: false,
             ) as export part group_label: Skin<Paint, Typography>
@@ -126,14 +119,14 @@ component CommandBackButton(label: String) wraps headless::Button {
 export component CommandOption(
     item: CommandItem,
     compact_secondary: Bool = false,
+    modal: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(RowKey)
     let show_disabled_reason = item.disabled && item.disabled_reason != null
     row &option(
         w: 100%,
-        skin: CommandOptionSkin,
-        h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded),
+        skin: CommandOptionSkin(modal: modal),
         gap: $AppTokens.space.sm,
         align_y: .center,
         ...root,
@@ -148,8 +141,12 @@ export component CommandOption(
             }
         }
         if let glyph = item.icon {
-            Icon(glyph: glyph, size: 15dp, color: $AppTokens.text.muted, a11y: .decorative)
-                @visual_from(&option, .active, .selected, .disabled) {
+            Icon(
+                glyph: glyph,
+                size: modal ? 20dp : 16dp,
+                color: $AppTokens.text.muted,
+                a11y: .decorative,
+            ) @visual_from(&option, .active, .selected, .disabled) {
                 when .active || .selected { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
@@ -193,22 +190,26 @@ export component CommandOption(
             }
         }
         if let hint = item.shortcut {
-            text(
-                hint,
-                pad_x: $AppTokens.space.xs,
-                pad_y: 2dp,
-                border: { width: 1px, color: $AppTokens.border.subtle },
-                bg: $AppTokens.surface.elevated,
-                radius: $AppTokens.radius.xs,
-                text_style: $AppTokens.font.code,
-                color: $AppTokens.text.muted,
-                direction: .ltr,
-                font_size: $AppTokens.font.size_xs,
-                selectable: false,
-            ) as export part shortcut: Skin<Paint, Typography> @visual_from(&option, .disabled) {
-                when hint == "" { display: .none }
-                when container.w < 360dp { display: .none }
-                when .disabled { color: $AppTokens.text.disabled }
+            if hint != "" {
+                text(
+                    hint,
+                    pad_x: $AppTokens.space.xs,
+                    pad_y: 2dp,
+                    border: { width: 1px, color: $AppTokens.border.subtle },
+                    bg: $AppTokens.surface.elevated,
+                    radius: $AppTokens.radius.xs,
+                    text_style: $AppTokens.font.code,
+                    color: $AppTokens.text.muted,
+                    direction: .ltr,
+                    font_size: $AppTokens.font.size_xs,
+                    selectable: false,
+                )
+                    as export part shortcut: Skin<Paint, Typography>
+                    @visual_from(&option, .disabled) {
+
+                    when container.w < 360dp { display: .none }
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
         if item.has_submenu {
@@ -226,8 +227,8 @@ export component CommandOption(
     }
 }
 
-component RegisteredCommandRow() {
-    row(w: 100%, skin: CommandOptionSkin, align_y: .center, gap: $AppTokens.space.sm)
+component RegisteredCommandRow(modal: Bool) {
+    row(w: 100%, skin: CommandOptionSkin(modal: modal), align_y: .center, gap: $AppTokens.space.sm)
         as export part option: Skin<Paint, Typography>
         @container(axis: .inline) {
         text("", w: 1fr, truncate: true, selectable: false)
@@ -310,7 +311,7 @@ component CommandPaletteSurface(
             col(
                 key: "command_palette_panel",
                 h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)),
-                w: clamp(0dp, 520dp, max(0dp, 100vw - 32dp)),
+                w: clamp(0dp, 512dp, max(0dp, 100vw - 32dp)),
                 skin: CommandPaletteModalSkin,
                 a11y_label: title,
                 anchor: .center,
@@ -323,6 +324,7 @@ component CommandPaletteSurface(
 }
 
 component CommandPalettePanel(
+    modal: Bool,
     inout query: String = "",
     pages: List<String> = [],
     back_label: String,
@@ -345,7 +347,7 @@ component CommandPalettePanel(
     ] : []
     row(
         w: 100%,
-        h: clamp(44dp, .fit, .unbounded),
+        h: clamp(modal ? 48dp : 36dp, .fit, .unbounded),
         pad_x: $AppTokens.space.md,
         pad_y: $AppTokens.space.xs,
         gap: $AppTokens.space.sm,
@@ -373,7 +375,12 @@ component CommandPalettePanel(
                 )
             }
         } else {
-            Icon(glyph: $Icons.search, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
+            Icon(
+                glyph: $Icons.search,
+                size: modal ? 20dp : 16dp,
+                color: $AppTokens.text.muted,
+                a11y: .decorative,
+            )
         }
         text_input(
             key: "command_palette_search",
@@ -398,7 +405,7 @@ component CommandPalettePanel(
         w: 100%,
         h: clamp(0dp, .fit, 480dp),
         pad: $AppTokens.space.xs,
-        gap: 2dp,
+        gap: 0dp,
         axis: .y,
         overscroll: .contain,
         focusable: false,
@@ -438,8 +445,12 @@ component CommandPalettePanel(
                     capacity: 64,
                     overscan: 4,
                 ) {
-                    CommandOption(item: item, compact_secondary: true, h: command_row_extent)
-                        as export part option = option {
+                    CommandOption(
+                        item: item,
+                        modal: modal,
+                        compact_secondary: true,
+                        h: command_row_extent,
+                    ) as export part option = option {
                         export part { option_label, shortcut, disabled_reason }
                         on select(key) => emit self::select(key)
                     }
@@ -476,7 +487,7 @@ export component CommandPalette(
     error: String = "",
     results_revision: Int? = null,
     placement_inset: Length = 56dp,
-    results_height: Int = 288,
+    results_height: Int = 300,
     show_close: Bool = false,
     show_footer_hints: Bool = true,
     footer_hint: String = t("fret-ui-app-command-hint"),
@@ -542,6 +553,7 @@ export component CommandPalette(
         }
         fill panel {
             CommandPalettePanel(
+                modal: presentation != .Embedded,
                 query <=>? query,
                 pages: pages,
                 back_label: back_label,
@@ -577,7 +589,8 @@ export component CommandPalette(
                                     as export part group = group {
                                     export part group_label = group_label
                                     for item in section.items key item.id {
-                                        CommandOption(item: item) as export part option = option {
+                                        CommandOption(item: item, modal: presentation != .Embedded)
+                                            as export part option = option {
                                             export part { option_label, shortcut, disabled_reason }
                                             on select(key) => emit self::select(key)
                                         }
@@ -586,14 +599,16 @@ export component CommandPalette(
                             }
                         } else {
                             for item in matches ?? rows key item.id {
-                                CommandOption(item: item) as export part option = option {
+                                CommandOption(item: item, modal: presentation != .Embedded)
+                                    as export part option = option {
                                     export part { option_label, shortcut, disabled_reason }
                                     on select(key) => emit self::select(key)
                                 }
                             }
                             if items == null && matches == null {
                                 for index in [0, 1, 2, 3, 4, 5] key index {
-                                    RegisteredCommandRow() as export part option = option {
+                                    RegisteredCommandRow(modal: presentation != .Embedded)
+                                        as export part option = option {
                                         export part { option_label, shortcut }
                                     }
                                 }

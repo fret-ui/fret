@@ -190,7 +190,7 @@ fn app_select_and_command_results_keep_their_chrome() {
             matches!(
                 style.h,
                 Some(AxisSizing::BoundedFit {
-                    min: Length::Px(32.0),
+                    min: Length::Px(44.0),
                     ..
                 })
             ),

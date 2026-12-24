@@ -170,7 +170,7 @@ col() {
     );
     assert_eq!(ui.tree.focused(), Some(high));
     ui.pump(Duration::ZERO).unwrap();
-    assert_eq!(ring_width(&ui, high), 2.0);
+    assert_eq!(ring_width(&ui, high), 3.0);
 
     let mut a11y = bridge();
     let initial = project(&mut a11y, &ui);
@@ -662,7 +662,7 @@ col() {
     ui.click(&Finder::Id(editor), true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.tree.focused(), Some(editor));
-    assert_eq!(ring_width(&ui, frame), 2.0);
+    assert_eq!(ring_width(&ui, frame), 3.0);
     assert_eq!(ring_width(&ui, editor), 0.0);
     assert!(
         ui.tree
@@ -699,7 +699,7 @@ col() {
     );
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.tree.focused(), Some(editor));
-    assert_eq!(ring_width(&ui, frame), 2.0);
+    assert_eq!(ring_width(&ui, frame), 3.0);
     assert_eq!(ring_width(&ui, editor), 0.0);
 }
 

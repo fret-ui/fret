@@ -3,7 +3,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-keyframes skeleton_pulse { from { opacity: 1.0 } to { opacity: 0.86 } }
+keyframes skeleton_pulse { from { opacity: 1.0 } to { opacity: 0.5 } }
 
 export component Skeleton(
     round: Bool = false,
@@ -12,13 +12,13 @@ export component Skeleton(
     frame(
         w: 100%,
         h: $AppDensityTokens.control.height,
-        radius: round ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.sm,
-        bg: $AppTokens.surface.placeholder,
-        border: { width: 1px, color: $AppTokens.border.subtle },
+        radius: round ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.md,
+        bg: $AppTokens.surface.elevated,
         ...root,
         hit: .none,
         a11y: .decorative,
     ) as export part root: Skin<Paint> {
+        when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
         when !.reduced_motion && !.high_contrast {
             @animation(
                 frames: skeleton_pulse,
@@ -26,7 +26,7 @@ export component Skeleton(
                 iterations: .infinite,
                 direction: .alternate,
                 track: "skeleton.pulse",
-                curve: .ease_in_out,
+                curve: .cubic_bezier(0.4, 0.0, 0.6, 1.0),
             )
         }
     }

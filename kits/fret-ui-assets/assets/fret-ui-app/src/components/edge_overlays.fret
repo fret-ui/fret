@@ -30,22 +30,25 @@ keyframes bottom_enter { from { transform: { y: 420dp } } to { transform: { y: 0
 
 keyframes bottom_exit { from { transform: { y: 0dp } } to { transform: { y: 420dp } } }
 
-skin EdgeMotion(edge: OverlayEdge) {
-    radius: $AppTokens.radius.lg
+skin EdgeMotion(edge: OverlayEdge, drawer: Bool) {
+    radius: drawer ? $AppTokens.radius.lg : 0dp
+    when !drawer { border: { width: 0px, color: $AppTokens.border.default } }
     when edge == .Start || (edge == .Left && !.rtl) || (edge == .Right && .rtl) {
         radius_top_start: 0dp
         radius_bottom_start: 0dp
+        border_end_width: 1px
         border_end_color: $AppTokens.border.default
     }
     when edge == .End || (edge == .Right && !.rtl) || (edge == .Left && .rtl) {
         radius_top_end: 0dp
         radius_bottom_end: 0dp
+        border_start_width: 1px
         border_start_color: $AppTokens.border.default
     }
     when edge == .Left || (edge == .Start && !.rtl) || (edge == .End && .rtl) {
         @animation(
             frames: left_enter,
-            duration: $AppTokens.motion.edge_enter,
+            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
@@ -61,7 +64,7 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Right || (edge == .End && !.rtl) || (edge == .Start && .rtl) {
         @animation(
             frames: right_enter,
-            duration: $AppTokens.motion.edge_enter,
+            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
@@ -77,10 +80,11 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Top {
         radius_top_start: 0dp
         radius_top_end: 0dp
+        border_bottom_width: 1px
         border_bottom_color: $AppTokens.border.default
         @animation(
             frames: top_enter,
-            duration: $AppTokens.motion.edge_enter,
+            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
@@ -96,10 +100,11 @@ skin EdgeMotion(edge: OverlayEdge) {
     when edge == .Bottom {
         radius_bottom_start: 0dp
         radius_bottom_end: 0dp
+        border_top_width: 1px
         border_top_color: $AppTokens.border.default
         @animation(
             frames: bottom_enter,
-            duration: $AppTokens.motion.edge_enter,
+            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
             track: "edge.enter",
             curve: .ease_out,
             phase: .enter,
@@ -139,8 +144,8 @@ component EdgeHandle(vertical: Bool) {
     frame(w: vertical ? 24dp : 100%, h: vertical ? 100% : 24dp, skin: EdgeHandleSkin, hit: .opaque)
         as export part handle: Skin<Paint> {
         frame(
-            w: vertical ? 4dp : 42dp,
-            h: vertical ? 42dp : 4dp,
+            w: vertical ? 6dp : 80dp,
+            h: vertical ? 80dp : 6dp,
             anchor: .center,
             bg: $AppTokens.text.muted,
             radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
@@ -154,6 +159,7 @@ component EdgePanel(
     title: String,
     description: String,
     close_label: String,
+    drawer: Bool = false,
     swipe: Bool,
     side: OverlayEdge,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -168,7 +174,7 @@ component EdgePanel(
         wrap: false,
         w: clamp(0dp, horizontal ? 100vw : 360dp, 100vw),
         h: clamp(0dp, horizontal ? 420dp : 100vh, 100vh),
-        skin: [ElevatedSurfaceSkin, EdgeMotion(edge: side)],
+        skin: [ElevatedSurfaceSkin(elevation: .Modal), EdgeMotion(edge: side, drawer: drawer)],
         gap: side_swipe ? $AppTokens.space.sm : $AppTokens.space.md,
         ...root,
         labelled_by: &edge_title,
@@ -324,6 +330,7 @@ export component Drawer(
             }
         }
         EdgePanel(
+            drawer: true,
             title: title,
             description: description,
             close_label: close_label,

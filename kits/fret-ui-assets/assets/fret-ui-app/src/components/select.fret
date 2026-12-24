@@ -61,23 +61,22 @@ export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -
 export(package) skin OptionSkin {
     ...InstantPressMotionSkin
     ...FocusSkin
-    border: { width: 1px, color: #00000000 }
-    border_start_width: 2px
-    border_start_color: #00000000
+    when .high_contrast {
+        border: { width: 1px, color: #00000000 }
+        border_start_width: 2px
+    }
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.xs
+    radius: $AppTokens.radius.sm
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_md
     line_height: 1.4x
-    when .hover && !.disabled && !.selected { bg: $AppTokens.surface.hover }
-    when .selected { bg: $AppTokens.accent.selection_subtle }
-    when .active && !.disabled {
-        bg: $AppTokens.accent.subtle
-        border_start_color: $AppTokens.accent.primary
-        when .high_contrast {
+    when (.hover || .active) && !.disabled { bg: $AppTokens.surface.elevated }
+    when .high_contrast {
+        when .selected { bg: $AppTokens.accent.selection_subtle }
+        when .active && !.disabled {
             border_color: $AppTokens.border.strong
             border_start_color: $AppTokens.accent.selection
         }
@@ -150,7 +149,7 @@ export(package) component ChoiceRow<K>(
 }
 
 component ChoiceGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) {
-    col(w: 100%, h: .fit, gap: 2dp, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         frame(w: 100%, h: 1px, bg: $AppTokens.border.default, a11y: .decorative)
             as export part group_separator: Skin<Paint>
@@ -241,7 +240,7 @@ component SelectControl<K>(
     empty_label: String,
 ) wraps headless::Select {
     event dismiss()
-    let option_pad_x = max(0px, $AppTokens.space.sm - $AppTokens.space.xs - 2px)
+    let option_pad_x = $AppTokens.space.sm
     let results_limit = choice_results_limit(
         max_popup_height * 1dp,
         len(groups) > 0 && !virtualized,
@@ -289,7 +288,7 @@ component SelectControl<K>(
         col(
             key: "select_options",
             w: clamp(0dp, 272dp, 100vw),
-            skin: PopupPanelSkin,
+            skin: PopupPanelSkin(menu: true),
             pad: $AppTokens.space.xs,
         ) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()

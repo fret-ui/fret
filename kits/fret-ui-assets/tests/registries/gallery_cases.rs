@@ -284,7 +284,7 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
         let theme_file = "themes/light.fret";
         let theme_source = std::str::from_utf8(&pack.assets[theme_file].0).unwrap();
         let (before, after) = if kind == "app" {
-            ("base: Color = #FAFAFA", "base: Color = #010203")
+            ("base: Color = #FFFFFF", "base: Color = #010203")
         } else {
             ("frame = #F4F4F5", "frame = #010203")
         };
@@ -516,7 +516,11 @@ fn studio_dark_gallery_palette_matches_viewport_and_can_switch_live() {
 #[test]
 fn app_gallery_floating_toast_does_not_shift_viewport_layout() {
     let mut pack = RegistryFixture::read("app");
-    let mut tester = mount_gallery(revision(&mut pack, "light", APP_SIZE, false), APP_SIZE, false);
+    let mut tester = mount_gallery(
+        revision(&mut pack, "light", APP_SIZE, false),
+        APP_SIZE,
+        false,
+    );
     let scroll_port = tester
         .mounted()
         .unwrap()

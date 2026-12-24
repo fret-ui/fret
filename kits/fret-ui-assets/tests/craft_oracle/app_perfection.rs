@@ -24,11 +24,22 @@ export component Scene() {
         ("Using viewport tone", None, None),
     ];
     for (message, outcome, _) in cases {
-        let toast = Toast::new(if outcome.is_some() { "Pending" } else { message }, None);
+        let toast = Toast::new(
+            if outcome.is_some() {
+                "Pending"
+            } else {
+                message
+            },
+            None,
+        );
         let id = ui.base.push_toast(&mut ui.tree, viewport, toast).unwrap();
         if let Some(outcome) = outcome {
             assert!(ui.base.settle_toast(
-                &mut ui.tree, viewport, id, outcome, Toast::new(message, None),
+                &mut ui.tree,
+                viewport,
+                id,
+                outcome,
+                Toast::new(message, None),
             ));
         }
     }
@@ -419,7 +430,15 @@ export component Scene() {{
                 let x = (r.x + r.width * 0.5) as u32;
                 let y = r.y.round() as u32;
                 let pixel = |y| image.pixel(x, y).unwrap();
-                assert_contrast(pixel(y - 3), pixel(y - 7));
+                if theme == "high_contrast" {
+                    assert_contrast(pixel(y - 3), pixel(y - 7));
+                } else {
+                    let ring = ui.tree.style(node).unwrap().decoration.unwrap();
+                    assert_eq!(ring.ring_width, 3.);
+                    assert_eq!(ring.ring_color.a, if theme == "dark" { 0.4 } else { 0.2 });
+                    assert_ne!(pixel(y - 3), pixel(y - 7));
+                    assert_contrast(pixel(y), pixel(y - 7));
+                }
                 assert_contrast(pixel(y + 1), pixel(y + 5));
                 if !pressed && label == "Save" {
                     save_fixture_capture(&image, &format!("buttons-{theme}.png"));
@@ -501,7 +520,10 @@ export component Scene() {
         if part == "toast_dismiss" {
             assert_eq!([r.width, r.height], [36.; 2]);
             for dy in [-3., 39.] {
-                assert_eq!(ui.tree.hit_test(ui.root(), [r.x + 18., r.y + dy]), Some(node));
+                assert_eq!(
+                    ui.tree.hit_test(ui.root(), [r.x + 18., r.y + dy]),
+                    Some(node)
+                );
             }
         } else {
             assert!(r.width >= 44. && r.height >= 44., "{part}: {r:?}");
@@ -539,4 +561,336 @@ export component Scene() {
     capture_fixture(&mut ui, "results.png");
     required_text(&ui, "Result");
     assert!(find_plain_text(&ui.tree, "Wait").is_none());
+}
+
+fn assert_parked(ui: &mut FretTester) {
+    use fret_core::WakeDemand;
+    // Expire any pending interaction deadline before sampling the idle renderer.
+    if let WakeDemand::OneShotDeadline { deadline_ns } = ui.pump(Duration::ZERO).unwrap().wake {
+        let wait = deadline_ns.saturating_sub(ui.tree.frame_monotonic_ns());
+        assert!(wait <= 1_000_000_000);
+        ui.pump(Duration::from_nanos(wait) + Duration::from_millis(1))
+            .unwrap();
+    }
+    for _ in 0..3 {
+        assert_eq!(
+            ui.pump(Duration::from_millis(16)).unwrap().wake,
+            WakeDemand::Parked
+        );
+    }
+    // The test driver also publishes diagnostics. Measure the retained renderer separately.
+    use fret_core::paint::{PaintCache, extract_draw_list_unobserved};
+    let root = ui.root();
+    let scale = ui.scale_factor();
+    let mut cache = PaintCache::new();
+    let mut list = fret_render::DrawList::new();
+    let mut paint = || {
+        let (tree, text) = ui.tree_and_text_cache();
+        extract_draw_list_unobserved(tree, root, text, &mut cache, scale, &mut list);
+    };
+    paint();
+    paint();
+    let (_, allocations) = fret_test::measure_allocations(|| {
+        for _ in 0..8 {
+            paint();
+        }
+    });
+    assert_eq!(allocations, 0, "warmed paint must allocate 0 B");
+}
+
+#[test]
+fn zinc_control_anatomy_and_contrast_only_chrome() {
+    const SOURCE: &str = r#"@fret(1)
+import { Button, Switch, Toggle, Tabs, ProgressBar, Input, PALETTE } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100%, pad: 16dp, gap: 8dp) @theme(apply: PALETTE) {
+        Button(label: "Small", size: .Sm)
+        Input(label: "Project")
+        Switch(label: "Sync")
+        Toggle(label: "Bold", checked: true, key: "bold")
+        ProgressBar(value: 42.0)
+        Tabs(selected: 1u64, items: [{ id: 1u64, label: "List" }, { id: 2u64, label: "Grid" }])
+    }
+}"#;
+    for theme in ["light", "dark", "high_contrast"] {
+        let high = theme == "high_contrast";
+        let ui = SceneBuilder::new(&SOURCE.replace("PALETTE", theme), [480, 460]).mount();
+        for (key, height, radius) in [
+            ("button", 32., 8.),
+            ("input_frame", 36., 8.),
+            ("switch_thumb", 16., 8.),
+            ("bold", 36., 8.),
+        ] {
+            let id = keyed(&ui, key);
+            let rect = required_bounds(&ui, id);
+            assert!((rect.height - height).abs() < 0.1, "{theme}/{key} {rect:?}");
+            assert_eq!(
+                ui.tree.style(id).unwrap().corners.top_left,
+                radius,
+                "{theme}/{key}"
+            );
+        }
+        let track = required_bounds(&ui, keyed(&ui, "switch_track"));
+        assert!(
+            (track.width - 32.).abs() < 0.01 && (track.height - 18.4).abs() <= 0.5,
+            "{track:?}"
+        );
+        let tray = keyed(&ui, "tabs_list");
+        assert_eq!(ui.tree.style(tray).unwrap().corners.top_left, 10.);
+        let tab = package_fixtures::parts(&ui, "tab").next().unwrap();
+        assert_eq!(ui.tree.style(tab).unwrap().corners.top_left, 7.);
+        if !high {
+            assert_eq!(required_bounds(&ui, tray).height, 36.);
+        }
+        let toggle = ui.tree.style(keyed(&ui, "bold")).unwrap();
+        let inset = toggle
+            .decoration
+            .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread >= 2.));
+        assert_eq!(inset, high, "{theme} toggle");
+        let progress = package_fixtures::parts(&ui, "track")
+            .find(|&id| ui.tree.key(id) != Some("switch_track"))
+            .unwrap();
+        let style = ui.tree.style(progress).unwrap();
+        assert_eq!(required_bounds(&ui, progress).height, 8.);
+        if high {
+            assert!(style.border_width >= 1.);
+            assert!(craft_harness::contrast_over(style.border_color, style.background) >= 3.);
+        } else {
+            assert_eq!(style.border_width, 0.);
+        }
+    }
+}
+
+#[test]
+fn active_choice_and_command_use_one_accent_layer_and_skip_empty_hints() {
+    for theme in ["light", "dark", "high_contrast"] {
+        let high = theme == "high_contrast";
+        for (control, body) in [
+            (
+                "Combobox",
+                r#"Combobox(open: true, items: [{id: 1u64, label: "One"}, {id: 2u64, label: "Two"}])"#,
+            ),
+            (
+                "CommandPalette",
+                r#"CommandPalette(open <=> opened, items: [{id: 1u64, label: "One", shortcut: ""}, {id: 2u64, label: "Two"}])"#,
+            ),
+        ] {
+            let source = format!(
+                r#"@fret(1)
+import {{ {control}, AppTokens, {theme} }} from "@fret_ui/app"
+export component Scene() {{
+    state opened: Bool = true
+    stack(size: 100%) @portal_host(space: .local, clip: .surface, modal: .local) {{
+        col(size: 100%, pad: 16dp) @theme(apply: {theme}) {{
+            frame(key: "accent", size: 1dp, bg: $AppTokens.surface.elevated)
+            {body}
+        }}
+    }}
+}}"#
+            );
+            let mut ui = SceneBuilder::new(&source, [640, 480]).mount();
+            key_down(&mut ui, KeyCode::Arrow(NavDirection::Down));
+            let accent = ui.tree.style(keyed(&ui, "accent")).unwrap().background;
+            let mut highlighted = 0;
+            for row in package_fixtures::parts(&ui, "option") {
+                if !ui.tree.is_painted(row) {
+                    continue;
+                }
+                let style = ui.tree.style(row).unwrap();
+                assert_eq!(style.corners.top_left, 6.);
+                assert!(
+                    !style
+                        .decoration
+                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset))
+                );
+                if !high {
+                    assert_eq!(style.border_width, 0.);
+                    assert!(
+                        style
+                            .border_width_overrides
+                            .into_iter()
+                            .flatten()
+                            .all(|w| w == 0.)
+                    );
+                }
+                if style.background == accent {
+                    highlighted += 1;
+                    if high {
+                        assert!(style.border_width >= 1.);
+                        assert!(craft_harness::contrast_over(style.border_color, accent) >= 3.);
+                    }
+                }
+                if control == "CommandPalette" {
+                    assert_eq!(required_bounds(&ui, row).height, 44.);
+                }
+            }
+            assert_eq!(highlighted, 1, "{theme}/{control}");
+            if control == "CommandPalette" {
+                assert_eq!(package_fixtures::parts(&ui, "shortcut").count(), 0);
+                assert_eq!(
+                    required_bounds(&ui, keyed(&ui, "command_palette_panel")).width,
+                    512.
+                );
+                let search = keyed(&ui, "command_palette_search");
+                assert_eq!(
+                    required_bounds(&ui, ui.tree.parent(search).unwrap()).height,
+                    48.
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn button_detent_is_immediate_and_releases_from_the_pressed_position() {
+    use fret_core::{PointerButton, input::PointerPhase};
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { Button } from "@fret_ui/app"
+export component Scene() { col(pad: 12dp) { Button(label: "Apply") } }"#,
+        [220, 100],
+    )
+    .reduced_motion(false)
+    .mount();
+    let id = keyed(&ui, "button");
+    let rest = required_bounds(&ui, id);
+    let point = [rest.x + 10., rest.y + 10.];
+    ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(required_bounds(&ui, id).y, rest.y + 1.);
+    ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(required_bounds(&ui, id).y, rest.y + 1.);
+    ui.pump(Duration::from_millis(125)).unwrap();
+    assert_eq!(required_bounds(&ui, id).y, rest.y);
+    assert_parked(&mut ui);
+}
+
+#[test]
+fn switch_tab_and_accordion_reverse_from_the_current_sample() {
+    const SOURCE: &str = r#"@fret(1)
+import { Switch, Tabs, Accordion, PALETTE } from "@fret_ui/app"
+extern readonly active: Bool
+export component Scene() {
+    col(w: 100%, gap: 12dp, pad: 16dp) @theme(apply: PALETTE) {
+        Switch(checked: active)
+        Tabs(selected: active ? 2u64 : 1u64, items: [{id: 1u64,label: "Files"},{id: 2u64,label: "History"}])
+        Accordion::<RowKey>(expanded: active ? 1u64 : null, items: [{id: 1u64,label: "More",content: "Details"}])
+    }
+}"#;
+    let positions = |ui: &FretTester| {
+        let pill = ui
+            .tree
+            .node_ids()
+            .find(|&n| ui.tree.key(n) == Some("tab_selection") && ui.tree.is_painted(n));
+        let tab = pill.unwrap_or_else(|| {
+            package_fixtures::parts(ui, "tab")
+                .find(|&n| ui.tree.pseudo_state(n).contains(PseudoState::SELECTED))
+                .unwrap()
+        });
+        [
+            required_bounds(ui, keyed(ui, "switch_thumb")).x,
+            ui.tree.paint_bounds(tab).unwrap().x,
+            ui.tree
+                .transform(keyed(ui, "accordion_glyph"))
+                .unwrap_or_default()
+                .rotation
+                .abs()
+                .to_degrees(),
+        ]
+    };
+    for (theme, reduced) in [("light", false), ("dark", true), ("high_contrast", false)] {
+        let mut store = DataStore::new();
+        let active = store.path("active");
+        assert!(store.set(active, false.into()));
+        let mut ui = SceneBuilder::new(&SOURCE.replace("PALETTE", theme), [420, 380])
+            .store(store)
+            .reduced_motion(reduced)
+            .mount();
+        ui.pump(Duration::from_millis(300)).unwrap();
+        let before = positions(&ui);
+        assert!(ui.store.set(active, true.into()));
+        ui.pump(Duration::ZERO).unwrap();
+        let first = positions(&ui);
+        ui.pump(Duration::from_millis(40)).unwrap();
+        let mid = positions(&ui);
+        assert!(ui.store.set(active, false.into()));
+        ui.pump(Duration::ZERO).unwrap();
+        let reversed = positions(&ui);
+        ui.pump(Duration::from_millis(300)).unwrap();
+        assert_eq!(positions(&ui), before);
+        assert!(ui.store.set(active, true.into()));
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(300)).unwrap();
+        let end = positions(&ui);
+        assert!(
+            (end[0] - before[0] - 14.).abs() < 0.1,
+            "{before:?} -> {end:?}"
+        );
+        for i in 0..3 {
+            assert!(end[i] > before[i], "{theme}: {before:?} -> {end:?}");
+            if reduced || theme == "high_contrast" {
+                assert_eq!(first[i], end[i], "{theme} channel {i}");
+                assert_eq!(reversed[i], before[i]);
+            } else {
+                assert!(
+                    mid[i] > before[i] && mid[i] < end[i],
+                    "{before:?} -> {mid:?} -> {end:?}"
+                );
+                assert!(
+                    (reversed[i] - mid[i]).abs() < 0.75,
+                    "{mid:?} -> {reversed:?}"
+                );
+            }
+        }
+        assert_parked(&mut ui);
+    }
+}
+
+#[test]
+fn popup_and_modal_have_shorter_exits_and_park_at_both_endpoints() {
+    use fret_core::WakeDemand;
+    for (control, enter, exit) in [("Popover", 150, 100), ("Dialog", 200, 120)] {
+        for (theme, reduced) in [("light", false), ("dark", true), ("high_contrast", false)] {
+            let source = format!(
+                r#"@fret(1)
+import {{ {control}, {theme} }} from "@fret_ui/app"
+extern readonly open: Bool
+export component Scene() {{
+    stack(size: 100%) @portal_host(space: .local, clip: .surface, modal: .local) {{
+        col(size: 100%, pad: 16dp) @theme(apply: {theme}) {{ {control}(open: open, title: "Settings") }}
+    }}
+}}"#
+            );
+            let mut store = DataStore::new();
+            let open = store.path("open");
+            assert!(store.set(open, false.into()));
+            let mut ui = SceneBuilder::new(&source, [640, 440])
+                .store(store)
+                .reduced_motion(reduced)
+                .mount();
+            for (visible, duration) in [(true, enter), (false, exit)] {
+                assert!(ui.store.set(open, visible.into()));
+                ui.pump(Duration::ZERO).unwrap();
+                if !reduced && theme == "light" {
+                    let frame = ui.pump(Duration::from_millis(duration / 2)).unwrap();
+                    let panel = if control == "Popover" {
+                        package_fixtures::parts(&ui, "content")
+                            .find(|&node| ui.tree.is_painted(node))
+                            .expect("popover content")
+                    } else {
+                        keyed(&ui, "dialog_panel")
+                    };
+                    let opacity = ui.tree.style(panel).unwrap().opacity;
+                    assert!(
+                        opacity > 0.0 && opacity < 1.0,
+                        "{control} at {duration}: {opacity}"
+                    );
+                    assert_ne!(frame.wake, WakeDemand::Parked, "{control} mid-flight");
+                    ui.pump(Duration::from_millis(duration / 2 + 1)).unwrap();
+                }
+                assert_parked(&mut ui);
+            }
+        }
+    }
 }

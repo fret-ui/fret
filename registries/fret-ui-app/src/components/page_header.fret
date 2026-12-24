@@ -1,10 +1,9 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
-
 export component PageHeader(
     title: String,
+    divider: Bool = true,
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
@@ -14,8 +13,9 @@ export component PageHeader(
         wrap: true,
         align_y: .center,
         distribute: .space_between,
-        gap: $AppTokens.space.md,
-        pad_y: $AppDensityTokens.control.pad_y,
+        gap: 16dp,
+        pad_y: 16dp,
+        border_bottom: { width: divider ? 1px : 0px, color: $AppTokens.border.subtle },
         color: $AppTokens.text.primary,
         text_style: $AppTokens.font.body,
         text_align: .start,
@@ -29,7 +29,7 @@ export component PageHeader(
                     w: clamp(0dp, .fit, 100%),
                     role: .heading,
                     font_size: $AppTokens.font.size_3xl,
-                    font_weight: 650,
+                    font_weight: 600,
                     overflow_wrap: .anywhere,
                     selectable: false,
                 ) as export part title: Skin<Paint, Typography>

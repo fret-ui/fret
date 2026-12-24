@@ -2,6 +2,29 @@
 import { AppTokens } from "./light.fret"
 
 export theme high_contrast for AppTokens @high_contrast {
+    motion {
+        instant = 0ms
+        fast = 0ms
+        normal = 0ms
+        slow = 0ms
+        border = 0ms
+        slide = 0ms
+        popup_enter = 0ms
+        popup_exit = 0ms
+        menu_enter = 0ms
+        combobox_enter = 0ms
+        tooltip_enter = 0ms
+        tooltip_exit = 0ms
+        modal_enter = 0ms
+        modal_exit = 0ms
+        edge_enter = 0ms
+        edge_exit = 0ms
+        drawer_enter = 0ms
+        disclosure = 0ms
+        spin = 0ms
+        progress_sweep = 0ms
+        skeleton_pulse = 0ms
+    }
     surface {
         track = #000000
         placeholder = #A2A2A2
@@ -50,6 +73,8 @@ export theme high_contrast for AppTokens @high_contrast {
         high = true
     }
     focus {
+        ring_color = $AppTokens.border.focus
+        invalid_alpha = 1.0
         halo_width = 2px
         halo_alpha = 1.0
         button_offset = 1px

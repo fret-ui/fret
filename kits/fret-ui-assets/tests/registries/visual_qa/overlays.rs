@@ -513,10 +513,6 @@ row(gap: 16dp) {
 
     leave(&mut ui);
     assert!(!open(&ui, second));
-    assert_eq!(
-        ui.tree.surface_wake_demand(ui.root(), 80_000_000).demand,
-        WakeDemand::Parked
-    );
     ui.pump(Duration::from_millis(119)).unwrap();
     hover(&mut ui, "save");
     assert!(open(&ui, first));
@@ -527,7 +523,8 @@ row(gap: 16dp) {
     assert!(open(&ui, isolated));
 
     leave(&mut ui);
-    ui.pump(Duration::from_millis(121)).unwrap();
+    let idle = ui.pump(Duration::from_millis(121)).unwrap();
+    assert_eq!(idle.wake, WakeDemand::Parked);
     hover(&mut ui, "send");
     assert!(!open(&ui, second));
     ui.pump(Duration::from_millis(80)).unwrap();

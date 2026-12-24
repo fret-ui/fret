@@ -14,8 +14,8 @@ import {
 
 import {
     modal_scrim,
-    OverlaySurfaceSkin,
-    OverlayTitleSkin,
+    ElevatedSurfaceSkin,
+    DialogTitleSkin,
     OverlayDescriptionSkin,
     ModalMotionSkin,
 } from "./overlay_motion.fret"
@@ -115,6 +115,7 @@ export component Dialog(
                     title: title,
                     description: description,
                     role: role,
+                    skin: ElevatedSurfaceSkin(elevation: .Modal),
                     w: 100%,
                 ) as export part content = content {
                     export part { close, footer, title, body }
@@ -209,9 +210,9 @@ component ModalDialog(
             title: title,
             description: description,
             role: role,
-            w: clamp(0dp, 416dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
+            w: clamp(0dp, 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
             h: clamp(0dp, .fit, max(0px, 100vh - 2 * $AppTokens.space.sm)),
-            skin: [OverlaySurfaceSkin, ModalMotionSkin],
+            skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
             anchor: .center,
         ) as export part content = content {
             export part { close = close, footer = footer, title = title, body = body }
@@ -241,7 +242,7 @@ component DialogPanel(
     title: String,
     description: String,
     role: DialogRole,
-    ...root: Props<Layout, Paint, Typography, Transform, Motion, A11y>,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) {
     event close()
     event dismiss()
@@ -250,9 +251,8 @@ component DialogPanel(
         cols: [1fr],
         rows: [.fit, fit_content(420dp), .fit],
         pad: $AppTokens.space.xl,
-        skin: OverlaySurfaceSkin,
         gap: $AppTokens.space.md,
-        radius: $AppTokens.radius.xl,
+        radius: $AppTokens.radius.lg,
         ...root,
         role: match role { .Dialog => .dialog, .AlertDialog => .alertdialog },
         labelled_by: &dialog_title,
@@ -264,7 +264,7 @@ component DialogPanel(
                 title,
                 key: "dialog_title",
                 w: 1fr,
-                skin: OverlayTitleSkin,
+                skin: DialogTitleSkin,
                 selectable: false,
             ) as export part title: Skin<Paint, Typography>
             button &dialog_close(

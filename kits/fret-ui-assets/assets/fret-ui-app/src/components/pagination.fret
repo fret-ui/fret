@@ -40,7 +40,7 @@ export component Pagination(
         dir: .row,
         wrap: true,
         align_y: .center,
-        gap: $AppTokens.space.sm,
+        gap: 4dp,
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
@@ -50,13 +50,13 @@ export component Pagination(
     ) as export part root: Skin<Paint, Typography> {
         Button(
             label: previous_label,
-            variant: .Outline,
-            size: .Sm,
+            variant: .Ghost,
+            size: .Md,
             disabled: current_page <= 1 || disabled,
         ) as export part previous = trigger {
             on activate => emit write_intent(page, current_page - 1)
             fill prefix {
-                icon($Icons.chevron_left, size: 14dp, mirror_rtl: true, a11y: .decorative)
+                icon($Icons.chevron_left, size: 16dp, mirror_rtl: true, a11y: .decorative)
             }
         }
         if show_pages && last_page > 1 {
@@ -69,27 +69,24 @@ export component Pagination(
             ) {
                 for destination in page_window(current_page, last_page) key destination {
                     if destination < 0 {
-                        text(
-                            "…",
-                            pad_x: $AppTokens.space.sm,
-                            key: "pagination_ellipsis",
-                            selectable: false,
-                            a11y: .decorative,
-                        )
+                        frame(size: 36dp, key: "pagination_ellipsis", a11y: .decorative) {
+                            text("…", anchor: .center, selectable: false)
+                        }
                     } else if destination <= last_page {
                         PressButton(
                             label: f"{destination}",
                             a11y_label: f"{page_prefix} {destination}",
                             aria_current: destination == current_page ? .page : null,
-                            variant: destination == current_page ? .Secondary : .Ghost,
-                            size: .Sm,
+                            variant: destination == current_page ? .Outline : .Ghost,
+                            size: .Md,
                             w: clamp(
-                                app_target($env.pointer_coarse, $AppDensityTokens.control.height_sm),
+                                app_target($env.pointer_coarse, $AppDensityTokens.control.height),
                                 .fit,
                                 80dp,
                             ),
+                            pad_x: 4dp,
                             font_numeric: .tabular,
-                            selected: destination == current_page,
+                            detent: false,
                             disabled: disabled,
                         ) {
                             on activate => {
@@ -106,13 +103,13 @@ export component Pagination(
             if item == .Next {
                 Button(
                     label: next_label,
-                    variant: .Outline,
-                    size: .Sm,
+                    variant: .Ghost,
+                    size: .Md,
                     disabled: current_page >= last_page || disabled,
                 ) as export part next = trigger {
                     on activate => emit write_intent(page, current_page + 1)
                     fill suffix {
-                        icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
+                        icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
                     }
                 }
             } else {

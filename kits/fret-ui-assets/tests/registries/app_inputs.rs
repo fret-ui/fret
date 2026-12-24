@@ -586,7 +586,7 @@ export component Fixture() {
         registry_palette("app", "light")("$status.danger")
     );
     let decoration = style.decoration.unwrap();
-    assert_eq!(decoration.ring_width, 2.0);
+    assert_eq!(decoration.ring_width, 3.0);
     assert_eq!(decoration.ring_offset, 0.0);
     assert!(decoration.shadows.is_empty());
     check_a11y_invariants(&tester.snapshot()).unwrap();

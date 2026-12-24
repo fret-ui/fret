@@ -8,9 +8,18 @@ import { Icon, Icons } from "@fret_ui/icons"
 skin ProgressTrackSkin {
     h: 6dp
     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
-    border: { width: 1px, color: $AppTokens.border.strong }
+    when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
     bg: $AppTokens.surface.track
     overflow: .clip
+}
+
+skin ProgressFillSkin {
+    w: 100%
+    @transition(
+        prop: .scale_x,
+        duration: $AppTokens.motion.slide,
+        curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
+    )
 }
 
 skin ProgressBarTrackSkin {
@@ -65,23 +74,28 @@ export component ProgressBar(
                     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                     bg: $AppTokens.accent.primary,
                     a11y: .decorative,
-                )
-                    as export part fill: Skin<Paint>
-                    @animation(
-                        frames: progress_pulse,
-                        duration: $AppTokens.motion.progress_sweep,
-                        track: "indeterminate",
-                        iterations: .infinite,
-                        direction: .alternate,
-                    )
+                ) as export part fill: Skin<Paint> {
+                    when !.reduced_motion && !.high_contrast {
+                        @animation(
+                            frames: progress_pulse,
+                            duration: $AppTokens.motion.progress_sweep,
+                            track: "indeterminate",
+                            iterations: .infinite,
+                            direction: .alternate,
+                        )
+                    }
+                }
             } else {
                 frame(
-                    w: pct(fraction * 100.0),
+                    skin: ProgressFillSkin,
+                    transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                     h: 100%,
                     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                     bg: $AppTokens.accent.primary,
                     a11y: .decorative,
-                ) as export part fill: Skin<Paint>
+                ) as export part fill: Skin<Paint> {
+                    when .rtl { transform: { scale_x: fraction, pivot: (1.0, 0.5) } }
+                }
             }
         }
     }
@@ -120,14 +134,17 @@ export component Spinner(
         role: .status,
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
-        icon($Icons.refresh, w: size, h: size, color: color, a11y: .decorative)
-            @animation(
-                frames: spin_icon,
-                duration: $AppTokens.motion.spin,
-                track: "spin",
-                iterations: .infinite,
-                curve: .linear,
-            )
+        icon($Icons.refresh, w: size, h: size, color: color, a11y: .decorative) {
+            when !.reduced_motion && !.high_contrast {
+                @animation(
+                    frames: spin_icon,
+                    duration: $AppTokens.motion.spin,
+                    track: "spin",
+                    iterations: .infinite,
+                    curve: .linear,
+                )
+            }
+        }
         if show_label {
             text(label, color: $AppTokens.text.secondary, selectable: false)
                 as export part label: Skin<Paint, Typography>
@@ -190,9 +207,9 @@ export component Meter(
         }
         row(w: 100%, skin: ProgressTrackSkin, a11y: .decorative) as export part track: Skin<Paint> {
             frame(
-                w: 100%,
-                h: 100%,
+                skin: ProgressFillSkin,
                 transform: { scale_x: fraction, pivot: (0.0, 0.5) },
+                h: 100%,
                 radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 bg: ink,
                 a11y: .decorative,
@@ -241,12 +258,15 @@ export component SparkBar(
         row(w: bar_width * 1dp, skin: ProgressTrackSkin, a11y: .decorative)
             as export part track: Skin<Paint> {
             frame(
-                w: pct(fraction * 100.0),
+                skin: ProgressFillSkin,
+                transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                 h: 100%,
                 radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 bg: ink,
                 a11y: .decorative,
-            ) as export part fill: Skin<Paint>
+            ) as export part fill: Skin<Paint> {
+                when .rtl { transform: { scale_x: fraction, pivot: (1.0, 0.5) } }
+            }
         }
         if show_value {
             text(

@@ -23,14 +23,16 @@ export component Tag(
         gap: $AppTokens.space.xs,
         pad_x: $AppTokens.space.sm,
         pad_y: 2px,
-        radius: $AppTokens.radius.xs,
+        radius: $AppTokens.radius.pill,
         bg: $AppTokens.surface.elevated,
         color: $AppTokens.text.secondary,
+        font_weight: 500,
         font_size: $AppTokens.font.size_xs,
         line_height: $AppTokens.font.line_height,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
         slot prefix
         text(label, truncate: true, selectable: false) as export part label: Skin<Paint, Typography>
+        slot dismiss
     }
 }

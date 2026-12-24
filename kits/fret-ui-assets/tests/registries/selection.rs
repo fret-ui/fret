@@ -179,7 +179,7 @@ fn assert_select_closed(ui: &FretTester, trigger: NodeId, popup: NodeId) {
 }
 
 #[test]
-fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
+fn select_keeps_option_padding_with_custom_density_and_skips_unavailable_options() {
     for (locale, direction) in [("en", Direction::Ltr), ("ar", Direction::Rtl)] {
         let mut store = DataStore::new();
         store.set_system_locale(Some(locale), direction);
@@ -225,7 +225,7 @@ fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
         };
         let row_text = ui.tree.children(balanced)[0];
         assert!(
-            (start(caption) - start(row_text)).abs() <= 1.0,
+            ((start(balanced) - start(row_text)).abs() - 13.0).abs() <= 0.5,
             "{direction:?}: trigger label at {}, option label at {}",
             start(caption),
             start(row_text)
@@ -255,18 +255,14 @@ fn select_aligns_labels_with_custom_density_and_skips_unavailable_options() {
         let assert_active = |ui: &FretTester, active| {
             for row in rows {
                 let style = ui.tree.style(row).unwrap();
-                assert_eq!(style.border_inline_widths[0], Some(2.0));
-                let marker = style.border_inline_colors[0].expect("logical-start border");
-                assert_eq!(style.border_color.a, 0.0, "no full outline");
-                if row == active {
-                    assert_eq!(style.background, expected_bg);
-                    assert_eq!(marker.a, 1.0);
-                    assert!(crate::craft_harness::color_contrast(marker, style.background) >= 3.0);
-                } else {
-                    // The committed selection shares the active fill, but never its marker.
-                    assert_eq!(style.background == expected_bg, row == balanced);
-                    assert_eq!(marker.a, 0.0, "stale active marker on {row:?}");
-                }
+                assert_eq!(style.border_inline_widths[0].unwrap_or_default(), 0.0);
+                assert_eq!(style.border_width, 0.0);
+                assert_eq!(style.background == expected_bg, row == active, "{row:?}");
+                let mark = ui.tree.find_by_key(row, "choice_checkmark").unwrap();
+                assert_eq!(
+                    ui.tree.style(mark).unwrap().opacity,
+                    f32::from(row == balanced)
+                );
             }
         };
         assert_active(&ui, balanced);

@@ -40,6 +40,9 @@ skin ChoiceMarkSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.input
     a11y: .decorative
     hit: .none
+    when !.high_contrast && !.disabled {
+        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
+    }
     when .hover && !.disabled { border_color: $AppTokens.border.focus }
     when .pressed && !.disabled { border_color: $AppTokens.accent.selection_mark }
     when .checked || .indeterminate {
@@ -60,7 +63,7 @@ export(package) component CheckboxMark(invalid: Bool = false) {
 export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Paint>) {
     icon(
         mixed ? $Icons.minus : $Icons.check,
-        size: 12dp,
+        size: 14dp,
         anchor: .center,
         color: $AppTokens.text.on_selection,
         opacity: 0.0,

@@ -116,7 +116,7 @@ export component Fixture() {
         ui.pump(Duration::ZERO).unwrap();
         captured.clone()
     };
-    let render_result = |ui: &mut FretTester, context: &CommandContext, expected_shortcut| {
+    let render_result = |ui: &mut FretTester, context: &CommandContext, expected_shortcut: &str| {
         let command = ui.tree.commands().get(rename).unwrap();
         let opening = ui
             .tree
@@ -152,9 +152,11 @@ export component Fixture() {
                 std::iter::successors(ui.tree.parent(node), |&node| ui.tree.parent(node))
                     .any(|node| node == result)
             })
-            .and_then(|node| ui.tree.text_content(node))
-            .expect("command result shortcut");
-        assert_eq!(shortcut.as_str(), expected_shortcut);
+            .and_then(|node| ui.tree.text_content(node));
+        assert_eq!(
+            shortcut.map(|t| t.as_str()),
+            (!expected_shortcut.is_empty()).then_some(expected_shortcut)
+        );
         result
     };
 

@@ -126,9 +126,8 @@ fn avatar_scrub_handle_and_log_detail_scale_without_clipping_at_double_text_scal
         &app_ui,
         Finder::Label("Ada Lovelace").and(Finder::Role(SemanticsRole::Image)),
     );
-    // At 1x the regular control height wins over 2rem.
-    assert_eq!(visual(&app_ui, avatar).width, 36.0 * SCALE);
-    assert_eq!(visual(&app_ui, avatar).height, 36.0 * SCALE);
+    assert_eq!(visual(&app_ui, avatar).width, 32.0 * SCALE);
+    assert_eq!(visual(&app_ui, avatar).height, 32.0 * SCALE);
 
     app_viewport.root_font_size *= 2.0;
     app_ui.set_viewport(app_viewport);

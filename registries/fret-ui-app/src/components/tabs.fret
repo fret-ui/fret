@@ -39,10 +39,10 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     )
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
-    radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs)
+    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
     border: { width: 1px, color: #00000000 }
     text_style: $AppTokens.font.body
-    font_size: $AppTokens.font.size_sm
+    font_size: $AppTokens.font.size_md
     font_weight: 500
     color: $AppTokens.text.secondary
     cursor: .default
@@ -64,9 +64,13 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                 when !.reduced_motion && !.high_contrast { z_index: -1 }
                 when .reduced_motion {
                     box_shadow: [
-                        { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-                        { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
-                        { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+                        { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+                        {
+                            offset_y: 1dp,
+                            blur: 2dp,
+                            spread: -1dp,
+                            color: $AppTokens.shadow.control_key,
+                        },
                     ]
                 }
                 when .high_contrast {
@@ -105,7 +109,7 @@ skin TabSelectionSkin {
     display: .none
     a11y: .decorative
     hit: .none
-    radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs)
+    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
     border: { width: 1px, color: #00000000 }
     when .selected && !.disabled {
         display: .auto
@@ -113,9 +117,8 @@ skin TabSelectionSkin {
             bg: $AppTokens.surface.raised
             border_color: $AppTokens.border.default
             box_shadow: [
-                { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-                { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
-                { offset_y: 0dp, blur: 1dp, color: $AppTokens.shadow.control_ambient },
+                { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+                { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
             ]
             when .focus_visible {
                 bg_clip: .padding_box
@@ -167,7 +170,7 @@ export component Tabs(
             .Adjacent => "adjacent",
             .Recent => "recent",
         },
-        indicator_duration: !underline || $env.prefers_reduced_motion ? 0 : indicator_duration,
+        indicator_duration: !underline || contrast || $env.prefers_reduced_motion ? 0 : indicator_duration,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
         on close(key: key) => emit self::close(key)
@@ -192,13 +195,13 @@ export component Tabs(
                 h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
                 axis: vertical ? .y : .x,
                 scroll_bounce: scroll_bounce,
-                pad: underline ? 0dp : 3dp,
+                pad: underline ? 0dp : $AppDensityTokens.control.tray_pad,
                 bg: underline ? #00000000 : $AppTokens.surface.elevated,
                 border: {
-                    width: underline ? 0px : 1px,
+                    width: underline || !contrast ? 0px : 1px,
                     color: contrast ? $AppTokens.border.subtle : #00000000,
                 },
-                radius: underline ? 0dp : $AppTokens.radius.md,
+                radius: underline ? 0dp : $AppTokens.radius.lg,
                 focusable: false,
                 a11y_label: label,
             ) as export part strip: Skin<Paint> {
@@ -253,11 +256,7 @@ export component Tabs(
                                                 mode: .redraw,
                                             )
                                     }
-                                    row(
-                                        anchor: .center,
-                                        align_y: .center,
-                                        gap: $AppTokens.space.xs,
-                                    ) {
+                                    row(anchor: .center, align_y: .center, gap: 6dp) {
                                         text(tab.label, key: "tab_label", selectable: false)
                                         if tab.dirty {
                                             frame(

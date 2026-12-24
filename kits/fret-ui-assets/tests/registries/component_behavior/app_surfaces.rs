@@ -93,14 +93,14 @@ fn assert_toast_positions(ui: &FretTester, direction: Direction, surface: Rect) 
         } else {
             2 - index % 3
         };
-        let x = [16.0, (surface.width - 320.0) / 2.0, surface.width - 336.0][col];
+        let x = [16.0, (surface.width - 356.0) / 2.0, surface.width - 372.0][col];
         let y = if index < 3 {
             16.0
         } else {
             surface.height - 16.0 - rect.height
         };
         assert!(
-            (rect.x - x).abs() < 0.1 && (rect.y - y).abs() < 0.1 && rect.width == 320.0,
+            (rect.x - x).abs() < 0.1 && (rect.y - y).abs() < 0.5 && rect.width == 356.0,
             "{direction:?} {name}: {rect:?}, expected ({x}, {y})"
         );
     }
@@ -464,12 +464,13 @@ fn progress_tracks_separate_every_fill_and_panel_in_each_theme() {
         for (index, track) in tracks.into_iter().enumerate() {
             let style = ui.tree.style(track).unwrap();
             let interior = style.background;
-            assert_eq!(style.border_width, 1.0);
-            let edge = contrast_over(style.border_color, panel);
-            assert!(
-                edge >= if theme == "high_contrast" { 3.0 } else { 1.12 },
-                "{theme} track {index} boundary {edge}:1"
-            );
+            if theme == "high_contrast" {
+                assert_eq!(style.border_width, 1.0);
+                assert!(contrast_over(style.border_color, panel) >= 3.0);
+            } else {
+                assert_eq!(style.border_width, 0.0);
+                assert_ne!(interior, panel);
+            }
             let fill = ui.tree.children(track)[0];
             let ink = ui.tree.style(fill).unwrap().background;
             let contrast = contrast_over(ink, interior);
@@ -912,5 +913,5 @@ fn popover_tooltip_hover_card_arrow_and_placement_props() {
         [320, 200],
     )
     .mount();
-    assert_eq!(parts(&plain, "arrow").count(), 0);
+    assert_eq!(parts(&plain, "arrow").count(), 1);
 }

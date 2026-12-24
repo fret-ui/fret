@@ -6,33 +6,37 @@ import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "
 export component Alert(
     title: String = t("fret-ui-app-notice"),
     description: String = "",
-    tone: StatusTone = .Info,
+    tone: StatusTone = .Neutral,
     show_actions: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     row(
         w: 100%,
-        pad: $AppTokens.space.md,
+        pad_x: 16dp,
+        pad_y: 12dp,
         align_y: .start,
-        radius: $AppTokens.radius.md,
-        bg: status_tint(tone),
+        radius: $AppTokens.radius.lg,
+        bg: tone == .Neutral ? $AppTokens.surface.raised : status_tint(tone),
         border: { width: 1px, color: status_border(tone) },
         text_style: $AppTokens.font.body,
-        color: status_ink(tone),
+        color: tone == .Neutral ? $AppTokens.text.primary : status_ink(tone),
         a11y_live: tone == .Danger ? .assertive : .polite,
         ...root,
         role: match tone { .Danger => .alert, _ => .status },
         labelled_by: &title,
         described_by: &description,
     ) as export part root: Skin<Paint, Typography> {
-        StatusIcon(tone: tone, margin_top: 2px, margin_end: $AppTokens.space.sm)
-            as export part icon = icon
-        col(w: 1fr, gap: $AppTokens.space.xs) as export part body: Skin<Paint, Typography> {
-            text &title(title, font_weight: 600, selectable: false)
+        StatusIcon(tone: tone, margin_top: 2px, margin_end: 12dp) as export part icon = icon
+        col(w: 1fr, gap: 2dp) as export part body: Skin<Paint, Typography> {
+            text &title(title, font_weight: 500, selectable: false)
                 as export part title: Skin<Paint, Typography>
             if description != "" {
-                text &description(description, overflow_wrap: .anywhere, selectable: true)
-                    as export part description: Skin<Paint, Typography>
+                text &description(
+                    description,
+                    color: tone == .Neutral ? $AppTokens.text.muted : status_ink(tone),
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                ) as export part description: Skin<Paint, Typography>
             }
             slot
         }

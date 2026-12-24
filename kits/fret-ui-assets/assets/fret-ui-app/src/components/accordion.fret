@@ -3,7 +3,24 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { ValidatedAppControl } from "./button.fret"
+import { FocusOutlineSkin } from "./button.fret"
+
+skin DisclosureTriggerSkin {
+    ...FocusOutlineSkin
+    text_style: $AppTokens.font.body
+    color: $AppTokens.text.primary
+    font_weight: 500
+    pad_y: $AppTokens.space.lg
+    gap: $AppTokens.space.lg
+    radius: $AppTokens.radius.md
+    when .hover && !.disabled { bg: $AppTokens.surface.hover }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .high_contrast { border: { width: 1px, color: #00000000 } }
+    when .disabled {
+        color: $AppTokens.text.disabled;
+        when .high_contrast { border_color: $AppTokens.text.disabled; border_style: .dashed }
+    }
+}
 
 export struct AccordionItem {
     id: RowKey,
@@ -15,7 +32,7 @@ export struct AccordionItem {
 export component Accordion<T>(
     items: List<AccordionItem>,
     inout expanded: T?,
-    reveal_duration: Int = 160,
+    reveal_duration: Int = 200,
     multiple: Bool = false,
     collapsible: Bool = true,
     heading_level: Int = 3,
@@ -30,21 +47,24 @@ export component Accordion<T>(
         multiple: multiple,
         collapsible: collapsible,
         heading_level: heading_level,
-        reveal_duration: $env.prefers_reduced_motion ? 0 : reveal_duration,
+        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0 : reveal_duration,
     ) as export part root: Skin<Paint> {
         on change(value) => emit self::toggle(value)
         slot sections {
-            for section in items key section.id {
+            for section, index in items key section.id {
                 col(
                     w: 100%,
-                    gap: $AppTokens.space.xs,
-                    border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+                    gap: 0dp,
+                    border_bottom: {
+                        width: index + 1 < len(items) ? 1px : 0px,
+                        color: $AppTokens.border.subtle,
+                    },
                 ) as export part section: Skin<Paint> {
                     frame(w: 100%, role: .heading) as export part heading: Skin<Paint> {
                         row &trigger(
                             key: "accordion_toggle",
                             w: 100%,
-                            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
+                            skin: DisclosureTriggerSkin,
                             align_x: .start,
                             align_y: .center,
                             hit: .opaque,
@@ -56,7 +76,7 @@ export component Accordion<T>(
                                 section.label,
                                 key: "accordion_title",
                                 w: 1fr,
-                                font_weight: 600,
+                                font_weight: 500,
                                 selectable: false,
                             ) as export part title: Skin<Paint, Typography>
                             icon(
@@ -70,16 +90,20 @@ export component Accordion<T>(
                                 @visual_from(&trigger, .open, .disabled)
                                 @transition(
                                     prop: .rotate,
-                                    duration: $AppTokens.motion.normal,
-                                    curve: .ease_out,
+                                    duration: $AppTokens.motion.disclosure,
+                                    curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
                                 ) {
                                 when .open { rotate: 180deg }
                                 when .disabled { color: $AppTokens.text.disabled }
                             }
                         }
                     }
-                    col(w: 100%, pad: $AppTokens.space.sm, item_key: section.id, overflow: .clip)
-                        as export part content: Skin<Paint, Typography> {
+                    col(
+                        w: 100%,
+                        pad_bottom: $AppTokens.space.lg,
+                        item_key: section.id,
+                        overflow: .clip,
+                    ) as export part content: Skin<Paint, Typography> {
                         slot content(section: section) {
                             text(
                                 section.content,
@@ -97,21 +121,21 @@ export component Accordion<T>(
 export component Collapsible(
     label: String = t("fret-ui-app-details"),
     inout open: Bool,
-    reveal_duration: Int = 160,
+    reveal_duration: Int = 200,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Collapsible {
     col(
         key: "collapsible",
         w: 100%,
-        gap: $AppTokens.space.xs,
+        gap: 0dp,
         ...root,
         open <=>? open,
-        reveal_duration: $env.prefers_reduced_motion ? 0 : reveal_duration,
+        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $AppTokens.contrast.high ? 0 : reveal_duration,
     ) as export part root: Skin<Paint> {
         row &trigger(
             key: "collapsible_toggle",
             w: 100%,
-            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
+            skin: DisclosureTriggerSkin,
             align_x: .start,
             align_y: .center,
             hit: .opaque,
@@ -129,15 +153,15 @@ export component Collapsible(
                     @visual_from(&trigger, .open, .disabled)
                     @transition(
                         prop: .rotate,
-                        duration: $AppTokens.motion.normal,
-                        curve: .ease_out,
+                        duration: $AppTokens.motion.disclosure,
+                        curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
                     ) {
                     when .open { rotate: 180deg }
                     when .disabled { color: $AppTokens.text.disabled }
                 }
             }
         }
-        col(key: "collapsible_body", w: 100%, pad: $AppTokens.space.sm, overflow: .clip)
+        col(key: "collapsible_body", w: 100%, pad_bottom: $AppTokens.space.lg, overflow: .clip)
             as export part content: Skin<Paint> {
             slot
         }

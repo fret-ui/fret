@@ -6,11 +6,11 @@ export theme dark for AppTokens {
         track = #27272A
         placeholder = #8C8C96
         base = #09090B
-        raised = #111113
+        raised = #18181B
         elevated = #27272A
         overlay = #18181B
-        input = #0D0D10
-        hover = #2D2D32
+        input = #141416
+        hover = #27272A
         pressed = #3F3F46
         clip = .BorderBox
     }
@@ -19,18 +19,18 @@ export theme dark for AppTokens {
     }
     text {
         primary = #FAFAFA
-        secondary = #A1A1AA
-        muted = #8E8E98
+        secondary = #B4B4BD
+        muted = #A7A7B2
         disabled = #878790
-        on_accent = #09090B
+        on_accent = #18181B
         selection = #71717A
     }
     accent {
-        primary = #FAFAFA
-        hover = #E4E4E7
+        primary = #E4E4E7
+        hover = #FAFAFA
         active = #D4D4D8
         subtle = #27272A
-        selection_subtle = #35353B
+        selection_subtle = #27272A
         selection_on_solid = #74747E
     }
     border {
@@ -41,6 +41,10 @@ export theme dark for AppTokens {
         focus = #D4D4D8
         // Keep unchecked choice outlines visible over pressed surfaces.
         choice = #8C8C96
+    }
+    focus {
+        ring_color = #71717B
+        invalid_alpha = 0.40
     }
     contrast {
         high = false
@@ -72,23 +76,13 @@ export theme dark for AppTokens {
         highlight = #71717A12
     }
     shadow {
-        md = 14dp
-        lg = 28dp
         overlay = #00000080
-        control = "inset 0 1 #FFFFFF12, 0 1 2 #00000048"
-        overlay_recipe = "inset 0 1 #FFFFFF14, 0 16 40 #000000A8, 0 4 12 #00000060"
         solid = "inset 0 1 #FFFFFF40, 0 1 2 #00000050"
         pressed = "inset 0 1 #00000048"
-        control_key = #00000054
-        control_ambient = #00000030
-        popup_key = #0000008F
-        popup_ambient = #0000004D
-        modal_key = #000000B8
-        modal_ambient = #00000066
         rim_top = #FFFFFF14
         rim_solid = #FFFFFF38
     }
     scrim {
-        modal = #00000099
+        modal = #00000080
     }
 }

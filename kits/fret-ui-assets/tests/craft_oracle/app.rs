@@ -125,7 +125,7 @@ export component Scene() {
         .set_pseudo_state(tile, PseudoState::FOCUS_VISIBLE | PseudoState::ACTIVE, true);
     ui.pump(Duration::ZERO).unwrap();
     let ring = |node| ui.tree.style(node).unwrap().decoration.unwrap();
-    assert_eq!(ring(destructive).ring_width, 2.0);
+    assert_eq!(ring(destructive).ring_width, 3.0);
     assert_eq!(ring(destructive).ring_offset, 2.0);
     assert!(ring(tile).ring_width >= 2.0);
     assert_eq!(ring(tile).ring_offset, 0.0);
@@ -1702,7 +1702,8 @@ export component Scene() {{
         use fret_render::BorderStyle;
 
         for (theme, host_high, alpha) in [
-            ("light", false, 0.25),
+            ("light", false, 0.50),
+            ("dark", false, 0.50),
             ("light", true, 1.0),
             ("high_contrast", false, 1.0),
             ("high_contrast", true, 1.0),
@@ -1747,7 +1748,13 @@ export component Scene() {{
                 };
                 let ring = ui.tree.style(surface).unwrap().decoration.unwrap();
                 assert!(ring.ring_width > 0.0, "{theme}/{host_high}/{label}");
-                assert_eq!(ring.ring_color.a, alpha, "{theme}/{host_high}/{label}");
+                let expected =
+                    if alpha < 1.0 && matches!(label, "Invalid action" | "Field" | "Gain") {
+                        if theme == "light" { 0.2 } else { 0.4 }
+                    } else {
+                        alpha
+                    };
+                assert_eq!(ring.ring_color.a, expected, "{theme}/{host_high}/{label}");
                 if alpha == 1.0 {
                     contrast(ring.ring_color, background(&ui, "paper"), 3.0, label);
                 }
@@ -1952,13 +1959,20 @@ export component Scene() {
         let base = background(ui, "paper");
         let surface = craft_harness::composite_over(style.background, base);
         let mark = ui.tree.style(indicator).unwrap();
-        assert!(mark.border_width > 0.0);
+        let borderless = label == "Switch" && !context.contains("high_contrast");
+        if borderless {
+            assert_eq!(mark.border_width, 0.0, "{context}");
+        } else {
+            assert!(mark.border_width > 0.0, "{context}");
+        }
         let edge_min = if checked || mark.border_color.a == 1.0 {
             3.0
         } else {
             1.06
         };
-        contrast(mark.border_color, surface, edge_min, context);
+        if !borderless {
+            contrast(mark.border_color, surface, edge_min, context);
+        }
         contrast(
             ui.tree.node_foreground(required_text(ui, label)),
             surface,
@@ -1977,7 +1991,7 @@ export component Scene() {
                 _ => unreachable!(),
             };
             contrast(ink, mark.background, 4.5, context);
-        } else {
+        } else if !borderless {
             contrast(mark.border_color, mark.background, edge_min, context);
         }
     }
@@ -2081,7 +2095,17 @@ export component Scene() {
             let mut ui = themed(theme, INDICATORS, 224);
             drag_over(&mut ui);
             let dot = only(&ui, Finder::Label("Page 1"));
-            for (node, text) in [(dot, "1"), (keyed(&ui, "file_dropzone"), "Drop files here")] {
+            let marker = ui.tree.find_by_key(dot, "carousel_dot").unwrap();
+            let bounds = required_bounds(&ui, marker);
+            assert_eq!([bounds.width, bounds.height], [7.0; 2]);
+            contrast(
+                ui.tree.style(marker).unwrap().background,
+                background(&ui, "paper"),
+                3.0,
+                theme,
+            );
+            {
+                let (node, text) = (keyed(&ui, "file_dropzone"), "Drop files here");
                 let style = ui.tree.style(node).unwrap();
                 assert!(style.border_width > 0.0);
                 let context = format!("{theme}/{text}");

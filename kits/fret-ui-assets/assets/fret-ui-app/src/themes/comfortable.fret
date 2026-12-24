@@ -13,8 +13,8 @@ export tokens AppDensityTokens as app_density {
         tab_height: Length = $app_density.control.height_sm
         pad_x: Length = 8dp
         pad_y: Length = 4dp
-        tray_pad: Length = 4dp
-        tray_gap: Length = 4dp
+        tray_pad: Length = 3dp
+        tray_gap: Length = 0dp
     }
 }
 
@@ -54,8 +54,8 @@ export theme app_regular for AppDensityTokens {
         row_height = 32dp
         pad_x = 8dp
         pad_y = 4dp
-        tray_pad = 4dp
-        tray_gap = 4dp
+        tray_pad = 3dp
+        tray_gap = 0dp
     }
 }
 

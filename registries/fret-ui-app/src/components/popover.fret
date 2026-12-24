@@ -27,8 +27,8 @@ export component Popover(
     attached: Bool = false,
     auto_focus: Bool = true,
     side: PopupSide = .Bottom,
-    align: PopupAlign = .Start,
-    placement_gap: Int = 8,
+    align: PopupAlign = .Center,
+    placement_gap: Int = 4,
     placement_margin: Int = 4,
     show_arrow: Bool = false,
     spring_load_delay: Duration = 0ms,
@@ -71,9 +71,10 @@ export component Popover(
             }
         }
         col(
-            w: clamp(0dp, 272dp, 100vw),
+            w: clamp(0dp, 288dp, 100vw),
             h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
             skin: PopupPanelSkin,
+            pad: 16dp,
             labelled_by: &popover_title,
             described_by: &popover_description,
         ) as export part content: Skin<Paint, Typography> {

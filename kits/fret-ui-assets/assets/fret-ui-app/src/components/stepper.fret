@@ -23,7 +23,7 @@ export component Stepper(
         dir: .row,
         wrap: true,
         align_y: .center,
-        gap: $AppTokens.space.xs,
+        gap: 8dp,
         ...root,
         role: .navigation,
         a11y_label: label,
@@ -34,7 +34,9 @@ export component Stepper(
             }
             PressButton(
                 label: step.label,
-                variant: .Outline,
+                variant: .Ghost,
+                pad_x: 0dp,
+                detent: false,
                 size: .Sm,
                 loading: false,
                 pending: false,
@@ -51,20 +53,35 @@ export component Stepper(
                     color: step.disabled ? $AppTokens.text.disabled : $AppTokens.text.primary
                 }
                 fill prefix {
-                    if step.completed {
-                        Icon(
-                            glyph: $Icons.check,
-                            size: 14dp,
-                            color: step.disabled ? $AppTokens.text.disabled : $AppTokens.status.success_ink,
-                            a11y: .decorative,
-                        )
-                    } else {
-                        text(
-                            f"{index + 1}",
-                            color: step.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
-                            font_numeric: .tabular,
-                            selectable: false,
-                        )
+                    frame(
+                        size: 24dp,
+                        radius: $AppTokens.radius.pill,
+                        bg: step.id == current ? $AppTokens.accent.primary : $AppTokens.surface.raised,
+                        border: {
+                            width: 1px,
+                            color: step.id == current ? $AppTokens.accent.primary : $AppTokens.border.default,
+                        },
+                        a11y: .decorative,
+                    ) @transition(prop: .bg, duration: $AppTokens.motion.normal, curve: .ease_out) {
+                        if step.completed {
+                            Icon(
+                                glyph: $Icons.check,
+                                anchor: .center,
+                                size: 14dp,
+                                color: step.disabled ? $AppTokens.text.disabled : step.id == current ? $AppTokens.text.on_accent : $AppTokens.status.success_ink,
+                                a11y: .decorative,
+                            )
+                        } else {
+                            text(
+                                f"{index + 1}",
+                                anchor: .center,
+                                font_size: $AppTokens.font.size_xs,
+                                font_weight: 500,
+                                color: step.disabled ? $AppTokens.text.disabled : step.id == current ? $AppTokens.text.on_accent : $AppTokens.text.secondary,
+                                font_numeric: .tabular,
+                                selectable: false,
+                            )
+                        }
                     }
                 }
                 fill suffix {

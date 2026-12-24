@@ -13,7 +13,7 @@ import {
 import {
     modal_scrim,
     ElevatedSurfaceSkin,
-    OverlayTitleSkin,
+    DialogTitleSkin,
     OverlayDescriptionSkin,
     ModalMotionSkin,
 } from "./overlay_motion.fret"
@@ -91,11 +91,12 @@ export component ConfirmDialog(
         }
         col(
             key: "dialog_panel",
-            w: clamp(0dp, 416dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
+            w: clamp(0dp, 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
             h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 24dp))),
             skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
             gap: $AppTokens.space.md,
             pad: $AppTokens.space.xl,
+            radius: $AppTokens.radius.lg,
             anchor: .center,
             labelled_by: &confirm_title,
             described_by: &confirm_description,
@@ -104,7 +105,7 @@ export component ConfirmDialog(
             text &confirm_title(
                 title,
                 key: "dialog_title",
-                skin: OverlayTitleSkin,
+                skin: DialogTitleSkin,
                 selectable: false,
             )
             scroll_view(

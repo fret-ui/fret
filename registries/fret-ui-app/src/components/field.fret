@@ -37,26 +37,31 @@ export(package) skin SingleLineEditorInk(coarse: Bool = false) {
 export skin FieldSkin(invalid: Bool = false) {
     ...EditorInk
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
-    pad_x: $AppTokens.space.sm
+    pad_x: $AppTokens.space.md
     pad_y: $AppTokens.space.xs
     radius: $AppTokens.radius.md
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
     when !.disabled && !.focused && !.high_contrast {
-        box_shadow: [
-            { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
-            { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
-        ]
+        box_shadow: [{ offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }]
     }
-    when .hover && !.disabled && !.focused { border_color: $AppTokens.border.strong }
-    when invalid || .invalid { border_color: $AppTokens.status.danger }
+    @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
+    when .hover && !.disabled && !.focused {
+        border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when invalid || .invalid {
+        border_color: $AppTokens.status.danger;
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
     when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
     when .focused && !.disabled {
-        border_color: $AppTokens.border.focus
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+        border_color: $AppTokens.focus.edge_color
         outline: {
             width: $AppTokens.focus.halo_width,
-            color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
         }
         when .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
@@ -65,7 +70,7 @@ export skin FieldSkin(invalid: Bool = false) {
             border_color: $AppTokens.status.danger
             outline: {
                 width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
             }
             when .high_contrast {
                 outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
@@ -140,7 +145,7 @@ export component Field(
                 key: "field_hint",
                 display: hide_hint ? .none : .auto,
                 color: $AppTokens.text.secondary,
-                font_size: $AppTokens.font.size_sm,
+                font_size: $AppTokens.font.size_md,
                 overflow_wrap: .anywhere,
                 selectable: true,
             )
@@ -160,7 +165,7 @@ export component Field(
                 w: 100%,
                 h: clamp(1.375rem, .fit, .unbounded),
                 color: $AppTokens.status.danger_ink,
-                font_size: $AppTokens.font.size_sm,
+                font_size: $AppTokens.font.size_md,
                 line_height: 1.2x,
                 role: .alert,
                 a11y_label: error,
@@ -178,7 +183,7 @@ export component Field(
                         error,
                         key: description == "" ? "field_hint" : "field_error_text",
                         w: 100%,
-                        font_size: $AppTokens.font.size_sm,
+                        font_size: $AppTokens.font.size_md,
                         line_height: 1.2x,
                         overflow_wrap: .anywhere,
                         selectable: true,

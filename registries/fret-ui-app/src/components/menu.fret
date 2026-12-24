@@ -56,12 +56,12 @@ skin MenuEntrySkin(coarse: Bool, selected: Bool = false, validates: Bool = true)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.xs
+    radius: $AppTokens.radius.sm
     color: $AppTokens.text.primary
     cursor: .default
     ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled && !selected { bg: $AppTokens.surface.hover }
-    when selected { bg: $AppTokens.accent.selection_subtle }
+    when (.hover || .focused || .focus_visible) && !.disabled { bg: $AppTokens.surface.elevated }
+    when .high_contrast && selected { bg: $AppTokens.accent.selection_subtle }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .default }
     when .focus_visible && .disabled {
@@ -74,7 +74,7 @@ component MenuCaption(item: MenuItem, ...root: Props<Layout, Paint, Typography>)
         if let glyph = item.icon {
             Icon(
                 glyph: glyph,
-                size: 14dp,
+                size: 16dp,
                 color: item.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                 a11y: .decorative,
             ) as export part icon: Skin<Paint>
@@ -122,7 +122,7 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
         }
         icon(
             $Icons.check,
-            size: 14dp,
+            size: 16dp,
             color: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection_mark,
             visible: item.id == selected,
             a11y: .decorative,
@@ -161,7 +161,7 @@ component MenuCheckbox(
         on click => emit self::select(item.id)
         icon(
             $Icons.check,
-            size: 14dp,
+            size: 16dp,
             color: $AppTokens.accent.selection_mark,
             opacity: 0.0,
             a11y: .decorative,
@@ -203,7 +203,7 @@ component MenuRadio(
             }
         }
         on click => emit self::select(item.id)
-        frame(w: 14dp, h: 14dp, opacity: 0.0, a11y: .decorative, hit: .none)
+        frame(w: 16dp, h: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
             as export part indicator: Skin<Paint>
             @visual_from(&entry, .checked) {
             when .checked { opacity: 1.0 }
@@ -277,7 +277,7 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
 }
 
 skin MenuPanelSkin {
-    ...PopupPanelSkin
+    ...PopupPanelSkin(menu: true)
     w: clamp(0dp, 224dp, 100vw)
     h: clamp(0dp, .fit, 480dp)
     pad: 0dp
@@ -287,7 +287,7 @@ component MenuViewport() {
     scroll_view(
         w: 100%,
         h: clamp(0dp, .fit, 1fr),
-        gap: 2dp,
+        gap: 0dp,
         pad: $AppTokens.space.xs,
         axis: .y,
         overscroll: .contain,
@@ -298,11 +298,11 @@ component MenuViewport() {
 }
 
 component SubmenuCaption(item: MenuItem) {
-    frame(w: 14dp, h: 14dp, hit: .none, a11y: .decorative)
+    frame(w: 16dp, h: 16dp, hit: .none, a11y: .decorative)
     MenuCaption(item: item)
     icon(
         $Icons.chevron_right,
-        size: 14dp,
+        size: 16dp,
         color: item.disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
         mirror_rtl: true,
         a11y: .decorative,
@@ -571,7 +571,7 @@ export component Menu(
                     text(trigger_label, selectable: false)
                     Icon(
                         glyph: $Icons.chevron_down,
-                        size: 14dp,
+                        size: 16dp,
                         color: $AppTokens.text.muted,
                         a11y: .decorative,
                     ) @visual_from(&trigger, .disabled) {

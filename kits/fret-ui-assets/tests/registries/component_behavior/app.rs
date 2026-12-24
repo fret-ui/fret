@@ -43,7 +43,11 @@ fn interactive_surfaces_inherit_fast_hover_and_instant_press() {
         ui.pump(Duration::from_millis(40)).unwrap();
         let middle = background(&ui);
         assert_ne!(middle, resting, "{theme}");
-        assert_ne!(middle, palette("$surface.hover"), "{theme}");
+        assert_eq!(
+            middle == palette("$surface.hover"),
+            theme == "high-contrast",
+            "{theme}"
+        );
         ui.pump(Duration::from_millis(40)).unwrap();
         assert_eq!(background(&ui), palette("$surface.hover"), "{theme}");
         ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point));
@@ -70,10 +74,10 @@ fn modal_scrim_tracks_surface_preferences_for_all_app_overlays() {
             DataStore::new(),
         );
         for (high, reduced, blur) in [
-            (false, false, 8.0),
+            (false, false, 0.0),
             (true, false, 0.0),
             (false, true, 0.0),
-            (false, false, 8.0),
+            (false, false, 0.0),
         ] {
             let mut environment = crate::craft_harness::surface_environment([360.0, 420.0]);
             environment.high_contrast = high;
@@ -510,13 +514,13 @@ NumberField(label: "Samples", value <=> count)
     tester.click(&Finder::Id(input), true).unwrap();
     tester.pump(Duration::ZERO).unwrap();
     assert_eq!(tester.tree.focused(), Some(input));
-    assert_eq!(ring_width(&tester, frame), 2.0);
+    assert_eq!(ring_width(&tester, frame), 3.0);
 
     tester.click(&Finder::Key("before"), true).unwrap();
     key(&mut tester, KeyCode::Tab);
     tester.pump(Duration::ZERO).unwrap();
     assert_eq!(tester.tree.focused(), Some(input));
-    assert_eq!(ring_width(&tester, frame), 2.0);
+    assert_eq!(ring_width(&tester, frame), 3.0);
     let style = tester.tree.style(frame).unwrap();
     assert_eq!(
         quad(&tester, tester.tree.visual_bounds(frame).unwrap()).1,
@@ -593,7 +597,7 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
             let button = PointerButton::Primary;
             tester.dispatch(PointerPhase::Down(button).at(PointerId::Mouse, point));
             let pressed_frame = tester.pump(Duration::ZERO).unwrap();
-            let pressed = quad(&tester, bounds).0;
+            let pressed = quad(&tester, tester.tree.visual_bounds(control).unwrap()).0;
             assert_eq!(pressed_frame.elapsed, hovered_frame.elapsed);
             assert_ne!(pressed, hovered, "{theme}/{target}: delayed press");
             assert_eq!(pressed, press_color, "{theme}/{target}");
@@ -620,17 +624,18 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
             .draw_list()
             .decoration(paint.unwrap().decoration.unwrap())
             .unwrap();
-        assert_eq!(decoration.ring_width, 2.0);
-        assert_eq!(decoration.ring_offset, 0.0);
-        assert!(
-            decoration.shadows.iter().any(|mark| {
-                mark.inset
-                    && mark.blur == 0.0
-                    && mark.spread >= 2.0
-                    && contrast_over(mark.color, fill) >= 3.0
-            }),
-            "{theme}"
+        assert_eq!(
+            decoration.ring_width,
+            if theme == "high-contrast" { 2.0 } else { 3.0 }
         );
+        assert_eq!(decoration.ring_offset, 0.0);
+        let marked = decoration.shadows.iter().any(|mark| {
+            mark.inset
+                && mark.blur == 0.0
+                && mark.spread >= 2.0
+                && contrast_over(mark.color, fill) >= 3.0
+        });
+        assert_eq!(marked, theme == "high-contrast", "{theme}");
     }
 }
 
@@ -649,6 +654,7 @@ export component Scene() {
             { id: 2u64, label: "Account settings", closable: true, dirty: true },
             { id: 3u64, label: "Drafts" },
             { id: 4u64, label: "Archive" },
+            { id: 5u64, label: "More" },
         ])
     }
 }
@@ -1001,7 +1007,7 @@ button &after(key: "after", w: 70px, h: 28px, a11y_label: "After")
         assert_eq!(
             tester
                 .tree
-                .text_content(layer.root)
+                .text_content(tester.tree.children(layer.root)[0])
                 .map(|text| text.as_str()),
             Some("Open document settings")
         );
@@ -1125,7 +1131,11 @@ import "@fret_ui/app/core"
             if which == "outline" {
                 assert_eq!(
                     tester.tree.style(id).unwrap().border_color,
-                    palette("$border.strong")
+                    palette(if theme == "high-contrast" {
+                        "$border.strong"
+                    } else {
+                        "$border.default"
+                    })
                 );
             }
             tester.dispatch(PointerPhase::Down(button).at(PointerId::Mouse, point));

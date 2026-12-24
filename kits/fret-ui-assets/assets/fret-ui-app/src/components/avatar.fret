@@ -1,33 +1,31 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
-
 export component Avatar(
     label: String,
     initials: String = "",
     texture: AssetRef<Image>? = null,
     image_error: Bool = false,
-    size: Length = max($AppTokens.avatar.size, $AppDensityTokens.control.height),
+    size: Length = $AppTokens.avatar.size,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     stack(
         w: size,
         h: size,
-        bg: $AppTokens.surface.placeholder,
-        border: { width: 1px, color: $AppTokens.border.subtle },
+        bg: $AppTokens.surface.elevated,
         radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
         overflow: .clip,
         ...root,
         role: .img,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
+        when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
         text(
             initials,
             anchor: .center,
-            color: $AppTokens.text.on_track,
-            font_size: min($AppTokens.font.size_sm, size * 0.42),
-            font_weight: 600,
+            color: $AppTokens.text.muted,
+            font_size: min($AppTokens.font.size_md, size * 0.44),
+            font_weight: 400,
             selectable: false,
             a11y: .decorative,
         ) as export part initials: Skin<Paint, Typography>

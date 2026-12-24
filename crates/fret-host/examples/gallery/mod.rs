@@ -601,7 +601,7 @@ impl GalleryApp {
                     Some(record([
                         ("id", u64::from(command.action.0).into()),
                         ("label", text(&command.label)),
-                        ("shortcut", text(shortcut.as_deref().unwrap_or(""))),
+                        ("shortcut", shortcut.as_deref().map_or(UiValue::Null, text)),
                         ("detail", UiValue::Null),
                         ("disabled_reason", UiValue::Null),
                         ("icon", UiValue::Null),

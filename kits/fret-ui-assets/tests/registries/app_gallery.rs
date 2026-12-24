@@ -166,7 +166,7 @@ export component Main() {
         "{samples:?}"
     );
     assert!(
-        ui.draw_list()
+        !ui.draw_list()
             .commands()
             .iter()
             .any(|command| matches!(command, DrawCmd::BackdropBlur { .. }))
