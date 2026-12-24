@@ -51,6 +51,123 @@ mod native {
     }
 
     #[cfg(feature = "hot-reload")]
+    #[test]
+    fn pinned_live_mount_rejects_an_action_change_and_recovers_on_the_next_save() {
+        use fret_base::BaseRuntime;
+        use fret_data::HostBindableMount;
+        use fret_host::LiveMount;
+
+        const SOURCE: &str = r#"@fret(1)
+extern readonly query: String
+action submit()
+export component App() {
+    col {
+        text &output(query)
+        text &label("Original") { on click => emit submit() }
+    }
+}
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.fret");
+        write_watched(&path, SOURCE);
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut controls = BaseRuntime::default();
+        let query = store.path("query");
+        assert!(store.set(query, "before".into()));
+        let mount = LiveMount::watch_source(
+            (&mut tree, &mut store, &mut controls),
+            dir.path(),
+            AssetUri::new("app.fret").unwrap(),
+            "App",
+            Default::default(),
+        )
+        .unwrap();
+        let hash = mount.host_schema_hash().unwrap();
+        let mut mount = mount.with_expected_host_schema_hash(hash);
+        let root = mount.root();
+        let output = mount.named_node("output").unwrap();
+        let label = mount.named_node("label").unwrap();
+        let save = |mount: &mut LiveMount,
+                    tree: &mut UiTree,
+                    store: &mut DataStore,
+                    controls: &mut BaseRuntime,
+                    source: &str| {
+            write_watched(&path, source);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match mount.reload_if_changed((tree, store, controls), root) {
+                    Ok(None | Some(ReloadOutcome::Pending)) => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "timed out waiting for a watched save"
+                        );
+                        std::thread::yield_now();
+                    }
+                    result => break result,
+                }
+            }
+        };
+        let incompatible = SOURCE
+            .replace("submit", "send")
+            .replace("Original", "Rejected");
+        let error = save(
+            &mut mount,
+            &mut tree,
+            &mut store,
+            &mut controls,
+            &incompatible,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("host schema hash mismatch"),
+            "{error}"
+        );
+        assert_eq!(mount.host_schema_hash(), Some(hash));
+        assert_eq!(mount.named_node("output"), Some(output));
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "Original");
+        assert!(store.set(query, "edited".into()));
+        mount
+            .flush(&mut fret_base::UiSurfaceRuntime::new(
+                fret_data::frame::SurfaceFrame {
+                    tree: &mut tree,
+                    store: &mut store,
+                    text: &mut TextLayoutCache::new(),
+                    paint_cache: &mut Default::default(),
+                    draw_list: &mut Default::default(),
+                },
+                &mut controls,
+            ))
+            .unwrap();
+        assert_eq!(tree.text_content(output).unwrap().as_str(), "edited");
+        let compatible = SOURCE.replace("Original", "Recovered");
+        assert_eq!(
+            save(
+                &mut mount,
+                &mut tree,
+                &mut store,
+                &mut controls,
+                &compatible
+            )
+            .unwrap(),
+            Some(ReloadOutcome::Applied)
+        );
+        assert_eq!(mount.root(), root);
+        assert_eq!(
+            tree.text_content(mount.named_node("label").unwrap())
+                .unwrap()
+                .as_str(),
+            "Recovered"
+        );
+        assert_eq!(
+            tree.text_content(mount.named_node("output").unwrap())
+                .unwrap()
+                .as_str(),
+            "edited"
+        );
+    }
+
+    #[cfg(feature = "hot-reload")]
     fn remove_watched(path: impl AsRef<Path>) {
         let mut backoff = sharing_violation_backoff();
         while let Err(error) = fs::remove_file(&path) {

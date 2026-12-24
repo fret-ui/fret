@@ -763,6 +763,7 @@ impl HostedSurface {
         let mut context = AppLayout {
             app,
             surface,
+            #[cfg(feature = "devtools")]
             root: self.root,
             live_mount: self.live_mount.as_mut(),
             #[cfg(feature = "devtools")]
@@ -1011,12 +1012,14 @@ impl HostedSurface {
                 self.root,
                 app,
                 surface,
+                self.live_mount.as_mut(),
             );
             self.inspector.present(&mut self.tree, self.root)?;
         }
         let context = AppLayout {
             app,
             surface,
+            #[cfg(feature = "devtools")]
             root: self.root,
             live_mount: self.live_mount.as_mut(),
             #[cfg(feature = "devtools")]
@@ -1073,10 +1076,11 @@ impl HostedSurface {
                         app,
                         inspector,
                         root,
+                        live_mount,
                         ..
                     } = context;
                     if inspector.is_open() {
-                        inspector.sync(_frame, root, app, surface)?;
+                        inspector.sync(_frame, root, app, surface, live_mount)?;
                         // New inspector rows or a replaced skin can dirty the panel's own geometry.
                         if input.needs_layout(_frame.tree, _frame.text) {
                             _frame.tree.with_deferred_pointer_hover(|tree| {
@@ -1098,6 +1102,7 @@ impl HostedSurface {
                         root,
                         app,
                         surface,
+                        live_mount,
                     )?;
                     before_paint(_frame);
                     Ok(app.paint_overlay(surface))
@@ -1206,6 +1211,7 @@ fn frame_input(root: NodeId, surface: UiSurface, dt: f32) -> SurfaceFrameInput {
 struct AppLayout<'a, A> {
     app: &'a mut A,
     surface: SurfaceId,
+    #[cfg(feature = "devtools")]
     root: NodeId,
     live_mount: Option<&'a mut crate::LiveMount>,
     #[cfg(feature = "devtools")]
@@ -1222,7 +1228,6 @@ impl<A: HostApp> AppLayout<'_, A> {
             self.app,
             self.surface,
             runtime,
-            self.root,
             self.live_mount.as_deref_mut(),
         );
         #[cfg(feature = "devtools")]
@@ -1700,7 +1705,8 @@ pub trait HostApp {
         (self.frame_mounts(id), std::iter::empty())
     }
 
-    /// Supplies source-backed mounts for input layout, presentation, or accessibility publication.
+    /// Supplies mounts for surfaces without a builder mount. Surfaces created with
+    /// [crate::AppHost::with_mount] call [Self::flush_live_mounts] instead.
     ///
     /// Override this to call [`UiSurfaceRuntime::flush_with_mount_deltas`] for external kit
     /// controllers. Supply all interdependent mounts in a single runtime flush. See
@@ -1716,6 +1722,20 @@ pub trait HostApp {
     ) -> Result<(), BlueprintError> {
         let (mounts, bundles) = self.frame_mount_group(id);
         runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})
+    }
+
+    /// Publishes a builder mount together with all application mounts, including layout feedback.
+    /// Override this hook for external controllers. Call [crate::LiveMount::flush_with_mount_deltas]
+    /// once with the other mounts and the controller's receiver. Pass ([], []) when the
+    /// builder owns the only mount. Expose application mounts in [Self::frame_mount_group]
+    /// for DevTools and check [UiSurfaceRuntime::is_layout_feedback] for frame-only work.
+    fn flush_live_mounts(
+        &mut self,
+        id: SurfaceId,
+        runtime: &mut UiSurfaceRuntime<'_>,
+        mount: &mut crate::LiveMount,
+    ) -> Result<(), BlueprintError> {
+        mount.flush_with_mount_deltas(runtime, self.frame_mount_group(id), |_, _, _, _| {})
     }
 
     /// Runs after a builder-owned source mount flush, including layout feedback.

@@ -205,7 +205,8 @@ impl AppHost {
     /// Creates a primary surface from a source or bundle mount.
     ///
     /// The mount supplies the root and participates in the default frame flush with
-    /// any other mounts returned by HostApp's frame mount group.
+    /// any other mounts returned by HostApp's frame mount group. Override
+    /// [HostApp::flush_live_mounts] to consume changes in external controllers.
     pub fn with_mount<E>(
         config: HostConfig,
         mount: impl FnOnce((&mut UiTree, &mut DataStore, &mut BaseRuntime)) -> Result<LiveMount, E>,
@@ -426,6 +427,138 @@ mod tests {
     use fret_core::{NodeKind, NodeStyle, UiTree};
 
     use super::*;
+
+    #[test]
+    fn builder_mount_and_peer_publish_together_and_share_committed_deltas() {
+        use fret_core::NodeId;
+        use fret_data::{
+            BlueprintError, parse_blueprint,
+            patch::{CompiledBundleOptions, CompiledModule, MountedBlueprint},
+            runtime::{BundleMountOptions, FretBundle},
+        };
+
+        struct Kit {
+            peer: MountedBlueprint,
+            calls: usize,
+            after: usize,
+            added: Vec<NodeId>,
+            removed: Vec<NodeId>,
+        }
+        impl HostApp for Kit {
+            fn frame_mounts(
+                &mut self,
+                _: SurfaceId,
+            ) -> impl Iterator<Item = &mut MountedBlueprint> {
+                std::iter::once(&mut self.peer)
+            }
+
+            fn flush_live_mounts(
+                &mut self,
+                _: SurfaceId,
+                runtime: &mut crate::UiSurfaceRuntime<'_>,
+                live: &mut LiveMount,
+            ) -> Result<(), BlueprintError> {
+                self.calls += 1;
+                live.flush_with_mount_deltas(runtime, ([&mut self.peer], []), |_, _, _, delta| {
+                    self.added.extend_from_slice(&delta.spawned);
+                    self.removed.extend_from_slice(&delta.removed);
+                })
+            }
+
+            fn after_source_flush(
+                &mut self,
+                _: SurfaceId,
+                _: &mut crate::UiSurfaceRuntime<'_>,
+                _: &mut MountedBlueprint,
+            ) -> Result<(), BlueprintError> {
+                self.after += 1;
+                Ok(())
+            }
+        }
+        const SOURCE: &str = r#"@fret(1)
+extern readonly shown: Bool
+export component App() { col { if shown { frame &item(w: 20px, h: 12px) } } }
+"#;
+        enum Kind {
+            Source,
+            Compiled,
+            Direct,
+        }
+        for kind in [Kind::Source, Kind::Compiled, Kind::Direct] {
+            let mut peer = None;
+            let mut host = AppHost::with_mount(
+                HostConfig::new("App", 320, 200),
+                |(tree, store, controls)| {
+                    let shown = store.path("shown");
+                    assert!(store.set(shown, false.into()));
+                    peer = Some(controls.mount(
+                        tree,
+                        store,
+                        parse_blueprint(SOURCE)?,
+                        "App",
+                        Default::default(),
+                    )?);
+                    let parts = (tree, store, controls);
+                    match kind {
+                        Kind::Source => LiveMount::mount_blueprint(
+                            parts,
+                            parse_blueprint(SOURCE)?,
+                            "App",
+                            Default::default(),
+                        ),
+                        Kind::Compiled => {
+                            let mut options = CompiledBundleOptions::default();
+                            options.bindings.externs.push("shown".into());
+                            let module = CompiledModule::from_verified_bundle_with_options(
+                                FretBundle::compile_single_module(SOURCE).unwrap(),
+                                fret_base::CONTROL_TAGS,
+                                options,
+                            )?;
+                            LiveMount::mount_compiled(parts, &module, "App", Default::default())
+                        }
+                        Kind::Direct => Ok(LiveMount::mount_bundle(
+                            parts,
+                            &FretBundle::compile_single_module(SOURCE).unwrap(),
+                            "App",
+                            BundleMountOptions::default().with_extern_paths(&[shown]),
+                        )
+                        .unwrap()),
+                    }
+                },
+            )
+            .unwrap();
+            let ui = &mut host.primary;
+            let mut kit = Kit {
+                peer: peer.unwrap(),
+                calls: 0,
+                after: 0,
+                added: vec![],
+                removed: vec![],
+            };
+            let mut text = TextLayoutCache::new();
+            let shown = ui.store.path("shown");
+            assert!(ui.store.set(shown, true.into()));
+            ui.flush_mounts_with_app(SurfaceId::ROOT, None, &mut text, &mut kit)
+                .unwrap();
+            let item = ui.live_mount().unwrap().named_node("item").unwrap();
+            let peer_item = kit.peer.named_node("item").unwrap();
+            assert!(ui.store.set(shown, false.into()));
+            ui.flush_mounts_with_app(SurfaceId::ROOT, None, &mut text, &mut kit)
+                .unwrap();
+            assert_eq!(kit.calls, 2);
+            assert!(ui.tree.kind(item).is_none());
+            assert!(ui.tree.kind(peer_item).is_none());
+            let tracked = !matches!(kind, Kind::Direct);
+            assert_eq!(kit.after, if tracked { 2 } else { 0 });
+            for changes in [&kit.added, &kit.removed] {
+                assert_eq!(changes.iter().filter(|&&id| id == peer_item).count(), 1);
+                assert_eq!(
+                    changes.iter().filter(|&&id| id == item).count(),
+                    usize::from(tracked)
+                );
+            }
+        }
+    }
 
     #[test]
     fn builder_mount_settles_typed_instance_port_and_flushes_readback() {

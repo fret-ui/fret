@@ -303,6 +303,102 @@ mod tests {
     }
 
     #[test]
+    fn f12_picks_inspects_and_releases_the_only_builder_mount() {
+        use crate::{AppHost, FontPolicy, HostConfig, LiveMount};
+        use fret_core::{PointerButton, PointerId};
+
+        const SOURCE: &str = r#"@fret(1)
+export component App() {
+    col(w: 100vw, h: 100vh) { frame &sample(w: 40px, h: 30px, opacity: 0.75) }
+}
+"#;
+        for direct in [false, true] {
+            let mut session = AppHost::with_mount(HostConfig::new("App", 640, 480), |parts| {
+                if direct {
+                    Ok(LiveMount::mount_bundle(
+                        parts,
+                        &bundle_fixture::compile_bundle(SOURCE),
+                        "App",
+                        Default::default(),
+                    )
+                    .unwrap())
+                } else {
+                    LiveMount::mount_blueprint(
+                        parts,
+                        fret_data::parse_blueprint(SOURCE)?,
+                        "App",
+                        Default::default(),
+                    )
+                }
+            })
+            .unwrap()
+            .with_fonts(FontPolicy::BundledOnly)
+            .into_session()
+            .unwrap();
+            let id = SurfaceId::ROOT;
+            let ui = session.surface_mut(id).unwrap();
+            let sample = ui.live_mount().unwrap().named_node("sample").unwrap();
+            let mut text = TextLayoutCache::new();
+            text.register_font_bytes(ttf_noto_sans::REGULAR);
+            let input =
+                SurfaceFrameInput::new(ui.root, ViewportMetrics::new([640.0, 480.0]), 1.0, 0.0);
+            let device = InputDeviceId::DEFAULT;
+            ui.step_with_app(id, input, &mut text, &mut ()).unwrap();
+            assert!(
+                ui.inspector_input(id, &mut (), true, device, &f12())
+                    .unwrap()
+            );
+            ui.inspector
+                .tools
+                .set_picking(&mut ui.tree, &mut ui.store, true)
+                .unwrap();
+            let pick = InputEvent::PointerDown {
+                id: PointerId::Mouse,
+                button: PointerButton::Primary,
+                point: [5.0, 5.0],
+            };
+            assert!(
+                ui.inspector_input(id, &mut (), true, device, &pick)
+                    .unwrap()
+            );
+            assert_eq!(ui.inspector.tools.selected(), Some(sample));
+            ui.inspector
+                .tools
+                .set_view(&mut ui.tree, &mut ui.store, DevToolsView::Style)
+                .unwrap();
+            ui.step_with_app(id, input, &mut text, &mut ()).unwrap();
+            let style = if direct {
+                ui.store.find_path(Appearance::BUNDLE_STYLE).unwrap()
+            } else {
+                ui.inspector.tools.panel_state_path("style").unwrap()
+            };
+            let model = ui.store.get(style).unwrap().as_object().unwrap();
+            assert_eq!(model["available"], true.into());
+            assert!(
+                model["properties"]
+                    .as_list()
+                    .unwrap()
+                    .iter()
+                    .any(|property| {
+                        property.as_object().unwrap()["property"].as_str() == Some("opacity")
+                    })
+            );
+            assert_eq!(ui.inspector.has_pending_bundle_release(), direct);
+            assert!(
+                ui.inspector_input(id, &mut (), true, device, &f12())
+                    .unwrap()
+            );
+            assert!(!ui.inspector.is_open());
+            if direct {
+                let bundle = ui.live_mount.as_mut().unwrap().mounts_mut().1.unwrap();
+                assert!(bundle.style_trace(&ui.tree, &ui.store, sample).is_none());
+                assert_eq!(ui.store.get(style), Some(&UiValue::Null));
+            }
+            assert!(!ui.inspector.has_pending_bundle_release());
+        }
+    }
+
+    #[test]
     fn f12_inspects_an_untracked_bundle_and_releases_the_capture_on_close() {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let opacity = store.path("sample.opacity");
