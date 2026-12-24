@@ -334,6 +334,20 @@ impl DataStore {
             .is_some_and(|mount| mount.owned_paths.contains(&path))
     }
 
+    pub(crate) fn claim_bundle_entry_port(&mut self, token: MountToken, path: PathId) -> bool {
+        if !self.owns_bundle_state(token, path) {
+            return false;
+        }
+        let Some(index) = self.state.interner.index(path) else {
+            return false;
+        };
+        if self.state.paths[index].origin != Host {
+            self.touch(path);
+            self.state.paths[index].origin = Host;
+        }
+        true
+    }
+
     pub(crate) fn link_bundle_mount(&mut self, token: MountToken, parent: MountToken) {
         if let Some(mount) = self.mounts.get_mut(&token) {
             mount.bundle_parent = Some(parent);

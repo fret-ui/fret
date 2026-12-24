@@ -83,6 +83,7 @@ pub(super) struct Pools {
     pub(super) texture_paths: super::resources::TexturePaths,
     pub(super) tokens: BTreeMap<Address, Token>,
     pub(super) token_names: BTreeMap<String, Address>,
+    token_keys: BTreeMap<Address, (u64, u64)>,
     pub(super) themes: BTreeMap<u64, Theme>,
     pub(super) contrast_guards: rustc_hash::FxHashSet<u32>,
     pub(super) contrast_bodies: rustc_hash::FxHashMap<(u16, usize), bool>,
@@ -94,6 +95,17 @@ pub(super) struct Pools {
 }
 
 impl Pools {
+    pub(super) fn matches_token_key(&self, address: Address, key: &str) -> bool {
+        let key = key.trim_start_matches('$');
+        let Some((schema, _)) = key.split_once('.') else {
+            return false;
+        };
+        let Some(&(schema_hash, path_hash)) = self.token_keys.get(&address) else {
+            return false;
+        };
+        schema_hash == blake3_64(schema.as_bytes())
+            && path_hash == blake3_64(&key.as_bytes()[schema.len()..])
+    }
     // Index the full body, including guards nested under an inactive parent.
     // The cascade then needs only one lookup per skin or caller override.
     fn index_contrast_body(&mut self, owner: &rom::Owner, root: usize) {
@@ -395,6 +407,8 @@ impl Pools {
                 let slot = field.short(4)?;
                 let tag = field.byte(6)?;
                 let ty_hash = field.quad(8)?;
+                self.token_keys
+                    .insert((id, slot), (name_hash, blake3_64(path.as_bytes())));
                 if tag > 12 || field.byte(7)? != 0 {
                     return Err(TOKEN_ABI);
                 }

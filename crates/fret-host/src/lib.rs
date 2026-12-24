@@ -12,6 +12,12 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod app_host;
+#[cfg(not(target_arch = "wasm32"))]
+mod live_mount;
+#[cfg(not(target_arch = "wasm32"))]
+pub use live_mount::LiveMount;
+#[cfg(all(feature = "hot-reload", not(target_arch = "wasm32")))]
+pub use live_mount::LiveMountError;
 pub mod browser;
 #[cfg(feature = "backend-cpu")]
 mod cpu;

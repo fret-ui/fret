@@ -258,10 +258,22 @@ impl<'a> Inputs<'a> {
         } else {
             (schema, slot)
         };
-        let mut index = self.node;
-        while let Some(node) = index.and_then(|index| self.mount.nodes.get(index)) {
+        self.mount
+            .cascaded_token(self.image, self.node, schema, slot)
+    }
+}
+
+impl MountedBundle {
+    pub(super) fn cascaded_token<'a>(
+        &'a self,
+        image: Image<'a>,
+        mut index: Option<usize>,
+        schema: u16,
+        slot: u16,
+    ) -> Option<(pools::Token, &'a FretBundle, &'a pools::Pools)> {
+        while let Some(node) = index.and_then(|index| self.nodes.get(index)) {
             for &name in node.themes.iter().rev() {
-                for layer in self.mount.mods.iter().rev().filter(|layer| layer.active) {
+                for layer in self.mods.iter().rev().filter(|layer| layer.active) {
                     if let Some(theme) = layer.pools.themes.get(&name)
                         && let Some(value) = theme.values.iter().find_map(|(local, token)| {
                             (theme.schema == 2 && layer.imports.get(local) == Some(&(schema, slot)))
@@ -271,33 +283,33 @@ impl<'a> Inputs<'a> {
                         return Some((value, &layer.bundle, &layer.pools));
                     }
                 }
-                if let Some(value) = self
-                    .image
+                if let Some(value) = image
                     .pools
                     .themes
                     .get(&name)
                     .filter(|theme| theme.schema == schema)
                     .and_then(|theme| theme.values.get(&slot))
                 {
-                    return Some((*value, self.image.bundle, self.image.pools));
+                    return Some((*value, image.bundle, image.pools));
                 }
             }
             index = node.theme_parent;
         }
-        if let Some(value) = self
-            .image
+        if let Some(value) = image
             .pools
-            .theme_override(&self.mount.inherited_row_themes, (schema, slot))
+            .theme_override(&self.inherited_row_themes, (schema, slot))
         {
-            return Some((value, self.image.bundle, self.image.pools));
+            return Some((value, image.bundle, image.pools));
         }
         Some((
-            self.image.pools.value(schema, slot, None)?,
-            self.image.bundle,
-            self.image.pools,
+            image.pools.value(schema, slot, None)?,
+            image.bundle,
+            image.pools,
         ))
     }
+}
 
+impl Inputs<'_> {
     pub(in crate::runtime::mount) fn environment_reduces_motion(&self) -> bool {
         self.environment
             .is_some_and(|env| env.reduced_motion == Some(true))

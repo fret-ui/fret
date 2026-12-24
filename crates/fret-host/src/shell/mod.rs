@@ -376,6 +376,7 @@ records! {
         completed_frame_epoch: u64,
         published_actions: Vec<PublishedAction>,
         delivered_edits: EditLeases,
+        live_mount: Option<crate::LiveMount>,
     }
 }
 
@@ -429,6 +430,7 @@ impl HostedSurface {
                 completed_frame_epoch: 0,
                 published_actions: Vec::new(),
                 delivered_edits: EditLeases::default(),
+                live_mount: None,
             }
         };
         /// Routes a native request through the published tree, host, and built-in controls.
@@ -761,8 +763,8 @@ impl HostedSurface {
         let mut context = AppLayout {
             app,
             surface,
-            #[cfg(feature = "devtools")]
             root: self.root,
+            live_mount: self.live_mount.as_mut(),
             #[cfg(feature = "devtools")]
             inspector: &mut self.inspector,
         };
@@ -1015,8 +1017,8 @@ impl HostedSurface {
         let context = AppLayout {
             app,
             surface,
-            #[cfg(feature = "devtools")]
             root: self.root,
+            live_mount: self.live_mount.as_mut(),
             #[cfg(feature = "devtools")]
             inspector: &mut self.inspector,
         };
@@ -1125,6 +1127,13 @@ impl HostedSurface {
     }
 
     fn control_frame<'a>(&'a mut self, text: &'a mut TextLayoutCache) -> UiSurfaceRuntime<'a> {
+        self.control_frame_with_mount(text).0
+    }
+
+    fn control_frame_with_mount<'a>(
+        &'a mut self,
+        text: &'a mut TextLayoutCache,
+    ) -> (UiSurfaceRuntime<'a>, Option<&'a mut crate::LiveMount>) {
         let epoch = self.tree.active_frame_epoch();
         let mut runtime = UiSurfaceRuntime::new(
             SurfaceFrame {
@@ -1139,7 +1148,7 @@ impl HostedSurface {
         if let Some(epoch) = epoch {
             runtime.set_frame_epoch(epoch);
         }
-        runtime
+        (runtime, self.live_mount.as_mut())
     }
 
     fn suspend(&mut self) {
@@ -1197,8 +1206,8 @@ fn frame_input(root: NodeId, surface: UiSurface, dt: f32) -> SurfaceFrameInput {
 struct AppLayout<'a, A> {
     app: &'a mut A,
     surface: SurfaceId,
-    #[cfg(feature = "devtools")]
     root: NodeId,
+    live_mount: Option<&'a mut crate::LiveMount>,
     #[cfg(feature = "devtools")]
     inspector: &'a mut HostInspector,
 }
@@ -1209,7 +1218,13 @@ impl<A: HostApp> AppLayout<'_, A> {
     }
 
     fn feedback(&mut self, runtime: &mut UiSurfaceRuntime<'_>) -> Result<(), HostError> {
-        let result = mounts::flush_surface_mounts(self.app, self.surface, runtime);
+        let result = mounts::flush_surface_mounts(
+            self.app,
+            self.surface,
+            runtime,
+            self.root,
+            self.live_mount.as_deref_mut(),
+        );
         #[cfg(feature = "devtools")]
         for instance in runtime.take_retired_bundles() {
             self.inspector.forget_unmounted_bundle(instance);
@@ -2039,9 +2054,9 @@ impl HostSession {
                 .ok_or(HostError::MissingSurface(surface))?;
             if let Some(shared) = &self.shared_store {
                 ui.store.set_fallback(Some(shared));
-                if let Some(proxy) = &self.proxy {
-                    proxy.wake_on_publication(&mut ui.store, surface);
-                }
+            }
+            if let Some(proxy) = &self.proxy {
+                ui.connect_event_proxy(proxy, surface);
             }
             entry.insert((Box::new(ui), KeepLifecycle::Destroy));
         }
@@ -2306,8 +2321,8 @@ impl HostSession {
             let mut ui = ui.into();
             if let Some(shared) = &self.shared_store {
                 ui.store.set_fallback(Some(shared));
-                if let Some(proxy) = &self.proxy { proxy.wake_on_publication(&mut ui.store, id); }
             }
+            if let Some(proxy) = &self.proxy { ui.connect_event_proxy(proxy, id); }
             entry.insert((ui, lifecycle));
             true
         };
@@ -2379,7 +2394,7 @@ impl HostSession {
         #[cfg(target_os = "linux")]
         self.x11.connect();
         for (&id, (ui, _)) in &mut self.surfaces {
-            proxy.wake_on_publication(&mut ui.store, id);
+            ui.connect_event_proxy(&proxy, id);
         }
         #[cfg(feature = "external-driver")]
         let external = self

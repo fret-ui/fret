@@ -552,7 +552,7 @@ impl<'a> VirtualAdmission<'a> {
                 }
                 let indices = select_axis(
                     data.rows.len(),
-                    &data.visible,
+                    &snapshot.eager_visible,
                     [&[]; 3],
                     budget.rows.min(budget.cells),
                     budget.frozen_rows,

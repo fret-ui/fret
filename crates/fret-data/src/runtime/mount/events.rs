@@ -1228,6 +1228,7 @@ impl MountedBundle {
             };
         let mut state = BTreeMap::new();
         let mut backing = BTreeMap::new();
+        let entry_contracts = self.entry_port_contracts();
         for (index, instance) in self.instances.iter().enumerate() {
             if instance.state_scope == index
                 && let Some(owner) = self.rom.owners.get(&instance.owner)
@@ -1273,6 +1274,14 @@ impl MountedBundle {
                         .as_ref()
                         .and_then(|prior| prior.backing(self, index, slot));
                     if let Some(path) = bind_state(store, old, value, is_secret) {
+                        if index == 0 {
+                            if instance.provided.contains(&slot) {
+                                store.claim_bundle_entry_port(token, path);
+                            }
+                            if let Some(contract) = entry_contracts.get(&slot) {
+                                store.retain_bundle_extern(token, path, contract.clone());
+                            }
+                        }
                         backing.insert((index, slot), path);
                     }
                 }

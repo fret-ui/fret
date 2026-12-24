@@ -166,6 +166,36 @@ data_records! {
         Texture(TextureId)
     }
 }
+impl From<i64> for ValueKey {
+    fn from(value: i64) -> Self {
+        Self::I64(value)
+    }
+}
+
+impl From<u64> for ValueKey {
+    fn from(value: u64) -> Self {
+        Self::U64(value)
+    }
+}
+
+impl From<&str> for ValueKey {
+    fn from(value: &str) -> Self {
+        Self::Str(Arc::from(value))
+    }
+}
+
+impl From<String> for ValueKey {
+    fn from(value: String) -> Self {
+        Self::Str(Arc::from(value))
+    }
+}
+
+impl From<SmolStr> for ValueKey {
+    fn from(value: SmolStr) -> Self {
+        Self::Str(Arc::from(value))
+    }
+}
+
 impl PathInterner {
     /// Interns a path spelling and returns its stable identifier in this interner.
     pub fn intern(&mut self, path: &str) -> PathId {

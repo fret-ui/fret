@@ -239,6 +239,13 @@ impl HostedSurface {
     }
 
     fn has_mount_feedback(&self, id: SurfaceId, app: &mut impl HostApp) -> bool {
+        if self
+            .live_mount
+            .as_ref()
+            .is_some_and(|mount| mount.has_pending_container_feedback(&self.tree, self.root))
+        {
+            return true;
+        }
         let (mut mounts, mut bundles) = app.frame_mount_group(id);
         mounts.any(|mount| mount.has_pending_container_feedback(&self.tree, self.root))
             || bundles.any(|bundle| bundle.has_pending_container_feedback(&self.tree, self.root))

@@ -25,6 +25,9 @@ mod validation;
 mod virtual_adapter;
 
 pub use crate::handles::{LocalChannelPath, LocalPath, UntypedLocalPath};
+pub use crate::runtime::mount::host_binding::{
+    HostBindableMount, RawTokenHandle, TokenHandle, TokenValue,
+};
 pub use crate::schema::canonical_property;
 pub use analysis::StaticAnalysis;
 pub use instances::InstanceId;
@@ -56,8 +59,8 @@ pub use row_pool::{
 };
 pub use row_pool::{VirtualFieldSource, VirtualWriteScope};
 pub use virtual_adapter::{
-    VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters, VirtualKeyLease, VirtualRowLease,
-    VirtualRowSize,
+    KeyedVecAdapter, VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters, VirtualKeyLease,
+    VirtualRowLease, VirtualRowSize,
 };
 
 pub(crate) use virtual_adapter::window::{AdmittedWindow, VirtualAdmission, WindowBudget};

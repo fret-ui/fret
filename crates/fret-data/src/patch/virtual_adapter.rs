@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 use thiserror::Error;
 
-use crate::{UiValue, ValueKey};
+use crate::{UiValue, UiValueCodec, ValueKey};
 
 pub(super) mod geometry;
 pub(super) mod window;
@@ -102,6 +102,7 @@ pub struct VirtualAdapterSnapshot {
     generation: u64,
     revision: u64,
     data: SnapshotData,
+    eager_visible: Range<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,7 +115,6 @@ enum SnapshotData {
 struct EagerSnapshot {
     rows: Arc<[(ValueKey, UiValue)]>,
     lookup: FxHashMap<ValueKey, usize>,
-    visible: Range<usize>,
     sizes: VirtualRowSize,
     offsets: Box<[f64]>,
 }
@@ -124,7 +124,9 @@ impl VirtualAdapterSnapshot {
         self.generation == other.generation
             && self.revision == other.revision
             && match (&self.data, &other.data) {
-                (SnapshotData::Eager(old), SnapshotData::Eager(next)) => Arc::ptr_eq(old, next),
+                (SnapshotData::Eager(old), SnapshotData::Eager(next)) => {
+                    self.eager_visible == other.eager_visible && Arc::ptr_eq(old, next)
+                }
                 (SnapshotData::Window(old), SnapshotData::Window(next)) => {
                     old.same_admitted_window(next)
                 }
@@ -175,10 +177,10 @@ impl VirtualAdapterSnapshot {
         Ok(Self {
             generation,
             revision,
+            eager_visible: visible,
             data: SnapshotData::Eager(Arc::new(EagerSnapshot {
                 rows: rows.into(),
                 lookup,
-                visible,
                 sizes,
                 offsets,
             })),
@@ -242,7 +244,7 @@ impl VirtualAdapterSnapshot {
     /// Returns the visible row indices.
     pub fn visible(&self) -> Range<usize> {
         match &self.data {
-            SnapshotData::Eager(data) => data.visible.clone(),
+            SnapshotData::Eager(_) => self.eager_visible.clone(),
             SnapshotData::Window(data) => data
                 .axis(VirtualAxis::Row)
                 .map_or(0..0, |axis| axis.visible.clone()),
@@ -281,7 +283,149 @@ impl From<VirtualWindowSnapshot> for VirtualAdapterSnapshot {
             generation: version.generation,
             revision: version.revision,
             data: SnapshotData::Window(snapshot),
+            eager_visible: 0..0,
         }
+    }
+}
+
+type RowEncoder<T> = dyn Fn(&T) -> Option<UiValue> + Send + Sync;
+
+/// A vector-backed provider of stable keyed rows and revisioned snapshots.
+///
+/// Snapshot encoding is lazy, and successive window changes reuse the key index and row data.
+pub struct KeyedVecAdapter<K, T> {
+    items: Vec<T>,
+    key: Box<dyn Fn(&T) -> K + Send + Sync>,
+    encode: Box<RowEncoder<T>>,
+    generation: u64,
+    revision: u64,
+    visible: Range<usize>,
+    sizes: VirtualRowSize,
+    cached: Option<VirtualAdapterSnapshot>,
+}
+
+impl<K, T> std::fmt::Debug for KeyedVecAdapter<K, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyedVecAdapter")
+            .field("len", &self.items.len())
+            .field("generation", &self.generation)
+            .field("revision", &self.revision)
+            .field("visible", &self.visible)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<K: Into<ValueKey>, T> KeyedVecAdapter<K, T> {
+    /// Creates a provider with an initially empty visible window and a custom row encoder.
+    pub fn new(
+        generation: u64,
+        items: Vec<T>,
+        sizes: VirtualRowSize,
+        key: impl Fn(&T) -> K + Send + Sync + 'static,
+        encode: impl Fn(&T) -> Option<UiValue> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            items,
+            key: Box::new(key),
+            encode: Box::new(encode),
+            generation,
+            revision: 0,
+            visible: 0..0,
+            sizes,
+            cached: None,
+        }
+    }
+
+    /// Creates a provider that encodes each row through its existing value codec.
+    pub fn with_codec(
+        generation: u64,
+        items: Vec<T>,
+        sizes: VirtualRowSize,
+        key: impl Fn(&T) -> K + Send + Sync + 'static,
+    ) -> Self
+    where
+        T: Clone + UiValueCodec,
+    {
+        Self::new(generation, items, sizes, key, |item| item.clone().encode())
+    }
+
+    /// Returns a reusable immutable snapshot after validating keys, values, and dimensions.
+    pub fn snapshot(&mut self) -> Result<VirtualAdapterSnapshot, VirtualAdapterError> {
+        let visible =
+            self.visible.start.min(self.items.len())..self.visible.end.min(self.items.len());
+        if let Some(snapshot) = &mut self.cached {
+            snapshot.revision = self.revision;
+            snapshot.eager_visible = visible;
+            return Ok(snapshot.clone());
+        }
+        let rows = self
+            .items
+            .iter()
+            .map(|item| {
+                let value = (self.encode)(item).ok_or(VirtualAdapterError::MissingItem)?;
+                Ok(((self.key)(item).into(), value))
+            })
+            .collect::<Result<Vec<_>, VirtualAdapterError>>()?;
+        let snapshot = VirtualAdapterSnapshot::new(
+            self.generation,
+            self.revision,
+            rows,
+            visible,
+            self.sizes.clone(),
+        )?;
+        self.cached = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    /// Borrows the current rows in logical order.
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+
+    /// Borrows the rows for editing and invalidates the encoded snapshot.
+    pub fn items_mut(&mut self) -> &mut Vec<T> {
+        self.revision = self.revision.saturating_add(1);
+        self.cached = None;
+        &mut self.items
+    }
+
+    /// Applies a batch of changes under a single revision.
+    pub fn mutate<R>(&mut self, edit: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        edit(self.items_mut())
+    }
+
+    /// Sets the visible range within the current row count.
+    pub fn set_visible(&mut self, visible: Range<usize>) -> Result<(), VirtualAdapterError> {
+        if visible.start > visible.end || visible.end > self.items.len() {
+            return Err(VirtualAdapterError::InvalidWindow);
+        }
+        if self.visible != visible {
+            self.visible = visible;
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// Updates the size model, for example after changing measured rows.
+    pub fn set_row_size(&mut self, sizes: VirtualRowSize) {
+        self.sizes = sizes;
+        self.cached = None;
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Appends a logical row.
+    pub fn push(&mut self, item: T) {
+        self.items_mut().push(item);
+    }
+
+    /// Keeps rows selected by the predicate in their original order.
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.items_mut().retain(keep);
+    }
+
+    /// Resolves a stable key using the current snapshot's index.
+    pub fn index_of(&mut self, key: &ValueKey) -> Result<Option<usize>, VirtualAdapterError> {
+        Ok(self.snapshot()?.lookup(key))
     }
 }
 
@@ -456,6 +600,35 @@ impl VirtualAdapters {
 mod tests {
     use super::*;
     use fret_core::{NodeKind, UiTree};
+
+    #[test]
+    fn keyed_vec_reuses_window_data_and_reindexes_mutated_rows() {
+        let mut adapter = KeyedVecAdapter::new(
+            1,
+            vec![10_i64, 20, 30],
+            VirtualRowSize::Fixed(12.0),
+            |item| *item,
+            |item| Some(UiValue::I64(*item)),
+        );
+        let initial = adapter.snapshot().unwrap();
+        adapter.set_visible(1..3).unwrap();
+        let window = adapter.snapshot().unwrap();
+        let (SnapshotData::Eager(old), SnapshotData::Eager(new)) = (&initial.data, &window.data)
+        else {
+            panic!("vector adapters produce eager snapshots");
+        };
+        assert!(Arc::ptr_eq(old, new));
+        assert!(window.revision() > initial.revision());
+        assert_eq!(window.visible(), 1..3);
+        adapter.retain(|item| *item != 20);
+        let updated = adapter.snapshot().unwrap();
+        assert!(updated.revision() > window.revision());
+        assert_eq!(updated.visible(), 1..2);
+        assert_eq!(updated.lookup(&ValueKey::I64(30)), Some(1));
+        assert_eq!(window.lookup(&ValueKey::I64(30)), Some(2));
+        adapter.push(30);
+        assert!(adapter.snapshot().is_err());
+    }
 
     #[test]
     fn eager_measured_snapshot_indexes_prefixes_through_the_total_extent() {

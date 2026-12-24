@@ -11,7 +11,7 @@ pub enum ValueStep<'a> {
 }
 
 impl ValueStep<'_> {
-    fn get(self, parent: &UiValue) -> Option<&UiValue> {
+    pub(crate) fn get(self, parent: &UiValue) -> Option<&UiValue> {
         match self {
             Self::Field(name) => parent.as_object()?.get(name),
             Self::Index(index) => parent.as_list()?.get(index),

@@ -1,13 +1,18 @@
 use std::fmt;
 
 use dockspace::{DockLayout, ItemId, ItemKeyMap};
-use fret_core::text::TextLayoutCache;
-use fret_data::frame::PublishedAction;
+use fret_base::BaseRuntime;
+use fret_core::{UiAction, UiTree, text::TextLayoutCache};
+use fret_data::{
+    DataStore, UiValue,
+    frame::PublishedAction,
+    settle::{PathStep, SettleBackend, TargetSlot, WriteReceipt, WriteRejection},
+};
 
 use crate::session::{DockChromeTheme, DockMetrics, HostedSurface};
 use crate::{
     ClipboardService, FontPolicy, HostApp, HostCommand, HostConfig, HostError, HostSession,
-    PresentGear, SurfaceId, TextureUploadError, TextureUploads,
+    LiveMount, PresentGear, SurfaceId, TextureUploadError, TextureUploads,
 };
 #[cfg(feature = "backend-wgpu")]
 use crate::{RenderSlotContext, RenderSlots};
@@ -110,6 +115,29 @@ impl<'a> ActionContext<'a> {
 }
 
 pub(crate) type ActionHandler = Box<dyn FnMut(&mut ActionContext<'_>, &PublishedAction)>;
+
+impl SettleBackend for ActionContext<'_> {
+    fn expected_host_schema_hash(&self) -> Option<[u8; 16]> {
+        self.ui.expected_host_schema_hash()
+    }
+
+    fn write_subpath(
+        &mut self,
+        slot: TargetSlot,
+        steps: &[PathStep],
+        value: UiValue,
+    ) -> Result<u64, WriteRejection> {
+        self.ui.write_subpath(slot, steps, value)
+    }
+
+    fn read_subpath(&self, slot: TargetSlot, steps: &[PathStep]) -> Option<UiValue> {
+        self.ui.read_subpath(slot, steps)
+    }
+
+    fn acknowledge_port(&mut self, action: &UiAction, outcome: WriteReceipt) {
+        self.ui.acknowledge_port(action, outcome);
+    }
+}
 type TextureSetup = Box<dyn FnOnce(&mut TextureUploads) -> Result<(), TextureUploadError>>;
 
 enum DockSetup {
@@ -174,6 +202,23 @@ impl fmt::Debug for AppHost {
 }
 
 impl AppHost {
+    /// Creates a primary surface from a source or bundle mount.
+    ///
+    /// The mount supplies the root and participates in the default frame flush with
+    /// any other mounts returned by HostApp's frame mount group.
+    pub fn with_mount<E>(
+        config: HostConfig,
+        mount: impl FnOnce((&mut UiTree, &mut DataStore, &mut BaseRuntime)) -> Result<LiveMount, E>,
+    ) -> Result<Self, E> {
+        let (mut tree, mut store, mut controls) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let mount = mount((&mut tree, &mut store, &mut controls))?;
+        Ok(Self::new(
+            config,
+            HostedSurface::from_live_mount(tree, store, controls, mount),
+        ))
+    }
+
     pub fn new(config: HostConfig, primary: impl Into<Box<HostedSurface>>) -> Self {
         Self {
             #[cfg(feature = "external-driver")]
@@ -381,6 +426,132 @@ mod tests {
     use fret_core::{NodeKind, NodeStyle, UiTree};
 
     use super::*;
+
+    #[test]
+    fn builder_mount_settles_typed_instance_port_and_flushes_readback() {
+        use fret_data::{
+            HostBindableMount, PathOrigin,
+            runtime::{BundleMountOptions, FretBundle},
+        };
+
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+export component App(inout query: String = "default") { text &output(query) }
+"#,
+        )
+        .unwrap();
+        let port_id = bundle.entry_ports("App").unwrap()[0].descriptor.port_id;
+        let mut app = AppHost::with_mount(HostConfig::new("App", 320, 200), |parts| {
+            LiveMount::mount_bundle(
+                parts,
+                &bundle,
+                "App",
+                BundleMountOptions::default()
+                    .with_parameters(&[("query", UiValue::from("initial"))]),
+            )
+        })
+        .unwrap();
+        let ui = &mut app.primary;
+        let mount = ui.live_mount().unwrap();
+        let target = TargetSlot::EntryPort {
+            mount: mount.mount_id(),
+            port_id,
+        };
+        let output = mount.named_node("output").unwrap();
+        let path = mount.entry_port_path(&ui.tree, &ui.store, port_id).unwrap();
+        assert_eq!(ui.store.origin(path), Some(PathOrigin::Host));
+        assert_eq!(
+            ui.read_subpath(target.clone(), &[]),
+            Some(UiValue::from("initial"))
+        );
+        assert!(
+            ui.write_subpath(target.clone(), &[], UiValue::Bool(false))
+                .is_err()
+        );
+        ui.write_subpath(target, &[], UiValue::from("canonical"))
+            .unwrap();
+        struct App;
+        impl HostApp for App {}
+        let mut text = TextLayoutCache::new();
+        ui.flush_mounts_with_app(SurfaceId::ROOT, None, &mut text, &mut App)
+            .unwrap();
+        assert_eq!(ui.tree.text_content(output).unwrap().as_str(), "canonical");
+    }
+
+    #[test]
+    fn managed_mount_acknowledges_the_controller_edit() {
+        use fret_base::{ControlEvent, ControlInput, DraftPhase};
+        use fret_core::{ChangeSource, EditPhase, SeatId};
+        use fret_data::{
+            SettleToken, StackPath, ValueTaint, WriteContext,
+            runtime::{BundleMountOptions, FretBundle},
+        };
+
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+export component App(inout checked: Bool = false) {
+    toggle &control(value <=>? checked) {
+        text &trigger("Toggle") as export part trigger
+    }
+}
+"#,
+        )
+        .unwrap();
+        let port_id = bundle.entry_ports("App").unwrap()[0].descriptor.port_id;
+        let mut app = AppHost::with_mount(HostConfig::new("App", 320, 200), |parts| {
+            LiveMount::mount_bundle(
+                parts,
+                &bundle,
+                "App",
+                BundleMountOptions::default().with_parameters(&[("checked", UiValue::Bool(false))]),
+            )
+        })
+        .unwrap();
+        let ui = &mut app.primary;
+        let mount = ui.live_mount().unwrap();
+        let target = mount.named_node("trigger").unwrap();
+        let slot = TargetSlot::EntryPort {
+            mount: mount.mount_id(),
+            port_id,
+        };
+        let edit = ui
+            .controls
+            .handle(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.root,
+                ControlInput {
+                    target,
+                    source: ChangeSource::Agent,
+                    seat: SeatId::PRIMARY,
+                    event: ControlEvent::Commit(UiValue::Bool(true)),
+                },
+            )
+            .unwrap();
+        let action = ui
+            .store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .find(|action| ui.controls.edit_key_for_action(action) == Some(edit))
+            .unwrap();
+        assert_eq!(
+            ui.controls.state(edit.control).unwrap().draft_phase(),
+            Some(DraftPhase::Settling)
+        );
+        let context = WriteContext::new(
+            EditPhase::Commit,
+            edit.seat,
+            fret_core::TransactionId(edit.tx),
+            ValueTaint::Public,
+        )
+        .with_edit_key(&action);
+        let _settled = SettleToken::new(ui.as_mut(), slot, StackPath::default(), context)
+            .commit_raw(UiValue::Bool(true));
+        let state = ui.controls.state(edit.control).unwrap();
+        assert_eq!(state.accepted_value(), &UiValue::Bool(true));
+        assert!(state.edit_key().is_none());
+    }
 
     #[test]
     fn action_context_splits_surface_and_session_services() {

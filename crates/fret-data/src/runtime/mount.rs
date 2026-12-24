@@ -1147,7 +1147,10 @@ struct CandidateImage {
     schema_count: u16,
 }
 
+pub(crate) mod host_binding;
+
 struct EntryInputs {
+    namespace: MountId,
     name: SmolStr,
     parameters: Vec<(SmolStr, UiValue)>,
     allow_incomplete_parameters: bool,
@@ -1665,7 +1668,7 @@ impl FretBundle {
             virtual_adapters,
             profile,
             sandbox: _,
-            namespace: _,
+            namespace,
             capture_properties,
         } = options;
         Box::new(MountedBundle {
@@ -1738,6 +1741,10 @@ impl FretBundle {
             virtual_row_roots: BTreeMap::new(),
             structure_generation: 0,
             entry: EntryInputs {
+                namespace: previous
+                    .map(|mount| mount.entry.namespace.clone())
+                    .or_else(|| namespace.cloned())
+                    .unwrap_or_else(|| MountId(smol_str::format_smolstr!("fret.bundle.{root:?}"))),
                 name: SmolStr::new(entry),
                 allow_incomplete_parameters,
                 parameters: parameters

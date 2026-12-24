@@ -1051,7 +1051,18 @@ impl<'a> Build<'a> {
         for (slot, name, default, mode) in params {
             let value = if let Some((_, value)) = provided.iter().find(|(n, _)| *n == name) {
                 self.mount.instances[id].provided.push(slot);
-                self.mount.instances[id].host_parameters.push(slot);
+                if mode == 0 {
+                    self.mount.instances[id].host_parameters.push(slot);
+                } else {
+                    self.mount.instances[id].channels.insert(
+                        slot,
+                        WriteChannel {
+                            target: WriteTarget::Backing { instance: id, slot },
+                            commit: CommitPolicy::Change,
+                            fields: SmallVec::new(),
+                        },
+                    );
+                }
                 Some(value.clone())
             } else if let Some((parent, _)) = caller
                 && let Some(actual) = actuals.iter().find(|actual| {
@@ -3651,7 +3662,7 @@ fn scoped_identity(identity: u64, scope: u64) -> u64 {
     blake3_64(&bytes)
 }
 
-fn parameter_records(owner: &Owner) -> impl Iterator<Item = (usize, &rom::Record)> {
+pub(super) fn parameter_records(owner: &Owner) -> impl Iterator<Item = (usize, &rom::Record)> {
     owner
         .children(0)
         .filter(|(_, r)| r.tag == rom::COMPONENT_PARAMS)

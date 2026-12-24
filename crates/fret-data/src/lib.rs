@@ -32,6 +32,7 @@ pub mod runtime;
 #[allow(missing_docs, reason = "owned by the mount profile API track")]
 pub mod sandbox;
 pub mod schema;
+pub mod settle;
 pub mod store;
 pub mod value;
 pub mod wire;
@@ -59,9 +60,10 @@ pub use liveops::{
 };
 pub use motion::scrub::{ScrubTrack, ScrubTrackError};
 pub use patch::{
-    ContainerAxisProof, EditorSubmitProvenance, GuardedRowAction, GuardedVirtualDrop, InstanceId,
-    PublicationStage, PublishBatchId, SlotId, SlotToken, VirtualRowPool, VirtualRowPoolError,
-    WriterAuthority,
+    ContainerAxisProof, EditorSubmitProvenance, GuardedRowAction, GuardedVirtualDrop,
+    HostBindableMount, InstanceId, KeyedVecAdapter, PublicationStage, PublishBatchId,
+    RawTokenHandle, SlotId, SlotToken, TokenHandle, TokenValue, VirtualRowPool,
+    VirtualRowPoolError, WriterAuthority,
 };
 pub use reflect::{FieldKind, FieldMeta, FieldRejection, UiReflect, UiSchema};
 pub use runtime::mount::resources::IconRegistrationError;
@@ -71,6 +73,11 @@ pub use sandbox::{
     ValidationKind,
 };
 pub use schema::sha256::digest_bytes as sha256_digest;
+pub use settle::{
+    Edit, ExtractLeaf, IntoCanonical, MAX_INLINE_PATH_STEPS, MountSettleContext, PathStep, Secret,
+    SecretStr, SettleBackend, SettleDispatch, SettleToken, Settled, StackPath, TargetSlot,
+    ValueTaint, WriteContext, WriteLens, WriteReceipt, WriteRejection,
+};
 pub use store::{
     DataSnapshot, DataStore, PublicWrite, PublicWriteCursor, PublicWriteKind, SharedReadStore,
     ValueStep,
