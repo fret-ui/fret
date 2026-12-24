@@ -261,15 +261,18 @@ export(package) component ScrubField<Value>(
                         }
                     }
                     if settings.soft_min != null && settings.soft_max != null {
-                        frame(
-                            h: $StudioTokens.high_contrast ? 2px : 1fr,
-                            anchor: $StudioTokens.high_contrast ? .bottom_start : .top_start,
-                            radius: $StudioTokens.radius.xs,
-                            bg: $StudioTokens.scrub.range,
-                            opacity: $StudioTokens.high_contrast ? 1.0 : 0.055,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) as part fill {}
+                        stack(h: 1fr, anchor: .top_start, hit: .none, a11y: .decorative)
+                            as part fill {
+                            frame(
+                                w: 1fr,
+                                h: $StudioTokens.high_contrast ? 2px : 1fr,
+                                anchor: .bottom_start,
+                                radius: $StudioTokens.radius.xs,
+                                bg: $StudioTokens.scrub.range,
+                                opacity: $StudioTokens.high_contrast ? 1.0 : 0.055,
+                            )
+                            frame(w: 2dp, h: 1fr, anchor: .top_end, bg: $StudioTokens.scrub.range)
+                        }
                     }
                 }
                 if settings.show_steppers {

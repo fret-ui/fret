@@ -126,7 +126,10 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             }
         }
 
-        let targets_pane = route.target() == Some(self.pane.node);
+        let targets_pane = route.target() == Some(self.pane.node)
+            || self
+                .minimap_hit
+                .is_some_and(|hit| hit.is_live_in(tree) && route.target() == Some(hit.node));
         let keyboard = context.has_keyboard_focus && !editing && !route.is_cleanup_only();
         let modifiers = tree.input_modifiers_for_seat(surface, route.seat());
         let size = ViewSize::new(self.bounds.width, self.bounds.height);

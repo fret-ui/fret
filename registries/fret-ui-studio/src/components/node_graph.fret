@@ -144,6 +144,7 @@ export component NodeGraph(
             fill overlay {
                 slot canvas
                 render_slot(key: "graph-overlay", size: .fill, hit: .none, a11y: .decorative)
+                frame(key: "graph-minimap-hit", size: 0px, hit: .opaque)
                 if valid || rejected {
                     frame(
                         w: 1fr,

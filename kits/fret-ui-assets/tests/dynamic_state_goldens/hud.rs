@@ -619,6 +619,10 @@ export component Scene() {
         col(w: 280dp, pad: 8dp, bg: $GameTokens.panel) {
             HudProgress(label: "Zero", progress: 0.0, ink: $GameTokens.accent)
         }
+        col(w: 280dp, pad: 8dp, bg: #101114) {
+            HudProgress(label: "Interior", progress: 0.0, ink: $GameTokens.accent)
+        }
+        HudProgress(label: "Snow", progress: 0.0, ink: $GameTokens.accent, w: 280dp)
         VitalBar(label: "Vital", current: 0.36, ghost: 0.7, shield: 0.22, w: 280dp)
         ResourceBar(label: "Bar", current: 0.36, ghost: 0.7, shield: 0.22, w: 280dp)
         WorldMarkerPin(label: "Tower", occluded: true, distance: "42 m", w: 160dp)
@@ -643,14 +647,21 @@ export component Scene() {
                     Finder::Label(name).and(Finder::Role(SemanticsRole::ProgressIndicator)),
                 )
             };
-            let rect = ui.tree.paint_bounds(bar("Zero")).unwrap();
-            let outline_min = if theme.is_empty() { 1.15 } else { 3.0 };
-            assert!(
-                contrast_ratio(
-                    lum(rect.x + 20., rect.y - 1.),
-                    lum(rect.x + 20., rect.y - 4.)
-                ) >= outline_min
-            );
+            let snow = ui.tree.paint_bounds(bar("Snow")).unwrap();
+            let outer = lum(snow.x + 20., snow.y - 2.);
+            assert!(contrast_ratio(outer, lum(snow.x + 20., snow.y - 4.)) >= 3.0);
+            assert!(contrast_ratio(outer, lum(snow.x + 20., snow.y - 1.)) >= 3.0);
+            for name in ["Zero", "Interior"] {
+                let rect = ui.tree.paint_bounds(bar(name)).unwrap();
+                let edge = lum(rect.x + 20., rect.y - 1.);
+                for y in [rect.y - 4., rect.y + 1.] {
+                    let background = lum(rect.x + 20., y);
+                    assert!(
+                        contrast_ratio(edge, background) >= 3.0,
+                        "{name} {theme} {dir:?}: {edge} vs {background}"
+                    );
+                }
+            }
             for track in [
                 ui.tree.children(ui.tree.children(bar("Vital"))[1])[0],
                 bar("Bar"),

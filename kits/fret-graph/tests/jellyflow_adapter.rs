@@ -97,6 +97,17 @@ impl Fixture {
         node: GraphNodeId,
         source: &str,
     ) -> Self {
+        let mut fixture = Self::unframed(profile, graph, node, source);
+        fixture.frame();
+        fixture
+    }
+
+    fn unframed(
+        profile: CanvasProfile,
+        graph: Graph<String>,
+        node: GraphNodeId,
+        source: &str,
+    ) -> Self {
         let mut ui = FretTester::mount(
             parse_blueprint(source).unwrap(),
             "Main",
@@ -122,16 +133,14 @@ impl Fixture {
                 .with_node_title(String::as_str)
             })
             .unwrap();
-        let mut fixture = Self {
+        Self {
             ui,
             bridge,
             pane,
             bounds,
             node,
             now: 0,
-        };
-        fixture.frame();
-        fixture
+        }
     }
 
     fn frame(&mut self) {
@@ -233,6 +242,77 @@ fn key(key: KeyCode, modifiers: Modifiers) -> InputEvent {
         stroke: KeyStroke::logical(key, modifiers),
         repeat: false,
     }
+}
+
+#[test]
+fn initial_zero_size_parks_with_an_unpresented_document() {
+    let mut graph = Graph::new();
+    let id = graph.add_node(Node::new(
+        "Operator",
+        CanvasPoint::new(0., 0.),
+        "Input".into(),
+    ));
+    let mut f = Fixture::unframed(instant(), graph, id, UI);
+    for now in [0, FRAME_NS] {
+        assert!(f.bridge.begin_frame(Rect::default()).is_none());
+        f.bridge.advance(&mut f.ui.tree, now);
+        assert_eq!(f.bridge.wake_demand(), WakeDemand::Parked);
+    }
+}
+
+#[test]
+fn collapsed_pane_parks_even_after_visual_invalidation() {
+    let mut f = Fixture::new(instant());
+    assert!(f.bridge.frame().is_some());
+    assert!(
+        f.bridge
+            .begin_frame(Rect {
+                height: 0.,
+                ..f.bounds
+            })
+            .is_none()
+    );
+    f.bridge.request_frame();
+    assert!(f.bridge.frame().is_none());
+    assert_eq!(f.bridge.wake_demand(), WakeDemand::Parked);
+}
+
+#[test]
+fn suspended_pane_delivers_the_pending_settle_timer_once() {
+    let mut f = Fixture::new(instant());
+    f.send(mouse(
+        PointerPhase::TrackpadScroll([10., 15.], Modifiers::default(), ScrollPhase::Ended),
+        f.surface_point([300., 160.]),
+    ));
+    f.frame();
+    let deadline = f.bridge.wake_demand().deadline_ns().unwrap();
+    assert!(deadline > f.now);
+    assert!(f.bridge.begin_frame(Rect::default()).is_none());
+    assert_eq!(f.bridge.wake_demand().deadline_ns(), Some(deadline));
+    let effects = f.bridge.advance(&mut f.ui.tree, deadline);
+    assert!(
+        effects
+            .events
+            .iter()
+            .any(|event| matches!(event, CanvasEvent::ViewportSettled(_)))
+    );
+    assert_eq!(f.bridge.wake_demand(), WakeDemand::Parked);
+}
+
+#[test]
+fn expanding_the_same_pane_rebuilds_once_and_parks() {
+    let mut f = Fixture::new(instant());
+    assert!(f.bridge.begin_frame(Rect::default()).is_none());
+    let mut passes = 0;
+    for _ in 0..2 {
+        let frame = f
+            .bridge
+            .update_frame(f.bounds, |_, _, _| passes += 1)
+            .unwrap();
+        assert!(frame.foreground_nodes.iter().any(|item| item.id == f.node));
+    }
+    assert_eq!(passes, 1);
+    assert_eq!(f.bridge.wake_demand(), WakeDemand::Parked);
 }
 
 #[test]

@@ -290,6 +290,15 @@ PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: 
 
 #[test]
 fn studio_dirty_dock_tab_projects_hover_and_focus_without_moving_focus() {
+    check_dirty_dock_tab("light");
+}
+
+#[test]
+fn studio_dirty_dock_tab_keeps_close_and_dot_exclusive_in_high_contrast() {
+    check_dirty_dock_tab("high-contrast");
+}
+
+fn check_dirty_dock_tab(theme: &str) {
     let mut store = DataStore::new();
     let tabs = store.path("tabs");
     let active = store.path("active");
@@ -311,14 +320,14 @@ fn studio_dirty_dock_tab_projects_hover_and_focus_without_moving_focus() {
     assert!(store.set(active, 1u64.into()));
     let mut ui = mount(
         "studio",
-        "light",
+        theme,
         r#"@fret(1)
 
 import "@fret_ui/studio"
 extern readonly tabs: List<DockTab>
 extern readonly active: RowKey?
 "#,
-        r#"DockTabBar(tabs: tabs, active: active)"#,
+        r#"DockTabBar(tabs: tabs, active: active, show_dirty_close: false)"#,
         store,
     );
     ui.pump(Duration::ZERO).unwrap();
@@ -341,6 +350,7 @@ extern readonly active: RowKey?
             )
         })
     };
+    assert!(ui.tree.is_painted(dot));
     assert_eq!(ui.tree.style(dot).unwrap().opacity, 1.0);
     assert!(!ui.tree.is_painted(close));
     assert!(Finder::Id(close).find(&ui.snapshot()).is_empty());
@@ -350,14 +360,14 @@ extern readonly active: RowKey?
         !close_painted(&ui),
         "dirty tabs show their indicator at rest"
     );
-    capture_projection(&ui, "studio-dock-dirty.png");
+    capture_projection(&ui, &format!("studio-dock-dirty-{theme}.png"));
     ui.hover(&Finder::Id(tab), true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     assert!(close_painted(&ui), "hover reveals the close glyph");
     assert!(!ui.tree.is_painted(dot));
     assert_eq!(ui.tree.bounds(tab), Some(tab_bounds));
     assert_ne!(ui.tree.focused(), Some(close));
-    capture_projection(&ui, "studio-dock-close.png");
+    capture_projection(&ui, &format!("studio-dock-close-{theme}.png"));
     ui.dispatch(InputEvent::PointerLeave {
         id: PointerId::Mouse,
     });
@@ -874,18 +884,22 @@ fn studio_palette_launcher_focus_and_result_highlight_paint_independently() {
 #[test]
 fn studio_scrub_bar_and_checkbox_ink_are_visible_in_each_palette() {
     for theme in ["dark", "light", "high-contrast"] {
+        let mut store = DataStore::new();
+        let exposure = store.path("host.exposure");
+        assert!(store.set(exposure, 0.5.into()));
         let mut ui = mount(
             "studio",
             theme,
-            r#"import "@fret_ui/studio""#,
+            r#"import "@fret_ui/studio"
+extern exposure: Number? = "host.exposure""#,
             r#"
-ScrubNumber(label: "X", value: 0.5, min: 0.0, max: 1.0)
+ScrubNumber(label: "X", value <=> exposure, min: 0.0, max: 1.0)
 WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
     {id: 2u64, label: "Visible", value: .Boolean(true)},
     {id: 3u64, label: "Mixed visibility", value: .Boolean(null)},
 ]}]})
 "#,
-            DataStore::new(),
+            store,
         );
         ui.pump_until_settled().unwrap();
         let fill = part(&ui, "fill");
@@ -894,21 +908,50 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
         let bar = ui.tree.bounds(fill).unwrap();
         let track = ui.tree.bounds(stack).unwrap();
         let palette = registry_palette("studio", theme);
-        let range = ui.tree.style(fill).unwrap().background;
-        assert_eq!(range, palette("$scrub.range"));
-        for surface in [palette("$surface.input"), palette("$scrub.fill")] {
-            assert!(
-                contrast_over(range, surface) >= 3.0,
-                "{theme}: {range:?} over {surface:?}"
-            );
-        }
+        let [body, endpoint] = *ui.tree.children(fill) else {
+            panic!("range body and endpoint")
+        };
+        let marker = ui.tree.bounds(endpoint).unwrap();
+        assert_eq!(marker.width, 2.);
+        assert_eq!(marker.x + marker.width, bar.x + bar.width);
+        assert_eq!(marker.height, track.height);
+        assert_eq!(
+            ui.tree.style(endpoint).unwrap().background,
+            palette("$scrub.range")
+        );
+        let opacity = ui.tree.style(body).unwrap().opacity;
         if theme == "high-contrast" {
-            assert_eq!(bar.height, 2.0);
-            assert_eq!(ui.tree.style(fill).unwrap().opacity, 1.0);
+            assert_eq!(ui.tree.bounds(body).unwrap().height, 2.);
+            assert_eq!(opacity, 1.);
         } else {
-            assert_eq!(bar.height, track.height);
-            let opacity = ui.tree.style(fill).unwrap().opacity;
-            assert!(opacity > 0.0 && opacity < 0.1);
+            assert_eq!(ui.tree.bounds(body).unwrap().height, track.height);
+            assert!(opacity > 0. && opacity < 0.1);
+        }
+        let input = only(&ui, Finder::Role(SemanticsRole::SpinButton));
+        for editing in [false, true] {
+            if editing {
+                ui.click(&Finder::Id(input), true).unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+                assert!(ui.tree.is_text_editing(input));
+            }
+            use crate::craft_harness::{contrast_ratio, pixel_luminance};
+            let image = fret_test::golden::CpuGoldenRenderer::default()
+                .capture(&ui)
+                .unwrap()
+                .image;
+            let sample = |dx: f32| {
+                pixel_luminance(
+                    image
+                        .pixel((marker.x + dx) as u32, (marker.y + 6.) as u32)
+                        .unwrap(),
+                )
+            };
+            for dx in [0., 1.] {
+                assert!(
+                    contrast_ratio(sample(dx), sample(4.)) >= 3.,
+                    "{theme} editing={editing} {marker:?}"
+                );
+            }
         }
         assert!((bar.width - track.width * 0.5).abs() <= 1.0);
         assert_eq!(bar.y + bar.height, track.y + track.height);
