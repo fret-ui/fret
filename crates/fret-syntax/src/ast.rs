@@ -303,6 +303,7 @@ impl AstNode for Item {
                 | K::OverridePart
                 | K::ExportPart
                 | K::ExportPartGroup
+                | K::ExportOn
                 | K::ExportOnGroup
                 | K::FillSlot
                 | K::CommandContext
@@ -664,8 +665,13 @@ impl NodeBody {
     }
 
     pub fn exported_events(&self) -> impl Iterator<Item = ExportOn> {
-        children::<ExportOnGroup>(self.syntax())
-            .flat_map(|group| group.events().collect::<Vec<_>>())
+        self.syntax().children().flat_map(|node| {
+            if node.kind() == K::ExportOnGroup {
+                node.children().filter_map(ExportOn::cast).collect()
+            } else {
+                ExportOn::cast(node).into_iter().collect::<Vec<_>>()
+            }
+        })
     }
 }
 impl Ref {
@@ -723,11 +729,7 @@ accessors!(OverridePart, name -> SurfaceKey, body -> SkinLeafBody);
 accessors!(ExportPart, name -> SurfaceKey, capabilities -> TypeArgs);
 impl ExportPart {
     pub fn inner_part(&self) -> Option<SurfaceKey> {
-        children(self.syntax()).nth(1).or_else(|| {
-            (self.syntax().parent()?.kind() == K::ExportPartGroup)
-                .then(|| self.name())
-                .flatten()
-        })
+        children(self.syntax()).nth(1).or_else(|| self.name())
     }
 }
 iterators!(ExportPartGroup, parts -> ExportPart);
@@ -739,7 +741,7 @@ impl ExportOn {
     }
 }
 accessors!(FillSlot, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
-accessors!(SlotDelegation, name -> SurfaceKey, body -> Body);
+accessors!(SlotDelegation, name -> SurfaceKey, arguments -> SlotArgs, body -> Body);
 impl SlotDelegation {
     pub fn outer_name(&self) -> Option<SurfaceKey> {
         self.name()

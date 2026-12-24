@@ -86,6 +86,7 @@ impl SymbolKind {
         matches!(
             self,
             Self::Template
+                | Self::Bus
                 | Self::Enum
                 | Self::Record
                 | Self::TypeAlias
@@ -118,7 +119,8 @@ impl ReferenceKind {
             Self::Handle => symbol == S::Handle,
             Self::TokenRoot => matches!(symbol, S::TokenSchema | S::TokenAlias),
             Self::Token => symbol == S::Token,
-            Self::Type | Self::TypeQualifier => symbol.is_type(),
+            Self::Type => symbol.is_type(),
+            Self::TypeQualifier => symbol.is_type() || symbol == S::Bus,
             Self::EnumCase => symbol == S::EnumCase,
             Self::Context => symbol == S::Context,
             Self::Skin => symbol == S::Skin,
@@ -341,6 +343,16 @@ impl DocumentIndex {
                 }
             });
         }
+        if matches!(reference.kind, R::Value | R::Write | R::Call | R::Action)
+            && let Some(owner) = qualifier
+        {
+            let (prefix, name) = split_owner(owner);
+            if let Some((bus, _)) = lookup(R::TypeQualifier, prefix, name)?
+                && bus.symbol().kind == SymbolKind::Bus
+            {
+                return member_of(bus, reference.kind, &reference.name);
+            }
+        }
         if reference.kind != R::EnumCase
             && let Some(found) = lookup(reference.kind, qualifier, &reference.name)?
         {
@@ -545,9 +557,8 @@ fn slot_field<'a>(
         return Ok(None);
     };
     let mut origin: Option<SymbolSite<'a>> = None;
-    for (index, outlet) in site.index.slot_sources(&component, name, resolve) {
-        use fret_syntax::ast::AstNode;
-        let range = bytes(outlet.syntax().range());
+    for (index, outlet) in site.index.slot_outlets(&component, name, resolve) {
+        let range = bytes(outlet.range());
         for (id, _) in index.symbols().iter().enumerate().filter(|(_, symbol)| {
             symbol.kind == SymbolKind::Field
                 && symbol.name == field
@@ -555,8 +566,7 @@ fn slot_field<'a>(
         }) {
             let candidate = SymbolSite { index, id };
             if candidate.syntax().is_none_or(|node| {
-                super::index::ancestor(&node, SyntaxKind::Slot)
-                    .is_none_or(|slot| bytes(slot.range()) != range)
+                super::index::slot_owner(&node).is_none_or(|slot| bytes(slot.range()) != range)
             }) {
                 continue;
             }
@@ -686,7 +696,7 @@ impl DocumentIndex {
         let slot = if symbol.kind == S::Slot {
             &node
         } else {
-            super::index::ancestor(&node, K::Slot).ok_or(RenameError::Missing)?
+            super::index::slot_owner(&node).ok_or(RenameError::Missing)?
         };
         let component = super::index::ancestor(slot, K::Component).ok_or(RenameError::Missing)?;
         let key = |slot: &fret_syntax::SyntaxNode| {
@@ -735,7 +745,7 @@ impl DocumentIndex {
                 .filter(|(_, s)| covers(range, s.declaration.bytes.start))
             {
                 if member.kind == S::Field
-                    && super::index::ancestor(&syntax(i)?, K::Slot)
+                    && super::index::slot_owner(&syntax(i)?)
                         .is_some_and(|n| n.range() == outlet.range())
                 {
                     if !keys.insert(&member.name) {

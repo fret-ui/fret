@@ -457,6 +457,17 @@ fn text_measure_and_paint_resolve_layout_direction_and_inherited_locale() {
     let tree_id = tree.id();
     for expected in ["ar-SA", "es"] {
         if expected == "es" {
+            for direction in ["ltr", "inherit"] {
+                assert!(
+                    tree.node_mut(node)
+                        .unwrap()
+                        .apply_property("text-direction", &UiValue::from(direction))
+                );
+            }
+            assert_eq!(
+                tree.text_style(node).unwrap().direction,
+                TextDirection::Inherit
+            );
             assert!(
                 tree.node_mut(node)
                     .is_ok_and(|mut node| node.apply_property("locale", &UiValue::Null))

@@ -97,6 +97,11 @@ pub(super) fn ancestor(node: &SyntaxNode, kind: K) -> Option<&SyntaxNode> {
         .find(|parent| parent.kind() == kind)
 }
 
+pub(super) fn slot_owner(node: &SyntaxNode) -> Option<&SyntaxNode> {
+    std::iter::successors(node.parent(), |parent| parent.parent())
+        .find(|parent| matches!(parent.kind(), K::Slot | K::SlotDelegation))
+}
+
 pub(crate) fn key(node: &SyntaxNode) -> Option<SyntaxNode> {
     child(node, K::SurfaceKey)
 }
@@ -246,8 +251,9 @@ impl DocumentIndex {
             K::SkinParam => Some((S::Param, &[K::Skin][..])),
             K::State => Some((S::State, COMPONENT_SCOPE)),
             K::Computed => Some((S::Computed, COMPONENT_SCOPE)),
-            K::Extern => Some((S::Extern, MODULE_SCOPE)),
-            K::Action => Some((S::Action, MODULE_SCOPE)),
+            K::BusDecl => Some((S::Bus, MODULE_SCOPE)),
+            K::Extern => Some((S::Extern, &[K::BusDecl, K::Module][..])),
+            K::Action => Some((S::Action, &[K::BusDecl, K::Module][..])),
             K::Event => Some((S::Event, COMPONENT_SCOPE)),
             K::Out => Some((S::Output, COMPONENT_SCOPE)),
             _ => None,
@@ -344,8 +350,10 @@ impl DocumentIndex {
                 if let Some(token) = named_token(node, 0) {
                     // The unnamed slot has no separate symbol. Its payload is
                     // addressed directly through the component by an unnamed fill.
-                    let scope = if ancestor(node, K::Slot).and_then(key).is_some() {
-                        scope_of(node, &[K::Slot])
+                    let scope = if slot_owner(node)
+                        .is_some_and(|slot| key(slot).is_some() || slot.kind() == K::SlotDelegation)
+                    {
+                        scope_of(node, &[K::Slot, K::SlotDelegation])
                     } else {
                         scope_of(node, COMPONENT_SCOPE)
                     };
@@ -790,7 +798,11 @@ impl DocumentIndex {
             let type_owner = index + 1 == namespaces.len()
                 && matches!(
                     kind,
-                    ReferenceKind::EnumCase | ReferenceKind::Value | ReferenceKind::Call
+                    ReferenceKind::EnumCase
+                        | ReferenceKind::Value
+                        | ReferenceKind::Call
+                        | ReferenceKind::Write
+                        | ReferenceKind::Action
                 )
                 && token.text().starts_with(|c: char| c.is_ascii_uppercase());
             self.reference(

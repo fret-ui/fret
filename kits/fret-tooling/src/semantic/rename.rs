@@ -165,6 +165,7 @@ fn valid_name(kind: SymbolKind, name: &str) -> bool {
     };
     match kind {
         SymbolKind::Template
+        | SymbolKind::Bus
         | SymbolKind::Skin
         | SymbolKind::TokenSchema
         | SymbolKind::Enum
@@ -613,11 +614,7 @@ pub fn plan_rename_with_catalog(
 }
 
 fn shorthand_forwarding(node: &SyntaxNode) -> bool {
-    (node.kind() == K::ExportOn
-        || node.kind() == K::ExportPart
-            && node
-                .parent()
-                .is_some_and(|parent| parent.kind() == K::ExportPartGroup))
+    matches!(node.kind(), K::ExportOn | K::ExportPart)
         && node
             .children()
             .filter(|child| child.kind() == K::SurfaceKey)

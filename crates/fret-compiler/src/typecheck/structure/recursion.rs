@@ -305,11 +305,12 @@ fn evaluate(expr: Expr, binder: Option<&str>, remaining: i64) -> Option<Constant
         },
         Expr::Binary(binary) => {
             let mut operands = binary.operands();
-            match (
-                binary.operator()?.kind(),
-                evaluate(operands.next()?, binder, remaining)?,
-                evaluate(operands.next()?, binder, remaining)?,
-            ) {
+            let op = binary.operator()?.kind();
+            let left = evaluate(operands.next()?, binder, remaining)?;
+            if matches!((op, left), (K::And, Bool(false)) | (K::Or, Bool(true))) {
+                return Some(left);
+            }
+            match (op, left, evaluate(operands.next()?, binder, remaining)?) {
                 (K::EqEq, left, right)
                     if std::mem::discriminant(&left) == std::mem::discriminant(&right) =>
                 {

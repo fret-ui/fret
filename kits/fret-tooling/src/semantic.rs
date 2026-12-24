@@ -52,6 +52,7 @@ pub enum SymbolKind {
     Param,
     State,
     Computed,
+    Bus,
     Extern,
     Action,
     Handle,

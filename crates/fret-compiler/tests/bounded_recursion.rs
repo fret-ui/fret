@@ -37,6 +37,22 @@ fn terminal_recursive_calls_emit_e216() {
 }
 
 #[test]
+fn terminal_depth_short_circuits_dynamic_guards() {
+    for (param, guard) in [
+        ("expanded", "rem > 0 && expanded"),
+        ("collapsed", "!(rem == 0 || collapsed)"),
+    ] {
+        let output = compile(
+            &format!(
+                "@fret(1)\nexport component App({param}: Bool = false) @max_depth(3, remaining as rem) {{ col {{ if {guard} {{ App({param}: {param}) }} }} }}"
+            ),
+            true,
+        );
+        assert!(output.fretb.is_some(), "{guard}: {:?}", output.diagnostics);
+    }
+}
+
+#[test]
 fn recursive_branching_charges_every_expanded_instance() {
     for depth in [5, 6] {
         let output = compile(

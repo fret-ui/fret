@@ -79,6 +79,18 @@ impl DocumentIndex {
         name: Option<&str>,
         resolve: &dyn Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
     ) -> Vec<(&'a DocumentIndex, ast::Slot)> {
+        self.slot_outlets(component, name, resolve)
+            .into_iter()
+            .filter_map(|(index, node)| Some((index, ast::Slot::cast(node)?)))
+            .collect()
+    }
+
+    pub(super) fn slot_outlets<'a>(
+        &'a self,
+        component: &SyntaxNode,
+        name: Option<&str>,
+        resolve: &dyn Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
+    ) -> Vec<(&'a DocumentIndex, SyntaxNode)> {
         let mut pending = vec![(self, component.clone(), name.map(str::to_owned))];
         let mut visited = BTreeSet::new();
         let mut sources = Vec::new();
@@ -95,20 +107,36 @@ impl DocumentIndex {
                 };
                 if let Some(slot) = ast::Slot::cast(outlet.clone()) {
                     if matches_name(slot.key()) {
-                        sources.push((index, slot));
+                        sources.push((index, outlet));
                     }
                 } else if let Some(delegation) = ast::SlotDelegation::cast(outlet)
                     && matches_name(delegation.outer_name())
-                    && let Some(fill) = delegation
+                {
+                    // An explicit target declares its own fields, even when names coincide.
+                    if delegation.arguments().is_some() {
+                        sources.push((index, delegation.syntax().clone()));
+                        continue;
+                    }
+                    let Some(fill) = delegation
                         .syntax()
                         .parent()
                         .cloned()
                         .and_then(ast::FillSlot::cast)
-                    && let Some(callee) = super::index::ancestor(fill.syntax(), K::Node)
+                    else {
+                        continue;
+                    };
+                    let Some(callee) = super::index::ancestor(fill.syntax(), K::Node)
                         .and_then(|node| ast::child::<ast::Name>(node)?.segments().last())
-                    && let Some(site) = resolve_token(index, ReferenceKind::Node, callee, resolve)
-                    && let Some(component) = site.syntax()
-                {
+                    else {
+                        continue;
+                    };
+                    let Some(site) = resolve_token(index, ReferenceKind::Node, callee, resolve)
+                    else {
+                        continue;
+                    };
+                    let Some(component) = site.syntax() else {
+                        continue;
+                    };
                     let inner = fill
                         .name()
                         .and_then(|key| key.identifier())

@@ -525,7 +525,7 @@ impl TreeView {
         }
         self.activate_on_click = prop.bool("activate-on-click", false);
         self.swipe_toggle = prop.bool("swipe-toggle", false);
-        let height = row_height(Some(&prop.raw("row-height")));
+        let height = row_height(prop.length_px_or_scalar("row-height"));
         let indentation = prop.nonnegative_pixels("indentation", 0.0);
         let drag_kind = prop
             .u64("drag-kind")

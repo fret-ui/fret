@@ -447,7 +447,7 @@ impl Checker<'_> {
                                 | NativeProperty::Exact(TY_LENGTH_ID)
                         )
                     ) {
-                        self.emit_controller_scale(site, actual.syntax(), &value);
+                        self.emit_controller_metrics(site, actual.syntax(), &value);
                     }
                     self.emit_style_value(site, actual.syntax(), &k, value.clone());
                 }

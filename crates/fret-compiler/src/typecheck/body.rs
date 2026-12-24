@@ -1390,7 +1390,7 @@ impl Checker<'_> {
                                     | NativeProperty::Exact(TY_LENGTH_ID)
                             )
                         ) {
-                            self.emit_controller_scale(site, prop.syntax(), &value);
+                            self.emit_controller_metrics(site, prop.syntax(), &value);
                         }
                         self.emit_style_value(site, prop.syntax(), &canonical, value);
                     }
@@ -1990,34 +1990,43 @@ impl Checker<'_> {
         Some(value)
     }
 
+    fn slot_parameters(
+        &mut self,
+        site: Site,
+        env: &Env,
+        node: &SyntaxNode,
+        slot_name: String,
+        arguments: Option<ast::SlotArgs>,
+    ) {
+        let mut parameters = Vec::new();
+        for arg in arguments.iter().flat_map(ast::SlotArgs::arguments) {
+            let label = arg
+                .key()
+                .map(|k| key(&k))
+                .or_else(|| arg.parameter().map(|n| name(&n)));
+            if label
+                .as_deref()
+                .is_none_or(|key| matches!(key, "anchor" | "handle" | "part"))
+            {
+                continue;
+            }
+            let value = arg.expression().and_then(|e| self.expr(site, env, e, None));
+            let field = u16::try_from(parameters.len()).ok();
+            // A symbolic declaration may need a concrete type argument to resolve this
+            // expression. Its field still occupies the authored position.
+            parameters.push((label, value.as_ref().map(|value| value.ty)));
+            if let Some(value) = value {
+                self.emit_value(site, arg.syntax(), "slot", value, field);
+            }
+        }
+        self.record_slot_signature(site, node, slot_name, parameters, env.parent_axes);
+    }
+
     fn slot_body(&mut self, site: Site, env: &Env, node: &SyntaxNode) {
         let mut env = env.clone();
         if let Some(slot) = ast::Slot::cast(node.clone()) {
             let slot_name = slot.key().map(|k| key(&k)).unwrap_or_default();
-            let mut parameters = Vec::new();
-            for arg in slot.arguments().iter().flat_map(ast::SlotArgs::arguments) {
-                let label = arg
-                    .key()
-                    .map(|k| key(&k))
-                    .or_else(|| arg.parameter().map(|n| name(&n)));
-                if label
-                    .as_deref()
-                    .is_none_or(|key| matches!(key, "anchor" | "handle" | "part"))
-                {
-                    continue;
-                }
-                let value = arg
-                    .expression()
-                    .and_then(|e| self.expr(site, &env, e, None));
-                let field = u16::try_from(parameters.len()).ok();
-                // A symbolic declaration may need a concrete type argument to resolve this
-                // expression. Its field still occupies the authored position.
-                parameters.push((label, value.as_ref().map(|value| value.ty)));
-                if let Some(value) = value {
-                    self.emit_value(site, arg.syntax(), "slot", value, field);
-                }
-            }
-            self.record_slot_signature(site, node, slot_name, parameters, env.parent_axes);
+            self.slot_parameters(site, &env, node, slot_name, slot.arguments());
         }
         if let Some(fill) = ast::FillSlot::cast(node.clone())
             && let Some((component, parent)) = env.attached_component
@@ -2029,30 +2038,6 @@ impl Checker<'_> {
                 .get(&(component, name.clone()))
                 .map(|slot| slot.fields.clone())
                 .unwrap_or_default();
-            if let Some(delegation) = fill.delegation() {
-                let slot = delegation.syntax();
-                let outer = delegation
-                    .outer_name()
-                    .map(|name| key(&name))
-                    .unwrap_or_default();
-                for (field, (_, ty)) in fields.iter().enumerate() {
-                    if let Some(ty) = ty
-                        && let Ok(field) = u16::try_from(field)
-                        && let Some(local) = self.alloc_slot(site, slot, OP_LOAD_PARAM)
-                    {
-                        self.emit_value(
-                            site,
-                            slot,
-                            "slot",
-                            load(*ty, OP_LOAD_PARAM, local, 0),
-                            Some(field),
-                        );
-                    }
-                }
-                self.record_slot_signature(site, slot, outer, fields, env.parent_axes);
-                self.body(site, &mut env, slot);
-                return;
-            }
             let signature = |types: &super::types::Types| {
                 let params = fields
                     .iter()
@@ -2101,6 +2086,34 @@ impl Checker<'_> {
                         .fill_arguments
                         .insert((site.owner, bind.syntax().range().start), (field, slot));
                 }
+            }
+            if let Some(delegation) = fill.delegation() {
+                let slot = delegation.syntax();
+                let outer = delegation
+                    .outer_name()
+                    .map(|name| key(&name))
+                    .unwrap_or_default();
+                if let Some(args) = delegation.arguments() {
+                    self.slot_parameters(site, &env, slot, outer, Some(args));
+                } else {
+                    for (field, (_, ty)) in fields.iter().enumerate() {
+                        if let Some(ty) = ty
+                            && let Ok(field) = u16::try_from(field)
+                            && let Some(local) = self.alloc_slot(site, slot, OP_LOAD_PARAM)
+                        {
+                            self.emit_value(
+                                site,
+                                slot,
+                                "slot",
+                                load(*ty, OP_LOAD_PARAM, local, 0),
+                                Some(field),
+                            );
+                        }
+                    }
+                    self.record_slot_signature(site, slot, outer, fields, env.parent_axes);
+                }
+                self.body(site, &mut env, slot);
+                return;
             }
         }
         self.body(site, &mut env, node);

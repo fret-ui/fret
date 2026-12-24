@@ -253,53 +253,39 @@ impl<'a> Parser<'a> {
     fn node_export(&mut self) {
         let mark = self.mark();
         self.bump();
-        if self.eat_word("on") {
-            self.lines_before(K::LBrace);
-            if self.reject_export_wildcard() {
-                self.leaf_end();
-            } else {
-                self.args(K::LBrace, K::RBrace, true, |p| {
-                    p.node(K::ExportOn, |p| p.forwarded_name(false));
-                });
-                self.block_end();
-            }
-            self.finish(mark, K::ExportOnGroup);
+        let (item, group) = if self.eat_word("on") {
+            (K::ExportOn, K::ExportOnGroup)
         } else {
             self.expect_word("part");
-            self.lines_before(K::LBrace);
-            if self.kind() == K::LBrace {
-                self.args(K::LBrace, K::RBrace, true, |p| {
-                    p.node(K::ExportPart, |p| {
-                        p.forwarded_name(false);
-                        p.part_capabilities();
-                    });
-                });
-                self.block_end();
-                self.finish(mark, K::ExportPartGroup);
-            } else {
-                self.forwarded_name(true);
-                self.part_capabilities();
-                self.decl_suffixes();
-                self.leaf_end();
-                self.finish(mark, K::ExportPart);
-            }
+            (K::ExportPart, K::ExportPartGroup)
+        };
+        self.lines_before(K::LBrace);
+        if self.kind() == K::LBrace {
+            self.args(K::LBrace, K::RBrace, true, |p| {
+                p.node(item, |p| p.forwarded_item(item));
+            });
+            self.block_end();
+            self.finish(mark, group);
+        } else {
+            self.forwarded_item(item);
+            self.leaf_end();
+            self.finish(mark, item);
         }
     }
 
-    fn forwarded_name(&mut self, alias_required: bool) {
+    fn forwarded_item(&mut self, item: K) {
         if self.reject_export_wildcard() {
             return;
         }
         let name = self.key();
         self.no_leading_underscore(name);
-        let has_alias = if alias_required {
-            self.expect_cont(K::Eq)
-        } else {
-            self.eat_cont(K::Eq)
-        };
-        if has_alias && !self.reject_export_wildcard() {
+        if self.eat_cont(K::Eq) && !self.reject_export_wildcard() {
             self.key();
         }
+        if item == K::ExportPart {
+            self.part_capabilities();
+        }
+        self.decl_suffixes();
     }
 
     fn reject_export_wildcard(&mut self) -> bool {
@@ -335,21 +321,22 @@ impl<'a> Parser<'a> {
     fn fill_slot(&mut self) {
         self.bump();
         self.optional_slot_name();
-        if self.kind() == K::Arrow {
-            self.node(K::SlotDelegation, |p| {
-                p.bump();
-                p.expect_word("slot");
-                p.optional_slot_name();
-                p.finish_body();
-            });
-            return;
-        }
         if self.kind() == K::LParen {
             let mut style = ArgumentStyle::default();
             let mut binders = Binders::new();
             self.args(K::LParen, K::RParen, false, |p| {
                 p.node(K::FillArg, |p| p.fill_arg(&mut style, &mut binders));
             });
+        }
+        if self.kind() == K::Arrow {
+            self.node(K::SlotDelegation, |p| {
+                p.bump();
+                p.expect_word("slot");
+                p.optional_slot_name();
+                p.slot_args();
+                p.finish_body();
+            });
+            return;
         }
         self.finish_body();
     }
@@ -414,6 +401,12 @@ impl<'a> Parser<'a> {
     fn slot(&mut self) {
         self.bump();
         self.optional_slot_name();
+        self.slot_args();
+        self.decl_suffixes();
+        self.finish_body();
+    }
+
+    fn slot_args(&mut self) {
         if self.kind() == K::LParen {
             self.node(K::SlotArgs, |p| {
                 p.args(K::LParen, K::RParen, false, |p| {
@@ -421,8 +414,6 @@ impl<'a> Parser<'a> {
                 });
             });
         }
-        self.decl_suffixes();
-        self.finish_body();
     }
 
     fn slot_head_arg(&mut self) {

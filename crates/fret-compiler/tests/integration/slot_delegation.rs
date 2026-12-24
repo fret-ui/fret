@@ -134,3 +134,58 @@ export component Main(label: Secret<String>, flag: Bool) {
         assert!(unsupported.diagnostics.iter().any(|d| d.code == "E501"));
     }
 }
+
+#[test]
+fn explicit_delegation_binds_the_inner_field_and_exposes_the_target_signature() {
+    let source = r#"@fret(1)
+bus Table @deprecated(note: "Old") { extern count: Int }
+component Leaf() {
+    event edit()
+    event save()
+    row as export part trigger: Skin<Paint> {
+        text("Title") as export part caption: Skin<Paint>
+        slot body(value: 42) { text("fallback") }
+    }
+}
+export component Wrapper() {
+    Leaf() {
+        export on changed = edit
+        export on { save @deprecated(note: "Old") }
+        export part trigger
+        export part { label = caption @deprecated(note: "Old") }
+        fill body(value: v) => slot editor(value: v)
+    }
+}
+export component Main() {
+    Wrapper() {
+        on changed => {}
+        fill editor(value: item) { text(f"{item}") }
+    }
+}
+"#;
+    for source in [
+        source.to_owned(),
+        source
+            .replace("changed = edit", "edit")
+            .replace("on changed", "on edit"),
+        source
+            .replace("editor(value: v)", "editor(count: v + 1)")
+            .replace("editor(value: item)", "editor(count: item)"),
+    ] {
+        let output = compile(&source);
+        assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+        let slot = output.component_contracts["main.fret"]
+            .values()
+            .flat_map(|component| &component.slots)
+            .find(|slot| slot.name == "editor")
+            .unwrap();
+        assert_eq!(slot.fields[0].ty, "Int");
+        assert!(slot.has_fallback);
+    }
+    for bad in [
+        source.replace("body(value: v)", "body(unknown: v)"),
+        source.replace("editor(value: v)", "editor(value: missing)"),
+    ] {
+        assert!(compile(&bad).fretb.is_none());
+    }
+}

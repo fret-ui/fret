@@ -579,3 +579,112 @@ export component Wrapper() {
         "forwarding edit must be idempotent:\n{text}"
     );
 }
+
+#[test]
+fn bus_members_resolve_and_rename_only_within_their_owner() {
+    let source = r#"@fret(1)
+export(package) bus Table { extern value: Int; action clear() }
+export(package) bus Filter { extern value: Int; action clear() }
+component Local() { text(f"{Table::value} {Filter::value}") }
+"#;
+    let caller = r#"@fret(1)
+import "./buses.fret" as model
+import { Table as Rows, Filter } from "./buses.fret"
+component Main() {
+    col {
+        text(f"{model::Table::value} {Rows::value} {Filter::value} {model::Filter::value}")
+        slider(value <=> Rows::value)
+        row { on press => emit model::Table::clear() }
+        row { on press => emit Filter::clear() }
+    }
+}
+"#;
+    let buses = DocumentIndex::new("buses.fret", source);
+    let main = DocumentIndex::new(URI, caller);
+    let projections = [
+        Projection {
+            index: &buses,
+            imports: Default::default(),
+        },
+        Projection {
+            index: &main,
+            imports: [("./buses.fret".into(), "buses.fret".into())].into(),
+        },
+    ];
+    for index in [&buses, &main] {
+        assert!(index.parse().is_ok(), "{:?}", index.parse().diagnostics());
+    }
+    for (member, replacement, count) in [("value", "rows", 4), ("clear", "reset", 1)] {
+        let mut hits = 0;
+        for index in [&buses, &main] {
+            for reference in index
+                .references()
+                .iter()
+                .filter(|r| r.name == member && r.qualifier.is_some())
+            {
+                let (site, _) = index
+                    .resolve_reference(reference, |_, _| Some(&buses))
+                    .unwrap()
+                    .unwrap();
+                let filter = reference.qualifier.as_ref().unwrap().ends_with("Filter");
+                let expected = if filter {
+                    source.match_indices(member).nth(1).unwrap().0
+                } else {
+                    source.find(member).unwrap()
+                };
+                assert_eq!(site.index.uri(), buses.uri());
+                assert_eq!(site.symbol().span.bytes.start, expected);
+                hits += usize::from(!filter);
+            }
+        }
+        assert_eq!(hits, count);
+        let origin = caller.find(&format!("Table::{member}")).unwrap() + "Table::".len();
+        let edits = plan_rename(
+            &projections,
+            URI,
+            main.revision(),
+            main.position(origin).unwrap(),
+            replacement,
+        )
+        .unwrap();
+        assert_eq!(edits.len(), 2);
+        for doc in edits {
+            let original = if doc.document == URI { caller } else { source };
+            let updated = Source::new(&doc.document, original)
+                .apply(&doc.revision, &doc.edits)
+                .unwrap();
+            let mut expected = original
+                .replace(
+                    &format!("Table::{member}"),
+                    &format!("Table::{replacement}"),
+                )
+                .replace(&format!("Rows::{member}"), &format!("Rows::{replacement}"));
+            if doc.document != URI {
+                expected = expected.replacen(member, replacement, 1);
+            }
+            assert_eq!(updated.text(), expected);
+        }
+    }
+}
+
+#[test]
+fn explicit_delegation_keeps_inner_and_outer_field_renames_independent() {
+    let source = r#"@fret(1)
+component Leaf() { slot body(value: 1) }
+component Wrapper() { Leaf() { fill body(value: v) => slot editor(count: v) } }
+component Main() { Wrapper() { fill editor(count: item) { text(f"{item}") } } }
+"#;
+    let index = DocumentIndex::new(URI, source);
+    let projections = [Projection {
+        index: &index,
+        imports: Default::default(),
+    }];
+    for field in ["value", "count"] {
+        let position = index.position(source.rfind(field).unwrap()).unwrap();
+        let edits = plan_rename(&projections, URI, index.revision(), position, "amount").unwrap();
+        let updated = Source::new(URI, source)
+            .apply(index.revision(), &edits[0].edits)
+            .unwrap();
+        assert_eq!(updated.text(), source.replace(field, "amount"));
+    }
+}

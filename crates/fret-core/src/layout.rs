@@ -328,7 +328,8 @@ impl Display {
     pub const DEFAULT: Self = Self::Flex;
 }
 
-pub(crate) const DEFAULT_ROOT_FONT_SIZE: f32 = 16.0;
+/// Root font used before the first surface metrics are available.
+pub const DEFAULT_ROOT_FONT_SIZE: f32 = 16.0;
 
 /// Constraints for a presented root or a slot within an existing layout.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -2516,7 +2517,8 @@ impl UiTree {
         layout_surface_of(&self.layout.nodes, &self.layers, id)
     }
 
-    pub(crate) fn layout_view(&self, id: NodeId) -> Option<ViewportMetrics> {
+    /// Last layout metrics of the surface presenting this node.
+    pub fn layout_view(&self, id: NodeId) -> Option<ViewportMetrics> {
         self.presented_layout(id).viewport
     }
 

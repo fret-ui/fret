@@ -706,7 +706,7 @@ impl Choices {
                 .filter(|duration| !duration.is_zero())
                 .unwrap_or(Duration::from_millis(600));
             self.cancel_threshold = prop
-                .f32("cancel-threshold")
+                .pixels("cancel-threshold")
                 .filter(|value| *value >= 0.0)
                 .unwrap_or(12.0);
             self.decay_rate = prop

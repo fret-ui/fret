@@ -776,14 +776,30 @@ impl NativeProperty {
 }
 
 impl Checker<'_> {
-    // The v1 controller transport preserves rem. Keep the presenting surface's
-    // accessibility scale reactive even when the length comes from a parameter.
-    pub(super) fn emit_controller_scale(&mut self, site: Site, node: &SyntaxNode, value: &Expr) {
-        if base(value.ty) == TY_LENGTH_ID
-            && expr::scalar(value).is_none_or(|bits| expr::length_parts(bits).0 == LEN_TAG_REM)
-            && let Some(scale) = tokens::builtin_token(QueryRoot::View, ".text_a11y_scale")
-        {
-            self.emit_value(site, node, "__controller_font_scale", scale, None);
+    // Relative lengths retain their units across the controller boundary. Subscribe
+    // to their reference dimensions even when a parameter supplies the length.
+    pub(super) fn emit_controller_metrics(&mut self, site: Site, node: &SyntaxNode, value: &Expr) {
+        if base(value.ty) != TY_LENGTH_ID {
+            return;
+        }
+        let unit = expr::scalar(value).map(|bits| expr::length_parts(bits).0);
+        let both = matches!(unit, None | Some(LEN_TAG_VMIN | LEN_TAG_VMAX));
+        for (needed, name, token) in [
+            (
+                unit.is_none_or(|u| u == LEN_TAG_REM),
+                "__controller_font_scale",
+                ".text_a11y_scale",
+            ),
+            (both || unit == Some(LEN_TAG_VW), "__controller_width", ".w"),
+            (
+                both || unit == Some(LEN_TAG_VH),
+                "__controller_height",
+                ".h",
+            ),
+        ] {
+            if needed && let Some(metric) = tokens::builtin_token(QueryRoot::View, token) {
+                self.emit_value(site, node, name, metric, None);
+            }
         }
     }
 

@@ -285,6 +285,46 @@ fn inline_exit_paint_and_isolation_stay_pinned_when_the_parent_moves() {
 }
 
 #[test]
+fn nested_contrast_follows_lexical_moves_in_both_directions() {
+    let mut tree = UiTree::new();
+    let high = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mask = [4, 0, 0, 0];
+    let scope = tree
+        .mount_theme_scope(high, ThemeContextId(10), mask)
+        .unwrap();
+    assert!(tree.update_theme_selection(
+        scope,
+        ThemeContextId(10),
+        mask,
+        mask,
+        ThemeScopeDiff::default()
+    ));
+    let a = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let b = tree
+        .spawn_child(a, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let reader = tree
+        .spawn_child(b, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.mount_theme_scope(a, ThemeContextId(11), [0; 4])
+        .unwrap();
+    tree.mount_theme_scope(b, ThemeContextId(12), [0; 4])
+        .unwrap();
+    tree.watch_theme_contrast(reader, true);
+    assert!(!tree.theme_high_contrast(reader));
+    for parent in [Some(high), None] {
+        tree.clear_dirty();
+        assert!(tree.set_node_theme_parent(a, parent));
+        assert_eq!(tree.theme_high_contrast(reader), parent.is_some());
+        assert_eq!(
+            tree.drain_pseudo_dirty(|_| true).collect::<Vec<_>>(),
+            [reader]
+        );
+        assert!(tree.dirty_flags(reader).contains(DirtyFlags::LAYOUT));
+    }
+}
+
+#[test]
 fn scope_switch_prunes_combined_schema_masks_and_reuses_work_storage() {
     let mut tree = UiTree::new();
     let [first, second, local_a, local_b] = [10, 11, 12, 13].map(ThemeContextId);

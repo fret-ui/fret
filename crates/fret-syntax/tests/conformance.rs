@@ -1591,7 +1591,8 @@ fn components_places_slots_and_handlers_have_typed_roles() {
         "row { fill cell(item: x, y) }",
         "row { fill cell(item: true) }",
         "row { text(\"first\"); on press => emit save() }",
-        "row { export part title }",
+        "row { export part title = }",
+        "row { export on changed = }",
     ] {
         invalid(parse_body_item, source);
     }
@@ -1812,4 +1813,66 @@ fn component_depth_requires_a_literal_between_one_and_eight() {
         let source = format!("@fret(1)\nexport component App() @max_depth({args}) {{ row() }}");
         invalid(parse, &source);
     }
+}
+
+#[test]
+fn single_forwarding_and_delegated_slot_arguments_are_typed_nodes() {
+    let parsed = ok(
+        parse,
+        r#"@fret(1)
+bus Table
+    @deprecated(note: "Old") { extern value: Int }
+component Wrapper() { Child() {
+    export on edit
+    export on changed = edit
+    export part trigger
+    export on { save @deprecated(note: "Old") }
+    export part { caption @deprecated(note: "Old") }
+    fill body(value: v) => slot editor(value: v)
+} }
+"#,
+    );
+    let root = parsed.root();
+    assert_eq!(
+        root.descendants()
+            .filter(|n| n.kind() == fret_syntax::SyntaxKind::DeclSuffix)
+            .count(),
+        3
+    );
+    let body = root.descendants().find_map(ast::NodeBody::cast).unwrap();
+    let names = body
+        .exported_events()
+        .map(|event| {
+            event
+                .inner_event()
+                .unwrap()
+                .identifier()
+                .unwrap()
+                .text()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["edit", "edit", "save"]);
+    assert_eq!(
+        body.exported_parts()
+            .next()
+            .unwrap()
+            .inner_part()
+            .unwrap()
+            .identifier()
+            .unwrap()
+            .text(),
+        "trigger"
+    );
+    let fill = root.descendants().find_map(ast::FillSlot::cast).unwrap();
+    assert_eq!(fill.arguments().count(), 1);
+    assert_eq!(
+        fill.delegation()
+            .unwrap()
+            .arguments()
+            .unwrap()
+            .arguments()
+            .count(),
+        1
+    );
 }

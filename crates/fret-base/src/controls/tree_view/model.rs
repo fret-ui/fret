@@ -17,10 +17,9 @@ use crate::{
 
 use super::*;
 
-pub(super) fn row_height(value: Option<&UiValue>) -> f32 {
-    value
-        .and_then(crate::controls::props::length_px_or_scalar)
-        .map(|value| value as f32)
+pub(super) fn row_height(pixels: Option<f64>) -> f32 {
+    pixels
+        .map(|px| px as f32)
         .filter(|height| height.is_finite() && *height > 0.0)
         .unwrap_or(24.0)
 }

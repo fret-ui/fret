@@ -356,15 +356,14 @@ fn slot_display_type(source: Source<'_>, component: &ast::Component, expr: Expr)
 fn slot_from_decl(
     source: Source<'_>,
     component: &ast::Component,
-    declaration: &ast::Slot,
+    declaration: &SyntaxNode,
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) -> Slot {
     let mut config = SlotConfig::default();
     let mut params = Vec::new();
     let mut display_types = Vec::new();
     let mut keys = BTreeSet::new();
-    for arg in declaration
-        .arguments()
+    for arg in ast::child::<ast::SlotArgs>(declaration)
         .into_iter()
         .flat_map(|args| args.arguments().collect::<Vec<_>>())
     {
@@ -407,20 +406,15 @@ fn slot_from_decl(
         }
     }
     let exact = config.anchor || config.handle.is_some() || config.part.is_some();
-    let has_fallback = declaration.body().is_some();
+    let has_fallback = ast::child::<ast::Body>(declaration).is_some();
     let parts = config
         .part
         .iter()
-        .map(|part| {
-            (
-                declaration.syntax().range().start,
-                BTreeSet::from([part.clone()]),
-            )
-        })
+        .map(|part| (declaration.range().start, BTreeSet::from([part.clone()])))
         .collect();
     Slot {
-        name: key(declaration.key()).unwrap_or_default(),
-        shadowed_by: vec![slot_ancestors(declaration.syntax())],
+        name: slot_name(declaration),
+        shadowed_by: vec![slot_ancestors(declaration)],
         config,
         params,
         display_types,
@@ -574,10 +568,22 @@ pub(super) fn collect_slots(
     if let Some(slot) = ast::Slot::cast(node.clone()) {
         slots.insert(
             key(slot.key()).unwrap_or_default(),
-            slot_from_decl(source, component, &slot, diagnostics),
+            slot_from_decl(source, component, node, diagnostics),
         );
     } else if let Some(delegation) = ast::SlotDelegation::cast(node.clone()) {
-        if let Some(slot) = slot_from_delegation(source, components, &delegation) {
+        if let Some(mut slot) = slot_from_delegation(source, components, &delegation) {
+            if delegation.arguments().is_some() {
+                let explicit = slot_from_decl(source, component, node, diagnostics);
+                slot.params = explicit.params;
+                slot.display_types = explicit.display_types;
+                slot.config.anchor |= explicit.config.anchor;
+                slot.config.handle = explicit.config.handle;
+                slot.config.part = explicit.config.part;
+                slot.exact |= explicit.exact;
+                for (site, parts) in explicit.parts {
+                    slot.parts.entry(site).or_default().extend(parts);
+                }
+            }
             slots.insert(slot.name.clone(), slot);
         } else if let Some((_, call)) = delegated_call(&delegation)
             && source.component(&call).is_none()
@@ -972,7 +978,6 @@ pub(super) fn check_fills(
             );
         }
         if let Some(explicit) = &fill.explicit
-            && explicit.delegation().is_none()
             && validate_fill_params(
                 flow.source,
                 callee_site,
