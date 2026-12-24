@@ -128,7 +128,11 @@ views!(
     NodeBody,
     OverridePart,
     ExportPart,
+    ExportPartGroup,
+    ExportOnGroup,
+    ExportOn,
     FillSlot,
+    SlotDelegation,
     FillArg,
     CommandContext,
     ContextEntry,
@@ -298,6 +302,8 @@ impl AstNode for Item {
                 | K::WhenBlock
                 | K::OverridePart
                 | K::ExportPart
+                | K::ExportPartGroup
+                | K::ExportOnGroup
                 | K::FillSlot
                 | K::CommandContext
                 | K::SetOp
@@ -646,6 +652,22 @@ impl Node {
     }
 }
 iterators!(NodeBody, items -> Item);
+impl NodeBody {
+    pub fn exported_parts(&self) -> impl Iterator<Item = ExportPart> {
+        self.syntax().children().flat_map(|node| {
+            if node.kind() == K::ExportPartGroup {
+                node.children().filter_map(ExportPart::cast).collect()
+            } else {
+                ExportPart::cast(node).into_iter().collect::<Vec<_>>()
+            }
+        })
+    }
+
+    pub fn exported_events(&self) -> impl Iterator<Item = ExportOn> {
+        children::<ExportOnGroup>(self.syntax())
+            .flat_map(|group| group.events().collect::<Vec<_>>())
+    }
+}
 impl Ref {
     pub fn name(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident)
@@ -701,10 +723,29 @@ accessors!(OverridePart, name -> SurfaceKey, body -> SkinLeafBody);
 accessors!(ExportPart, name -> SurfaceKey, capabilities -> TypeArgs);
 impl ExportPart {
     pub fn inner_part(&self) -> Option<SurfaceKey> {
-        children(self.syntax()).nth(1)
+        children(self.syntax()).nth(1).or_else(|| {
+            (self.syntax().parent()?.kind() == K::ExportPartGroup)
+                .then(|| self.name())
+                .flatten()
+        })
     }
 }
-accessors!(FillSlot, name -> SurfaceKey, body -> Body);
+iterators!(ExportPartGroup, parts -> ExportPart);
+iterators!(ExportOnGroup, events -> ExportOn);
+accessors!(ExportOn, name -> SurfaceKey);
+impl ExportOn {
+    pub fn inner_event(&self) -> Option<SurfaceKey> {
+        children(self.syntax()).nth(1).or_else(|| self.name())
+    }
+}
+accessors!(FillSlot, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
+accessors!(SlotDelegation, name -> SurfaceKey, body -> Body);
+impl SlotDelegation {
+    pub fn outer_name(&self) -> Option<SurfaceKey> {
+        self.name()
+            .or_else(|| FillSlot::cast(self.syntax().parent()?.clone())?.name())
+    }
+}
 iterators!(FillSlot, arguments -> FillArg);
 accessors!(FillArg, key -> SurfaceKey, binder -> LocalBind);
 impl FillArg {

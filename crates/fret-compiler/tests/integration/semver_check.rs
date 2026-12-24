@@ -118,6 +118,42 @@ fn assert_diagnostic(
 }
 
 #[test]
+fn forwarded_entry_event_is_part_of_the_app_abi() {
+    let source = r#"@fret(1)
+component Child() {
+    event edit(value: Int)
+    row
+}
+export component Main() { Child() { export on { edited = edit } } }
+"#;
+    let previous = compile_app(source);
+    for (current, reason) in [
+        (
+            source.replace("edited = edit", "renamed = edit"),
+            "was removed or renamed",
+        ),
+        (
+            source.replace("value: Int", "value: String"),
+            "changed its payload signature",
+        ),
+        (
+            source.replace(" { export on { edited = edit } }", ""),
+            "was removed or renamed",
+        ),
+    ] {
+        let diagnostics = diff(&previous, &compile_app(&current));
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "app_breaking_entry_event_changed"
+                    && diagnostic.severity == Severity::Error
+                    && diagnostic.message.contains(reason)
+            }),
+            "{diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
 fn presentation_changes_preserve_the_host_schema() {
     let old = compile_app(SOURCE);
     for (from, to) in [
@@ -438,13 +474,26 @@ fn entry_port_signatures_are_bound_to_the_host_schema() {
             old.snapshot.host_schema_hash, new.snapshot.host_schema_hash,
             "{from}"
         );
-        assert_diagnostic(
-            &old,
-            &new,
-            "host_schema_hash_changed",
-            Severity::Warning,
-            "FFI",
+        let diagnostics = diff(&old, &new);
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == "host_schema_hash_changed"
+                    && diagnostic.severity == Severity::Warning
+                    && diagnostic.message.contains("FFI")
+            }),
+            "{diagnostics:#?}"
         );
+        assert_eq!(
+            diagnostics.len(),
+            if from.starts_with("event ") { 2 } else { 1 }
+        );
+        if from.starts_with("event ") {
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == "app_breaking_entry_event_changed")
+            );
+        }
     }
 }
 

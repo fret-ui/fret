@@ -92,9 +92,13 @@ impl Fill {
     }
 
     pub(super) fn relay(&self) -> bool {
-        self.explicit
-            .as_ref()
-            .is_some_and(|fill| fill.arguments().any(|arg| arg.is_relay()))
+        self.explicit.as_ref().is_some_and(|fill| {
+            fill.delegation().is_some() || fill.arguments().any(|arg| arg.is_relay())
+        })
+    }
+
+    pub(super) fn delegation(&self) -> Option<ast::SlotDelegation> {
+        self.explicit.as_ref()?.delegation()
     }
 }
 
@@ -108,11 +112,15 @@ pub(super) fn fills(node: &ast::Node) -> Vec<Fill> {
     for item in body.items() {
         has_items = true;
         if let Some(explicit) = ast::FillSlot::cast(item.syntax().clone()) {
-            let nodes = explicit
-                .body()
-                .into_iter()
-                .flat_map(|body| body.syntax().children().collect::<Vec<_>>())
-                .collect();
+            let nodes = if let Some(delegation) = explicit.delegation() {
+                vec![delegation.syntax().clone()]
+            } else {
+                explicit
+                    .body()
+                    .into_iter()
+                    .flat_map(|body| body.syntax().children().collect::<Vec<_>>())
+                    .collect()
+            };
             fills.push(Fill {
                 name: key(explicit.name()).unwrap_or_default(),
                 explicit: Some(explicit),
@@ -156,16 +164,43 @@ impl Flow<'_, '_> {
                 .unwrap_or(Cardinality::ZERO),
             K::Body | K::NodeBody | K::ComponentBody => self.items(node.children()),
             K::ForNode => Cardinality::ANY,
-            K::Slot => ast::Slot::cast(node.clone()).map_or(Cardinality::ANY, |slot| {
-                let name = key(slot.key()).unwrap_or_default();
+            K::Slot | K::SlotDelegation => {
+                let name = slot_name(node);
                 if self.slots.get(&name).is_some_and(|contract| contract.exact) {
                     Cardinality::ONE
                 } else {
                     Cardinality::ANY
                 }
-            }),
+            }
             _ => Cardinality::ZERO,
         }
+    }
+
+    pub(super) fn inherited_fallback(&self, slot: &ast::SlotDelegation) -> Cardinality {
+        delegated_target(self.source, self.components, slot)
+            .map_or(Cardinality::ZERO, |(target, _)| target.fallback)
+    }
+
+    pub(super) fn root_slot(&self, node: &SyntaxNode) -> Option<String> {
+        let mut items = node.children().filter(flow_item);
+        let root = items.next().filter(|_| items.next().is_none())?;
+        if root.kind() == K::Slot {
+            return Some(slot_name(&root));
+        }
+        let call = ast::Node::cast(root)?;
+        if has_directive(&call, BuiltinDirective::Portal) {
+            return None;
+        }
+        let inner = self
+            .components
+            .get(&self.source.component(&call)?)?
+            .root_slot
+            .as_ref()?;
+        let delegation = fills(&call)
+            .into_iter()
+            .find(|fill| &fill.name == inner)?
+            .delegation()?;
+        Some(slot_name(delegation.syntax()))
     }
 
     fn node(&self, node: &ast::Node) -> Cardinality {
@@ -201,6 +236,20 @@ impl Flow<'_, '_> {
 
 fn slot_label(name: &str) -> &str {
     if name.is_empty() { "(default)" } else { name }
+}
+
+pub(super) fn slot_name(node: &SyntaxNode) -> String {
+    key(ast::Slot::cast(node.clone())
+        .and_then(|slot| slot.key())
+        .or_else(|| ast::SlotDelegation::cast(node.clone()).and_then(|slot| slot.outer_name())))
+    .unwrap_or_default()
+}
+
+fn slot_ancestors(node: &SyntaxNode) -> BTreeSet<String> {
+    std::iter::successors(node.parent(), |parent| parent.parent())
+        .filter(|node| matches!(node.kind(), K::Slot | K::SlotDelegation))
+        .map(slot_name)
+        .collect()
 }
 
 // This check compares known storage types. Nominal and expression checking
@@ -369,14 +418,9 @@ fn slot_from_decl(
             )
         })
         .collect();
-    let ancestors: BTreeSet<String> =
-        std::iter::successors(declaration.syntax().parent(), |node| node.parent())
-            .filter_map(|node| ast::Slot::cast(node.clone()))
-            .map(|outer| key(outer.key()).unwrap_or_default())
-            .collect();
     Slot {
         name: key(declaration.key()).unwrap_or_default(),
-        shadowed_by: vec![ancestors],
+        shadowed_by: vec![slot_ancestors(declaration.syntax())],
         config,
         params,
         display_types,
@@ -388,6 +432,73 @@ fn slot_from_decl(
         part_caps: CapRequest::default(),
         fallback: Cardinality::ZERO,
     }
+}
+
+fn delegated_call(slot: &ast::SlotDelegation) -> Option<(ast::FillSlot, ast::Node)> {
+    let fill = ast::FillSlot::cast(slot.syntax().parent()?.clone())?;
+    let body = fill.syntax().parent()?;
+    let call = ast::Node::cast(body.parent()?.clone())?;
+    Some((fill, call))
+}
+
+fn delegated_target<'a>(
+    source: Source<'_>,
+    components: &'a Components,
+    slot: &ast::SlotDelegation,
+) -> Option<(&'a Slot, ast::Node)> {
+    let (fill, call) = delegated_call(slot)?;
+    let target = components
+        .get(&source.component(&call)?)?
+        .slots
+        .get(&key(fill.name()).unwrap_or_default())?;
+    Some((target, call))
+}
+
+fn slot_from_delegation(
+    source: Source<'_>,
+    components: &Components,
+    slot: &ast::SlotDelegation,
+) -> Option<Slot> {
+    let (target, call) = delegated_target(source, components, slot)?;
+    let mut contract = target.clone();
+    contract.name = slot_name(slot.syntax());
+    contract.config.handle = None;
+    contract.config.part = None;
+    let aliases: BTreeMap<_, _> = call
+        .body()
+        .filter(|_| target.shadowed_by.iter().any(|branch| !branch.is_empty()))
+        .into_iter()
+        .flat_map(|body| body.syntax().children().collect::<Vec<_>>())
+        .filter_map(ast::FillSlot::cast)
+        .filter_map(|fill| {
+            Some((
+                key(fill.name()).unwrap_or_default(),
+                slot_name(fill.delegation()?.syntax()),
+            ))
+        })
+        .collect();
+    let ancestors = slot_ancestors(slot.syntax());
+    contract.shadowed_by = target
+        .shadowed_by
+        .iter()
+        .map(|branch| {
+            ancestors
+                .iter()
+                .cloned()
+                .chain(branch.iter().filter_map(|name| aliases.get(name).cloned()))
+                .collect()
+        })
+        .collect();
+    if slot.body().is_some() {
+        contract.can_omit = true;
+        contract.has_fallback = true;
+    }
+    let parts: BTreeSet<_> = target.parts.values().flatten().cloned().collect();
+    contract.parts.clear();
+    if !parts.is_empty() {
+        contract.parts.insert(slot.syntax().range().start, parts);
+    }
+    Some(contract)
 }
 
 fn merge_slots(
@@ -402,6 +513,7 @@ fn merge_slots(
         if let Some(known) = slots.get_mut(&name) {
             let compatible =
                 known.config == incoming.config
+                    && known.exact == incoming.exact
                     && known.params.len() == incoming.params.len()
                     && known.params.iter().zip(&incoming.params).all(
                         |((left, lhs), (right, rhs))| {
@@ -443,6 +555,7 @@ fn merge_slots(
             known.can_omit &= incoming.can_omit;
             known.has_fallback |= incoming.has_fallback;
             known.parts.append(&mut incoming.parts);
+            known.part_caps.extend(&incoming.part_caps);
         } else {
             slots.insert(name, incoming);
         }
@@ -451,6 +564,7 @@ fn merge_slots(
 
 pub(super) fn collect_slots(
     source: Source<'_>,
+    components: &Components,
     component: &ast::Component,
     node: &SyntaxNode,
     diagnostics: &mut Vec<CompilerDiagnostic>,
@@ -462,18 +576,35 @@ pub(super) fn collect_slots(
             key(slot.key()).unwrap_or_default(),
             slot_from_decl(source, component, &slot, diagnostics),
         );
+    } else if let Some(delegation) = ast::SlotDelegation::cast(node.clone()) {
+        if let Some(slot) = slot_from_delegation(source, components, &delegation) {
+            slots.insert(slot.name.clone(), slot);
+        } else if let Some((_, call)) = delegated_call(&delegation)
+            && source.component(&call).is_none()
+        {
+            source.error(
+                diagnostics,
+                "E410",
+                node,
+                "slot delegation requires a child component call",
+            );
+        }
     }
     let children: Vec<_> = if alternatives {
         branches(node).flatten().collect()
     } else {
         node.children()
             .filter(|child| {
-                flow_item(child) || matches!(child.kind(), K::Body | K::NodeBody | K::FillSlot)
+                flow_item(child)
+                    || matches!(
+                        child.kind(),
+                        K::Body | K::NodeBody | K::FillSlot | K::SlotDelegation
+                    )
             })
             .collect()
     };
     for child in children {
-        let other = collect_slots(source, component, &child, diagnostics);
+        let other = collect_slots(source, components, component, &child, diagnostics);
         merge_slots(source, &child, &mut slots, other, alternatives, diagnostics);
     }
     if node.kind() == K::ForNode {
@@ -741,7 +872,10 @@ pub(super) fn check_fills(
     let fills = fills(node);
     let targets: BTreeSet<_> = fills
         .iter()
-        .filter(|fill| !fill.relay() && (fill.explicit.is_some() || !fill.nodes.is_empty()))
+        .filter(|fill| {
+            (!fill.relay() && (fill.explicit.is_some() || !fill.nodes.is_empty()))
+                || fill.delegation().is_some_and(|slot| slot.body().is_some())
+        })
         .map(|fill| fill.name.as_str())
         .collect();
     for fill in &fills {
@@ -838,6 +972,7 @@ pub(super) fn check_fills(
             );
         }
         if let Some(explicit) = &fill.explicit
+            && explicit.delegation().is_none()
             && validate_fill_params(
                 flow.source,
                 callee_site,
@@ -953,23 +1088,26 @@ pub(super) fn repeated_fills(
                 {
                     scopes.push(span);
                 }
-                if fill.relay() || destination.repeated {
-                    for upstream in fill
-                        .nodes
-                        .iter()
-                        .flat_map(SyntaxNode::descendants)
-                        .filter_map(ast::Slot::cast)
+                let legacy_relay = fill.relay() && fill.delegation().is_none();
+                if legacy_relay || destination.repeated {
+                    for upstream in
+                        fill.nodes
+                            .iter()
+                            .flat_map(SyntaxNode::descendants)
+                            .filter(|node| {
+                                node.kind() == K::Slot
+                                    || destination.repeated && node.kind() == K::SlotDelegation
+                            })
                     {
-                        if let Some(slot) = slots.get_mut(&key(upstream.key()).unwrap_or_default())
-                        {
+                        if let Some(slot) = slots.get_mut(&slot_name(&upstream)) {
                             slot.repeated |= destination.repeated;
-                            if fill.relay() {
+                            if legacy_relay && upstream.kind() == K::Slot {
                                 slot.exact |= destination.exact;
                                 slot.config.anchor |= destination.config.anchor;
                                 slot.part_caps.extend(&destination.part_caps);
                                 if !destination.parts.is_empty() {
                                     slot.parts
-                                        .entry(upstream.syntax().range().start)
+                                        .entry(upstream.range().start)
                                         .or_default()
                                         .extend(destination.parts.values().flatten().cloned());
                                 }

@@ -19,6 +19,7 @@ use crate::{
         builtin_property_docs, directive_argument_docs, directive_docs, directive_keywords,
         directive_signature, query_field_docs, source_key,
     },
+    project_docs::payload_signature,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,10 +160,13 @@ impl DocumentIndex {
                         push_key(key, D::Property, owner, context);
                     }
                 }
-                K::On => {
-                    if let (Some(event), Some(owner)) =
-                        (child(&node, K::EventKey), parent_tag(&node))
-                    {
+                K::On | K::ExportOn => {
+                    let event = if let Some(forward) = ast::ExportOn::cast(node.clone()) {
+                        forward.inner_event().map(|key| key.syntax().clone())
+                    } else {
+                        child(&node, K::EventKey)
+                    };
+                    if let (Some(event), Some(owner)) = (event, parent_tag(&node)) {
                         push_key(event, D::Event, owner, context);
                     }
                 }
@@ -1088,6 +1092,45 @@ pub fn complete(
             )
         });
     let context = nearest_context(index, offset);
+    if let Some((kind, owner)) = context
+        .as_ref()
+        .and_then(|node| grouped_forwarding_at(node, offset))
+    {
+        if let Some(component) = index
+            .symbols()
+            .iter()
+            .find(|symbol| symbol.kind == SymbolKind::Template && symbol.name == owner)
+        {
+            result.extend(
+                index
+                    .symbols()
+                    .iter()
+                    .filter(|symbol| {
+                        symbol.kind == kind && symbol.scope == component.declaration.bytes
+                    })
+                    .map(|symbol| Completion {
+                        label: symbol.name.clone(),
+                        kind: C::Symbol(kind),
+                        detail: symbol_detail(symbol),
+                    }),
+            );
+        } else if let Ok(Some(tag)) = scope.resolve(catalog, &owner) {
+            let site = if kind == SymbolKind::Event {
+                D::Event
+            } else {
+                D::PublicPart
+            };
+            complete_tag_members(&mut result, tag, Some(site));
+        }
+        let prefix = index.source()[..offset]
+            .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .next()
+            .unwrap_or_default();
+        result.retain(|candidate| candidate.label.starts_with(prefix));
+        result.sort_unstable_by(|first, second| first.label.cmp(&second.label));
+        result.dedup_by(|first, second| first.label == second.label);
+        return result;
+    }
     let owner = site
         .map(|site| site.owner.clone())
         .filter(|owner| !owner.is_empty())
@@ -1318,14 +1361,14 @@ pub fn hover_projection(
 ) -> Option<Hover> {
     let index = projection.index;
     let offset = index.byte_offset(position)?;
+    let imported = |from: &DocumentIndex, path: &str| {
+        super::projection::imported_document(projection, documents, from, path)
+    };
     if let Some(hover) = index.authoring_hover(offset) {
         return Some(hover);
     }
-    if let Some(symbol) = index
-        .symbols
-        .iter()
-        .find(|symbol| hits(symbol.span.bytes, offset))
-    {
+    if let Some(site) = index.declaration_at(offset) {
+        let symbol = site.symbol();
         if symbol.kind == SymbolKind::SelectiveAlias
             && let Some(item) = index.imported_item(symbol.span.bytes, |from, path| {
                 super::projection::imported_document(projection, documents, from, path)
@@ -1343,7 +1386,7 @@ pub fn hover_projection(
                     .err()
                     .map_or_else(|| symbol_detail(symbol), |error| error.message)
             } else {
-                symbol_detail(symbol)
+                projected_symbol_detail(site, imported)
             },
         });
     }
@@ -1384,16 +1427,35 @@ pub fn hover_projection(
         .iter()
         .filter(|reference| hits(reference.span.bytes, offset))
     {
-        if let Ok(Some((site, _))) = index.resolve_reference(reference, |from, path| {
-            super::projection::imported_document(projection, documents, from, path)
-        }) {
+        if let Ok(Some((site, _))) = index.resolve_reference(reference, imported) {
             return Some(Hover {
                 span: reference.span,
-                contents: symbol_detail(site.symbol()),
+                contents: projected_symbol_detail(site, imported),
             });
         }
     }
     None
+}
+
+fn projected_symbol_detail<'a>(
+    site: SymbolSite<'a>,
+    imported: impl Fn(&DocumentIndex, &str) -> Option<&'a DocumentIndex>,
+) -> String {
+    let symbol = site.symbol();
+    let mut detail = symbol_detail(symbol);
+    if symbol.kind == SymbolKind::Event
+        && let Some((origin, event)) = site.event_source(&imported)
+        && (origin.index.uri(), origin.id) != (site.index.uri(), site.id)
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            detail,
+            "\n\nForwards event {}({})",
+            origin.symbol().name,
+            payload_signature(event.payload())
+        );
+    }
+    detail
 }
 
 fn symbol_detail(symbol: &Symbol) -> String {
@@ -2225,10 +2287,14 @@ fn forwarding_edit<'a>(
                 .map(|p| p.syntax().text().trim().to_owned()),
         );
     }
-    for part in call
+    let groups = call
         .items()
-        .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()))
-    {
+        .filter_map(|item| ast::ExportPartGroup::cast(item.syntax().clone()));
+    let grouped = groups.flat_map(|group| group.parts().collect::<Vec<_>>());
+    let singles = call
+        .items()
+        .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()));
+    for part in singles.chain(grouped) {
         already_forwarded_inner.extend(
             part.inner_part()
                 .map(|p| p.syntax().text().trim().to_owned()),

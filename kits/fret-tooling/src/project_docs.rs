@@ -608,9 +608,44 @@ pub(crate) fn key_text(key: ast::SurfaceKey) -> String {
 
 pub(crate) fn component_slots(node: &SyntaxNode) -> BTreeSet<String> {
     node.descendants()
-        .filter_map(ast::Slot::cast)
-        .map(|slot| slot.key().map_or_else(String::new, key_text))
+        .filter_map(|node| {
+            let key = match node.kind() {
+                K::Slot => ast::Slot::cast(node)?.key(),
+                K::SlotDelegation => ast::SlotDelegation::cast(node)?.outer_name(),
+                _ => return None,
+            };
+            Some(key.map_or_else(String::new, key_text))
+        })
         .collect()
+}
+
+pub(crate) fn forwarded_event(
+    mut file: u32,
+    mut forward: ast::ExportOn,
+    resolve: impl Fn(u32, &str) -> Option<(u32, SyntaxNode)>,
+) -> Option<ast::Event> {
+    let mut visited = BTreeSet::new();
+    while visited.insert((file, forward.syntax().range().start)) {
+        let inner = key_text(forward.inner_event()?);
+        let call = std::iter::successors(forward.syntax().parent(), |node| node.parent())
+            .find(|node| node.kind() == K::Node)?;
+        let (origin, component) = resolve(file, &name(ast::child(call)?))?;
+        file = origin;
+        let component = ast::Component::cast(component)?;
+        if let Some(event) = component
+            .items()
+            .filter_map(|item| ast::Event::cast(item.syntax().clone()))
+            .find(|event| event.name().is_some_and(|key| name(key) == inner))
+        {
+            return Some(event);
+        }
+        forward = component
+            .syntax()
+            .descendants()
+            .filter_map(ast::ExportOn::cast)
+            .find(|event| event.name().is_some_and(|key| key_text(key) == inner))?;
+    }
+    None
 }
 
 pub(crate) fn payload_signature(payload: Option<ast::PayloadDecl>) -> String {

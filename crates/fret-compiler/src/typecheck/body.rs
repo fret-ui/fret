@@ -10,6 +10,7 @@ use crate::{Blake3Hasher, ParameterDirection};
 
 mod contexts;
 mod directives;
+mod event_forward;
 mod flow;
 mod handlers;
 mod materials;
@@ -1015,7 +1016,9 @@ impl Checker<'_> {
                     }
                 }
             }
+            self.begin_event_forwards(site, &body);
             self.body(site, &mut env, body.syntax());
+            self.finish_event_forwards(site, &body, interface.as_mut(), host_entry);
         }
         if let Some(interface) = interface {
             self.interface_parameters.insert(declaration, interface);
@@ -2014,27 +2017,7 @@ impl Checker<'_> {
                     self.emit_value(site, arg.syntax(), "slot", value, field);
                 }
             }
-            let key = (site.owner, slot_name);
-            let (w, h) = env.parent_axes;
-            if let Some(previous) = self.slots.get_mut(&key) {
-                previous.axes = (previous.axes.0.min(w), previous.axes.1.min(h));
-                if previous.fields != parameters {
-                    self.error(
-                        site,
-                        slot.syntax(),
-                        "E410",
-                        "same-name slot branches must use identical parameter types",
-                    );
-                }
-            } else {
-                self.slots.insert(
-                    key,
-                    SlotSignature {
-                        fields: parameters,
-                        axes: (w, h),
-                    },
-                );
-            }
+            self.record_slot_signature(site, node, slot_name, parameters, env.parent_axes);
         }
         if let Some(fill) = ast::FillSlot::cast(node.clone())
             && let Some((component, parent)) = env.attached_component
@@ -2046,6 +2029,30 @@ impl Checker<'_> {
                 .get(&(component, name.clone()))
                 .map(|slot| slot.fields.clone())
                 .unwrap_or_default();
+            if let Some(delegation) = fill.delegation() {
+                let slot = delegation.syntax();
+                let outer = delegation
+                    .outer_name()
+                    .map(|name| key(&name))
+                    .unwrap_or_default();
+                for (field, (_, ty)) in fields.iter().enumerate() {
+                    if let Some(ty) = ty
+                        && let Ok(field) = u16::try_from(field)
+                        && let Some(local) = self.alloc_slot(site, slot, OP_LOAD_PARAM)
+                    {
+                        self.emit_value(
+                            site,
+                            slot,
+                            "slot",
+                            load(*ty, OP_LOAD_PARAM, local, 0),
+                            Some(field),
+                        );
+                    }
+                }
+                self.record_slot_signature(site, slot, outer, fields, env.parent_axes);
+                self.body(site, &mut env, slot);
+                return;
+            }
             let signature = |types: &super::types::Types| {
                 let params = fields
                     .iter()
@@ -2097,6 +2104,36 @@ impl Checker<'_> {
             }
         }
         self.body(site, &mut env, node);
+    }
+
+    fn record_slot_signature(
+        &mut self,
+        site: Site,
+        node: &SyntaxNode,
+        name: String,
+        fields: Vec<(Option<String>, Option<Ty>)>,
+        (w, h): Axes,
+    ) {
+        let key = (site.owner, name);
+        if let Some(previous) = self.slots.get_mut(&key) {
+            previous.axes = (previous.axes.0.min(w), previous.axes.1.min(h));
+            if previous.fields != fields {
+                self.error(
+                    site,
+                    node,
+                    "E410",
+                    "same-name slot branches must use identical parameter types",
+                );
+            }
+        } else {
+            self.slots.insert(
+                key,
+                SlotSignature {
+                    fields,
+                    axes: (w, h),
+                },
+            );
+        }
     }
 
     fn slot_parent_axes(&self, owner: u16, name: String, (parent_w, parent_h): Axes) -> Axes {

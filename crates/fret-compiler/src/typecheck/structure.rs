@@ -1072,10 +1072,7 @@ impl ComponentCheck<'_, '_> {
                 self.record_part(part.syntax(), exported, name, caps);
             }
         }
-        for part in node
-            .items()
-            .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()))
-        {
+        for part in node.body().iter().flat_map(ast::NodeBody::exported_parts) {
             let (Some(name), Some(inner)) = (key(part.name()), key(part.inner_part())) else {
                 continue;
             };
@@ -1364,7 +1361,13 @@ impl ComponentCheck<'_, '_> {
         }
         .block(body.syntax(), []);
 
-        let mut slots = collect_slots(self.source, component, body.syntax(), self.diagnostics);
+        let mut slots = collect_slots(
+            self.source,
+            self.components,
+            component,
+            body.syntax(),
+            self.diagnostics,
+        );
         let repeated = repeated_fills(self.source, self.components, component, &mut slots);
         check_handles(
             self.source,
@@ -1374,15 +1377,19 @@ impl ComponentCheck<'_, '_> {
             self.diagnostics,
         );
         repeated_regions.extend(repeated);
-        for declaration in body.syntax().descendants().filter_map(ast::Slot::cast) {
-            let id = key(declaration.key()).unwrap_or_default();
+        for declaration in body
+            .syntax()
+            .descendants()
+            .filter(|node| matches!(node.kind(), K::Slot | K::SlotDelegation))
+        {
+            let id = slots::slot_name(&declaration);
             if let Some(slot) = slots.get_mut(&id)
-                && let Some(parts) = slot.parts.get(&declaration.syntax().range().start)
+                && let Some(parts) = slot.parts.get(&declaration.range().start)
             {
                 for part in parts {
                     slot.part_caps.extend(&ancestor_part_caps(
                         self.source,
-                        declaration.syntax(),
+                        &declaration,
                         part,
                         self.skins,
                         self.diagnostics,
@@ -1397,12 +1404,24 @@ impl ComponentCheck<'_, '_> {
         };
         let owner_site = self.source.at(component.syntax());
         let mut fallbacks = BTreeMap::<String, Cardinality>::new();
-        for declaration in body.syntax().descendants().filter_map(ast::Slot::cast) {
-            let name = key(declaration.key()).unwrap_or_default();
-            let count = declaration
-                .body()
-                .map_or(Cardinality::ZERO, |body| flow.one(body.syntax()));
-            if let Some(fallback) = declaration.body()
+        for declaration in body
+            .syntax()
+            .descendants()
+            .filter(|node| matches!(node.kind(), K::Slot | K::SlotDelegation))
+        {
+            let name = slots::slot_name(&declaration);
+            let delegated = ast::SlotDelegation::cast(declaration.clone());
+            let fallback = ast::Slot::cast(declaration)
+                .and_then(|slot| slot.body())
+                .or_else(|| delegated.as_ref().and_then(ast::SlotDelegation::body));
+            let count = if let Some(fallback) = &fallback {
+                flow.one(fallback.syntax())
+            } else {
+                delegated
+                    .as_ref()
+                    .map_or(Cardinality::ZERO, |slot| flow.inherited_fallback(slot))
+            };
+            if let Some(fallback) = fallback
                 && let Some(slot) = slots.get(&name)
             {
                 check_slot_root(
@@ -1442,12 +1461,7 @@ impl ComponentCheck<'_, '_> {
         let root_lacks_portal_host = verified_root
             .as_ref()
             .is_some_and(|root| lacks_portal_host(root, root_callee, self.components));
-        let mut flow_items = body.syntax().children().filter(flow_item);
-        let root_slot = flow_items
-            .next()
-            .and_then(ast::Slot::cast)
-            .filter(|_| flow_items.next().is_none())
-            .map(|slot| key(slot.key()).unwrap_or_default());
+        let root_slot = flow.root_slot(body.syntax());
         let mut parts = BTreeMap::new();
         for node in body.syntax().descendants().filter_map(ast::Node::cast) {
             if node.name().map(name).as_deref() == Some("frame")

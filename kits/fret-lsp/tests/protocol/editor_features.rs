@@ -204,8 +204,16 @@ export component Main() {
         (".redraw", "FlipMode"),
     ] {
         let offset = source.find(word).unwrap() + 1;
-        let result = lsp.request_at("textDocument/hover", &file, source, offset).await;
-        assert!(result["contents"]["value"].as_str().unwrap().contains(description), "{word}: {result}");
+        let result = lsp
+            .request_at("textDocument/hover", &file, source, offset)
+            .await;
+        assert!(
+            result["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(description),
+            "{word}: {result}"
+        );
     }
 }
 
@@ -415,4 +423,138 @@ export component Main() {
         .map(|hint| hint["position"]["line"].as_u64().unwrap())
         .collect();
     assert_eq!(fs_simple_lines, vec![8, 10, 11], "{hints}");
+}
+#[tokio::test]
+async fn composition_members_complete_navigate_and_show_the_origin_contract() {
+    let (_directory, root) = temp_workspace();
+    let leaf = r#"@fret(1)
+export component Leaf() {
+    event edit(value: Int)
+    row as export part trigger: Skin<Paint> {
+        slot header(title: "title") { text("default") }
+    }
+}
+"#;
+    let source = r#"@fret(1)
+import "./leaf.fret" as ui
+component Wrapper() {
+    ui::Leaf() {
+        export part { exposed = trigger }
+        export on { change = edit }
+        fill header => slot titlebar
+    }
+}
+export component Main() {
+    Wrapper() {
+        on change => { }
+        override part exposed { opacity: 0.5 }
+        fill titlebar(title: caption) { text(caption) }
+    }
+}
+"#;
+    let leaf_path = root.join("leaf.fret");
+    fs::write(&leaf_path, leaf).unwrap();
+    let leaf_uri = uri(&leaf_path);
+    let file = uri(&root.join("main.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, source).await;
+
+    for (site, prefix, label) in [
+        ("trigger", 2, "trigger"),
+        ("edit", 2, "edit"),
+        ("change =>", 2, "change"),
+        ("titlebar(title", 12, "title"),
+        ("titlebar(title", 4, "titlebar"),
+    ] {
+        let offset = source.find(site).unwrap() + prefix;
+        let items = lsp
+            .request_at("textDocument/completion", &file, source, offset)
+            .await;
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == label),
+            "{site}: {items}"
+        );
+    }
+
+    for (site, prefix, target, expected) in [
+        (
+            "trigger",
+            0,
+            &leaf_uri,
+            position(leaf, leaf.find("trigger").unwrap()),
+        ),
+        (
+            "edit",
+            0,
+            &leaf_uri,
+            position(leaf, leaf.find("edit").unwrap()),
+        ),
+        (
+            "fill header",
+            5,
+            &leaf_uri,
+            position(leaf, leaf.find("header").unwrap()),
+        ),
+        (
+            "titlebar(title",
+            0,
+            &file,
+            position(source, source.find("titlebar").unwrap()),
+        ),
+        (
+            "titlebar(title",
+            9,
+            &leaf_uri,
+            position(leaf, leaf.find("title:").unwrap()),
+        ),
+    ] {
+        let offset = source.find(site).unwrap() + prefix;
+        let definition = lsp
+            .request_at("textDocument/definition", &file, source, offset)
+            .await;
+        assert_eq!(
+            definition[0]["uri"],
+            target.as_str(),
+            "{site}: {definition}"
+        );
+        assert_eq!(
+            definition[0]["range"]["start"], expected,
+            "{site}: {definition}"
+        );
+    }
+    let hover = lsp
+        .request_at(
+            "textDocument/hover",
+            &file,
+            source,
+            source.find("change =>").unwrap(),
+        )
+        .await;
+    assert!(hover.to_string().contains("value: Int"), "{hover}");
+    let outline = lsp
+        .request(
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": file}}),
+        )
+        .await;
+    let wrapper = outline
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|symbol| symbol["name"] == "Wrapper")
+        .unwrap();
+    for member in ["exposed", "change", "titlebar"] {
+        assert!(
+            wrapper["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|symbol| symbol["name"] == member),
+            "{wrapper}"
+        );
+    }
 }

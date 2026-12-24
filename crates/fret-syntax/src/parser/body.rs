@@ -235,17 +235,7 @@ impl<'a> Parser<'a> {
                     p.skin_leaf_body();
                     p.block_end();
                 }),
-                "export" => self.node(K::ExportPart, |p| {
-                    p.bump();
-                    p.expect_word("part");
-                    let name = p.key();
-                    p.no_leading_underscore(name);
-                    p.expect_cont(K::Eq);
-                    p.key();
-                    p.part_capabilities();
-                    p.decl_suffixes();
-                    p.leaf_end();
-                }),
+                "export" => self.node_export(),
                 "fill" => self.node(K::FillSlot, Self::fill_slot),
                 "command_context" => self.node(K::CommandContext, |p| {
                     p.bump();
@@ -258,6 +248,70 @@ impl<'a> Parser<'a> {
             *seen_child |= !matches!(self.word(), "let" | "provide" | "consume");
             self.body_item();
         }
+    }
+
+    fn node_export(&mut self) {
+        let mark = self.mark();
+        self.bump();
+        if self.eat_word("on") {
+            self.lines_before(K::LBrace);
+            if self.reject_export_wildcard() {
+                self.leaf_end();
+            } else {
+                self.args(K::LBrace, K::RBrace, true, |p| {
+                    p.node(K::ExportOn, |p| p.forwarded_name(false));
+                });
+                self.block_end();
+            }
+            self.finish(mark, K::ExportOnGroup);
+        } else {
+            self.expect_word("part");
+            self.lines_before(K::LBrace);
+            if self.kind() == K::LBrace {
+                self.args(K::LBrace, K::RBrace, true, |p| {
+                    p.node(K::ExportPart, |p| {
+                        p.forwarded_name(false);
+                        p.part_capabilities();
+                    });
+                });
+                self.block_end();
+                self.finish(mark, K::ExportPartGroup);
+            } else {
+                self.forwarded_name(true);
+                self.part_capabilities();
+                self.decl_suffixes();
+                self.leaf_end();
+                self.finish(mark, K::ExportPart);
+            }
+        }
+    }
+
+    fn forwarded_name(&mut self, alias_required: bool) {
+        if self.reject_export_wildcard() {
+            return;
+        }
+        let name = self.key();
+        self.no_leading_underscore(name);
+        let has_alias = if alias_required {
+            self.expect_cont(K::Eq)
+        } else {
+            self.eat_cont(K::Eq)
+        };
+        if has_alias && !self.reject_export_wildcard() {
+            self.key();
+        }
+    }
+
+    fn reject_export_wildcard(&mut self) -> bool {
+        if self.kind() != K::Star {
+            return false;
+        }
+        self.error(
+            D::UnexpectedToken,
+            "wildcard exports are forbidden; list each name explicitly",
+        );
+        self.bump();
+        true
     }
 
     fn context_item(&mut self) {
@@ -281,6 +335,15 @@ impl<'a> Parser<'a> {
     fn fill_slot(&mut self) {
         self.bump();
         self.optional_slot_name();
+        if self.kind() == K::Arrow {
+            self.node(K::SlotDelegation, |p| {
+                p.bump();
+                p.expect_word("slot");
+                p.optional_slot_name();
+                p.finish_body();
+            });
+            return;
+        }
         if self.kind() == K::LParen {
             let mut style = ArgumentStyle::default();
             let mut binders = Binders::new();

@@ -247,6 +247,68 @@ fn part_forwarding_inherits_a_capability_set_and_cannot_expand_it() {
 }
 
 #[test]
+fn grouped_parts_inherit_and_narrow_the_callee_capabilities() {
+    let child = "component Child() { row { frame as export part trigger: Skin<Paint>; text(\"caption\") as export part caption: Skin<Paint, Typography> } }\n";
+    let source = format!(
+        "{child}export component App() {{ Child() {{ export part {{ trigger, label = caption: Skin<Paint>, }} }} }}\n"
+    );
+    let compiled = app(&source);
+    clean(&compiled);
+    let parts = &compiled.abi_snapshot.unwrap().export_parts;
+    for name in ["trigger", "label"] {
+        assert_eq!(parts.get(&("App".to_owned(), name.to_owned())), Some(&0x02));
+    }
+    contains(
+        &app(&source.replace("trigger, label", "trigger: Skin<Paint, Motion>, label")),
+        "E412",
+    );
+}
+
+#[test]
+fn forwarded_events_require_exact_signatures_across_branches_and_declarations() {
+    let source = r#"component Child() {
+    event edit(value: Secret<String>)
+    row
+}
+component Other() {
+    event change(value: Secret<String>)
+    row
+}
+export component App(flag: Bool) {
+    event changed(value: Secret<String>)
+    if flag { Child() { export on { changed = edit } } }
+    else { Other() { export on { changed = change } } }
+}
+"#;
+    clean(&app(source));
+    clean(&app(
+        &source.replace("    event changed(value: Secret<String>)\n", "")
+    ));
+    for invalid in [
+        source.replace(
+            "event changed(value: Secret<String>)",
+            "event changed(value: String)",
+        ),
+        source.replace("event changed(value:", "event changed(other:"),
+        source.replace(
+            "event change(value: Secret<String>)",
+            "event change(value: String)",
+        ),
+        source.replace("changed = edit", "changed = unknown"),
+    ] {
+        contains(&app(&invalid), "E408");
+    }
+    let leak = source.replace("export component App", "component Wrapper")
+        + r#"
+export component App() {
+    Wrapper(flag: true) { on changed(value) => emit report(value) }
+}
+action report(String)
+"#;
+    contains(&app(&leak), "E501");
+}
+
+#[test]
 fn caller_root_styles_and_slot_parts_require_an_explicit_grant() {
     let ungranted = "component Child() { row }\n";
     for node in [

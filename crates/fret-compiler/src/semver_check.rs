@@ -30,6 +30,8 @@ use crate::{
 
 type EntryAliases = BTreeMap<String, BTreeMap<String, bool>>;
 type EntryFacades = BTreeMap<String, EntryAliases>;
+pub(crate) type EventSignatures = BTreeMap<String, Vec<(Option<String>, u64)>>;
+type EntryEvents = BTreeMap<(String, String), EventSignatures>;
 
 /// Concrete host input types, with nullable edges and shared, snapshot-local definitions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +260,14 @@ pub struct AbiSnapshot {
         deserialize_with = "deserialize_entry_aliases"
     )]
     pub app_entry_facade: Option<EntryAliases>,
+    /// Event signatures indexed by (facade path, entry name). An empty path denotes a mount.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "pair_entries::serialize_optional",
+        deserialize_with = "pair_entries::deserialize_optional"
+    )]
+    pub entry_events: Option<EntryEvents>,
     /// Reachable host attachments keyed by `(entry name, attachment key)`.
     #[serde(default, with = "pair_entries")]
     pub host_slots: BTreeMap<(String, String), HostSlotPresence>,
@@ -273,6 +283,12 @@ pub struct AbiSnapshot {
 impl AbiSnapshot {
     pub(crate) fn with_entries(mut self, interface: Option<&PublicInterfaceModel>) -> Self {
         if let Some(interface) = interface {
+            let mut events = EntryEvents::new();
+            for (name, origin) in &interface.mounts {
+                if let Some(signature) = interface.event_abi.get(origin) {
+                    events.insert((String::new(), name.clone()), signature.clone());
+                }
+            }
             self.public_entries = Some(
                 interface
                     .mounts()
@@ -291,6 +307,22 @@ impl AbiSnapshot {
                     .collect(),
             );
             if let Some(facades) = interface.facade_components() {
+                for (path, entries) in facades
+                    .exports
+                    .iter()
+                    .map(|(path, entries)| (path.as_str(), entries))
+                    .chain([(".", &facades.app_entry)])
+                {
+                    for (name, origin) in entries {
+                        if interface.mounts.get(name) != Some(origin)
+                            && let Some(signature) = interface.event_abi.get(origin)
+                        {
+                            events
+                                .entry((path.to_owned(), name.clone()))
+                                .or_insert_with(|| signature.clone());
+                        }
+                    }
+                }
                 let aliases = |entries: &BTreeMap<String, crate::public_interface::Origin>| {
                     entries
                         .iter()
@@ -319,6 +351,7 @@ impl AbiSnapshot {
                 );
                 self.app_entry_facade = Some(aliases(&facades.app_entry));
             }
+            self.entry_events = Some(events);
         }
         self
     }
@@ -582,6 +615,32 @@ pub fn diff_app_abi(
     manifest_path: &str,
 ) -> Vec<CompilerDiagnostic> {
     let mut diagnostics = Vec::new();
+    if let Some((before, after)) = old.entry_events.as_ref().zip(new.entry_events.as_ref()) {
+        for ((path, entry), previous) in before {
+            let Some(current) = after.get(&(path.clone(), entry.clone())) else {
+                continue;
+            };
+            for (name, signature) in previous {
+                let change = match current.get(name) {
+                    None => "was removed or renamed",
+                    Some(fields) if fields != signature => "changed its payload signature",
+                    Some(_) => continue,
+                };
+                let entry = if path.is_empty() {
+                    entry.clone()
+                } else {
+                    format!("{path}::{entry}")
+                };
+                diagnostics.extend(CompilerDiagnostic::from_lint(
+                    lints,
+                    "app_breaking_entry_event_changed",
+                    manifest_path,
+                    None,
+                    format!("public event {entry}.{name} {change}"),
+                ));
+            }
+        }
+    }
     let entry_lists = old.public_entries.as_ref().zip(new.public_entries.as_ref());
     let parameters = old
         .entry_parameters

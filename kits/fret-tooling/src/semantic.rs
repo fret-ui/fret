@@ -1,6 +1,7 @@
 //! Source-backed Fret indexing, language assistance and rename planning.
 
 mod assist;
+mod composition;
 pub(crate) mod index;
 mod module_scope;
 mod projection;
@@ -13,6 +14,7 @@ use crate::source::{ByteSpan, Position, TextEdit, sha256};
 
 pub use assist::{Completion, CompletionKind, Hover, complete, hover, hover_projection};
 pub(crate) use assist::{DescriptorSite, DescriptorSiteKind};
+pub use composition::grouped_forwarding_at;
 pub use index::{deprecation, documentation};
 pub use module_scope::{ImportedSymbol, SymbolSite};
 pub(crate) use projection::{ProjectedTag, imported_document, resolve_projected_tag};
@@ -236,6 +238,18 @@ impl DocumentIndex {
 
     pub fn symbols(&self) -> &[Symbol] {
         &self.symbols
+    }
+
+    /// Find a declaration at its authored name. An implicit outer slot uses
+    /// the fill key as its location, while that token names the inner slot.
+    pub fn declaration_at(&self, offset: usize) -> Option<SymbolSite<'_>> {
+        self.symbols
+            .iter()
+            .position(|symbol| {
+                hits(symbol.span.bytes, offset)
+                    && symbol.declaration.bytes.start <= symbol.span.bytes.start
+            })
+            .map(|id| SymbolSite { index: self, id })
     }
 
     pub fn references(&self) -> &[Reference] {

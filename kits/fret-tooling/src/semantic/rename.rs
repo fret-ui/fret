@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 
 use fret_data::schema::DescriptorCatalog;
+use fret_syntax::{
+    SyntaxKind as K, SyntaxNode,
+    ast::{self, AstNode},
+};
 
 use super::index::is_surface_key;
 use super::*;
@@ -233,10 +237,8 @@ pub fn plan_rename_with_catalog(
         }
         let offset = index.byte_offset(position).ok_or(RenameError::Missing)?;
         let declaration = index
-            .symbols
-            .iter()
-            .position(|symbol| hits(symbol.span.bytes, offset))
-            .map(|id| (document_id, id));
+            .declaration_at(offset)
+            .map(|site| (document_id, site.id));
         let found = if declaration.is_some() {
             declaration
         } else {
@@ -419,12 +421,20 @@ pub fn plan_rename_with_catalog(
                 return Err(RenameError::Conflict);
             }
             for &id in &members {
-                edits.push(rename_edit(
-                    index,
-                    index.symbols[id].span.bytes,
-                    declaration.kind,
-                    new_name,
-                ));
+                let site = SymbolSite { index, id };
+                let span = site.symbol().span.bytes;
+                edits.push(match site.syntax() {
+                    Some(node) if shorthand_forwarding(&node) => {
+                        edit(span, &format!("{new_name} = {}", declaration.name))
+                    }
+                    Some(node)
+                        if node.kind() == K::SlotDelegation
+                            && span.start < node.range().start as usize =>
+                    {
+                        slot_alias(&node, new_name).ok_or(RenameError::Conflict)?
+                    }
+                    _ => rename_edit(index, span, declaration.kind, new_name),
+                });
             }
         }
         for reference in &index.references {
@@ -438,12 +448,30 @@ pub fn plan_rename_with_catalog(
                 if original != declaration.name && declaration.kind != S::Token {
                     return Err(RenameError::Unsupported(declaration.kind));
                 }
-                edits.push(rename_edit(
-                    index,
-                    reference.span.bytes,
-                    declaration.kind,
-                    new_name,
-                ));
+                let span = reference.span.bytes;
+                let root = index.parse().root();
+                if matches!(
+                    reference.kind,
+                    ReferenceKind::PartExport | ReferenceKind::Event
+                ) && super::index::enclosing_node(&root, span, shorthand_forwarding).is_some()
+                {
+                    edits.push(edit(span, &format!("{original} = {new_name}")));
+                } else {
+                    if reference.kind == ReferenceKind::Slot
+                        && let Some(fill) = super::index::enclosing_node(&root, span, |node| {
+                            node.kind() == K::FillSlot
+                        })
+                        .and_then(ast::FillSlot::cast)
+                        && let Some(delegation) = fill.delegation()
+                        && delegation.name().is_none()
+                    {
+                        edits.push(
+                            slot_alias(delegation.syntax(), original)
+                                .ok_or(RenameError::Conflict)?,
+                        );
+                    }
+                    edits.push(rename_edit(index, span, declaration.kind, new_name));
+                }
             }
         }
         edits.sort_by_key(|edit| (edit.start, edit.end));
@@ -582,6 +610,25 @@ pub fn plan_rename_with_catalog(
         }
     }
     Ok(result)
+}
+
+fn shorthand_forwarding(node: &SyntaxNode) -> bool {
+    (node.kind() == K::ExportOn
+        || node.kind() == K::ExportPart
+            && node
+                .parent()
+                .is_some_and(|parent| parent.kind() == K::ExportPartGroup))
+        && node
+            .children()
+            .filter(|child| child.kind() == K::SurfaceKey)
+            .count()
+            == 1
+}
+
+fn slot_alias(node: &SyntaxNode, name: &str) -> Option<TextEdit> {
+    let keyword = super::index::direct_tokens(node).find(|token| token.text() == "slot")?;
+    let end = keyword.range().end as usize;
+    Some(edit(ByteSpan { start: end, end }, &format!(" {name}")))
 }
 
 fn edit(span: ByteSpan, replacement: &str) -> TextEdit {

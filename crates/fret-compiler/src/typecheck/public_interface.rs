@@ -177,11 +177,42 @@ impl CheckedParameter {
 #[derive(Default)]
 pub(super) struct InterfaceContracts {
     slots: BTreeMap<Origin, BTreeMap<String, SlotContract>>,
+    generic_events: BTreeMap<Origin, BTreeMap<String, Vec<EventField>>>,
+    generic_event_abi: BTreeMap<Origin, crate::semver_check::EventSignatures>,
     types: ApiTypes,
     slot_types: BTreeMap<Origin, ApiTypes>,
 }
 
 impl InterfaceContracts {
+    pub(super) fn record_generic_events(&mut self, checker: &Checker<'_>, owners: &BTreeSet<u16>) {
+        for ((id, name), fields) in &checker.events {
+            let Some(owner) = checker
+                .checked
+                .owners
+                .get(usize::from(*id))
+                .filter(|_| owners.contains(id))
+            else {
+                continue;
+            };
+            let origin = (owner.module, owner.node.range().start);
+            let types = &checker.checked.types;
+            self.generic_event_abi
+                .entry(origin)
+                .or_default()
+                .insert(name.clone(), event_abi(fields, types));
+            self.generic_events.entry(origin).or_default().insert(
+                name.clone(),
+                fields
+                    .iter()
+                    .map(|(name, ty)| EventField {
+                        name: name.clone(),
+                        ty: self.types.label(checker.program, types, *ty, false),
+                    })
+                    .collect(),
+            );
+        }
+    }
+
     pub(super) fn record_slot(
         &mut self,
         checker: &Checker<'_>,
@@ -207,6 +238,13 @@ impl InterfaceContracts {
             .or_default()
             .insert(slot.name.clone(), slot);
     }
+}
+
+fn event_abi(fields: &PortArguments, types: &Types) -> Vec<(Option<String>, u64)> {
+    fields
+        .iter()
+        .map(|(name, ty)| (name.clone(), types.abi_hash(*ty)))
+        .collect()
 }
 
 fn module_name(program: &LinkedProgram, module: usize) -> Option<String> {
@@ -386,6 +424,18 @@ impl Checker<'_> {
                 contracts.types.graph.nodes.extend(types.graph.nodes);
             }
             let types = &mut contracts.types;
+            let signatures = contracts
+                .generic_event_abi
+                .remove(&origin)
+                .unwrap_or_else(|| {
+                    events
+                        .iter()
+                        .map(|(name, (fields, _))| {
+                            (name.clone(), event_abi(fields, &self.checked.types))
+                        })
+                        .collect()
+                });
+            model.event_abi.insert(origin, signatures);
             *interface = PublicEntryInterface {
                 type_parameters: arity,
                 parameters: parameters
@@ -406,21 +456,28 @@ impl Checker<'_> {
                         )
                     })
                     .collect(),
-                events: events
-                    .into_iter()
-                    .map(|(name, (fields, _))| {
-                        (
-                            name,
-                            fields
-                                .into_iter()
-                                .map(|(name, ty)| EventField {
-                                    name,
-                                    ty: types.label(self.program, &self.checked.types, ty, false),
-                                })
-                                .collect(),
-                        )
-                    })
-                    .collect(),
+                events: contracts.generic_events.remove(&origin).unwrap_or_else(|| {
+                    events
+                        .into_iter()
+                        .map(|(name, (fields, _))| {
+                            (
+                                name,
+                                fields
+                                    .into_iter()
+                                    .map(|(name, ty)| EventField {
+                                        name,
+                                        ty: types.label(
+                                            self.program,
+                                            &self.checked.types,
+                                            ty,
+                                            false,
+                                        ),
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .collect()
+                }),
                 slots,
                 parts: contract.map_or_else(BTreeMap::new, |contract| contract.parts.clone()),
                 root_capability_mask: contract.and_then(|contract| contract.root_capability_mask),

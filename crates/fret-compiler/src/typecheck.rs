@@ -298,6 +298,8 @@ pub(crate) struct Checked {
     pub(crate) emit_targets: BTreeMap<(u16, u32), String>,
     pub(crate) event_bindings: BTreeMap<(u16, u32), EventBinding>,
     pub(crate) event_signatures: BTreeMap<(u16, u32), PortArguments>,
+    pub(crate) event_forwards: BTreeMap<(u16, u32), EventForward>,
+    pub(crate) forwarded_events: BTreeMap<(u16, u32), BTreeMap<String, PortArguments>>,
     pub(crate) named_emits: BTreeSet<(u16, u32)>,
     pub(crate) skin_ids: BTreeMap<(usize, u32), u32>,
     pub(crate) skin_luts: BTreeMap<u16, skin::SkinLut>,
@@ -349,6 +351,7 @@ struct Checker<'a> {
     native_node_inputs: BTreeMap<(u16, u32), nodes::NativeInputs>,
     secret_layout_requirements: BTreeMap<u16, (bool, bool)>,
     events: BTreeMap<(u16, String), PortArguments>,
+    deferred_event_emits: BTreeMap<u16, Vec<(Site, Env, ast::EmitOp)>>,
     slots: BTreeMap<(u16, String), SlotSignature>,
     contexts: BTreeMap<(usize, u32), u16>,
     active_components: BTreeSet<(usize, u32, u8)>,
@@ -375,6 +378,11 @@ pub(crate) struct EventBinding {
     pub(crate) field: u16,
     pub(crate) slot: u16,
     pub(crate) native_name: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct EventForward {
+    pub(crate) fields: Vec<(Option<String>, u16)>,
 }
 
 struct SlotSignature {
@@ -517,6 +525,7 @@ impl<'a> Checker<'a> {
             native_node_inputs: BTreeMap::new(),
             secret_layout_requirements: BTreeMap::new(),
             events: BTreeMap::new(),
+            deferred_event_emits: BTreeMap::new(),
             slots: BTreeMap::new(),
             contexts: BTreeMap::new(),
             active_components: BTreeSet::new(),
@@ -657,9 +666,10 @@ impl<'a> Checker<'a> {
     fn reflect_generic_declarations(
         &mut self,
         contracts: Option<&mut ComponentContracts>,
-        library: Option<&mut public_interface::InterfaceContracts>,
+        mut library: Option<&mut public_interface::InterfaceContracts>,
     ) {
         let materials = self.role == PackageRole::Library;
+        let reflect_events = library.is_some();
         let declarations = self
             .active_modules
             .iter()
@@ -673,7 +683,9 @@ impl<'a> Checker<'a> {
                     .filter(|component| {
                         component.type_params().is_some()
                             && component.syntax().descendants().any(|node| {
-                                ((materials || contracts.is_some()) && node.kind() == K::Slot)
+                                ((materials || contracts.is_some())
+                                    && matches!(node.kind(), K::Slot | K::SlotDelegation))
+                                    || (reflect_events && node.kind() == K::ExportOn)
                                     || (materials
                                         && ast::DirectiveAttachment::cast(node).is_some_and(
                                             |directive| {
@@ -711,7 +723,12 @@ impl<'a> Checker<'a> {
             .filter_map(|(module, component)| schema.check_generic_declaration(module, &component))
             .collect();
         if let Some(contracts) = contracts {
-            schema.record_slot_contracts(contracts, library, |id, _| owners.contains(&id));
+            schema.record_slot_contracts(contracts, library.as_deref_mut(), |id, _| {
+                owners.contains(&id)
+            });
+        }
+        if let Some(library) = library {
+            library.record_generic_events(&schema, &owners);
         }
         if materials {
             self.checked.bus.materials = schema.checked.bus.materials;

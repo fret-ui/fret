@@ -15,6 +15,7 @@ mod schema_contract;
 mod secret;
 mod semantics;
 mod semver_check;
+mod slot_delegation;
 mod source_lints;
 mod structure;
 mod team_contracts;

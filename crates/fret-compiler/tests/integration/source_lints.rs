@@ -2568,6 +2568,7 @@ fn interactive_nodes_retain_their_own_pointer_and_keyboard_feedback() {
 }
 
 mod craft;
+mod inout_shadow_state;
 
 #[test]
 fn int_to_number_precision_loss_checks_the_integer_before_rounding() {

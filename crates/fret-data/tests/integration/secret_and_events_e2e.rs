@@ -72,6 +72,39 @@ export component Main() {
     assert_eq!(mounted.output(0), Some(&UiValue::I64(42)));
 }
 
+#[test]
+fn grouped_event_forwarding_delivers_named_payload_through_wrappers() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+component Trigger() {
+    event edit(count: Int, label: String)
+    row(key: "btn", w: 100px, h: 32px) {
+        on click => emit edit(label: "changed", count: 42)
+        text("Go")
+    }
+}
+component Wrapper() { Trigger() { export on { edited = edit } } }
+component Outer() { Wrapper() { export on { edited } } }
+export component Main() {
+    state received: String = ""
+    out value: String = received
+    Outer() { on edited(label: title, count: n) => set received = f"{title} {n}" }
+}
+"#,
+    )
+    .expect("compile grouped event forwarding");
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mounted = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let btn = tree.find_by_key(mounted.root(), "btn").unwrap();
+    assert!(tree.trigger(btn, &EventKind::Click, ChangeSource::Programmatic));
+    store.publish_frame(&mut tree, []).unwrap();
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mounted.output(0), Some(&UiValue::from("changed 42")));
+}
+
 const DIRECTION_ACTION: &str = r#"@fret(1)
 action direction(Bool)
 export component Main() {

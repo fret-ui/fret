@@ -519,6 +519,17 @@ struct LoopFrame {
     active_row: Option<(usize, usize, usize)>,
 }
 
+fn has_default_fill(owner: &Owner, body: usize) -> bool {
+    let mut children = owner.children(body).peekable();
+    children.peek().is_none()
+        || children.any(|(_, record)| {
+            matches!(
+                record.tag,
+                rom::NODE | rom::IF | rom::MATCH | rom::FOR | rom::SLOT
+            )
+        })
+}
+
 fn children_rev(owner: &Owner, index: usize) -> SmallVec<[usize; 16]> {
     let mut items: SmallVec<[usize; 16]> = owner.children(index).map(|(i, _)| i).collect();
     items.reverse();
@@ -1621,7 +1632,7 @@ impl<'a> Build<'a> {
                         site: caller_site,
                     }));
                 }
-                if name.is_none() {
+                if name.is_none() && has_default_fill(caller_owner, body) {
                     let mut children: SmallVec<[usize; 16]> = caller_owner
                         .children(body)
                         .filter(|(_, r)| {
@@ -1639,18 +1650,16 @@ impl<'a> Build<'a> {
                         })
                         .map(|(index, _)| index)
                         .collect();
-                    if !children.is_empty() || caller_owner.children(body).next().is_none() {
-                        if repeated && !children.is_empty() {
-                            caller_site.instance =
-                                self.project_instance(&caller_site, identity, &[])?;
-                        }
-                        children.reverse();
-                        return Ok((!children.is_empty()).then_some(Step::Items {
-                            remaining_rev: children,
-                            site: caller_site,
-                            handle_provide: true,
-                        }));
+                    if repeated && !children.is_empty() {
+                        caller_site.instance =
+                            self.project_instance(&caller_site, identity, &[])?;
                     }
+                    children.reverse();
+                    return Ok((!children.is_empty()).then_some(Step::Items {
+                        remaining_rev: children,
+                        site: caller_site,
+                        handle_provide: true,
+                    }));
                 }
             }
         }
@@ -1786,23 +1795,7 @@ impl<'a> Build<'a> {
                 fill = upstream_fill;
                 continue;
             }
-            if upstream_name.is_none() {
-                let has_default = upstream_owner.children(body).any(|(_, r)| {
-                    matches!(
-                        r.tag,
-                        rom::NODE
-                            | rom::IF
-                            | rom::MATCH
-                            | rom::FOR
-                            | rom::SLOT
-                            | rom::LET
-                            | rom::PROVIDE
-                            | rom::CONSUME
-                    )
-                });
-                return Ok(has_default);
-            }
-            return Ok(false);
+            return Ok(upstream_name.is_none() && has_default_fill(upstream_owner, body));
         }
     }
 

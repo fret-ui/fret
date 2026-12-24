@@ -336,6 +336,8 @@ fn removable(kind: K) -> bool {
             | K::PartSpec
             | K::OverridePart
             | K::ExportPart
+            | K::ExportPartGroup
+            | K::ExportOnGroup
             | K::FillSlot
             | K::Slot
             | K::IfNode

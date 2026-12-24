@@ -314,9 +314,8 @@ impl Index {
     pub(crate) fn site(&self, uri: &AssetUri, byte: usize) -> Option<(&str, ByteSpan)> {
         let index = self.semantic(uri)?;
         index
-            .symbols()
-            .iter()
-            .find(|symbol| hits(symbol.span.bytes, byte))
+            .declaration_at(byte)
+            .map(|site| site.symbol())
             .map(|symbol| (symbol.name.as_str(), symbol.span.bytes))
             .or_else(|| {
                 index
@@ -426,18 +425,15 @@ impl Index {
         follow_aliases: bool,
     ) -> Option<Location> {
         let index = self.semantic(uri)?;
-        if let Some(symbol) = index
-            .symbols()
-            .iter()
-            .find(|symbol| hits(symbol.span.bytes, byte))
-        {
+        if let Some(site) = index.declaration_at(byte) {
+            let symbol = site.symbol();
             return if follow_aliases && symbol.kind == Symbol::SelectiveAlias {
                 let item = index.imported_item(symbol.span.bytes, |from, path| {
                     self.imported_document(from, path)
                 })?;
                 self.symbol_location(item.declaration)
             } else {
-                Some(location(uri, symbol.span.bytes))
+                self.symbol_location(site.contract_representative().unwrap_or(site))
             };
         }
         self.resolve_symbol(

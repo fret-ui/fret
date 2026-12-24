@@ -244,7 +244,12 @@ impl Channels<'_, '_> {
                     self.write_intent(&target);
                 }
             }
-            K::Slot | K::ElseNode | K::ElseHandler | K::MatchNode | K::MatchHandler => {
+            K::Slot
+            | K::SlotDelegation
+            | K::ElseNode
+            | K::ElseHandler
+            | K::MatchNode
+            | K::MatchHandler => {
                 for child in node.children() {
                     self.walk(child);
                 }

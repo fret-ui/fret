@@ -743,7 +743,10 @@ fn group_style(node: &GreenNode, token: K) -> Option<(K, Style)> {
         )
     };
     match (owner, token) {
-        (K::Enum | K::ImportList | K::RecordExpr | K::MatchExpr, K::LBrace) => list(K::RBrace, 1, true),
+        (
+            K::Enum | K::ImportList | K::RecordExpr | K::MatchExpr | K::ExportPartGroup | K::ExportOnGroup,
+            K::LBrace,
+        ) => list(K::RBrace, 1, true),
         (_, K::LBrace) => Some((K::RBrace, Style::Block)),
         (K::TypeArgs | K::TypeParams, K::Lt) => list(K::Gt, 0, true),
         (K::ListExpr, K::LBracket) => list(K::RBracket, 0, true),

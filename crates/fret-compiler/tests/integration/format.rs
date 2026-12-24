@@ -103,6 +103,31 @@ fn verified(source: &str, options: FormatOptions) -> String {
 }
 
 #[test]
+fn composition_sugar_formats_idempotently() {
+    let source = r#"@fret(1)
+component Demo(){Child(){
+export part{trigger, label=caption :Skin<Paint>,}
+export on{edit, outer_filter=filter,}
+fill loading=>slot
+fill footer=>slot bottom{text("fallback")}
+fill=>slot
+}}
+"#;
+    let formatted = verified(source, FormatOptions::default());
+    assert!(
+        formatted.contains("label = caption: Skin<Paint>"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("outer_filter = filter"), "{formatted}");
+    assert!(formatted.contains("fill loading => slot"), "{formatted}");
+    assert!(
+        formatted.contains("fill footer => slot bottom {"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("fill => slot"), "{formatted}");
+}
+
+#[test]
 fn frozen_exemplars_format_and_compile() {
     for formatted in [false, true] {
         let sources: Vec<_> = exemplars()

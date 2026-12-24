@@ -6,6 +6,7 @@
     clippy::indexing_slicing
 )]
 
+use fret_loader::RomRecordTag;
 use fret_syntax::{
     BuiltinDirective, SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode, Expr as AstExpr},
@@ -24,6 +25,7 @@ use crate::typecheck::{
     skin::SkinLut,
     structure::{mod_track_peak, motion_timing, motion_track_name},
     tokens::fold,
+    types::Ty,
 };
 
 mod tags;
@@ -95,7 +97,8 @@ pub(super) fn node_sources(
     }) {
         let id = u16::try_from(id).map_err(|_| CAPACITY)?;
         let module = program.modules.get(owner.module).ok_or(INVALID)?;
-        for (record, node) in tree_nodes(&owner.node).enumerate() {
+        let bindings = bound_values(checked, id, &owner.node);
+        for (record, _, node) in indexed_tree_nodes(checked, id, &owner.node, &bindings) {
             if matches!(node.kind(), K::Node | K::Component) {
                 let range = node.range();
                 positions
@@ -235,7 +238,14 @@ pub(super) fn static_styles(
             let bindings = bound_values(checked, owner, &o.node);
             Ok((
                 owner,
-                motion(program, checked, o.module, &o.node, &bindings, role)?,
+                motion(
+                    program,
+                    checked,
+                    (owner, o.module),
+                    &o.node,
+                    &bindings,
+                    role,
+                )?,
             ))
         })
         .collect::<Result<Vec<_>, LoadError>>()?;
@@ -431,7 +441,7 @@ pub(super) fn overrides(
         let tracks = motion(
             program,
             checked,
-            part.module,
+            (id, part.module),
             &part.body,
             &bindings,
             BundleRole::Mod,
@@ -591,6 +601,15 @@ impl Rom<'_> {
 }
 
 fn is_rom_node(node: &SyntaxNode) -> bool {
+    if node.kind() == K::NodeBody {
+        let mut items = node.children().peekable();
+        if items.peek().is_some()
+            && items.all(|item| is_export_group(item.kind()) && item.children().next().is_none())
+        {
+            // Empty export groups supply no content to the callee's default slot.
+            return false;
+        }
+    }
     ast::Expr::cast(node.clone()).is_none()
         && !matches!(
             node.kind(),
@@ -601,20 +620,66 @@ fn is_rom_node(node: &SyntaxNode) -> bool {
                 | K::DeclSuffix
                 | K::MaxDepth
                 | K::DeprecatedField
+                | K::ExportPartGroup
+                | K::ExportOnGroup
         )
+}
+
+fn is_export_group(kind: K) -> bool {
+    matches!(kind, K::ExportPartGroup | K::ExportOnGroup)
 }
 
 fn tree_nodes(root: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
     let mut pending = vec![root.clone()];
     std::iter::from_fn(move || {
         while let Some(node) = pending.pop() {
-            if is_rom_node(&node) {
+            let record = is_rom_node(&node);
+            if record || is_export_group(node.kind()) {
                 let children: Vec<_> = node.children().collect();
                 pending.extend(children.into_iter().rev());
+            }
+            if record {
                 return Some(node);
             }
         }
         None
+    })
+}
+
+fn indexed_tree_nodes<'a>(
+    checked: &'a Checked,
+    owner: u16,
+    root: &'a SyntaxNode,
+    bindings: &[&ValueBinding],
+) -> impl Iterator<Item = (usize, usize, SyntaxNode)> + 'a {
+    let mut slot_fields = FxHashMap::<u32, usize>::default();
+    for binding in bindings.iter().filter(|binding| binding.name == "slot") {
+        *slot_fields.entry(binding.span).or_default() += 1;
+    }
+    tree_nodes(root).scan(0, move |next, node| {
+        let index = *next;
+        *next += 1;
+        let site = (owner, node.range().start);
+        if node.kind() == K::ExportOn {
+            *next += 2 + checked
+                .event_forwards
+                .get(&site)
+                .map_or(0, |event| event.fields.len());
+        }
+        if node.kind() == K::ComponentBody {
+            *next += checked.forwarded_events.get(&site).map_or(0, BTreeMap::len);
+        }
+        if node.kind() == K::SlotDelegation {
+            if let Some(fields) = slot_fields.get(&node.range().start) {
+                *next += 1 + fields;
+            }
+        } else if let Some(slot) = ast::child::<ast::SlotDelegation>(&node) {
+            *next += slot_fields
+                .get(&slot.syntax().range().start)
+                .copied()
+                .unwrap_or_default();
+        }
+        Some((index, *next, node))
     })
 }
 
@@ -696,6 +761,7 @@ struct Tree<'a> {
     bindings: &'a [&'a ValueBinding],
     bindings_by_span: BTreeMap<u32, Vec<u32>>,
     records: FxHashMap<NodeSite, u32>,
+    record_count: u32,
     loop_group_symbols: FxHashMap<NodeSite, String>,
 }
 
@@ -714,10 +780,12 @@ impl<'a> Tree<'a> {
                 .or_default()
                 .push(count(index)?);
         }
-        let records = tree_nodes(root)
-            .enumerate()
-            .map(|(index, node)| Ok((node_site(&node), count(index)?)))
-            .collect::<Result<_, LoadError>>()?;
+        let mut records = FxHashMap::default();
+        let mut record_count = 0;
+        for (index, next, node) in indexed_tree_nodes(checked, owner, root, bindings) {
+            records.insert(node_site(&node), count(index)?);
+            record_count = count(next)?;
+        }
         Ok(Self {
             checked,
             types,
@@ -725,6 +793,7 @@ impl<'a> Tree<'a> {
             bindings,
             bindings_by_span,
             records,
+            record_count,
             loop_group_symbols: loop_group_symbols(root)?,
         })
     }
@@ -742,7 +811,7 @@ impl<'a> Tree<'a> {
         strings: &mut Strings,
         root: &SyntaxNode,
     ) -> Result<(), LoadError> {
-        bytes.extend_from_slice(&count(self.records.len())?.to_le_bytes());
+        bytes.extend_from_slice(&self.record_count.to_le_bytes());
         self.write_node(bytes, strings, root)?;
         Ok(())
     }
@@ -753,8 +822,14 @@ impl<'a> Tree<'a> {
         strings: &mut Strings,
         node: &SyntaxNode,
     ) -> Result<u32, LoadError> {
+        if is_export_group(node.kind()) {
+            return self.write_children(bytes, strings, node, 0);
+        }
         if !is_rom_node(node) {
             return Ok(0);
+        }
+        if let Some(forwarding) = ast::ExportOn::cast(node.clone()) {
+            return self.write_event_forward(bytes, strings, &forwarding);
         }
         let site = (self.owner, node.range().start);
         let symbol = match node.kind() {
@@ -773,10 +848,11 @@ impl<'a> Tree<'a> {
             .map(String::as_str)
             .or(symbol.as_deref());
         let handle = ast::child::<ast::Ref>(node).and_then(|r| r.name());
-        let refs = self
-            .bindings_by_span
-            .get(&node.range().start)
-            .map_or(&[][..], Vec::as_slice);
+        let refs = if node.kind() == K::SlotDelegation {
+            &[]
+        } else {
+            self.refs(node)
+        };
         let mut payload = Vec::new();
         let flags = self.node_payload(node, strings, &mut payload)?;
 
@@ -810,16 +886,168 @@ impl<'a> Tree<'a> {
         for &word in refs.iter().chain(&payload) {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
-        let size = node.children().try_fold(1u32, |size, child| {
-            size.checked_add(self.write_node(bytes, strings, &child)?)
-                .ok_or(CAPACITY)
-        })?;
+        let mut header_records = self.write_delegation_arguments(bytes, node)?;
+        if node.kind() == K::ComponentBody
+            && let Some(declarations) = self.checked.forwarded_events.get(&site)
+        {
+            for (name, signature) in declarations {
+                let payload = self.event_payload(strings, signature)?;
+                write_event_record(
+                    bytes,
+                    RomRecordTag::Event,
+                    1,
+                    strings.id(name)?,
+                    0,
+                    &payload,
+                )?;
+            }
+            header_records = header_records
+                .checked_add(count(declarations.len())?)
+                .ok_or(CAPACITY)?;
+        }
+        let size = self.write_children(bytes, strings, node, 1 + header_records)?;
         let end = subtree.checked_add(4).ok_or(CAPACITY)?;
         bytes
             .get_mut(subtree..end)
             .ok_or(INVALID)?
             .copy_from_slice(&size.to_le_bytes());
         Ok(size)
+    }
+
+    fn write_children(
+        &self,
+        bytes: &mut Vec<u8>,
+        strings: &mut Strings,
+        node: &SyntaxNode,
+        records: u32,
+    ) -> Result<u32, LoadError> {
+        node.children().try_fold(records, |size, child| {
+            size.checked_add(self.write_node(bytes, strings, &child)?)
+                .ok_or(CAPACITY)
+        })
+    }
+
+    fn event_payload(
+        &self,
+        strings: &mut Strings,
+        signature: &[(Option<String>, Ty)],
+    ) -> Result<Vec<u32>, LoadError> {
+        let mut payload = Vec::new();
+        for (name, ty) in signature {
+            payload.push(
+                name.as_deref()
+                    .map_or(Ok(NO_RECORD), |name| strings.id(name))?,
+            );
+            payload.push(u32::from(self.types.id(*ty).ok_or(INVALID)?));
+        }
+        Ok(payload)
+    }
+
+    fn write_event_forward(
+        &self,
+        bytes: &mut Vec<u8>,
+        strings: &mut Strings,
+        forwarding: &ast::ExportOn,
+    ) -> Result<u32, LoadError> {
+        let start = forwarding.syntax().range().start;
+        let forward = self
+            .checked
+            .event_forwards
+            .get(&(self.owner, start))
+            .ok_or(INVALID)?;
+        let inner = forwarding
+            .inner_event()
+            .and_then(|key| key.identifier())
+            .ok_or(INVALID)?;
+        let outer = forwarding
+            .name()
+            .and_then(|key| key.identifier())
+            .ok_or(INVALID)?;
+        let size = count(3 + forward.fields.len())?;
+        write_event_record(
+            bytes,
+            RomRecordTag::On,
+            size,
+            strings.id(inner.text())?,
+            0,
+            &[],
+        )?;
+        let mut arguments = Vec::new();
+        let bindings = self.refs(forwarding.syntax());
+        if bindings.len() != forward.fields.len() {
+            return Err(INVALID);
+        }
+        for ((name, slot), &binding) in forward.fields.iter().zip(bindings) {
+            let binding = self.bindings.get(binding as usize).ok_or(INVALID)?;
+            let ordinal = u32::from(binding.slot.ok_or(INVALID)?);
+            write_event_record(
+                bytes,
+                RomRecordTag::BindField,
+                1,
+                NO_RECORD,
+                0,
+                &[ordinal, u32::from(*slot)],
+            )?;
+            arguments.extend([
+                binding.dag,
+                ordinal,
+                name.as_deref()
+                    .map_or(Ok(NO_RECORD), |name| strings.id(name))?,
+            ]);
+        }
+        write_event_record(bytes, RomRecordTag::Handler, 2, NO_RECORD, 0, &[])?;
+        let named = forward
+            .fields
+            .first()
+            .is_some_and(|(name, _)| name.is_some());
+        write_event_record(
+            bytes,
+            RomRecordTag::EmitOp,
+            1,
+            strings.id(outer.text())?,
+            u16::from(named) << 1,
+            &arguments,
+        )?;
+        Ok(size)
+    }
+
+    fn refs(&self, node: &SyntaxNode) -> &[u32] {
+        self.bindings_by_span
+            .get(&node.range().start)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn write_delegation_arguments(
+        &self,
+        bytes: &mut Vec<u8>,
+        node: &SyntaxNode,
+    ) -> Result<u32, LoadError> {
+        if node.kind() == K::SlotDelegation {
+            let refs = self.refs(node);
+            if refs.is_empty() {
+                return Ok(0);
+            }
+            let size = count(refs.len())?.checked_add(1).ok_or(CAPACITY)?;
+            write_slot_record(bytes, RomRecordTag::SlotArgs, size, &[], &[]);
+            for binding in refs {
+                write_slot_record(bytes, RomRecordTag::SlotHeadArg, 1, &[*binding], &[]);
+            }
+            return Ok(size);
+        }
+        let Some(slot) = ast::child::<ast::SlotDelegation>(node) else {
+            return Ok(0);
+        };
+        let refs = self.refs(slot.syntax());
+        for &reference in refs {
+            let binding = self.bindings.get(reference as usize).ok_or(INVALID)?;
+            let dag = self.checked.dags.get(binding.dag as usize).ok_or(INVALID)?;
+            let super::dag::ExprKind::Load { a, .. } = dag.root.kind else {
+                return Err(INVALID);
+            };
+            let field = u32::from(binding.slot.ok_or(INVALID)?);
+            write_slot_record(bytes, RomRecordTag::FillArg, 1, &[], &[field, u32::from(a)]);
+        }
+        count(refs.len())
     }
 
     fn dag(&self, node: &SyntaxNode, name: &str) -> u32 {
@@ -909,8 +1137,12 @@ impl<'a> Tree<'a> {
                 0
             }
             K::FillSlot => {
-                let relay = ast::FillSlot::cast(node.clone())
-                    .is_some_and(|fill| fill.arguments().any(|arg| arg.is_relay()));
+                let relay = ast::FillSlot::cast(node.clone()).is_some_and(|fill| {
+                    fill.delegation().map_or_else(
+                        || fill.arguments().any(|arg| arg.is_relay()),
+                        |slot| slot.body().is_none(),
+                    )
+                });
                 if relay { ROM_FILL_RELAY } else { 0 }
             }
             K::FillArg => {
@@ -939,13 +1171,7 @@ impl<'a> Tree<'a> {
                     .event_signatures
                     .get(&(self.owner, node.range().start))
                     .ok_or(INVALID)?;
-                for (name, ty) in fields {
-                    payload.push(
-                        name.as_deref()
-                            .map_or(Ok(NO_RECORD), |name| strings.id(name))?,
-                    );
-                    payload.push(u32::from(self.types.id(*ty).ok_or(INVALID)?));
-                }
+                payload.extend(self.event_payload(strings, fields)?);
                 0
             }
             K::SetOp => {
@@ -1318,6 +1544,12 @@ fn node_symbol(node: &SyntaxNode) -> Option<String> {
     if let Some(on) = ast::On::cast(node.clone()) {
         return on.event()?.identifier().map(|name| name.text().to_owned());
     }
+    if let Some(slot) = ast::SlotDelegation::cast(node.clone()) {
+        return slot
+            .outer_name()?
+            .identifier()
+            .map(|name| name.text().to_owned());
+    }
     if let Some(arg) = ast::SlotHeadArg::cast(node.clone())
         && let Some(part) = arg.part().and_then(|key| key.identifier())
     {
@@ -1345,6 +1577,50 @@ fn node_symbol(node: &SyntaxNode) -> Option<String> {
                 .and_then(|binder| binder.identifier())
                 .map(|token| token.text().to_owned())
         })
+}
+
+fn write_event_record(
+    bytes: &mut Vec<u8>,
+    tag: RomRecordTag,
+    size: u32,
+    symbol: u32,
+    flags: u16,
+    payload: &[u32],
+) -> Result<(), LoadError> {
+    bytes.extend_from_slice(&tag.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&size.to_le_bytes());
+    bytes.extend_from_slice(&symbol.to_le_bytes());
+    bytes.extend_from_slice(&NO_RECORD.to_le_bytes());
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(
+        &u16::try_from(payload.len())
+            .map_err(|_| CAPACITY)?
+            .to_le_bytes(),
+    );
+    for word in payload {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    Ok(())
+}
+
+fn write_slot_record(
+    bytes: &mut Vec<u8>,
+    tag: RomRecordTag,
+    size: u32,
+    refs: &[u32],
+    payload: &[u32],
+) {
+    bytes.extend_from_slice(&tag.to_le_bytes());
+    bytes.extend_from_slice(&(refs.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&size.to_le_bytes());
+    bytes.extend_from_slice(&NO_RECORD.to_le_bytes());
+    bytes.extend_from_slice(&NO_RECORD.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    for word in refs.iter().chain(payload) {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
 }
 
 struct Track {
@@ -1384,14 +1660,14 @@ impl Default for Track {
 fn motion(
     program: &LinkedProgram,
     checked: &Checked,
-    module: usize,
+    (owner, module): (u16, usize),
     node: &SyntaxNode,
     bindings: &[&ValueBinding],
     role: BundleRole,
 ) -> Result<Vec<Track>, LoadError> {
     let mut out = Vec::new();
     let mut flip_nodes = rustc_hash::FxHashSet::default();
-    for (record, child) in tree_nodes(node).enumerate() {
+    for (record, _, child) in indexed_tree_nodes(checked, owner, node, bindings) {
         let mut track = Track {
             record: count(record)?,
             ..Track::default()

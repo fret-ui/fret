@@ -25,8 +25,8 @@ use crate::{
     catalog,
     project::ProjectCompilation,
     project_docs::{
-        SourceBinding, SourceModules, component_slots, expression_docs, host_name, key_text, name,
-        parse_module, token_fields, visibility,
+        SourceBinding, SourceModules, component_slots, expression_docs, forwarded_event, host_name,
+        key_text, name, parse_module, token_fields, visibility,
     },
 };
 
@@ -258,6 +258,7 @@ impl ProjectSchema {
                     &project.schema_source_uri(path, source),
                     module,
                     project.component_contracts.get(path),
+                    Some((&modules, file)),
                 );
                 if facades.contains(Path::new(path)) {
                     self.add_bindings(&modules, modules.public_exports(file).collect(), contract);
@@ -309,7 +310,19 @@ impl ProjectSchema {
         for &(symbol, binding) in &visible {
             let uri = modules.source_uri(binding.file);
             let contract = contract(binding.file, binding.node.range().start);
-            self.add_declaration(uri, symbol, &binding.node, binding.visibility, contract);
+            self.add_declaration(
+                uri,
+                symbol,
+                &binding.node,
+                binding.visibility,
+                contract,
+                |event| {
+                    forwarded_event(binding.file, event, |file, name| {
+                        let binding = modules.resolve(file, name)?;
+                        Some((binding.file, binding.node.clone()))
+                    })
+                },
+            );
         }
         for (theme_name, binding) in &visible {
             let Some(theme) = ast::Theme::cast(binding.node.clone()) else {
@@ -384,6 +397,7 @@ impl ProjectSchema {
             uri,
             &parse_module(source)?,
             compilation.component_contracts.get(ENTRY),
+            None,
         );
         self.add_material_shaders(&compilation.material_shaders, |_| Some(uri.to_owned()));
         Ok(())
@@ -394,6 +408,7 @@ impl ProjectSchema {
         uri: &str,
         module: &ast::Module,
         contracts: Option<&BTreeMap<u32, ComponentContract>>,
+        modules: Option<(&SourceModules, u32)>,
     ) {
         self.asset(uri);
         let uri = Some(uri);
@@ -411,12 +426,31 @@ impl ProjectSchema {
                 node,
                 access,
                 contracts.and_then(|contracts| contracts.get(&node.range().start)),
+                |event| {
+                    forwarded_event(
+                        modules.map_or(0, |(_, file)| file),
+                        event,
+                        |file, expected| {
+                            if let Some((modules, _)) = modules {
+                                let binding = modules.resolve(file, expected)?;
+                                return Some((binding.file, binding.node.clone()));
+                            }
+                            module.items().find_map(|item| {
+                                let node = item.syntax();
+                                (node.kind() == K::Component
+                                    && ast::child::<ast::Name>(node)
+                                        .is_some_and(|key| name(key) == expected))
+                                .then(|| (0, node.clone()))
+                            })
+                        },
+                    )
+                },
             );
             self.add_host_declaration(uri, node, |_, _| true);
             if let Some(tokens) = ast::Tokens::cast(node.clone()) {
                 let alias = tokens.alias().map(name);
                 if let Some(alias) = &alias {
-                    self.add_declaration(uri, alias, node, access, None);
+                    self.add_declaration(uri, alias, node, access, None, |_| None);
                 }
                 schemas.insert(symbol, alias);
             } else if let Some(theme) = ast::Theme::cast(node.clone()) {
@@ -553,13 +587,17 @@ impl ProjectSchema {
         node: &SyntaxNode,
         access: Visibility,
         contract: Option<&ComponentContract>,
+        resolve_event: impl Fn(ast::ExportOn) -> Option<ast::Event>,
     ) {
         let kind = node.kind();
         if kind == K::Tokens {
             self.add_tokens(uri, symbol, node, None);
         }
         let (group, mut entry) = match kind {
-            K::Component => (&mut self.components, component_entry(node, contract)),
+            K::Component => (
+                &mut self.components,
+                component_entry(node, contract, resolve_event),
+            ),
             K::Struct | K::Enum | K::TypeAlias => (&mut self.types, type_entry(node)),
             K::ConstDecl | K::FnDecl | K::ContextDecl => {
                 if access == Visibility::Private {
@@ -696,7 +734,11 @@ fn helper_entry(node: &SyntaxNode) -> Value {
     entry
 }
 
-fn component_entry(node: &SyntaxNode, contract: Option<&ComponentContract>) -> Value {
+fn component_entry(
+    node: &SyntaxNode,
+    contract: Option<&ComponentContract>,
+    resolve_event: impl Fn(ast::ExportOn) -> Option<ast::Event>,
+) -> Value {
     let Some(component) = ast::Component::cast(node.clone()) else {
         return Value::Null;
     };
@@ -720,11 +762,23 @@ fn component_entry(node: &SyntaxNode, contract: Option<&ComponentContract>) -> V
         };
         params.push(json!({"name": param.name().map(name), "type": type_text(param.type_expr()), "default": expression(param.default_value()), "mode": mode}));
     }
-    let events: Vec<_> = component
+    let mut events: Vec<_> = component
         .items()
         .filter_map(|item| ast::Event::cast(item.syntax().clone()))
         .map(|event| json!({"name": event.name().map(name), "payload": payload(event.payload())}))
         .collect();
+    let mut names: BTreeSet<_> = events
+        .iter()
+        .filter_map(|event| event["name"].as_str().map(str::to_owned))
+        .collect();
+    for event in node.descendants().filter_map(ast::ExportOn::cast) {
+        if let Some(outer) = event.name().map(key_text)
+            && names.insert(outer.clone())
+        {
+            let signature = resolve_event(event).map(|origin| payload(origin.payload()));
+            events.push(json!({"name": outer, "payload": signature}));
+        }
+    }
     let outputs: Vec<_> = component.items().filter_map(|item| ast::Out::cast(item.syntax().clone()))
         .map(|output| json!({"name": output.name().map(name), "type": type_text(output.type_expr())})).collect();
     let parts: BTreeSet<_> = node

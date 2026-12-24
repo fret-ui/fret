@@ -18,7 +18,10 @@ use fret_tooling::{
         source_property_key,
     },
     docs::builtin_property_docs,
-    semantic::{CompletionKind, DocumentIndex, SymbolKind, SymbolSite, deprecation, documentation},
+    semantic::{
+        CompletionKind, DocumentIndex, ReferenceKind, SymbolKind, SymbolSite, deprecation,
+        documentation, grouped_forwarding_at,
+    },
 };
 use tower_lsp_server::ls_types::CompletionItemKind as Item;
 
@@ -231,7 +234,31 @@ impl Assist<'_> {
 
     fn members(&self, owner: &str, byte: usize, kind: K) -> Vec<Candidate> {
         if let Some(declaration) = self.find(byte, &[K::Component], owner) {
-            return component_members(declaration.node, kind);
+            let mut members = component_members(declaration.node.clone(), kind);
+            if kind == K::Event {
+                let scope = bytes(declaration.node.range());
+                for item in &mut members {
+                    if let Some((id, _)) =
+                        declaration
+                            .document
+                            .symbols()
+                            .iter()
+                            .enumerate()
+                            .find(|(_, symbol)| {
+                                symbol.kind == SymbolKind::Event
+                                    && symbol.scope == scope
+                                    && symbol.name == item.label
+                            })
+                        && let Some(origin) = self.forwarded_event(SymbolSite {
+                            index: declaration.document,
+                            id,
+                        })
+                    {
+                        item.detail = format!("{} · {origin}", item.detail);
+                    }
+                }
+            }
+            return members;
         }
         let Some(tag) = self.tag(owner) else {
             return Vec::new();
@@ -480,6 +507,14 @@ impl Assist<'_> {
                 return Some((ByteSpan { start, end }, self.query_tokens(byte)));
             }
         }
+        if let Some((kind, owner)) = grouped_forwarding_at(&root, byte) {
+            let member = if kind == SymbolKind::Event {
+                K::Event
+            } else {
+                K::PartSpec
+            };
+            return Some((replace, self.members(&owner, byte, member)));
+        }
         if let Some(part) = [K::ModPart, K::OverridePart, K::PartSpec, K::ExportPart]
             .into_iter()
             .find_map(ctx)
@@ -497,11 +532,38 @@ impl Assist<'_> {
             return Some((replace, self.events(on, byte)));
         }
         if let Some(slot) = ctx(K::FillSlot) {
-            if after_head(slot, byte, "fill") {
+            if after_head(slot, byte, "fill")
+                && child(slot, K::SlotDelegation)
+                    .is_none_or(|delegation| byte <= delegation.range().start as usize)
+            {
                 let choices = self
                     .owner(slot)
                     .map_or_else(Vec::new, |owner| self.members(&owner, byte, K::Slot));
                 return Some((replace, choices));
+            }
+            if let Some(delegation) = ctx(K::SlotDelegation)
+                && after_operator(delegation, byte, &[K::Arrow])
+            {
+                if !tokens(delegation)
+                    .any(|token| token.text() == "slot" && token.range().end as usize <= byte)
+                {
+                    return Some((
+                        replace,
+                        vec![Candidate::new("slot", Item::KEYWORD, "Delegate the fill")],
+                    ));
+                }
+                if after_word_before_body(delegation, byte, "slot")
+                    && child(delegation, K::Body)
+                        .is_none_or(|body| byte < body.range().start as usize)
+                {
+                    let choices = declaration_name(slot)
+                        .map(|(name, _)| {
+                            Candidate::new(name, Item::REFERENCE, "Inherit the inner slot name")
+                        })
+                        .into_iter()
+                        .collect();
+                    return Some((replace, choices));
+                }
             }
             if let Some(choices) = self.fill_arguments(slot, byte, replace) {
                 return Some((replace, choices));
@@ -847,21 +909,18 @@ impl Assist<'_> {
             .and_then(|owner| self.find(byte, &[K::Component], &owner))
         {
             let arguments = declaration
-                .node
-                .descendants()
-                .filter_map(ast::Slot::cast)
-                .filter(|slot| {
-                    slot.key()
-                        .and_then(|key| key.identifier())
-                        .as_ref()
-                        .map(|key| key.text())
-                        == slot_name.as_ref().map(|key| key.text())
-                })
-                .filter_map(|slot| slot.arguments());
+                .document
+                .slot_sources(
+                    &declaration.node,
+                    slot_name.as_ref().map(|key| key.text()),
+                    &|from, path| self.index.imported_document(from, path),
+                )
+                .into_iter()
+                .filter_map(|(_, slot)| slot.arguments());
             for args in arguments {
                 candidates.extend(args.arguments().filter_map(|arg| {
                     let label = path(&arg.parameter()?);
-                    if used.contains(&label) {
+                    if !used.insert(label.clone()) {
                         return None;
                     }
                     let mut item = Candidate::new(label, Item::FIELD, "Slot payload field");
@@ -1235,6 +1294,42 @@ impl Assist<'_> {
 
     fn detail(&self, document: &DocumentIndex, node: &SyntaxNode) -> String {
         let mut detail = declaration_detail(node);
+        if node.kind() == K::ExportOn
+            && let Some((_, span)) = declaration_name(node)
+            && let Some(site) = document.declaration_at(span.start)
+            && let Some(origin) = self.forwarded_event(site)
+        {
+            let _ = write!(detail, "\n\nForwards {origin}");
+        }
+        let inner =
+            ast::ExportPart::cast(node.clone()).and_then(|part| part.inner_part()?.identifier());
+        if let Some(inner) = inner
+            && let Some(reference) = document.references().iter().find(|reference| {
+                reference.kind == ReferenceKind::PartExport
+                    && reference.span.bytes == bytes(inner.range())
+            })
+            && let Some((site, _)) = self.index.resolve_reference(document, reference)
+            && let Some(origin) = site.syntax()
+        {
+            let _ = write!(detail, "\n\nForwards {}", signature(&origin));
+        }
+        if let Some(delegation) = ast::SlotDelegation::cast(node.clone())
+            && let Some(component) = ancestors(node).find(|node| node.kind() == K::Component)
+        {
+            let name = delegation.outer_name().and_then(|key| key.identifier());
+            let origins: BTreeSet<_> = document
+                .slot_sources(
+                    component,
+                    name.as_ref().map(|key| key.text()),
+                    &|from, path| self.index.imported_document(from, path),
+                )
+                .into_iter()
+                .map(|(_, slot)| signature(slot.syntax()))
+                .collect();
+            for origin in origins {
+                let _ = write!(detail, "\n\nDelegates to {origin}");
+            }
+        }
         if let Some((graph, id)) = self.type_at(document, node)
             && let Some(ty) = type_label(graph, id)
         {
@@ -1256,6 +1351,13 @@ impl Assist<'_> {
             let _ = write!(detail, "\n\n{docs}");
         }
         detail
+    }
+
+    fn forwarded_event(&self, site: SymbolSite<'_>) -> Option<String> {
+        let (origin, event) =
+            site.event_source(&|from, path| self.index.imported_document(from, path))?;
+        (origin.index.uri() != site.index.uri() || origin.id != site.id)
+            .then(|| signature(event.syntax()))
     }
 
     fn nominal_member(&self, declaration: &Declaration<'_>, member: &str) -> Option<String> {
@@ -1304,7 +1406,18 @@ fn component_members(node: SyntaxNode, kind: K) -> Vec<Candidate> {
         K::Slot => component
             .syntax()
             .descendants()
-            .filter(|node| node.kind() == K::Slot)
+            .filter(|node| matches!(node.kind(), K::Slot | K::SlotDelegation))
+            .collect(),
+        K::Event => component
+            .items()
+            .filter(|item| item.syntax().kind() == K::Event)
+            .map(|item| item.syntax().clone())
+            .chain(
+                component
+                    .syntax()
+                    .descendants()
+                    .filter(|node| node.kind() == K::ExportOn),
+            )
             .collect(),
         _ => component
             .items()
@@ -1312,10 +1425,14 @@ fn component_members(node: SyntaxNode, kind: K) -> Vec<Candidate> {
             .map(|item| item.syntax().clone())
             .collect(),
     };
+    let mut seen = BTreeSet::new();
     members
         .iter()
         .filter_map(|node| {
             let (label, _) = declaration_name(node)?;
+            if !seen.insert(label.clone()) {
+                return None;
+            }
             let kind = match kind {
                 K::Event => Item::EVENT,
                 K::Param => Item::FIELD,
@@ -1457,7 +1574,7 @@ fn signature(node: &SyntaxNode) -> String {
         K::Component => child(node, K::ComponentBody),
         K::Skin => child(node, K::SkinBody),
         K::ModOverride => child(node, K::ModBody),
-        K::Slot | K::FillSlot => child(node, K::Body),
+        K::Slot | K::FillSlot | K::SlotDelegation => child(node, K::Body),
         K::OverridePart => child(node, K::SkinLeafBody),
         K::ModPart => child(node, K::ModPartBody),
         _ => None,

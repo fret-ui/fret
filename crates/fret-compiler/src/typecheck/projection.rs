@@ -368,6 +368,8 @@ fn compact_owners(checked: &mut Checked, keep: &BTreeSet<u16>) {
     relocate(&mut checked.emit_targets, &relocated);
     relocate(&mut checked.event_bindings, &relocated);
     relocate(&mut checked.event_signatures, &relocated);
+    relocate(&mut checked.event_forwards, &relocated);
+    relocate(&mut checked.forwarded_events, &relocated);
     relocate(&mut checked.skin_spreads, &relocated);
     relocate(&mut checked.host_slot_nodes, &relocated);
     for sites in [&mut checked.secret_hosts, &mut checked.named_emits] {

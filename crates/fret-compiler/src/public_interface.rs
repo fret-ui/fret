@@ -109,6 +109,7 @@ pub struct PublicInterfaceModel {
     pub(crate) mounts: BTreeMap<String, Origin>,
     pub(crate) entry_parameter_types: crate::semver_check::EntryParameterTypes,
     pub(crate) entry_ports: BTreeMap<(String, String), EntryPortDesc>,
+    pub(crate) event_abi: BTreeMap<Origin, crate::semver_check::EventSignatures>,
     facade_components: OnceLock<Option<FacadeComponents>>,
 }
 

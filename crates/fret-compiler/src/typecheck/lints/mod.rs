@@ -7,6 +7,7 @@ mod craft;
 mod design_tokens;
 pub(in crate::typecheck) mod events;
 mod frame_control;
+mod inout_shadow_state;
 mod length_tokens;
 mod loop_keys;
 mod presentation_cost;
@@ -34,7 +35,7 @@ use super::super::nodes::{Controller, RootController, controller_stale_config_al
 use super::{
     CAP_LAYOUT, CAP_PAINT, CAP_TYPOGRAPHY, Source, actual, actual_value, branches, directives, dot,
     has_directive, key, literal, measure, milliseconds, name, named_argument, property_caps,
-    slots::{Fill, fills, flow_roots},
+    slots::{Fill, fills, flow_roots, slot_name},
     ungroup,
 };
 
@@ -637,10 +638,7 @@ fn named_part(node: &ast::Node, part_name: &str) -> Option<InteractivePart<Strin
             );
         }
     }
-    for part in node
-        .items()
-        .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()))
-    {
+    for part in node.body().iter().flat_map(ast::NodeBody::exported_parts) {
         if key(part.name()).as_deref() == Some(part_name) {
             return key(part.inner_part()).map(InteractivePart::Part);
         }
@@ -824,6 +822,18 @@ struct FillScope<'a, 's> {
     caller_props: &'s LayoutProps<'a>,
 }
 
+impl FillScope<'_, '_> {
+    fn projected_fill(&self, name: &str) -> Option<&Fill> {
+        let fill = self.fills.iter().find(|fill| fill.name == name)?;
+        if let Some(slot) = fill.delegation()
+            && slot.body().is_none()
+        {
+            self.outer?.projected_fill(&slot_name(slot.syntax()))?;
+        }
+        Some(fill)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct CompositionFlow<'a, 's> {
     context: ChildContext,
@@ -919,13 +929,14 @@ impl Composition {
                     self.inspect(source, body.syntax(), scope, flow);
                 }
             }
-            K::Slot => {
-                let Some(slot) = ast::Slot::cast(syntax.clone()) else {
-                    return;
-                };
-                let owns_root = flow.location.owns_slot(&slot);
-                let name = key(slot.key()).unwrap_or_default();
-                if let Some(fill) = scope.fills.iter().find(|fill| fill.name == name) {
+            K::Slot | K::SlotDelegation => {
+                let slot = ast::Slot::cast(syntax.clone());
+                let owns_root = slot.as_ref().map_or_else(
+                    || matches!(flow.location.part, InteractivePart::Root),
+                    |slot| flow.location.owns_slot(slot),
+                );
+                let name = slot_name(syntax);
+                if let Some(fill) = scope.projected_fill(&name) {
                     if let Some(outer) = scope.outer {
                         for syntax in &fill.nodes {
                             self.inspect(
@@ -945,7 +956,9 @@ impl Composition {
                         context.inherited.merge(flow.context);
                         context.owns_root |= owns_root;
                     }
-                } else if let Some(body) = slot.body() {
+                } else if let Some(body) = slot.and_then(|slot| slot.body()).or_else(|| {
+                    ast::SlotDelegation::cast(syntax.clone()).and_then(|slot| slot.body())
+                }) {
                     flow.location = flow.location.with_slot_root(owns_root);
                     self.inspect(source, body.syntax(), scope, flow);
                 }
@@ -998,6 +1011,7 @@ impl Lints<'_, '_> {
                 | K::NodeArm
                 | K::ForNode
                 | K::Slot
+                | K::SlotDelegation
                 | K::FillSlot => {
                     let mut child_layout = layout;
                     if let Some(slot) = ast::Slot::cast(child.clone()) {
@@ -1403,6 +1417,7 @@ pub(super) fn check_source_lints(
                 }
                 conventions = lints.component_conventions(&component);
                 lints.semantic_props(&component);
+                lints.redundant_inout_shadow_state(&component);
                 let mut component_has_open_dismiss = component.parameters().is_some_and(|params| {
                     params.parameters().any(|param| {
                         matches!(

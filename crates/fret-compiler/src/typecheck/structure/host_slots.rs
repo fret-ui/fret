@@ -88,10 +88,8 @@ impl Collector<'_> {
                 }
                 attachments
             }
-            K::Slot => {
-                let name = ast::Slot::cast(node.clone())
-                    .and_then(|slot| super::key(slot.key()))
-                    .unwrap_or_default();
+            K::Slot | K::SlotDelegation => {
+                let name = slots::slot_name(node);
                 fills
                     .get(&name)
                     .cloned()
@@ -152,6 +150,9 @@ impl Collector<'_> {
 }
 
 fn fill_supplied(fill: &slots::Fill, upstream: &Fills) -> bool {
+    if let Some(slot) = fill.delegation() {
+        return slot.body().is_some() || upstream.contains_key(&slots::slot_name(slot.syntax()));
+    }
     if fill.relay()
         && let [node] = fill.nodes.as_slice()
         && let Some(slot) = ast::Slot::cast(node.clone())

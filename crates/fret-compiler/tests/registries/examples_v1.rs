@@ -9,7 +9,7 @@ use fret_loader::{
 };
 use fret_syntax::ast::{AstNode, Component};
 
-use crate::registry_support::{read_source, repo_root};
+use crate::registry_support::{expected_studio_shadow_warning, read_source, repo_root};
 
 const ENTRIES: &[(&str, &[&str])] = &[
     (
@@ -151,11 +151,10 @@ hud-preview = Scene viewport
         let output = compile_package(&package, "example", None, &options);
         let Some(bytes) = output.fretb.filter(|_| {
             output.diagnostics.iter().all(|diagnostic| {
-                diagnostic.severity == Severity::Warning
-                    && matches!(
-                        (entry, diagnostic.code.as_str()),
-                        ("editor.fret", "positional_slot_fill_cross_package")
-                    )
+                entry == "editor.fret"
+                    && diagnostic.severity == Severity::Warning
+                    && (diagnostic.code == "positional_slot_fill_cross_package"
+                        || expected_studio_shadow_warning(diagnostic))
             })
         }) else {
             failures.push(format!("{entry}: {:#?}", output.diagnostics));

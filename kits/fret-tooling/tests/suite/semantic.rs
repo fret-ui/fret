@@ -9,6 +9,160 @@ use fret_tooling::{
 const URI: &str = "main.fret";
 
 #[test]
+fn composition_rename_preserves_the_other_side_of_each_shorthand() {
+    let leaf = r#"@fret(1)
+export component Leaf() {
+    event edit(value: Int)
+    row as export part trigger: Skin<Paint> {
+        slot header(title: "title") { text("default") }
+    }
+}
+"#;
+    let wrapper = r#"@fret(1)
+import "./leaf.fret" as ui
+component Wrapper() {
+    ui::Leaf() {
+        export part { trigger }
+        export on { edit }
+        fill header => slot
+    }
+}
+export component Main() {
+    Wrapper() {
+        on edit => { }
+        override part trigger { opacity: 0.5 }
+        fill header(title: caption) { text(caption) }
+    }
+}
+"#;
+    let leaf_index = DocumentIndex::new("leaf.fret", leaf);
+    let wrapper_index = DocumentIndex::new(URI, wrapper);
+    for index in [&leaf_index, &wrapper_index] {
+        assert!(index.parse().is_ok(), "{:?}", index.parse().diagnostics());
+    }
+    let projections = [
+        Projection {
+            index: &leaf_index,
+            imports: Default::default(),
+        },
+        Projection {
+            index: &wrapper_index,
+            imports: [("./leaf.fret".into(), "leaf.fret".into())].into(),
+        },
+    ];
+    for (index, site, name, expansion, caller) in [
+        (
+            &leaf_index,
+            "trigger",
+            "button",
+            "trigger = button",
+            "part trigger {",
+        ),
+        (
+            &wrapper_index,
+            "trigger",
+            "button",
+            "button = trigger",
+            "part button {",
+        ),
+        (&leaf_index, "edit", "change", "edit = change", "on edit =>"),
+        (
+            &wrapper_index,
+            "edit",
+            "change",
+            "change = edit",
+            "on change =>",
+        ),
+        (
+            &leaf_index,
+            "header",
+            "titlebar",
+            "fill titlebar => slot header",
+            "fill header(",
+        ),
+        (
+            &wrapper_index,
+            "header(title",
+            "titlebar",
+            "fill header => slot titlebar",
+            "fill titlebar(",
+        ),
+        (
+            &leaf_index,
+            "title:",
+            "label",
+            "fill header => slot",
+            "fill header(label: caption)",
+        ),
+    ] {
+        let edits = plan_rename(
+            &projections,
+            index.uri(),
+            index.revision(),
+            index.position(index.source().find(site).unwrap()).unwrap(),
+            name,
+        )
+        .unwrap_or_else(|error| panic!("{} {site}: {error}", index.uri()));
+        let changes = edits.iter().find(|doc| doc.document == URI).unwrap();
+        let updated = Source::new(URI, wrapper)
+            .apply(&changes.revision, &changes.edits)
+            .unwrap();
+        assert!(
+            updated.text().contains(expansion),
+            "{site}: {}",
+            updated.text()
+        );
+        assert!(
+            updated.text().contains(caller),
+            "{site}: {}",
+            updated.text()
+        );
+    }
+}
+
+#[test]
+fn forwarding_projection_includes_implicit_and_aliased_members() {
+    let source = r#"@fret(1)
+component Leaf() {
+    event edit(value: Int)
+    row as export part trigger: Skin<Paint> {
+        slot header { text("fallback") }
+        slot { text("default") }
+    }
+}
+export component Wrapper() {
+    Leaf() {
+        export part { trigger }
+        export on { change = edit }
+        fill header => slot titlebar
+        fill => slot
+    }
+}
+"#;
+    let mut schema = fret_tooling::ProjectSchema::new(&[]).unwrap();
+    schema.add_source(URI, source).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&schema.to_json().unwrap()).unwrap();
+    let wrapper = report["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "Wrapper")
+        .unwrap();
+    assert_eq!(wrapper["parts"], serde_json::json!(["trigger"]));
+    assert_eq!(wrapper["slots"], serde_json::json!(["", "titlebar"]));
+    assert_eq!(wrapper["events"][0]["name"], "change");
+    assert_eq!(
+        wrapper["events"][0]["payload"],
+        report["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "Leaf")
+            .unwrap()["events"][0]["payload"]
+    );
+}
+
+#[test]
 fn rename_tracks_lexical_fields_and_ignores_strings_and_comments() {
     let text = r##"@fret(1)
 extern rows: List<Any>

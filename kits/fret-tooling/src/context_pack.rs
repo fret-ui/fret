@@ -470,7 +470,22 @@ fn component_target(id: &str, component: &ast::Component) -> Target {
         if ast::PartSpec::cast(node.clone()).is_some_and(|part| part.is_exported())
             || ast::ExportPart::cast(node.clone()).is_some()
         {
-            rows.push((3, node.text().trim().to_owned()));
+            let member = if node
+                .parent()
+                .is_some_and(|parent| parent.kind() == fret_syntax::SyntaxKind::ExportPartGroup)
+            {
+                format!("export part {{ {} }}", node.text().trim())
+            } else {
+                node.text().trim().to_owned()
+            };
+            rows.push((3, member));
+        } else if let Some(event) = ast::ExportOn::cast(node)
+            && let Some(key) = event.name().and_then(|key| key.identifier())
+            && !rows
+                .iter()
+                .any(|(kind, row)| *kind == 1 && row.starts_with(&format!("event {}(", key.text())))
+        {
+            rows.push((1, format!("event {} (forwarded)", key.text())));
         }
     }
     target(id, TargetKind::Component, None, rows)

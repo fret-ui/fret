@@ -445,9 +445,7 @@ async fn import_completion_uses_declared_exports_and_preserves_string_delimiters
         ],
     );
     let file = uri(&app.join("src/main.fret"));
-    let mut lsp = Session::new(&root).await;
-    lsp.open(&file, 1, main).await;
-    for (version, (marked, expected)) in [
+    let cases = [
         (
             r#"import { Button } from "@fret_ui/ap|""#,
             &[
@@ -475,25 +473,31 @@ async fn import_completion_uses_declared_exports_and_preserves_string_delimiters
             &["@vendor/tile/public.fret"],
         ),
         (
-            r##"import r#"@vendor/tile/p|"##,
-            &["@vendor/tile/public.fret"],
-        ),
-        (
             r#"import "\u{40}vendor/tile/p|""#,
             &["@vendor/tile/public.fret"],
         ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let marked = format!("@fret(1)\n{marked}");
-        let cursor = marked.find('|').unwrap();
-        let source = marked.replacen('|', "", 1);
-        let start = source.find('"').unwrap() + 1;
-        let end = source[start..]
-            .find('"')
-            .map_or(source.len(), |index| start + index);
-        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        (
+            r##"import r#"@vendor/tile/p|"##,
+            &["@vendor/tile/public.fret"],
+        ),
+    ];
+    // Share one overlay so each completion does not recompile the registry dependency.
+    // The unterminated string goes last so it can recover at EOF.
+    let mut source = "@fret(1)".to_owned();
+    let mut sites = Vec::with_capacity(cases.len());
+    for (marked, expected) in cases {
+        source.push('\n');
+        let (before, after) = marked.split_once('|').unwrap();
+        let start = source.len() + before.find('"').unwrap() + 1;
+        source.push_str(before);
+        let cursor = source.len();
+        let end = cursor + after.find('"').unwrap_or(after.len());
+        source.push_str(after);
+        sites.push((marked, expected, start, cursor, end));
+    }
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, &source).await;
+    for (marked, expected, start, cursor, end) in sites {
         let result = lsp
             .request_at("textDocument/completion", &file, &source, cursor)
             .await;

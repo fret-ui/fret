@@ -54,6 +54,7 @@ impl Checker<'_> {
                     );
                 }
             }
+            self.forward_events(site, &body, attached_component, &mut events);
             let mut env = env.clone();
             env.node_properties = Some(node_properties);
             env.mask_blend = mask_blend;

@@ -110,6 +110,96 @@ fn bus_rejects_public_export_and_non_host_members() {
 }
 
 #[test]
+fn composition_sugar_preserves_names_and_rejects_wildcards() {
+    let source = r#"@fret(1)
+component Wrapper() {
+    Child() {
+        export part { trigger,
+            label = caption: Skin<Paint>,
+        }
+        export on { edit,
+            outer_filter = filter,
+        }
+        fill loading => slot
+        fill footer => slot bottom { text("fallback") }
+        fill => slot
+    }
+}
+"#;
+    let parsed = ok(parse, source);
+    let body = parsed
+        .root()
+        .descendants()
+        .find_map(ast::NodeBody::cast)
+        .unwrap();
+    let name = |key: Option<ast::SurfaceKey>| {
+        key.and_then(|key| key.identifier())
+            .map(|token| token.text().to_owned())
+    };
+    let parts = body
+        .exported_parts()
+        .map(|part| (name(part.name()), name(part.inner_part())))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        parts,
+        [
+            (Some("trigger".into()), Some("trigger".into())),
+            (Some("label".into()), Some("caption".into()))
+        ]
+    );
+    let events = body
+        .exported_events()
+        .map(|event| (name(event.name()), name(event.inner_event())))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events,
+        [
+            (Some("edit".into()), Some("edit".into())),
+            (Some("outer_filter".into()), Some("filter".into()))
+        ]
+    );
+    let slots = ast::children::<ast::FillSlot>(body.syntax())
+        .map(|fill| {
+            let slot = fill.delegation().unwrap();
+            (
+                name(fill.name()),
+                name(slot.outer_name()),
+                slot.body().is_some(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        slots,
+        [
+            (Some("loading".into()), Some("loading".into()), false),
+            (Some("footer".into()), Some("bottom".into()), true),
+            (None, None, false)
+        ]
+    );
+    for clause in [
+        "export part *",
+        "export part { * }",
+        "export part { outer = * }",
+        "export on *",
+        "export on { * }",
+        "export on { outer = * }",
+    ] {
+        let parsed = invalid(
+            parse,
+            &format!("@fret(1)\ncomponent Wrapper() {{ Child() {{ {clause} }} }}\n"),
+        );
+        assert!(
+            parsed
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("wildcard")),
+            "{clause}: {:#?}",
+            parsed.diagnostics()
+        );
+    }
+}
+
+#[test]
 fn anchor_to_retains_all_placement_options_as_named_arguments() {
     let parsed = ok(
         parse,

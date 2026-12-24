@@ -321,6 +321,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\nconst count: Int = 9007199254740993",
                 fix: "Keep exact identifiers and counters as integers.",
             },
+            "W_REDUNDANT_INOUT_SHADOW_STATE" => LintExplanation {
+                rationale: "An omitted defaulted inout already has writable component-local storage. Duplicating it in a separate state adds storage and puts the reads and writes on separate paths.",
+                bad: "@fret(1)\nexport component Demo(inout open: Bool = false) {\n    state local_open: Bool = false\n    let expanded = is_provided(open) ? open : local_open\n    row(visible: expanded)\n}",
+                good: "@fret(1)\nexport component Demo(inout open: Bool = false) {\n    row(visible: open)\n}",
+                fix: "Remove the duplicate state. Read the defaulted inout directly, forward it as a single <=>? target, and send writes through emit write_intent. Keep presence guards for behavior that should run only when the caller omits the channel.",
+            },
             "fixed_virtual_row_extent" => LintExplanation {
                 rationale: "Fixed rows can clip text after accessibility scaling.",
                 bad: "@fret(1)\nexport component Demo() {\n    for item in @virtual(items, extent: 32dp) { Card(item: item) }\n}",
@@ -608,6 +614,12 @@ impl LintRuleSpec {
                 bad: "@fret(1)\nexport tokens Palette { accent: Length = 4dp }",
                 good: "@fret(1)\nexport tokens Palette { accent: Color = #fff }",
                 fix: "Add a new token and preserve the old type.",
+            },
+            "app_breaking_entry_event_changed" => LintExplanation {
+                rationale: "Callers may subscribe to this event by name and depend on its payload fields and types.",
+                bad: "@fret(1)\nexport component Main() { event edit(value: String)\n    row()\n}",
+                good: "@fret(1)\nexport component Main() { event edit(value: Int)\n    event edit_text(value: String)\n    row()\n}",
+                fix: "Keep the previous event name and payload or add a new event name for the revised payload.",
             },
             "app_breaking_entry_param_removed" => LintExplanation {
                 rationale: "Hosts may still pass the removed input.",

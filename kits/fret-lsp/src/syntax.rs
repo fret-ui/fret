@@ -144,6 +144,10 @@ pub(crate) fn argument_gap(node: &SyntaxNode, replace: ByteSpan, byte: usize) ->
 }
 
 pub(crate) fn declaration_name(node: &SyntaxNode) -> Option<(String, ByteSpan)> {
+    if let Some(slot) = ast::SlotDelegation::cast(node.clone()) {
+        let token = slot.outer_name()?.identifier()?;
+        return Some((token.text().to_owned(), bytes(token.range())));
+    }
     if let Some(name) = ast::child::<ast::Name>(node) {
         let (text, span) = spelling(name.syntax());
         return (!text.is_empty()).then(|| (path(&name), span));
@@ -235,9 +239,9 @@ fn outline_children(node: &SyntaxNode, source: &Source) -> Vec<DocumentSymbol> {
                 K::Field | K::Param | K::SkinParam | K::Out | K::ThemeField => SymbolKind::FIELD,
                 K::State | K::Computed | K::Extern => SymbolKind::VARIABLE,
                 K::ConstDecl | K::TokenField => SymbolKind::CONSTANT,
-                K::Event => SymbolKind::EVENT,
+                K::Event | K::ExportOn => SymbolKind::EVENT,
                 K::Action | K::Choreo | K::FnDecl => SymbolKind::FUNCTION,
-                K::Slot | K::ExportPart | K::ModPart => SymbolKind::OBJECT,
+                K::Slot | K::SlotDelegation | K::ExportPart | K::ModPart => SymbolKind::OBJECT,
                 K::PartSpec
                     if ast::PartSpec::cast(child.clone())
                         .is_some_and(|part| part.is_exported()) =>
@@ -264,17 +268,26 @@ fn outline_children(node: &SyntaxNode, source: &Source) -> Vec<DocumentSymbol> {
                 | K::NodeArm
                 | K::ForNode
                 | K::FillSlot
+                | K::ExportPartGroup
+                | K::ExportOnGroup
                 | K::ModBody => return outline_children(&child, source),
                 _ => return Vec::new(),
             };
             let Some((name, selection)) = declaration_name(&child) else {
+                if matches!(child.kind(), K::Slot | K::SlotDelegation) {
+                    return outline_children(&child, source);
+                }
                 return Vec::new();
             };
             outline_symbol(
                 source,
                 name,
                 kind,
-                bytes(child.range()),
+                bytes(if child.kind() == K::SlotDelegation {
+                    child.parent().unwrap_or(&child).range()
+                } else {
+                    child.range()
+                }),
                 selection,
                 outline_children(&child, source),
             )

@@ -74,7 +74,12 @@ fn visibility(node: &SyntaxNode) -> Visibility {
         } else {
             Visibility::Public
         }
-    } else if matches!(node.kind(), K::PartSpec | K::ExportPart) && has_word(node, "export") {
+    } else if matches!(node.kind(), K::PartSpec | K::ExportPart) && has_word(node, "export")
+        || matches!(node.kind(), K::ExportOn | K::SlotDelegation)
+        || node
+            .parent()
+            .is_some_and(|parent| parent.kind() == K::ExportPartGroup)
+    {
         Visibility::Public
     } else {
         Visibility::Private
@@ -377,6 +382,13 @@ impl DocumentIndex {
                     );
                 }
             }
+            K::SlotDelegation => {
+                if let Some(outer) = ast::SlotDelegation::cast(node.clone())
+                    .and_then(|slot| slot.outer_name()?.identifier())
+                {
+                    self.declare(node, S::Slot, &outer, scope_of(node, COMPONENT_SCOPE));
+                }
+            }
             K::PostfixField => {
                 if let Some(handle) = child(node, K::Ref).and_then(|node| identifier(&node, 0))
                     && let Some(member) = direct_tokens(node).find(|token| token.kind() == K::Ident)
@@ -401,6 +413,22 @@ impl DocumentIndex {
                 self.collect_token_key(node)
             }
             K::PartSpec | K::ExportPart => self.collect_part(node),
+            K::ExportOn => {
+                if let Some(event) = ast::ExportOn::cast(node.clone()) {
+                    if let Some(outer) = event.name().and_then(|key| key.identifier()) {
+                        self.declare(node, S::Event, &outer, scope_of(node, COMPONENT_SCOPE));
+                    }
+                    if let Some(inner) = event.inner_event().and_then(|key| key.identifier()) {
+                        self.reference(
+                            R::Event,
+                            inner.text(),
+                            None,
+                            inner.range(),
+                            ancestor(node, K::Node).and_then(name),
+                        );
+                    }
+                }
+            }
             K::OverridePart | K::ModPart => {
                 if let Some(key) = key(node).and_then(|key| identifier(&key, 0)) {
                     let owner = ancestor(node, K::ModOverride)
@@ -596,7 +624,12 @@ impl DocumentIndex {
                 SymbolKind::PrivatePart
             };
             self.declare(node, kind, &public, scope_of(node, COMPONENT_SCOPE));
-            if let Some(inner) = keys.next() {
+            let inner = if let Some(forwarding) = ast::ExportPart::cast(node.clone()) {
+                forwarding.inner_part().and_then(|key| key.identifier())
+            } else {
+                keys.next()
+            };
+            if let Some(inner) = inner {
                 self.reference(
                     ReferenceKind::PartExport,
                     inner.text(),
@@ -702,6 +735,11 @@ impl DocumentIndex {
                     | K::TypeParams
                     | K::Edge
                     | K::PartSpec
+                    | K::ExportPartGroup
+                    | K::ExportPart
+                    | K::ExportOnGroup
+                    | K::ExportOn
+                    | K::SlotDelegation
                     | K::TokenPath
                     | K::TokenField
                     | K::TokenGroup
@@ -718,7 +756,9 @@ impl DocumentIndex {
         let Some(span) = self.span(node.range()) else {
             return;
         };
-        let named = key(node)
+        let named = ast::SlotDelegation::cast(node.clone())
+            .and_then(|slot| slot.outer_name().map(|name| name.syntax().clone()))
+            .or_else(|| key(node))
             .or_else(|| child(node, K::Name))
             .or_else(|| child(node, K::TokenKey));
         let (name, name_span) = if let Some(key) = named {

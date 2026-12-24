@@ -67,7 +67,7 @@ pub(super) fn record_tag(kind: K) -> Option<RomRecordTag> {
         K::CommandContext => Some(RomRecordTag::CommandContext),
         K::ContextEntry => Some(RomRecordTag::ContextEntry),
         K::ContextMask => Some(RomRecordTag::ContextMask),
-        K::Slot => Some(RomRecordTag::Slot),
+        K::Slot | K::SlotDelegation => Some(RomRecordTag::Slot),
         K::SlotArgs => Some(RomRecordTag::SlotArgs),
         K::SlotHeadArg => Some(RomRecordTag::SlotHeadArg),
         K::Body => Some(RomRecordTag::Body),
@@ -82,7 +82,7 @@ pub(super) fn record_tag(kind: K) -> Option<RomRecordTag> {
         K::VirtualOpt => Some(RomRecordTag::VirtualOpt),
         K::Provide => Some(RomRecordTag::Provide),
         K::Consume => Some(RomRecordTag::Consume),
-        K::On => Some(RomRecordTag::On),
+        K::On | K::ExportOn => Some(RomRecordTag::On),
         K::EventKey => Some(RomRecordTag::EventKey),
         K::BindField => Some(RomRecordTag::BindField),
         K::Handler => Some(RomRecordTag::Handler),
@@ -238,7 +238,9 @@ pub(super) fn record_tag(kind: K) -> Option<RomRecordTag> {
         | K::PartTail
         | K::Attribute
         | K::PredFn
-        | K::FlatSelector => None,
+        | K::FlatSelector
+        | K::ExportPartGroup
+        | K::ExportOnGroup => None,
     }
 }
 

@@ -1152,10 +1152,7 @@ impl Checker<'_> {
                         parts = parts.add(shape);
                     }
                 }
-                for part in node
-                    .items()
-                    .filter_map(|item| ast::ExportPart::cast(item.syntax().clone()))
-                {
+                for part in node.body().iter().flat_map(ast::NodeBody::exported_parts) {
                     if part
                         .name()
                         .is_some_and(|label| names.contains(&key(&label).as_str()))

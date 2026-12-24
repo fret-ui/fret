@@ -236,6 +236,10 @@ pub enum SyntaxKind {
     FlatSelector,
     BusDecl,
     MaxDepth,
+    ExportPartGroup,
+    ExportOnGroup,
+    ExportOn,
+    SlotDelegation,
 }
 
 impl SyntaxKind {

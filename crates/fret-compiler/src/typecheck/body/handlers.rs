@@ -43,6 +43,10 @@ impl Checker<'_> {
         } else {
             let event = n.strip_prefix("self::").unwrap_or(&n);
             let Some(fields) = self.events.get(&(site.owner, event.to_owned())) else {
+                if let Some(pending) = self.deferred_event_emits.get_mut(&site.owner) {
+                    pending.push((site, env.clone(), emit.clone()));
+                    return Some(());
+                }
                 self.error(
                     site,
                     emit.syntax(),
