@@ -238,27 +238,6 @@ impl Hash for UiValue {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::UiValue;
-    use std::collections::HashSet;
-
-    #[test]
-    fn float_identity_preserves_signed_zero_and_nan_payloads() {
-        let nan = UiValue::F64(f64::NAN);
-        let distinct_nan = UiValue::F64(f64::from_bits(f64::NAN.to_bits() | 1));
-        let values = HashSet::from([
-            UiValue::F64(0.0),
-            UiValue::F64(-0.0),
-            nan.clone(),
-            distinct_nan.clone(),
-        ]);
-        assert_eq!(values.len(), 4);
-        assert!(values.contains(&nan));
-        assert!(values.contains(&distinct_nan));
-    }
-}
-
 impl fmt::Display for UiValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -45,23 +45,14 @@ postcard = { version = "1.2", default-features = false, features = ["alloc"] }
 serde_json = { workspace = true }
 
 [[test]]
-name = "heap_gate"
-required-features = ["source"]
-
-[[test]]
 name = "binary"
 path = "tests/binary/main.rs"
 
 [[test]]
 name = "integration"
 path = "tests/integration/main.rs"
-required-features = ["hot-reload"]
 
 [[test]]
 name = "suite"
 path = "tests/suite/main.rs"
-required-features = ["hot-reload"]
-
-[[test]]
-name = "wave_r2_perf_and_reload"
 required-features = ["hot-reload"]

@@ -67,3 +67,7 @@ wgpu = { workspace = true, features = ["std", "webgpu", "wgsl"] }
 [[bench]]
 name = "local_update_10k"
 harness = false
+
+[[test]]
+name = "vello_layer"
+required-features = ["vello"]

@@ -80,8 +80,8 @@ pub fn isolated_gpu_or_noop() -> GpuContext {
     request_device(adapter, &Default::default())
 }
 
-/// Use for checked submissions, device callbacks, and tests requiring a distinct device.
-/// wgpu's native registry validation can use the shared device's thread-local error scopes.
+/// Use for intentional submission failures, exclusive callbacks or device loss.
+/// Successful checked submissions can use the shared native device's thread-local error scopes.
 pub fn isolated_gpu() -> GpuContext {
     isolated_gpu_with_limits(wgpu::Limits::default())
 }

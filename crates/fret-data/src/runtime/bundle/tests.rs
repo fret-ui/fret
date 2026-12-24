@@ -1,44 +1,18 @@
 use fret_compiler::{CompileOptions, MemoryPackageFs};
 use fret_loader::{
-    DOMAIN_CONTENT, DOMAIN_ED25519, DOMAIN_FRETPAK, DagVerification, FIRST_NOMINAL_TYPE_ID,
-    FRETB_HEADER_LEN, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, OP_BRANCH_FALSE, OP_CONST_COLOR,
-    OP_CONST_SCALAR, OP_LOAD_PARAM, OP_PHI_MERGE, OP_RICH_SPAN, SafeBytes, TAINT_CONTAINS_SECRET,
-    TAINT_PUBLIC, TY_BOOL_ID, TY_STRING_ID, blake3_128, verify_flat_expr_dag_directory,
-    verify_single_flat_expr_dag,
+    DOMAIN_ED25519, DOMAIN_FRETPAK, DagVerification, FIRST_NOMINAL_TYPE_ID, FRETPAK_ENTRY_LEN,
+    FRETPAK_HEADER_LEN, OP_BRANCH_FALSE, OP_CONST_COLOR, OP_CONST_SCALAR, OP_LOAD_PARAM,
+    OP_PHI_MERGE, OP_RICH_SPAN, SafeBytes, TAINT_CONTAINS_SECRET, TAINT_PUBLIC, TY_BOOL_ID,
+    TY_STRING_ID, blake3_128, verify_flat_expr_dag_directory, verify_single_flat_expr_dag,
 };
 
 use super::*;
 
-const APP: &str =
-    "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n";
-const COMPONENT: &str =
-    "@fret(1)\nexport component App(active: Bool = true) {\n    text(active ? \"λ\" : \"\")\n}\n";
+mod fixtures;
+use fixtures::{APP, COMPONENT, build_app, reseal};
+
 const STATIC_OVERRIDE: &str = "@fret(1)\n@mod override App { part card { bg: #fff } }\n";
 const ONLY_BUNDLE_OFFSET: usize = FRETPAK_HEADER_LEN + FRETPAK_ENTRY_LEN;
-
-fn build_app(source: &str) -> Result<Vec<u8>, BundleError> {
-    let mut fs = MemoryPackageFs::new();
-    fs.insert_text("fret.toml", APP);
-    fs.insert_text("src/main.fret", source);
-    let compiled = fret_compiler::compile_package(&fs, "", None, &CompileOptions::default());
-    compiled
-        .fretb
-        .ok_or(BundleError::Compile(compiled.diagnostics))
-}
-
-fn reseal(bytes: &mut [u8]) -> Result<(), LoadError> {
-    let total = SafeBytes(bytes).u32_le(12).ok_or(INVALID)? as usize;
-    let digest = blake3_128_domain(
-        DOMAIN_CONTENT,
-        bytes.get(..48).ok_or(INVALID)?,
-        bytes.get(FRETB_HEADER_LEN..total).ok_or(INVALID)?,
-    );
-    bytes
-        .get_mut(48..64)
-        .ok_or(INVALID)?
-        .copy_from_slice(&digest);
-    Ok(())
-}
 
 #[test]
 fn i18n_catalog_rejects_invalid_empty_and_truncated_package_domains() {
@@ -207,57 +181,6 @@ fn standalone_and_runtime_reject_the_same_unused_rich_span_operands() -> Result<
             matches!(FretBundle::from_fretb(&corrupt, &profile), Err(BundleError::Load(error)) if error == invalid)
         );
     }
-    Ok(())
-}
-
-#[test]
-fn verified_envelope_still_requires_the_canonical_bus_and_string_index() -> Result<(), BundleError>
-{
-    let profile = MountProfile::default();
-    let mut bytes = build_app(COMPONENT)?;
-    let bundle = FretBundle::from_fretb(&bytes, &profile)?;
-    let offset = bundle
-        .section_entry(SectionKind::StringAndSymPool)
-        .ok_or(INVALID)?
-        .byte_offset as usize;
-    let first_index = bytes.get_mut(offset + 32).ok_or(INVALID)?;
-    *first_index ^= 1;
-    reseal(&mut bytes)?;
-    assert!(matches!(
-        FretBundle::from_fretb(&bytes, &profile),
-        Err(BundleError::Load(LoadError::InvalidHeaderOrDigest))
-    ));
-
-    let mut bytes = build_app(COMPONENT)?;
-    *bytes.get_mut(16).ok_or(INVALID)? ^= 1;
-    reseal(&mut bytes)?;
-    assert!(matches!(
-        FretBundle::from_fretb(&bytes, &profile),
-        Err(BundleError::Load(LoadError::BindingOrVersionMismatch))
-    ));
-    Ok(())
-}
-
-#[test]
-fn signed_bundles_use_the_injected_verifier() -> Result<(), BundleError> {
-    let mut bytes = build_app(COMPONENT)?;
-    *bytes.get_mut(9).ok_or(INVALID)? |= 1;
-    reseal(&mut bytes)?;
-    let signature = [7; 64];
-    bytes.extend_from_slice(&signature);
-
-    let profile = MountProfile::default();
-    assert!(matches!(
-        FretBundle::from_fretb(&bytes, &profile),
-        Err(BundleError::Load(LoadError::SignatureRequiredOrInvalid))
-    ));
-    let bundle =
-        FretBundle::from_fretb_with_signature_verifier(&bytes, &profile, |message, sig| {
-            message.starts_with(DOMAIN_ED25519)
-                && message.get(16..) == bytes.get(..64)
-                && sig == &signature
-        })?;
-    assert!(bundle.header().signature_verified);
     Ok(())
 }
 

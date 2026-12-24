@@ -1,5 +1,5 @@
 use super::gpu_harness::{
-    channel_deltas, copy_pixels, headless_gpu, isolated_gpu, read_pixels, try_headless_gpu,
+    channel_deltas, copy_pixels, headless_gpu, read_pixels, try_headless_gpu,
 };
 use super::put;
 use super::{
@@ -19,7 +19,7 @@ fn unorm_surface_composites_in_linear_light_with_or_without_an_srgb_view() {
     use fret_render::DamageRegion;
     use fret_wgpu::{BackdropSource, FrameRingUpload, StagingRing, submit_checked};
 
-    let (adapter, device, queue) = isolated_gpu();
+    let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut list = DrawList::new();
     list.push(quad(
@@ -183,7 +183,7 @@ fn transparent_unorm_presentation_matches_cpu_and_targets_only_the_base_mip() {
     use fret_render::DamageRegion;
     use fret_wgpu::{SdrPresentationAlpha, submit_checked};
 
-    let (adapter, device, queue) = isolated_gpu();
+    let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut cpu = CpuUiRenderer::new();
     let mut list = DrawList::new();

@@ -1,4 +1,16 @@
+#![forbid(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
+
+#[path = "pixel_tests/headless.rs"]
+mod headless;
+#[path = "pixel_tests/pixel_goldens.rs"]
+mod pixel_goldens;
+#[path = "pixel_tests/send_sync.rs"]
+mod send_sync;
+#[path = "pixel_tests/small_text_calibration.rs"]
+mod small_text_calibration;
+#[path = "pixel_tests/worldspace_dolly.rs"]
+mod worldspace_dolly;
 
 #[path = "support/backdrop_replay.rs"]
 mod backdrop_replay;

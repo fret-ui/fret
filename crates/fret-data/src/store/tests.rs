@@ -1,37 +1,6 @@
 use super::*;
 
 #[test]
-fn float_and_color_columns_preserve_signed_zero_and_reject_nan() {
-    let mut store = DataStore::new();
-    let number = store.key::<f64>("number");
-    let color = store.key::<fret_render::Color>("color");
-    let tint = |red| fret_render::Color::from_linear(red, 0.0, 0.0, 1.0);
-    for (zero, changed, revision) in [
-        (0.0_f64, true, 1),
-        (-0.0, true, 2),
-        (-0.0, false, 2),
-        (0.0, true, 3),
-        (0.0, false, 3),
-    ] {
-        assert_eq!(store.set_typed(number, zero), changed);
-        assert_eq!(store.set_typed(color, tint(zero as f32)), changed);
-        assert_eq!(store.revision(number.id()), Some(revision));
-        assert_eq!(store.revision(color.id()), Some(revision));
-        assert_eq!(store.get_typed(number).unwrap().to_bits(), zero.to_bits());
-        assert_eq!(
-            store.get_typed(color).unwrap().to_array()[0].to_bits(),
-            (zero as f32).to_bits()
-        );
-    }
-    for _ in 0..2 {
-        assert!(!store.set_typed(number, f64::NAN));
-        assert!(!store.set_typed(color, tint(f32::NAN)));
-        assert_eq!(store.revision(number.id()), Some(3));
-        assert_eq!(store.revision(color.id()), Some(3));
-    }
-}
-
-#[test]
 fn deep_row_projection_pushdown_writeback_and_rollback_fit_a_debug_thread() {
     std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)

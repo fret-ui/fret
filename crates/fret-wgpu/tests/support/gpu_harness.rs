@@ -1,3 +1,13 @@
+//! Shared GPU fixtures and optional artifact capture for native integration tests.
+//!
+//! Each test process reuses the adapter, device and queue from the OnceLock in
+//! fret_wgpu::test_support. Use headless_gpu() for rendering and readback. Keep
+//! renderers, pass state, textures, staging rings and readbacks local to each test.
+//! Only command validation may fall back to headless_gpu_or_noop().
+//!
+//! Reserve isolated_gpu* for custom limits or features, device loss, cross-device
+//! validation, deliberate submission failures and exclusive device callbacks.
+
 pub use fret_wgpu::test_support::*;
 
 pub fn capture_artifact(name: &str, size: [u32; 2], pixels: &[[u8; 4]]) {
