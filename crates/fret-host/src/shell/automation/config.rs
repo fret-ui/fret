@@ -201,34 +201,3 @@ impl ExternalDriverReport {
         difference == 0
     }
 }
-
-#[test]
-fn tightening_is_monotonic_and_capped() {
-    let limits = ExternalDriverLimits::default();
-    let small = ExternalDriverLimits {
-        message_bytes: 250,
-        queued_requests: 3,
-        advance_ms: 21,
-        settle_steps: 2,
-        frame_bytes: 700,
-        recording_bytes: 800,
-        recording_frames: 3,
-    };
-    let large = ExternalDriverLimits {
-        message_bytes: usize::MAX,
-        queued_requests: usize::MAX,
-        advance_ms: u64::MAX,
-        settle_steps: u32::MAX,
-        frame_bytes: usize::MAX,
-        recording_bytes: usize::MAX,
-        recording_frames: usize::MAX,
-    };
-    assert_eq!(large.tighten(large), limits);
-    assert_eq!(limits.tighten(small).tighten(large), small);
-    assert_eq!(small.tighten(limits), small);
-    let zero = ExternalDriverLimits {
-        queued_requests: 0,
-        ..small
-    };
-    assert_eq!(limits.tighten(zero).tighten(large), zero);
-}

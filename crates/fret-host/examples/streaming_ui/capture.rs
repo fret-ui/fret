@@ -58,6 +58,10 @@ impl Scene {
         self.epoch += 1;
         self.ui.tree.admit_anim_frame_requests(self.ui.root);
         self.planner.advance(&mut self.ui, dt)?;
+        self.present(dt)
+    }
+
+    fn present(&mut self, dt: Duration) -> Result<()> {
         let input = SurfaceFrameInput::new(
             self.ui.root,
             ViewportMetrics::new(SURFACE.logical_size().into()),
@@ -80,6 +84,29 @@ impl Scene {
         while self.planner.compiler.source().len() < boundary {
             if !self.planner.playing {
                 return Err("stream stopped before the requested milestone".into());
+            }
+            // Only coalesce unobserved test setup and completion, like NativeStream.
+            // Keep capture output and all frames during pointer interaction unchanged.
+            #[cfg(test)]
+            if self.ui.tree.pointer_capture(PointerId::Mouse).is_none() {
+                let planner = &mut self.planner;
+                let last = planner.boundaries.partition_point(|&end| end < boundary);
+                let index = last.min(planner.cursor + 15);
+                let end = *planner
+                    .boundaries
+                    .get(index)
+                    .ok_or("invalid stream milestone")?;
+                let snapshot = super::stream::snapshot(&mut planner.compiler, end)?;
+                let count = index + 1 - planner.cursor;
+                planner.cursor = index + 1;
+                planner.apply_snapshot(&mut self.ui, snapshot)?;
+                planner.status(&mut self.ui)?;
+                let dt = Duration::from_secs_f64(count as f64 / f64::from(planner.rate()));
+                self.elapsed += dt;
+                self.epoch += 1;
+                self.ui.tree.admit_anim_frame_requests(self.ui.root);
+                self.present(dt)?;
+                continue;
             }
             self.frame(STEP)?;
         }

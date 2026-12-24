@@ -569,6 +569,7 @@ impl HostSession {
             .then_some(id)
     }
 
+    #[allow(dead_code)]
     pub(in crate::session) fn report_overlay_hits(&mut self, app: &mut impl HostApp) {
         let blocked = self.audit_overlay_passthrough();
         if let Some(dock) = &mut self.dock
@@ -604,6 +605,7 @@ impl SolvedWindow {
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    #[allow(dead_code)]
     pub(in crate::session) fn surface_id(&self, dock: &DockContainer, item: ItemId) -> SurfaceId {
         self.slots
             .surface(item)
@@ -969,6 +971,7 @@ mod tests {
         ));
     }
 
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     #[test]
     fn operable_splitter_and_drawer_own_their_edge_intersections() {
         use crate::{HostConfig, TitlebarPlatform, TitlebarState};

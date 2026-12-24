@@ -3,6 +3,10 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod accessibility;
 #[cfg(not(target_arch = "wasm32"))]
+mod app_builder;
+#[cfg(not(target_arch = "wasm32"))]
+mod blueprint_cache;
+#[cfg(not(target_arch = "wasm32"))]
 mod bundle_session;
 #[cfg(all(not(target_arch = "wasm32"), feature = "devtools"))]
 mod canvas;
@@ -35,16 +39,24 @@ mod measurement;
 #[cfg(not(target_arch = "wasm32"))]
 mod menu_popup_bridge;
 #[cfg(not(target_arch = "wasm32"))]
+mod mount_feedback;
+#[cfg(not(target_arch = "wasm32"))]
 mod native_gamepad;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_input;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../examples/support/package.rs"]
+mod package;
 #[cfg(not(target_arch = "wasm32"))]
 mod password_privacy;
 #[cfg(not(target_arch = "wasm32"))]
 mod plan39_examples;
 mod platform_services;
 #[cfg(not(target_arch = "wasm32"))]
+mod profiler;
+#[cfg(not(target_arch = "wasm32"))]
 mod publication;
+mod remote_selection;
 mod send_sync;
 mod serialization;
 #[cfg(not(target_arch = "wasm32"))]

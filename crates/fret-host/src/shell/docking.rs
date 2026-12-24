@@ -446,6 +446,7 @@ impl DockChromeTheme {
         derive_splitter(sanitize_color(self.chrome), self.resolved_active_tab_ink())
     }
 
+    #[allow(dead_code)]
     pub(super) fn splitter_highlight(&self, dragging: bool) -> Color {
         let custom = if dragging {
             self.splitter_dragging
@@ -922,6 +923,7 @@ type ChromeHit = (
 pub(super) struct DockTitles {
     pub(super) nodes: TabTextNodes,
     pub(super) visuals: Arc<DockVisuals>,
+    #[allow(dead_code)]
     pub(super) card_bounds: HashMap<ItemId, LogicalRect>,
     pub(super) metrics: DockMetrics,
     pub(super) popup_id: Option<u64>,
@@ -932,10 +934,13 @@ pub(super) struct DockTitles {
     pub(super) focus: Option<ChromeHit>,
     pub(super) splitter_focus: Option<dockspace::SplitterId>,
     pub(super) splitter_hover: Option<dockspace::SplitterId>,
+    #[allow(dead_code)]
     pub(super) splitter_dragging: Option<dockspace::SplitterId>,
+    #[allow(dead_code)]
     pub(super) active_item: Option<ItemId>,
     pub(super) tooltip_deadline: Option<std::time::Duration>,
     pub(super) tooltip_visible: bool,
+    #[allow(dead_code)]
     pub(super) tab_style: fret_core::text::TextStyle,
     pub(super) popup: Option<dockspace::NodeId>,
     pub(super) highlight: Option<TabKey>,
@@ -971,6 +976,7 @@ impl Default for DockTitles {
 }
 
 impl DockTitles {
+    #[allow(dead_code)]
     fn update_typography(&mut self, palette: DockChromeTheme) -> bool {
         let family = palette
             .tab_font_family
@@ -1093,12 +1099,20 @@ fn policy() -> DockPolicy {
 }
 
 #[derive(Default)]
+#[cfg_attr(
+    not(any(test, feature = "backend-cpu", feature = "backend-wgpu")),
+    allow(dead_code)
+)]
 struct DockSolveCache {
     items: Vec<ItemId>,
     version: Option<u64>,
     metrics: fret_dockspace::PaneMetrics,
     solved: Option<CachedSurface>,
 }
+#[cfg_attr(
+    not(any(test, feature = "backend-cpu", feature = "backend-wgpu")),
+    allow(dead_code)
+)]
 struct CachedSurface {
     frame: SolvedSurface,
     chrome: DockChromeState,
@@ -1107,6 +1121,7 @@ struct CachedSurface {
 }
 
 pub(super) struct DockContainer {
+    #[allow(dead_code)]
     solve_cache: DockSolveCache,
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     admission: dockspace::SolveBuffers,

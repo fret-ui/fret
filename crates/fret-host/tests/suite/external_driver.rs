@@ -836,3 +836,30 @@ fn projection_omits_private_subtrees_and_redacts_secret_metadata() {
         assert!(!result.to_string().contains(text));
     }
 }
+
+#[test]
+fn tightening_is_monotonic_and_capped() {
+    let limits = ExternalDriverLimits::default();
+    let mut small = ExternalDriverLimits::default();
+    small.message_bytes = 250;
+    small.queued_requests = 3;
+    small.advance_ms = 21;
+    small.settle_steps = 2;
+    small.frame_bytes = 700;
+    small.recording_bytes = 800;
+    small.recording_frames = 3;
+    let mut large = ExternalDriverLimits::default();
+    large.message_bytes = usize::MAX;
+    large.queued_requests = usize::MAX;
+    large.advance_ms = u64::MAX;
+    large.settle_steps = u32::MAX;
+    large.frame_bytes = usize::MAX;
+    large.recording_bytes = usize::MAX;
+    large.recording_frames = usize::MAX;
+    assert_eq!(large.tighten(large), limits);
+    assert_eq!(limits.tighten(small).tighten(large), small);
+    assert_eq!(small.tighten(limits), small);
+    let mut zero = small;
+    zero.queued_requests = 0;
+    assert_eq!(limits.tighten(zero).tighten(large), zero);
+}

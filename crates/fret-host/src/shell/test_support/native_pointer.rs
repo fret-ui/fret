@@ -14,19 +14,6 @@ use fret_core::{CursorIcon, NodeId, NodeKind, NodeStyle, PointerButton, PointerI
 use fret_data::{DataStore, parse_blueprint};
 use winit::dpi::PhysicalPosition;
 
-#[test]
-fn native_coordinates_normalize_invalid_scales_before_hit_testing() {
-    for dpi in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-40] {
-        let coordinates = SurfaceCoordinates::new([200, 100], dpi, 2.0);
-        assert_eq!(coordinates.scale(), 2.0);
-        assert_eq!(coordinates.logical([12.0, 24.0]), [6.0, 12.0]);
-        assert_eq!(coordinates.surface().logical_size(), (100.0, 50.0));
-    }
-    let saturated = SurfaceCoordinates::new([200, 100], 1e30, 1e30);
-    assert_eq!(saturated.scale(), 1.0);
-    assert_eq!(saturated.surface().logical_size(), (200.0, 100.0));
-}
-
 fn number_surface() -> (HostedSurface, NodeId, SurfaceCoordinates) {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();

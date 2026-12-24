@@ -701,7 +701,14 @@ fn mouse_back_yields_to_preedit_and_managed_popovers() {
 
 #[test]
 fn incompatible_watched_action_preserves_the_editable_mount() {
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
+    struct OnSave(mpsc::Sender<()>);
+    impl std::task::Wake for OnSave {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.send(());
+        }
+    }
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("fret.toml"), MANIFEST).unwrap();
     let path = dir.path().join("settings.fret");
@@ -714,13 +721,17 @@ fn incompatible_watched_action_preserves_the_editable_mount() {
     .unwrap();
     let root = mount.root();
     let toggle = tree.find_by_key(root, "details-toggle").unwrap();
+    let (tx, rx) = mpsc::channel();
+    mount.set_reload_waker(Arc::new(OnSave(tx)).into());
     let changed = SOURCE.replace("action back()", "action back()\n    action extra()");
     package(&changed);
     fs::write(path, changed).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match mount.reload_if_changed((&mut tree, &mut store, &mut controls), root) {
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < deadline => rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("missed settings watcher notification"),
             Err(err) => {
                 assert!(
                     err.to_string().contains("host schema hash mismatch"),
