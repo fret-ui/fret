@@ -9,6 +9,18 @@ pub(in crate::runtime) struct SplitLet {
     pub(in crate::runtime) ty: u16,
 }
 
+#[derive(Default)]
+struct SplitScratch {
+    values: Vec<Option<VmResult<UiValue>>>,
+    pending: Vec<(u32, Option<usize>)>,
+}
+
+thread_local! {
+    static SPLIT_SCRATCH: Cell<SplitScratch> = const { Cell::new(SplitScratch {
+        values: Vec::new(), pending: Vec::new(),
+    }) };
+}
+
 pub(in crate::runtime) fn evaluate_split(
     bundle: &FretBundle,
     root: u32,
@@ -17,39 +29,58 @@ pub(in crate::runtime) fn evaluate_split(
     allow_secret: bool,
     chunks: &[SplitLet],
 ) -> VmResult<UiValue> {
-    let mut values = smallvec::SmallVec::<[Option<VmResult<UiValue>>; 4]>::new();
-    values.resize_with(chunks.len(), || None);
-    let mut pending = smallvec::SmallVec::<[(u32, Option<usize>); 4]>::new();
-    pending.push((root, None));
-    // Evaluate a slot only when the consuming DAG reaches its load. The
-    // pending stack stays off the VM's register stack for long source chains.
-    while let Some(&(dag, index)) = pending.last() {
-        let scope = Inputs {
-            parent: inputs,
-            chunks,
-            values: &values,
-            requested: Cell::new(None),
-        };
-        let result = evaluate_in_with(bundle, dag, &scope, tree, |result, tree| {
-            result
-                .value()
-                .to_owned_value(tree, allow_secret || index.is_some())
-        })
-        .and_then(std::convert::identity);
-        if let Some(dependency) = scope.requested.get() {
-            let chunk = chunks.get(dependency).ok_or(VmFault::InvalidDag)?;
-            if chunk.dag >= dag {
-                return Err(VmFault::InvalidDag);
+    // Take the buffers so reentrant evaluation never borrows the active stack.
+    let mut scratch = SPLIT_SCRATCH.take();
+    let result = scratch.evaluate(bundle, root, inputs, tree, allow_secret, chunks);
+    scratch.values.clear();
+    scratch.pending.clear();
+    SPLIT_SCRATCH.set(scratch);
+    result
+}
+
+impl SplitScratch {
+    fn evaluate(
+        &mut self,
+        bundle: &FretBundle,
+        root: u32,
+        inputs: &impl VmInputs,
+        tree: &mut Scratch<'_>,
+        allow_secret: bool,
+        chunks: &[SplitLet],
+    ) -> VmResult<UiValue> {
+        let Self { values, pending } = self;
+        values.resize_with(chunks.len(), || None);
+        pending.push((root, None));
+        // Evaluate a slot only when the consuming DAG reaches its load. The
+        // pending stack stays off the VM's register stack for long source chains.
+        while let Some(&(dag, index)) = pending.last() {
+            let scope = Inputs {
+                parent: inputs,
+                chunks,
+                values,
+                requested: Cell::new(None),
+            };
+            let result = evaluate_in_with(bundle, dag, &scope, tree, |result, tree| {
+                result
+                    .value()
+                    .to_owned_value(tree, allow_secret || index.is_some())
+            })
+            .and_then(std::convert::identity);
+            if let Some(dependency) = scope.requested.get() {
+                let chunk = chunks.get(dependency).ok_or(VmFault::InvalidDag)?;
+                if chunk.dag >= dag {
+                    return Err(VmFault::InvalidDag);
+                }
+                pending.push((chunk.dag, Some(dependency)));
+            } else if let Some(index) = index {
+                *values.get_mut(index).ok_or(VmFault::InvalidDag)? = Some(result);
+                pending.pop();
+            } else {
+                return result;
             }
-            pending.push((chunk.dag, Some(dependency)));
-        } else if let Some(index) = index {
-            *values.get_mut(index).ok_or(VmFault::InvalidDag)? = Some(result);
-            pending.pop();
-        } else {
-            return result;
         }
+        Err(VmFault::InvalidDag)
     }
-    Err(VmFault::InvalidDag)
 }
 
 struct Inputs<'a, T> {

@@ -3,11 +3,12 @@
 use std::{fmt, sync::Arc};
 
 use fret_core::{EditPhase, SeatId, TransactionId, UiAction, UiTree, layout::Length};
-use fret_render::Color;
+use fret_render::{Color, TextureId};
 use smol_str::SmolStr;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::patch::HostBindableMount;
+use crate::frame::PublishedAction;
+use crate::patch::{HostBindableMount, WriterAuthority};
 use crate::{DataStore, MountId, PathId, PathOrigin, UiValue, ValueStep};
 
 /// The privacy of a value at the proposed write location.
@@ -240,6 +241,18 @@ impl fmt::Debug for WriteContext<'_> {
 
 /// Host services required to publish and acknowledge a canonical edit.
 pub trait SettleBackend {
+    /// Returns the selected entry for bindings that share a package schema.
+    fn mounted_entry_name(&self) -> Option<&str> {
+        None
+    }
+
+    /// Resolves a deliverable host write for generated dispatch. Backends without
+    /// a live tree and store decline by default. Surface backends can delegate to
+    /// [`PublishedAction::resolve_write`] after verifying their selected mount.
+    fn resolve_published_write(&self, _published: &PublishedAction) -> Option<UiAction> {
+        None
+    }
+
     /// Returns the mounted host ABI fingerprint if a mount has been selected.
     fn expected_host_schema_hash(&self) -> Option<[u8; 16]>;
 
@@ -256,6 +269,46 @@ pub trait SettleBackend {
 
     /// Delivers a terminal receipt to the edit identified by the original action.
     fn acknowledge_port(&mut self, edit_key: &UiAction, outcome: WriteReceipt);
+}
+
+impl PublishedAction {
+    /// Recovers the controller proposal from a host record write. Publication
+    /// merges a field into its root, but the generated lens needs the original
+    /// path and edit mode to produce a scalar receipt. Direct writes keep their
+    /// wire representation. Returns None for stale or unrelated proposals.
+    ///
+    /// This checks tree delivery and the backing path. Use the mount-scoped
+    /// backend for dispatch when several entries share a surface.
+    pub fn resolve_write(&self, tree: &UiTree, store: &DataStore) -> Option<UiAction> {
+        let UiAction::SetPath {
+            path, phase, tx, ..
+        } = self.action
+        else {
+            return None;
+        };
+        let Some(WriterAuthority::HostPath(bound)) = self.writer else {
+            return None;
+        };
+        if self.action.surface().tree != tree.id()
+            || !self.is_deliverable_in(tree)
+            || (phase != EditPhase::Cancel
+                && store.writer_authority(bound) != WriterAuthority::HostPath(bound))
+        {
+            return None;
+        }
+        let mut action = self.action.clone();
+        if path != bound {
+            let edit = self.edit.as_ref()?;
+            if store.row_source_path(bound) != path || edit.tx != tx || edit.phase != phase {
+                return None;
+            }
+            if let UiAction::SetPath { path, mode, .. } = &mut action {
+                *path = bound;
+                mode.clone_from(&edit.mode);
+            }
+        }
+        Some(action)
+    }
 }
 
 /// Mount-scoped settlement using the surface store and a host-supplied receipt handler.
@@ -308,6 +361,19 @@ impl<M: HostBindableMount + ?Sized, A> SettleBackend for MountSettleContext<'_, 
 where
     A: FnMut(&mut UiTree, &mut DataStore, &UiAction, WriteReceipt),
 {
+    fn mounted_entry_name(&self) -> Option<&str> {
+        self.mount.mounted_entry_name()
+    }
+
+    fn resolve_published_write(&self, published: &PublishedAction) -> Option<UiAction> {
+        let UiAction::SetPath { source, path, .. } = published.action else {
+            return None;
+        };
+        self.mount
+            .owns_published_write(self.tree, self.store, source, path)
+            .then(|| published.resolve_write(self.tree, self.store))?
+    }
+
     fn expected_host_schema_hash(&self) -> Option<[u8; 16]> {
         self.mount.host_schema_hash()
     }
@@ -480,6 +546,24 @@ impl<'s> SettleToken<'s> {
         self.publish(value, None, false)
     }
 
+    /// Decodes a borrowed wire proposal only on commit. Generated handlers can
+    /// put owned string, list or boxed conversions in the decoder and construct
+    /// their typed edit in the continuation. Decode failures reject exactly once.
+    pub fn decode_on_commit<P>(
+        self,
+        decode: impl FnOnce() -> Result<P, WriteRejection>,
+        commit: impl FnOnce(P, Self) -> Settled<'s>,
+    ) -> Settled<'s> {
+        match self.context.phase() {
+            EditPhase::Begin | EditPhase::Live => self.defer_raw(),
+            EditPhase::Cancel => self.cancel_from_store_raw(),
+            EditPhase::Commit => match decode() {
+                Ok(value) => commit(value, self),
+                Err(reason) => self.reject(reason),
+            },
+        }
+    }
+
     /// Publishes the canonical leaf and acknowledges the terminal receipt.
     pub fn commit_raw(self, value: UiValue) -> Settled<'s> {
         self.publish(value, None, true)
@@ -567,9 +651,21 @@ macro_rules! canonical {
 }
 
 canonical!(bool => Bool, i8 => I64, i16 => I64, i32 => I64, i64 => I64,
-    u8 => U64, u16 => U64, u32 => U64, u64 => U64,
+    u8 => U64, u16 => U64, u32 => I64, u64 => U64, TextureId => Texture,
     f32 => F64, f64 => F64, Color => Color, Length => Length,
     [f32; 2] => Vec2, [f32; 3] => Vec3, [f32; 4] => Vec4);
+
+impl IntoCanonical<usize> for usize {
+    fn into_canonical(&self) -> UiValue {
+        UiValue::U64(*self as u64)
+    }
+}
+
+impl IntoCanonical<()> for () {
+    fn into_canonical(&self) -> UiValue {
+        UiValue::Null
+    }
+}
 
 impl IntoCanonical<UiValue> for UiValue {
     fn into_canonical(&self) -> UiValue {
@@ -714,14 +810,10 @@ impl<'s, P, C> Edit<'s, P, C> {
     where
         C: IntoCanonical<C>,
     {
-        match self.context().phase() {
-            EditPhase::Begin | EditPhase::Live => self.defer_until_commit(),
-            EditPhase::Cancel => self.cancel_unchanged(),
-            EditPhase::Commit => match apply(self.proposed) {
-                Ok(value) => self.token.commit_raw(value.into_canonical()),
-                Err(reason) => self.token.reject(reason),
-            },
-        }
+        self.token.decode_on_commit(
+            || apply(self.proposed),
+            |value, token| token.commit_raw(value.into_canonical()),
+        )
     }
 }
 
@@ -749,6 +841,7 @@ pub trait WriteLens<'s>: Sized {
     fn into_token(self) -> SettleToken<'s>;
 
     /// Applies the proposal and returns a leaf extractor for the normalized subtree.
+    /// Commit-only lenses can retain borrowed proposals and decode them here.
     /// A failing implementation must reject its token before returning the error.
     fn apply_and_extract(
         self,
@@ -756,40 +849,158 @@ pub trait WriteLens<'s>: Sized {
     ) -> Result<(SettleToken<'s>, ExtractLeaf<Self::Target>), WriteRejection>;
 
     /// Stages the domain subtree only on commit and publishes it after validation.
+    #[inline]
     fn settle_commit_only(
         self,
         target: &mut Self::Target,
         ctx: WriteContext<'s>,
         hook: impl FnOnce(&mut Self::Target) -> Result<(), WriteRejection>,
     ) -> Result<Settled<'s>, WriteRejection> {
-        match ctx.phase() {
-            EditPhase::Begin | EditPhase::Live => Ok(self.into_token().defer_raw()),
-            EditPhase::Cancel => Ok(self.into_token().cancel_from_store_raw()),
-            EditPhase::Commit => {
-                let mut staged = target.clone();
-                let (mut token, extract) = self.apply_and_extract(&mut staged)?;
-                let result = hook(&mut staged).and_then(|()| {
-                    extract(&staged, token.path.relative_steps()).ok_or_else(stale_target)
-                });
-                let receipt = result.and_then(|leaf| {
-                    token
-                        .write(staged.into_canonical(), Some(leaf), true)
-                        .ok_or_else(stale_target)?
-                });
-                if receipt.is_ok() {
-                    *target = staged;
-                }
-                let rejected = receipt.as_ref().err().cloned();
-                let settled = token.acknowledge(receipt);
-                rejected.map_or(Ok(settled), Err)
-            }
+        let mut hook = Some(hook);
+        settle_commit_only_erased(
+            ctx.phase(),
+            &mut LensStage {
+                lens: Some(self),
+                target,
+                staged: None,
+                hook: &mut |value| hook.take().ok_or_else(stale_target)?(value),
+            },
+        )
+    }
+}
+
+// Keep the staged domain value on the caller's stack. Only operations that
+// depend on its concrete Rust type cross this boundary.
+trait ErasedLens<'s> {
+    fn take_token(&mut self) -> Result<SettleToken<'s>, WriteRejection>;
+    fn stage(&mut self) -> Result<SettleToken<'s>, WriteRejection>;
+    fn normalize(&mut self, steps: &[PathStep]) -> Result<(UiValue, UiValue), WriteRejection>;
+    fn accept(&mut self);
+}
+
+struct LensStage<'a, L, T> {
+    lens: Option<L>,
+    target: &'a mut T,
+    staged: Option<(T, ExtractLeaf<T>)>,
+    hook: &'a mut dyn FnMut(&mut T) -> Result<(), WriteRejection>,
+}
+
+impl<'s, L: WriteLens<'s>> ErasedLens<'s> for LensStage<'_, L, L::Target> {
+    fn take_token(&mut self) -> Result<SettleToken<'s>, WriteRejection> {
+        Ok(self.lens.take().ok_or_else(stale_target)?.into_token())
+    }
+
+    fn stage(&mut self) -> Result<SettleToken<'s>, WriteRejection> {
+        let mut staged = self.target.clone();
+        let (token, extract) = self
+            .lens
+            .take()
+            .ok_or_else(stale_target)?
+            .apply_and_extract(&mut staged)?;
+        self.staged = Some((staged, extract));
+        Ok(token)
+    }
+
+    fn normalize(&mut self, steps: &[PathStep]) -> Result<(UiValue, UiValue), WriteRejection> {
+        let (staged, extract) = self.staged.as_mut().ok_or_else(stale_target)?;
+        (self.hook)(staged)?;
+        let leaf = extract(staged, steps).ok_or_else(stale_target)?;
+        Ok((staged.into_canonical(), leaf))
+    }
+
+    fn accept(&mut self) {
+        if let Some((staged, _)) = self.staged.take() {
+            *self.target = staged;
         }
     }
+}
+
+#[inline(never)]
+fn settle_commit_only_erased<'s>(
+    phase: EditPhase,
+    lens: &mut dyn ErasedLens<'s>,
+) -> Result<Settled<'s>, WriteRejection> {
+    match phase {
+        EditPhase::Begin | EditPhase::Live => return Ok(lens.take_token()?.defer_raw()),
+        EditPhase::Cancel => return Ok(lens.take_token()?.cancel_from_store_raw()),
+        EditPhase::Commit => {}
+    }
+    let mut token = lens.stage()?;
+    let receipt = lens
+        .normalize(token.path.relative_steps())
+        .and_then(|(subtree, leaf)| {
+            token
+                .write(subtree, Some(leaf), true)
+                .ok_or_else(stale_target)?
+        });
+    if receipt.is_ok() {
+        lens.accept();
+    }
+    let rejected = receipt.as_ref().err().cloned();
+    let settled = token.acknowledge(receipt);
+    rejected.map_or(Ok(settled), Err)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_scalars_round_trip_through_the_store_codec() {
+        use crate::UiValueCodec;
+        fn check<T: IntoCanonical<T> + UiValueCodec + Clone + PartialEq + fmt::Debug>(value: T) {
+            let encoded = value.clone().encode().unwrap();
+            let canonical = value.into_canonical();
+            assert_eq!(
+                std::mem::discriminant(&encoded),
+                std::mem::discriminant(&canonical)
+            );
+            assert_eq!(encoded, canonical);
+            assert_eq!(T::decode(&canonical), Some(value));
+        }
+        check(());
+        check(false);
+        check(i32::MIN);
+        check(i64::MIN);
+        check(u32::MAX);
+        check(u64::MAX);
+        check(usize::MAX);
+        check(0.125_f32);
+        check(f64::MAX);
+        check(String::from("owned"));
+        check(SmolStr::new("small"));
+        check(Arc::<str>::from("shared"));
+        check(Some(Arc::<str>::from("optional")));
+        check(None::<Arc<str>>);
+        check(Color::WHITE);
+        check(TextureId(7));
+        check(Length::Px(32.0));
+        check([1.0_f32; 2]);
+        check([2.0_f32; 3]);
+        check([3.0_f32; 4]);
+    }
+
+    #[test]
+    fn abi_lengths_require_a_finite_portable_unit() {
+        use crate::validate_abi_length;
+        for unit in [
+            Length::Px,
+            Length::Rem,
+            Length::Percent,
+            Length::Vw,
+            Length::Vh,
+            Length::Vmin,
+            Length::Vmax,
+        ] {
+            assert!(validate_abi_length(unit(-1.25)));
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(!validate_abi_length(unit(invalid)));
+            }
+        }
+        for invalid in [Length::Auto, Length::MinContent, Length::MaxContent] {
+            assert!(!validate_abi_length(invalid));
+        }
+    }
 
     struct UnusedBackend;
 
@@ -843,6 +1054,14 @@ mod tests {
             );
             let mut backend = UnusedBackend;
             let bytes = allocation_counter::measure(|| {
+                let token = SettleToken::new(
+                    &mut backend,
+                    TargetSlot::Extern(path),
+                    StackPath::default(),
+                    ctx,
+                );
+                let _settled = token
+                    .decode_on_commit(|| Ok(Box::new(vec![target.clone()])), |_, _| unreachable!());
                 let lens = StringLens(SettleToken::new(
                     &mut backend,
                     TargetSlot::Extern(path),

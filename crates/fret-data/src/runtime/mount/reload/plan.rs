@@ -804,10 +804,32 @@ pub(super) fn compatible_backing(
             .ok()?
             .into_iter()
             .find(|&(_, old_name, ..)| old_name == name)?;
+    if mode == 0 || mode != old_mode {
+        return None;
+    }
+    // A required entry inout has no default DAG to supply its type. Compare
+    // the declared port layouts, which also distinguish nominal records.
+    if previous.is_none() || default.is_none() {
+        let hash = fret_loader::blake3_64(name.as_bytes());
+        let layout = |mount: &MountedBundle, owner| {
+            if mount.instances.first()?.owner != owner {
+                return None;
+            }
+            mount
+                .entry_ports()
+                .iter()
+                .find(|port| {
+                    port.port_kind == fret_loader::EntryPortKind::CompParam
+                        && port.port_name_hash == hash
+                        && port.flags & fret_loader::ENTRY_PORT_FLAG_INOUT != 0
+                })
+                .map(|port| port.type_layout_hash)
+        };
+        return (layout(old, old_owner)? == layout(new, new_owner)?).then_some(slot);
+    }
     let old_ty = old.bundle.dag(previous?.dag)?.result_ty;
     let new_ty = new.bundle.dag(default?.dag)?.result_ty;
-    (mode != 0 && mode == old_mode && same_type(&old.bundle, old_ty, &new.bundle, new_ty))
-        .then_some(slot)
+    same_type(&old.bundle, old_ty, &new.bundle, new_ty).then_some(slot)
 }
 
 pub(in crate::runtime::mount) fn theme_schemas(mount: &MountedBundle) -> [u64; 4] {

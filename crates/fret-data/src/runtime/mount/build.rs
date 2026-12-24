@@ -1073,6 +1073,7 @@ impl<'a> Build<'a> {
                 self.mount.instances[id].provided.push(slot);
                 if mode == 0 {
                     self.mount.instances[id].host_parameters.push(slot);
+                    Some(value.clone())
                 } else {
                     self.mount.instances[id].channels.insert(
                         slot,
@@ -1082,8 +1083,18 @@ impl<'a> Build<'a> {
                             fields: SmallVec::new(),
                         },
                     );
+                    // A supplied inout seeds its backing only on first admission or reset.
+                    // Structural expressions run before the surviving paths are rebound.
+                    let taint = default.map_or(fret_loader::TAINT_PUBLIC, |binding| binding.taint);
+                    Some(
+                        self.prior_state
+                            .and_then(|prior| {
+                                prior.backing_value(self.mount, self.store, id, slot, taint)
+                            })
+                            .unwrap_or(value)
+                            .clone(),
+                    )
                 }
-                Some(value.clone())
             } else if let Some((parent, _)) = caller
                 && let Some(actual) = actuals.iter().find(|actual| {
                     bundle.string(actual.value.name) == Some(name)

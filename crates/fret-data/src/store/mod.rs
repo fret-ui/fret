@@ -472,8 +472,13 @@ impl DataStore {
         pub fn find_path(&self, path: &str) -> Option<PathId> = self.state.interner.id(path);
         /// Resolves a live path ID to its interned spelling.
         pub fn resolve_path(&self, id: PathId) -> Option<&str> = self.state.interner.resolve(id);
-        /// Returns the source category of a live path.
-        pub fn origin(&self, path: PathId) -> Option<PathOrigin> = Some(self.slot(path)?.origin);
+        /// Returns the live source category, following field lenses through host claims.
+        pub fn origin(&self, mut path: PathId) -> Option<PathOrigin> = {
+            while let Some(lens) = self.value_lenses.get(&path) {
+                path = lens.base;
+            }
+            Some(self.slot(path)?.origin)
+        };
         /// Whether edits may write directly to an interned host path.
         pub fn is_host_source(&self, path: PathId) -> bool = self.origin(path) == Some(Host) && self.is_writable(path);
         /// Reads the value through the trusted host API.
@@ -558,7 +563,7 @@ impl DataStore {
         fn slot(&self, path: PathId) -> Option<&PathState> = self.state.paths.get(self.state.interner.index(path)?);
         pub(crate) fn is_initialized(&self, path: PathId) -> bool = self.slot(path).is_some_and(|slot| slot.initialized);
         pub(crate) fn is_local_state(&self, path: PathId) -> bool =
-            self.slot(path).is_some_and(|slot| slot.origin == Local && slot.computed.is_none());
+            self.origin(path) == Some(Local) && self.slot(path).is_some_and(|slot| slot.computed.is_none());
         fn writable_slot(&self, path: PathId) -> bool = self.slot(path).is_some_and(|slot|
             matches!(slot.origin, Host | Local) && slot.computed.is_none()
                 && !slot.extern_refs.as_ref().is_some_and(|(contract, _)| contract.read_only));

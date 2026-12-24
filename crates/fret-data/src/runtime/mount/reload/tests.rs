@@ -4,6 +4,109 @@ use super::prior::{GLOBAL_PROBES, INDEX_BUILDS, SLOT_COMPARISONS};
 use super::*;
 
 #[test]
+fn split_let_chain_reuses_scratch_across_changing_inputs() {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        "@fret(1)\nextern readonly seed: Int\nexport component Main() {\n    out result: Int {\n        let step_0 = seed + 1\n",
+    );
+    for step in 1..=768 {
+        writeln!(source, "        let step_{step} = step_{} + 1", step - 1).unwrap();
+    }
+    source.push_str("        step_768\n    }\n    row\n}");
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let seed = store.path("seed");
+    assert!(store.set(seed, 0.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[seed]),
+        )
+        .unwrap();
+    let port = mount.entry_ports()[0].port_id;
+    assert!(
+        (0..)
+            .map_while(|id| bundle.dag(id).map(|_| id))
+            .any(|id| mount.rom.split_lets(&bundle, id).len() >= 6)
+    );
+    let mut update = |n: i64| {
+        assert!(store.set(seed, n.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.output(port), Some(&UiValue::I64(n + 769)));
+    };
+    update(1);
+    update(2);
+    let measured = allocation_counter::measure(|| {
+        for n in 3..=18 {
+            update(n);
+        }
+    });
+    assert_eq!(measured.bytes_total, 0, "{measured:?}");
+}
+
+#[test]
+fn supplied_inout_seeds_only_cold_mount_and_reset() {
+    use crate::HostBindableMount;
+    for parameter in ["inout checked: Bool = false", "inout! checked: Bool"] {
+        let source = format!(
+            r#"@fret(1)
+export component Main({parameter}) {{
+    computed visible: Bool = checked
+    col {{
+        if visible {{ text &status("on") }}
+        text("stable")
+    }}
+}}"#
+        );
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let next = FretBundle::compile_single_module(&source.replace("stable", "updated")).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let params = [("checked", false.into())];
+        let options = BundleMountOptions::default().with_parameters(&params);
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, options)
+            .unwrap();
+        let port = mount.entry_ports()[0].port_id;
+        let path = mount.entry_port_path(&tree, &store, port).unwrap();
+        assert_eq!(store.get(path), Some(&UiValue::Bool(false)));
+        assert!(mount.named_node("status").is_none());
+        crate::settle::write_extern_subpath(&mut store, path, &[], true.into()).unwrap();
+        for reset in [false, true] {
+            let prepared = mount
+                .prepare_structure(
+                    &mut tree,
+                    &mut store,
+                    None,
+                    None,
+                    BundleReconcile {
+                        force: true,
+                        reset,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert!(prepared.plan.scoped.is_none());
+            mount
+                .publish_reconciliation(*prepared, &mut tree, &mut store)
+                .unwrap();
+            assert_eq!(mount.named_node("status").is_some(), !reset, "{parameter}");
+            assert_eq!(store.get(path), Some(&UiValue::Bool(!reset)));
+            if !reset {
+                mount
+                    .reload(&next, "Main", &mut tree, &mut store, options)
+                    .unwrap();
+                assert_eq!(mount.entry_port_path(&tree, &store, port), Some(path));
+                assert_eq!(store.get(path), Some(&UiValue::Bool(true)));
+                assert!(mount.named_node("status").is_some(), "{parameter}");
+            }
+        }
+    }
+}
+
+#[test]
 fn cold_full_and_scoped_publication_rebind_routes_parts_and_focus_reads() {
     let bundle = FretBundle::compile_single_module(r#"@fret(1)
 extern readonly shown: Bool

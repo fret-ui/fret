@@ -91,7 +91,7 @@ pub use store::{
 };
 pub use value::{
     MountId, PathId, PathInterner, PathKey, PathOrigin, PathPrivacy, UiCodecLayout, UiValue,
-    UiValueCodec, ValueKey, ValueKeyError, ValueKind,
+    UiValueCodec, ValueKey, ValueKeyError, ValueKind, validate_abi_length,
 };
 
 /// Largest magnitude in the contiguous range of integers that `f64` can represent exactly.

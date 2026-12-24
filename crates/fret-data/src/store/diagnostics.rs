@@ -314,7 +314,7 @@ impl DataStore {
         Some(PathInspection {
             id: path,
             name: self.resolve_path(path),
-            origin: slot.origin,
+            origin: self.origin(path)?,
             kind,
             value,
             dependencies,

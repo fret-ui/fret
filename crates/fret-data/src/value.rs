@@ -456,6 +456,13 @@ pub(crate) fn computed_values_equal(left: &UiValue, right: &UiValue) -> bool {
     }
 }
 
+/// Checks the portable ABI domain of a plain [`Length`] (`allow_auto = false`).
+/// Only finite single-unit values can cross this boundary. Intrinsic sizes,
+/// safe insets and tree-local calculations are layout-only values.
+pub fn validate_abi_length(length: Length) -> bool {
+    crate::runtime::is_portable_length(length, false)
+}
+
 fn length_payload(length: Length) -> (Option<fret_core::layout::SafeEdge>, f32) {
     match length {
         Length::Auto | Length::MinContent | Length::MaxContent | Length::Calc(_) => (None, 0.0),
