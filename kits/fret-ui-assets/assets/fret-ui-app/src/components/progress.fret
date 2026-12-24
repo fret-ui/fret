@@ -240,7 +240,7 @@ export component SparkBar(
         .Accent => $AppTokens.accent.selection,
         .Success => $AppTokens.status.success_solid,
         .Warning => $AppTokens.status.warning_solid,
-        .Danger => $AppTokens.status.danger_solid,
+        .Danger => $AppTokens.status.danger,
     }
     row(
         w: .fit,
@@ -291,7 +291,7 @@ export component CapacityMeter(
 ) {
     let fraction = max > 0.0 ? clamp(0.0, value / max, 1.0) : 0.0
     let reading = value_text ?? f"{fraction * 100.0:.0}%"
-    let ink = fraction >= danger_at ? $AppTokens.status.danger_solid : fraction >= warn_at ? $AppTokens.status.warning_solid : $AppTokens.status.success_solid
+    let ink = fraction >= danger_at ? $AppTokens.status.danger : fraction >= warn_at ? $AppTokens.status.warning_solid : $AppTokens.status.success_solid
     col(
         w: 100%,
         gap: $AppTokens.space.xs,

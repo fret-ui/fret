@@ -194,7 +194,8 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     when variant == .Ghost { bg: #00000000; border_color: #00000000 }
     when variant == .Destructive || variant == .DestructiveSolid {
         bg: $AppTokens.status.danger_solid
-        border_color: $AppTokens.status.danger_solid
+        // The muted fill carries white ink. Keep a stable 3:1 edge against the card.
+        border_color: mix_color($AppTokens.status.danger_solid, $AppTokens.status.danger, 0.06)
     }
     when .hover && !.disabled {
         bg: $AppTokens.surface.hover
@@ -208,7 +209,6 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         }
         when variant == .Destructive || variant == .DestructiveSolid {
             bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.01)
-            border_color: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.01)
         }
     }
     when .pressed && !.disabled {
@@ -219,7 +219,6 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         }
         when variant == .Destructive || variant == .DestructiveSolid {
             bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.02)
-            border_color: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.02)
         }
     }
     when .disabled {
@@ -259,8 +258,9 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         z_index: 2
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
         border_color: $AppTokens.focus.edge_color
-        when variant == .Solid || variant == .Destructive || variant == .DestructiveSolid {
-            border_color: $AppTokens.text.on_accent
+        when variant == .Solid { border_color: $AppTokens.text.on_accent }
+        when variant == .Destructive || variant == .DestructiveSolid {
+            border_color: mix_color($AppTokens.text.on_accent, $AppTokens.text.on_track, 0.35)
         }
         outline: {
             width: $AppTokens.focus.halo_width,
@@ -306,7 +306,7 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
                 }
             }
             when variant == .Destructive || variant == .DestructiveSolid {
-                border_color: $AppTokens.text.on_accent
+                border_color: mix_color($AppTokens.text.on_accent, $AppTokens.text.on_track, 0.35)
             }
         }
     }

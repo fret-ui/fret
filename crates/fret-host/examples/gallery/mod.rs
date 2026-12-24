@@ -53,6 +53,8 @@ mod package;
 mod settings;
 mod stories;
 mod verification;
+#[cfg(feature = "hot-reload")]
+mod watch;
 
 use collections::GalleryCollections;
 use settings::SettingsForm;
@@ -517,6 +519,10 @@ fn sync_preview_results(
 }
 
 struct GalleryApp {
+    #[cfg(feature = "hot-reload")]
+    watch_enabled: bool,
+    #[cfg(feature = "hot-reload")]
+    watch: Option<Box<watch::Watch>>,
     mounts: BTreeMap<SurfaceId, MountedBlueprint>,
     palette_contexts: BTreeMap<SurfaceId, Arc<CommandContext>>,
     theme: GalleryTheme,
@@ -744,6 +750,16 @@ impl GalleryApp {
 }
 
 impl HostApp for GalleryApp {
+    #[cfg(feature = "hot-reload")]
+    fn ready(&mut self, proxy: fret_host::HostEventProxy) {
+        if self.watch_enabled {
+            match watch::Watch::new(proxy, self.mounts.keys().copied().collect()) {
+                Ok(watch) => self.watch = Some(Box::new(watch)),
+                Err(error) => eprintln!("gallery watcher could not start: {error}"),
+            }
+        }
+    }
+
     fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
         self.mounts.get_mut(&id).into_iter()
     }
@@ -833,6 +849,10 @@ impl HostApp for GalleryApp {
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
         let mut requests = FrameRequests::default();
+        #[cfg(feature = "hot-reload")]
+        if let Err(error) = self.reload_changed(id, ui) {
+            eprintln!("gallery reload {id:?}: {error}");
+        }
         if self.advance_frame(id, ui, input) {
             requests.redraw = RedrawPolicy::Continuous;
         }
@@ -1395,6 +1415,10 @@ fn gallery_app(
         .and_then(|node| surfaces[0].1.controls.control(node))
         .ok_or("App gallery is missing its toast viewport")?;
     Ok(Box::new(GalleryApp {
+        #[cfg(feature = "hot-reload")]
+        watch_enabled: false,
+        #[cfg(feature = "hot-reload")]
+        watch: None,
         mounts,
         palette_contexts: BTreeMap::new(),
         theme: GalleryTheme::Dark,
@@ -1459,7 +1483,7 @@ fn mount_story_blueprint(
     Ok((ui, mount))
 }
 
-fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
+fn story_source(story: &stories::Story) -> String {
     let (content, row_export) = if story.header.fixture == Some(StoryFixture::StudioWorkspace) {
         (
             "Story()",
@@ -1477,7 +1501,7 @@ fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
         }
         _ => ("Story", story.uri.as_str()),
     };
-    let shell = format!(
+    format!(
         r#"@fret(1)
 import {{ {entry} }} from {module:?}
 import {{ ShowcaseBar, current_theme }} from "./chrome.fret"
@@ -1501,7 +1525,11 @@ export component Showcase() {{
     }}
 }}
 "#,
-    );
+    )
+}
+
+fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
+    let shell = story_source(story);
     package::compile(
         "story.fret",
         &[
@@ -1634,7 +1662,7 @@ fn mount_stories<'a>(
     Ok(views)
 }
 
-fn compile_catalog_index(catalog: &StoryCatalog) -> Result<UiBlueprint> {
+fn catalog_source(catalog: &StoryCatalog) -> Result<String> {
     use std::fmt::Write;
 
     let mut groups: [(&str, Vec<&stories::Story>); 4] = [
@@ -1775,6 +1803,11 @@ export component CatalogShowcase() {{
 }}
 "#
     );
+    Ok(source)
+}
+
+fn compile_catalog_index(catalog: &StoryCatalog) -> Result<UiBlueprint> {
+    let source = catalog_source(catalog)?;
     package::compile(
         "catalog.fret",
         &[("catalog.fret", &source), ("chrome.fret", GALLERY_CHROME)],
@@ -1869,6 +1902,19 @@ fn render_png(
     screen: UiSurface,
     out_path: &Path,
 ) -> Result<(fret_wgpu::FrameStats, usize)> {
+    let (stats, missing, pixels) = render_frame(device, queue, renderer, ui, text_cache, screen)?;
+    save_png(out_path, screen, &pixels)?;
+    Ok((stats, missing))
+}
+
+fn render_frame(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    renderer: &mut fret_wgpu::WgpuUiRenderer,
+    ui: &HostedSurface,
+    text_cache: &TextLayoutCache,
+    screen: UiSurface,
+) -> Result<(fret_wgpu::FrameStats, usize, Vec<u8>)> {
     let missing_glyphs = ui
         .draw_list()
         .glyphs()
@@ -1905,7 +1951,7 @@ fn render_png(
         text_cache,
     )?;
     if stats.draw_calls == 0 {
-        return Err(format!("rendered zero draw calls for {}", out_path.display()).into());
+        return Err("rendered zero draw calls".into());
     }
     let mut encoder = device.create_command_encoder(&Default::default());
     renderer.prepare_layers(
@@ -1968,6 +2014,13 @@ fn render_png(
         pixels.extend_from_slice(&row[..(width * 4) as usize]);
     }
     drop(mapping);
+    Ok((stats, missing_glyphs, pixels))
+}
+
+fn save_png(out_path: &Path, screen: UiSurface, pixels: &[u8]) -> Result<()> {
+    let (w, h) = screen.logical_size();
+    let width = (w * screen.scale_factor()).round() as u32;
+    let height = (h * screen.scale_factor()).round() as u32;
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1976,8 +2029,8 @@ fn render_png(
     png_encoder.set_color(png::ColorType::Rgba);
     png_encoder.set_depth(png::BitDepth::Eight);
     let mut writer = png_encoder.write_header()?;
-    writer.write_image_data(&pixels)?;
-    Ok((stats, missing_glyphs))
+    writer.write_image_data(pixels)?;
+    Ok(())
 }
 
 fn find_nodes_by_key(tree: &UiTree, root: fret_core::NodeId, key: &str) -> Vec<fret_core::NodeId> {
@@ -2558,15 +2611,18 @@ fn verify_studio_asset_selection(
 }
 
 pub(super) fn run() -> Result<()> {
+    let mut watch = false;
     let mut headless = false;
     let mut dump_dir = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--watch" => watch = true,
             "--headless" => headless = true,
+            "--verify-pixels" => return capture::run(None),
             "--capture-dir" => {
                 let path = args.next().ok_or("--capture-dir requires a path")?;
-                return capture::run(Path::new(&path));
+                return capture::run(Some(Path::new(&path)));
             }
             "--dump-dir" => {
                 dump_dir = Some(PathBuf::from(
@@ -2580,7 +2636,7 @@ pub(super) fn run() -> Result<()> {
     if headless {
         run_headless(dump_dir)
     } else {
-        run_native()
+        run_native(watch)
     }
 }
 
@@ -2718,8 +2774,18 @@ fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
     Ok((host, app, story_count))
 }
 
-fn run_native() -> Result<()> {
+fn run_native(watch: bool) -> Result<()> {
+    #[cfg(not(feature = "hot-reload"))]
+    if watch {
+        return Err("--watch requires the hot-reload feature".into());
+    }
     let (host, app, _) = build_app_host(false)?;
+    #[cfg(feature = "hot-reload")]
+    let app = {
+        let mut app = app;
+        app.watch_enabled = watch;
+        app
+    };
     host.run(*app)?;
     Ok(())
 }

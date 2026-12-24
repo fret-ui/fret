@@ -12,6 +12,53 @@ use crate::{
 };
 
 #[test]
+fn app_neutral_surfaces_and_text_are_achromatic() {
+    for theme in ["light", "dark"] {
+        let paint = registry_palette("app", theme);
+        for token in [
+            "surface.base",
+            "surface.raised",
+            "surface.overlay",
+            "surface.elevated",
+            "surface.track",
+            "surface.input",
+            "surface.outline",
+            "surface.hover",
+            "surface.pressed",
+            "text.primary",
+            "text.secondary",
+            "text.muted",
+            "text.disabled",
+            "text.on_accent",
+            "text.selection",
+            "accent.primary",
+            "accent.hover",
+            "accent.active",
+            "accent.subtle",
+            "border.subtle",
+            "border.default",
+            "border.input",
+            "border.strong",
+            "border.focus",
+            "border.choice",
+            "focus.ring_color",
+            "slider.track",
+        ] {
+            let c = paint(token);
+            assert_eq!([c.r, c.g, c.b, c.a], [c.r, c.r, c.r, 1.], "{theme}/{token}");
+        }
+        for surface in ["surface.raised", "surface.elevated"] {
+            for ink in ["text.secondary", "text.muted"] {
+                assert!(
+                    contrast_over(paint(ink), paint(surface)) >= 4.5,
+                    "{theme}/{ink} on {surface}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
     let (mut tester, scheme, dialog) = dual_registry();
     let studio = keyed(&tester, "studio_gallery");
@@ -39,9 +86,9 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
     );
     let frame = tester.tree.parent(project).unwrap();
     for (dark, app_rgb, studio_rgb) in [
-        (true, [24, 24, 27], [20, 20, 22]),
+        (true, [23, 23, 23], [20, 20, 22]),
         (false, [255, 255, 255], [244, 244, 245]),
-        (true, [24, 24, 27], [20, 20, 22]),
+        (true, [23, 23, 23], [20, 20, 22]),
     ] {
         let _ = tester.store.set(scheme, dark.into());
         tester.tree.set_focus(Some(project));
@@ -136,8 +183,8 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                     "{registry}: dark raised surface aliases the graphite input tier"
                 ),
                 "dark" => assert!(
-                    luminance(input) < luminance(raised),
-                    "{registry}: dark inputs must be recessed"
+                    luminance(input) > luminance(raised),
+                    "{registry}: dark inputs must stand above cards"
                 ),
                 _ => {}
             }
@@ -303,7 +350,7 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                     "$status.info-solid",
                     "$status.success-solid",
                     "$status.warning-solid",
-                    "$status.danger-solid",
+                    "$status.danger",
                 ] {
                     check(fill, paint("$surface.track"), "$surface.track", 3.0);
                 }

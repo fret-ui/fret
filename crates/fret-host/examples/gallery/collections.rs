@@ -13,7 +13,7 @@ use fret_data::{
     patch::{MountDelta, MountedBlueprint},
 };
 use fret_grid::{DATA_GRID_TAG, GridItem, GridMounts, GridSection, GridSlot, PoolChange};
-use fret_render::Color;
+use fret_render::{BoxShadow, Color};
 use fret_table::{
     ColumnDef, ColumnKey, DATA_TABLE_TAG, Row, Table, TableNodeChange, TableWindow, Tables,
     WindowRequest,
@@ -93,6 +93,7 @@ struct Palette {
     cell_probe: NodeId,
     tile: Color,
     selected: Color,
+    selection_stroke: Option<BoxShadow>,
     line: Color,
     focus: Color,
     ink: Color,
@@ -123,6 +124,9 @@ impl Palette {
                 .ok_or("missing table cell font")?,
             tile: tile.background,
             selected: selected.background,
+            selection_stroke: selected
+                .decoration
+                .and_then(|d| d.shadows.iter().find(|s| s.inset).copied()),
             line: row.border_color,
             focus: selected.border_color,
             ink: cell.text_color,
@@ -389,7 +393,17 @@ impl GalleryCollections {
             let state = tree.pseudo_state(node);
             tree.set_control_activation(node, true);
             let mut row_node = tree.node_mut(node)?;
-            row_node.set_background(if state.contains(PseudoState::SELECTED) {
+            let selected = state.contains(PseudoState::SELECTED);
+            // A pooled row can change keys, selection or theme without being remounted.
+            let stroke = palette.selection_stroke.filter(|_| selected);
+            row_node.edit_style(|style| {
+                style.decoration = stroke.map(|shadow| {
+                    let mut decoration = fret_render::QuadDecoration::default();
+                    decoration.shadows.push(shadow);
+                    decoration
+                });
+            })?;
+            row_node.set_background(if selected {
                 palette.selected
             } else if state.contains(PseudoState::HOVERED) {
                 palette.hover

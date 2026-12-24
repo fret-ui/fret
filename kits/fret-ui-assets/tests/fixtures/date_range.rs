@@ -178,8 +178,8 @@ fn assert_range_cap_pixels(
     };
     let (primary, minimum) = match theme {
         "high_contrast" => ([255, 255, 255, 255], 7.0),
-        "dark" => ([228, 228, 231, 255], 4.5),
-        _ => ([24, 24, 27, 255], 4.5),
+        "dark" => ([229, 229, 229, 255], 4.5),
+        _ => ([23, 23, 23, 255], 4.5),
     };
     for date in dates {
         let day = scene.calendar_day(date, popup);

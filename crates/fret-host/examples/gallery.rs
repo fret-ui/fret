@@ -5,8 +5,10 @@
 //!
 //! Run from the repository root:
 //! `cargo run --release -p fret-host --example gallery`
-//! Pass `--capture-dir <dir>` for seven 1440×860 GPU captures of the hosted App pages.
+//! Pass `--capture-dir <dir>` for twelve 1440×860 GPU captures of the hosted App pages.
 //! Pass `--headless` to verify all three views offscreen without opening a window.
+//! Pass `--watch` to reload Gallery and App .fret edits in the running window.
+//! Pass `--verify-pixels` to run hosted GPU checks without writing images.
 //! Press the platform primary modifier + Shift + P to open the command palette.
 //! Search for “Open story” to open an individual catalog story.
 

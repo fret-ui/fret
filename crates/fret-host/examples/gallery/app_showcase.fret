@@ -47,7 +47,8 @@ export component AppShowcase() {
             h: 0px,
             a11y: .decorative,
             hit: .none,
-            bg: $AppTokens.accent.selection_subtle,
+            skin: TableRowSkin,
+            selected: true,
             border_color: $AppTokens.border.focus,
         )
     }

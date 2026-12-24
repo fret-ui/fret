@@ -56,6 +56,26 @@ fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, boo
 }
 
 pub(super) fn app_goldens_use_srgb_without_missing_glyphs() {
+    // The host example belongs to the root workspace. Exercise its actual controllers,
+    // pooled rows and first paint alongside the registry-only App snapshots.
+    let status = std::process::Command::new(env!("CARGO"))
+        .current_dir(path("../.."))
+        .args([
+            "run",
+            "--locked",
+            "-p",
+            "fret-host",
+            "--example",
+            "gallery",
+            "--",
+            "--verify-pixels",
+        ])
+        .status()
+        .expect("launch hosted Gallery GPU probes");
+    assert!(
+        status.success(),
+        "hosted Gallery GPU probes failed: {status}"
+    );
     compare_goldens(
         "app",
         APP_SIZE,
@@ -158,7 +178,7 @@ export component Fixture() {
         };
         assert!(max_red_near(mark, 17.0, stroke_y) > 170);
         let background = pixel_at(mark, 17.0, background_y);
-        for (channel, expected) in background.into_iter().zip([0x18, 0x18, 0x1B, 255]) {
+        for (channel, expected) in background.into_iter().zip([0x17, 0x17, 0x17, 255]) {
             assert!(
                 channel.abs_diff(expected) <= 3,
                 "checkbox fill: {background:?}"
