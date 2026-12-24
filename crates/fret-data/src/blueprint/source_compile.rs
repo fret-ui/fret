@@ -484,9 +484,13 @@ pub(crate) fn source_metadata(
         ));
     };
     let mut declarations = Vec::new();
-    for item in module.items() {
+    for item in module.items_with_bus_members() {
         let node = item.syntax();
-        let visibility = ast::child::<ast::PackageVisibility>(node);
+        let declaration_owner = node
+            .parent()
+            .filter(|parent| parent.kind() == K::BusDecl)
+            .unwrap_or(node);
+        let visibility = ast::child::<ast::PackageVisibility>(declaration_owner);
         let start = |tag, text, range| BlueprintNode {
             tag,
             entries: Arc::from([BlueprintEntry {
@@ -518,14 +522,10 @@ pub(crate) fn source_metadata(
                     continue;
                 };
                 let Some(name) = name() else { continue };
-                let host = extern_
-                    .host_name()
-                    .and_then(|host| decode_string_literal(host.text()));
-                let mut declaration = start(
-                    "extern".into(),
-                    host.unwrap_or_else(|| name.text().to_owned()),
-                    name.range(),
-                );
+                let Some(host) = extern_.host_key() else {
+                    continue;
+                };
+                let mut declaration = start("extern".into(), host, name.range());
                 if extern_.is_readonly() {
                     flag(&mut declaration, "read-only", file_id, node.range());
                 }
@@ -536,14 +536,10 @@ pub(crate) fn source_metadata(
                     continue;
                 };
                 let Some(name) = name() else { continue };
-                let host = action
-                    .host_name()
-                    .and_then(|host| decode_string_literal(host.text()));
-                start(
-                    "action".into(),
-                    host.unwrap_or_else(|| name.text().to_owned()),
-                    name.range(),
-                )
+                let Some(host) = action.host_key() else {
+                    continue;
+                };
+                start("action".into(), host, name.range())
             }
             _ => continue,
         };

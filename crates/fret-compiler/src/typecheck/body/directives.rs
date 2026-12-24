@@ -518,10 +518,7 @@ impl Checker<'_> {
         };
         let fields =
             self.payload_arguments(Site { module, ..site }, &Env::default(), action.payload())?;
-        let host = action
-            .host_name()
-            .and_then(string)
-            .unwrap_or_else(|| decl_name(action.syntax()));
+        let host = action.host_key()?;
         let syntax = directive.syntax();
         self.emit_value(site, syntax, "chord", chord, None);
         self.emit_value(site, syntax, "action", string_expr(host), None);

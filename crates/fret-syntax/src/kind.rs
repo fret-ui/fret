@@ -234,6 +234,7 @@ pub enum SyntaxKind {
     Attribute,
     PredFn,
     FlatSelector,
+    BusDecl,
 }
 
 impl SyntaxKind {

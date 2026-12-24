@@ -428,7 +428,17 @@ impl<'a> Parser<'a> {
 
     pub(super) fn writable(&mut self) {
         self.node(K::Writable, |p| {
-            p.symbol(bindable);
+            p.node(K::Name, |p| {
+                while p.kind() == K::Ident && p.peek(1).kind == K::ColonColon {
+                    p.ident(id);
+                    p.bump();
+                }
+                if p.peek(1).kind == K::Dot && type_name(p.word()) {
+                    p.ident(type_name);
+                } else {
+                    p.ident(bindable);
+                }
+            });
             loop {
                 match p.kind() {
                     K::Dot => p.node(K::PlaceField, |p| {

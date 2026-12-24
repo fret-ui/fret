@@ -433,7 +433,8 @@ pub(crate) fn check(
             .iter()
             .all(|diagnostic| diagnostic.severity != Severity::Error)
     {
-        let model = checker.reflect_public_interface(&component_contracts, interface);
+        let mut model = checker.reflect_public_interface(&component_contracts, interface);
+        model.host_bus_namespaces = std::mem::take(&mut checker.checked.bus.namespaces);
         checker
             .checked
             .bus
@@ -783,6 +784,28 @@ impl<'a> Checker<'a> {
             span(node),
             message,
         ));
+    }
+
+    fn bus_dot_error(&mut self, site: Site, node: &SyntaxNode, bus: &str, member: &str) -> bool {
+        if self
+            .program
+            .resolve(site.module, bus)
+            .is_none_or(|symbol| symbol.node.kind() != K::BusDecl)
+        {
+            return false;
+        }
+        self.diagnostics.push(
+            CompilerDiagnostic::error(
+                "E202",
+                self.path(site.module),
+                span(node),
+                format!("bus namespace `{bus}` requires `::` for member access"),
+            )
+            .with_suggestion(&format!(
+                "Use `{bus}::{member}` (with `::`) to access a `bus` member."
+            )),
+        );
+        true
     }
 
     fn lint(&mut self, site: Site, node: &SyntaxNode, rule: &str, message: impl Into<String>) {

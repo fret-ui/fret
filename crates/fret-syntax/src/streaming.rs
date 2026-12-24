@@ -307,6 +307,7 @@ fn removable(kind: K) -> bool {
             | K::ThemeGroup
             | K::Extern
             | K::Action
+            | K::BusDecl
             | K::State
             | K::Computed
             | K::Let

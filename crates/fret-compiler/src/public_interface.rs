@@ -39,10 +39,61 @@ pub(crate) enum InterfaceBinding {
     Symbol(LibrarySymbol),
 }
 
+/// A host binding's authored location in a bus namespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostBusMember {
+    pub(crate) module: String,
+    pub(crate) bus: String,
+    pub(crate) member: String,
+    pub(crate) package_visible: bool,
+}
+
+impl HostBusMember {
+    /// Normalized compiler input path of the declaring module.
+    pub fn module(&self) -> &str {
+        &self.module
+    }
+
+    /// Original PascalCase bus name, before imports and wire-key derivation.
+    pub fn bus(&self) -> &str {
+        &self.bus
+    }
+
+    /// Original member name, before any explicit wire-key override.
+    pub fn member(&self) -> &str {
+        &self.member
+    }
+
+    /// Whether the declaring bus uses `export(package)`.
+    pub fn is_package_visible(&self) -> bool {
+        self.package_visible
+    }
+}
+
+/// Source-only namespace metadata indexed by canonical host wire key.
+#[derive(Debug, Default)]
+pub struct HostBusNamespaces {
+    pub(crate) externs: BTreeMap<String, HostBusMember>,
+    pub(crate) actions: BTreeMap<String, HostBusMember>,
+}
+
+impl HostBusNamespaces {
+    /// Namespaced externs, including readonly and secret slots.
+    pub fn externs(&self) -> &BTreeMap<String, HostBusMember> {
+        &self.externs
+    }
+
+    /// Namespaced actions, including those without a payload.
+    pub fn actions(&self) -> &BTreeMap<String, HostBusMember> {
+        &self.actions
+    }
+}
+
 /// A linked package's public facades, mount entries, and checked source declarations.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct PublicInterfaceModel {
+    pub(crate) host_bus_namespaces: HostBusNamespaces,
     pub(crate) package: String,
     pub(crate) exports: BTreeMap<String, Bindings>,
     pub(crate) app_entry_fallback: Option<Bindings>,
@@ -62,6 +113,11 @@ pub struct PublicInterfaceModel {
 }
 
 impl PublicInterfaceModel {
+    /// Returns source namespace information for the checked host bindings.
+    pub fn host_bus_namespaces(&self) -> &HostBusNamespaces {
+        &self.host_bus_namespaces
+    }
+
     pub(crate) fn for_program(program: &crate::linker::LinkedProgram) -> Self {
         let modules = program
             .modules

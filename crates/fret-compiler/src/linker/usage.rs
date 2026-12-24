@@ -80,7 +80,7 @@ impl LinkedProgram {
             if module.package != self.root {
                 continue;
             }
-            for item in module.ast.items() {
+            for item in module.ast.items_with_bus_members() {
                 let node = item.syntax();
                 let rule = match node.kind() {
                     K::Extern => "unused_extern",
@@ -89,7 +89,8 @@ impl LinkedProgram {
                     K::Component => "dead_component",
                     _ => continue,
                 };
-                if Visibility::of(node) == Visibility::Private
+                let owner = node.parent().filter(|parent| parent.kind() == K::BusDecl);
+                if Visibility::of(owner.unwrap_or(node)) == Visibility::Private
                     && !used.contains(&(id, node.range().start))
                     && let Some(name) = ast::child::<ast::Name>(node)
                 {

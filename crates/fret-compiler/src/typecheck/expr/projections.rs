@@ -13,6 +13,13 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         let ast = field.receiver()?;
         let member = field.member()?;
+        if let ast::Expr::Name(receiver) = &ast
+            && let Some(bus) = receiver.name().map(|receiver| name(&receiver))
+            && !env.locals.contains_key(&bus)
+            && self.bus_dot_error(site, field.syntax(), &bus, member.text())
+        {
+            return None;
+        }
         if let ast::Expr::Handle(handle) = &ast {
             return self.output_read(site, env, field, handle.name()?.text(), member.text());
         }

@@ -1,4 +1,7 @@
-use fret_core::{ChangeSource, CommitPolicy, EditMode, EditPhase, UiAction, UiTree, ValueEdit};
+use fret_core::{
+    ChangeSource, CommandDescriptor, CommitPolicy, EditMode, EditPhase, EventKind, FocusMode,
+    InputEvent, KeyCode, KeyStroke, Modifiers, UiAction, UiTree, ValueEdit,
+};
 use fret_data::{
     DataStore, PathOrigin, UiValue,
     runtime::{BundleMountOptions, FretBundle, MountedBundle},
@@ -47,6 +50,107 @@ fn edit(value: UiValue, trigger: CommitPolicy) -> ValueEdit {
         trigger,
         source_kind: ChangeSource::Keyboard,
     }
+}
+
+#[test]
+fn bus_members_mount_flush_edit_and_dispatch_via_canonical_keys() {
+    let blueprint = fret_data::parse_blueprint(
+        r#"@fret(1)
+bus Table {
+    extern filter_text: String
+    action sort(col: String)
+    action focus_filter() = "legacy.focus"
+}
+keymap { @shortcut("F2", Table::focus_filter) }
+export component Main() {
+    text_input &editor(value <=> Table::filter_text)
+    text_input &forwarded(value <=>? Table::filter_text)
+    text &display(Table::filter_text)
+    button &sort { on click => emit Table::sort(col: Table::filter_text) }
+}
+"#,
+    )
+    .unwrap();
+    let manifest = blueprint.extract_manifest().unwrap();
+    assert_eq!(manifest.write_paths[0].name, "table.filter_text");
+    assert_eq!(
+        manifest
+            .actions
+            .iter()
+            .map(|action| action.name.as_str())
+            .collect::<Vec<_>>(),
+        ["table.sort", "legacy.focus"]
+    );
+    let module = blueprint.compile(&[]).unwrap();
+    let mut store = DataStore::new();
+    let mut tree = UiTree::new();
+    let path = store.path("table.filter_text");
+    assert!(store.set(path, "original".into()));
+    let focus = store.action_interner_mut().intern("legacy.focus");
+    tree.commands_mut()
+        .register(CommandDescriptor::new(focus, "Focus filter"));
+    let mut mount = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let display = mount.named_node("display").unwrap();
+    assert_eq!(tree.text_content(display).unwrap().as_str(), "original");
+    assert!(store.set(path, "host update".into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(display).unwrap().as_str(), "host update");
+    for editor in ["editor", "forwarded"] {
+        let editor = mount.named_node(editor).unwrap();
+        assert!(tree.edit_bound_value(
+            editor,
+            "value",
+            edit("user edit".into(), CommitPolicy::Change)
+        ));
+        let actions: Vec<_> = store
+            .publish_frame(&mut tree, [&mut mount])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(
+            matches!(actions.as_slice(), [UiAction::SetPath { path: target, mode: EditMode::Absolute(value), .. }]
+            if *target == path && value.as_str() == Some("user edit")),
+            "{actions:?}"
+        );
+    }
+    let button = mount.named_node("sort").unwrap();
+    assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+    let actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Trigger { action, payload: Some(_), .. }]
+        if store.action_interner().resolve(*action) == Some("table.sort")),
+        "{actions:?}"
+    );
+
+    let root = mount.root();
+    tree.set_control_focus_mode(button, Some(FocusMode::All));
+    assert!(tree.set_focus_in(root, button));
+    assert!(
+        tree.dispatch(
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Function(2), Modifiers::default()),
+                repeat: false,
+            },
+            Default::default()
+        )
+        .consumed
+    );
+    let actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mount])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Trigger { action, payload: None, .. }] if *action == focus),
+        "{actions:?}"
+    );
 }
 
 #[test]

@@ -35,10 +35,7 @@ impl Checker<'_> {
             .and_then(|symbol| ast::Action::cast(symbol.node.clone()).map(|a| (symbol.module, a)));
         let host_action = action.is_some();
         let fields = if let Some((module, decl)) = action {
-            let host = decl
-                .host_name()
-                .and_then(string)
-                .unwrap_or_else(|| decl_name(decl.syntax()));
+            let host = decl.host_key()?;
             self.checked
                 .emit_targets
                 .insert((site.owner, emit.syntax().range().start), host);

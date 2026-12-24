@@ -63,6 +63,7 @@ impl Parser<'_> {
             "fn" => K::FnDecl,
             "extern" => K::Extern,
             "action" => K::Action,
+            "bus" => K::BusDecl,
             "state" if visibility == Visibility::Private => K::State,
             "computed" if visibility == Visibility::Private => K::Computed,
             "let" if visibility == Visibility::Private => K::PureAlias,
@@ -75,7 +76,7 @@ impl Parser<'_> {
                 return;
             }
         };
-        if public && matches!(kind, K::Extern | K::Action) {
+        if public && matches!(kind, K::Extern | K::Action | K::BusDecl) {
             self.error(
                 D::PublicExportHostBinding,
                 "host bindings require export(package)",
@@ -96,6 +97,7 @@ impl Parser<'_> {
                 p.value_decl(kind, public)
             }
             K::Action => p.action(),
+            K::BusDecl => p.bus_decl(),
             K::FnDecl => p.fn_decl(public),
             K::PureAlias => p.let_declaration(),
             K::Keymap => p.keymap(),
@@ -468,6 +470,23 @@ impl Parser<'_> {
             self.newlines();
             self.expr();
         }
+    }
+
+    fn bus_decl(&mut self) {
+        self.bump();
+        self.symbol(type_name);
+        self.block(|p| match p.word() {
+            "extern" => p.node(K::Extern, |p| p.value_decl(K::Extern, false)),
+            "action" => p.node(K::Action, Self::action),
+            _ => p.node(K::ErrorNode, |p| {
+                p.error(
+                    D::UnexpectedToken,
+                    "expected an extern or action in the bus",
+                );
+                p.recover_line();
+            }),
+        });
+        self.block_end();
     }
 
     fn action(&mut self) {

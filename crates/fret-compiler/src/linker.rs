@@ -31,6 +31,7 @@ pub(crate) struct LinkedProgram {
     pub(crate) packages: Vec<LinkedPackage>,
     pub(crate) modules: Vec<LinkedModule>,
     scopes: Vec<Scope>,
+    bus_members: FxHashMap<(usize, u32), BTreeMap<String, Symbol>>,
     facades: Vec<BTreeMap<String, usize>>,
     imports: Vec<Vec<ImportEdge>>,
     dependencies: Vec<BTreeMap<String, usize>>,
@@ -361,6 +362,13 @@ impl LinkedProgram {
             }
             match (&binding.value, segments.peek()) {
                 (BindingValue::Symbol(symbol), None) => return Some(symbol),
+                (BindingValue::Symbol(symbol), Some(_)) if symbol.node.kind() == K::BusDecl => {
+                    let member = segments.next()?;
+                    if segments.next().is_some() {
+                        return None;
+                    }
+                    return self.bus_members.get(&symbol.identity())?.get(member);
+                }
                 (BindingValue::Symbol(_), Some(_)) => return None,
                 (BindingValue::Namespace(namespace), None) => {
                     return self.only_token_schema(*namespace, caller);
@@ -519,6 +527,7 @@ impl<'a> Linker<'a> {
                 packages: Vec::new(),
                 modules: Vec::new(),
                 scopes: Vec::new(),
+                bus_members: FxHashMap::default(),
                 facades: Vec::new(),
                 imports: Vec::new(),
                 dependencies: Vec::new(),
@@ -1077,6 +1086,39 @@ impl<'a> Linker<'a> {
             let mut scope = Scope::new();
             for item in current.ast.items() {
                 let node = item.syntax();
+                if node.kind() == K::BusDecl {
+                    let mut members = BTreeMap::new();
+                    for member in node
+                        .children()
+                        .filter(|n| matches!(n.kind(), K::Extern | K::Action))
+                    {
+                        let Some(name) =
+                            ast::child::<ast::Name>(&member).map(|name| name_text(&name))
+                        else {
+                            continue;
+                        };
+                        let symbol = Symbol {
+                            module,
+                            node: member,
+                        };
+                        match members.entry(name) {
+                            std::collections::btree_map::Entry::Vacant(entry) => {
+                                entry.insert(symbol);
+                            }
+                            std::collections::btree_map::Entry::Occupied(entry) => {
+                                self.diagnostics.push(source_error(
+                                    current,
+                                    &symbol.node,
+                                    "E207",
+                                    format!("duplicate bus member `{}`", entry.key()),
+                                ));
+                            }
+                        }
+                    }
+                    self.program
+                        .bus_members
+                        .insert((module, node.range().start), members);
+                }
                 for name in declaration_names(node) {
                     let value = BindingValue::Symbol(Symbol {
                         module,
@@ -1264,7 +1306,7 @@ fn bind_import(
                 continue;
             };
             if visibility == Visibility::Public
-                && matches!(&binding.value, BindingValue::Symbol(symbol) if matches!(symbol.node.kind(), K::Extern | K::Action))
+                && matches!(&binding.value, BindingValue::Symbol(symbol) if matches!(symbol.node.kind(), K::Extern | K::Action | K::BusDecl))
             {
                 diagnostics.push(source_error(
                     from,
@@ -1383,6 +1425,7 @@ fn declaration_names(node: &SyntaxNode) -> Vec<String> {
         | K::FnDecl
         | K::Extern
         | K::Action
+        | K::BusDecl
         | K::State
         | K::Computed
         | K::Keymap => ast::child::<ast::Name>(node)
@@ -2554,6 +2597,8 @@ import "shared" as shared
             "component Card() {}",
             "extern x: Int",
             "action notify()",
+            "bus Table { extern filter_text: String }",
+            "export(package) bus Table { action focus_filter() }",
             "state x: Int = 0",
             "computed x: Int = 0",
             "context x: Int",

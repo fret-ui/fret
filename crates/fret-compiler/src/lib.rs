@@ -41,7 +41,8 @@ pub use material::{
     MaterialShaderSite,
 };
 pub use public_interface::{
-    ForwardedRoot, PublicEntryInterface, PublicInterfaceModel, PublicType, PublicTypeGraph,
+    ForwardedRoot, HostBusMember, HostBusNamespaces, PublicEntryInterface, PublicInterfaceModel,
+    PublicType, PublicTypeGraph,
 };
 
 /// Parses a `.fret` source module via `fret-syntax` and converts syntax diagnostics into

@@ -1014,9 +1014,7 @@ impl Checker<'_> {
                 && let Some(symbol) = self.program.resolve(site.module, &name(&action))
                 && let Some(decl) = ast::Action::cast(symbol.node.clone())
             {
-                decl.host_name()
-                    .and_then(string)
-                    .unwrap_or_else(|| decl_name(decl.syntax()))
+                decl.host_key()?
             } else {
                 self.error(
                     site,

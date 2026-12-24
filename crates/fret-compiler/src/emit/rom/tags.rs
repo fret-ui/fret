@@ -199,6 +199,7 @@ pub(super) fn record_tag(kind: K) -> Option<RomRecordTag> {
         | K::ThemeField
         | K::ThemeGroup
         | K::Action
+        | K::BusDecl
         | K::ModOverride
         | K::ModBody
         | K::ModPart

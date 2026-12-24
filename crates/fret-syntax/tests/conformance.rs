@@ -35,6 +35,81 @@ fn expect_code(parsed: &Parse, code: D) -> &Diagnostic {
 }
 
 #[test]
+fn bus_is_contextual_and_preserves_member_declarations_and_place_paths() {
+    let parsed = ok(
+        parse,
+        r#"@fret(1)
+const bus: Int = 0
+export(package) bus StudioInspector {
+    extern readonly secret credential: String = "legacy.credential" @deprecated(note: "rotate")
+    extern layers: List<Layer>
+    action sort(col: String, reverse: Bool) @deprecated(note: "use order")
+    action focus_filter() = "legacy.focus"
+}
+component Panel() {
+    slider(value <=> b::StudioInspector::layers[bus].weight)
+    text_input(value <=>? b::inspector.roughness)
+    button {
+        on click => {
+            set StudioInspector::layers[bus].weight = 0.5
+            emit write_intent(StudioInspector::layers[bus].weight, 0.5)
+            emit b::StudioInspector::sort(col: "name", reverse: false)
+        }
+    }
+}
+keymap { @shortcut("Ctrl+F", StudioInspector::focus_filter) }
+"#,
+    );
+    let root = parsed.root();
+    let bus = root.children().find_map(ast::BusDecl::cast).unwrap();
+    assert!(bus.visibility().unwrap().is_package());
+    assert_eq!(
+        bus.name().unwrap().segments().next().unwrap().text(),
+        "StudioInspector"
+    );
+    let externs: Vec<_> = ast::children::<ast::Extern>(bus.syntax()).collect();
+    assert!(externs[0].is_readonly() && externs[0].is_secret());
+    assert_eq!(externs[0].host_key().as_deref(), Some("legacy.credential"));
+    assert_eq!(
+        externs[1].host_key().as_deref(),
+        Some("studio_inspector.layers")
+    );
+    let actions: Vec<_> = ast::children::<ast::Action>(bus.syntax()).collect();
+    assert_eq!(actions[0].payload().unwrap().fields().count(), 2);
+    assert_eq!(
+        actions[0].host_key().as_deref(),
+        Some("studio_inspector.sort")
+    );
+    assert_eq!(actions[1].host_key().as_deref(), Some("legacy.focus"));
+    let place = root.descendants().find_map(ast::PlaceExpr::cast).unwrap();
+    let name = place.root().unwrap();
+    let segments: Vec<_> = name
+        .segments()
+        .map(|token| token.text().to_owned())
+        .collect();
+    assert_eq!(segments, ["b", "StudioInspector", "layers"]);
+    assert_eq!(place.projections().count(), 2);
+}
+
+#[test]
+fn bus_rejects_public_export_and_non_host_members() {
+    expect_code(
+        &invalid(parse, "@fret(1)\nexport bus Table { action sort() }\n"),
+        D::PublicExportHostBinding,
+    );
+    for source in [
+        "bus table { action sort() }",
+        "bus Table { state value: Int = 0 }",
+        "bus Table { export(package) extern value: Int }",
+        "bus Table { bus Nested {} }",
+        "component Main() { slider(value <=> b::Table) }",
+        "component Main() { slider(value <=> b::Table::let) }",
+    ] {
+        invalid(parse, &format!("@fret(1)\n{source}\n"));
+    }
+}
+
+#[test]
 fn anchor_to_retains_all_placement_options_as_named_arguments() {
     let parsed = ok(
         parse,

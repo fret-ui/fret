@@ -32,7 +32,7 @@ impl Checker<'_> {
                 scroll: false,
                 reach: None,
             };
-            for item in m.ast.items() {
+            for item in m.ast.items_with_bus_members() {
                 let node = item.syntax();
                 let site = Site {
                     reach: Some(projection::Reach::Declaration((module, node.range().start))),
@@ -156,13 +156,12 @@ impl Checker<'_> {
             if let Some(m) = self.program.modules.get(module) {
                 for item in m
                     .ast
-                    .items()
+                    .items_with_bus_members()
                     .filter_map(|i| ast::Extern::cast(i.syntax().clone()))
                 {
-                    let name = item
-                        .host_name()
-                        .and_then(string)
-                        .unwrap_or_else(|| decl_name(item.syntax()));
+                    let Some(name) = item.host_key() else {
+                        continue;
+                    };
                     if let Some((other, _)) = nodes.insert(name.clone(), (module, item.clone())) {
                         self.diagnostics.push(CompilerDiagnostic::error(
                             "E207",
@@ -216,6 +215,13 @@ impl Checker<'_> {
                 Taint::Public => 0,
             };
             let (byte_size, byte_align) = wire_layout(&self.checked.types, ty, 0).unwrap_or((0, 1));
+            if let Some(member) = self.host_bus_member(site, item.syntax()) {
+                self.checked
+                    .bus
+                    .namespaces
+                    .externs
+                    .insert(key.clone(), member);
+            }
             self.checked.bus.externs.insert(
                 key.clone(),
                 ExternSlotDesc {
@@ -377,10 +383,25 @@ impl Checker<'_> {
         let ty = decl
             .payload()
             .and_then(|payload| self.payload(site, &payload, &env));
-        let key = decl
-            .host_name()
-            .and_then(string)
-            .unwrap_or_else(|| decl_name(node));
+        let Some(key) = decl.host_key() else { return };
+        let member = self.host_bus_member(site, node);
+        if self.checked.bus.externs.contains_key(&key)
+            && (member.is_some() || self.checked.bus.namespaces.externs.contains_key(&key))
+        {
+            self.error(
+                site,
+                node,
+                "E207",
+                format!("host key `{key}` is already bound to an extern"),
+            );
+        }
+        if let Some(member) = member {
+            self.checked
+                .bus
+                .namespaces
+                .actions
+                .insert(key.clone(), member);
+        }
         let flags = if ty.is_some_and(|ty| self.checked.types.taint(ty) != Taint::Public) {
             ACTION_FLAG_HAS_SECRET_FIELD
         } else {
@@ -413,6 +434,18 @@ impl Checker<'_> {
                 format!("duplicate host action key `{key}`"),
             );
         }
+    }
+
+    fn host_bus_member(&self, site: Site, node: &SyntaxNode) -> Option<crate::HostBusMember> {
+        let bus = ast::BusDecl::cast(node.parent()?.clone())?;
+        Some(crate::HostBusMember {
+            module: self.path(site.module).to_owned(),
+            bus: name(&bus.name()?),
+            member: decl_name(node),
+            package_visible: bus
+                .visibility()
+                .is_some_and(|visibility| visibility.is_package()),
+        })
     }
 
     fn payload(&mut self, site: Site, payload: &ast::PayloadDecl, env: &Env) -> Option<Ty> {
@@ -1709,6 +1742,13 @@ impl Checker<'_> {
             local.value.clone()
         } else if let Some(symbol) = self.program.resolve(site.module, &n) {
             let (module, node) = (symbol.module, symbol.node.clone());
+            if node.kind() == K::BusDecl
+                && let Some(ast::PlaceProjection::Field(field)) = place.projections().next()
+                && let Some(member) = field.member()
+                && self.bus_dot_error(site, place.syntax(), &n, member.text())
+            {
+                return None;
+            }
             if node.kind() != K::State
                 && !ast::Extern::cast(node.clone()).is_some_and(|e| !e.is_readonly())
             {

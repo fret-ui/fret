@@ -71,6 +71,7 @@ views!(
     ThemeGroup,
     Extern,
     Action,
+    BusDecl,
     State,
     Computed,
     Let,
@@ -275,6 +276,7 @@ impl AstNode for Item {
                 | K::Extern
                 | K::State
                 | K::Action
+                | K::BusDecl
                 | K::Computed
                 | K::PureAlias
                 | K::Component
@@ -434,6 +436,20 @@ accessors!(ThemeField, key -> TokenKey, value -> Expr);
 accessors!(ThemeGroup, key -> TokenKey);
 iterators!(ThemeGroup, fields -> ThemeField, groups -> ThemeGroup);
 
+accessors!(BusDecl, name -> Name, visibility -> PackageVisibility);
+iterators!(BusDecl, members -> Item);
+
+impl Module {
+    /// Walks top-level items and includes each bus's host declarations in source order.
+    pub fn items_with_bus_members(&self) -> impl Iterator<Item = Item> + '_ {
+        self.items().flat_map(|item| {
+            let members = (item.syntax().kind() == K::BusDecl)
+                .then(|| item.syntax().clone().into_children().filter_map(Item::cast));
+            std::iter::once(item).chain(members.into_iter().flatten())
+        })
+    }
+}
+
 accessors!(Extern, name -> Name, type_expr -> TypeExpr);
 impl Extern {
     pub fn is_readonly(&self) -> bool {
@@ -445,12 +461,48 @@ impl Extern {
     pub fn host_name(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }
+    /// Returns the canonical host wire key, honoring any explicit override.
+    pub fn host_key(&self) -> Option<String> {
+        host_key(self.syntax(), self.host_name())
+    }
 }
 accessors!(Action, name -> Name, payload -> PayloadDecl);
 impl Action {
     pub fn host_name(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }
+    /// Returns the canonical host wire key, honoring any explicit override.
+    pub fn host_key(&self) -> Option<String> {
+        host_key(self.syntax(), self.host_name())
+    }
+}
+
+fn host_key(node: &SyntaxNode, explicit: Option<SyntaxToken>) -> Option<String> {
+    if let Some(explicit) = explicit {
+        return crate::decode_string_literal(explicit.text());
+    }
+    let member = child::<Name>(node)?.segments().next()?;
+    let Some(bus) = node.parent().filter(|parent| parent.kind() == K::BusDecl) else {
+        return Some(member.text().to_owned());
+    };
+    let bus = child::<Name>(bus)?.segments().next()?;
+    let mut key = String::new();
+    let mut previous = None;
+    let mut letters = bus.text().bytes().peekable();
+    while let Some(letter) = letters.next() {
+        if letter.is_ascii_uppercase()
+            && previous.is_some_and(|prev: u8| {
+                !prev.is_ascii_uppercase() || letters.peek().is_some_and(u8::is_ascii_lowercase)
+            })
+        {
+            key.push('_');
+        }
+        key.push(char::from(letter.to_ascii_lowercase()));
+        previous = Some(letter);
+    }
+    key.push('.');
+    key.push_str(member.text());
+    Some(key)
 }
 accessors!(State, name -> Name, type_expr -> TypeExpr, initializer -> Expr);
 accessors!(Computed, name -> Name, type_expr -> TypeExpr, expression -> Expr, pure_block -> PureBlock);

@@ -22,6 +22,7 @@ use crate::blake3::{blake3_64, blake3_128_domain};
 /// Host ABI input keyed by the UTF-8 names used to assign descriptor hashes and IDs.
 #[derive(Debug, Default)]
 pub(crate) struct HostBus {
+    pub(crate) namespaces: crate::HostBusNamespaces,
     pub(crate) externs: BTreeMap<String, ExternSlotDesc>,
     pub(crate) actions: BTreeMap<String, ActionDesc>,
     pub(crate) action_types: BTreeMap<String, u16>,
