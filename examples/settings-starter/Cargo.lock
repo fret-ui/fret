@@ -955,6 +955,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-bindgen"
+version = "0.1.0"
+dependencies = [
+ "fret-data",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fret-compiler"
 version = "0.1.0"
 dependencies = [
@@ -1121,6 +1129,7 @@ name = "fret-settings-starter"
 version = "0.1.0"
 dependencies = [
  "fret-base",
+ "fret-bindgen",
  "fret-core",
  "fret-data",
  "fret-host",

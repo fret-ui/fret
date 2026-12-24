@@ -260,6 +260,16 @@ impl MountedBundle {
     }
 }
 
+impl MountedBlueprint {
+    /// Looks up a source token by its qualified name. Resolution checks the scalar type
+    /// and revalidates the name against the live schema after a reload.
+    pub fn token_handle<T: TokenValue>(&self, key: &'static str) -> Option<TokenHandle<T>> {
+        let pools = &self.mounted_bundle()?.style_image().pools;
+        let &(schema, slot) = pools.token_names.get(key.trim_start_matches('$'))?;
+        Some(TokenHandle::new(schema, slot, key))
+    }
+}
+
 impl HostBindableMount for MountedBlueprint {
     fn mount_id(&self) -> MountId {
         self.namespace().clone()

@@ -16,7 +16,7 @@ use fret_core::{
     text::{Blob, GenericFamily, TextLayoutCache, TextVerticalAlign},
 };
 use fret_data::{
-    BlueprintError, ColorScheme, DataStore, SurfaceEnvironment, UiBlueprint,
+    BlueprintError, ColorScheme, DataStore, HostBindableMount, SurfaceEnvironment, UiBlueprint,
     frame::SurfaceFrameInput,
     patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint},
 };
@@ -109,39 +109,43 @@ struct Palette {
 }
 
 impl Palette {
-    fn read(tree: &UiTree, mount: &MountedBlueprint) -> Result<Self> {
-        let style = |name: &str| {
+    fn read(tree: &UiTree, mount: &MountedBlueprint, scope: NodeId) -> Result<Self> {
+        let color = |key| {
             mount
-                .named_node(name)
-                .and_then(|node| tree.style(node))
-                .ok_or_else(|| format!("missing palette probe {name}"))
+                .token_handle::<Color>(key)
+                .and_then(|handle| mount.resolve_token(tree, scope, handle))
+                .ok_or_else(|| format!("missing table color {key}"))
         };
-        let row = style("probe_row")?;
-        let alt = style("probe_row_alt")?;
-        let group = style("probe_group")?;
-        let selected = style("probe_selected")?;
-        let pinned = style("probe_pinned")?;
-        let ready = style("probe_ready")?;
-        let review = style("probe_review")?;
-        let draft = style("probe_draft")?;
-        let blocked = style("probe_blocked")?;
+        let elevated = color("$AppTokens.surface.elevated")?;
         Ok(Self {
-            row_bg: row.background,
-            row_alt_bg: alt.background,
-            group_bg: group.background,
-            pinned_bg: pinned.background,
-            selected_bg: selected.background,
-            selected_border: selected.border_color,
-            border_subtle: row.border_color,
-            border_default: alt.border_color,
-            border_strong: group.border_color,
-            ink_primary: row.text_color,
-            ink_secondary: alt.text_color,
-            ink_muted: pinned.text_color,
-            ready: (ready.background, ready.text_color),
-            review: (review.background, review.text_color),
-            draft: (draft.background, draft.text_color),
-            blocked: (blocked.background, blocked.text_color),
+            row_bg: color("$AppTokens.surface.raised")?,
+            row_alt_bg: color("$AppTokens.surface.base")?,
+            group_bg: elevated,
+            pinned_bg: elevated,
+            selected_bg: color("$AppTokens.accent.selection_subtle")?,
+            selected_border: color("$AppTokens.accent.selection")?,
+            border_subtle: color("$AppTokens.border.subtle")?,
+            border_default: color("$AppTokens.border.default")?,
+            border_strong: color("$AppTokens.border.strong")?,
+            ink_primary: color("$AppTokens.text.primary")?,
+            ink_secondary: color("$AppTokens.text.secondary")?,
+            ink_muted: color("$AppTokens.text.muted")?,
+            ready: (
+                color("$AppTokens.status.success_tint")?,
+                color("$AppTokens.status.success_ink")?,
+            ),
+            review: (
+                color("$AppTokens.status.info_tint")?,
+                color("$AppTokens.status.info_ink")?,
+            ),
+            draft: (
+                color("$AppTokens.status.warning_tint")?,
+                color("$AppTokens.status.warning_ink")?,
+            ),
+            blocked: (
+                color("$AppTokens.status.danger_tint")?,
+                color("$AppTokens.status.danger_ink")?,
+            ),
         })
     }
 
@@ -309,7 +313,7 @@ impl TableShowcaseApp {
         if !self.store_dirty && !self.header_labels_dirty {
             return;
         }
-        set_str(store, "table.theme", self.theme.as_str());
+        set_str(store, "table.current_theme", self.theme.as_str());
         set_str(
             store,
             "table.group_mode",
@@ -320,10 +324,10 @@ impl TableShowcaseApp {
             "table.status_filter",
             self.status_filter.as_deref().unwrap_or("all"),
         );
-        set_bool(store, "table.pin_left", self.pin_left);
-        set_bool(store, "table.pin_right", self.pin_right);
-        set_bool(store, "table.variable_height", self.variable_height);
-        set_bool(store, "table.large_scale", self.large_scale);
+        set_bool(store, "table.pin_left_on", self.pin_left);
+        set_bool(store, "table.pin_right_on", self.pin_right);
+        set_bool(store, "table.variable_height_on", self.variable_height);
+        set_bool(store, "table.large_scale_on", self.large_scale);
         set_str(store, "table.status_banner", &self.status_banner);
 
         if let Some(table_id) = self.table_node
@@ -344,25 +348,25 @@ impl TableShowcaseApp {
                     }
                 }
             }
-            set_str(store, "table.facet.all", &format!("All ({total})"));
+            set_str(store, "table.facet_all_label", &format!("All ({total})"));
             set_str(
                 store,
-                "table.facet.ready",
+                "table.facet_ready_label",
                 &format!("Ready ({})", counts.get("Ready").copied().unwrap_or(0)),
             );
             set_str(
                 store,
-                "table.facet.review",
+                "table.facet_review_label",
                 &format!("Review ({})", counts.get("Review").copied().unwrap_or(0)),
             );
             set_str(
                 store,
-                "table.facet.draft",
+                "table.facet_draft_label",
                 &format!("Draft ({})", counts.get("Draft").copied().unwrap_or(0)),
             );
             set_str(
                 store,
-                "table.facet.blocked",
+                "table.facet_blocked_label",
                 &format!("Blocked ({})", counts.get("Blocked").copied().unwrap_or(0)),
             );
 
@@ -398,7 +402,7 @@ impl TableShowcaseApp {
                 .unwrap_or(0);
             set_str(
                 store,
-                "table.footer.summary",
+                "table.footer_summary",
                 &format!(
                     "Aggregates: {} rows · {} KB (avg {}) · {} tris · max {} draws",
                     format_int(count as i64),
@@ -421,7 +425,7 @@ impl TableShowcaseApp {
             );
             set_str(
                 store,
-                "table.footer.engine",
+                "table.engine_telemetry",
                 &format!(
                     "engine: epoch={epoch} · rows={projected} · {win_summary} · sel={selected_rows}r/{selected_cells}c · scroll=({:.0},{:.0})",
                     self.scroll[0], self.scroll[1]
@@ -479,7 +483,7 @@ impl TableShowcaseApp {
             self.configure_initial_table()?;
         }
         let tree = &mut *runtime.frame.tree;
-        let palette = Palette::read(tree, &self.mount)?;
+        let palette = Palette::read(tree, &self.mount, table_id)?;
         let rtl = tree.root_direction() == Direction::Rtl;
         let viewport = tree
             .content_bounds(table_id)
@@ -1080,7 +1084,7 @@ impl TableShowcaseApp {
         clipboard: Option<&mut ClipboardService>,
     ) {
         match name {
-            "table.action.theme" => {
+            "table.set_theme" => {
                 self.theme = match arg {
                     "light" => ShowcaseTheme::Light,
                     "high-contrast" => ShowcaseTheme::HighContrast,
@@ -1090,7 +1094,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.action.dir" => {
+            "table.toggle_dir" => {
                 self.rtl = !self.rtl;
                 self.status_banner = format!(
                     "Layout direction: {} (pinned columns & headers mirror automatically)",
@@ -1099,7 +1103,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.action.group" => {
+            "table.set_group" => {
                 self.group_by = match arg {
                     "category" | "owner" | "status" => Some(arg.into()),
                     _ => None,
@@ -1119,7 +1123,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.action.status_filter" => {
+            "table.set_status_filter" => {
                 self.status_filter = if arg == "all" {
                     None
                 } else {
@@ -1150,7 +1154,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.action.pin_left" => {
+            "table.toggle_pin_left" => {
                 self.pin_left = !self.pin_left;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1170,7 +1174,7 @@ impl TableShowcaseApp {
                     if self.pin_left { "ON" } else { "OFF" }
                 );
             }
-            "table.action.pin_right" => {
+            "table.toggle_pin_right" => {
                 self.pin_right = !self.pin_right;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1190,8 +1194,8 @@ impl TableShowcaseApp {
                     if self.pin_right { "ON" } else { "OFF" }
                 );
             }
-            "table.action.expand_all" | "table.action.collapse_all" => {
-                let expand = name == "table.action.expand_all";
+            "table.expand_all" | "table.collapse_all" => {
+                let expand = name == "table.expand_all";
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
                 {
@@ -1220,7 +1224,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.action.var_height" => {
+            "table.toggle_var_height" => {
                 self.variable_height = !self.variable_height;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1249,7 +1253,7 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.action.scale" => {
+            "table.toggle_scale" => {
                 self.large_scale = !self.large_scale;
                 if let Some(table_id) = self.table_node
                     && let Some(mounted) = self.tables.get_mut(table_id)
@@ -1294,8 +1298,8 @@ impl TableShowcaseApp {
                 self.table_dirty = true;
                 self.store_dirty = true;
             }
-            "table.action.copy_tsv" => self.export_visible_or_selected(false, clipboard),
-            "table.action.copy_csv" => self.export_visible_or_selected(true, clipboard),
+            "table.copy_tsv" => self.export_visible_or_selected(false, clipboard),
+            "table.copy_csv" => self.export_visible_or_selected(true, clipboard),
             _ => {}
         }
     }
@@ -1802,13 +1806,13 @@ fn build_showcase() -> Result<(TableShowcaseApp, Box<HostedSurface>)> {
     )?;
 
     let mut store = DataStore::new();
-    set_str(&mut store, "table.theme", "dark");
+    set_str(&mut store, "table.current_theme", "dark");
     set_str(&mut store, "table.group_mode", "none");
     set_str(&mut store, "table.status_filter", "all");
-    set_bool(&mut store, "table.pin_left", true);
-    set_bool(&mut store, "table.pin_right", true);
-    set_bool(&mut store, "table.variable_height", false);
-    set_bool(&mut store, "table.large_scale", false);
+    set_bool(&mut store, "table.pin_left_on", true);
+    set_bool(&mut store, "table.pin_right_on", true);
+    set_bool(&mut store, "table.variable_height_on", false);
+    set_bool(&mut store, "table.large_scale_on", false);
     set_list(
         &mut store,
         "table.columns",
@@ -2088,7 +2092,7 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     }
 
     // Scenario 2: Grouped by Category + Vertical & Horizontal Scroll + Sticky Group Header
-    app.handle_showcase_action("table.action.group", "category", None);
+    app.handle_showcase_action("table.set_group", "category", None);
     app.scroll = [90.0, 110.0];
     app.table_dirty = true;
     step_headless(&mut app, &mut ui, &mut text_cache, screen)?;
@@ -2117,10 +2121,10 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     }
 
     // Scenario 3: Light theme + Status Facet Filter + Variable Row Height
-    app.handle_showcase_action("table.action.theme", "light", None);
-    app.handle_showcase_action("table.action.group", "none", None);
-    app.handle_showcase_action("table.action.status_filter", "Ready", None);
-    app.handle_showcase_action("table.action.var_height", "", None);
+    app.handle_showcase_action("table.set_theme", "light", None);
+    app.handle_showcase_action("table.set_group", "none", None);
+    app.handle_showcase_action("table.set_status_filter", "Ready", None);
+    app.handle_showcase_action("table.toggle_var_height", "", None);
     step_headless(&mut app, &mut ui, &mut text_cache, screen)?;
     assert_clean_frame(&ui, "light-filtered-varheight")?;
     {
@@ -2146,10 +2150,10 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
     }
 
     // Scenario 4: RTL + High-Contrast + 10,000 Flat Rows + CSV Export
-    app.handle_showcase_action("table.action.theme", "high-contrast", None);
-    app.handle_showcase_action("table.action.dir", "", None);
-    app.handle_showcase_action("table.action.status_filter", "all", None);
-    app.handle_showcase_action("table.action.scale", "", None);
+    app.handle_showcase_action("table.set_theme", "high-contrast", None);
+    app.handle_showcase_action("table.toggle_dir", "", None);
+    app.handle_showcase_action("table.set_status_filter", "all", None);
+    app.handle_showcase_action("table.toggle_scale", "", None);
     app.scroll = [60.0, 2400.0];
     app.table_dirty = true;
     step_headless(&mut app, &mut ui, &mut text_cache, screen)?;
@@ -2162,7 +2166,7 @@ fn run_headless(dump_dir: Option<PathBuf>) -> Result<()> {
             "10K rows must remain virtually windowed"
         );
     }
-    app.handle_showcase_action("table.action.copy_csv", "", None);
+    app.handle_showcase_action("table.copy_csv", "", None);
     assert!(
         app.last_export_preview.lines().count() == 12,
         "CSV export should produce 12 lines"
@@ -2261,6 +2265,37 @@ mod tests {
             .column_facets("status")
             .ok_or("missing status column facets")?;
         assert!(!facets.unique_counts.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn themed_table_colors_follow_the_viewport_without_probes() -> Result<()> {
+        let (mut app, mut ui) = build_showcase()?;
+        assert!(!SHOWCASE_SOURCE.contains("&probe_"));
+        for name in [
+            "row", "row_alt", "group", "selected", "pinned", "ready", "review", "draft", "blocked",
+        ] {
+            assert!(app.mount.named_node(&format!("probe_{name}")).is_none());
+        }
+        let mut text = showcase_fonts(true);
+        let screen = UiSurface::Offscreen {
+            width: WINDOW_SIZE[0] as f32,
+            height: WINDOW_SIZE[1] as f32,
+            scale_factor: 1.0,
+        };
+        for (theme, raised, success) in [
+            ("dark", [17, 17, 19], [16, 43, 32]),
+            ("light", [255, 255, 255], [234, 246, 238]),
+            ("high-contrast", [10, 10, 10], [16, 42, 32]),
+            ("dark", [17, 17, 19], [16, 43, 32]),
+        ] {
+            app.handle_showcase_action("table.set_theme", theme, None);
+            step_headless(&mut app, &mut ui, &mut text, screen)?;
+            let palette = app.palette.ok_or("missing table palette")?;
+            let rgb = |[r, g, b]: [u8; 3]| Color::from_srgb8(r, g, b, 255);
+            assert_eq!(palette.row_bg, rgb(raised), "{theme}");
+            assert_eq!(palette.ready.0, rgb(success), "{theme}");
+        }
         Ok(())
     }
 

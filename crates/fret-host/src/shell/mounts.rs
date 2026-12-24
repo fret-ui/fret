@@ -5,6 +5,7 @@ use fret_core::{FrameStage, NodeId, UiAction, UiTree, text::TextLayoutCache};
 use fret_data::{
     DataStore, HostBindableMount, UiValue,
     frame::{FrameEnvironment, PublishedBatch, SurfaceFrameInput},
+    patch::MountedBlueprint,
     runtime::{BundleError, MountedBundle},
     settle::{
         MountSettleContext, PathStep, SettleBackend, TargetSlot, WriteReceipt, WriteRejection,
@@ -47,6 +48,19 @@ impl HostedSurface {
     /// Returns the mount installed by the application builder, if present.
     pub fn live_mount(&self) -> Option<&LiveMount> {
         self.live_mount.as_ref()
+    }
+
+    /// Borrows the builder-owned source mount and its surface for atomic route publication.
+    pub fn source_parts_mut(
+        &mut self,
+    ) -> Option<(
+        &mut UiTree,
+        &mut DataStore,
+        &mut BaseRuntime,
+        &mut MountedBlueprint,
+    )> {
+        let mount = self.live_mount.as_mut()?.mounts_mut().0?;
+        Some((&mut self.tree, &mut self.store, &mut self.controls, mount))
     }
 
     /// Borrows a backend for an application-owned source or bundle mount.
@@ -278,11 +292,15 @@ pub(super) fn flush_surface_mounts(
         mount.poll_reload(runtime, root);
         let (blueprint, bundle) = mount.mounts_mut();
         let (mounts, bundles) = app.frame_mount_group(surface);
-        return runtime.flush_with_bundles(
+        runtime.flush_with_bundles(
             mounts.chain(blueprint),
             bundles.chain(bundle),
             |_, _, _, _| {},
-        );
+        )?;
+        if let (Some(source), _) = mount.mounts_mut() {
+            app.after_source_flush(surface, runtime, source)?;
+        }
+        return Ok(());
     }
     app.flush_surface_mounts(surface, runtime)?;
     if !runtime.has_flushed() && !runtime.has_checked_feedback() {

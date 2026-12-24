@@ -3,21 +3,112 @@ use std::fs;
 use fret_core::{KeyCode, KeyStroke, layout::ViewportMetrics, text::TextContent};
 use fret_data::{
     SurfaceEnvironment,
-    asset::{AssetBytes, MemoryAssetProvider},
-    frame::SurfaceFrameInput,
+    asset::{AssetBytes, LoadOutcome, MemoryAssetProvider, load_blueprint},
+    frame::{PublishedBatch, SurfaceFrame, SurfaceFrameInput},
 };
 
 use super::*;
+use fret_host::hot_reload::LiveBlueprint;
+
+const SOURCE: &str = include_str!("../../ui/settings.fret");
+const MANIFEST: &[u8] = include_bytes!("../../ui/fret.toml");
+
+fn package(source: &str) -> fret_data::UiBlueprint {
+    fret_data::UiBlueprint::from_package_files(
+        "",
+        [
+            ("fret.toml".into(), MANIFEST.to_vec()),
+            ("settings.fret".into(), source.as_bytes().to_vec()),
+        ],
+    )
+    .unwrap()
+}
+
+fn mount_settings(blueprint: fret_data::UiBlueprint) -> (Settings, HostedSurface) {
+    let (mut tree, mut store, mut controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let (settings, mount) = Settings::mount((&mut tree, &mut store, &mut controls), |parts| {
+        Ok(LiveMount::mount_blueprint(
+            parts,
+            blueprint,
+            ui::Entries::SETTINGSPAGE,
+            Default::default(),
+        )?)
+    })
+    .unwrap();
+    (
+        settings,
+        HostedSurface::from_live_mount(tree, store, controls, mount),
+    )
+}
+
+fn publish(ui: &mut HostedSurface, text: &mut TextLayoutCache) -> PublishedBatch {
+    let (tree, store, controls, mount) = ui.source_parts_mut().unwrap();
+    UiSurfaceRuntime::new(
+        SurfaceFrame {
+            tree,
+            store,
+            text,
+            paint_cache: &mut Default::default(),
+            draw_list: &mut Default::default(),
+        },
+        controls,
+    )
+    .publish([mount], |_, _, _, _| {})
+    .unwrap()
+}
+
+#[test]
+fn watched_package_binds_the_primary_surface_and_settles_input() {
+    let (host, mut settings) = build_host(&ui_directory()).unwrap();
+    let mut session = host.into_session().unwrap();
+    let ui = session.surface_mut(SurfaceId::ROOT).unwrap();
+    let mut text = TextLayoutCache::with_bundled_fonts();
+    let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new([420., 260.]), 1., 0.);
+    ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut settings)
+        .unwrap();
+    let toggle = ui.tree.find_by_key(ui.root, "details-toggle").unwrap();
+    assert!(ui.tree.set_focus_in(ui.root, toggle));
+    let stroke = KeyStroke::logical(KeyCode::Space, Default::default());
+    for event in [
+        InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        },
+        InputEvent::KeyUp { stroke },
+    ] {
+        let mut response = ui.controls.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            ui.root,
+            event.clone(),
+            Default::default(),
+        );
+        ui.settle_input_with_app(
+            &mut settings,
+            &mut ClipboardService::default(),
+            (fret_host::HostWindowId::PRIMARY, SurfaceId::ROOT),
+            Some(&event),
+            &mut response,
+            &mut text,
+        );
+    }
+    assert_eq!(
+        ui.store
+            .get_typed(settings.bindings.paths.settings_show_details),
+        Some(true)
+    );
+}
 
 #[test]
 fn settings_content_and_switch_hit_area_fit_at_window_and_text_scales() {
-    let source = include_str!("../../ui/settings.fret");
-    let blueprint = fret_data::parse_blueprint(source).unwrap();
+    let source = SOURCE;
+    let blueprint = package(source);
     let mut text = TextLayoutCache::with_bundled_fonts();
     for size in [[320.0, 200.0], [420.0, 260.0]] {
         for dpi in [1.0, 2.0] {
             for font_scale in [1.0, 2.0] {
-                let (mut mount, settings, mut ui) = mount_settings(blueprint.clone()).unwrap();
+                let (mut settings, mut ui) = mount_settings(blueprint.clone());
                 let viewport = ViewportMetrics::new(size);
                 let env = SurfaceEnvironment::new(viewport, dpi, dpi).with_font_scale(font_scale);
                 ui.store.set_surface_environment(&ui.tree, ui.root, env);
@@ -39,8 +130,11 @@ fn settings_content_and_switch_hit_area_fit_at_window_and_text_scales() {
                 ] {
                     ui.store.set_system_locale(Some(locale), direction);
                     for checked in [false, true] {
-                        let _ = ui.store.set_typed(settings.show_details, checked);
-                        ui.step(input, &mut text, [&mut mount]).unwrap();
+                        let _ = ui
+                            .store
+                            .set_typed(settings.bindings.paths.settings_show_details, checked);
+                        ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut settings)
+                            .unwrap();
                         let bounds = |node| ui.tree.bounds(node).unwrap();
                         let page = ui.tree.layout_box_model(page).unwrap().content;
                         let heading = bounds(heading);
@@ -98,10 +192,13 @@ fn settings_content_and_switch_hit_area_fit_at_window_and_text_scales() {
 fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.fret");
-    let source = include_str!("../../ui/settings.fret");
+    let source = SOURCE;
     fs::write(&path, source).unwrap();
     // Feed the saved file through the asset provider without starting an OS watcher.
     let mut assets = MemoryAssetProvider::default();
+    assets
+        .insert("fret.toml", AssetBytes::Static(MANIFEST))
+        .unwrap();
     let uri = AssetUri::new("settings.fret").unwrap();
     assets
         .insert(
@@ -113,10 +210,11 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
         panic!("settings is pending");
     };
     let mut live = LiveBlueprint::new(uri.clone(), &blueprint);
-    let (mut mount, mut settings, mut ui) = mount_settings(blueprint).unwrap();
+    let (mut settings, mut ui) = mount_settings(blueprint);
     let mut text = TextLayoutCache::with_bundled_fonts();
     let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new([420.0, 260.0]), 1.0, 0.0);
-    ui.step(input, &mut text, [&mut mount]).unwrap();
+    ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut settings)
+        .unwrap();
     let toggle = ui.tree.find_by_key(ui.root, "details-toggle").unwrap();
     let heading = ui.tree.find_by_key(ui.root, "settings-heading").unwrap();
     let status = ui.tree.find_by_key(ui.root, "details-status").unwrap();
@@ -138,13 +236,20 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
         );
         assert!(response.consumed);
     }
-    assert_eq!(ui.store.get_typed(settings.show_details), Some(false));
-    let batch = ui
-        .publish_with_mount_deltas(&mut text, [&mut mount], |_, _, _, _| {})
+    assert_eq!(
+        ui.store
+            .get_typed(settings.bindings.paths.settings_show_details),
+        Some(false)
+    );
+    let batch = publish(&mut ui, &mut text);
+    settings.apply(&mut ui, batch.actions).unwrap();
+    assert_eq!(
+        ui.store
+            .get_typed(settings.bindings.paths.settings_show_details),
+        Some(true)
+    );
+    ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut settings)
         .unwrap();
-    settings.apply(&mut mount, &mut ui, batch.actions).unwrap();
-    assert_eq!(ui.store.get_typed(settings.show_details), Some(true));
-    ui.step(input, &mut text, [&mut mount]).unwrap();
     assert_eq!(
         ui.tree.text_content(status).map(TextContent::as_str),
         Some("Connection: online")
@@ -153,20 +258,19 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
     assets
         .insert(
             uri.as_str(),
-            AssetBytes::Static(b"@fret(1)\nexport component Settings() {"),
+            AssetBytes::Static(b"@fret(1)\nexport component SettingsPage() {"),
         )
         .unwrap();
-    let root = mount.root();
+    let root = ui.root;
+    let (tree, store, controls, mount) = ui.source_parts_mut().unwrap();
     assert!(
         live.reload_with(
             &mut assets,
-            &mut ui.tree,
+            tree,
             root,
-            &mut ui.store,
-            &mut mount,
-            |tree, store, mount, replacement| {
-                ui.controls.reload(tree, store, mount, replacement)
-            },
+            store,
+            mount,
+            |tree, store, mount, replacement| { controls.reload(tree, store, mount, replacement) },
         )
         .is_err()
     );
@@ -176,7 +280,11 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
         ui.tree.text_content(heading).map(TextContent::as_str),
         Some("Settings")
     );
-    assert_eq!(ui.store.get_typed(settings.show_details), Some(true));
+    assert_eq!(
+        ui.store
+            .get_typed(settings.bindings.paths.settings_show_details),
+        Some(true)
+    );
 
     fs::write(
         &path,
@@ -189,23 +297,29 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
             AssetBytes::Shared(fs::read(&path).unwrap().into()),
         )
         .unwrap();
+    let (tree, store, controls, mount) = ui.source_parts_mut().unwrap();
     live.reload_with(
         &mut assets,
-        &mut ui.tree,
+        tree,
         root,
-        &mut ui.store,
-        &mut mount,
-        |tree, store, mount, replacement| ui.controls.reload(tree, store, mount, replacement),
+        store,
+        mount,
+        |tree, store, mount, replacement| controls.reload(tree, store, mount, replacement),
     )
     .unwrap();
     assert!(live.banner_diagnostic().is_none());
-    ui.step(input, &mut text, [&mut mount]).unwrap();
+    ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut settings)
+        .unwrap();
     assert_eq!(
         ui.tree.text_content(heading).map(TextContent::as_str),
         Some("Network settings")
     );
     assert_eq!(ui.tree.focused(), Some(toggle));
-    assert_eq!(ui.store.get_typed(settings.show_details), Some(true));
+    assert_eq!(
+        ui.store
+            .get_typed(settings.bindings.paths.settings_show_details),
+        Some(true)
+    );
     assert_eq!(
         ui.tree.text_content(status).map(TextContent::as_str),
         Some("Connection: online")
@@ -215,19 +329,14 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
 use fret_core::{DraftRevision, Modifiers, NavDirection};
 
 struct App {
-    mount: MountedBlueprint,
     settings: Settings,
     ui: HostedSurface,
     text: TextLayoutCache,
 }
 impl App {
     fn new() -> Self {
-        let (mount, settings, ui) = mount_settings(
-            fret_data::parse_blueprint(include_str!("../../ui/settings.fret")).unwrap(),
-        )
-        .unwrap();
+        let (settings, ui) = mount_settings(package(SOURCE));
         let mut app = Self {
-            mount,
             settings,
             ui,
             text: TextLayoutCache::with_bundled_fonts(),
@@ -242,23 +351,29 @@ impl App {
             .unwrap_or_else(|| panic!("missing {key}"))
     }
     fn layout(&mut self) {
-        self.settings.routes.begin_frame();
-        let root = self.ui.root;
-        let input = SurfaceFrameInput::new(root, ViewportMetrics::new([320., 200.]), 1., 0.);
+        let input =
+            SurfaceFrameInput::new(self.ui.root, ViewportMetrics::new([320., 200.]), 1., 0.);
         self.ui
-            .step(input, &mut self.text, [&mut self.mount])
+            .step_with_app(SurfaceId::ROOT, input, &mut self.text, &mut self.settings)
             .unwrap();
-        self.settings
-            .after_flush(
-                &mut self.ui.tree,
-                &mut self.ui.store,
-                &mut self.ui.controls,
-                &mut self.mount,
-            )
+    }
+    fn proxy(&self) -> bool {
+        let network = self
+            .settings
+            .bindings
+            .paths
+            .settings_network
+            .get(&self.ui.store)
             .unwrap();
-        self.settings
-            .routes
-            .restore_after_layout(&mut self.ui.tree, root, root);
+        assert_eq!(network, self.settings.network);
+        network.proxy
+    }
+    fn reload(&mut self, source: &str) {
+        let (tree, store, controls, mount) = self.ui.source_parts_mut().unwrap();
+        controls
+            .reload(tree, store, mount, package(source))
+            .unwrap();
+        self.layout();
     }
     fn activate(&mut self, key: &str) {
         assert!(
@@ -284,10 +399,7 @@ impl App {
                 Default::default(),
             );
         }
-        let batch = self
-            .ui
-            .publish_with_mount_deltas(&mut self.text, [&mut self.mount], |_, _, _, _| {})
-            .unwrap();
+        let batch = publish(&mut self.ui, &mut self.text);
         assert_eq!(
             batch
                 .actions
@@ -296,9 +408,7 @@ impl App {
                 .count(),
             1
         );
-        self.settings
-            .apply(&mut self.mount, &mut self.ui, batch.actions)
-            .unwrap();
+        self.settings.apply(&mut self.ui, batch.actions).unwrap();
         self.layout();
     }
     fn dirty_network(&mut self) {
@@ -324,19 +434,14 @@ fn mouse_back_pops_once_and_waits_for_consent_on_a_dirty_draft() {
         ] {
             let event = phase.at(PointerId::Mouse, [12., 12.]);
             assert!(app.settings.mouse_back(&mut app.ui, &event));
-            let batch = app
-                .ui
-                .publish_with_mount_deltas(&mut app.text, [&mut app.mount], |_, _, _, _| {})
-                .unwrap();
+            let batch = publish(&mut app.ui, &mut app.text);
             let count = if matches!(phase, PointerPhase::Down(_)) {
                 expected_actions
             } else {
                 0
             };
             assert_eq!(batch.actions.len(), count);
-            app.settings
-                .apply(&mut app.mount, &mut app.ui, batch.actions)
-                .unwrap();
+            app.settings.apply(&mut app.ui, batch.actions).unwrap();
             app.layout();
         }
     };
@@ -362,10 +467,10 @@ fn mouse_back_pops_once_and_waits_for_consent_on_a_dirty_draft() {
     click_back(&mut app, 0);
     assert_eq!(app.settings.prompt.unwrap().receipt, prompt.receipt);
     assert_eq!(app.settings.routes.view().entry(), network);
-    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(true));
+    assert!(app.proxy());
     app.activate("discard");
     assert_eq!(app.settings.routes.view().route(), &SettingsRoute::Home);
-    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(false));
+    assert!(!app.proxy());
 }
 
 #[test]
@@ -399,7 +504,7 @@ fn alt_left_prompts_and_stay_preserves_the_network_draft() {
     app.activate("stay");
     assert_eq!(app.settings.routes.view().entry(), network);
     assert!(!app.settings.routes.view().pending());
-    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(true));
+    assert!(app.proxy());
     assert_eq!(app.ui.tree.focused(), Some(app.node("proxy")));
 }
 
@@ -410,7 +515,15 @@ fn a_continuous_edit_requires_fresh_consent() {
     app.activate("back");
     let old = app.settings.prompt.unwrap();
     let old_button = app.ui.tree.occupant_id(old.button).unwrap();
-    app.settings.edit_proxy(&mut app.ui.store, false);
+    app.settings.network.proxy = false;
+    assert!(
+        app.settings
+            .bindings
+            .paths
+            .settings_network
+            .set(&mut app.ui.store, app.settings.network.clone())
+    );
+    app.settings.mark_network_dirty();
     app.activate("discard");
     assert_eq!(
         app.settings.routes.stack().current().draft_revision(),
@@ -441,7 +554,7 @@ fn discard_restores_home_scroll_and_focus_after_layout() {
     app.activate("discard");
     assert_eq!(app.settings.routes.view().entry(), home);
     assert_eq!(app.settings.routes.view().len(), 1);
-    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(false));
+    assert!(!app.proxy());
     assert_eq!(app.ui.tree.focused(), Some(app.node("network")));
     assert_eq!(app.ui.tree.scroll_offset(app.node("home-scroll")), saved);
 }
@@ -469,40 +582,36 @@ fn repeated_profile_visits_get_distinct_entries_and_occupants() {
 }
 
 #[test]
+fn network_field_stays_writable_across_reload_and_reentry() {
+    let mut app = App::new();
+    app.dirty_network();
+    app.reload(&SOURCE.replace("Use proxy   On", "Proxy enabled"));
+    assert!(app.proxy());
+    app.activate("proxy");
+    assert!(!app.proxy());
+    app.activate("back");
+    app.activate("discard");
+    app.dirty_network();
+    assert!(app.proxy());
+}
+
+#[test]
 fn reload_retires_stale_consent_and_a_new_prompt_can_confirm() {
     let mut app = App::new();
     app.dirty_network();
     app.activate("back");
     let old = app.settings.prompt.unwrap();
-    let replacement = include_str!("../../ui/settings.fret")
+    let replacement = SOURCE
         .replace("button &discard(", "button &new_discard(")
         .replace(
-            "on click => emit confirm_leave()",
-            "on click => emit cancel_leave()",
+            "on click => emit Settings::confirm_leave()",
+            "on click => emit Settings::cancel_leave()",
         );
-    app.ui
-        .controls
-        .reload(
-            &mut app.ui.tree,
-            &mut app.ui.store,
-            &mut app.mount,
-            fret_data::parse_blueprint(&replacement).unwrap(),
-        )
-        .unwrap();
-    app.layout();
+    app.reload(&replacement);
     assert!(app.settings.prompt.is_none());
     assert!(!app.settings.routes.view().pending());
-    assert_eq!(app.ui.store.get_typed(app.settings.proxy), Some(true));
-    app.ui
-        .controls
-        .reload(
-            &mut app.ui.tree,
-            &mut app.ui.store,
-            &mut app.mount,
-            fret_data::parse_blueprint(include_str!("../../ui/settings.fret")).unwrap(),
-        )
-        .unwrap();
-    app.layout();
+    assert!(app.proxy());
+    app.reload(SOURCE);
     app.activate("back");
     assert_ne!(app.settings.prompt.unwrap().receipt, old.receipt);
     app.activate("discard");
@@ -528,10 +637,7 @@ fn mouse_back_during_pointer_capture_does_not_queue_a_command() {
     );
     let event = PointerPhase::Down(PointerButton::Back).at(PointerId::Mouse, [10., 10.]);
     assert!(app.settings.mouse_back(&mut app.ui, &event));
-    let batch = app
-        .ui
-        .publish_with_mount_deltas(&mut app.text, [&mut app.mount], |_, _, _, _| {})
-        .unwrap();
+    let batch = publish(&mut app.ui, &mut app.text);
     assert!(batch.actions.is_empty());
 }
 

@@ -15,6 +15,15 @@ fonts, and hot reload. The third selects WGPU with the same application features
 WGPU takes precedence when both backend features are enabled.
 The CPU-only dependency closure excludes `wgpu`, `naga`, and `fret-wgpu`.
 
+## Follow the Rust bindings
+
+The build script compiles `ui/fret.toml` and generates Rust types for `bus Settings`.
+`AppHost::with_mount` installs the watched `SettingsPage` source. The host seeds
+its required externs and checks the live schema with `Bindings::bind_mount`.
+`Bindings::settle_write` sends the details switch to a scalar edit and the proxy
+switch to a `NetworkDraftWrite` lens. The lens updates `settings.network.proxy`
+on commit and acknowledges the control through the hosted surface.
+
 ## Try the route stack
 
 - Toggle **Show details** with a click or Tab and Space. The host acknowledges
@@ -36,7 +45,7 @@ and proxy reset publish together before the stack commits the pop.
 With the app running, change the heading `Settings` or a color in `ui/settings.fret`
 and save. The file watcher wakes the host, which reloads the existing mount before
 layout. The current switch value survives the edit. Invalid saves report a
-diagnostic to stderr while the last valid UI stays live.
+diagnostic banner while the last valid UI stays live.
 
 `cargo test --no-default-features --features backend-cpu` exercises keyboard navigation,
 draft confirmation, restoration, switch write-back and hot reload on a headless surface.

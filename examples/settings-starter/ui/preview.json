@@ -1,1 +1,1 @@
-{"settings":{"show_details":false,"proxy":false,"nav":{"entry":1,"route":"Home","can_back":false,"pending":false,"pending_reason":""}}}
+{"settings":{"show_details":false,"network":{"proxy":false},"nav":{"entry":1,"route":"Home","can_back":false,"pending":false,"pending_reason":""}}}

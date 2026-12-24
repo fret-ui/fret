@@ -9,23 +9,23 @@ export struct SettingsNavigation {
     pending_reason: String
 }
 
-extern readonly nav: SettingsNavigation = "settings.nav"
-
-action push(SettingsRoute) = "settings.push"
-
-action back() = "settings.back"
-
-action confirm_leave() = "settings.confirm_leave"
-
-action cancel_leave() = "settings.cancel_leave"
-
-keymap SettingsKeys {
-    @shortcut("Alt+Left", back)
+export struct NetworkDraft {
+    proxy: Bool
 }
 
-extern proxy_enabled: Bool = "settings.proxy"
+bus Settings {
+    extern readonly nav: SettingsNavigation
+    extern network: NetworkDraft
+    extern show_details: Bool
+    action push(SettingsRoute)
+    action back()
+    action confirm_leave()
+    action cancel_leave()
+}
 
-extern settings_show_details: Bool = "settings.show_details"
+keymap SettingsKeys {
+    @shortcut("Alt+Left", Settings::back)
+}
 
 tokens SettingsTokens as st {
     surface {
@@ -91,7 +91,7 @@ component Home() {
             align_x: .stretch,
         ) {
             text &settings_heading("Settings", key: "settings-heading", font_size: $st.font.heading)
-            switch &details(value <=> settings_show_details) {
+            switch &details(value <=> Settings::show_details) {
                 row &details_toggle(
                     key: "details-toggle",
                     skin: DetailsSwitch,
@@ -132,24 +132,24 @@ component Home() {
                 }
             }
             text &details_status(
-                settings_show_details ? "Connection: online" : "Details are hidden",
+                Settings::show_details ? "Connection: online" : "Details are hidden",
                 key: "details-status",
                 font_size: $st.font.body,
                 color: $st.text.muted,
             )
             button(key: "network", skin: ActionButton, a11y_label: "Network") {
-                on click => emit push(.Network)
+                on click => emit Settings::push(.Network)
                 text("Network", selectable: false, hit: .none)
             }
             button(key: "profile", skin: ActionButton, a11y_label: "Profile") {
-                on click => emit push(.Profile(42u64))
+                on click => emit Settings::push(.Profile(42u64))
                 text("Profile", selectable: false, hit: .none)
             }
         }
     }
 }
 
-export component Settings() {
+export component SettingsPage() {
     col(
         w: 100vw,
         h: 100vh,
@@ -157,11 +157,11 @@ export component Settings() {
         color: $st.text.primary,
         font_size: $st.font.body,
     ) {
-        for page in [nav] key page.entry {
+        for page in [Settings::nav] key page.entry {
             if page.can_back {
                 row(pad: 8dp) {
                     button(key: "back", skin: ActionButton, a11y_label: "Back") {
-                        on click => emit back()
+                        on click => emit Settings::back()
                         text("Back", selectable: false, hit: .none)
                     }
                 }
@@ -173,11 +173,11 @@ export component Settings() {
                 .Network => {
                     col(w: .fill, pad: 12dp, gap: 10dp) {
                         text("Network", font_size: $st.font.heading)
-                        switch(value <=> proxy_enabled) {
+                        switch(value <=> Settings::network.proxy) {
                             row(key: "proxy", skin: DetailsSwitch, a11y_label: "Use proxy")
                                 as export part trigger: Skin<Paint> {
                                 text(
-                                    proxy_enabled ? "Use proxy   On" : "Use proxy   Off",
+                                    Settings::network.proxy ? "Use proxy   On" : "Use proxy   Off",
                                     selectable: false,
                                     hit: .none,
                                 )
@@ -194,14 +194,14 @@ export component Settings() {
                             selectable: true,
                         )
                         button(key: "again", skin: ActionButton, a11y_label: "Open profile again") {
-                            on click => emit push(.Profile(42u64))
+                            on click => emit Settings::push(.Profile(42u64))
                             text("Open profile again", selectable: false, hit: .none)
                         }
                     }
                 }
             }
         }
-        if nav.pending {
+        if Settings::nav.pending {
             dialog(
                 w: .fill,
                 h: 1fr,
@@ -219,14 +219,14 @@ export component Settings() {
                     bg: $st.surface.page,
                     radius: $st.radius.panel,
                 ) as export part content {
-                    text(nav.pending_reason, key: "reason", selectable: true)
+                    text(Settings::nav.pending_reason, key: "reason", selectable: true)
                     row(gap: 12dp) {
                         button(key: "stay", skin: ActionButton, a11y_label: "Stay") {
-                            on click => emit cancel_leave()
+                            on click => emit Settings::cancel_leave()
                             text("Stay", selectable: false, hit: .none)
                         }
                         button &discard(key: "discard", skin: ActionButton, a11y_label: "Discard") {
-                            on click => emit confirm_leave()
+                            on click => emit Settings::confirm_leave()
                             text("Discard", selectable: false, hit: .none)
                         }
                     }

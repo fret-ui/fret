@@ -1718,6 +1718,17 @@ pub trait HostApp {
         runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})
     }
 
+    /// Runs after a builder-owned source mount flush, including layout feedback.
+    /// Use this to validate retained event routes or restore focus after layout.
+    fn after_source_flush(
+        &mut self,
+        _id: SurfaceId,
+        _runtime: &mut UiSurfaceRuntime<'_>,
+        _mount: &mut MountedBlueprint,
+    ) -> Result<(), BlueprintError> {
+        Ok(())
+    }
+
     /// Delivers the credential for a newly opened native or in-tree popup.
     /// Each reopen receives a new credential. Use [`HostCommand::ClosePopupOpening`]
     /// through [`HostEventProxy`] to close that opening from deferred work.
