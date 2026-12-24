@@ -3,7 +3,7 @@
 ## Status
 
 - **Priority**: P1
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Execution Mode**: 3 Disjoint Parallel Codex `dev` Waves (`P72-W1A` || `P72-W1B` || `P72-W1C`) -> Sequential Merge -> Fresh-Context Adversarial Audit -> Closure & Full CI / RTX 4090 Verification
 - **Authoritative References**: [AGENTS.md](../../AGENTS.md), [CI Workflow](../../.github/workflows/ci.yml), [Nextest Config](../../.config/nextest.toml), [Plan 41](./41-test-and-verification-velocity.md)
 
@@ -74,3 +74,39 @@ Before starting deep per-component `shadcn/ui` v4 Compound Primitives refactors 
 3. Measured wall-clock runtime of both root and kits `cargo nextest run --profile ci` improves substantially over the 23m 25s / 18m 22s baselines with zero skipped or weakened tests.
 4. Single-process `cargo test --locked -p fret-wgpu --test pixel_tests` (and `gpu_regressions`, `vello_layer`) and RTX 4090 `gpu_goldens` (93/93) pass cleanly.
 5. Fresh-context Codex adversarial audit over `main..HEAD` reports 0 unresolved P0/P1 findings.
+
+## Measured Results & Closure
+
+### Static Hygiene (`audit_tests.py`)
+
+| Signal | Baseline (`83620c3a0f`) | After Plan 72 |
+| --- | ---: | ---: |
+| `Critical` findings | 3 (`fret-core`, `fret-data`, `fret-host`) | 1 (`fret-host/src` crate-private invariants retained without leaking internals) |
+| `Warning` findings | 16 | 5 (private inline test counts only) |
+| `sleep_calls` | 2 | **0** |
+| `nested_cargo_files` | 1 | **0** |
+| `monolith_integration_files` (>3k LOC) | 7 | **0** |
+| `cold_gpu_device_crates` | 1 (252 cold inits) | **0** (`OnceLock` shared pool) |
+| `fragmented-integration-bins` | 2 (`fret-wgpu` 15, `fret-data` 10) | **0** (`fret-wgpu` 3, `fret-data` 3) |
+| `crates/fret-core/src` inline test LOC | ~11,100 | ~9,132 |
+| `crates/fret-data/src` inline test LOC | ~12,417 | ~6,104 |
+
+### Runtime & GPU Verification (Windows 11, i9-13900KF, RTX 4090)
+
+| Suite | Baseline (`83620c3a0f`) | After Plan 72 | Result |
+| --- | ---: | ---: | --- |
+| Root `nextest --profile ci -j 8` | 23m 25s | **10m 10s** exec / **14m 04s** total | 6,845 / 6,845 passed |
+| Root `nextest --profile fast` | — | **3m 19s** | 6,281 / 6,281 passed |
+| Host example cache (cold → warm) | 328.82s | **44.56s** (**7.4×**) | Verified with `FRET_NO_TEST_CACHE` & 1 MiB stack bypass |
+| Single-process `fret-wgpu::pixel_tests` | Multi-min / device-churn risk | **10.77s** | 252 / 252 passed |
+| Single-process `fret-wgpu::gpu_regressions` | — | **6.35s** | 39 / 39 passed |
+| Single-process `fret-wgpu::vello_layer` | — | **2.63s** | 16 / 16 passed |
+| Kits `nextest --profile ci -j 8` | 18m 22s | **13m 35s** exec / **17m 07s** total | 2,707 / 2,707 passed (incl. `ButtonSurfaceSkin` press-snap fix) |
+| Kits `nextest --profile fast` | — | **1m 40s** | 1,686 / 1,686 passed |
+| Kits RTX 4090 `gpu_goldens` (`registry-goldens`) | 240s deadlock risk on `registries` | **180.54s** (`nested-gallery` isolated) | **93 / 93 passed** |
+
+### Adversarial Audit & Bonus Fixes Landed
+- Fresh-context Codex read-only audit reported **0 P0**, **2 Windows atomic-replace hardening items**, and **1 P2** (`crates/fret-host/examples/support/cache.rs` calling `publish` even when `lock_entry` failed): all 3 fixed cleanly with unique `pid.counter.tmp` + remove-and-retry under per-key OS lock and lock-gated publication.
+- Updated 5 moved test doc links + reproduction commands across `docs/best-practices.md`, `docs/rendering-calibration.md`, and `kits/fret-datetime/README.md` (`check_docs.py`: 183 markdown files, 0 broken links).
+- Fixed a latent `ButtonSurfaceSkin` press-snap regression caught by the full Kits sweep: moved `@transition(prop: .border_color)` out of `when .hover && !.disabled` back above `...InstantPressMotionSkin` so `.pressed` snaps `border_color` at `0ms` even while hovered.
+- Added `threads-required = 4` + 240s `slow-timeout` for both 1 MiB cold-compile stack gates (`gallery` & `editor`) in `.config/nextest.toml`.

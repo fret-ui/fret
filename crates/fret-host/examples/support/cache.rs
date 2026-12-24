@@ -164,7 +164,9 @@ pub(super) fn compile(
                 tags,
             )?);
         };
-        let _ = publish(&path, &key, &output);
+        if _lock.is_some() {
+            let _ = publish(&path, &key, &output);
+        }
         blueprint
     };
     ram.lock()
@@ -197,7 +199,16 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let result = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    let result = fs::write(&tmp, bytes).and_then(|()| {
+        fs::rename(&tmp, path).or_else(|err| {
+            // While holding the per-key lock, replace any corrupt/stale file cleanly on Windows.
+            if path.exists() && fs::remove_file(path).is_ok() {
+                fs::rename(&tmp, path)
+            } else {
+                Err(err)
+            }
+        })
+    });
     if result.is_err() {
         let _ = fs::remove_file(tmp);
         if fs::read(path).is_ok_and(|other| other == bytes) {

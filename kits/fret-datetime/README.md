@@ -96,4 +96,4 @@ the composite's time validation state.
 Edits from assistive technology commit atomically when the target lacks keyboard focus.
 
 The integration fixture shows the record shapes and a working live mount with keyboard, IME,
-pointer geometry, and AccessKit. [Mounted integration tests](tests/mounted_semantics.rs)
+pointer geometry, and AccessKit. [Mounted integration tests](tests/mounted_semantics/main.rs)

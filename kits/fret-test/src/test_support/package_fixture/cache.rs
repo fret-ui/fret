@@ -6,7 +6,10 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::UNIX_EPOCH,
 };
 
@@ -157,9 +160,22 @@ fn binding_digest(path: &Path, bytes: &[u8], bindings: &str) -> Option<String> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     // The per-key lock also excludes writers in other threads of this process.
-    let tmp = path.with_extension("tmp");
-    let result = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
+    let tmp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = fs::write(&tmp, bytes).and_then(|()| {
+        fs::rename(&tmp, path).or_else(|err| {
+            if path.exists() && fs::remove_file(path).is_ok() {
+                fs::rename(&tmp, path)
+            } else {
+                Err(err)
+            }
+        })
+    });
     if result.is_err() {
         let _ = fs::remove_file(tmp);
     }

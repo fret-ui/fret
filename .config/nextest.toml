@@ -24,8 +24,12 @@ test-group = "gpu"
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-filter = 'package(=fret-host) & binary(=gallery) & test(=native::tests::gallery_mount_and_paint_fit_on_a_one_mib_stack)'
+filter = """
+    (package(=fret-host) & binary(=gallery) & test(=native::tests::gallery_mount_and_paint_fit_on_a_one_mib_stack))
+    | (package(=fret-host) & binary(=editor) & test(=native::stack_gate::workbench_and_deep_blueprint_fit_a_one_mib_stack))
+"""
 threads-required = 4
+slow-timeout = { period = "60s", terminate-after = 4 }
 
 [profile.fast]
 inherits = "default"

@@ -169,6 +169,7 @@ export(package) skin ActionButtonSkin(variant: ButtonVariant = .Solid) {
 }
 
 export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
+    @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
     ...InstantPressMotionSkin
     ...RaisedControlSkin(enabled: variant == .Outline)
     corner_smoothing: $AppTokens.radius.smoothing
@@ -196,7 +197,6 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         border_color: mix_color($AppTokens.status.danger_solid, $AppTokens.status.danger, 0.06)
     }
     when .hover && !.disabled {
-        @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
         bg: $AppTokens.surface.hover
         when variant == .Secondary {
             bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.5)

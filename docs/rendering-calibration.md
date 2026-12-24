@@ -34,7 +34,7 @@ preserved both stems and the counter at all measured sizes and phases.
 
 `small-text-100dpi.png` places CPU on the left and GPU on the right. Surface
 bands run light, dark, translucent. Within each band the smallest size is on
-top and phases increase left to right. [Calibration test](../crates/fret-wgpu/tests/small_text_calibration.rs)
+top and phases increase left to right. [Calibration test](../crates/fret-wgpu/tests/pixel_tests/small_text_calibration.rs)
 
 ### Native Windows reference
 
@@ -100,7 +100,7 @@ dolly. The zero-upload result covers camera motion over already-resident
 glyphs with zero rerasterizations and zero instance uploads.
 
 `worldspace-dolly-tiers.png` places representations top to bottom and
-checkpoints left to right in table order. [Dolly test](../crates/fret-wgpu/tests/worldspace_dolly.rs)
+checkpoints left to right in table order. [Dolly test](../crates/fret-wgpu/tests/pixel_tests/worldspace_dolly.rs)
 
 ## Vector backend evaluation
 
@@ -121,7 +121,7 @@ Both renderers produced identical repeat frames within their own backend.
 All 64 interior and hole probes were within 2 LSB of expected values. Mean
 absolute alpha error between the backends was 0.3474 LSB over the full image.
 These timings describe the full vector redraw at this resolution and device.
-[Vector backend test](../crates/fret-wgpu/tests/vector_backend_calibration.rs)
+[Vector backend test](../crates/fret-wgpu/tests/vello_layer/vector_backend_calibration.rs)
 
 The root lockfile resolves `vello_gpu 0.5.0` and `wgpu 30.0.2`. Its
 `wgpu ^30` requirement resolves to the same crate as Fret, so the sparse-strip
@@ -138,6 +138,6 @@ lockfiles remain identical.
 ## Reproduction
 
 ```sh
-cargo nextest run --locked -p fret-wgpu --test small_text_calibration --test worldspace_dolly --no-capture
-cargo nextest run --locked -p fret-wgpu --features vello --test vector_backend_calibration --no-capture
+cargo nextest run --locked -p fret-wgpu --test pixel_tests -E 'test(/^(small_text_calibration|worldspace_dolly)::/)' --no-capture
+cargo nextest run --locked -p fret-wgpu --features vello --test vello_layer -E 'test(/^vector_backend_calibration::/)' --no-capture
 ```

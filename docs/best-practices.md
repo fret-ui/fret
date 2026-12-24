@@ -310,7 +310,7 @@ resynchronize the producer and overlay before `acknowledge_recovery`.
 | 0 B steady state | Warm font fallback, glyph caches, atlases and reusable lists first. Count allocations separately for idle frames, common updates, reload and growth. |
 | `WakeDemand::Parked` | After animation and input settle, stop scheduling frames until new ingress or a host deadline. Log the remaining wake source if redraws continue. |
 | `DrawCmd` ≤ 64 B | Keep large payloads in side storage. Check the [shared paint ABI](contracts.md) on CPU and GPU. |
-| 10,000 retained nodes | Run [`heap_gate`](../crates/fret-data/tests/heap_gate.rs) before and after layout. Compare tree, store, compiled module and total mount separately. |
+| 10,000 retained nodes | Run [`heap_gate`](../crates/fret-data/tests/integration/heap_gate.rs) before and after layout. Compare tree, store, compiled module and total mount separately. |
 
 Treat every `.fretb` as untrusted. Use `FretBundle::from_fretb` with an appropriate
 `MountProfile` and enforce decoded resource budgets. Check the host schema before
@@ -329,8 +329,8 @@ Run these focused gates from the Fret checkout alongside the [CI matrix](../.git
 
 ```sh
 cargo nextest run --manifest-path kits/Cargo.toml -p fret-cli --test skill_sync
-cargo test -p fret-data --features source,hot-reload --test heap_gate
-cargo test -p fret-wgpu --test pixel_tests --test pixel_goldens
+cargo test -p fret-data --features source,hot-reload --test integration heap_gate::
+cargo test -p fret-wgpu --test pixel_tests
 cargo test -p fret-wgpu --features vello --test vello_layer
 cargo check --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
 ```
