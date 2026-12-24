@@ -1107,7 +1107,14 @@ import "@fret_ui/app/core"
                 );
                 match which {
                     "ghost" => assert_eq!(style.border_color.a, 0.0),
-                    "solid" | "danger" | "danger_solid" => {
+                    "danger" | "danger_solid" => {
+                        assert_eq!(style.border_width, 1.0);
+                        assert!(
+                            contrast_over(style.border_color, raised) >= 3.0,
+                            "{theme}/{which}"
+                        );
+                    }
+                    "solid" => {
                         assert!(
                             contrast_over(style.background, raised) >= 3.0,
                             "{theme}/{which}"

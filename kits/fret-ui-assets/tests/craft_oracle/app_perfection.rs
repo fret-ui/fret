@@ -639,7 +639,7 @@ export component Scene() {
 }
 
 #[test]
-fn zinc_control_anatomy_and_contrast_only_chrome() {
+fn neutral_control_anatomy_and_contrast_only_chrome() {
     const SOURCE: &str = r#"@fret(1)
 import { Button, Switch, Toggle, Tabs, ProgressBar, Input, PALETTE } from "@fret_ui/app"
 export component Scene() {
@@ -1147,4 +1147,111 @@ export component Scene() {
         (left.x + left.width - right.x - 1.).abs() <= 0.5,
         "{left:?} {right:?}"
     );
+}
+
+#[test]
+fn stepper_switches_badge_and_number_together_on_every_frame() {
+    for theme in ["light", "dark", "high_contrast"] {
+        let source = r#"@fret(1)
+import { Stepper, PALETTE } from "@fret_ui/app"
+extern current: RowKey = "current"
+export component Scene() {
+    col(w: 100%) @theme(apply: PALETTE) {
+        Stepper(steps: [{id: 1u64, label: "First"}, {id: 2u64, label: "Next"}], current: current)
+    }
+}"#
+        .replace("PALETTE", theme);
+        let mut store = DataStore::new();
+        let current = store.path("current");
+        assert!(store.set(current, 1u64.into()));
+        let mut ui = SceneBuilder::new(&source, [400, 100])
+            .store(store)
+            .reduced_motion(false)
+            .mount();
+        let numbers = ["1", "2"].map(|label| required_text(&ui, label));
+        let badge = |ui: &FretTester, number| {
+            ui.tree
+                .style(ui.tree.parent(number).unwrap())
+                .unwrap()
+                .background
+        };
+        let active = badge(&ui, numbers[0]);
+        assert_ne!(active, badge(&ui, numbers[1]));
+        for next in [2u64, 1] {
+            assert!(ui.store.set(current, next.into()));
+            for frame in 0..=8 {
+                ui.pump(Duration::from_millis(if frame == 0 { 0 } else { 16 }))
+                    .unwrap();
+                for (index, number) in numbers.into_iter().enumerate() {
+                    let bg = badge(&ui, number);
+                    let ink = ui.tree.style(number).unwrap().text_color;
+                    assert_eq!(
+                        bg == active,
+                        index as u64 + 1 == next,
+                        "{theme} frame {frame}"
+                    );
+                    assert!(
+                        craft_harness::contrast_over(ink, bg) >= 4.5,
+                        "{theme} frame {frame} {ink:?} on {bg:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn disabled_current_step_keeps_high_contrast_badge_ink() {
+    let ui = SceneBuilder::new(
+        r#"@fret(1)
+import { AppTokens, Stepper, high_contrast } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100%) @theme(apply: high_contrast) {
+        Stepper(steps: [{id: 1u64, label: "Locked", disabled: true}], current: 1u64)
+        frame(key: "disabled", size: 1dp, bg: $AppTokens.text.disabled)
+        frame(key: "ink", size: 1dp, bg: $AppTokens.text.on_accent)
+    }
+}"#,
+        [300, 100],
+    )
+    .mount();
+    let number = required_text(&ui, "1");
+    let ink = ui.tree.style(number).unwrap().text_color;
+    let bg = ui
+        .tree
+        .style(ui.tree.parent(number).unwrap())
+        .unwrap()
+        .background;
+    assert_eq!(ink, ui.tree.style(keyed(&ui, "ink")).unwrap().background);
+    assert!(craft_harness::contrast_over(ink, bg) >= 7.);
+    assert_eq!(
+        ui.tree
+            .style(required_text(&ui, "Locked"))
+            .unwrap()
+            .text_color,
+        ui.tree.style(keyed(&ui, "disabled")).unwrap().background
+    );
+}
+
+#[test]
+fn dark_toggle_group_distinguishes_selection_from_adjacent_hover() {
+    for spaced in [false, true] {
+        let source = r#"@fret(1)
+import { ToggleGroup, dark } from "@fret_ui/app"
+export component Scene() {
+    col(w: 100%) @theme(apply: dark) {
+        ToggleGroup(spaced: SPACED, selected: 1u64, items: [{id: 1u64, label: "Left"}, {id: 2u64, label: "Right"}])
+    }
+}"#.replace("SPACED", &spaced.to_string());
+        let mut ui = SceneBuilder::new(&source, [300, 100]).mount();
+        let [left, right] =
+            ["Left", "Right"].map(|label| ui.tree.parent(required_text(&ui, label)).unwrap());
+        ui.hover(&Finder::Id(right), true).unwrap();
+        ui.pump(Duration::from_millis(250)).unwrap();
+        assert!(ui.tree.pseudo_state(left).contains(PseudoState::CHECKED));
+        assert!(ui.tree.pseudo_state(right).contains(PseudoState::HOVERED));
+        let [selected, hovered] = [left, right].map(|id| ui.tree.style(id).unwrap().background);
+        assert_eq!([selected.a, hovered.a], [1., 1.]);
+        assert_ne!(selected, hovered, "spaced={spaced}");
+    }
 }

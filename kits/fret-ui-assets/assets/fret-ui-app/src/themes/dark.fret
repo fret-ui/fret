@@ -3,49 +3,49 @@ import { AppTokens } from "./light.fret"
 
 export theme dark for AppTokens {
     surface {
-        track = #27272A
-        placeholder = #8C8C96
-        base = #09090B
-        raised = #18181B
-        outline = mix_color($AppTokens.surface.raised, $AppTokens.border.input, 0.28)
-        elevated = #27272A
-        overlay = #18181B
-        input = #141416
-        hover = #27272A
-        pressed = #3F3F46
+        track = #262626
+        placeholder = #8C8C8C
+        base = #0A0A0A
+        raised = #171717
+        outline = #212121
+        elevated = #262626
+        overlay = #171717
+        input = #212121
+        hover = #2E2E2E
+        pressed = #3A3A3A
         clip = .BorderBox
     }
     slider {
-        track = #35353B
+        track = #333333
     }
     text {
         primary = #FAFAFA
-        secondary = #B4B4BD
-        muted = #A7A7B2
-        disabled = #878790
-        on_accent = #18181B
-        selection = #71717A
+        secondary = #A1A1A1
+        muted = #A1A1A1
+        disabled = #8C8C8C
+        on_accent = #171717
+        selection = #737373
     }
     accent {
-        primary = #E4E4E7
+        primary = #E5E5E5
         hover = #FAFAFA
-        active = #D4D4D8
-        subtle = #27272A
-        selection_subtle = #27272A
-        selection_on_solid = #74747E
+        active = #D4D4D4
+        subtle = #262626
+        selection_subtle = #262626
+        selection_on_solid = #737373
     }
     border {
-        subtle = #27272A
-        default = #323238
+        subtle = #262626
+        default = #2E2E2E
         outline = $AppTokens.border.input
-        input = #3F3F46
-        strong = #52525B
-        focus = #D4D4D8
+        input = #3A3A3A
+        strong = #525252
+        focus = #D4D4D4
         // Keep unchecked choice outlines visible over pressed surfaces.
-        choice = #8C8C96
+        choice = #8C8C8C
     }
     focus {
-        ring_color = #71717B
+        ring_color = #737373
         invalid_alpha = 0.40
     }
     control {
@@ -68,17 +68,17 @@ export theme dark for AppTokens {
         warning = #FBBF24
         warning_tint = #302516
         warning_solid = #D97706
-        warning_on_solid = #09090B
+        warning_on_solid = #0A0A0A
         warning_border = #FBBF2438
         danger = #F87474
         danger_tint = #361A1E
-        danger_solid = #DC2626
-        danger_solid_selected = #B91C1C
+        danger_solid = #A24547
+        danger_solid_selected = #8B393B
         danger_on_solid = #FFFFFF
         danger_border = #F8717138
     }
     rim {
-        highlight = #71717A12
+        highlight = #73737312
     }
     shadow {
         overlay = #00000080

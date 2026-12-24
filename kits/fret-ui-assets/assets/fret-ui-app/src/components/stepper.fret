@@ -62,13 +62,13 @@ export component Stepper(
                             color: step.id == current ? $AppTokens.accent.primary : $AppTokens.border.default,
                         },
                         a11y: .decorative,
-                    ) @transition(prop: .bg, duration: $AppTokens.motion.normal, curve: .ease_out) {
+                    ) {
                         if step.completed {
                             Icon(
                                 glyph: $Icons.check,
                                 anchor: .center,
                                 size: 14dp,
-                                color: step.disabled ? $AppTokens.text.disabled : step.id == current ? $AppTokens.text.on_accent : $AppTokens.status.success_ink,
+                                color: step.id == current ? $AppTokens.text.on_accent : step.disabled ? $AppTokens.text.disabled : $AppTokens.status.success_ink,
                                 a11y: .decorative,
                             )
                         } else {
@@ -77,7 +77,7 @@ export component Stepper(
                                 anchor: .center,
                                 font_size: $AppTokens.font.size_xs,
                                 font_weight: 500,
-                                color: step.disabled ? $AppTokens.text.disabled : step.id == current ? $AppTokens.text.on_accent : $AppTokens.text.secondary,
+                                color: step.id == current ? $AppTokens.text.on_accent : step.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                                 font_numeric: .tabular,
                                 selectable: false,
                             )

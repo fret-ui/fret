@@ -96,8 +96,8 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
             );
         } else {
             assert!(
-                luminance(input) < luminance(raised),
-                "{registry}: dark inputs must be recessed"
+                luminance(input) > luminance(raised),
+                "{registry}: dark inputs must stand above cards"
             );
         }
     }
@@ -116,7 +116,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     for (surface, app_light_ground) in SURFACES.into_iter().zip([
         Color::WHITE,
         Color::WHITE,
-        Color::from_srgb8(244, 244, 245, 255),
+        Color::from_srgb8(245, 245, 245, 255),
     ]) {
         let ground = palette(&format!("$surface.{surface}"));
         if (registry, theme) == ("app", "light") {
