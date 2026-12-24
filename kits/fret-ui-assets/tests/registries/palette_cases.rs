@@ -39,9 +39,9 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
     );
     let frame = tester.tree.parent(project).unwrap();
     for (dark, app_rgb, studio_rgb) in [
-        (true, [24, 24, 27], [22, 22, 25]),
+        (true, [24, 24, 27], [20, 20, 22]),
         (false, [255, 255, 255], [244, 244, 245]),
-        (true, [24, 24, 27], [22, 22, 25]),
+        (true, [24, 24, 27], [20, 20, 22]),
     ] {
         let _ = tester.store.set(scheme, dark.into());
         tester.tree.set_focus(Some(project));
@@ -130,6 +130,10 @@ fn registry_palettes_separate_resting_borders_from_contrast_affordances() {
                 "light" | "pine_light" => assert!(
                     luminance(paint("$surface.base")) < luminance(raised),
                     "{registry}: light panel must stand above the canvas"
+                ),
+                "dark" if registry == "studio" => assert_eq!(
+                    input, raised,
+                    "{registry}: dark raised surface aliases the graphite input tier"
                 ),
                 "dark" => assert!(
                     luminance(input) < luminance(raised),

@@ -29,7 +29,9 @@ export skin TableRowSkin {
     ...FocusSkin
     bg: $AppTokens.surface.raised
     border_bottom: { width: 1px, color: $AppTokens.border.subtle }
-    when .hover && !.selected { bg: $AppTokens.surface.hover }
+    when .hover && !.selected {
+        bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.5)
+    }
     when .selected {
         bg: $AppTokens.accent.selection_subtle
         box_shadow: { inset: true, spread: 1px, color: $AppTokens.status.info }
@@ -46,7 +48,9 @@ export skin TableCellSkin {
         bg: $AppTokens.accent.selection_subtle
         box_shadow: { inset: true, spread: 1px, color: $AppTokens.status.info }
     }
-    when .hover && !.selected { bg: $AppTokens.surface.hover }
+    when .hover && !.selected {
+        bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.5)
+    }
 }
 
 fn table_row_extent(row_height: Int) -> Length = max(

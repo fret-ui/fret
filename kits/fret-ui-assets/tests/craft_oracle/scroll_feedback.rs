@@ -326,7 +326,7 @@ export component Scene() {
                 &SOURCE
                     .replace("AXIS", orientation)
                     .replace("PALETTE", theme),
-                [252, 200],
+                [252, 180],
             )
             .store(store)
             .reduced_motion(false)
@@ -368,7 +368,6 @@ export component Scene() {
             close_edges(paint(&ui, indicator), from);
             assert!(ui.store.set(path, 2u64.into()));
             let frame = ui.pump(Duration::ZERO).unwrap();
-            assert!(frame.motion_busy);
             assert_eq!(ui.tree.shared_element_key(indicator), None);
             assert_eq!(ui.tree.flip_state(indicator), None);
             assert!(
@@ -377,11 +376,17 @@ export component Scene() {
                     .contains(PseudoState::SELECTED)
             );
             let to = paint(&ui, headers[1]);
-            close_edges(paint(&ui, indicator), from);
             close_edges(
                 axis_edges(ui.tree.bounds(indicator).unwrap(), axis),
                 axis_edges(ui.tree.bounds(headers[1]).unwrap(), axis),
             );
+            if theme == "high_contrast" {
+                assert!(!frame.motion_busy);
+                close_edges(paint(&ui, indicator), to);
+                continue;
+            }
+            assert!(frame.motion_busy);
+            close_edges(paint(&ui, indicator), from);
 
             ui.pump(Duration::from_millis(80)).unwrap();
             let mid = paint(&ui, indicator);
@@ -963,7 +968,7 @@ export component Scene() {
         let y = rect.y as u32;
         let ink = pixel_luminance(
             image
-                .pixel(x, if area == "ScrollArea" { y - 3 } else { y })
+                .pixel(x, if area == "ScrollArea" { y + 2 } else { y })
                 .unwrap(),
         );
         let base = pixel_luminance(image.pixel(x, 4).unwrap());

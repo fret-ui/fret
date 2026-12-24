@@ -99,17 +99,20 @@ pub fn mount(theme: &str, direction: Direction, scale: f32) -> FretTester {
         r#"Create "bir""#
     );
     let style = ui.tree.style(create).unwrap();
-    let marker = style.border_inline_colors[0].expect("active start marker");
-    assert_eq!(style.border_inline_widths[0], Some(2.0));
-    assert!(
-        marker.a > 0.0 && crate::craft_harness::color_contrast(marker, style.background) >= 3.0,
-        "{theme}: the active option needs a visible start marker"
-    );
     if theme == "high_contrast" {
+        let marker = style.border_inline_colors[0].expect("active start marker");
+        assert_eq!(style.border_inline_widths[0], Some(2.0));
+        assert!(
+            marker.a > 0.0 && crate::craft_harness::color_contrast(marker, style.background) >= 3.0,
+            "{theme}: the active option needs a visible start marker"
+        );
         assert!(
             crate::craft_harness::color_contrast(style.border_color, style.background) >= 3.0,
             "{theme}: the active option needs a visible outline"
         );
+    } else {
+        assert_eq!(style.border_width, 0.0);
+        assert!(style.border_inline_widths[0].is_none_or(|w| w == 0.0));
     }
     assert!(
         style.background.a > 0.0

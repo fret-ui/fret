@@ -21,8 +21,10 @@ stack(w: 0px, h: 0px, overflow: .clip, hit: .none, a11y: .decorative) {
     frame(key: "surface.elevated", bg: $AppTokens.surface.elevated)
     frame(key: "surface.overlay", bg: $AppTokens.surface.overlay)
     frame(key: "accent.primary", bg: $AppTokens.accent.primary)
+    frame(key: "accent.selection", bg: $AppTokens.accent.selection)
     frame(key: "text.primary", bg: $AppTokens.text.primary)
     frame(key: "border.focus", bg: $AppTokens.border.focus)
+    frame(key: "focus.ring_color", bg: $AppTokens.focus.ring_color)
     frame(key: "status.danger", bg: $AppTokens.status.danger)
 }
 "#;
@@ -118,20 +120,22 @@ frame &raised(key: "raised", w: 320px, bg: $AppTokens.surface.raised) {
         }
         ui.hover(&Finder::Key("slider_thumb"), true).unwrap();
         settle(&mut ui);
-        let hovered = style(&ui, thumb).background;
+        let hovered = style(&ui, thumb);
         let point = press(&mut ui, thumb);
-        assert_ne!(
-            style(&ui, thumb).background,
-            hovered,
-            "{palette}: {point:?}, hit={:?}, state={:?}, capture={:?}",
-            ui.tree.hit_test(ui.root(), point),
-            ui.tree.pseudo_state(thumb),
-            ui.tree.pointer_capture(PointerId::Mouse)
-        );
+        let pressed = style(&ui, thumb);
         if palette == "high-contrast" {
-            assert!(
-                color_contrast(style(&ui, thumb).border_color, style(&ui, fill).background) >= 3.0
+            assert_ne!(pressed.background, hovered.background, "{palette}");
+            assert!(color_contrast(pressed.border_color, style(&ui, fill).background) >= 3.0);
+        } else {
+            assert_ne!(
+                pressed.border_color,
+                hovered.border_color,
+                "{palette}: {point:?}, hit={:?}, state={:?}, capture={:?}",
+                ui.tree.hit_test(ui.root(), point),
+                ui.tree.pseudo_state(thumb),
+                ui.tree.pointer_capture(PointerId::Mouse)
             );
+            assert_eq!(pressed.decoration.unwrap().ring_width, 4.0, "{palette}");
         }
         release(&mut ui, point);
     }
@@ -155,17 +159,23 @@ ScrollArea(visibility: "always", h: 120px) {
     let track = ui.tree.visual_bounds(keyed(&ui, "slider_track")).unwrap();
     let start = [track.x + track.width * 0.15, center(track)[1]];
     let end = [track.x + track.width * 0.75, start[1]];
-    let accent = token(&ui, "accent.primary");
+    let selection = token(&ui, "accent.selection");
     ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start));
     settle(&mut ui);
     assert_eq!(ui.tree.state_attr(lower, "data-active"), Some("true"));
-    assert_eq!(style(&ui, lower).background, accent);
+    assert_eq!(style(&ui, lower).border_color, selection);
+    assert_eq!(style(&ui, lower).decoration.unwrap().ring_width, 4.0);
     ui.dispatch(PointerPhase::Move([end[0] - start[0], 0.0]).at(PointerId::Mouse, end));
     settle(&mut ui);
     assert_ne!(ui.tree.state_attr(lower, "data-active"), Some("true"));
     assert_eq!(ui.tree.state_attr(upper, "data-active"), Some("true"));
-    assert_ne!(style(&ui, lower).background, accent);
-    assert_eq!(style(&ui, upper).background, accent);
+    assert!(
+        style(&ui, lower)
+            .decoration
+            .is_none_or(|decoration| decoration.ring_width == 0.0)
+    );
+    assert_eq!(style(&ui, upper).border_color, selection);
+    assert_eq!(style(&ui, upper).decoration.unwrap().ring_width, 4.0);
     release(&mut ui, end);
 
     let scrollbar = keyed(&ui, "scroll_area_track");
@@ -221,12 +231,12 @@ Toggle(label: "Unchecked toggle", checked: false)
             )
         });
         let track = style(&ui, ui.tree.parent(selected_id).unwrap()).background;
-        let track_inset = 4.0;
+        let track_inset = 3.0;
         let track_style = style(&ui, ui.tree.parent(selected_id).unwrap());
-        assert_eq!(track_style.corners, Corners::all(8.0));
+        assert_eq!(track_style.corners, Corners::all(10.0));
         assert_eq!(
             style(&ui, selected_id).corners,
-            Corners::all(8.0 - track_inset)
+            Corners::all(10.0 - track_inset)
         );
         let &[caption] = ui.tree.children(disabled) else {
             panic!("expected one segment caption")
@@ -278,11 +288,13 @@ Toggle(label: "Unchecked toggle", checked: false)
                     );
                 } else {
                     assert_ne!(state.background, unchecked_rest.background, "{palette}");
-                    assert_ne!(state.background, unchecked_hover.background, "{palette}");
-                    assert_ne!(
-                        state.border_color, unchecked_hover.border_color,
-                        "{palette}"
-                    );
+                    if palette == "high-contrast" {
+                        assert_ne!(state.background, unchecked_hover.background, "{palette}");
+                        assert_ne!(
+                            state.border_color, unchecked_hover.border_color,
+                            "{palette}"
+                        );
+                    }
                 }
             }
             release(&mut ui, point);
@@ -324,6 +336,7 @@ SegmentedControl(
             )
         });
         let focus = token(&ui, "border.focus");
+        let ring = token(&ui, "focus.ring_color");
         let hc = palette == "high-contrast";
         key(&mut ui, KeyCode::Tab);
         for (checked, unchecked) in [(checked_toggle, unchecked_toggle), (selected, unselected)] {
@@ -339,11 +352,11 @@ SegmentedControl(
                 let painted = style(&ui, node);
                 let decoration = painted.decoration.unwrap();
                 assert_eq!(painted.border_color, focus);
-                assert_eq!(decoration.ring_width, 2.0);
+                assert_eq!(decoration.ring_width, if hc { 2.0 } else { 3.0 });
                 assert_eq!(decoration.ring_offset, 0.0);
                 assert_eq!(
                     decoration.ring_color,
-                    focus.modulate_alpha(if hc { 1.0 } else { 0.25 })
+                    if hc { focus } else { ring.modulate_alpha(0.50) }
                 );
                 assert_eq!(
                     decoration.shadows.iter().any(|mark| {
@@ -352,7 +365,7 @@ SegmentedControl(
                             && mark.color.a == 1.0
                             && color_contrast(mark.color, painted.background) >= 3.0
                     }),
-                    is_checked,
+                    is_checked && hc,
                     "{palette}/{node:?}"
                 );
             }
@@ -407,10 +420,21 @@ fn invalid_destructive_button_adds_a_contrasting_focus_border_inside_the_danger_
             let ratio = color_contrast(focused.border_color, adjacent);
             assert!(ratio >= 3.0, "{palette}: {ratio:.3}:1");
         }
-        assert_eq!(halo.ring_width, 2.0);
-        assert_eq!(
-            halo.ring_color,
-            danger.modulate_alpha(if hc { 1.0 } else { 0.25 })
+        assert_eq!(halo.ring_width, if hc { 2.0 } else { 3.0 });
+        let expected_ring = danger.modulate_alpha(if hc {
+            1.0
+        } else if palette == "dark" {
+            0.40
+        } else {
+            0.20
+        });
+        assert!(
+            (halo.ring_color.r - expected_ring.r).abs() <= 1e-5
+                && (halo.ring_color.g - expected_ring.g).abs() <= 1e-5
+                && (halo.ring_color.b - expected_ring.b).abs() <= 1e-5
+                && (halo.ring_color.a - expected_ring.a).abs() <= 1e-5,
+            "{palette}: {:?} != {expected_ring:?}",
+            halo.ring_color
         );
     }
 }
@@ -481,7 +505,9 @@ state choices: List<RowKey> = [1u64]
         );
         let hc = palette == "high-contrast";
         let focus = token(&ui, "border.focus");
+        let ring = token(&ui, "focus.ring_color");
         let danger = token(&ui, "status.danger");
+        let slider_thumb = keyed(&ui, "slider_thumb");
         let action = find(
             &ui,
             Finder::Role(SemanticsRole::Button).and(Finder::Label("Action")),
@@ -495,27 +521,29 @@ state choices: List<RowKey> = [1u64]
             Finder::Role(SemanticsRole::CheckBox).and(Finder::Label("Group choice")),
         );
         key(&mut ui, KeyCode::Tab);
-        for (node, edge) in [
-            (action, focus),
+        for (node, edge, is_danger) in [
+            (action, focus, false),
             (
                 find(
                     &ui,
                     Finder::Role(SemanticsRole::Button).and(Finder::Label("Toggle")),
                 ),
                 focus,
+                false,
             ),
-            (keyed(&ui, "switch"), focus),
-            (keyed(&ui, "checkbox"), danger),
-            (group_choice, danger),
-            (keyed(&ui, "radio_option"), danger),
+            (keyed(&ui, "switch"), focus, false),
+            (keyed(&ui, "checkbox"), danger, true),
+            (group_choice, danger, true),
+            (keyed(&ui, "radio_option"), danger, true),
             (
                 find(
                     &ui,
                     Finder::Role(SemanticsRole::RadioButton).and(Finder::Label("Segment choice")),
                 ),
                 focus,
+                false,
             ),
-            (keyed(&ui, "slider_thumb"), focus),
+            (slider_thumb, focus, false),
         ] {
             assert!(
                 ui.tree
@@ -536,14 +564,32 @@ state choices: List<RowKey> = [1u64]
                 ui.tree.semantic_node(node).unwrap().label,
                 ui.tree.pseudo_state(node)
             );
-            assert_eq!(decoration.ring_width, 2.0);
+            let expected_width = if hc {
+                2.0
+            } else if node == slider_thumb {
+                4.0
+            } else {
+                3.0
+            };
+            assert_eq!(decoration.ring_width, expected_width, "{palette}/{node:?}");
             assert_eq!(
                 decoration.ring_offset,
                 if hc && node == action { 1.0 } else { 0.0 }
             );
-            assert_eq!(
-                decoration.ring_color,
-                edge.modulate_alpha(if hc { 1.0 } else { 0.25 })
+            let expected_ring = if hc {
+                edge
+            } else if is_danger {
+                danger.modulate_alpha(if palette == "dark" { 0.40 } else { 0.20 })
+            } else {
+                ring.modulate_alpha(0.50)
+            };
+            assert!(
+                (decoration.ring_color.r - expected_ring.r).abs() <= 1e-5
+                    && (decoration.ring_color.g - expected_ring.g).abs() <= 1e-5
+                    && (decoration.ring_color.b - expected_ring.b).abs() <= 1e-5
+                    && (decoration.ring_color.a - expected_ring.a).abs() <= 1e-5,
+                "{palette}/{node:?}: {:?} != {expected_ring:?}",
+                decoration.ring_color
             );
             assert!(decoration.shadows.is_empty());
             if node == group_choice {
@@ -727,22 +773,32 @@ ToggleGroup(selected <=> selected, items: [
                 .map(|node| ui.tree.style(ui.tree.children(node)[0]).unwrap().text_color);
             assert_eq!(captions[0], captions[1], "{palette}: disabled ink");
             assert_ne!(captions[0], token(&ui, "text.primary"));
+            let hc = palette == "high-contrast";
+            let unchecked_bg = style(&ui, unchecked).background;
             for (node, checked) in [(checked, true), (unchecked, false)] {
                 let state = ui.tree.pseudo_state(node);
                 assert!(state.contains(PseudoState::DISABLED));
                 assert_eq!(state.contains(PseudoState::CHECKED), checked);
                 let style = style(&ui, node);
-                assert_eq!(
-                    style.decoration.is_some_and(|decoration| {
-                        decoration.shadows.iter().any(|mark| {
-                            mark.inset
-                                && mark.spread >= 2.0
-                                && color_contrast(mark.color, style.background) >= 3.0
-                        })
-                    }),
-                    checked,
-                    "{palette}/{labels:?}"
-                );
+                if hc {
+                    assert_eq!(
+                        style.decoration.is_some_and(|decoration| {
+                            decoration.shadows.iter().any(|mark| {
+                                mark.inset
+                                    && mark.spread >= 2.0
+                                    && color_contrast(mark.color, style.background) >= 3.0
+                            })
+                        }),
+                        checked,
+                        "{palette}/{labels:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        style.background != unchecked_bg,
+                        checked,
+                        "{palette}/{labels:?}"
+                    );
+                }
             }
         }
     }

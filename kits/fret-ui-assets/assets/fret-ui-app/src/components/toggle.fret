@@ -54,6 +54,7 @@ skin ToggleSkin(invalid: Bool = false) {
     when .high_contrast {
         border: { width: 1px, color: $AppTokens.border.default }
         when .checked {
+            border_color: $AppTokens.accent.selection_mark
             box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         }
     }

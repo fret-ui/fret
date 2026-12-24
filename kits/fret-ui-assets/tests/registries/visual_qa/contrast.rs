@@ -89,10 +89,17 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     } else if matches!(theme, "light" | "pine_light") {
         assert_ne!(base, raised, "{registry}: canvas and raised surface");
     } else if theme == "dark" {
-        assert!(
-            luminance(input) < luminance(raised),
-            "{registry}: dark inputs must be recessed"
-        );
+        if registry == "studio" {
+            assert_eq!(
+                input, raised,
+                "{registry}: dark raised surface aliases the graphite input tier"
+            );
+        } else {
+            assert!(
+                luminance(input) < luminance(raised),
+                "{registry}: dark inputs must be recessed"
+            );
+        }
     }
     let control = |ui: &FretTester, surface| {
         let root = keyed(ui, surface);

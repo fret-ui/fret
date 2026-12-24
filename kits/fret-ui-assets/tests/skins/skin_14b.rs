@@ -477,7 +477,7 @@ fn curtain_default_loading_text_meets_contrast() {
     assert_eq!(bounds(&ui, curtain), Rect::new(0.0, 0.0, 640.0, 360.0));
     let text = ui.tree.style(label).unwrap().text_color;
     let surface = ui.tree.style(curtain).unwrap().background;
-    assert_eq!(surface, Color::from_srgb8(6, 11, 18, 255));
+    assert_eq!(surface, Color::from_srgb8(8, 9, 12, 255));
     assert_eq!(text.a, 1.0);
     assert!((luminance(text) + 0.05) / (luminance(surface) + 0.05) >= 4.5);
 }

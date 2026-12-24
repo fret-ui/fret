@@ -1129,7 +1129,9 @@ export component Scene() {{
 
 #[test]
 fn studio_outliner_mode_controls_the_data_source() {
-    for (component, args, pooled) in [
+    use std::fmt::Write as _;
+
+    let cases = [
         (
             "TreeOutliner",
             r#"mode: .Virtual, items: [{ id: 1u64, label: "A" }]"#,
@@ -1164,24 +1166,37 @@ fn studio_outliner_mode_controls_the_data_source() {
             false,
         ),
         ("WorkbenchOutliner", "", true),
-    ] {
-        let source = format!(
-            r#"@fret(1)
-import {{ TreeOutliner, WorkbenchOutliner }} from "@fret_ui/studio"
-export component Scene() {{
-    col(w: 100%, h: 100%) {{ {component}({args}) }}
-}}
-"#
-        );
-        let ui = SceneBuilder::new(&source, [200, 200]).mount();
+    ];
+    let mut source = String::from(
+        "@fret(1)\nimport { TreeOutliner, WorkbenchOutliner } from \"@fret_ui/studio\"\n",
+    );
+    for (index, (component, args, _)) in cases.iter().enumerate() {
+        writeln!(
+            source,
+            "export component Case{index}() {{ col(w: 100%, h: 100%) {{ {component}({args}) }} }}"
+        )
+        .unwrap();
+    }
+    let module = package_fixtures::compile(&source, package_fixtures::standard_tags());
+    for (index, (component, args, pooled)) in cases.iter().enumerate() {
+        let entry = format!("Case{index}");
+        let mut ui = FretTester::mount_compiled(
+            std::sync::Arc::clone(&module),
+            &entry,
+            (200.0, 200.0),
+            DataStore::new(),
+            Default::default(),
+        )
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
         assert_eq!(
             ui.tree.find_by_key(ui.root(), "outline").is_some(),
-            pooled,
+            *pooled,
             "{component}({args})"
         );
         assert_eq!(
             ui.tree.find_by_key(ui.root(), "outline-inline").is_some(),
-            !pooled,
+            !*pooled,
             "{component}({args})"
         );
     }

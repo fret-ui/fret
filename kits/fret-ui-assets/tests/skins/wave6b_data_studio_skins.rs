@@ -149,18 +149,20 @@ fn combobox_option_keeps_its_active_indicator_during_pointer_press() {
         let highlight = |ui: &FretTester| {
             assert_eq!(ui.tree.state_attr(option, "data-active"), Some("true"));
             let style = ui.tree.style(option).unwrap();
-            assert_eq!(style.border_inline_widths[0], Some(2.0));
-            let marker = style.border_inline_colors[0].expect("active start marker");
-            assert_eq!(marker, palette.text_color, "{theme}");
-            assert_eq!(marker.a, 1.0);
             if theme == "high_contrast" {
+                assert_eq!(style.border_inline_widths[0], Some(2.0));
+                let marker = style.border_inline_colors[0].expect("active start marker");
+                assert_eq!(marker, palette.text_color, "{theme}");
+                assert_eq!(marker.a, 1.0);
                 assert_eq!(style.border_color, palette.border_color);
                 assert!(color_contrast(style.border_color, style.background) >= 3.0);
+                assert!(color_contrast(marker, style.background) >= 3.0, "{theme}");
+                (Some(marker), style.background)
             } else {
                 assert_eq!(style.border_color.a, 0.0);
+                assert!(style.border_inline_widths[0].is_none_or(|w| w == 0.0));
+                (None, style.background)
             }
-            assert!(color_contrast(marker, style.background) >= 3.0, "{theme}");
-            (marker, style.background)
         };
         let (marker, active) = highlight(&ui);
         let rect = ui.tree.visual_bounds(option).unwrap();

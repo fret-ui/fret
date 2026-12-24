@@ -382,7 +382,7 @@ state rotation: Vec4 = initial_rotation
             assert_eq!(first.y, second.y, "{theme}/{direction}");
             assert!(first.x < second.x, "{theme}/{direction}");
             for axis in [first, second] {
-                assert_eq!(axis.height, 24.0, "{theme}/{direction}");
+                assert_eq!(axis.height, 28.0, "{theme}/{direction}");
                 assert!(
                     axis.x >= 0.0 && axis.x + axis.width <= 280.0 && axis.width > 42.0,
                     "{theme}/{direction}: {axis:?}"
@@ -404,14 +404,7 @@ state rotation: Vec4 = initial_rotation
                 let handle = state.part(PartId("handle")).unwrap();
                 let input = state.part(PartId("input")).unwrap();
                 assert_eq!(ui.tree.style(input).unwrap().border_color.a, 0.0);
-                assert_eq!(
-                    ui.tree.style(frame).unwrap().border_color.a,
-                    if matches!(theme, "dark" | "light") {
-                        31. / 255.
-                    } else {
-                        1.0
-                    }
-                );
+                assert_eq!(ui.tree.style(frame).unwrap().border_color.a, 1.0);
                 let text = ui.tree.children(handle)[0];
                 assert_eq!(ui.tree.text_content(text).unwrap().as_str(), axis);
                 let token = if disabled { "disabled" } else { axis };

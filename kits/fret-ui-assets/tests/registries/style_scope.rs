@@ -249,7 +249,7 @@ fn assert_studio_panel_headers(theme: &str) {
         assert_eq!(title_style.w, Some(AxisSizing::Fr(1.0)), "{panel} {theme}");
         let header_bounds = tree.bounds(header).unwrap();
         let title_bounds = tree.bounds(title).unwrap();
-        assert_eq!(header_bounds.height, 26.0, "{panel} {theme}");
+        assert_eq!(header_bounds.height, 24.0, "{panel} {theme}");
         assert!(title_bounds.x > header_bounds.x, "{panel} {theme}");
         assert!(
             title_bounds.width > 0.0 && title_bounds.width < header_bounds.width,

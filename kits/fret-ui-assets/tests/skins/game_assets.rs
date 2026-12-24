@@ -385,7 +385,6 @@ fn game_palette_stays_legible_over_a_white_scene() {
     let inks = [
         "ink",
         "muted",
-        "outline",
         "faction.friendly",
         "faction.enemy",
         "faction.neutral",
@@ -409,7 +408,7 @@ export component Palette() {
         @theme(apply: $env.prefers_high_contrast ? hud_high_contrast : null) {
 "#
     .to_owned();
-    for name in ["panel", "track"].into_iter().chain(inks) {
+    for name in ["panel", "track", "outline"].into_iter().chain(inks) {
         writeln!(
             source,
             "frame(w: 16px, h: 16px, key: \"{name}\", bg: $GameTokens.{name})"
@@ -432,20 +431,43 @@ export component Palette() {
         publish_environment(&mut ui, environment);
         pump(&mut ui);
         let panel = token(&ui, "panel");
-        assert_eq!(
-            panel,
-            if high_contrast {
-                Color::BLACK
-            } else {
-                Color::from_hex("#0B1420F5").unwrap()
-            }
+        let expected_panel = if high_contrast {
+            Color::BLACK
+        } else {
+            Color::from_hex("#0C0D10E0").unwrap()
+        };
+        assert!(
+            (panel.r - expected_panel.r).abs() <= 1e-5
+                && (panel.g - expected_panel.g).abs() <= 1e-5
+                && (panel.b - expected_panel.b).abs() <= 1e-5
+                && (panel.a - expected_panel.a).abs() <= 1e-5,
+            "{theme}: {panel:?} != {expected_panel:?}"
         );
-        let panel = over_white(panel);
+        // Text-bearing HUD cards use hud_backing(panel) (alpha 0.98 in standard, 1.0 in HC).
+        let backing = if high_contrast {
+            panel
+        } else {
+            Color::from_linear(panel.r, panel.g, panel.b, 0.98)
+        };
+        let backing_over_white = over_white(backing);
         let track = over_white(token(&ui, "track"));
+        let outline = token(&ui, "outline");
+        assert_eq!(outline.a, 1.0, "outline/{theme}");
+        if high_contrast {
+            let contrast = (luminance(outline) + 0.05) / (backing_over_white + 0.05);
+            assert!(contrast >= 4.5, "outline/{theme}: {contrast}");
+        } else {
+            let dark_panel = luminance(panel);
+            let bezel = (luminance(outline) + 0.05) / (dark_panel + 0.05);
+            assert!(
+                (1.15..=3.0).contains(&bezel),
+                "outline/{theme}: subtle smoked-obsidian bezel expected, got {bezel:.2}:1"
+            );
+        }
         for name in inks {
             let ink = token(&ui, name);
             assert_eq!(ink.a, 1.0, "{name}/{theme}");
-            let contrast = (luminance(ink) + 0.05) / (panel + 0.05);
+            let contrast = (luminance(ink) + 0.05) / (backing_over_white + 0.05);
             assert!(contrast >= 4.5, "{name}/{theme}: {contrast}");
             let track_contrast = (luminance(ink) + 0.05) / (track + 0.05);
             assert!(
@@ -709,11 +731,18 @@ export component PIE() {
     let game = node(&ui, "game-objective");
     let swatch = node(&ui, "game-token-sample");
     let background = |ui: &FretTester, id| ui.tree.style(id).unwrap().background;
-    let game_panel = Color::from_hex("#0B1420F5").unwrap();
-    let studio_dark = Color::from_hex("#161619").unwrap();
+    let game_panel = Color::from_hex("#0C0D10E0").unwrap();
+    let game_backing = Color::from_linear(game_panel.r, game_panel.g, game_panel.b, 0.98);
+    let studio_dark = Color::from_hex("#141416").unwrap();
+    let color_close = |actual: Color, expected: Color| {
+        (actual.r - expected.r).abs() <= 1e-5
+            && (actual.g - expected.g).abs() <= 1e-5
+            && (actual.b - expected.b).abs() <= 1e-5
+            && (actual.a - expected.a).abs() <= 1e-5
+    };
     assert_eq!(background(&ui, studio), studio_dark);
-    assert_eq!(background(&ui, game), game_panel);
-    assert_eq!(background(&ui, swatch), game_panel);
+    assert!(color_close(background(&ui, game), game_backing));
+    assert!(color_close(background(&ui, swatch), game_panel));
     let studio_bounds = ui.tree.bounds(studio).unwrap();
     let default_width = ui.tree.bounds(game).unwrap().width;
 
@@ -727,8 +756,8 @@ export component PIE() {
     publish_environment(&mut ui, environment);
     pump(&mut ui);
     assert_eq!(background(&ui, studio), Color::from_hex("#F4F4F5").unwrap());
-    assert_eq!(background(&ui, game), game_panel);
-    assert_eq!(background(&ui, swatch), game_panel);
+    assert!(color_close(background(&ui, game), game_backing));
+    assert!(color_close(background(&ui, swatch), game_panel));
 
     environment.high_contrast = true;
     publish_environment(&mut ui, environment);

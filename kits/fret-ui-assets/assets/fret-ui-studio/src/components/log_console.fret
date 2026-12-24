@@ -95,7 +95,10 @@ export component LogConsole(
     event search(query: String)
     event filters_change()
 
-    let header_action_height = max($StudioDensityTokens.density.input, 1.375rem)
+    let header_action_height = max(
+        $StudioDensityTokens.density.input - $StudioTokens.border.divider_width,
+        1.375rem,
+    )
     let action_padding = compact ? $StudioTokens.space.xs : $StudioTokens.space.lg
     let levels: LogLevels = {
         info: !filters || info,

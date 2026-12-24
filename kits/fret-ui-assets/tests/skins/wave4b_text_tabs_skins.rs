@@ -240,22 +240,25 @@ fn text_area_editor_colors_and_stationary_danger_ring_cover_all_palettes() {
         ui.pump(Duration::ZERO).unwrap();
         let focused = ui.tree.style(frame).unwrap();
         let halo = focused.decoration.unwrap();
+        let hc = palette == "high-contrast";
         assert_eq!(ui.tree.bounds(frame).unwrap(), bounds);
         assert_eq!(focused.border_color, before.border_color);
-        assert_eq!(halo.ring_width, 2.0);
+        assert_eq!(halo.ring_width, if hc { 2.0 } else { 3.0 });
         assert_eq!(halo.ring_offset, 0.0);
         assert_eq!(
             halo.ring_color.a,
-            if palette == "high-contrast" {
+            if hc {
                 1.0
+            } else if palette == "dark" {
+                0.40
             } else {
-                0.25
+                0.20
             }
         );
         assert!(halo.shadows.is_empty());
-        assert_eq!(halo.ring_color.r, focused.border_color.r);
-        assert_eq!(halo.ring_color.g, focused.border_color.g);
-        assert_eq!(halo.ring_color.b, focused.border_color.b);
+        assert!((halo.ring_color.r - focused.border_color.r).abs() <= 1e-5);
+        assert!((halo.ring_color.g - focused.border_color.g).abs() <= 1e-5);
+        assert!((halo.ring_color.b - focused.border_color.b).abs() <= 1e-5);
         assert!(ui.tree.style(editor).unwrap().decoration.is_none());
     }
 }
@@ -281,7 +284,7 @@ fn runtime_field_validation_moves_the_danger_style_to_the_frame() {
         assert!(ui.tree.set_focus_in(ui.root(), editor));
         ui.pump(Duration::ZERO).unwrap();
         let normal = ui.tree.style(frame).unwrap().decoration.unwrap();
-        assert_eq!(normal.ring_width, 2.0);
+        assert_eq!(normal.ring_width, 3.0);
         let field = ui.tree.parent(keyed(&ui, "field_label")).unwrap();
         let id = ui.base.control(field).unwrap();
         let pending = ui.base.begin_field_validation(&mut ui.tree, id).unwrap();
@@ -298,10 +301,14 @@ fn runtime_field_validation_moves_the_danger_style_to_the_frame() {
         let style = ui.tree.style(frame).unwrap();
         let halo = style.decoration.unwrap();
         assert_ne!(halo.ring_color, normal.ring_color, "{skin}");
-        assert_eq!(
-            halo.ring_color,
-            style.border_color.modulate_alpha(0.25),
-            "{skin}"
+        let expected_ring = style.border_color.modulate_alpha(0.40);
+        assert!(
+            (halo.ring_color.r - expected_ring.r).abs() <= 1e-5
+                && (halo.ring_color.g - expected_ring.g).abs() <= 1e-5
+                && (halo.ring_color.b - expected_ring.b).abs() <= 1e-5
+                && (halo.ring_color.a - expected_ring.a).abs() <= 1e-5,
+            "{skin}: {:?} != {expected_ring:?}",
+            halo.ring_color
         );
         assert!(halo.shadows.is_empty());
     }
@@ -328,7 +335,7 @@ NumberField(value <=> high)
     assert!(ui.tree.set_focus_in(ui.root(), editor));
     ui.pump(Duration::ZERO).unwrap();
     let normal = ui.tree.style(frame).unwrap().decoration.unwrap();
-    assert_eq!(normal.ring_width, 2.0);
+    assert_eq!(normal.ring_width, 3.0);
     assert!(normal.shadows.is_empty());
 
     let field = ui.tree.parent(keyed(&ui, "field_label")).unwrap();
@@ -347,9 +354,14 @@ NumberField(value <=> high)
     let halo = frame_style.decoration.unwrap();
     assert!(halo.shadows.is_empty());
     assert_ne!(halo.ring_color, normal.ring_color);
-    assert_eq!(
-        halo.ring_color,
-        frame_style.border_color.modulate_alpha(0.25)
+    let expected_ring = frame_style.border_color.modulate_alpha(0.40);
+    assert!(
+        (halo.ring_color.r - expected_ring.r).abs() <= 1e-5
+            && (halo.ring_color.g - expected_ring.g).abs() <= 1e-5
+            && (halo.ring_color.b - expected_ring.b).abs() <= 1e-5
+            && (halo.ring_color.a - expected_ring.a).abs() <= 1e-5,
+        "{:?} != {expected_ring:?}",
+        halo.ring_color
     );
     assert_eq!(halo.ring_offset, 0.0);
 
@@ -477,7 +489,7 @@ Input(read_only: true, value: "Read only")
             &ui,
             Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
         );
-        assert_eq!(ui.tree.style(button).unwrap().corners, Corners::all(4.0));
+        assert_eq!(ui.tree.style(button).unwrap().corners, Corners::all(5.0));
         assert_eq!(ui.tree.style(outer).unwrap().corners, Corners::all(8.0));
     }
     for (label, frame) in [
@@ -575,7 +587,7 @@ Tabs(selected: 1u64, items: [{ id: 1u64, label: "First section", closable: true 
     let close_bounds = ui.tree.bounds(close).unwrap();
     assert!(ui.tree.bounds(label).unwrap().width >= 60.0);
     assert!(ui.tree.bounds(second).unwrap().x >= first_bounds.x + first_bounds.width);
-    assert_eq!(ui.tree.style(first).unwrap().corners, Corners::all(4.0));
+    assert_eq!(ui.tree.style(first).unwrap().corners, Corners::all(7.0));
     ui.hover(&Finder::Key("tab_close"), true).unwrap();
     ui.pump(Duration::from_millis(100)).unwrap();
     assert_eq!(ui.tree.bounds(first).unwrap(), first_bounds);

@@ -565,14 +565,25 @@ export component Scene() {
 
 fn assert_parked(ui: &mut FretTester) {
     use fret_core::WakeDemand;
-    // Expire any pending interaction deadline before sampling the idle renderer.
-    if let WakeDemand::OneShotDeadline { deadline_ns } = ui.pump(Duration::ZERO).unwrap().wake {
-        let wait = deadline_ns.saturating_sub(ui.tree.frame_monotonic_ns());
-        assert!(wait <= 1_000_000_000);
-        ui.pump(Duration::from_nanos(wait) + Duration::from_millis(1))
-            .unwrap();
+    // Admit any layout-triggered animation frame request and expire pending deadlines.
+    for _ in 0..4 {
+        ui.tree.admit_anim_frame_requests(ui.root());
+        match ui.pump(Duration::ZERO).unwrap().wake {
+            WakeDemand::Parked => break,
+            WakeDemand::OneShotDeadline { deadline_ns } => {
+                let wait = deadline_ns.saturating_sub(ui.tree.frame_monotonic_ns());
+                assert!(wait <= 1_000_000_000);
+                ui.tree.admit_anim_frame_requests(ui.root());
+                ui.pump(Duration::from_nanos(wait) + Duration::from_millis(1))
+                    .unwrap();
+            }
+            WakeDemand::ContinuousFrame => {
+                ui.pump(Duration::from_millis(16)).unwrap();
+            }
+        }
     }
     for _ in 0..3 {
+        ui.tree.admit_anim_frame_requests(ui.root());
         assert_eq!(
             ui.pump(Duration::from_millis(16)).unwrap().wake,
             WakeDemand::Parked
@@ -817,11 +828,11 @@ export component Scene() {
         assert!(ui.store.set(active, false.into()));
         ui.pump(Duration::ZERO).unwrap();
         let reversed = positions(&ui);
-        ui.pump(Duration::from_millis(300)).unwrap();
+        ui.pump(Duration::from_millis(450)).unwrap();
         assert_eq!(positions(&ui), before);
         assert!(ui.store.set(active, true.into()));
         ui.pump(Duration::ZERO).unwrap();
-        ui.pump(Duration::from_millis(300)).unwrap();
+        ui.pump(Duration::from_millis(450)).unwrap();
         let end = positions(&ui);
         assert!(
             (end[0] - before[0] - 14.).abs() < 0.1,

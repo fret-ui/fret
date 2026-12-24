@@ -83,7 +83,7 @@ export component SearchInput(
                 size: app_target($env.pointer_coarse, 24dp),
                 align_x: .center,
                 align_y: .center,
-                radius: $AppTokens.radius.xs,
+                radius: $AppTokens.radius.reveal,
                 hit: .opaque,
                 a11y_label: clear_label,
                 disabled: disabled,

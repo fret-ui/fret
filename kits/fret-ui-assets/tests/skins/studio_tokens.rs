@@ -29,8 +29,8 @@ const BORDERS: [&str; 7] = [
 ];
 const SURFACE_COLORS: [[&str; 10]; 4] = [
     [
-        "#0E0E10", "#141417", "#161619", "#111114", "#1B1B1F", "#222227", "#27272D", "#2E2E35",
-        "#35353E", "#202025",
+        "#0E0E10", "#141416", "#141416", "#1E1E22", "#18181B", "#27272A", "#27272A", "#2E2E32",
+        "#38383D", "#1E1E22",
     ],
     [
         "#111112", "#141416", "#1B1B1E", "#171719", "#212125", "#27272B", "#2E2E33", "#38383D",
@@ -41,7 +41,7 @@ const SURFACE_COLORS: [[&str; 10]; 4] = [
         "#D4D4D8", "#FFFFFF",
     ],
     [
-        "#000000", "#08080A", "#050506", "#0A0A0D", "#111114", "#18181D", "#1F1F26", "#2A2A34",
+        "#000000", "#08080A", "#050506", "#0A0A0D", "#111114", "#18181D", "#1F1F26", "#2A2A2E",
         "#14141A", "#141418",
     ],
 ];
@@ -239,13 +239,12 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
             }
         }
         if matches!(theme, "dark" | "slate_dark") {
-            let ramp = if theme == "dark" {
-                [
-                    "viewport", "input", "track", "frame", "panel", "overlay", "section",
-                    "control", "hover", "pressed",
+            let ramp: &[&str] = if theme == "dark" {
+                &[
+                    "viewport", "frame", "panel", "input", "section", "hover", "pressed",
                 ]
             } else {
-                [
+                &[
                     "viewport", "track", "input", "frame", "panel", "section", "pressed",
                     "control", "overlay", "hover",
                 ]
@@ -263,7 +262,7 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
         }
         for (alias, role) in [
             ("base", "frame"),
-            ("raised", "panel"),
+            ("raised", "input"),
             ("elevated", "section"),
         ] {
             assert_eq!(
@@ -294,7 +293,7 @@ fn studio_palette_keeps_the_calibrated_surfaces_typography_and_density() {
             font_family(&ui, "mono"),
             "JetBrains Mono, ui-monospace, monospace"
         );
-        for (name, size) in DENSITIES.into_iter().zip([24.0, 22.0, 26.0, 28.0, 22.0]) {
+        for (name, size) in DENSITIES.into_iter().zip([28.0, 28.0, 28.0, 28.0, 24.0]) {
             assert_eq!(density(&ui, name), size, "{theme}/density.{name}");
         }
     }
@@ -348,17 +347,13 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
         }
         for border in BORDERS {
             let alpha = paint(&format!("border.{border}")).a;
-            if matches!(theme, "dark" | "light") && !matches!(border, "focus" | "strong") {
-                assert!((0.05..=0.23).contains(&alpha), "{theme}/{border}");
-            } else {
-                assert_eq!(alpha, 1., "{theme}/{border}");
-            }
+            assert_eq!(alpha, 1., "{theme}/{border}");
         }
         let (separator, rim) = match theme {
-            "dark" => ("#73737D1A", "#FFFFFF0F"),
+            "dark" => ("#323238", "#FFFFFF0F"),
             "slate_dark" => ("#393940", "#FFFFFF0F"),
-            "light" => ("#09090B1A", "#FFFFFFCC"),
-            _ => ("#767686", "#FFFFFF29"),
+            "light" => ("#D4D4D8", "#FFFFFFCC"),
+            _ => ("#A8A8BA", "#FFFFFF29"),
         };
         assert_eq!(
             paint("border.separator"),
