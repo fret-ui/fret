@@ -278,6 +278,9 @@ fn mount_graph(
     let mut profile = CanvasProfile::shader_graph();
     // Exit at the last node so the inspector is reachable without a mouse.
     profile.bindings.tab_navigation = TabNavigationPolicy::ExitAtBoundary;
+    profile.camera = profile
+        .camera
+        .with_zoom_detent(Some(jellyflow::ZoomDetent::hundred_percent()));
     profile.scene.edge_crossings = EdgeCrossingPolicy::subtle();
     profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
     profile.scene.compact_zoom = Some(0.72);

@@ -201,12 +201,15 @@ impl FramePainter {
             .chain(frame.group_resize_handles())
         {
             let [x, y] = xy(item.screen_pos);
+            let t = item.hover_progress.clamp(0.0, 1.0);
+            let half = 2.5 + 1.0 * t;
+            let fill = mix(paint.background, select, 0.35 * t);
             quad(
                 out,
-                Rect::new(x - 2.5, y - 2.5, 5.0, 5.0),
-                paint.background,
+                Rect::new(x - half, y - half, half * 2.0, half * 2.0),
+                fill,
                 select,
-                1.0,
+                1.0 + 0.5 * t,
             );
         }
         for handle in frame
@@ -223,10 +226,24 @@ impl FramePainter {
             );
         }
         for knob in frame.reconnect_knobs() {
-            dot(out, knob.screen_pos, 4.0, paint.selection, paint.background);
+            let t = knob.hover_progress.clamp(0.0, 1.0);
+            dot(
+                out,
+                knob.screen_pos,
+                4.0 + 1.2 * t,
+                paint.selection,
+                paint.background,
+            );
         }
         for handle in frame.bend_handles() {
-            dot(out, handle.screen_pos, 3.0, paint.port, paint.background);
+            let t = handle.hover_progress.clamp(0.0, 1.0);
+            dot(
+                out,
+                handle.screen_pos,
+                3.0 + 1.2 * t,
+                mix(paint.port, select, 0.5 * t),
+                paint.background,
+            );
         }
         if let Some(preview) = &frame.presentation.connection_preview
             && let Some(path) = &preview.path
