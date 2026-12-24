@@ -11,8 +11,8 @@ readme = "README.md"
 exclude = ["/tests/"]
 
 [features]
-# Live Metal integration tests require an explicit opt-in.
-gpu-tests = []
+# Optional GPU validation for the shader graph fixture.
+gpu-tests = ["fret-test/golden"]
 
 [dependencies]
 fret-base.workspace = true
@@ -22,19 +22,13 @@ fret-data.workspace = true
 fret-render.workspace = true
 jellyflow.workspace = true
 rustc-hash.workspace = true
-smallvec.workspace = true
 smol_str.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 fret-cpu.workspace = true
 fret-data = { workspace = true, features = ["source"] }
 fret-game = { workspace = true }
 fret-test = { workspace = true, features = ["cpu-golden", "allocations"] }
-fret-wgpu.workspace = true
-pollster.workspace = true
-ttf-noto-sans.workspace = true
-wgpu.workspace = true
 
 [lints]
 workspace = true

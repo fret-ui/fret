@@ -4,14 +4,16 @@ use std::time::Duration;
 
 use fret_base::PartId;
 use fret_core::{
-    Modifiers, NodeId, PointerButton, PointerId, SeatId, TransactionSink, UiAction,
-    input::PointerPhase, layout::ViewportMetrics, paint::PaintOverlay, semantics::SemanticsRole,
-    text::TextContent,
+    Modifiers, NodeId, PointerButton, PointerId, SeatId, UiAction, input::PointerPhase,
+    layout::ViewportMetrics, paint::PaintOverlay, semantics::SemanticsRole, text::TextContent,
 };
 use fret_data::{DataStore, UiValue};
 use fret_graph::{
-    ConnectionRejectReason, EdgeDraft, GraphConfig, GraphController, GraphInput, GraphMount,
-    GraphNode, GraphNodeId, GraphProjection, GraphSnapshot, GraphTransaction, GraphValidator,
+    GraphBinding, GraphProjection, JellyflowFretBridge,
+    jellyflow::{
+        self as jf, CanvasEngine, CanvasPoint, CanvasProfile, CanvasSize, Graph, GraphStore,
+        MotionProfile, Node,
+    },
 };
 use fret_render::Rect;
 use fret_test::{Finder, FretTester};
@@ -44,49 +46,22 @@ fn assert_text(ui: &FretTester, expected: &str) {
     assert!(nodes.next().is_none(), "duplicate text {expected:?}");
 }
 
-struct GraphHost;
-
-impl GraphValidator for GraphHost {
-    fn can_connect(
-        &self,
-        _snapshot: &GraphSnapshot,
-        _candidate: EdgeDraft,
-    ) -> Result<(), ConnectionRejectReason> {
-        Ok(())
-    }
-}
-
-impl TransactionSink<GraphTransaction> for GraphHost {
-    type Receipt = ();
-    type Rejection = std::convert::Infallible;
-
-    fn apply(&mut self, _batch: GraphTransaction) -> Result<(), Self::Rejection> {
-        Ok(())
-    }
+type Bridge = JellyflowFretBridge<String>;
+fn send_graph(
+    ui: &mut FretTester,
+    bridge: &mut Bridge,
+    event: fret_core::InputEvent,
+) -> jf::CanvasEffects {
+    let root = ui.root();
+    let response = ui.dispatch_raw(event.clone());
+    bridge.handle_input(&mut ui.tree, root, &event, &response, 0, false)
 }
 
 #[test]
 fn node_graph_uses_live_graph_mount_projection() {
-    let snapshot = GraphSnapshot::new(
-        [GraphNode::new(
-            GraphNodeId(1),
-            "Texture",
-            [0.0, 0.0],
-            [96.0, 56.0],
-        )],
-        [],
-        [],
-    )
-    .unwrap();
-    let mut graph = GraphController::new(
-        snapshot,
-        Rect::new(0.0, 0.0, 1.0, 1.0),
-        GraphConfig::default(),
-    )
-    .unwrap();
     let mut store = DataStore::new();
     let path = store.path("graph.view");
-    assert!(store.set(path, GraphProjection::read(&graph).to_value()));
+    assert!(store.set(path, GraphProjection::default().to_value()));
     let mut ui = mount(
         r#"
 extern readonly graph_view: GraphViewState = "graph.view"
@@ -98,46 +73,64 @@ export component Fixture() {
         store,
     );
     let canvas = node(&ui, "graph-canvas");
-    let pane = bounds(&ui, canvas);
-    assert!(graph.set_viewport(pane));
-    assert!(graph.set_view([48.0, 28.0], 1.0));
-    let binding = ui
-        .with_mount(|tree, store, _, mounted| GraphMount::bind(tree, store, mounted, canvas, path))
-        .unwrap()
-        .expect("NodeGraph must mount the real graph_canvas tag");
-    let publish = |ui: &mut FretTester, graph: &GraphController| {
+
+    let pane = ui.tree.bounds(canvas).unwrap();
+    let mut doc = Graph::new();
+    let mut add = |x, name: &str| {
+        doc.add_node(
+            Node::new("Operator", CanvasPoint::new(x, 30.), name.to_owned())
+                .with_fixed_size(CanvasSize::new(96., 56.)),
+        )
+    };
+    let texture = add(30., "Texture");
+    let mut profile = CanvasProfile::shader_graph().with_motion(MotionProfile::instant());
+    profile.scene.overview_zoom = Some(0.3);
+    profile.bindings.arrow_key_mode = jf::ArrowKeyMode::NudgeSelection;
+    let (mut graph, mut binding) = ui
+        .with_mount(|tree, store, _, mounted| {
+            (
+                JellyflowFretBridge::mount(
+                    tree,
+                    mounted,
+                    canvas,
+                    CanvasEngine::new(profile),
+                    GraphStore::new(doc),
+                )
+                .unwrap()
+                .with_node_title(String::as_str),
+                GraphBinding::bind(tree, store, mounted, canvas, path).unwrap(),
+            )
+        })
+        .unwrap();
+    let mut publish = |ui: &mut FretTester, graph: &mut Bridge| {
+        graph.update_frame(pane, |_, _, _| {}).unwrap();
         assert!(
             ui.with_mount(|tree, store, _, mounted| binding.publish(graph, tree, store, mounted))
                 .unwrap()
         );
         ui.pump(Duration::ZERO).unwrap();
     };
-    publish(&mut ui, &graph);
+    publish(&mut ui, &mut graph);
+    assert!(graph.store().graph().nodes.contains_key(&texture));
     assert_eq!(ui.tree.state_attr(canvas, "data-graph-lod"), Some("full"));
     assert_text(&ui, "100%");
     assert_text(&ui, "0 selected");
 
-    let position = [pane.x + pane.width / 2.0, pane.y + pane.height / 2.0];
-    let mut host = GraphHost;
-    for input in [
-        GraphInput::Press {
-            pointer: PointerId::Mouse,
-            button: PointerButton::Primary,
-            position,
-            modifiers: Modifiers::default(),
-            space_held: false,
-            selection_tool: Default::default(),
-        },
-        GraphInput::Release {
-            pointer: PointerId::Mouse,
-            button: PointerButton::Primary,
-            position,
-        },
+    for phase in [
+        PointerPhase::Down(PointerButton::Primary),
+        PointerPhase::Up(PointerButton::Primary),
     ] {
-        graph.handle_input(input, &GraphHost, &mut host).unwrap();
+        send_graph(
+            &mut ui,
+            &mut graph,
+            phase.at(PointerId::Mouse, [pane.x + 78., pane.y + 58.]),
+        );
     }
-    assert!(graph.set_view([48.0, 28.0], 0.2));
-    publish(&mut ui, &graph);
+    graph.set_viewport(
+        &mut ui.tree,
+        jf::ViewportTransform::new(CanvasPoint::default(), 0.2).unwrap(),
+    );
+    publish(&mut ui, &mut graph);
     assert_eq!(
         ui.tree.state_attr(canvas, "data-graph-lod"),
         Some("overview")
@@ -513,54 +506,11 @@ fn studio_canvas_sources_have_no_diagnostics() {
 
 #[test]
 fn graph_mount_retires_wire_preview_on_escape_and_port_removal() {
-    use fret_core::{EditPhase, KeyCode};
-    use fret_graph::{GraphEdit, PortDirection, PortId, PortSide, PortSlot, PortSpec};
-
-    #[derive(Default)]
-    struct Journal(Vec<GraphTransaction>);
-
-    impl TransactionSink<GraphTransaction> for Journal {
-        type Receipt = ();
-        type Rejection = std::convert::Infallible;
-
-        fn apply(&mut self, transaction: GraphTransaction) -> Result<(), Self::Rejection> {
-            self.0.push(transaction);
-            Ok(())
-        }
-    }
-
-    let mut texture = GraphNode::new(GraphNodeId(1), "Texture", [0.0, 0.0], [96.0, 56.0]);
-    texture.ports.push(PortSpec {
-        key: PortId(1),
-        label: "Color".into(),
-        direction: PortDirection::Output,
-        type_tag: "color".into(),
-        slot: PortSlot::Anchored {
-            side: PortSide::Right,
-            fraction: 0.5,
-        },
-    });
-    let mut material = GraphNode::new(GraphNodeId(2), "Material", [190.0, 0.0], [96.0, 56.0]);
-    material.ports.push(PortSpec {
-        key: PortId(1),
-        label: "Base color".into(),
-        direction: PortDirection::Input,
-        type_tag: "color".into(),
-        slot: PortSlot::Anchored {
-            side: PortSide::Left,
-            fraction: 0.5,
-        },
-    });
-    let snapshot = GraphSnapshot::new([texture, material.clone()], [], []).unwrap();
-    let mut graph = GraphController::new(
-        snapshot,
-        Rect::new(0.0, 0.0, 1.0, 1.0),
-        GraphConfig::default(),
-    )
-    .unwrap();
+    use fret_core::{InputEvent, KeyCode, KeyStroke};
+    use jf::{ChangeBatch, GraphChange, GraphSource, Port, PortDirection};
     let mut store = DataStore::new();
     let path = store.path("graph.view");
-    assert!(store.set(path, GraphProjection::read(&graph).to_value()));
+    assert!(store.set(path, GraphProjection::default().to_value()));
     let mut ui = mount(
         r#"
 extern readonly graph_view: GraphViewState = "graph.view"
@@ -572,22 +522,56 @@ export component Fixture() {
         store,
     );
     let canvas = node(&ui, "graph-canvas");
-    assert!(graph.set_viewport(bounds(&ui, canvas)));
-    assert!(graph.set_view([143.0, 28.0], 1.0));
-    assert!(ui.tree.set_focus_in(ui.root(), canvas));
-    let binding = ui
-        .with_mount(|tree, store, _, mounted| GraphMount::bind(tree, store, mounted, canvas, path))
-        .unwrap()
+    let pane = ui.tree.bounds(canvas).unwrap();
+    let mut doc = Graph::new();
+    let mut add = |x, name: &str| {
+        doc.add_node(
+            Node::new("Operator", CanvasPoint::new(x, 30.), name.to_owned())
+                .with_fixed_size(CanvasSize::new(96., 56.)),
+        )
+    };
+    let texture = add(30., "Texture");
+    let material = add(220., "Material");
+    let output = doc.add_port(Port::new(texture, "Color", PortDirection::Out));
+    let input = doc.add_port(Port::new(material, "Base Color", PortDirection::In));
+    let mut profile = CanvasProfile::shader_graph().with_motion(MotionProfile::instant());
+    profile.scene.overview_zoom = Some(0.3);
+    profile.bindings.arrow_key_mode = jf::ArrowKeyMode::NudgeSelection;
+    let (mut graph, mut binding) = ui
+        .with_mount(|tree, store, _, mounted| {
+            (
+                JellyflowFretBridge::mount(
+                    tree,
+                    mounted,
+                    canvas,
+                    CanvasEngine::new(profile),
+                    GraphStore::new(doc),
+                )
+                .unwrap()
+                .with_node_title(String::as_str),
+                GraphBinding::bind(tree, store, mounted, canvas, path).unwrap(),
+            )
+        })
         .unwrap();
-    let publish = |ui: &mut FretTester, graph: &GraphController| {
+    let mut publish = |ui: &mut FretTester, graph: &mut Bridge| {
+        graph.update_frame(pane, |_, _, _| {}).unwrap();
         assert!(
             ui.with_mount(|tree, store, _, mounted| binding.publish(graph, tree, store, mounted))
                 .unwrap()
         );
         ui.pump(Duration::ZERO).unwrap();
     };
-    let start = graph.view().data_to_screen([96.0, 28.0]).map(|v| v as f32);
-    let end = graph.view().data_to_screen([190.0, 28.0]).map(|v| v as f32);
+    publish(&mut ui, &mut graph);
+    assert!(ui.tree.set_focus_in(ui.root(), canvas));
+    let [start, end] = [output, input].map(|id| {
+        let p = graph
+            .engine()
+            .view()
+            .port_anchor(graph.store(), id)
+            .unwrap()
+            .point;
+        [pane.x + p.x, pane.y + p.y]
+    });
     let pointer = PointerId::Mouse;
     let button = PointerButton::Primary;
     #[cfg(not(target_arch = "wasm32"))]
@@ -612,26 +596,18 @@ export component Fixture() {
         assert_eq!(Some(update.focus), bridge.published_id(canvas));
         update
     };
-    let mut journal = Journal::default();
     for remove_port in [false, true] {
-        journal.0.clear();
-        for input in [
-            GraphInput::Press {
-                pointer,
-                button,
-                position: start,
-                modifiers: Modifiers::default(),
-                space_held: false,
-                selection_tool: Default::default(),
-            },
-            GraphInput::Move {
-                pointer,
-                position: end,
-            },
-        ] {
-            assert!(graph.handle_input(input, &GraphHost, &mut journal).unwrap());
-        }
-        publish(&mut ui, &graph);
+        send_graph(
+            &mut ui,
+            &mut graph,
+            PointerPhase::Down(button).at(pointer, start),
+        );
+        send_graph(
+            &mut ui,
+            &mut graph,
+            PointerPhase::Move([end[0] - start[0], 0.]).at(pointer, end),
+        );
+        publish(&mut ui, &mut graph);
         assert_eq!(
             ui.tree.state_attr(canvas, "data-graph-connection"),
             Some("valid")
@@ -659,25 +635,24 @@ export component Fixture() {
         }
 
         if remove_port {
-            let replacement = GraphSnapshot::new([material.clone()], [], []).unwrap();
-            graph.replace_snapshot(replacement, &mut journal).unwrap();
+            let batch = ChangeBatch::new(vec![GraphChange::Delete {
+                nodes: vec![texture],
+                edges: vec![],
+            }])
+            .with_source_id(graph.store().source_id());
+            graph.apply_remote(&mut ui.tree, 1, &batch);
         } else {
-            assert!(
-                graph
-                    .handle_input(
-                        GraphInput::Key {
-                            key: KeyCode::Escape,
-                            modifiers: Modifiers::default(),
-                            pressed: true
-                        },
-                        &GraphHost,
-                        &mut journal
-                    )
-                    .unwrap()
+            send_graph(
+                &mut ui,
+                &mut graph,
+                InputEvent::KeyDown {
+                    stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+                    repeat: false,
+                },
             );
         }
-        publish(&mut ui, &graph);
-        assert!(graph.connection_preview().is_none());
+        publish(&mut ui, &mut graph);
+        assert!(!graph.engine().is_connecting());
         assert!(
             ui.tree
                 .state_attr(canvas, "data-graph-connection")
@@ -695,38 +670,13 @@ export component Fixture() {
                 .iter()
                 .any(|(_, node)| { node.role() == fret_a11y::accesskit::Role::Status })
         );
-        graph
-            .handle_input(
-                GraphInput::Release {
-                    pointer,
-                    button,
-                    position: end,
-                },
-                &GraphHost,
-                &mut journal,
-            )
-            .unwrap();
-        assert!(matches!(
-            journal.0.first(),
-            Some(GraphTransaction {
-                phase: EditPhase::Begin,
-                edit: GraphEdit::Connect { .. },
-                ..
-            })
-        ));
-        assert_eq!(
-            journal
-                .0
-                .iter()
-                .filter(|sample| sample.phase == EditPhase::Cancel)
-                .count(),
-            1
+        send_graph(
+            &mut ui,
+            &mut graph,
+            PointerPhase::Up(button).at(pointer, end),
         );
-        assert!(
-            journal
-                .0
-                .iter()
-                .all(|sample| sample.phase != EditPhase::Commit)
-        );
+        assert!(graph.store().graph().edges.is_empty());
+        assert_eq!(graph.store().undo_len(), 0);
+        assert!(ui.tree.pointer_capture(pointer).is_none());
     }
 }

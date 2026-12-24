@@ -239,7 +239,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
-    "fret-graph": {"jellyflow", "rustc-hash", "smallvec", "smol_str", "thiserror"},
+    "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
     "fret-platform-windows": {"windows", "windows-core"},
     "fret-table": {"gridloom-core", "serde", "thiserror"},
@@ -1870,12 +1870,6 @@ FIXED_RECORDS = {
     "kits/fret-game/src/skill_graph.rs": {
         "SkillNodeId": "u64",
     },
-    "kits/fret-graph/src/model.rs": {
-        "PortRef": "node : GraphNodeId, port : PortId",
-    },
-    "kits/fret-graph/src/transaction.rs": {
-        "NodePosition": "node : GraphNodeId, before : GraphPoint",
-    },
     "kits/fret-grid/src/lib.rs": {
         "GridRect": "x : f64, y : f64, width : f64, height : f64",
     },
@@ -3405,67 +3399,6 @@ EXISTING_LITERAL_SEAMS = {
         "ReticleProjection": "spread_radius : f32, center_offset : [ f32 ; 2 ], hitmarker : Option < HitmarkerProjection >",
         "ThreatProjection": "bearing_rad : f32, strength : f32, hits : u32, alpha : f32",
     },
-    "kits/fret-graph/src/geometry.rs": {
-        "PortAnchor": "point : GraphPoint, normal : GraphPoint",
-        "WireGeometry": "cubic : [ GraphPoint ; 4 ], bounds : Rect",
-    },
-    "kits/fret-graph/src/interaction.rs": {
-        "AutoPan": "margin : f32, speed : f32",
-        "ConnectionPreview": (
-            "fixed : PortRef, replacing : Option < EdgeId >, cubic : [ GraphPoint ; 4 ], target : Option < "
-            "ConnectionTarget >"
-        ),
-        "GraphConfig": (
-            "lod : GraphLodConfig, min_zoom : f64, max_zoom : f64, port_radius : f32, snap_radius : f32, "
-            "wire_hit_radius : f32, auto_pan : AutoPan, snap : SnapConfig"
-        ),
-    },
-    "kits/fret-graph/src/layout.rs": {
-        "GraphLayoutEdge": "from : GraphNodeId, to : GraphNodeId",
-        "GraphLayoutNode": "id : GraphNodeId, bounds : Rect",
-        "LayeredLayoutSolver": "origin : GraphPoint, layer_gap : f32, node_gap : f32",
-    },
-    "kits/fret-graph/src/minimap.rs": {
-        "GraphMinimap": "frame : Rect, world_bounds : Rect, content_rect : Rect, viewport_rect : Rect",
-    },
-    "kits/fret-graph/src/model.rs": {
-        "EdgeStyle": "color : Color, width : f32, directed : bool",
-        "GraphEdge": (
-            "id : EdgeId, from_node : GraphNodeId, from_port : PortId, to_node : GraphNodeId, to_port : "
-            "PortId, label : SmolStr, style : EdgeStyle"
-        ),
-        "GraphGroup": "id : GroupId, title : SmolStr, rect : Rect, padding : f32, collapsed : bool",
-        "GraphNode": (
-            "id : GraphNodeId, title : SmolStr, position : GraphPoint, size : GraphPoint, ports : SmallVec < "
-            "[ PortSpec ; 4 ] >, group : Option < GroupId >, collapsed : bool, flags : GraphNodeFlags"
-        ),
-        "GraphNodeFlags": "locked : bool",
-        "PortSpec": "key : PortId, label : SmolStr, direction : PortDirection, type_tag : SmolStr, slot : PortSlot",
-    },
-    "kits/fret-graph/src/mount.rs": {
-        "GraphProjection": (
-            "lod : GraphLodTier, zoom : f64, selection_count : usize, active_node : Option < GraphNodeId >, "
-            "active_node_name : Option < SmolStr >, active_port : Option < PortRef >, active_port_name : "
-            "Option < SmolStr >, hovered_port : Option < PortRef >, preview : Option < ConnectionPreview >"
-        ),
-    },
-    "kits/fret-graph/src/placement.rs": {
-        "AlignmentGuide": "segment : [ GraphPoint ; 2 ]",
-        "ResizeGrip": "target : ResizeTarget, handle : ResizeHandle, rect : Rect",
-        "SnapConfig": "grid_step : f32, snap_enabled : bool, guide_tolerance : f32",
-    },
-    "kits/fret-graph/src/render.rs": {
-        "GraphLabel": "kind : GraphLabelKind, text : SmolStr, rect : Rect",
-        "GraphPaint": (
-            "scale_factor : f32, show_grid : bool, background : Color, grid_minor : Color, grid_major : "
-            "Color, group : Color, node : Color, header : Color, port : Color, selection : Color, "
-            "connection_ok : Color, connection_rejected : Color, selection_fill : Color"
-        ),
-    },
-    "kits/fret-graph/src/transaction.rs": {
-        "EdgeDraft": "from : PortRef, to : PortRef, replacing : Option < EdgeId >",
-        "GraphTransaction": "id : TransactionId, phase : EditPhase, edit : GraphEdit",
-    },
     "kits/fret-grid/src/lib.rs": {
         "Cell": "row : usize, column : usize",
         "GridCategory": "key : RowKey, label : String",
@@ -3919,8 +3852,8 @@ DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limit
 
 def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
     for label, count, ceiling in (
-        ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 658),
+        ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 116),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 635),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

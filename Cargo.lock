@@ -1390,9 +1390,7 @@ dependencies = [
  "fret-render",
  "jellyflow",
  "rustc-hash 2.1.5",
- "smallvec",
  "smol_str",
- "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2068,9 +2066,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jellyflow"
-version = "0.17.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a62aee4a8b1fdafdeb062aee5df510ae5bce1aac74ab378b9c0a5e1830af54fe"
+checksum = "21ee3af5769685fa80ebc1186aec28f4811d6236741223a5cb04ab407cfc39f7"
 dependencies = [
  "rustc-hash 2.1.5",
  "serde",

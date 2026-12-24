@@ -1,6 +1,6 @@
 mod wire;
 
-use fret_canvas::{CanvasCmd, Painter2D, Stroke};
+use fret_canvas::{Painter2D, Stroke};
 use fret_render::{
     Affine2d, BorderWidths, ClipPolygon, ClipShape, Color, Corners, DrawCmd, DrawList, QuadPaint,
     Rect, SnapMode,
@@ -11,12 +11,55 @@ use jellyflow::{
 };
 
 use super::EdgeInk;
-use crate::GraphPaint;
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct GraphPaint {
+    /// Grid pitch in canvas units and dot diameter in logical pixels.
+    pub grid_spacing: f32,
+    pub dot_size: f32,
+    /// Opt into the open arrow inherited from Jellyflow edge constructors.
+    pub show_default_arrows: bool,
+    pub scale_factor: f32,
+    pub show_grid: bool,
+    pub background: Color,
+    pub grid_minor: Color,
+    pub grid_major: Color,
+    pub group: Color,
+    pub node: Color,
+    pub header: Color,
+    pub port: Color,
+    pub selection: Color,
+    pub connection_ok: Color,
+    pub connection_rejected: Color,
+    pub selection_fill: Color,
+}
+
+impl Default for GraphPaint {
+    fn default() -> Self {
+        Self {
+            grid_spacing: 24.0,
+            dot_size: 1.6,
+            scale_factor: 1.0,
+            show_default_arrows: false,
+            show_grid: true,
+            background: Color::from_srgb8(22, 26, 33, 255),
+            grid_minor: Color::from_srgb8(55, 62, 75, 255),
+            grid_major: Color::from_srgb8(76, 85, 99, 255),
+            group: Color::from_srgb8(89, 109, 139, 24),
+            node: Color::from_srgb8(44, 52, 65, 255),
+            header: Color::from_srgb8(65, 78, 97, 255),
+            port: Color::from_srgb8(169, 184, 204, 255),
+            selection: Color::from_srgb8(105, 174, 255, 255),
+            connection_ok: Color::from_srgb8(93, 221, 167, 255),
+            connection_rejected: Color::from_srgb8(255, 110, 112, 255),
+            selection_fill: Color::from_srgb8(105, 174, 255, 38),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct FramePainter {
     wires: wire::WirePainter,
-    grid: Painter2D,
 }
 
 impl FramePainter {
@@ -34,21 +77,7 @@ impl FramePainter {
     ) {
         quad(out, panel, paint.background, Color::TRANSPARENT, 0.0);
         if paint.show_grid {
-            self.grid.clear();
-            self.grid.push(CanvasCmd::Grid {
-                rect: panel,
-                spacing_x: (24.0 * frame.viewport.zoom).clamp(12.0, 96.0),
-                spacing_y: (24.0 * frame.viewport.zoom).clamp(12.0, 96.0),
-                origin: [
-                    frame.viewport.pan.x * frame.viewport.zoom,
-                    frame.viewport.pan.y * frame.viewport.zoom,
-                ],
-                major_every: 4,
-                minor_color: paint.grid_minor,
-                major_color: paint.grid_major,
-                line_width: 1.0,
-            });
-            self.grid.emit_draw_list(out, 0.5);
+            grid(out, panel, paint, frame.viewport);
         }
         let z = frame.viewport.zoom.clamp(0.45, 1.45);
         for item in &frame.backdrop_nodes {
@@ -57,18 +86,18 @@ impl FramePainter {
             let radius = 12.0 * z;
             let accent = node_accent(item.id, item.selected);
             let fill = accent.map_or(fade(paint.group, dim), |c| {
-                fade(mix(paint.background, c, 0.10), 0.48 * dim)
+                fade(mix(paint.background, c, 0.10), 0.18 * dim)
             });
             let border = if item.selected {
                 accent.unwrap_or(paint.selection)
             } else {
-                accent.map_or(paint.header, |c| fade(c, 0.36 * dim))
+                fade(accent.unwrap_or(paint.header), 0.32 * dim)
             };
             quad(out, bounds, fill, border, radius);
             let header_h = (28.0 * z).min(bounds.height * 0.4);
             if header_h >= 12.0 && bounds.width > 16.0 {
-                let header_fill = accent.map_or(fade(paint.header, 0.35 * dim), |c| {
-                    fade(mix(paint.background, c, 0.18), 0.78 * dim)
+                let header_fill = accent.map_or(fade(paint.header, 0.13 * dim), |c| {
+                    fade(mix(paint.background, c, 0.18), 0.28 * dim)
                 });
                 let inner_r = (radius - 1.0).max(0.0);
                 out.push_quad(
@@ -167,9 +196,9 @@ impl FramePainter {
         Painter2D::emit_segments(out, cut, stroke(paint.connection_rejected, 1.5));
 
         for item in frame
-            .resize_handles
+            .resize_handles()
             .iter()
-            .chain(&frame.group_resize_handles)
+            .chain(frame.group_resize_handles())
         {
             let [x, y] = xy(item.screen_pos);
             quad(
@@ -181,7 +210,7 @@ impl FramePainter {
             );
         }
         for handle in frame
-            .connect_handles
+            .connect_handles()
             .iter()
             .chain(&frame.active_connect_handle)
         {
@@ -193,10 +222,10 @@ impl FramePainter {
                 paint.background,
             );
         }
-        for knob in &frame.reconnect_knobs {
+        for knob in frame.reconnect_knobs() {
             dot(out, knob.screen_pos, 4.0, paint.selection, paint.background);
         }
-        for handle in &frame.bend_handles {
+        for handle in frame.bend_handles() {
             dot(out, handle.screen_pos, 3.0, paint.port, paint.background);
         }
         if let Some(preview) = &frame.presentation.connection_preview
@@ -207,9 +236,9 @@ impl FramePainter {
                 _ => paint.connection_ok,
             };
             self.wires
-                .plain(out, path, frame.viewport, stroke(color, 2.0));
+                .plain(out, &path.commands, frame.viewport, stroke(color, 2.0));
         }
-        for item in &frame.offscreen_indicators {
+        for item in frame.offscreen_indicators() {
             let color = if item.includes_selected {
                 select
             } else {
@@ -237,6 +266,34 @@ impl FramePainter {
                     ],
                 ],
                 color,
+            );
+        }
+    }
+}
+
+fn grid(out: &mut DrawList, panel: Rect, paint: GraphPaint, view: jellyflow::ViewportTransform) {
+    let Some([layer, _]) =
+        jellyflow::compute_grid_octaves(paint.grid_spacing, view.zoom, false, false)
+    else {
+        return;
+    };
+    let scale = paint.scale_factor.clamp(0.25, 8.0);
+    let size = (paint.dot_size.clamp(1.0, 6.0) * scale).round().max(1.0) / scale;
+    let snap = |pos: f32| ((pos - size * 0.5) * scale).round() / scale;
+    let columns = layer.axis_ticks(view.pan.x, 0., panel.width, Some(4));
+    for y in layer.axis_ticks(view.pan.y, 0., panel.height, Some(4)) {
+        for x in columns.clone() {
+            let fill = if x.is_major && y.is_major {
+                paint.grid_major
+            } else {
+                paint.grid_minor
+            };
+            quad(
+                out,
+                Rect::new(snap(x.pos_px), snap(y.pos_px), size, size),
+                fill,
+                Color::TRANSPARENT,
+                size * 0.5,
             );
         }
     }
@@ -308,7 +365,7 @@ pub(super) fn minimap(
     )));
     for item in &scene.containers {
         let accent = node_accent(item.node, item.selected);
-        let fill = accent.map_or(paint.group, |c| fade(mix(paint.background, c, 0.2), 0.75));
+        let fill = accent.map_or(paint.group, |c| fade(mix(paint.background, c, 0.4), 0.30));
         let border = accent.map_or(paint.header, |c| fade(c, 0.55));
         quad(out, rect(item.rect), fill, border, 2.0);
     }
@@ -423,7 +480,10 @@ pub(super) fn valid_bounds(bounds: Rect) -> bool {
 
 pub(super) fn with_opacity(mut paint: GraphPaint, opacity: f32) -> GraphPaint {
     let GraphPaint {
+        grid_spacing: _,
+        dot_size: _,
         scale_factor: _,
+        show_default_arrows: _,
         show_grid: _,
         background,
         grid_minor,

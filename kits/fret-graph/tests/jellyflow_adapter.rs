@@ -19,7 +19,7 @@ use jellyflow::{
     CanvasSize, ChangeBatch, DebugOverlayLayers, Edge, EdgeCrossingPolicy, EdgeMarkerKind,
     EdgeRoute, Graph, GraphChange, GraphSource, GraphStore, MotionProfile, Node,
     NodeId as GraphNodeId, NodeLayoutItem, NodeMeasurement, OffscreenIndicatorPolicy,
-    PortMeasurement, ViewportSettleAction,
+    PortMeasurement,
 };
 
 const WIDTH: u32 = 680;
@@ -323,7 +323,7 @@ fn retained_input_pans_zooms_and_commits_one_node_drag() {
     assert!((fixture.item().screen_top_left.x - zoomed.screen_top_left.x - 40.0).abs() < 0.05);
     let effects = fixture.send(mouse(PointerPhase::Up(PRIMARY), end));
     assert!(matches!(
-        effects.apply_outcome,
+        effects.apply_outcomes.last(),
         Some(ApplyOutcome::Applied(_))
     ));
     assert!(fixture.ui.tree.pointer_capture(PointerId::Mouse).is_none());
@@ -385,11 +385,14 @@ fn phase_aware_scroll_and_pinch_rearm_one_shots_and_park() {
     let second = fixture.bridge.wake_demand().deadline_ns().unwrap();
     assert!(second > first);
     assert_eq!(fixture.bridge.engine().viewport().zoom, 1.0);
-    assert_eq!(
-        fixture.serve(first).viewport_settle,
-        ViewportSettleAction::None
-    );
-
+    let settled = |effects: CanvasEffects| {
+        effects
+            .events
+            .iter()
+            .filter(|e| matches!(e, CanvasEvent::ViewportSettled(_)))
+            .count()
+    };
+    assert_eq!(settled(fixture.serve(first)), 0);
     assert!(
         fixture
             .send(mouse(
@@ -407,14 +410,11 @@ fn phase_aware_scroll_and_pinch_rearm_one_shots_and_park() {
     assert_eq!(fixture.bridge.engine().viewport().zoom, 1.25);
     let pinch = fixture.bridge.wake_demand().deadline_ns().unwrap();
     assert!(pinch > second);
-    assert!(matches!(
-        fixture.serve(pinch).viewport_settle,
-        ViewportSettleAction::Settled(_)
-    ));
+    assert_eq!(settled(fixture.serve(pinch)), 1);
     assert_eq!(fixture.bridge.wake_demand(), WakeDemand::Parked);
     let idle = fixture.serve(pinch + 10 * FRAME_NS);
-    assert_eq!(idle.viewport_settle, ViewportSettleAction::None);
     assert!(!idle.redraw);
+    assert_eq!(settled(idle), 0);
 }
 
 #[test]
@@ -477,7 +477,7 @@ fn cached_minimap_reuses_cards_and_debug_overlay_is_opt_in() {
     profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
     let mut fixture = Fixture::new(profile);
     let frame = fixture.bridge.frame().unwrap();
-    assert!(!frame.offscreen_indicators.is_empty());
+    assert!(!frame.offscreen_indicators().is_empty());
     assert!(fixture.bridge.debug_scene().is_none());
     let minimap = fixture.bridge.minimap_scene().unwrap();
     let cards = minimap.nodes.as_ptr();
@@ -628,7 +628,8 @@ fn local_undo_respects_remote_receipts_and_active_drag_cancellation() {
     assert!(matches!(
         fixture
             .apply_remote(vec![GraphChange::MoveNodes(vec![(node, remote)])])
-            .apply_outcome,
+            .apply_outcomes
+            .last(),
         Some(ApplyOutcome::Applied(_))
     ));
     assert_eq!(fixture.bridge.store().undo_len(), 1);
@@ -654,7 +655,7 @@ fn local_undo_respects_remote_receipts_and_active_drag_cancellation() {
     assert!(!fixture.bridge.engine().has_active_gesture());
     assert!(fixture.ui.tree.pointer_capture(PointerId::Mouse).is_none());
     let stale = fixture.send(mouse(PointerPhase::Up(PRIMARY), point));
-    assert!(stale.apply_outcome.is_none());
+    assert!(stale.apply_outcomes.last().is_none());
     assert!(!fixture.bridge.store().graph().nodes.contains_key(&node));
 }
 
@@ -679,14 +680,9 @@ fn idle_update_and_draw_have_separate_allocation_budgets() {
             fixture.frame();
         });
         assert_eq!(idle, 0);
-        // Jellyflow 0.17 owns the mount token, scene vectors and hit plan.
-        // Six nodes and two crossing edges use 17 allocations on camera changes.
-        // Leave three for allocator/platform variation. Idle and draw get none.
-        const CAMERA_UPDATE_BUDGET: u64 = 20;
-        assert!(
-            update <= CAMERA_UPDATE_BUDGET,
-            "camera update {pass} allocated {update} times"
-        );
+        if pass >= 4 {
+            assert_eq!(update, 0, "camera update {pass}");
+        }
         let (_, allocations) = measure_allocations(|| {
             draw.clear();
             fixture.bridge.record_sandwich(&mut draw, |_, _, _| {});
@@ -702,13 +698,26 @@ fn raster_smoke_paints_the_crossing_gap_arrowhead_and_minimap_in_a_retained_pane
     let mut profile = instant();
     profile.scene.edge_crossings = EdgeCrossingPolicy::subtle();
     let mut fixture = Fixture::new(profile);
-    fixture.bridge.set_paint(GraphPaint {
-        show_grid: false,
-        ..GraphPaint::default()
+    fixture.bridge = fixture.bridge.with_node_accent(|node, _, _| {
+        Some(match node.data.as_str() {
+            "Input" => Color::from_srgb8(255, 153, 76, 255),
+            "Output" => Color::from_srgb8(89, 181, 255, 255),
+            "Preview" => Color::from_srgb8(85, 206, 161, 255),
+            _ => Color::from_srgb8(169, 148, 235, 255),
+        })
     });
+    let mut paint = GraphPaint::default();
+    paint.show_grid = false;
+    fixture.bridge.set_paint(paint);
     fixture.frame();
     let frame = fixture.bridge.frame().unwrap();
-    assert_eq!(frame.edge_plan.resting_edges[0].crossing_gaps.len(), 1);
+    assert_eq!(
+        frame
+            .edge_plan
+            .crossing_gaps(&frame.edge_plan.resting_edges[0])
+            .len(),
+        1
+    );
     let minimap = frame.minimap_projection.unwrap().panel_rect;
 
     let root = fixture.ui.root();
@@ -745,11 +754,29 @@ fn raster_smoke_paints_the_crossing_gap_arrowhead_and_minimap_in_a_retained_pane
     assert_eq!(image.pixel(12, 12).unwrap(), [0; 4]);
     assert_ne!(local(90, 105), local(65, 105));
     assert_ne!(local(250, 106), local(250, 102));
-    assert_eq!(local(292, 106), local(292, 102));
+    // Translucent backdrop dithering may differ by one sRGB step.
+    assert!(
+        local(292, 106)
+            .into_iter()
+            .zip(local(292, 102))
+            .all(|(a, b)| a.abs_diff(b) <= 1)
+    );
     assert_ne!(local(392, 109), local(392, 113));
     let x = minimap.origin.x as u32;
     let y = (minimap.origin.y + minimap.size.height * 0.5) as u32;
     assert_ne!(local(x, y), local(x - 3, y));
+    let map = fixture.bridge.minimap_scene().unwrap();
+    let input = map
+        .nodes
+        .iter()
+        .find(|n| n.node == fixture.node)
+        .unwrap()
+        .rect;
+    let [r, _, b, _] = local(
+        (input.origin.x + input.size.width * 0.5) as u32,
+        (input.origin.y + input.size.height * 0.5) as u32,
+    );
+    assert!(r > b && r > 150, "input thumbnail lost its orange accent");
     if let Some(path) = std::env::var_os("FRET_JELLYFLOW_BRIDGE_PNG") {
         image.save_png(Path::new(&path)).unwrap();
     }
@@ -947,19 +974,23 @@ fn pinch_respects_listener_capture_and_consumed_terminal_samples() {
 
 #[test]
 fn formatter_names_cards_announcements_and_the_visible_minimap_group() {
-    use jellyflow::{
-        CanvasA11yFormatter, MiniMapA11ySummary, NodeA11yContext, SelectionA11yContext,
-    };
+    use jellyflow::{CanvasA11yElement, CanvasA11yFormatter, default_a11y_label};
     struct Labels;
     impl CanvasA11yFormatter for Labels {
-        fn node_label(&self, ctx: NodeA11yContext<'_>) -> String {
-            format!("Card {}", ctx.title.unwrap())
-        }
-        fn selection_announcement(&self, ctx: SelectionA11yContext<'_>) -> String {
-            format!("Selected {}", ctx.focused_title.unwrap())
-        }
-        fn minimap_label(&self, summary: MiniMapA11ySummary) -> String {
-            format!("Overview of {}", summary.total_nodes)
+        fn format(&self, element: CanvasA11yElement<'_>) -> String {
+            match element {
+                CanvasA11yElement::Node {
+                    title: Some(title), ..
+                } => format!("Card {title}"),
+                CanvasA11yElement::Selection {
+                    focused_title: Some(title),
+                    ..
+                } => format!("Selected {title}"),
+                CanvasA11yElement::MiniMap { total_nodes, .. } => {
+                    format!("Overview of {total_nodes}")
+                }
+                _ => default_a11y_label(element),
+            }
         }
     }
     let mut f = Fixture::new(instant());
@@ -990,7 +1021,7 @@ fn indicator_hit_frames_its_representative_and_focus_can_use_a_safe_anchor() {
     let mut profile = instant();
     profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
     let mut f = Fixture::new(profile);
-    let indicator = &f.bridge.frame().unwrap().offscreen_indicators[0];
+    let indicator = &f.bridge.frame().unwrap().offscreen_indicators()[0];
     let id = indicator.representative;
     let center = indicator.screen_rect.center().unwrap();
     let effects = f.click(f.surface_point([center.x, center.y]));

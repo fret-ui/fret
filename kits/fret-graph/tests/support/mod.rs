@@ -1,46 +1,67 @@
-use fret_core::{Modifiers, PointerButton, PointerId, TransactionSink};
-use fret_graph::{
-    GraphController, GraphInput, GraphPoint, GraphTransaction, GraphValidator, SelectionTool,
-    geometry::world_to_screen,
-};
+use fret_core::{InputEvent, KeyCode, KeyStroke, Modifiers, PointerId, input::PointerPhase};
+use fret_graph::{JellyflowFretBridge, jellyflow::*};
+use fret_render::Rect;
+use fret_test::FretTester;
+use std::time::Duration;
 
-pub const MOUSE: PointerId = PointerId::Mouse;
+pub const PRIMARY: fret_core::PointerButton = fret_core::PointerButton::Primary;
+pub const PANE: Rect = Rect::new(0., 0., 640., 360.);
+const UI: &str = r#"@fret(1)
+export component Main(){
+    stack(w:640px,h:360px){render_slot(key:"pane",size:.fill,hit:.opaque,focusable:true,a11y_label:"Graph")}
+}"#;
 
-pub fn screen(graph: &GraphController, point: GraphPoint) -> GraphPoint {
-    world_to_screen(graph.view(), point)
+pub struct Canvas {
+    pub ui: FretTester,
+    pub bridge: JellyflowFretBridge,
+    now: u64,
 }
-
-pub fn press(position: GraphPoint) -> GraphInput {
-    GraphInput::Press {
-        pointer: MOUSE,
-        button: PointerButton::Primary,
-        position,
-        modifiers: Modifiers::default(),
-        space_held: false,
-        selection_tool: SelectionTool::Marquee,
+impl Canvas {
+    pub fn new(store: GraphStore, mut engine: CanvasEngine) -> Self {
+        let mut ui = FretTester::mount(
+            fret_data::parse_blueprint(UI).unwrap(),
+            "Main",
+            (640., 360.),
+            fret_base::CONTROL_TAGS,
+        )
+        .unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        let pane = ui.tree.find_by_key(ui.root(), "pane").unwrap();
+        engine.hide_minimap_override();
+        let bridge = ui
+            .with_mount(|t, _, _, m| JellyflowFretBridge::mount(t, m, pane, engine, store).unwrap())
+            .unwrap();
+        let mut canvas = Self { ui, bridge, now: 0 };
+        canvas.frame();
+        canvas
     }
-}
-
-pub fn movement(position: GraphPoint) -> GraphInput {
-    GraphInput::Move {
-        pointer: MOUSE,
-        position,
+    pub fn frame(&mut self) -> &FramePlan {
+        self.bridge.update_frame(PANE, |_, _, _| {}).unwrap()
     }
-}
-
-pub fn release(position: GraphPoint) -> GraphInput {
-    GraphInput::Release {
-        pointer: MOUSE,
-        button: PointerButton::Primary,
-        position,
+    pub fn send(&mut self, event: InputEvent) -> CanvasEffects {
+        self.now += 16_000_000;
+        let root = self.ui.root();
+        let response = self.ui.dispatch_raw(event.clone());
+        let effects =
+            self.bridge
+                .handle_input(&mut self.ui.tree, root, &event, &response, self.now, false);
+        self.frame();
+        effects
     }
-}
-
-pub fn send<S: TransactionSink<GraphTransaction, Rejection = &'static str>>(
-    graph: &mut GraphController,
-    input: GraphInput,
-    validator: &dyn GraphValidator,
-    sink: &mut S,
-) {
-    assert!(graph.handle_input(input, validator, sink).unwrap());
+    pub fn pointer(&mut self, phase: PointerPhase, point: [f32; 2]) -> CanvasEffects {
+        self.send(phase.at(PointerId::Mouse, point))
+    }
+    pub fn key(&mut self, key: KeyCode, modifiers: Modifiers) -> CanvasEffects {
+        self.send(InputEvent::KeyDown {
+            stroke: KeyStroke::logical(key, modifiers),
+            repeat: false,
+        })
+    }
+    pub fn pick(&self, [x, y]: [f32; 2]) -> HitTarget {
+        self.bridge.frame().unwrap().hit_plan.pick(
+            self.bridge.engine().view(),
+            self.bridge.store(),
+            ViewPoint::new(x, y),
+        )
+    }
 }

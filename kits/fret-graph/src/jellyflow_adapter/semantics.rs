@@ -3,10 +3,16 @@ use fret_core::{
     semantics::{LiveRegion, SemanticsFlags, SemanticsNode, SemanticsRole},
 };
 use jellyflow::{
-    CanvasEvent, MiniMapA11ySummary, NodeA11yContext, NodeLayoutItem, SelectionA11yContext,
+    CanvasA11yElement, CanvasA11yFormatter, CanvasEvent, NodeLayoutItem, default_a11y_label,
 };
 
 use super::JellyflowFretBridge;
+pub(super) struct English;
+impl CanvasA11yFormatter for English {
+    fn format(&self, element: CanvasA11yElement<'_>) -> String {
+        default_a11y_label(element)
+    }
+}
 
 impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     /// Projects a completed plan's item onto its caller-managed retained semantic card.
@@ -18,7 +24,16 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         item: &NodeLayoutItem,
         card: NodeId,
     ) -> bool {
-        if !self.can_label_child(tree, card) {
+        self.can_label_child(tree, card) && self.label_card(tree, item, card)
+    }
+
+    pub(super) fn label_card(
+        &self,
+        tree: &mut UiTree,
+        item: &NodeLayoutItem,
+        card: NodeId,
+    ) -> bool {
+        if !admits_label(tree, card) {
             return false;
         }
         let Some(node) = self.store.graph().nodes.get(&item.id) else {
@@ -30,11 +45,11 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             .unwrap_or_else(|| SemanticsNode::new(SemanticsRole::ListItem));
         semantics.label = Some(
             self.formatter
-                .node_label(NodeA11yContext::new(
+                .format(CanvasA11yElement::Node {
                     item,
-                    self.title(item.id),
-                    Some(&node.kind),
-                ))
+                    title: self.title(item.id),
+                    kind_label: Some(&node.kind),
+                })
                 .into(),
         );
         semantics.flags.set(SemanticsFlags::SELECTED, item.selected);
@@ -59,11 +74,11 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         semantics.role = SemanticsRole::Group;
         semantics.label = Some(
             self.formatter
-                .minimap_label(MiniMapA11ySummary::new(
-                    frame.foreground_nodes.len() + frame.backdrop_nodes.len(),
-                    self.store.graph().nodes.len(),
-                    frame.viewport.zoom,
-                ))
+                .format(CanvasA11yElement::MiniMap {
+                    visible_nodes: frame.foreground_nodes.len() + frame.backdrop_nodes.len(),
+                    total_nodes: self.store.graph().nodes.len(),
+                    zoom: frame.viewport.zoom,
+                })
                 .into(),
         );
         tree.node_mut(group)
@@ -95,15 +110,17 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 let title = selection.nodes.first().and_then(|&id| self.title(id));
                 tree.announce(
                     self.surface,
-                    self.formatter
-                        .selection_announcement(SelectionA11yContext::new(selection, title)),
+                    self.formatter.format(CanvasA11yElement::Selection {
+                        selection,
+                        focused_title: title,
+                    }),
                     LiveRegion::Polite,
                 );
             }
         }
     }
 
-    fn title(&self, id: jellyflow::NodeId) -> Option<&str> {
+    pub(super) fn title(&self, id: jellyflow::NodeId) -> Option<&str> {
         Some(self.node_title?(&self.store.graph().nodes.get(&id)?.data))
     }
 }
