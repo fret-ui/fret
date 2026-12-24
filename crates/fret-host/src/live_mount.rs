@@ -5,7 +5,7 @@ use fret_core::{NodeId, UiTree};
 use fret_data::{
     BlueprintError, DataStore, HostBindableMount, MountId, PathId, RawTokenHandle, TokenHandle,
     TokenValue, UiBlueprint, UiValue,
-    patch::{MountOptions, MountedBlueprint},
+    patch::{CompiledModule, MountDelta, MountOptions, MountedBlueprint},
     runtime::{BundleError, BundleMountOptions, FretBundle, MountedBundle},
 };
 
@@ -19,6 +19,7 @@ use {
         session::HostEvent,
     },
     fret_data::asset::{AssetUri, LoadOutcome, load_blueprint},
+    fret_data::patch::{MountAdmission, ResidentMountCandidate},
     std::{
         path::Path,
         sync::{Arc, Mutex, PoisonError},
@@ -31,6 +32,21 @@ enum Mount {
     Bundle(Box<MountedBundle>),
 }
 
+/// Keep frame publication and inspection in the same order, including the builder mount.
+pub(crate) fn mount_group<'a>(
+    (sources, bundles): (
+        impl Iterator<Item = &'a mut MountedBlueprint>,
+        impl Iterator<Item = &'a mut MountedBundle>,
+    ),
+    live: Option<&'a mut LiveMount>,
+) -> (
+    impl Iterator<Item = &'a mut MountedBlueprint>,
+    impl Iterator<Item = &'a mut MountedBundle>,
+) {
+    let (source, bundle) = live.map(LiveMount::mounts_mut).unwrap_or_default();
+    (sources.chain(source), bundles.chain(bundle))
+}
+
 #[cfg(feature = "hot-reload")]
 type WakeTarget = Arc<Mutex<Option<(HostEventProxy, SurfaceId)>>>;
 
@@ -40,6 +56,46 @@ struct Watch {
     assets: FsAssetProvider,
     live: LiveBlueprint,
     wake: WakeTarget,
+    expected_host_schema_hash: Option<[u8; 16]>,
+}
+
+#[cfg(feature = "hot-reload")]
+struct PinnedReload<F> {
+    expected: [u8; 16],
+    receive: F,
+}
+
+#[cfg(feature = "hot-reload")]
+impl<F: FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta)> MountAdmission
+    for PinnedReload<F>
+{
+    fn prepare(
+        &mut self,
+        _: &UiTree,
+        _: &mut DataStore,
+        _: &MountedBlueprint,
+        candidate: &ResidentMountCandidate<'_>,
+    ) -> Result<(), BlueprintError> {
+        if candidate.program().host_schema_hash_bytes() != Some(self.expected) {
+            return Err(BlueprintError::new(
+                Default::default(),
+                "host schema hash mismatch on reload. Rebuild the host bindings before loading this ABI.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn commit(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        mount: &MountedBlueprint,
+        delta: &MountDelta,
+    ) {
+        if delta != &MountDelta::default() {
+            (self.receive)(tree, store, mount, delta);
+        }
+    }
 }
 
 /// A retained desktop mount loaded from source or an offline bundle.
@@ -82,7 +138,30 @@ impl LiveMount {
         })
     }
 
+    /// Mounts a compiled module with change tracking for external controllers.
+    /// Use [CompiledModule::from_verified_bundle] for an offline App image, or
+    /// [CompiledModule::from_verified_bundle_with_options] for explicit host bindings.
+    pub fn mount_compiled(
+        (tree, store, controls): (&mut UiTree, &mut DataStore, &mut BaseRuntime),
+        module: &std::sync::Arc<CompiledModule>,
+        entry: &str,
+        mut options: MountOptions,
+    ) -> Result<Self, BlueprintError> {
+        options.track_changes = true;
+        let mut mounted = module.mount(tree, store, entry, options)?;
+        if let Err(error) = controls.attach(tree, store, &mounted) {
+            mounted.unmount(tree, store);
+            return Err(error);
+        }
+        Ok(Self {
+            mount: Mount::Blueprint(Box::new(mounted)),
+            #[cfg(feature = "hot-reload")]
+            watch: None,
+        })
+    }
+
     /// Mounts a verified bundle and attaches its built-in controllers.
+    /// For external controllers that consume this image's deltas use [Self::mount_compiled].
     pub fn mount_bundle(
         (tree, store, controls): (&mut UiTree, &mut DataStore, &mut BaseRuntime),
         bundle: &FretBundle,
@@ -126,8 +205,26 @@ impl LiveMount {
         };
         let live = LiveBlueprint::new(uri, &blueprint);
         let mut mount = Self::mount_blueprint(parts, blueprint, entry, options)?;
-        mount.watch = Some(Box::new(Mutex::new(Watch { assets, live, wake })));
+        mount.watch = Some(Box::new(Mutex::new(Watch {
+            assets,
+            live,
+            wake,
+            expected_host_schema_hash: None,
+        })));
         Ok(mount)
+    }
+
+    /// Pins the full host ABI of future watched saves. Has no effect on unwatched mounts.
+    #[cfg(feature = "hot-reload")]
+    #[must_use]
+    pub fn with_expected_host_schema_hash(mut self, hash: [u8; 16]) -> Self {
+        if let Some(watch) = &mut self.watch {
+            watch
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .expected_host_schema_hash = Some(hash);
+        }
+        self
     }
 
     /// Connects file watcher wakeups to the surface's native event queue.
@@ -145,8 +242,18 @@ impl LiveMount {
     #[cfg(feature = "hot-reload")]
     pub fn reload_if_changed(
         &mut self,
+        parts: (&mut UiTree, &mut DataStore, &mut BaseRuntime),
+        surface_root: NodeId,
+    ) -> Result<Option<ReloadOutcome>, ReloadError> {
+        self.reload_with_deltas(parts, surface_root, |_, _, _, _| {})
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn reload_with_deltas(
+        &mut self,
         (tree, store, controls): (&mut UiTree, &mut DataStore, &mut BaseRuntime),
         surface_root: NodeId,
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
     ) -> Result<Option<ReloadOutcome>, ReloadError> {
         let (Some(watch), Mount::Blueprint(mount)) = (&mut self.watch, &mut self.mount) else {
             return Ok(None);
@@ -168,7 +275,19 @@ impl LiveMount {
             surface_root,
             store,
             mount,
-            |tree, store, mount, replacement| controls.reload(tree, store, mount, replacement),
+            |tree, store, mount, replacement| {
+                if let Some(expected) = watch.expected_host_schema_hash {
+                    return controls.reload_with_mount_admission(
+                        tree,
+                        store,
+                        mount,
+                        replacement,
+                        [],
+                        &mut PinnedReload { expected, receive },
+                    );
+                }
+                controls.reload_with_mount_deltas(tree, store, mount, replacement, receive)
+            },
         );
         watch.assets.retain_active(watch.live.watched_uris());
         watch
@@ -179,23 +298,36 @@ impl LiveMount {
 
     /// Flushes this mount using the current surface's controller and publication settings.
     pub fn flush(&mut self, runtime: &mut UiSurfaceRuntime<'_>) -> Result<(), BlueprintError> {
-        let root = self.root();
-        self.poll_reload(runtime, root);
-        let (blueprints, bundles) = self.mounts_mut();
-        runtime.flush_with_bundles(blueprints, bundles, |_, _, _, _| {})
+        self.flush_with_mount_deltas(runtime, ([], []), |_, _, _, _| {})
     }
 
-    pub(crate) fn poll_reload(&mut self, runtime: &mut UiSurfaceRuntime<'_>, root: NodeId) {
+    /// Flushes this mount and the application's other mounts in a single publication.
+    /// The receiver sees committed source and [Self::mount_compiled] deltas, including
+    /// successful watched reloads. Direct bundles participate in the same flush but
+    /// their deltas are consumed internally by Base.
+    pub fn flush_with_mount_deltas<'a>(
+        &'a mut self,
+        runtime: &mut UiSurfaceRuntime<'_>,
+        (sources, bundles): (
+            impl IntoIterator<Item = &'a mut MountedBlueprint>,
+            impl IntoIterator<Item = &'a mut MountedBundle>,
+        ),
+        receive: impl FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta),
+    ) -> Result<(), BlueprintError> {
+        #[cfg(feature = "hot-reload")]
+        let mut receive = receive;
         #[cfg(feature = "hot-reload")]
         if !runtime.is_layout_feedback() {
             // The live reloader presents source diagnostics while the retained mount keeps running.
-            let _ = self.reload_if_changed(
+            let _ = self.reload_with_deltas(
                 (runtime.frame.tree, runtime.frame.store, runtime.controls),
-                root,
+                self.root(),
+                &mut receive,
             );
         }
-        #[cfg(not(feature = "hot-reload"))]
-        let _ = (runtime, root);
+        let (sources, bundles) =
+            mount_group((sources.into_iter(), bundles.into_iter()), Some(self));
+        runtime.flush_with_bundles(sources, bundles, receive)
     }
 
     pub(crate) fn mounts_mut(

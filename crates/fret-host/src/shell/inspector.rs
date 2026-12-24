@@ -20,7 +20,7 @@ use fret_devtools::{
 
 use self::bundle::BundleInspection;
 use super::{HostApp, HostError, HostedSurface, devtools_skin};
-use crate::SurfaceId;
+use crate::{LiveMount, SurfaceId, live_mount::mount_group};
 
 #[derive(Debug, Default)]
 pub(super) struct HostInspector {
@@ -107,6 +107,7 @@ impl HostedSurface {
             self.root,
             app,
             surface,
+            self.live_mount.as_mut(),
         );
         if enabled
             && matches!(event,
@@ -115,7 +116,10 @@ impl HostedSurface {
         {
             if !detached && matches!(event, InputEvent::KeyDown { repeat: false, .. }) {
                 if self.inspector.tools.is_open() {
-                    let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
+                    let mut mounts: Vec<_> =
+                        mount_group(app.frame_mount_group(surface), self.live_mount.as_mut())
+                            .0
+                            .collect();
                     self.inspector
                         .tools
                         .close(&mut self.tree, &mut self.store, &mut mounts)?;
@@ -126,6 +130,7 @@ impl HostedSurface {
                         self.root,
                         app,
                         surface,
+                        self.live_mount.as_mut(),
                     )?;
                 } else {
                     self.inspector
@@ -137,7 +142,7 @@ impl HostedSurface {
         // DevTools owns the matched release even if F12 closed the panel between press and release.
         let mut mounts = Vec::new();
         if self.inspector.tools.is_open() {
-            mounts.extend(app.frame_mount_group(surface).0);
+            mounts.extend(mount_group(app.frame_mount_group(surface), self.live_mount.as_mut()).0);
         }
         let consumed = self.inspector.tools.pick_input_for_device(
             &mut self.tree,
@@ -159,8 +164,14 @@ impl HostedSurface {
         response: &InputResponse,
         actions: &mut Vec<PublishedAction>,
     ) -> Result<(), HostError> {
-        self.inspector
-            .detach_if_foreign(&mut self.tree, &mut self.store, self.root, app, surface);
+        self.inspector.detach_if_foreign(
+            &mut self.tree,
+            &mut self.store,
+            self.root,
+            app,
+            surface,
+            self.live_mount.as_mut(),
+        );
         let origin = self.surface_origin();
         let Some(tap) = self.inspector.tools.event_tap() else {
             return Ok(());
@@ -171,7 +182,10 @@ impl HostedSurface {
         if actions.is_empty() {
             return Ok(());
         }
-        let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
+        let mut mounts: Vec<_> =
+            mount_group(app.frame_mount_group(surface), self.live_mount.as_mut())
+                .0
+                .collect();
         let mut result = Ok(());
         let mut resets = Vec::new();
         actions.retain(|item| {
@@ -233,6 +247,7 @@ impl HostedSurface {
             self.root,
             app,
             surface,
+            self.live_mount.as_mut(),
         );
         result.and(cleanup)
     }
@@ -304,6 +319,7 @@ impl HostInspector {
         root: NodeId,
         app: &mut impl HostApp,
         surface: SurfaceId,
+        live_mount: Option<&mut LiveMount>,
     ) -> bool {
         let Some(owner) = self.owner.as_ref() else {
             return false;
@@ -314,7 +330,9 @@ impl HostInspector {
             if tree.occupant_id(root) == Some(owner.root) {
                 return false;
             }
-            let mut mounts: Vec<_> = app.frame_mount_group(surface).0.collect();
+            let mut mounts: Vec<_> = mount_group(app.frame_mount_group(surface), live_mount)
+                .0
+                .collect();
             if self.tools.close(tree, store, &mut mounts).is_ok() {
                 self.clear();
                 return true;
@@ -369,10 +387,16 @@ impl HostInspector {
         root: NodeId,
         app: &mut impl HostApp,
         surface: SurfaceId,
+        live_mount: Option<&mut LiveMount>,
     ) -> Result<(), HostError> {
         if self.bundle.needs_sync() {
-            self.bundle
-                .sync(tree, store, root, app.frame_mount_group(surface).1, None)?;
+            self.bundle.sync(
+                tree,
+                store,
+                root,
+                mount_group(app.frame_mount_group(surface), live_mount).1,
+                None,
+            )?;
         }
         Ok(())
     }
@@ -510,6 +534,7 @@ impl HostInspector {
         root: fret_core::NodeId,
         app: &mut impl HostApp,
         surface: SurfaceId,
+        live_mount: Option<&mut LiveMount>,
     ) -> Result<(), HostError> {
         frame.tree.flush_observer_invalidations();
         let selected = if self.tools.view() == Some(DevToolsView::Style) && !self.tools.is_picking()
@@ -518,7 +543,7 @@ impl HostInspector {
         } else {
             None
         };
-        let (mounts, bundles) = app.frame_mount_group(surface);
+        let (mounts, bundles) = mount_group(app.frame_mount_group(surface), live_mount);
         self.bundle
             .sync(frame.tree, frame.store, root, bundles, selected)?;
         let mounts = &mut mounts.collect::<Vec<_>>();

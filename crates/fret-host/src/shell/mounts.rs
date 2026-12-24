@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use fret_base::{BaseRuntime, WriteOutcome};
-use fret_core::{FrameStage, NodeId, UiAction, UiTree, text::TextLayoutCache};
+use fret_core::{FrameStage, UiAction, UiTree, text::TextLayoutCache};
 use fret_data::{
     DataStore, HostBindableMount, UiValue,
     frame::{FrameEnvironment, PublishedBatch, SurfaceFrameInput},
@@ -162,7 +162,7 @@ impl HostedSurface {
             FrameStage::InputArbitration => runtime.use_host_input_preparation(),
             _ => runtime.use_host_publication(publish_actions),
         }
-        let result = flush_surface_mounts(app, surface, &mut runtime, root, live_mount);
+        let result = flush_surface_mounts(app, surface, &mut runtime, live_mount);
         let committed = runtime.has_flushed();
         if committed {
             runtime.refresh_input_state();
@@ -285,27 +285,22 @@ pub(super) fn flush_surface_mounts(
     app: &mut impl HostApp,
     surface: SurfaceId,
     runtime: &mut super::UiSurfaceRuntime<'_>,
-    root: NodeId,
-    live_mount: Option<&mut LiveMount>,
+    mut live_mount: Option<&mut LiveMount>,
 ) -> Result<(), fret_data::BlueprintError> {
-    if let Some(mount) = live_mount {
-        mount.poll_reload(runtime, root);
-        let (blueprint, bundle) = mount.mounts_mut();
-        let (mounts, bundles) = app.frame_mount_group(surface);
-        runtime.flush_with_bundles(
-            mounts.chain(blueprint),
-            bundles.chain(bundle),
-            |_, _, _, _| {},
-        )?;
-        if let (Some(source), _) = mount.mounts_mut() {
-            app.after_source_flush(surface, runtime, source)?;
-        }
-        return Ok(());
+    match live_mount.as_deref_mut() {
+        Some(mount) => app.flush_live_mounts(surface, runtime, mount)?,
+        None => app.flush_surface_mounts(surface, runtime)?,
     }
-    app.flush_surface_mounts(surface, runtime)?;
     if !runtime.has_flushed() && !runtime.has_checked_feedback() {
-        let (mounts, bundles) = app.frame_mount_group(surface);
-        runtime.flush_with_bundles(mounts, bundles, |_, _, _, _| {})?;
+        let group = app.frame_mount_group(surface);
+        if let Some(mount) = live_mount.as_deref_mut() {
+            mount.flush_with_mount_deltas(runtime, group, |_, _, _, _| {})?;
+        } else {
+            runtime.flush_with_bundles(group.0, group.1, |_, _, _, _| {})?;
+        }
+    }
+    if let Some(source) = live_mount.and_then(|mount| mount.mounts_mut().0) {
+        app.after_source_flush(surface, runtime, source)?;
     }
     Ok(())
 }
