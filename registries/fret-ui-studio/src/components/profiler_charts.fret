@@ -262,7 +262,7 @@ export component ProfilerFlameGraph(
                         overflow: .clip,
                         align_x: .center,
                         align_y: .center,
-                        bg: bar.selected ? $StudioTokens.accent.primary : bar.row % 2 == 0 ? $StudioTokens.accent.subtle : $StudioTokens.surface.section,
+                        bg: bar.selected ? $StudioTokens.accent.primary : bar.row % 2 == 0 ? $StudioTokens.surface.input : $StudioTokens.surface.section,
                         border_end_width: 1px,
                         border_end_color: $StudioTokens.surface.input,
                         selected: bar.selected,

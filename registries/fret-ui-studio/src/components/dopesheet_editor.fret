@@ -143,7 +143,7 @@ export component DopesheetEditor(
     mode: DopesheetViewMode = .DopeSheet,
     tracks: List<DopesheetTrackRow> = [],
     track_width: Length = 190dp,
-    ruler_height: Length = 28dp,
+    ruler_height: Length = max(28dp, $StudioTokens.font.size_md * 1.4 + 2dp),
     sheet_height: Length = 100%,
     scroll_y: Length = 0dp,
     selection_count: Int = 0,

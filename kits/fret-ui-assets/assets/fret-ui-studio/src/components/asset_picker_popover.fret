@@ -11,6 +11,7 @@ import { StudioInputSkin } from "./scrub_number.fret"
 
 export(package) skin StudioPopupSkin {
     box_shadow: { offset_y: 6dp, blur: 16dp, color: $StudioTokens.shadow.overlay }
+    when .high_contrast { box_shadow: null }
     bg: $StudioTokens.surface.overlay
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
@@ -54,6 +55,7 @@ skin AssetPickerOptionSkin {
 
 export component AssetPickerRow(
     row_key: RowKey = 0u64,
+    metadata: String = "",
     label: String = t("fret-ui-studio-asset"),
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
@@ -76,6 +78,7 @@ export component AssetPickerRow(
                 emit self::choose(row_key)
             }
         }
+        slot thumbnail
         text(
             label,
             w: 1fr,
@@ -83,6 +86,16 @@ export component AssetPickerRow(
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             selectable: false,
         ) as export part label: Skin<Paint, Typography>
+        if metadata != "" {
+            text(
+                metadata,
+                w: clamp(0dp, .fit, 35%),
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
+                font_size: $StudioTokens.font.size_sm,
+                selectable: false,
+            )
+        }
     }
 }
 

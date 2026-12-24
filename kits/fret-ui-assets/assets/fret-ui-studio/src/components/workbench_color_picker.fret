@@ -1,4 +1,6 @@
 @fret(1)
+import { ColorChip } from "./color_picker_popover.fret"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import {
@@ -73,18 +75,7 @@ export component WorkbenchColorPicker(
         on recent_swatch(color) => emit self::choose(color)
         fill trigger {
             slot trigger {
-                frame(
-                    w: 24dp,
-                    h: 14dp,
-                    bg: color ?? $StudioTokens.accent.primary,
-                    radius: $StudioTokens.radius.xs,
-                    border: {
-                        width: $StudioTokens.border.control_width,
-                        color: $StudioTokens.border.control,
-                    },
-                    hit: .none,
-                    a11y: .decorative,
-                ) {}
+                ColorChip(color: color ?? $StudioTokens.accent.primary)
                 if mixed {
                     text(
                         t("fret-ui-studio-mixed-colors"),

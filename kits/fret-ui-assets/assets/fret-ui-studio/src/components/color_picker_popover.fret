@@ -306,6 +306,27 @@ fn alpha_checks(light: Color, dark: Color) -> Gradient {
     )
 }
 
+export(package) component ColorChip(color: Color) {
+    let dark = $StudioTokens.surface.input
+    let light = mix_color(dark, $StudioTokens.text.primary, 0.18)
+    stack(
+        w: 24dp,
+        h: 14dp,
+        radius: $StudioTokens.radius.xs,
+        overflow: .clip,
+        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.strong },
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        col(w: 1fr, h: 1fr) {
+            frame(w: 1fr, h: 1fr, bg: alpha_checks(light, dark)) {}
+            frame(w: 1fr, h: 1fr, bg: alpha_checks(dark, light)) {}
+        }
+        frame(w: 1fr, h: 1fr, bg: color, hit: .none, a11y: .decorative)
+            as export part swatch: Skin<Paint> {}
+    }
+}
+
 component AlphaRamp(color: Color) {
     let dark = $StudioTokens.surface.input
     let light = mix_color(dark, $StudioTokens.text.primary, 0.18)

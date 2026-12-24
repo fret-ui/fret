@@ -867,7 +867,7 @@ fn studio_palette_launcher_focus_and_result_highlight_paint_independently() {
     );
     assert_eq!(
         ui.tree.style(option).unwrap().background,
-        palette("$accent.subtle")
+        palette("$surface.hover")
     );
 }
 
@@ -902,7 +902,14 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
                 "{theme}: {range:?} over {surface:?}"
             );
         }
-        assert_eq!(bar.height, 2.0);
+        if theme == "high-contrast" {
+            assert_eq!(bar.height, 2.0);
+            assert_eq!(ui.tree.style(fill).unwrap().opacity, 1.0);
+        } else {
+            assert_eq!(bar.height, track.height);
+            let opacity = ui.tree.style(fill).unwrap().opacity;
+            assert!(opacity > 0.0 && opacity < 0.1);
+        }
         assert!((bar.width - track.width * 0.5).abs() <= 1.0);
         assert_eq!(bar.y + bar.height, track.y + track.height);
         for name in ["Visible", "Mixed visibility"] {

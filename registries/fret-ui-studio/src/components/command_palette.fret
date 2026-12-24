@@ -5,9 +5,9 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_area.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, stream_height } from "../themes/density.fret"
 
-import { IconButton, StudioButtonSkin, StudioOptionSkin } from "./icon_button.fret"
+import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
 import { StudioPopupSkin } from "./asset_picker_popover.fret"
 
@@ -29,15 +29,15 @@ export struct CommandGroupSection {
 }
 
 skin CommandOptionSkin {
-    ...StudioOptionSkin
+    ...StudioSelectionSkin
     gap: $StudioTokens.space.sm
     cursor: .default
-    when .selected && !.disabled {
-        box_shadow: {
-            inset: true,
-            spread: $StudioTokens.focus.width,
-            color: $StudioTokens.focus.color,
-        }
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when (.active || .selected) && !.disabled {
+        bg: $StudioTokens.surface.hover
+        color: $StudioTokens.text.primary
+        when .high_contrast { border_color: $StudioTokens.border.strong }
     }
     when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
@@ -144,9 +144,13 @@ export component CommandOption(command: CommandItem? = null, ...root: Props<Layo
         ) as export part option_label: Skin<Paint, Typography> @visual_from(&option, .disabled) {
             when .disabled { color: $StudioTokens.text.disabled }
         }
-        if command == null || command?.shortcut != null {
+        if command == null || (command?.shortcut ?? "") != "" {
             text(
                 command?.shortcut ?? "",
+                pad_x: $StudioTokens.space.sm,
+                radius: $StudioTokens.radius.sm,
+                bg: $StudioTokens.surface.control,
+                font_size: $StudioTokens.font.size_sm,
                 direction: .ltr,
                 font_family: $StudioTokens.font.mono,
                 font_numeric: .tabular,
@@ -196,7 +200,7 @@ component StudioCommandResults(
             if let window = candidate {
                 for command in @virtual(
                     window,
-                    extent: max($StudioDensityTokens.density.row, 1.05rem + 2px),
+                    extent: max(stream_height($env.pointer_coarse), 1.05rem + 2px),
                     capacity: 64,
                     overscan: 4,
                 ) {
@@ -295,14 +299,14 @@ export component CommandPalette(
             as export part content: Skin<Paint>
             @animation(
                 frames: command_palette_enter,
-                duration: $StudioTokens.motion.popup_duration,
+                duration: $StudioTokens.motion.popup_enter,
                 track: "studio.command_palette.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: command_palette_exit,
-                duration: $StudioTokens.motion.popup_duration,
+                duration: $StudioTokens.motion.popup_exit,
                 track: "studio.command_palette.exit",
                 curve: .ease_out,
                 phase: .exit,

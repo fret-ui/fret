@@ -3,7 +3,7 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, stream_height } from "../themes/density.fret"
 
 import { StudioCanvas } from "./canvas_editors.fret"
 
@@ -71,6 +71,7 @@ component DevToolsElementSelect(
             node.label,
             w: 1fr,
             font_family: $StudioTokens.font.mono,
+            font_numeric: .tabular,
             truncate: true,
             color: disabled ? $StudioTokens.text.disabled : node.selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
             selectable: false,
@@ -214,6 +215,7 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                         label,
                         w: 1fr,
                         font_family: $StudioTokens.font.mono,
+                        font_numeric: .tabular,
                         truncate: true,
                         color: selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
                         selectable: false,
@@ -509,7 +511,7 @@ export component DevTools(
                         if let window = elements_adapter {
                             for node in @virtual(
                                 window,
-                                extent: max($StudioDensityTokens.density.row, 1.4rem),
+                                extent: max(stream_height($env.pointer_coarse), 1.4rem),
                                 capacity: 128,
                                 overscan: 4,
                             ) {
@@ -609,7 +611,7 @@ export component DevTools(
                         if let window = store_paths_adapter {
                             for path in @virtual(
                                 window,
-                                extent: max($StudioDensityTokens.density.row, 1.4rem),
+                                extent: max(stream_height($env.pointer_coarse), 1.4rem),
                                 capacity: 128,
                                 overscan: 4,
                             ) {
@@ -639,6 +641,8 @@ export component DevTools(
                                     "fret-ui-studio-proposed-value",
                                 ),
                                 font_family: $StudioTokens.font.mono,
+                                font_numeric: .tabular,
+                                direction: .ltr,
                             ) {
                                 on submit => {
                                     if editable {

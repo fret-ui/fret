@@ -73,6 +73,7 @@ skin WorkspaceTitleSkin {
 
 skin WorkspaceKickerSkin {
     font_family: $studio::StudioTokens.font.mono
+    font_numeric: .tabular
     font_size: $studio::StudioTokens.font.size_sm
     line_height: 1.6363636x
     color: $studio::StudioTokens.text.secondary
@@ -109,16 +110,16 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
     state studio_tab: RowKey? = 1u64
     state studio_selected_asset: RowKey? = 4u64
     state inspector_section_open: Bool = true
-    state inspector_label_fraction: Number = 0.29
+    state inspector_label_fraction: Number = 0.38
     col &studio_gallery(
         key: "studio_gallery",
         w: 100%,
-        h: 100vh,
+        h: 1fr,
         gap: $studio::StudioTokens.space.sm,
         bg: $studio::StudioTokens.surface.base,
         color: $studio::StudioTokens.text.primary,
         text_style: $studio::StudioTokens.font.body,
-    ) as export part workspace: Skin<Paint, Typography> {
+    ) @theme(apply: studio::compact) as export part workspace: Skin<Paint, Typography> {
         row &masthead(
             w: 100%,
             h: clamp(44dp, .fit, .unbounded),
@@ -202,7 +203,8 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     assets: assets,
                     tile_width: tile_width,
                     tile_height: tile_height,
-                    view_height: 132dp,
+                    h: 1fr,
+                    view_height: 1fr,
                     selection <=> studio_selected_asset,
                 ) as part asset_browser = asset_browser {
                     on select(key) => {
@@ -216,6 +218,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                                 asset_key: asset.id,
                                 label: asset.label,
                                 kind_label: asset.kind_label,
+                                truncate_caption: true,
                                 w: tile_width,
                                 h: tile_height,
                                 selected: studio_selected_asset == asset.id,
@@ -236,7 +239,8 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     studio::SplitPanel &label_split(
                         key: "label_split",
                         value <=> inspector_label_fraction,
-                        reset_ratio: 0.29,
+                        reset_ratio: 0.38,
+                        quiet_handle: true,
                         min_first: 80.0,
                         min_second: 160.0,
                         handle_hit_slop: 2.5px,
@@ -373,7 +377,8 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
             label: "Diagnostics",
             count: log_count ?? "003",
             rows: log_entries ?? [],
-            view_height: 72dp,
+            compact: true,
+            view_height: max(24dp, 1.4rem) * 3,
             filters: false,
         ) as part console = console {
             on clear => emit fret_ui_studio_console_clear()

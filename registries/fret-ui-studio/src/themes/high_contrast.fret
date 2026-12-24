@@ -14,7 +14,7 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
         panel = #111114
         section = #18181D
         control = #1F1F26
-        hover = #2A2A34
+        hover = #2A2A2E
         pressed = #14141A
         overlay = #141418
         selected_secondary = #16333D
@@ -41,10 +41,10 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
         disabled_opacity = 1.0
     }
     border {
-        hairline = #52525E
-        subtle = #747484
-        separator = #767686
-        default = #828294
+        hairline = #9696A0
+        subtle = #A0A0AA
+        separator = #A8A8BA
+        default = #B4B4C0
         control = #A8A8BA
         field_edge = #A8A8BA
         quiet_edge = #A8A8BA
@@ -55,6 +55,13 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
     focus {
         width = 3px
     }
+    motion {
+        popup_enter = 0ms
+        popup_exit = 0ms
+        hover_duration = 0ms
+        popup_duration = 0ms
+        tooltip_close_delay = 0ms
+    }
     scrollbar {
         track = #08080A
     }
@@ -62,10 +69,10 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
         highlight = #FFFFFF29
     }
     elevation {
-        control = "0 1 2 #00000000"
-        menu = "0 4 12 #00000000"
-        popover = "0 6 16 #00000000"
-        dialog = "0 12 28 #00000000"
+        control = "0 0 0 #00000000"
+        menu = "0 0 0 #00000000"
+        popover = "0 0 0 #00000000"
+        dialog = "0 0 0 #00000000"
     }
     picker {
         marker_dark = #111214

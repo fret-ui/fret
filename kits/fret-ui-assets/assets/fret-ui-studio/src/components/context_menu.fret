@@ -623,6 +623,7 @@ skin StudioMenuViewportSkin {
     ...StudioPopupSkin
     ...StudioScrollViewportSkin
     box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+    when .high_contrast { box_shadow: null }
 }
 
 export component ContextMenu(

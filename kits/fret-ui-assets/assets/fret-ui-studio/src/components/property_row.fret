@@ -1,4 +1,6 @@
 @fret(1)
+import { ColorChip } from "./color_picker_popover.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
@@ -11,7 +13,7 @@ export enum KeyframeState { None, Keyed, Animated, Driven }
 
 export(package) context studio_aligned_labels: Bool = false
 
-export(package) context studio_label_ratio: Ratio = 0.34
+export(package) context studio_label_ratio: Ratio = 0.38
 
 export(package) skin InspectorSurfaceSkin {
     bg: $StudioTokens.surface.panel
@@ -36,7 +38,7 @@ fn keyframe_ink(keyframe_state: KeyframeState) -> Color {
 
 export component PropertyGroup(
     label: String,
-    label_ratio: Ratio = 0.34,
+    label_ratio: Ratio = 0.38,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     col(
@@ -154,7 +156,7 @@ export component PropertyRow(
     consume studio_aligned_labels as aligned
     consume studio_label_ratio as ratio
 
-    let standalone_label_width: Size = clamp(72dp, 34%, 220dp)
+    let standalone_label_width: Size = clamp(72dp, 38%, 220dp)
     let show_reset = overridden && can_reset
     let keyed = keyframe_state != .None
     let action_extent = studio_target($env.pointer_coarse, $StudioDensityTokens.density.row) + $StudioTokens.space.sm
@@ -379,18 +381,7 @@ export component ColorField(
         a11y_description: reason,
     ) as export part picker: Skin<Paint> {
         on press => emit self::activate()
-        frame(
-            w: 24dp,
-            h: 14dp,
-            bg: swatch,
-            radius: $StudioTokens.radius.xs,
-            border: {
-                width: $StudioTokens.border.control_width,
-                color: $StudioTokens.border.control,
-            },
-            a11y: .decorative,
-            hit: .none,
-        ) as export part swatch: Skin<Paint> {}
+        ColorChip(color: swatch) as export part swatch = swatch: Skin<Paint>
         text(
             caption,
             w: 1fr,
@@ -401,7 +392,12 @@ export component ColorField(
         if hdr {
             text(
                 t("fret-ui-studio-hdr"),
-                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
+                font_size: $StudioTokens.font.size_sm,
+                font_weight: 600,
+                pad_x: $StudioTokens.space.sm,
+                radius: $StudioTokens.radius.xs,
+                bg: $StudioTokens.status.warning_tint,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.status.warning,
                 selectable: false,
             )
         }

@@ -44,7 +44,8 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
         a11y_label: label,
         color: checked ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
     ) as part trigger {
-        when .hover { bg: $StudioTokens.surface.hover }
+        when .hover && !checked { bg: $StudioTokens.surface.hover }
+        when checked { bg: $StudioTokens.accent.subtle }
         when .pressed { bg: $StudioTokens.surface.pressed }
         when .focus_visible {
             outline: {

@@ -3,7 +3,7 @@ import { NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { stream_height } from "../themes/density.fret"
 
 export enum LogSeverity { Info, Warning, Error, Success }
 
@@ -65,13 +65,19 @@ export component LogRow(
     single_line: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    let meta_width = max(58dp, 3.625rem)
+    let meta_width = max(64dp, 4rem)
+    let tint = match entry.level {
+        .Info => $StudioTokens.status.info_tint,
+        .Warning => $StudioTokens.status.warning_tint,
+        .Error => $StudioTokens.status.danger_tint,
+        .Success => $StudioTokens.status.success_tint,
+    }
     col(w: 1fr, pad_x: $StudioTokens.space.sm, ...root) as export part entry: Skin<Paint> {
         flow(w: 1fr, dir: .row, wrap: !single_line, align_y: .start, gap: $StudioTokens.space.md)
             @container(axis: .inline) {
             row(
                 w: clamp(0dp, max(64dp, 6.25rem), 100%),
-                h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                h: clamp(max(stream_height($env.pointer_coarse), 1.4rem), .fit, .unbounded),
                 align_y: .center,
             ) {
                 when single_line && container.w < 20rem { display: .none }
@@ -87,7 +93,7 @@ export component LogRow(
             }
             row(
                 w: clamp(0dp, meta_width, 100%),
-                h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                h: clamp(max(stream_height($env.pointer_coarse), 1.4rem), .fit, .unbounded),
                 align_y: .center,
             ) {
                 when single_line && container.w < 12rem { display: .none }
@@ -108,6 +114,13 @@ export component LogRow(
                     },
                     w: 1fr,
                     color: level_ink(entry.level),
+                    bg: tint,
+                    pad_y: 2px,
+                    radius: $StudioTokens.radius.sm,
+                    corner_smoothing: $StudioTokens.radius.smoothing,
+                    text_align: .center,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_weight: 600,
                     overflow_wrap: .anywhere,
                     truncate: single_line,
                     selectable: false,
@@ -117,7 +130,7 @@ export component LogRow(
                 when container.w < 6rem { w: 100% }
                 flow(
                     w: 100%,
-                    h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                    h: clamp(max(stream_height($env.pointer_coarse), 1.4rem), .fit, .unbounded),
                     dir: .row,
                     wrap: !single_line,
                     align_y: .center,

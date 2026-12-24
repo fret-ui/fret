@@ -25,7 +25,7 @@ export(package) component LogFilter(
         value <=>? checked,
     ) as part trigger {
         on change => emit self::change()
-        when .checked && !.disabled { border_color: $StudioTokens.accent.text }
+        when .checked && !.disabled { border_color: $StudioTokens.border.strong }
         text(label, color: $StudioTokens.text.primary, selectable: false) {
             when .disabled { color: $StudioTokens.text.disabled }
         }

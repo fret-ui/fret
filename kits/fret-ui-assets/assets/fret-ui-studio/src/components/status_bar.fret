@@ -24,7 +24,7 @@ skin StatusBarSkin(tone: StatusTone = .Neutral) {
     pad_end: $StudioTokens.space.md
     bg: $StudioTokens.surface.frame
     border_top_width: $StudioTokens.border.divider_width
-    border_color: $StudioTokens.border.hairline
+    border_color: $StudioTokens.border.separator
     color: status_ink(tone)
     text_style: $StudioTokens.font.body
     font_size: $StudioTokens.font.size_sm
@@ -58,7 +58,8 @@ export component StatusBar(
                 t("fret-ui-studio-frame", args: { label: f"{frame ?? 0.0:.0}" }),
                 font_numeric: .tabular,
                 direction: .ltr,
-                color: status_ink(tone),
+                color: $StudioTokens.text.secondary,
+                truncate: true,
                 selectable: true,
             ) as export part frame: Skin<Paint, Typography>
         }
@@ -67,7 +68,8 @@ export component StatusBar(
                 t("fret-ui-studio-fps", args: { label: f"{fps ?? 0.0:.1}" }),
                 font_numeric: .tabular,
                 direction: .ltr,
-                color: status_ink(tone),
+                color: $StudioTokens.text.secondary,
+                truncate: true,
                 selectable: true,
             ) as export part fps: Skin<Paint, Typography>
         }
@@ -76,7 +78,8 @@ export component StatusBar(
                 metric,
                 font_numeric: .tabular,
                 direction: .ltr,
-                color: status_ink(tone),
+                color: $StudioTokens.text.secondary,
+                truncate: true,
                 selectable: true,
             ) as export part metric: Skin<Paint, Typography>
         }

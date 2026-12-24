@@ -1,4 +1,6 @@
 @fret(1)
+import { ColorChip } from "./components/color_picker_popover.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens, studio_dark } from "./themes/dark.fret"
@@ -9,7 +11,13 @@ import { slate_dark } from "./themes/slate_dark.fret"
 
 import { studio_high_contrast } from "./themes/high_contrast.fret"
 
-import { compact, studio_standard, studio_comfortable, touch } from "./themes/density.fret"
+import {
+    StudioDensityTokens,
+    compact,
+    studio_standard,
+    studio_comfortable,
+    touch,
+} from "./themes/density.fret"
 
 import { AssetGrid, AssetItem } from "./components/asset_grid.fret"
 
@@ -229,14 +237,7 @@ export component GalleryTint() {
         on saved_swatch(color) => set tint = color
         on recent_swatch(color) => set tint = color
         fill trigger {
-            frame(
-                w: 24dp,
-                h: 14dp,
-                bg: live_tint ?? tint,
-                radius: $StudioTokens.radius.xs,
-                hit: .none,
-                a11y: .decorative,
-            ) {}
+            ColorChip(color: live_tint ?? tint)
             text(t("fret-ui-studio-gallery-edit-tint"), truncate: true, selectable: false)
         }
     }
@@ -504,7 +505,7 @@ export component Gallery(
                                 }
                             }
                         }
-                        AssetGrid(assets: scene_assets)
+                        AssetGrid(assets: scene_assets, truncate_caption: true)
                     }
                 }
             }
@@ -512,7 +513,8 @@ export component Gallery(
         LogConsole(
             rows: [{ id: 1u64, time: "12:03:11", level: .Success, message: "Scene loaded" }],
             filters: false,
-            view_height: 34dp,
+            compact: true,
+            view_height: max($StudioDensityTokens.density.row, 1.4rem),
         )
         StatusBar(
             label: t("fret-ui-studio-gallery-observatory"),

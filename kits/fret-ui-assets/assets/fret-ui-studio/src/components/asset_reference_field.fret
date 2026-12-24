@@ -11,7 +11,7 @@ export enum ReferenceFieldStatus { Empty, Assigned, Missing, Incompatible, Pendi
 
 export enum ReferenceDragState { Idle, Accepting, Rejecting }
 
-skin ReferenceSurface(invalid: Bool, accepting: Bool, compact: Bool) {
+skin ReferenceSurface(empty: Bool, invalid: Bool, accepting: Bool, compact: Bool) {
     w: 1fr
     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
     pad: $StudioTokens.space.xs
@@ -19,8 +19,13 @@ skin ReferenceSurface(invalid: Bool, accepting: Bool, compact: Bool) {
     align_y: .center
     ...StudioPaneTypography
     bg: $StudioTokens.surface.input
-    radius: $StudioTokens.radius.sm
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when empty { border_style: .dashed }
+    border: {
+        width: $StudioTokens.border.control_width,
+        color: mix_color($StudioTokens.border.strong, $StudioTokens.text.muted, 0.5),
+    }
     when compact {
         pad: 0px
         gap: 0px
@@ -118,7 +123,12 @@ export component AssetReferenceField(
     let ink = disabled || (current == .Empty && !compact) || mixed ? $StudioTokens.text.secondary : $StudioTokens.text.primary
     grid(
         cols: [1fr, .fit],
-        skin: ReferenceSurface(invalid: invalid, accepting: accepting, compact: compact),
+        skin: ReferenceSurface(
+            empty: !mixed && current == .Empty && drag_state == .Idle,
+            invalid: invalid,
+            accepting: accepting,
+            compact: compact,
+        ),
         ...root,
     ) @container(axis: .inline) as export part surface: Skin<Paint> {
         ReferencePicker(
@@ -194,6 +204,7 @@ export component AssetReferenceField(
         if diagnostic {
             text(
                 detail,
+                direction: .ltr,
                 grid_col: 1,
                 grid_row: 3,
                 col_span: 2,

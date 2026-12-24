@@ -138,11 +138,11 @@ export component Fixture() {
         .try_into()
         .unwrap();
     let inspector_header = ui.tree.parent(inspector_toggle).unwrap();
-    assert_eq!(ui.tree.bounds(inspector_header).unwrap().height, 26.0);
+    assert_eq!(ui.tree.bounds(inspector_header).unwrap().height, 29.0);
     assert_eq!(ui.tree.bounds(keyed(&ui, "outer")).unwrap().height, 34.0);
     assert_eq!(ui.tree.bounds(keyed(&ui, "menu_bar")).unwrap().height, 28.0);
     // Tool targets have a 32dp minimum even when adjacent chrome is 28dp.
-    for (parent, height) in [("tools", 32.0), ("status", 22.0)] {
+    for (parent, height) in [("tools", 32.0), ("status", 24.0)] {
         let [component] = ui.tree.children(keyed(&ui, parent)) else {
             panic!("expected one component in {parent}");
         };
@@ -153,9 +153,9 @@ export component Fixture() {
         );
     }
     for (key, [row, input, section, chrome, status]) in [
-        ("default_density", [24.0, 22.0, 26.0, 28.0, 22.0]),
-        ("compact", [20.0, 20.0, 24.0, 26.0, 20.0]),
-        ("comfortable", [28.0, 26.0, 30.0, 32.0, 24.0]),
+        ("default_density", [28.0, 28.0, 28.0, 28.0, 24.0]),
+        ("compact", [24.0, 24.0, 24.0, 24.0, 20.0]),
+        ("comfortable", [32.0, 32.0, 32.0, 32.0, 24.0]),
     ] {
         let parent = keyed(&ui, key);
         for (part, expected) in [
@@ -169,7 +169,7 @@ export component Fixture() {
         }
     }
     let frame = ui.tree.style(keyed(&ui, "menu_bar")).unwrap().background;
-    assert_eq!(frame, Color::from_hex("#161619").unwrap());
+    assert_eq!(frame, Color::from_hex("#141416").unwrap());
     let outer = ui.tree.style(keyed(&ui, "outer")).unwrap().background;
     assert_eq!(outer, Color::from_hex("#CCCCCC").unwrap());
     assert_ne!(frame, outer);

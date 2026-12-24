@@ -47,12 +47,13 @@ export component WorkbenchTitlebar(
         pad_end: safe_trailing,
         align_y: .center,
         bg: $StudioTokens.surface.frame,
+        box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.border.subtle },
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
         ...root,
     ) as export part titlebar: Skin<Paint> @container(axis: .inline) {
         if len(menus) > 0 {
-            MenuBar(menus: menus, w: .fit, h: 1fr, wrap: false) {
+            MenuBar(menus: menus, w: .fit, h: 1fr, wrap: false, border_bottom_width: 0px) {
                 on select(key) => emit self::command(key)
                 on check(request) => emit self::check(request)
             }

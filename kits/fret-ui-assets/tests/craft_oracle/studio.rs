@@ -2321,3 +2321,229 @@ export component Scene() {{
         }
     }
 }
+
+#[test]
+fn studio_graphite_edges_are_opaque_and_separated_from_their_surfaces() {
+    let tokens = [
+        ("surface.viewport", "#0E0E10"),
+        ("surface.frame", "#141416"),
+        ("surface.panel", "#18181B"),
+        ("surface.raised", "#1E1E22"),
+        ("surface.input", "#1E1E22"),
+        ("surface.section", "#27272A"),
+        ("surface.control", "#27272A"),
+        ("surface.hover", "#2E2E32"),
+        ("surface.pressed", "#38383D"),
+        ("border.hairline", "#27272A"),
+        ("border.subtle", "#2F2F34"),
+        ("border.separator", "#323238"),
+        ("border.control", "#3F3F46"),
+        ("border.strong", "#52525B"),
+        ("text.primary", "#FAFAFA"),
+    ];
+    let mut probes = String::new();
+    for (key, _) in tokens {
+        probes.push_str(&format!(
+            "frame(key: \"{key}\", size: 1dp, bg: $StudioTokens.{key})\n"
+        ));
+    }
+    for palette in STUDIO_PALETTES {
+        let source = format!(
+            r#"@fret(1)
+import {{ StudioTokens, {palette} }} from "@fret_ui/studio"
+export component Scene() {{
+    col(w: 100%, h: 100%) @theme(apply: {palette}) {{
+        {probes}
+    }}
+}}"#
+        );
+        let ui = SceneBuilder::new(&source, [64, 64]).mount();
+        let color = |key: &str| ui.tree.style(keyed(&ui, key)).unwrap().background;
+        for (key, expected) in tokens {
+            assert_eq!(color(key).a, 1.0, "{palette} {key}");
+            if palette == "studio_dark" {
+                assert_eq!(
+                    color(key),
+                    fret_render::Color::from_hex(expected).unwrap(),
+                    "{key}"
+                );
+            }
+        }
+        let hc = palette == "studio_high_contrast";
+        for (edge, surface) in [
+            ("hairline", "frame"),
+            ("subtle", "panel"),
+            ("separator", "panel"),
+            ("control", "input"),
+            ("strong", "control"),
+        ] {
+            let ratio = craft_harness::color_contrast(
+                color(&format!("border.{edge}")),
+                color(&format!("surface.{surface}")),
+            );
+            assert!(
+                ratio >= if hc { 3. } else { 1.12 },
+                "{palette} {edge} {ratio}"
+            );
+        }
+        assert!(
+            craft_harness::color_contrast(color("text.primary"), color("surface.pressed")) >= 7.
+        );
+    }
+}
+
+#[test]
+fn studio_command_and_range_paint_distinguish_contrast_modes() {
+    let source = r#"@fret(1)
+import { CommandPalette, ScrubNumber, StudioTokens, PALETTE } from "@fret_ui/studio"
+export component Scene() {
+    state open: Bool = false
+    col(w: 100%, h: 100%, pad: 12dp, gap: 4dp, bg: $StudioTokens.surface.panel) @theme(apply: PALETTE) {
+        ScrubNumber(label: "EV", value: 0.5, min: 0.0, max: 1.0)
+        CommandPalette(open <=> open, commands: [{ id: 1u64, label: "Reframe", shortcut: "Ctrl+F" }, { id: 2u64, label: "Reset", shortcut: "" }])
+        frame(key: "hover", size: 1dp, bg: $StudioTokens.surface.hover)
+        frame(key: "strong", size: 1dp, bg: $StudioTokens.border.strong)
+    }
+}"#;
+    for palette in STUDIO_PALETTES {
+        let hc = palette == "studio_high_contrast";
+        let mut ui = SceneBuilder::new(&source.replace("PALETTE", palette), [520, 360]).mount();
+        let fill = package_fixtures::part(&ui, "fill");
+        let bar = required_bounds(&ui, fill);
+        let track = required_bounds(&ui, ui.tree.parent(fill).unwrap());
+        assert_eq!(bar.height, if hc { 2.0 } else { track.height });
+        assert!((bar.width - track.width / 2.).abs() <= 1.0);
+        ui.click(
+            &Finder::Label("Command palette").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        let option = only(
+            &ui,
+            Finder::Label("Reframe").and(Finder::Role(SemanticsRole::Option)),
+        );
+        let style = ui.tree.style(option).unwrap();
+        assert_eq!(
+            style.background,
+            ui.tree.style(keyed(&ui, "hover")).unwrap().background
+        );
+        assert!(
+            !style
+                .decoration
+                .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread > 0.))
+        );
+        if hc {
+            assert_eq!(
+                style.border_color,
+                ui.tree.style(keyed(&ui, "strong")).unwrap().background
+            );
+        } else {
+            assert_eq!(style.border_color.a, 0.);
+        }
+        assert_eq!(package_fixtures::parts(&ui, "shortcut").count(), 1);
+        capture_fixture(&mut ui, &format!("p71-command-{palette}.png"));
+    }
+}
+
+#[test]
+fn studio_workspace_fits_below_host_chrome_at_860px() {
+    let source = r#"@fret(1)
+import { Gallery } from "@fret_ui/stories/studio/workspace.fret"
+import { StudioTokens, PALETTE } from "@fret_ui/studio"
+export component Scene() {
+    col(w: 100vw, h: 100vh, bg: $StudioTokens.surface.frame) @theme(apply: PALETTE) {
+        frame(h: 40dp, w: 100%)
+        Gallery()
+    }
+}"#;
+    for palette in STUDIO_PALETTES {
+        let module = craft_harness::compile_scene(&source.replace("PALETTE", palette), palette);
+        for scale in [1., 2.] {
+            let mut store = DataStore::new();
+            let path = store.path("gallery.log");
+            let entries = ["Scene loaded", "Missing texture", "Preview ready"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, message)| {
+                    craft_harness::record([
+                        ("id", (i as u64 + 1).into()),
+                        ("time", UiValue::Str("10:01".into())),
+                        ("level", u64::from(i == 1).into()),
+                        ("level_label", UiValue::Str(if i == 1 { "Warn" } else { "Info" }.into())),
+                        ("message", UiValue::Str(message.into())),
+                        ("repeats", 1_i64.into()),
+                        ("detail", UiValue::Str("".into())),
+                    ])
+                });
+            assert!(store.set(path, UiValue::List(entries.collect())));
+            let mut ui = SceneBuilder::from_compiled(module.clone(), [1280, 860])
+                .font_scale(scale)
+                .store(store)
+                .mount();
+            capture_fixture(&mut ui, &format!("p71-workspace-{palette}-{scale}x.png"));
+            let handle = ui
+                .base
+                .state(ui.base.control(keyed(&ui, "label_split")).unwrap())
+                .unwrap()
+                .part(fret_base::PartId("handle"))
+                .unwrap();
+            let line = ui.tree.style(handle).unwrap();
+            assert_eq!(line.opacity, 0., "{palette}: idle label grip");
+            let status = required_bounds(&ui, package_fixtures::part(&ui, "status"));
+            let tile = required_bounds(&ui, required_text(&ui, "Optics"));
+            let last = required_bounds(&ui, required_text(&ui, "Preview ready"));
+            let first = required_bounds(&ui, required_text(&ui, "Scene loaded"));
+            let console = required_bounds(&ui, package_fixtures::part(&ui, "console"));
+            assert!(
+                last.y + last.height <= console.y + console.height + 0.5
+                    && console.y + console.height <= status.y + 0.5
+                    && (status.y + status.height - 860.).abs() <= 0.5,
+                "{last:?} {status:?}"
+            );
+            assert!(
+                tile.y + tile.height <= console.y && first.y >= console.y && last.y > first.y,
+                "{first:?} {last:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn studio_compact_diagnostics_toolbar_stays_on_one_line_at_double_scale() {
+    let source = r#"@fret(1)
+import { LogConsole, compact } from "@fret_ui/studio"
+export component Scene() {
+    LogConsole(label: "Diagnostics", w: 100vw, compact: true) @theme(apply: compact)
+}"#;
+    let ui = SceneBuilder::new(source, [1280, 240]).font_scale(2.).mount();
+    let search = required_bounds(&ui, package_fixtures::part(&ui, "search"));
+    let middle = search.y + search.height * 0.5;
+    for label in ["Diagnostics", "Info", "Warnings", "Errors", "Success", "Clear"] {
+        let rect = required_bounds(&ui, required_text(&ui, label));
+        assert!(
+            rect.x >= 0. && rect.x + rect.width <= 1280.5
+                && rect.y <= middle && rect.y + rect.height >= middle,
+            "{label}: {rect:?} {search:?}"
+        );
+    }
+}
+
+#[test]
+fn studio_stories_compile_without_diagnostics() {
+    let mut stories = 0;
+    for (uri, _) in fret_ui_assets::BuiltinAssetProvider::new().story_sources() {
+        if !uri.as_str().contains("/studio/") {
+            continue;
+        }
+        let project = package_fixtures::project(uri.as_str(), |_| None);
+        assert!(project.diagnostics.is_empty(), "{uri}: {:?}", project.diagnostics);
+        let program = package_fixtures::blueprint(&project)
+            .compile(package_fixtures::standard_tags())
+            .unwrap();
+        assert!(program.is_entry_template("Story"), "{uri}");
+        stories += 1;
+    }
+    // The seven published documents group the workbench components by workflow.
+    assert!(stories >= 7, "only {stories} Studio stories were compiled");
+}

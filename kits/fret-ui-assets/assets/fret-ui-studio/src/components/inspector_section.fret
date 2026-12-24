@@ -12,7 +12,6 @@ skin DisclosureSkin {
     gap: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section
     color: $StudioTokens.text.primary
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.surface.section }
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when .pressed && !.disabled {
@@ -51,7 +50,7 @@ export component InspectorSection(
         open <=>? expanded,
         default_open: default_expanded,
         atomic_change: is_provided(expanded),
-        reveal_duration: $env.prefers_reduced_motion ? 0ms : reveal_duration,
+        reveal_duration: $env.prefers_reduced_motion || $StudioTokens.high_contrast ? 0ms : reveal_duration,
     ) as export part section: Skin<Paint> {
         on open_change(open) => emit self::toggle(open)
         row(
@@ -59,11 +58,9 @@ export component InspectorSection(
             align_y: .center,
             pad_end: $StudioTokens.space.sm,
             bg: $StudioTokens.surface.section,
-        ) @visual_from(&trigger, .open) {
-            when !.open {
-                border_bottom_width: $StudioTokens.border.divider_width
-                border_color: $StudioTokens.border.default
-            }
+            border_bottom_width: $StudioTokens.border.divider_width,
+            border_color: $StudioTokens.border.default,
+        ) {
             row &trigger(
                 w: 1fr,
                 align_y: .center,

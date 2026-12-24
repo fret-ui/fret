@@ -3,7 +3,7 @@ import { StudioTokens } from "../themes/dark.fret"
 
 export enum SplitOrientation { Horizontal, Vertical }
 
-skin SplitHandleSkin(vertical: Bool = false) {
+skin SplitHandleSkin(vertical: Bool) {
     border_color: $StudioTokens.border.separator
     border_top_width: vertical ? $StudioTokens.border.divider_width : 0px
     border_start_width: vertical ? 0px : $StudioTokens.border.divider_width
@@ -38,6 +38,8 @@ export component SplitPanel(
     max_first: Number? = null,
     max_second: Number? = null,
     collapse_when_empty: Bool = false,
+    /// Hide the resting rule for a label grip directly under a section divider.
+    quiet_handle: Bool = false,
     handle_hit_slop: Length = 3.5dp,
     label: String = t("fret-ui-studio-resize-panes"),
     ...root: Props<Layout, Paint, A11y>,
@@ -71,18 +73,8 @@ export component SplitPanel(
             a11y_label: label,
             skin: SplitHandleSkin(vertical: vertical),
         ) as export part handle: Skin<Paint> {
-            frame(
-                w: vertical ? 24dp : $StudioTokens.border.divider_width,
-                h: vertical ? $StudioTokens.border.divider_width : 24dp,
-                anchor: .center,
-                bg: $StudioTokens.text.secondary,
-                hit: .none,
-                a11y: .decorative,
-            ) @visual_from(&handle, .hover, .pressed, .disabled) {
-                when .hover && !.disabled { bg: $StudioTokens.accent.text }
-                when .pressed && !.disabled { bg: $StudioTokens.focus.color }
-                when .disabled { bg: $StudioTokens.border.subtle }
-            }
+            when quiet_handle { opacity: 0.0 }
+            when .hover || .active || .pressed || .focus_visible { opacity: 1.0 }
         }
         col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as export part second: Skin<Paint> {
             slot second

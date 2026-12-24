@@ -62,6 +62,8 @@ export component DockTabBar(
     label: String = t("fret-ui-studio-workspace"),
     unsaved_label: String = t("fret-ui-studio-unsaved"),
     icon_names: List<String?> = [],
+    /// Parallel to tabs, like icon_names. The host owns pinning and close policy.
+    pinned: List<Bool> = [],
     tabs: List<DockTab> = [],
     inout active: RowKey? = null,
     group_focused: Bool = true,
@@ -101,7 +103,7 @@ export component DockTabBar(
                 focusable: false,
                 key: "dock_strip",
             ) as export part viewport: Skin<Paint> {
-                row(w: .fit, h: 100%, gap: $StudioTokens.space.xs, a11y_label: label)
+                row(w: .fit, h: 100%, gap: 0dp, a11y_label: label)
                     as export part strip: Skin<Paint> {
                     for tab, index in tabs key tab.id {
                         stack &dock_tab(
@@ -130,7 +132,15 @@ export component DockTabBar(
                                     w: clamp(0dp, .fit, 168dp)
                                     pad_x: $StudioTokens.space.sm
                                 }
-                                if let name = index < len(icon_names) ? icon_names[index] : null {
+                                if index < len(pinned) && pinned[index] {
+                                    Icon(
+                                        glyph: $Icons.pin,
+                                        size: $StudioTokens.control.icon_size_small,
+                                        color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                                        a11y: .decorative,
+                                        hit: .none,
+                                    )
+                                } else if let name = index < len(icon_names) ? icon_names[index] : null {
                                     NamedIcon(
                                         name: name,
                                         color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
@@ -175,9 +185,18 @@ export component DockTabBar(
                                         if tab.closable {
                                             frame(
                                                 size: .fill,
+                                                opacity: show_dirty_close || $env.pointer_coarse ? 1.0 : 0.65,
                                                 display: tab.dirty && !show_dirty_close ? .none : .auto,
                                             ) @visual_from(&dock_tab, .hover, .focused) {
-                                                when .hover || .focused { display: .auto }
+                                                @transition(
+                                                    prop: .opacity,
+                                                    duration: $StudioTokens.motion.hover_duration,
+                                                    curve: .ease_out,
+                                                )
+                                                when .hover || .focused || .high_contrast {
+                                                    display: .auto;
+                                                    opacity: 1.0
+                                                }
                                                 frame(
                                                     size: .fill,
                                                     key: "close",

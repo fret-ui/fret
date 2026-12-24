@@ -35,7 +35,10 @@ export(package) component ReorderRow() {
                 color: $StudioTokens.focus.color,
             }
         }
-        when .dragging { bg: $StudioTokens.surface.pressed }
+        when .dragging {
+            bg: $StudioTokens.surface.pressed;
+            border_color: $StudioTokens.accent.text
+        }
         when .drop_target && drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 2px, color: $StudioTokens.focus.color }
         }

@@ -467,7 +467,8 @@ export component DataTable(
                                     hit: .opaque,
                                     item_key: column.id,
                                 ) as export part resize_divider: Skin<Paint> {
-                                    when .hover || .pressed { bg: $StudioTokens.border.strong }
+                                    when .hover { bg: $StudioTokens.accent.text }
+                                    when .pressed || .dragging { bg: $StudioTokens.focus.color }
                                 }
                             }
                         }

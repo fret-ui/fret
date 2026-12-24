@@ -17,6 +17,7 @@ export component Scene() {
         (180, [1, 1, 1]),
         (255, [2, 3, 2]),
         (256, [2, 3, 2]),
+        (260, [2, 3, 2]),
         (295, [2, 3, 2]),
         (320, [2, 3, 2]),
         (480, [2, 3, 4]),
@@ -130,7 +131,8 @@ export component Scene() {
             ["Revert Exposure", "Keyframe Exposure"].map(|label| only(&ui, Finder::Label(label)));
         let rest = required_bounds(&ui, exposure);
         assert_eq!(rest.width, required_bounds(&ui, aperture).width);
-        assert!(rest.width >= 130.0, "resting control {rest:?}");
+        let expected = viewport[0] as f32 * 0.62 - 4.0;
+        assert!((rest.width - expected).abs() <= 0.5, "resting control {rest:?}");
         for id in actions {
             let reveal = ui.tree.parent(id).unwrap();
             assert_eq!(ui.tree.style(reveal).unwrap().opacity, 1.0);
@@ -315,6 +317,8 @@ export component Scene() {
             1.0,
             Direction::Ltr,
         ),
+        ("narrow-dark", 260, "studio_dark", "compact", 1.0, Direction::Ltr),
+        ("narrow-rtl", 320, "studio_light", "studio_standard", 1.0, Direction::Rtl),
         ("touch", 295, "studio_dark", "touch", 1.0, Direction::Ltr),
         (
             "rtl-2x",
@@ -398,7 +402,7 @@ export component Scene() {
                     actual,
                     "{name}/{path}/{label}"
                 );
-                if width == 295 {
+                if width <= 320 {
                     assert!(
                         title.y + title.height <= fields[0].y,
                         "{name}/{path}/{label}: {title:?} {fields:?}"

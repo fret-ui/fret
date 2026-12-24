@@ -41,6 +41,7 @@ skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
     gap: $StudioTokens.space.md
     radius: $StudioTokens.radius.md
     corner_smoothing: $StudioTokens.radius.smoothing
+    corner_smoothing: $StudioTokens.radius.smoothing
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
     bg: $StudioTokens.action.idle
     color: $StudioTokens.text.secondary
@@ -98,6 +99,7 @@ component ToolCaption(
                     a11y_label: shortcut_name(binding),
                     a11y: binding.chord.key == "" ? .decorative : .auto,
                     direction: .ltr,
+                    font_numeric: .tabular,
                     color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                     selectable: false,
                 )
@@ -225,6 +227,7 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
                         a11y_label: shortcut_name(binding),
                         a11y: binding.chord.key == "" ? .decorative : .auto,
                         direction: .ltr,
+                        font_numeric: .tabular,
                         color: $StudioTokens.text.secondary,
                         selectable: false,
                     )

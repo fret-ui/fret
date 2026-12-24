@@ -434,7 +434,8 @@ component CanvasHandle(
                 a11y_label: label,
             ) as export part thumb: Skin<Paint> {
                 on click => emit self::select()
-                when .hover || .pressed { border_color: $StudioTokens.accent.text }
+                when .hover && !.pressed { border_color: $StudioTokens.accent.text }
+                when .pressed { border_color: $StudioTokens.focus.color }
                 when .focus_visible {
                     outline: {
                         width: $StudioTokens.focus.width,

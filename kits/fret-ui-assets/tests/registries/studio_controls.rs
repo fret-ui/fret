@@ -117,7 +117,7 @@ fn studio_label_divider_drags_from_hit_slop_and_resizes_every_property() {
             .get(fraction)
             .and_then(UiValue::as_f64)
             .unwrap()
-            > 0.29
+            > 0.38
     );
     for (&new, old) in after.iter().zip(before) {
         assert!(new > old + 10.0);
@@ -398,8 +398,11 @@ fn assert_studio_dock_hover_survives_reconciliation(palette: &str) {
     let hovered = registry_palette("studio", palette)("$surface.hover");
     let intermediate = tester.tree.style(tab).unwrap().background;
     assert_ne!(intermediate, idle, "{palette}");
-    assert_ne!(intermediate, hovered, "{palette}");
-    // DockTabSkin's hover transition runs for 90 ms.
+    if palette == "high-contrast" {
+        assert_eq!(intermediate, hovered, "HC hover must settle immediately");
+    } else {
+        assert_ne!(intermediate, hovered, "{palette}");
+    }
     tester.pump(Duration::from_millis(60)).unwrap();
     assert_eq!(
         tester.tree.style(tab).unwrap().background,
@@ -803,7 +806,7 @@ ToggleButton(key: "toggle_button", label: "Snap orbit", icon: $Icons.pin, checke
     icon_path(&tester, tester.tree.children(snap)[0], "pin", 2.25);
     for node in [reset, snap] {
         let bounds = tester.tree.bounds(node).unwrap();
-        assert_eq!([bounds.width, bounds.height], [24.0, 24.0]);
+        assert_eq!([bounds.width, bounds.height], [28.0, 28.0]);
     }
     tester.click(&Finder::Label("Reset camera"), true).unwrap();
     let output = tester.take_output();

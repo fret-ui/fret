@@ -16,7 +16,8 @@ export struct AssetItem {
 skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
     bg: $StudioTokens.surface.panel
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.default }
-    radius: $StudioTokens.radius.sm
+    radius: $StudioTokens.radius.lg
+    corner_smoothing: $StudioTokens.radius.smoothing
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .hover && !.selected && !.disabled && !.drop_target { bg: $StudioTokens.surface.hover }
     when .selected && !.drop_target {
@@ -61,7 +62,7 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
 }
 
 skin AssetCaptionSkin(truncate_caption: Bool = false) {
-    overflow_wrap: .anywhere
+    when !truncate_caption { overflow_wrap: .anywhere }
     when truncate_caption {
         truncate: true
         max_lines: 1
@@ -328,7 +329,7 @@ component AssetGridViewport<Selection>(
     event change(selection: Selection)
     event context_menu()
 
-    col(w: 1fr) {
+    col(w: 1fr, h: view_height) {
         on context_menu => emit self::context_menu()
         if virtualized {
             AssetListbox(

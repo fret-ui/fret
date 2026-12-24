@@ -24,7 +24,7 @@ export component WorkbenchInspector(
     disabled: Bool = false,
     can_copy: Bool = false,
     feedback: String = "",
-    label_ratio: Ratio = 0.34,
+    label_ratio: Ratio = 0.38,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event filter(query: String)
@@ -191,7 +191,7 @@ export component PropertyInspector(
     disabled: Bool = false,
     can_copy: Bool = false,
     feedback: String = "",
-    label_ratio: Ratio = 0.34,
+    label_ratio: Ratio = 0.38,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     WorkbenchInspector(

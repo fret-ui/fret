@@ -28,7 +28,7 @@ export component PreviewAssetRow(
     asset: PreviewAsset = { id: 0u64, name: "Mesh", label: t("fret-ui-studio-mesh") },
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    AssetPickerRow(row_key: asset.id, label: asset.label, ...root)
+    AssetPickerRow(row_key: asset.id, label: asset.label, metadata: asset.asset_type, ...root)
         as export part item = item: Skin<Paint>
 }
 
@@ -82,8 +82,11 @@ export component PreviewInspector(
                                 }
                             } else {
                                 for asset in inventory.options key asset.id {
-                                    AssetPickerRow(row_key: asset.id, label: asset.label)
-                                        as part option = item
+                                    AssetPickerRow(
+                                        row_key: asset.id,
+                                        label: asset.label,
+                                        metadata: asset.asset_type,
+                                    ) as part option = item
                                 }
                             }
                         }
@@ -94,7 +97,9 @@ export component PreviewInspector(
                 fill control {
                     text(
                         inventory.reference == "" ? t("fret-ui-studio-built-in") : inventory.reference,
-                        w: .fit,
+                        w: 1fr,
+                        font_family: $StudioTokens.font.mono,
+                        font_numeric: .tabular,
                         overflow_wrap: .anywhere,
                         color: $StudioTokens.text.secondary,
                         selectable: true,

@@ -53,6 +53,7 @@ component BreadcrumbSegment(label: String, icon_name: String?, disabled: Bool, l
             }
             text(
                 label,
+                direction: .ltr,
                 truncate: true,
                 color: $StudioTokens.text.secondary,
                 selectable: false,
@@ -119,6 +120,7 @@ export component Breadcrumb(
                             }
                             text(
                                 item.label,
+                                direction: .ltr,
                                 w: .fit,
                                 truncate: true,
                                 color: $StudioTokens.text.primary,

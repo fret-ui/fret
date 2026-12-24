@@ -22,6 +22,7 @@ skin ToggleSkin {
 
 skin ToggleIconSkin(disabled: Bool = false) {
     color: $StudioTokens.text.secondary
+    when .hover && !disabled && !.checked { color: $StudioTokens.text.primary }
     when .checked && !disabled { color: $StudioTokens.accent.text }
     when disabled { color: $StudioTokens.text.disabled }
 }
@@ -55,7 +56,7 @@ export component ToggleButton(
                 skin: ToggleIconSkin(disabled: disabled),
                 a11y: .decorative,
                 hit: .none,
-            ) as export part icon = root: Skin<Paint> @visual_from(&trigger, .checked)
+            ) as export part icon = root: Skin<Paint> @visual_from(&trigger, .hover, .checked)
         }
     }
 }

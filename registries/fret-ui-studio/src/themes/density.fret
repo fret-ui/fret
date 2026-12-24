@@ -1,11 +1,11 @@
 @fret(1)
 export tokens StudioDensityTokens as studio_density {
     density {
-        row: Length = 24dp
-        input: Length = 22dp
-        section: Length = 26dp
+        row: Length = 28dp
+        input: Length = 28dp
+        section: Length = 28dp
         chrome: Length = 28dp
-        status: Length = 22dp
+        status: Length = 24dp
     }
     control {
         height: Length = $studio_density.density.row
@@ -16,23 +16,28 @@ export(package) fn studio_target(coarse: Bool, size: Length) -> Length {
     coarse || $StudioDensityTokens.density.input >= 40dp ? max(size, 44dp) : size
 }
 
+// Virtual adapters publish a compact extent independently of the toolbar density.
+export(package) fn stream_height(coarse: Bool) -> Length {
+    studio_target(coarse, 24dp)
+}
+
 export theme studio_standard for StudioDensityTokens {}
 
 export theme compact for StudioDensityTokens {
     density {
-        row = 20dp
-        input = 20dp
+        row = 24dp
+        input = 24dp
         section = 24dp
-        chrome = 26dp
+        chrome = 24dp
         status = 20dp
     }
 }
 
 export theme studio_comfortable for StudioDensityTokens {
     density {
-        row = 28dp
-        input = 26dp
-        section = 30dp
+        row = 32dp
+        input = 32dp
+        section = 32dp
         chrome = 32dp
         status = 24dp
     }

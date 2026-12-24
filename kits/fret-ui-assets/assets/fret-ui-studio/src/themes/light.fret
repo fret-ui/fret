@@ -16,7 +16,7 @@ export theme studio_light for StudioTokens {
         hover = #E4E4E7
         pressed = #D4D4D8
         overlay = #FFFFFF
-        selected_secondary = #DCEAEF
+        selected_secondary = #E4EDFB
     }
     text {
         primary = #18181B
@@ -37,12 +37,12 @@ export theme studio_light for StudioTokens {
         fill = #DEE9F8
     }
     border {
-        hairline = #09090B14
-        subtle = #09090B17
-        separator = #09090B1A
-        default = #09090B1F
-        control = #09090B24
-        field_edge = #09090B1F
+        hairline = #E4E4E7
+        subtle = #E4E4E7
+        separator = #D4D4D8
+        default = #D4D4D8
+        control = #D4D4D8
+        field_edge = #D4D4D8
         quiet_edge = #00000000
         strong = #75757E
         focus = #2563EB
@@ -75,7 +75,7 @@ export theme studio_light for StudioTokens {
     signal {
         hdr {
             accent = #1F6FEB
-            warning = #D97706
+            warning = #92400E
             clip = #DC2626
         }
     }
@@ -98,7 +98,7 @@ export theme studio_light for StudioTokens {
         }
     }
     override {
-        bar = #125D63
+        bar = #1D4ED8
     }
     keyframe {
         keyed = #7E4B08

@@ -225,7 +225,7 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark @hig
         elevated = #18181D
         overlay = #141418
         input = #0A0A0D
-        hover = #2A2A34
+        hover = #2A2A2E
         pressed = #14141A
         track = #08080A
         placeholder = #DCDCE8

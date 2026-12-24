@@ -135,7 +135,7 @@ export(package) component TimelineRuler(
                     anchor: .bottom_start,
                     offset_x: tick.x,
                     hit: .none,
-                    bg: tick.major ? $StudioTokens.border.strong : $StudioTokens.border.default,
+                    bg: tick.major ? $StudioTokens.text.muted : $StudioTokens.border.strong,
                     a11y: .decorative,
                 ) {}
                 if tick.major && tick.label != "" {

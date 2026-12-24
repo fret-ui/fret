@@ -19,7 +19,8 @@ export(package) skin StudioInputSkin {
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
-    radius: $StudioTokens.radius.sm
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
     when .hover && !.disabled { border_color: $StudioTokens.border.strong }
     when .focused && !.disabled { border_color: $StudioTokens.border.focus }
     when .focus_visible {
@@ -44,6 +45,7 @@ skin ScrubPillSkin(joined: Bool, invalid: Bool) {
             color: $StudioTokens.border.field_edge,
         }
         radius: $StudioTokens.radius.md
+        corner_smoothing: $StudioTokens.radius.smoothing
         when invalid || .invalid { border_color: $StudioTokens.status.danger }
         when .hover && !.disabled && !.invalid && !invalid {
             border_color: $StudioTokens.border.strong
@@ -57,6 +59,7 @@ skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
     font_size: $StudioTokens.font.size_sm
     text_align: .end
     when compact {
+        h: clamp($StudioDensityTokens.density.input - 2px, .fit, 60dp)
         pad_x: $StudioTokens.space.xs
         border_color: #0000
         radius: 0px
@@ -103,12 +106,16 @@ fn axis_ink(axis: ScrubAxis) -> Color {
 
 skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
     w: compact ? 1rem : 1.5rem
-    h: clamp($StudioDensityTokens.density.input, .fit, 60dp)
+    h: clamp($StudioDensityTokens.density.input - 2px, .fit, 60dp)
     radius: $StudioTokens.radius.xs
     font_size: $StudioTokens.font.size_sm
     font_weight: 600
     color: axis_ink(axis)
     bg: $StudioTokens.action.idle
+    when axis != .None {
+        border_start_width: 3dp
+        border_start_color: axis_ink(axis)
+    }
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when (.pressed || .dragging) && !.disabled { bg: $StudioTokens.surface.pressed }
     when .disabled { color: $StudioTokens.text.disabled }
@@ -243,7 +250,9 @@ export(package) component ScrubField<Value>(
                             aria_errormessage: settings.error != "" ? &scrub_error : null,
                             a11y_label: accessible_name,
                             a11y_description: settings.reason,
-                            placeholder: settings.placeholder,
+                            placeholder: is_provided(value) && value == null ? t(
+                                "fret-ui-studio-mixed",
+                            ) : settings.placeholder,
                             aria_valuetext: is_provided(value) && value == null ? t(
                                 "fret-ui-studio-mixed",
                             ) : null,
@@ -253,9 +262,11 @@ export(package) component ScrubField<Value>(
                     }
                     if settings.soft_min != null && settings.soft_max != null {
                         frame(
-                            h: 2px,
-                            anchor: .bottom_start,
+                            h: $StudioTokens.high_contrast ? 2px : 1fr,
+                            anchor: $StudioTokens.high_contrast ? .bottom_start : .top_start,
+                            radius: $StudioTokens.radius.xs,
                             bg: $StudioTokens.scrub.range,
+                            opacity: $StudioTokens.high_contrast ? 1.0 : 0.055,
                             hit: .none,
                             a11y: .decorative,
                         ) as part fill {}
