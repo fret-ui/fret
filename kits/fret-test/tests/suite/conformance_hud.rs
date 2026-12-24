@@ -32,10 +32,8 @@ const DOWN: PointerPhase = PointerPhase::Down(PointerButton::Primary);
 const UP: PointerPhase = PointerPhase::Up(PointerButton::Primary);
 
 fn mount(source: &'static str, store: DataStore, options: MountOptions) -> FretTester {
-    let blueprint = crate::package_fixtures::fixture(source);
-    let mut ui =
-        FretTester::mount_with_options(blueprint, "Scene", SIZE, CONTROL_TAGS, store, options)
-            .unwrap();
+    let module = crate::package_fixtures::compile(source, CONTROL_TAGS);
+    let mut ui = FretTester::mount_compiled(module, "Scene", SIZE, store, options).unwrap();
     present(&mut ui);
     ui
 }

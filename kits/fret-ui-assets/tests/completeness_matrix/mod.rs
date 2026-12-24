@@ -230,11 +230,13 @@ pub(crate) fn mount_with_arabic_catalogs(
         all_paths.iter().map(String::as_str),
     )
     .expect("build EmbeddedPackages with in-memory Arabic locale overlays");
-    let blueprint = package_fixture::load_fixture(&packages, source, &[])
-        .unwrap_or_else(|err| panic!("load Arabic-overlay fixture: {err:?}"));
-    let compiled = blueprint
-        .compile(crate::package_fixtures::standard_tags())
-        .unwrap_or_else(|err| panic!("compile Arabic-overlay fixture: {err:?}"));
+    let compiled = package_fixture::compile_fixture(
+        &packages,
+        source,
+        &[],
+        crate::package_fixtures::standard_tags(),
+    )
+    .unwrap_or_else(|err| panic!("compile Arabic-overlay fixture: {err:?}"));
     SceneBuilder::from_compiled(compiled, viewport).mount()
 }
 

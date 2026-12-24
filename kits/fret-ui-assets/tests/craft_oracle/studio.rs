@@ -2353,7 +2353,7 @@ fn studio_graphite_edges_are_opaque_and_separated_from_their_surfaces() {
         ("border.subtle", "#2F2F34"),
         ("border.separator", "#323238"),
         ("border.control", "#3F3F46"),
-        ("border.strong", "#52525B"),
+        ("border.strong", "#86868E"),
         ("text.primary", "#FAFAFA"),
     ];
     let mut probes = String::new();

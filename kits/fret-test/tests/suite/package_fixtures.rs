@@ -43,6 +43,14 @@ pub fn fixture(source: &str) -> UiBlueprint {
 }
 
 #[track_caller]
+pub fn compile(
+    source: &str,
+    tags: &[fret_data::patch::CustomTagSpec],
+) -> std::sync::Arc<fret_data::patch::CompiledModule> {
+    package_fixture::compile_fixture(packages(), source, &[], tags).unwrap()
+}
+
+#[track_caller]
 pub fn source(uri: &str) -> &'static str {
     package_fixture::static_source(&mut BuiltinAssetProvider::new(), uri)
 }

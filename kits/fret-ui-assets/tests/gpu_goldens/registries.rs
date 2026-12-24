@@ -55,10 +55,23 @@ fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, boo
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
+fn gallery_target_dir() -> PathBuf {
+    if let Some(target) = std::env::var_os("FRET_GALLERY_TARGET_DIR") {
+        return target.into();
+    }
+    fret_test::test_support::cargo_target_dir()
+        .map(|target| target.join("nested-gallery"))
+        .unwrap_or_else(|| std::env::temp_dir().join("fret-nested-gallery"))
+}
+
 pub(super) fn app_goldens_use_srgb_without_missing_glyphs() {
     // The host example belongs to the root workspace. Exercise its actual controllers,
     // pooled rows and first paint alongside the registry-only App snapshots.
-    let status = std::process::Command::new(env!("CARGO"))
+    let nested_target = gallery_target_dir();
+    // Honor the test runner's Cargo executable, including toolchain overrides.
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into());
+    let status = std::process::Command::new(&cargo)
+        .env("CARGO_TARGET_DIR", &nested_target)
         .current_dir(path("../.."))
         .args([
             "run",
@@ -71,7 +84,7 @@ pub(super) fn app_goldens_use_srgb_without_missing_glyphs() {
             "--verify-pixels",
         ])
         .status()
-        .expect("launch hosted Gallery GPU probes");
+        .unwrap_or_else(|err| panic!("launch Gallery with {cargo:?} in {nested_target:?}: {err}"));
     assert!(
         status.success(),
         "hosted Gallery GPU probes failed: {status}"

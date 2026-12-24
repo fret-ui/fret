@@ -30,10 +30,9 @@ const DOWN: PointerPhase = PointerPhase::Down(PointerButton::Primary);
 const UP: PointerPhase = PointerPhase::Up(PointerButton::Primary);
 
 fn mount(source: &str, store: DataStore, size: (f32, f32), options: MountOptions) -> FretTester {
-    let blueprint = crate::package_fixtures::fixture(source);
-    let mut ui =
-        FretTester::mount_with_options(blueprint, "Scene", size, CONTROL_TAGS, store, options)
-            .expect("Game/HUD scene mounts");
+    let module = crate::package_fixtures::compile(source, CONTROL_TAGS);
+    let mut ui = FretTester::mount_compiled(module, "Scene", size, store, options)
+        .expect("Game/HUD scene mounts");
     present(&mut ui);
     ui
 }

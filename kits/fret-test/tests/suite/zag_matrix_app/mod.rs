@@ -40,9 +40,7 @@ fn mount_at(
     size: (f32, f32),
     configure: impl FnOnce(&mut SurfaceEnvironment),
 ) -> FretTester {
-    let module = crate::package_fixtures::fixture(source)
-        .compile(CONTROL_TAGS)
-        .unwrap();
+    let module = crate::package_fixtures::compile(source, CONTROL_TAGS);
     mount_compiled_at(module, "Main", values, size, configure)
 }
 
