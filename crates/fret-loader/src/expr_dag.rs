@@ -73,6 +73,11 @@ pub const OP_FORMAT: u8 = 0x20;
 pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21;
 pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
 pub const OP_KEY_CHORD: u8 = 0x23;
+/// Shares the wire byte with `OP_KEY_CHORD` and uses a distinct register mask.
+pub const OP_BOUNDED_LOOKUP: u8 = 0x23;
+pub const LOOKUP_REG_MASK: u8 = 0b101;
+/// Immediate B selects a struct field ordinal or membership in a scalar list.
+pub const LOOKUP_CONTAINS: u16 = u16::MAX;
 
 pub const KEY_CHORD_CAPTION: u16 = 0;
 pub const KEY_CHORD_ARIA: u16 = 1;
@@ -169,6 +174,11 @@ pub fn infer_operator_type(
     operands: [Option<u16>; 3],
     [_, b, c]: [u16; 3],
 ) -> Option<u16> {
+    if opcode == OP_BOUNDED_LOOKUP
+        && let [Some(list), None, Some(key)] = operands
+    {
+        return bounded_lookup_type(types, list, key, b);
+    }
     let joined = operands
         .into_iter()
         .flatten()
@@ -386,6 +396,33 @@ fn key_chord_type(types: &impl DagTypeTable, operands: [Option<u16>; 3], mode: u
         return None;
     }
     Some(TY_STRING_ID | NULLABLE_TYPE_BIT)
+}
+
+fn bounded_lookup_type(types: &impl DagTypeTable, list: u16, key: u16, field: u16) -> Option<u16> {
+    if list & NULLABLE_TYPE_BIT != 0
+        || types.kind(list) != Some(NominalTypeKind::List)
+        || taint_of_type_id(list, &|ty| types.inherent(ty))? == TAINT_OUTER_SECRET
+        || key & NULLABLE_TYPE_BIT != 0
+        || taint_of_type_id(key, &|ty| types.inherent(ty))? != TAINT_PUBLIC
+    {
+        return None;
+    }
+    let discrete = matches!(key, TY_INT_ID | TY_U64_ID | TY_STRING_ID)
+        || (types.kind(key) == Some(NominalTypeKind::Enum)
+            && types.slot_count(key).is_some_and(|count| {
+                count != 0 && (0..count).all(|slot| types.child(key, slot).is_none())
+            }));
+    if !discrete {
+        return None;
+    }
+    let element = types.child(list, 0)?;
+    if field == LOOKUP_CONTAINS {
+        return (element == key).then_some(TY_BOOL_ID);
+    }
+    (element & NULLABLE_TYPE_BIT == 0
+        && types.kind(element) == Some(NominalTypeKind::Struct)
+        && types.child(element, field) == Some(key))
+    .then_some(element | NULLABLE_TYPE_BIT)
 }
 
 fn color_type(

@@ -56,6 +56,100 @@ export component Main() {
 }
 "#;
 
+#[test]
+fn selected_labels_follow_local_items_and_selection_without_warm_allocations() {
+    let source = r#"@fret(1)
+struct Item { id: String; label: String }
+extern items: List<Item>
+extern selected: List<String>
+extern local: Bool
+export component Main() {
+    combobox &combo(key: "combo", multiple: true, value <=> selected,
+        local_chip_items: local ? items : null,
+        selected_items: [{ id: "off-page", label: "Archived", removable: false }]) {
+        row {
+            for tag, index in selected key tag {
+                if local {
+                    if let label = &combo.selected_labels?.[index] {
+                        frame(key: f"{tag}", item_key: tag) as part chip {
+                            text(label)
+                        }
+                    }
+                } else {
+                    text(f"{tag}", key: f"{tag}", item_key: tag) as part chip
+                }
+            }
+            text_input as part input
+        }
+        col as part content
+    }
+}
+"#;
+    let keys = |values: &[&str]| UiValue::List(values.iter().copied().map(UiValue::from).collect());
+    let items = |values: &[(&str, &str)]| {
+        UiValue::List(
+            values
+                .iter()
+                .map(|&(id, label)| {
+                    UiValue::Object(std::sync::Arc::new(
+                        [("id".into(), id.into()), ("label".into(), label.into())].into(),
+                    ))
+                })
+                .collect(),
+        )
+    };
+    let mut store = DataStore::new();
+    let [items_path, selected_path, local_path] =
+        ["items", "selected", "local"].map(|name| store.path(name));
+    assert!(store.set(items_path, items(&[("a", "Alder"), ("b", "Birch")])));
+    assert!(store.set(selected_path, keys(&["b", "off-page", "a"])));
+    assert!(store.set(local_path, true.into()));
+    let mut fixture = Fixture::mount(source, store);
+    let assert_labels = |fixture: &Fixture, root: NodeId, expected: &[(&str, &str)]| {
+        let row = fixture.tree.children(root)[0];
+        let actual = fixture.tree.children(row).iter().filter_map(|&node| {
+            let key = fixture.tree.key(node)?;
+            let label = fixture.tree.children(node).first().copied().unwrap_or(node);
+            Some((key, fixture.tree.text_content(label)?.as_str()))
+        });
+        assert!(actual.eq(expected.iter().copied()));
+    };
+    let root = fixture.node("combo");
+    assert!(fixture.mount.has_controller_output(root, "selected_labels"));
+    assert_labels(&fixture, root, &[("b", "Birch"), ("a", "Alder")]);
+
+    assert!(
+        fixture
+            .store
+            .set(items_path, items(&[("a", ""), ("off-page", "Local name")]))
+    );
+    fixture.flush();
+    assert_labels(&fixture, root, &[("off-page", "Local name"), ("a", "")]);
+
+    assert!(
+        fixture
+            .store
+            .set(selected_path, keys(&["a", "b", "off-page"]))
+    );
+    fixture.flush();
+    assert_labels(&fixture, root, &[("a", ""), ("off-page", "Local name")]);
+    fixture.flush();
+    let idle = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            fixture.flush();
+        }
+    });
+    assert_eq!(idle.bytes_total, 0, "{idle:?}");
+
+    assert!(fixture.store.set(local_path, false.into()));
+    fixture.flush();
+    assert_labels(
+        &fixture,
+        root,
+        &[("a", "a"), ("b", "b"), ("off-page", "Archived")],
+    );
+}
+
 struct Fixture {
     tree: UiTree,
     store: DataStore,

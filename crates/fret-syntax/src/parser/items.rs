@@ -32,7 +32,8 @@ impl Parser<'_> {
     }
 
     pub(super) fn top(&mut self) {
-        if self.kind() == K::At {
+        let depth_attribute = self.attribute_head("max_depth");
+        if self.kind() == K::At && !depth_attribute {
             // Top: `@ mod` starts a declaration, all other names are directives.
             let name = self.peek(1);
             if name.kind == K::Ident && self.text(name) == "mod" {
@@ -46,6 +47,10 @@ impl Parser<'_> {
             return;
         }
         let mark = self.mark();
+        if depth_attribute {
+            self.component_depth();
+            self.newlines();
+        }
         let visibility = self.visibility();
         let public = visibility == Visibility::Public;
         let kind = match self.word() {
@@ -76,6 +81,12 @@ impl Parser<'_> {
                 return;
             }
         };
+        if depth_attribute && kind != K::Component {
+            self.error(
+                D::InvalidDirectiveTarget,
+                "@max_depth requires a component declaration",
+            );
+        }
         if public && matches!(kind, K::Extern | K::Action | K::BusDecl) {
             self.error(
                 D::PublicExportHostBinding,

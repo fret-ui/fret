@@ -393,6 +393,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo() {\n    for item in items key item.id { row(bg: $Palette.gradient) }\n}",
                 fix: "Share a static gradient or skin.",
             },
+            "recursive_component_without_portal" => LintExplanation {
+                rationale: "Recursive templates expand the mounted tree at each level. Virtual lists retain only visible rows.",
+                bad: "@fret(1)\nexport component Tree() @max_depth(4, remaining as rem) {\n    if rem > 0 { Tree() }\n}",
+                good: "@fret(1)\nexport component Tree(rows: VirtualList<String>) {\n    scroll_view(h: 240dp) { for row in @virtual(rows, extent: 24dp) { text(row) } }\n}",
+                fix: "Flatten scrolling trees and render the visible rows with @virtual.",
+            },
             "unbounded_scroll_for_loop" => LintExplanation {
                 rationale: "Eager rows grow memory and layout work with the list.",
                 bad: "@fret(1)\nexport component Demo() {\n    scroll_view { for item in items key item.id { Card(item: item) } }\n}",

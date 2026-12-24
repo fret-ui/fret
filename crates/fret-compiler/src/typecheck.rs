@@ -287,6 +287,7 @@ pub(crate) struct Checked {
     pub(crate) owners: Vec<Owner>,
     pub(crate) bindings: Vec<ValueBinding>,
     pub(crate) component_calls: BTreeMap<(u16, u32), u16>,
+    pub(crate) recursion_depths: BTreeMap<u16, u8>,
     pub(crate) output_reads: BTreeMap<(u16, u32), BTreeMap<String, OutputRead>>,
     pub(crate) component_parameters: BTreeMap<(u16, u32), u16>,
     pub(crate) state_types: BTreeMap<(u16, u32), Ty>,
@@ -350,7 +351,8 @@ struct Checker<'a> {
     events: BTreeMap<(u16, String), PortArguments>,
     slots: BTreeMap<(u16, String), SlotSignature>,
     contexts: BTreeMap<(usize, u32), u16>,
-    active_components: BTreeSet<(usize, u32)>,
+    active_components: BTreeSet<(usize, u32, u8)>,
+    recursive_clone_counts: BTreeMap<(usize, u32), usize>,
     token_eval: Option<tokens::TokenEval>,
     token_active: BTreeSet<(usize, u32, String)>,
     next_param: u16,
@@ -364,6 +366,7 @@ type ComponentSpecialization = (
     Vec<Ty>,
     Option<nodes::RootController>,
     nodes::NativeInputs,
+    u8,
 );
 type PortArguments<T = Ty> = Vec<(Option<String>, T)>;
 
@@ -517,6 +520,7 @@ impl<'a> Checker<'a> {
             slots: BTreeMap::new(),
             contexts: BTreeMap::new(),
             active_components: BTreeSet::new(),
+            recursive_clone_counts: BTreeMap::new(),
             token_eval: None,
             token_active: BTreeSet::new(),
             next_param: 0,
@@ -1035,7 +1039,11 @@ impl<'a> Checker<'a> {
         self.checked.dags.push(Dag {
             owner: owner.kind,
             owner_id: site.owner,
-            root: expr,
+            root: if self.checked.recursion_depths.contains_key(&site.owner) {
+                tokens::fold(expr)
+            } else {
+                expr
+            },
         });
         if let Some(slot) = slot
             && matches!(node.kind(), K::Let | K::Computed | K::Out)

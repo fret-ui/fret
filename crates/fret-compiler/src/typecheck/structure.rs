@@ -20,6 +20,8 @@ pub(crate) use host_slots::entry_host_slots;
 pub(super) mod lints;
 use handles::{check_handles, lacks_portal_host};
 mod motion;
+mod recursion;
+pub(super) use recursion::MAX_CLONES;
 mod slots;
 
 pub(super) use channels::place_name;
@@ -71,6 +73,7 @@ pub(crate) struct Structure {
     pub(super) single_flow_roots: BTreeSet<Site>,
     pub(super) delegated_only: BTreeSet<Site>,
     pub(super) component_order: Vec<Site>,
+    pub(super) recursion: recursion::Recursion,
 }
 
 impl Structure {
@@ -1750,6 +1753,7 @@ pub(crate) fn check_structure(
             definitions.insert(site, component);
         }
     }
+    let recursion = recursion::Recursion::analyze(program, &definitions, &mut graph, diagnostics);
     let (ordered, cyclic) = topological(&graph);
     for site in cyclic {
         if let Some(component) = definitions.get(&site) {
@@ -1764,20 +1768,37 @@ pub(crate) fn check_structure(
     let mut components = Components::new();
     let mut repeated = BTreeMap::<usize, Vec<(u32, u32)>>::new();
     let mut slot_e410_refs = Vec::new();
+    let mut checked_groups = BTreeSet::new();
     for &site in &ordered {
-        let Some(component) = definitions.get(&site) else {
+        if let Some(group) = recursion.group_id(site)
+            && !checked_groups.insert(group)
+        {
             continue;
-        };
-        let mut check = ComponentCheck {
-            source: source_at(program, site),
-            components: &components,
-            frames: &frames,
-            skins: &skins,
-            diagnostics,
-            slot_refs: &mut slot_e410_refs,
-        };
-        if let Some(contract) = check.run(component, repeated.entry(site.0).or_default()) {
-            components.insert(site, contract);
+        }
+        let sites = recursion.group(site).unwrap_or(std::slice::from_ref(&site));
+        for depth in (0..recursion.level_count(sites)).rev() {
+            let mut contracts = Vec::new();
+            for &site in sites {
+                let component = recursion
+                    .template(site, depth)
+                    .or_else(|| (depth == 0).then(|| definitions.get(&site)).flatten());
+                let Some(component) = component else { continue };
+                let mut check = ComponentCheck {
+                    source: source_at(program, site),
+                    components: &components,
+                    frames: &frames,
+                    skins: &skins,
+                    diagnostics,
+                    slot_refs: &mut slot_e410_refs,
+                };
+                if let Some(contract) = check.run(component, repeated.entry(site.0).or_default()) {
+                    contracts.push((site, contract));
+                }
+            }
+            for site in sites {
+                components.remove(site);
+            }
+            components.extend(contracts);
         }
     }
     let mut export_parts = BTreeMap::new();
@@ -2082,6 +2103,7 @@ pub(crate) fn check_structure(
         single_flow_roots,
         delegated_only: delegated.difference(&standalone).copied().collect(),
         component_order: ordered,
+        recursion,
     }
 }
 

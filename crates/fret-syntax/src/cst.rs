@@ -157,6 +157,40 @@ impl SyntaxNode {
         })
     }
 
+    /// Project out subtrees while retaining the source offsets of surviving nodes.
+    pub fn without_subtrees(&self, mut omit: impl FnMut(&Self) -> bool) -> Self {
+        fn project(node: &SyntaxNode, omit: &mut impl FnMut(&SyntaxNode) -> bool) -> SyntaxNode {
+            let mut changed = false;
+            let children = node
+                .children_with_tokens()
+                .map(|child| match child {
+                    SyntaxElement::Node(child) if omit(&child) => {
+                        changed = true;
+                        GreenElement::Token(GreenToken {
+                            kind: SyntaxKind::Whitespace,
+                            width: child.green.text_len,
+                        })
+                    }
+                    SyntaxElement::Node(child) => {
+                        let projected = project(&child, omit);
+                        changed |= !Arc::ptr_eq(&child.green, &projected.green);
+                        GreenElement::Node(projected.green)
+                    }
+                    SyntaxElement::Token(token) => GreenElement::Token(token.green),
+                })
+                .collect();
+            if changed {
+                SyntaxNode {
+                    green: GreenNode::new(node.kind(), children),
+                    ..node.clone()
+                }
+            } else {
+                node.clone()
+            }
+        }
+        project(self, &mut omit)
+    }
+
     /// The contiguous `///` lines immediately above this node, in source order.
     /// Each token retains its original spelling and byte range.
     pub fn leading_doc_comments(&self) -> Vec<SyntaxToken> {

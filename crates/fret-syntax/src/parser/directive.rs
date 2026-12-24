@@ -9,7 +9,7 @@ macro_rules! builtins {
         pub enum BuiltinDirective { $($variant),+ }
 
         impl BuiltinDirective {
-            pub const ALL: [Self; 19] = [$(Self::$variant),+];
+            pub const ALL: [Self; 20] = [$(Self::$variant),+];
 
             pub const fn name(self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
@@ -45,6 +45,7 @@ builtins!(
     Bounded => "bounded",
     Deprecated => "deprecated",
     Story => "story",
+    MaxDepth => "max_depth",
 );
 
 const VIRTUAL_OPTIONS: &[&str] = &[
@@ -131,6 +132,7 @@ impl BuiltinDirective {
             Shortcut => (2..=2, &[], &["route", "allow_in_text_input"]),
             Bounded => (0..=0, &["max"], &[]),
             Deprecated => (0..=0, &["note"], &["since", "replace_with"]),
+            MaxDepth => (1..=1, &[], &[]),
         };
         Signature {
             positional,
@@ -147,7 +149,7 @@ impl BuiltinDirective {
             Owner::Skin | Owner::Mod | Owner::Style | Owner::NodeWhen
         );
         match self {
-            Virtual => false, // Parsed separately as a for source.
+            Virtual | MaxDepth => false,
             Container | ScrollScope | PortalHost | Portal | AnchorTo | AttachTo | VisualFrom
             | Theme | Focus | InputSeat => node,
             Transition | Animation | Material => node || skin,
@@ -175,6 +177,38 @@ impl BuiltinDirective {
 }
 
 impl Parser<'_> {
+    pub(super) fn component_depth(&mut self) {
+        self.node(K::MaxDepth, |p| {
+            p.directive_name();
+            p.delimited(K::LParen, K::RParen, |p| {
+                let limit = p.peek(0);
+                if limit.kind == K::NumCandidate {
+                    p.bump();
+                }
+                if limit.kind != K::NumCandidate
+                    || !p
+                        .text(limit)
+                        .parse::<u8>()
+                        .is_ok_and(|value| (1..=8).contains(&value))
+                {
+                    p.error_at(
+                        D::InvalidDirectiveArguments,
+                        limit.range,
+                        "@max_depth requires an integer literal from 1 through 8",
+                    );
+                }
+                if p.eat(K::Comma) && p.kind() != K::RParen {
+                    p.expect_word("remaining");
+                    p.expect_word("as");
+                    p.node(K::Name, |p| {
+                        p.ident(bindable);
+                    });
+                    p.eat(K::Comma);
+                }
+            });
+        });
+    }
+
     pub(super) fn decl_suffixes(&mut self) {
         while self.deprecated_head() {
             self.newlines();
@@ -240,7 +274,10 @@ impl Parser<'_> {
     }
 
     pub(super) fn directive_fragment(&mut self, owner: Owner, standalone: bool) {
-        if self.deprecated_head() {
+        if self.attribute_head("max_depth") && owner == Owner::Template && !standalone {
+            self.newlines();
+            self.component_depth();
+        } else if self.deprecated_head() {
             self.newlines();
             self.deprecation();
             if !BuiltinDirective::Deprecated.allows(owner, standalone) {

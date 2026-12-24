@@ -928,6 +928,16 @@ pub(super) fn equal<'a>(
         (Payload::Int(x), Payload::Int(y)) => Ok(x == y),
         (Payload::Uint(x), Payload::Uint(y)) => Ok(x == y),
         (Payload::Text(x), Payload::Text(y)) => equal_text(read, tree, x, y),
+        (
+            Payload::Enum {
+                variant: left,
+                payload: EnumPayload::Unit,
+            },
+            Payload::Enum {
+                variant: right,
+                payload: EnumPayload::Unit,
+            },
+        ) => Ok(left == right),
         _ => equal_nested(read, tree, a, b),
     }
 }

@@ -205,6 +205,7 @@ pub(super) fn record_tag(kind: K) -> Option<RomRecordTag> {
         | K::ModPart
         | K::Ref
         | K::DeclSuffix
+        | K::MaxDepth
         | K::DeprecatedField
         | K::Query
         | K::TokenPath

@@ -541,7 +541,9 @@ impl Rom<'_> {
         let bindings = bound_values(self.checked, id, &owner.node);
         bytes.extend_from_slice(&id.to_le_bytes());
         bytes.extend_from_slice(&[owner.kind as u8, 0]);
-        let name = if owner.node.kind() == K::Component {
+        let name = if owner.node.kind() == K::Component
+            && !self.checked.recursion_depths.contains_key(&id)
+        {
             self.checked
                 .structure
                 .rom_names
@@ -597,6 +599,7 @@ fn is_rom_node(node: &SyntaxNode) -> bool {
                 | K::TypeExpr
                 | K::PackageVisibility
                 | K::DeclSuffix
+                | K::MaxDepth
                 | K::DeprecatedField
         )
 }

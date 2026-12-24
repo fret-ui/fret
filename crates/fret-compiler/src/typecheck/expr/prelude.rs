@@ -12,6 +12,9 @@ impl Checker<'_> {
         args: Vec<ast::Arg>,
         want: Option<Ty>,
     ) -> Option<Expr> {
+        if matches!(n, "find_key" | "contains") {
+            return self.bounded_lookup(site, env, syntax, n, &args, want);
+        }
         if matches!(n, "fit_content" | "minmax" | "repeat") {
             return self.track_constructor(site, env, syntax, n, &args);
         }
@@ -229,6 +232,185 @@ impl Checker<'_> {
             _ => {}
         }
         Some(tokens::fold(apply(ty, opcode, mode, values)))
+    }
+
+    fn bounded_lookup(
+        &mut self,
+        site: Site,
+        env: &Env,
+        syntax: &SyntaxNode,
+        name: &str,
+        args: &[ast::Arg],
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        if site.static_only() || self.mod_site(site) {
+            self.error(
+                site,
+                syntax,
+                "E610",
+                format!("{name} requires an App component"),
+            );
+            return None;
+        }
+        let positional = args.iter().all(|arg| arg.key().is_none());
+        let (list_arg, selector, target) = match (name, args) {
+            ("contains", [list, target]) if positional => (list, None, target),
+            ("find_key", [list, selector, target]) if positional => (list, Some(selector), target),
+            _ => {
+                self.error(
+                    site,
+                    syntax,
+                    "E205",
+                    format!("invalid arguments for {name}"),
+                );
+                return None;
+            }
+        };
+
+        let list_syntax = structure::ungroup(list_arg.value()?)?;
+        let (list_hint, target_value) = if matches!(&list_syntax, ast::Expr::List(list) if list.items().next().is_none())
+        {
+            let (element, value) = if selector.is_some() {
+                (want.map(base), None)
+            } else {
+                let value = self.expr(site, env, target.value()?, None)?;
+                if !self.valid_lookup_key(site, target.syntax(), value.ty) {
+                    return None;
+                }
+                (Some(value.ty), Some(value))
+            };
+            let hint = if let Some(element) = element {
+                let ty = self.checked.types.list(element);
+                Some(self.type_result(ty, site, list_arg.syntax())?)
+            } else {
+                None
+            };
+            (hint, value)
+        } else {
+            (None, None)
+        };
+        let list = self.expr(site, env, list_syntax, list_hint)?;
+        if !self.public(site, list_arg.syntax(), &list, "bounded lookup", false) {
+            return None;
+        }
+        let Some(element) = self
+            .checked
+            .types
+            .get(list.ty)
+            .filter(|ty| !optional(list.ty) && ty.kind == NominalTypeKind::List)
+            .and_then(|ty| ty.members.first().map(|(_, element)| *element))
+        else {
+            self.error(
+                site,
+                list_arg.syntax(),
+                "E205",
+                "bounded lookup requires a non-null list",
+            );
+            return None;
+        };
+        let (result, mode, key_ty) = if let Some(selector) = selector {
+            let (ordinal, ty) = self.lookup_field(site, selector, element)?;
+            (nullable(element), ordinal, ty)
+        } else {
+            (TY_BOOL_ID, LOOKUP_CONTAINS, element)
+        };
+        if !self.valid_lookup_key(site, selector.unwrap_or(list_arg).syntax(), key_ty) {
+            return None;
+        }
+        let value = match target_value {
+            Some(value) => value,
+            None => {
+                self.contextual_expr(site, env, target.value()?, Some(ExprHint::Type(key_ty)))?
+            }
+        };
+        if !self.public(site, target.syntax(), &value, "a bounded lookup key", true) {
+            return None;
+        }
+        if value.ty != key_ty {
+            self.error(
+                site,
+                target.syntax(),
+                "E205",
+                "lookup key must match the list key type",
+            );
+            return None;
+        }
+        Some(apply(result, OP_BOUNDED_LOOKUP, mode, vec![list, value]))
+    }
+
+    fn lookup_field(&mut self, site: Site, selector: &ast::Arg, element: Ty) -> Option<(u16, Ty)> {
+        if self.checked.types.secret_inner(element).is_some() {
+            self.error(
+                site,
+                selector.syntax(),
+                "E501",
+                "find_key cannot inspect a secret record",
+            );
+            return None;
+        }
+        if optional(element)
+            || !self
+                .checked
+                .types
+                .get(element)
+                .is_some_and(|ty| ty.kind == NominalTypeKind::Struct)
+        {
+            self.error(
+                site,
+                selector.syntax(),
+                "E205",
+                "find_key requires non-null record elements",
+            );
+            return None;
+        }
+        if let ast::Expr::DotEnum(dot) = structure::ungroup(selector.value()?)?
+            && !dot
+                .syntax()
+                .children_with_tokens()
+                .any(|part| part.kind() == K::LParen)
+            && let Some(field) = dot.member()
+        {
+            if let Some(slot) = self.checked.types.field(element, field.text()) {
+                return Some(slot);
+            }
+            self.error(
+                site,
+                selector.syntax(),
+                "E205",
+                format!("unknown lookup field .{}", field.text()),
+            );
+        } else {
+            self.error(
+                site,
+                selector.syntax(),
+                "E205",
+                "find_key expects a .field selector",
+            );
+        }
+        None
+    }
+
+    fn valid_lookup_key(&mut self, site: Site, syntax: &SyntaxNode, ty: Ty) -> bool {
+        if self.checked.types.taint(ty) != Taint::Public {
+            self.error(site, syntax, "E501", "a bounded lookup key must be public");
+            return false;
+        }
+        let discrete = matches!(ty, TY_INT_ID | TY_U64_ID | TY_STRING_ID)
+            || (!optional(ty)
+                && self.checked.types.get(ty).is_some_and(|nominal| {
+                    nominal.kind == NominalTypeKind::Enum
+                        && !nominal.members.is_empty()
+                        && nominal.units.len() == nominal.members.len()
+                }));
+        if !discrete {
+            self.error(
+                site,
+                syntax,
+                "E205",
+                "a bounded lookup key must be a non-null Int, u64, String, or unit enum",
+            );
+        }
+        discrete
     }
 
     fn key_chord_call(

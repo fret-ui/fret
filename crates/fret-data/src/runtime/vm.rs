@@ -1,6 +1,7 @@
 //! Evaluates cold-verified flat expression DAGs against borrowed runtime values.
 
 mod scalar;
+mod split;
 mod stored;
 mod text;
 mod value;
@@ -20,11 +21,13 @@ pub(super) use scalar::{
     GradientKind, GradientValue, LengthUnit, LengthValue, SizeAtom, SizeValue, TrackBreadth,
     TrackValue,
 };
+pub(super) use split::{SplitLet, evaluate_split};
 pub(super) use text::{LocaleRequest, Localized, ResolveText, Scratch, Text, TextScratch};
 pub(super) use value::straight as straight_color;
 pub(super) use value::{Input, InputValue, RichSpan, ValueRef};
 
 const OP_BYTES: usize = 8;
+const MAX_SCAN: usize = 256;
 // Every localized text run and inline placement retains one piece for this evaluation.
 const MAX_LOCALIZED_PIECES: usize = MAX_DAG_LEN;
 type Register = u8;
@@ -43,6 +46,7 @@ pub(super) enum VmFault {
     ZeroDivisor,
     Scratch,
     Budget,
+    LookupLimit,
     Localization,
 }
 
@@ -59,6 +63,7 @@ impl VmFault {
             Self::ZeroDivisor => "division or remainder by zero",
             Self::Scratch => "expression scratch capacity is exhausted",
             Self::Budget => "expression exceeds the active sandbox budget",
+            Self::LookupLimit => "bounded lookup exceeds 256 list entries",
             Self::Localization => "expression localization failed",
         }
     }
@@ -76,7 +81,7 @@ impl From<VmFault> for EvalFault {
             VmFault::NonFinite => Self::NonFinite,
             VmFault::ZeroDivisor => Self::ZeroDivisor,
             VmFault::Scratch => Self::ScratchExhausted,
-            VmFault::Budget => Self::BudgetExceeded,
+            VmFault::Budget | VmFault::LookupLimit => Self::BudgetExceeded,
             VmFault::Localization => Self::Localization,
         }
     }
@@ -98,6 +103,10 @@ pub(super) struct Source {
 /// The adapter must honor the source's privacy and return its actual ABI type.
 pub(super) trait VmInputs {
     fn load(&self, source: Source) -> Option<InputValue<'_>>;
+
+    fn defer_state(&self, _slot: u16) -> bool {
+        false
+    }
 
     fn source_fault(&self, _source: Source) -> Option<VmFault> {
         None
@@ -604,6 +613,9 @@ fn run_buffers<'a>(
         let ty = scope.ty(*dag.reg_types.get(pc).ok_or(VmFault::InvalidDag)?)?;
         op.check_result(ty, scope)?;
         let [a, b, c] = op.operands;
+        if op.code == OP_LOAD_STATE && scope.inputs.defer_state(a) {
+            return Err(VmFault::MissingInput);
+        }
         let read = Read {
             scope,
             slots,
@@ -1016,9 +1028,70 @@ fn execute<'a>(
             Ok(value.get()?.lift_null())
         }
         OP_FORMAT => format_part(x, tree),
+        OP_BOUNDED_LOOKUP if x.op.regs() == LOOKUP_REG_MASK => bounded_lookup(x, b, tree),
         OP_KEY_CHORD => key_chord(x, tree),
         _ => Err(VmFault::InvalidDag),
     }
+}
+
+fn bounded_lookup<'a>(
+    x: Operands<'_, 'a>,
+    field: u16,
+    tree: &Scratch<'_>,
+) -> VmResult<Payload<'a>> {
+    let (list, key) = (x.arg(0)?, x.arg(2)?);
+    let scope = x.read.scope;
+    if is_nullable(list.ty.id)
+        || list.ty.taint == TAINT_OUTER_SECRET
+        || !scope.is_kind(list.ty.id, NominalTypeKind::List)
+        || is_nullable(key.ty.id)
+        || key.ty.taint != TAINT_PUBLIC
+        || !(matches!(key.ty.id, TY_INT_ID | TY_U64_ID | TY_STRING_ID)
+            || scope.is_kind(key.ty.id, NominalTypeKind::Enum))
+    {
+        return Err(VmFault::Type);
+    }
+    let len = x.read.collection_len(list)?;
+    if len > MAX_SCAN {
+        return Err(VmFault::LookupLimit);
+    }
+    key.get()?;
+    let element = scope.child(list.ty.id, 0)?;
+    let contains = field == LOOKUP_CONTAINS;
+    if contains {
+        x.exact(TY_BOOL_ID)?;
+        if element.id != key.ty.id {
+            return Err(VmFault::Type);
+        }
+    } else {
+        if is_nullable(element.id) || !scope.is_kind(element.id, NominalTypeKind::Struct) {
+            return Err(VmFault::Type);
+        }
+        x.exact(element.id | NULLABLE_TYPE_BIT)?;
+        if scope.child(element.id, field)?.id != key.ty.id {
+            return Err(VmFault::Type);
+        }
+    }
+    for index in 0..len {
+        let item = x.read.field(list, index)?;
+        let candidate = if contains {
+            item
+        } else {
+            x.read.field(item, usize::from(field))?
+        };
+        if value::equal(x.read, tree, candidate, key)? {
+            return if contains {
+                Ok(Payload::Bool(true))
+            } else {
+                item.get()
+            };
+        }
+    }
+    Ok(if contains {
+        Payload::Bool(false)
+    } else {
+        Payload::Null
+    })
 }
 
 fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &Scratch<'_>) -> VmResult<Payload<'a>> {

@@ -711,6 +711,7 @@ fn tight_parens(owner: K) -> bool {
             | K::Event
             | K::EmitOp
             | K::DirectivePayload
+            | K::MaxDepth
     ) || argument_list(owner)
 }
 
@@ -753,6 +754,7 @@ fn group_style(node: &GreenNode, token: K) -> Option<(K, Style)> {
         (K::EmitOp, K::LParen) => list(K::RParen, 0, !has(&[K::ChannelTarget])),
         // `@virtual(adapter)` parses the first comma only if an option follows.
         (K::DirectivePayload, K::LParen) => list(K::RParen, 0, has(&[K::Arg, K::DeprecatedField, K::VirtualOpt])),
+        (K::MaxDepth, K::LParen) => list(K::RParen, 0, true),
         (K::ParenExpr, K::LParen) => list(K::RParen, 0, false),
         (K::TuplePattern | K::TupleExpr | K::TupleType | K::LetPattern, K::LParen) => list(K::RParen, 0, true),
         (_, K::LParen) if argument_list(owner) => list(K::RParen, 0, true),

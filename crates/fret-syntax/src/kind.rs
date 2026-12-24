@@ -235,6 +235,7 @@ pub enum SyntaxKind {
     PredFn,
     FlatSelector,
     BusDecl,
+    MaxDepth,
 }
 
 impl SyntaxKind {

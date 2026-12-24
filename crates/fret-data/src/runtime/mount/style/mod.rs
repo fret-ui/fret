@@ -893,6 +893,10 @@ pub(super) fn owned_result(
     inputs: &Inputs<'_>,
     tree: &mut vm::Scratch<'_>,
 ) -> vm::VmResult<UiValue> {
+    let split = inputs.image.rom.split_lets(bundle, dag);
+    if !split.is_empty() {
+        return vm::evaluate_split(bundle, dag, inputs, tree, true, split);
+    }
     vm::evaluate_in_with(bundle, dag, inputs, tree, |result, tree| {
         result.value().to_owned_value(tree, true)
     })?

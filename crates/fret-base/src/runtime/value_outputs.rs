@@ -10,6 +10,7 @@ use fret_data::{
 };
 use smallvec::SmallVec;
 
+use super::collection::{COMBOBOX, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
 use super::{
@@ -33,6 +34,15 @@ impl BaseRuntime {
         let control = self.state(id)?;
         if name == SLOT_TONES && !control.secret {
             return Some(self.toast_deck(id)?.slot_tones.clone());
+        }
+        if name == SELECTED_LABELS && !control.secret {
+            return Some(
+                self.collection(id)?
+                    .selected_labels
+                    .as_ref()?
+                    .value()
+                    .clone(),
+            );
         }
         (control.spec.value_port()?.name == name && !control.secret)
             .then(|| control.accepted_value().clone())
@@ -93,7 +103,10 @@ impl BaseRuntime {
             && (control.has_value_output
                 || self
                     .toast_deck(id)
-                    .is_some_and(|deck| deck.slot_tones_pending))
+                    .is_some_and(|deck| deck.slot_tones_pending)
+                || self
+                    .collection(id)
+                    .is_some_and(|collection| collection.selected_labels.is_some()))
         {
             self.pending_value_outputs
                 .entry(instance)
@@ -147,8 +160,11 @@ impl BaseRuntime {
         mount.visit_pending_control_bindings(
             store,
             |node, _| {
-                self.mount_control(instance, node)
-                    .is_some_and(|id| self.controls[id].has_value_output)
+                self.mount_control(instance, node).is_some_and(|id| {
+                    self.controls[id].has_value_output
+                        || self.controls[id].spec.tag == COMBOBOX.tag
+                            && mount.has_controller_output(node, SELECTED_LABELS)
+                })
             },
             |node| {
                 if let Some(id) = self.mount_control(instance, node) {
@@ -176,10 +192,12 @@ impl BaseRuntime {
             {
                 mount.publish_controller_output(store, control.root, SLOT_TONES, &deck.slot_tones);
             }
+            let selected_labels = control.spec.tag == COMBOBOX.tag
+                && mount.has_controller_output(control.root, SELECTED_LABELS);
             let Some(port) = control
                 .spec
                 .value_port()
-                .filter(|_| control.has_value_output)
+                .filter(|_| control.has_value_output || selected_labels)
             else {
                 continue;
             };
@@ -227,7 +245,22 @@ impl BaseRuntime {
                         .unwrap_or_else(|| control.accepted_value().clone())
                 }
             };
-            mount.publish_controller_output(store, control.root, port.name, &value);
+            if selected_labels {
+                let property = |name| mount.projected_property(tree, store, control.root, name);
+                let source = if property("multiple") == Some(UiValue::Bool(true)) {
+                    property(LOCAL_CHIP_ITEMS).unwrap_or_default()
+                } else {
+                    UiValue::Null
+                };
+                let previous = self
+                    .collection(id)
+                    .and_then(|collection| collection.selected_labels.as_deref());
+                let labels = SelectedLabels::sample(previous, &source, &value);
+                mount.publish_controller_output(store, control.root, SELECTED_LABELS, &labels);
+            }
+            if control.has_value_output {
+                mount.publish_controller_output(store, control.root, port.name, &value);
+            }
         }
         self.value_output_work = pending;
         self.value_output_seen = seen;
@@ -263,9 +296,10 @@ impl BaseRuntime {
                 .collect();
             edits.value(SLOT_TONES, UiValue::List(tones));
         }
+        let selected_labels = spec.tag == COMBOBOX.tag && candidate.has_output(SELECTED_LABELS);
         let Some(port) = spec
             .value_port()
-            .filter(|port| candidate.has_output(port.name))
+            .filter(|port| candidate.has_output(port.name) || selected_labels)
         else {
             return;
         };
@@ -327,7 +361,27 @@ impl BaseRuntime {
             Some(domain) => UiValue::F64(domain.value(&value)),
             None => value,
         };
-        edits.value(port.name, value);
+        if selected_labels {
+            let source = if candidate.property(store, "multiple") == Some(UiValue::Bool(true)) {
+                candidate
+                    .property(store, LOCAL_CHIP_ITEMS)
+                    .unwrap_or_default()
+            } else {
+                UiValue::Null
+            };
+            let retained = candidate
+                .previous()
+                .and_then(|node| self.mount_control(instance, node))
+                .and_then(|id| self.collection(id))
+                .and_then(|collection| collection.selected_labels.as_deref());
+            edits.value(
+                SELECTED_LABELS,
+                SelectedLabels::sample(retained, &source, &value),
+            );
+        }
+        if candidate.has_output(port.name) {
+            edits.value(port.name, value);
+        }
     }
 }
 

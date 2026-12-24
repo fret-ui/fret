@@ -535,6 +535,9 @@ impl Controller {
             )
             | (ToastViewport, "expanded") => TY_BOOL_ID,
             (ToastViewport, "slot_tones") => return Some(NativeOutput::NullableList(TY_STRING_ID)),
+            (Combobox, "selected_labels") => {
+                return Some(NativeOutput::NullableList(nullable(TY_STRING_ID)));
+            }
             (Field | PinInput | InputCapture | RadialMenu, "value") => nullable(TY_STRING_ID),
             (Carousel, "page") => nullable(TY_INT_ID),
             (Rating | Meter | ScrollBar | SplitPane | DragNumber, "value") => TY_NUMBER_ID,
@@ -558,7 +561,7 @@ impl Controller {
             | (Carousel, "page" | "default_page")
             | (SlotTransfer, "preview_target")
             | (Combobox | Autocomplete | CommandPalette, "results_revision")
-            | (Combobox, "selected_items")
+            | (Combobox, "selected_items" | "local_chip_items")
             | (CommandPalette, "item_metadata")
             | (Menu, "placement_point")
             | (Button | HoldButton | Menu | MenuItem, "arg") => Any,

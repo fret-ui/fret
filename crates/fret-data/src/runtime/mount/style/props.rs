@@ -121,6 +121,7 @@ pub(in crate::runtime::mount) enum PropKey {
     PlacementPoint,
     StartAngle,
     Modal,
+    SplitLet,
     Directive,
     Other,
 }
@@ -136,6 +137,7 @@ impl PropKey {
             "@material:" => Self::Material,
             "@portal:to" => Self::Portal,
             "@focus:request" => Self::Focus,
+            "@split_let" => Self::SplitLet,
             "scrim_blur" => Self::ScrimBlur,
             "placement_point" | "placement-point" => Self::PlacementPoint,
             "start_angle" | "start-angle" => Self::StartAngle,

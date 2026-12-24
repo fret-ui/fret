@@ -4,6 +4,8 @@ use fret_compiler::{CompileOptions, MemoryPackageFs, Severity};
 
 use super::*;
 
+mod bounded_lookup;
+
 const PRIVATE: &str = r#"@fret(1)
 struct Account { label: String, code: Secret<String> }
 export component App(account: Account, amount: Secret<Number>, detail: Secret<List<String?>?>?) {

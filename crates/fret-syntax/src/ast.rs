@@ -106,6 +106,7 @@ views!(
     TrackOffset,
     Keymap,
     Component,
+    MaxDepth,
     CompParams,
     Param,
     WrapsClause,
@@ -579,10 +580,20 @@ iterators!(Keymap, directives -> Directive);
 accessors!(Component, name -> Name, type_params -> TypeParams, parameters -> CompParams,
     wraps -> WrapsClause, body -> ComponentBody);
 impl Component {
+    pub fn max_depths(&self) -> impl Iterator<Item = MaxDepth> + '_ {
+        children(self.syntax())
+    }
+
     pub fn items(&self) -> impl Iterator<Item = Item> {
         self.body()
             .into_iter()
             .flat_map(|body| body.0.into_children().filter_map(Item::cast))
+    }
+}
+accessors!(MaxDepth, remaining -> Name);
+impl MaxDepth {
+    pub fn limit(&self) -> Option<u8> {
+        token(self.syntax(), K::NumCandidate)?.text().parse().ok()
     }
 }
 iterators!(CompParams, parameters -> Param);

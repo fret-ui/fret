@@ -2474,7 +2474,12 @@ impl<'a> Build<'a> {
                 .map(|name| blake3_64(name.as_bytes()))
                 .ok_or(rom::INVALID)
         };
-        let name = (part(owner.name)?, part(symbol)?);
+        let owner_name = self.mount.bundle.string(owner.name).ok_or(rom::INVALID)?;
+        let component = match owner_name.rsplit_once('#') {
+            Some((name, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")) => name,
+            _ => owner_name,
+        };
+        let name = (blake3_64(component.as_bytes()), part(symbol)?);
         let endpoints = self
             .public_parts
             .entry((frame.state_scope, symbol))

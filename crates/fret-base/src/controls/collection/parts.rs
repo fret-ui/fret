@@ -115,6 +115,19 @@ impl BaseRuntime {
         let Behavior::Collection(collection) = &mut control.behavior else {
             return;
         };
+        if collection.multi_combobox() && mount.has_controller_output(control.root, SELECTED_LABELS)
+        {
+            collection
+                .selected_labels
+                .get_or_insert_with(Default::default)
+                .set_source(
+                    mount
+                        .active_prop(store, control.root, LOCAL_CHIP_ITEMS)
+                        .unwrap_or_default(),
+                );
+        } else {
+            collection.selected_labels = None;
+        }
         let mut parts = CollectionParts {
             authored_chips: control
                 .parts
@@ -545,6 +558,9 @@ impl BaseRuntime {
         let Behavior::Collection(collection) = &mut control.behavior else {
             return;
         };
+        if let Some(labels) = &mut collection.selected_labels {
+            labels.sync(&control.value_state.accepted);
+        }
         if collection.results_height.is_some() || collection.applied_height.is_some() {
             use crate::controls::props::LayoutOverride;
             use fret_core::layout::{AxisSizing, Length};

@@ -1388,6 +1388,19 @@ pub(super) fn check_source_lints(
                 }
             }
             if let Some(component) = ast::Component::cast(item.syntax().clone()) {
+                if let Some(depth) = component.max_depths().next()
+                    && !component
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::DirectiveAttachment::cast)
+                        .any(|directive| directive.builtin() == Some(BuiltinDirective::Portal))
+                {
+                    lints.emit(
+                        "recursive_component_without_portal",
+                        depth.syntax(),
+                        "bounded recursive component has no @portal; use a flat @virtual list for scrolling trees",
+                    );
+                }
                 conventions = lints.component_conventions(&component);
                 lints.semantic_props(&component);
                 let mut component_has_open_dismiss = component.parameters().is_some_and(|params| {

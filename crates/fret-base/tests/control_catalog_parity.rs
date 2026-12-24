@@ -257,6 +257,33 @@ export component Main() {
     assert!(mount(blueprint).is_err());
 }
 
+#[test]
+fn combobox_selected_labels_are_a_read_only_nullable_list_in_the_control_catalog() {
+    let catalog = builtin_descriptor_catalog().unwrap();
+    let combobox = catalog.get("fret-base", "combobox").unwrap();
+    let labels = combobox.value_output("selected_labels").unwrap();
+    assert_eq!(labels.kind, "List<String?>?");
+    assert_eq!(labels.source, "root");
+    assert!(combobox.effective_property("selected_labels").is_none());
+    let source = r#"@fret(1)
+export component Main() {
+    out labels: List<String?>? = &combo.selected_labels
+    combobox &combo(multiple: true, local_chip_items: [{ id: "a", label: "A" }]) {
+        text_input as part input
+        col as part content
+    }
+}
+"#;
+    compiler_catalog(source, [combobox]).unwrap();
+    assert!(
+        compiler_catalog(
+            &source.replace("List<String?>?", "List<String>?"),
+            [combobox]
+        )
+        .is_err()
+    );
+}
+
 const FAMILIES: &str = r#"@fret(1)
 action pressed()
 export component Main() {

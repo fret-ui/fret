@@ -1,4 +1,5 @@
 use super::support;
+use std::fmt::Write as _;
 
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
 use fret_core::{NodeKind, UiTree};
@@ -8,6 +9,60 @@ use fret_data::{
 };
 use fret_loader::MountProfile;
 use support::{evaluate, output_blueprint};
+
+#[test]
+fn app_pure_block_splits_a_long_let_chain_and_keeps_faults_lazy() {
+    let mut source = String::new();
+    source.push_str(
+        "@fret(1)\nextern readonly divisor: Int\nextern readonly enabled: Bool\n\
+         export component Main() {\n    computed result: Int {\n        let step_0 = 240 % divisor\n",
+    );
+    for step in 1..=300 {
+        writeln!(source, "        let step_{step} = step_{} + 1", step - 1).unwrap();
+    }
+    source
+        .push_str("        enabled ? step_300 : 19\n    }\n    text &display(f\"{result}\")\n}\n");
+
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let dags: Vec<_> = (0..).map_while(|id| bundle.dag(id)).collect();
+    assert!(dags.iter().all(|dag| dag.reg_types.len() <= 256));
+    assert!(dags.iter().map(|dag| dag.reg_types.len()).sum::<usize>() > 280);
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let divisor = store.path("divisor");
+    let enabled = store.path("enabled");
+    assert!(store.set(divisor, 0.into()));
+    assert!(store.set(enabled, false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[divisor, enabled]),
+        )
+        .unwrap();
+    let display = mount.named_node("display").unwrap();
+    let content = |tree: &UiTree| tree.text_content(display).unwrap().as_str().to_owned();
+    assert_eq!(content(&tree), "19");
+
+    assert!(store.set(enabled, true.into()));
+    assert!(store.set(divisor, 7.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(content(&tree), "302");
+
+    assert!(store.set(divisor, 9.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(content(&tree), "306");
+
+    assert!(store.set(divisor, 0.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(content(&tree), "");
+
+    assert!(store.set(enabled, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(content(&tree), "19");
+}
 
 #[test]
 fn pure_declarations_and_blocks_keep_lexical_bindings() {

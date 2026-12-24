@@ -146,6 +146,7 @@ pub(super) struct Owner {
     pub(super) outputs: BTreeMap<u16, OutputSite>,
     pub(super) motion: BTreeMap<usize, MotionTrack>,
     pub(super) frames: Vec<KeyframePoint>,
+    split_lets: BTreeMap<u32, Vec<super::vm::SplitLet>>,
     words: Vec<u32>,
 }
 
@@ -323,8 +324,10 @@ impl Owner {
             outputs,
             motion: BTreeMap::new(),
             frames: Vec::new(),
+            split_lets: BTreeMap::new(),
             words,
         };
+        owner.split_lets = owner.read_split_lets(bundle, kind)?;
         if bundle.reads_scroll_queries() {
             owner.verify_scroll_sinks(bundle)?;
         }
@@ -433,7 +436,7 @@ impl Owner {
                 return Err(INVALID);
             }
 
-            for binding in self.refs(record) {
+            for binding in self.all_refs(record) {
                 if (!guarded && fields(bundle, binding.dag) == 0)
                     || (matches!(tag, LET | PURE_ALIAS) && fields(bundle, binding.dag) == 0)
                     || (guard == Some(binding.dag) && bundle.string(binding.name) == Some("when"))
@@ -500,11 +503,87 @@ impl Owner {
     }
 
     pub(super) fn refs(&self, record: &Record) -> impl Iterator<Item = Binding> + '_ {
+        self.all_refs(record)
+            .filter(|binding| binding.key != super::style::PropKey::SplitLet)
+    }
+
+    fn all_refs(&self, record: &Record) -> impl Iterator<Item = Binding> + '_ {
         self.words
             .get(record.refs.clone())
             .into_iter()
             .flatten()
             .filter_map(|&id| self.bindings.get(id as usize).copied())
+    }
+
+    fn read_split_lets(
+        &self,
+        bundle: &FretBundle,
+        kind: DagOwnerKind,
+    ) -> Result<BTreeMap<u32, Vec<super::vm::SplitLet>>, LoadError> {
+        use super::{style::PropKey, vm::SplitLet};
+        let mut groups = BTreeMap::new();
+        let mut slots = FxHashSet::default();
+        for record in &self.records {
+            let mut chunks = self.all_refs(record).peekable();
+            if chunks
+                .peek()
+                .is_none_or(|binding| binding.key != PropKey::SplitLet)
+            {
+                if chunks.any(|binding| binding.key == PropKey::SplitLet) {
+                    return Err(INVALID);
+                }
+                continue;
+            }
+            if kind != DagOwnerKind::AppComponent || !matches!(record.tag, STATE | COMPUTED | OUT) {
+                return Err(INVALID);
+            }
+            let mut group = Vec::new();
+            let root = loop {
+                let binding = chunks.next().ok_or(INVALID)?;
+                let slot = binding.slot.ok_or(INVALID)?;
+                if binding.key != PropKey::SplitLet {
+                    if chunks.next().is_some() || !slots.insert(slot) {
+                        return Err(INVALID);
+                    }
+                    break binding.dag;
+                }
+                if !slots.insert(slot)
+                    || group
+                        .last()
+                        .is_some_and(|data: &SplitLet| data.dag >= binding.dag || data.slot >= slot)
+                {
+                    return Err(INVALID);
+                }
+                let ty = bundle.dag(binding.dag).ok_or(INVALID)?.result_ty;
+                group.push(SplitLet {
+                    slot,
+                    dag: binding.dag,
+                    ty,
+                });
+            };
+            for dag in group
+                .iter()
+                .map(|chunk| chunk.dag)
+                .chain(std::iter::once(root))
+            {
+                let expression = bundle.dag(dag).ok_or(INVALID)?;
+                for source in expression.sources() {
+                    if source.opcode == fret_loader::OP_LOAD_STATE
+                        && let Ok(index) = group.binary_search_by_key(&source.a, |chunk| chunk.slot)
+                        && let Some(chunk) = group.get(index)
+                        && (source.b != 0 || source.ty != chunk.ty || dag <= chunk.dag)
+                    {
+                        return Err(INVALID);
+                    }
+                }
+            }
+            if group.last().is_some_and(|chunk| chunk.dag >= root)
+                || groups.insert(root, group).is_some()
+            {
+                return Err(INVALID);
+            }
+        }
+        Ok(groups)
     }
 
     pub(super) fn payload(&self, record: &Record) -> &[u32] {
@@ -990,6 +1069,14 @@ pub(super) struct Templates {
 }
 
 impl Templates {
+    pub(super) fn split_lets(&self, bundle: &FretBundle, dag: u32) -> &[super::vm::SplitLet] {
+        bundle
+            .dag(dag)
+            .and_then(|desc| self.owners.get(&desc.owner))
+            .and_then(|owner| owner.split_lets.get(&dag))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn entry(&self, bundle: &FretBundle, name: &str) -> Option<&Owner> {
         self.entries
             .get(name)

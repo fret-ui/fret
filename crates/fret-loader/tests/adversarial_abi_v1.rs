@@ -399,6 +399,7 @@ const TY_CENTER: u16 = 56;
 const TY_KEY_PAIR: u16 = 57;
 const TY_KEY_LABELS: u16 = 58;
 const TY_KEY_LOCALE: u16 = 59;
+const TY_LIST_ACCOUNT: u16 = 60;
 
 fn fixture_unwrap_secret(ty: u16) -> Option<u16> {
     if (ty & NULLABLE_TYPE_BIT) != 0 {
@@ -434,6 +435,7 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
         TY_LIST_RICH_SPAN
         | TY_LIST_SEC_RICH_SPAN
         | TY_LIST_INT
+        | TY_LIST_ACCOUNT
         | TY_GRADIENT_STOPS
         | TY_KEY_LABELS => Some(NominalTypeKind::List),
         TY_GRADIENT_STOP | TY_CENTER | TY_KEY_PAIR | TY_KEY_LOCALE => Some(NominalTypeKind::Tuple),
@@ -462,7 +464,9 @@ fn fixture_nominal_taint(base_ty: u16) -> Option<u8> {
     match base_ty {
         TY_POINT | TY_LIST_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOP | TY_GRADIENT_STOPS
         | TY_CENTER | TY_KEY_PAIR | TY_KEY_LABELS | TY_KEY_LOCALE => Some(TAINT_PUBLIC),
-        TY_ACCOUNT | TY_LIST_SEC_RICH_SPAN | TY_AUTH_EVENT => Some(TAINT_CONTAINS_SECRET),
+        TY_ACCOUNT | TY_LIST_ACCOUNT | TY_LIST_SEC_RICH_SPAN | TY_AUTH_EVENT => {
+            Some(TAINT_CONTAINS_SECRET)
+        }
         TY_SEC_STRING
         | TY_SEC_POINT
         | TY_SEC_OPT_POINT
@@ -553,6 +557,7 @@ impl DagTypeTable for FixtureTypes {
             (TY_LIST_RICH_SPAN, _) => Some(TY_RICH_SPAN_ID),
             (TY_LIST_SEC_RICH_SPAN, _) => Some(TY_SEC_RICH_SPAN),
             (TY_LIST_INT, _) => Some(TY_INT_ID),
+            (TY_LIST_ACCOUNT, _) => Some(TY_ACCOUNT),
             (TY_AUTH_EVENT, 0 | 301) => Some(TY_STRING_ID),
             (TY_AUTH_EVENT, 1) => Some(TY_SEC_STRING),
             (TY_GRADIENT_STOPS, 0) => Some(TY_GRADIENT_STOP),
@@ -687,6 +692,129 @@ fn key_chord_requires_public_typed_registers_and_an_app_component() {
         TY_CENTER,
     ] {
         assert_eq!(speech(ty), invalid);
+    }
+}
+
+#[test]
+fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
+    assert_eq!(OP_BOUNDED_LOOKUP, 0x23);
+    let constant = |ty| enc_op(OP_CONST_SCALAR, false, false, false, ty, ty, 0, 0);
+    let list = enc_op(
+        OP_MAKE_COMPOSITE,
+        false,
+        false,
+        false,
+        TY_LIST_INT,
+        TY_LIST_INT,
+        0,
+        0,
+    );
+    let lookup = |result, field| enc_op(OP_BOUNDED_LOOKUP, true, false, true, result, 0, field, 1);
+    let contains = lookup(TY_BOOL_ID, LOOKUP_CONTAINS);
+    let ops = [list, constant(TY_INT_ID), contains];
+    assert_eq!(run_app_dag(&ops, TY_BOOL_ID, TAINT_PUBLIC), Ok(()));
+    for (role, owner_kind, error) in [
+        (
+            BundleRole::App,
+            DagOwnerKind::AppSkin,
+            LoadError::InvalidExprDagTopology,
+        ),
+        (
+            BundleRole::Mod,
+            DagOwnerKind::ModOverride,
+            LoadError::ModForbiddenBinarySection,
+        ),
+        (
+            BundleRole::Mod,
+            DagOwnerKind::ModSkin,
+            LoadError::ModForbiddenBinarySection,
+        ),
+    ] {
+        assert_eq!(
+            verify_single_flat_expr_dag(
+                ops.as_flattened(),
+                DagVerification {
+                    role,
+                    owner_kind,
+                    allow_mod_hdr_headroom: false,
+                    expected_result_ty_id: TY_BOOL_ID,
+                    expected_result_taint: TAINT_PUBLIC,
+                },
+                &FixtureTypes,
+                fixture_source_ty,
+                |_, _, _, _| None,
+            ),
+            Err(error),
+        );
+    }
+    let load = |ty| enc_op(OP_LOAD_PARAM, false, false, false, ty, ty, 0, 0);
+    let invalid = Err(LoadError::InvalidExprDagTopology);
+    for ops in [
+        [list, constant(TY_U64_ID), contains],
+        [
+            load(TY_LIST_INT | NULLABLE_TYPE_BIT),
+            constant(TY_INT_ID),
+            contains,
+        ],
+        [load(TY_SEC_LIST_INT), constant(TY_INT_ID), contains],
+        [list, load(TY_SEC_INT), contains],
+        [list, load(TY_INT_ID | NULLABLE_TYPE_BIT), contains],
+        [
+            list,
+            constant(TY_INT_ID),
+            enc_op(
+                OP_BOUNDED_LOOKUP,
+                true,
+                true,
+                false,
+                TY_BOOL_ID,
+                0,
+                1,
+                LOOKUP_CONTAINS,
+            ),
+        ],
+        [
+            list,
+            constant(TY_INT_ID),
+            enc_op(
+                OP_BOUNDED_LOOKUP,
+                true,
+                false,
+                true,
+                TY_BOOL_ID,
+                0,
+                LOOKUP_CONTAINS,
+                2,
+            ),
+        ],
+    ] {
+        assert_eq!(run_app_dag(&ops, TY_BOOL_ID, TAINT_PUBLIC), invalid);
+    }
+
+    let result = TY_ACCOUNT | NULLABLE_TYPE_BIT;
+    let records = load(TY_LIST_ACCOUNT);
+    let string = constant(TY_STRING_ID);
+    assert_eq!(
+        run_app_dag(
+            &[records, string, lookup(result, 0)],
+            result,
+            TAINT_CONTAINS_SECRET
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        run_app_dag(&[records, string, lookup(result, 0)], result, TAINT_PUBLIC),
+        invalid
+    );
+    for (key, field) in [(load(TY_SEC_STRING), 1), (string, 2), (string, 4)] {
+        assert_eq!(
+            run_app_dag(
+                &[records, key, lookup(result, field)],
+                result,
+                TAINT_CONTAINS_SECRET
+            ),
+            invalid
+        );
     }
 }
 

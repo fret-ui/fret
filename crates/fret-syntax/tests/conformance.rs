@@ -1264,6 +1264,7 @@ fn all_builtin_directives_have_typed_payloads() {
             false,
         ),
         ("@story(\"preview\")", Module, true),
+        ("@max_depth(5, remaining as rem)", Template, false),
     ];
     assert_eq!(samples.len(), BuiltinDirective::ALL.len());
     for ((source, owner, standalone), kind) in samples.into_iter().zip(BuiltinDirective::ALL) {
@@ -1276,6 +1277,17 @@ fn all_builtin_directives_have_typed_payloads() {
                     .root()
                     .descendants()
                     .any(|node| node.kind() == K::DeprecatedField)
+            );
+        } else if kind == BuiltinDirective::MaxDepth {
+            let depth = parsed
+                .root()
+                .descendants()
+                .find_map(ast::MaxDepth::cast)
+                .unwrap();
+            assert_eq!(depth.limit(), Some(5));
+            assert_eq!(
+                depth.remaining().unwrap().segments().next().unwrap().text(),
+                "rem"
             );
         } else {
             let directive = parsed
@@ -1665,7 +1677,7 @@ keyframes pulse { from { emit: 1; emit ping() } }
 fn all_builtins_attach_through_the_module_entry_point() {
     let source = r#"@fret(1)
 @story("sample")
-component Preview(value: Number @deprecated(note: "use energy")) {
+component Preview(value: Number @deprecated(note: "use energy")) @max_depth(2) {
     grid &board(@scroll_scope) @container(axis: .size) @portal_host(space: .local, clip: .panel, modal: .local)
         @focus(scope: .trap) @input_seat(.hud) @theme(apply: Game) {
         button &trigger @transition(prop: .opacity, duration: 30ms) @attach_to(&board) @flip(duration: 160ms) {
@@ -1690,8 +1702,24 @@ keymap Preview { @shortcut("Ctrl+S", save) }
     for kind in BuiltinDirective::ALL {
         if kind == BuiltinDirective::Deprecated {
             assert!(root.descendants().any(|node| node.kind() == K::DeclSuffix));
+        } else if kind == BuiltinDirective::MaxDepth {
+            assert!(root.descendants().any(|node| node.kind() == K::MaxDepth));
         } else {
             assert!(directives.contains(&kind), "{kind:?} is missing");
         }
+    }
+}
+
+#[test]
+fn component_depth_requires_a_literal_between_one_and_eight() {
+    for source in [
+        "@fret(1)\n@max_depth(1)\nexport component App() { row() }",
+        "@fret(1)\nexport component App() @max_depth(8, remaining as rem) { row() }",
+    ] {
+        assert_lossless(&ok(parse, source), source);
+    }
+    for args in ["0", "9", "1.5", "limit", "1 + 1", "3, remaining rem"] {
+        let source = format!("@fret(1)\nexport component App() @max_depth({args}) {{ row() }}");
+        invalid(parse, &source);
     }
 }

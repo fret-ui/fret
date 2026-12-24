@@ -330,6 +330,7 @@ part badge { when .pressed { bg:#123456 ; color : #ffffffff } }
 export component Gallery<T>(inout! value : T, inout secondary : T?=null,... root: Props<Layout,Paint,A11y>)
  wraps headless :: Gallery
  @deprecated( note: "Prefer the new gallery", since: "1.0.0", replace_with: "NextGallery" )
+ @max_depth( 3, remaining as steps )
 {
 state phase:Phase<Int>= .Cold
 computed label: String= match phase{.Cold=>"Cold",.Hot(index)=>f"Item {index}", _=>"Other"}

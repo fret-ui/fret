@@ -7,6 +7,7 @@ mod popup;
 mod projection;
 mod remote;
 mod selection;
+mod tag_labels;
 mod virtual_item;
 mod virtual_window;
 
@@ -54,6 +55,7 @@ pub(super) use selection::{
     repair_selection_endpoints, row_keys, same_selection, sync_selection_readback,
 };
 use selection::{OptionChoice, OptionItem, OptionsTopology, is_row_key, key_text, without_key};
+pub(in crate::runtime) use tag_labels::{LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels};
 pub use virtual_item::{CachedEligibility, VirtualFocusAnchor};
 use virtual_window::Row;
 
@@ -353,6 +355,7 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
         LOADING_PROP,
         ERROR_PROP,
         PropSpec::new("selected-items", PropType::Any),
+        PropSpec::new(LOCAL_CHIP_ITEMS, PropType::Any),
         PropSpec::new("remove-prefix", PropType::Text),
         LOCAL_FILTER_PROP,
         PropSpec::new("creatable", PropType::Bool),
@@ -516,6 +519,9 @@ pub struct CommandMatch {
 /// and an optional `reason` for unavailable tags. Label lookup falls back to the
 /// candidate page and then the key. A withdrawn record keeps an explicit denial
 /// until the host restores permission or removes the selection. Only options count.
+/// A multi-select Combobox can supply `local_chip_items` with public `id` and `label`
+/// fields and read `selected_labels` in accepted value order. An absent local item
+/// leaves a null slot, and an absent local source leaves the output null.
 #[derive(Debug)]
 pub struct Collection {
     kind: ControlKind,
@@ -529,6 +535,7 @@ pub struct Collection {
     has_chip_metadata: bool,
     remove_prefix: Option<SmolStr>,
     selected_items: FxHashMap<RowKey, remote::ChipMetadata>,
+    pub(in crate::runtime) selected_labels: Option<Box<SelectedLabels>>,
     filter_locally: bool,
     close_on_select: bool,
     chip_keys: FxHashMap<NodeId, RowKey>,
@@ -626,6 +633,7 @@ impl Collection {
             has_chip_metadata: false,
             remove_prefix: None,
             selected_items: FxHashMap::default(),
+            selected_labels: None,
             filter_locally: true,
             close_on_select: kind != ControlKind::Listbox,
             chip_keys: FxHashMap::default(),

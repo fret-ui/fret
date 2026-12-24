@@ -471,6 +471,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "dynamic gradient constructed inside a repeated loop may exhaust dynamic_gradient_slots",
     },
     LintRuleSpec {
+        name: "recursive_component_without_portal",
+        group: LintGroup::Perf,
+        default_level: LintLevel::Warn,
+        summary: "bounded recursive component declares no portal",
+    },
+    LintRuleSpec {
         name: "unbounded_scroll_for_loop",
         group: LintGroup::Perf,
         default_level: LintLevel::Warn,

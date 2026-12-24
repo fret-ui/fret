@@ -18,6 +18,11 @@ impl<'a> Parser<'a> {
             });
         }
         self.decl_suffixes();
+        while self.attribute_head("max_depth") {
+            self.newlines();
+            self.component_depth();
+            self.decl_suffixes();
+        }
         self.lines_before(K::LBrace);
         self.node(K::ComponentBody, |p| p.block(Self::comp_item));
         self.block_end();

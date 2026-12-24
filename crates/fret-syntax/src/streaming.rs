@@ -349,6 +349,7 @@ fn removable(kind: K) -> bool {
             | K::Directive
             | K::DirectiveAttachment
             | K::DeclSuffix
+            | K::MaxDepth
             | K::Arg
             | K::ListSpread
             | K::RecordField

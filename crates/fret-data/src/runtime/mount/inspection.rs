@@ -920,6 +920,83 @@ mod tests {
     }
 
     #[test]
+    fn bounded_recursion_preserves_survivor_names_and_broadcasts_mod_parts() {
+        let compile = |depth| {
+            let source = format!(
+                r#"@fret(1)
+export component App() @max_depth({depth}, remaining as rem) {{
+    state snapshot: Int = rem
+    col &level(opacity: snapshot == 0 ? 0.125 : 0.25) as export part level: Skin<Paint> {{
+        if rem > 0 {{ App() }}
+    }}
+}}
+"#
+            );
+            app_and_mod(
+                &source,
+                "@fret(1)\n@mod override App { part level { opacity: 0.75 } }",
+            )
+        };
+        let (bundle, archive, _) = compile(4);
+        let (replacement, _, _) = compile(5);
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let options = || BundleMountOptions {
+            package: Some("inspection_app"),
+            ..Default::default()
+        };
+        let mut mount = bundle
+            .mount("App", &mut tree, &mut store, options())
+            .unwrap();
+        let survivor_hashes = |mount: &super::MountedBundle| {
+            mount
+                .rom
+                .survivors
+                .keys()
+                .map(|(_, hash, _)| *hash)
+                .collect::<Vec<_>>()
+        };
+        let levels = |tree: &UiTree, root| {
+            std::iter::successors(Some(root), |node| tree.children(*node).first().copied())
+                .collect::<Vec<_>>()
+        };
+        let hashes = survivor_hashes(&mount);
+        let original = levels(&tree, mount.named_node("level").unwrap());
+        assert_eq!(hashes.len(), 4);
+        assert_eq!(original.len(), 4);
+        assert_eq!(tree.style(original[3]).unwrap().opacity, 0.125);
+
+        assert!(
+            mount
+                .mount_mod(&archive, &mut tree, &mut store)
+                .unwrap()
+                .id
+                .is_some()
+        );
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(
+            original
+                .iter()
+                .all(|&node| tree.style(node).unwrap().opacity == 0.75)
+        );
+
+        mount
+            .reload_streaming(&replacement, "App", &mut tree, &mut store, options())
+            .unwrap();
+        let expanded = levels(&tree, mount.named_node("level").unwrap());
+        let expanded_hashes = survivor_hashes(&mount);
+        assert_eq!(expanded_hashes.len(), 5);
+        assert!(hashes.iter().all(|hash| expanded_hashes.contains(hash)));
+        assert_eq!(expanded.len(), 5);
+        assert_eq!(expanded[..original.len()], original);
+        assert!(
+            expanded
+                .iter()
+                .all(|&node| tree.style(node).unwrap().opacity == 0.75)
+        );
+    }
+
+    #[test]
     fn unseeded_externs_follow_the_selected_entry_and_distinguish_explicit_null() {
         let (bundle, _, _) = app_and_mod(
             r#"@fret(1)

@@ -2362,7 +2362,18 @@ impl<'a> Script<'a> {
         if !allow_secret && dag.taint != TAINT_PUBLIC {
             return Err(vm::VmFault::Type);
         }
-        for source in dag.sources() {
+        let split = self
+            .image
+            .rom
+            .as_deref()
+            .map_or(&[][..], |rom| rom.split_lets(&self.image.bundle, id));
+        let sources = dag.sources().chain(
+            split
+                .iter()
+                .filter_map(|chunk| self.image.bundle.dag(chunk.dag))
+                .flat_map(|chunk| chunk.sources().collect::<SmallVec<[_; 4]>>()),
+        );
+        for source in sources {
             let local = (frame, source.opcode, source.a);
             let key = lexical_cell(&self.snapshot.frames, local);
             if cache.contains_key(&key) || self.captures.contains_key(&local) {
@@ -2407,6 +2418,16 @@ impl<'a> Script<'a> {
             allow_secret,
         };
         self.scratch.reset_frame();
+        if !split.is_empty() && matches!(projection, Projection::Local) {
+            return vm::evaluate_split(
+                &self.image.bundle,
+                id,
+                &input,
+                &mut vm::Scratch::Detached(self.tree, &mut self.scratch),
+                allow_secret,
+                split,
+            );
+        }
         vm::evaluate_in_with(
             &self.image.bundle,
             id,

@@ -650,8 +650,37 @@ impl Checker<'_> {
         native_inputs: NativeInputs,
     ) -> Option<u16> {
         let declaration = (site.module, component.syntax().range().start);
+        let recursion = &self.checked.structure.recursion;
+        let depth = match site.reach {
+            Some(projection::Reach::Owner(caller)) => self
+                .checked
+                .recursion_depths
+                .get(&caller)
+                .zip(self.checked.owners.get(usize::from(caller)))
+                .filter(|(_, caller)| recursion.same_group(caller.origin(), declaration))
+                .map_or(Some(0), |(&depth, caller)| {
+                    recursion
+                        .can_call(caller.origin(), declaration, depth)
+                        .then_some(depth + 1)
+                })?,
+            _ => 0,
+        };
+        self.component_at_depth(site, component, subst, delegated, native_inputs, depth)
+    }
+
+    fn component_at_depth(
+        &mut self,
+        site: Site,
+        component: &ast::Component,
+        subst: Substitution,
+        delegated: Option<RootController>,
+        native_inputs: NativeInputs,
+        depth: u8,
+    ) -> Option<u16> {
+        let declaration = (site.module, component.syntax().range().start);
+        let active = (declaration.0, declaration.1, depth);
         let delegated = delegated.filter(|_| component.wraps().is_none());
-        if self.active_components.contains(&declaration) || self.active_components.len() >= 128 {
+        if self.active_components.contains(&active) || self.active_components.len() >= 128 {
             self.error(
                 site,
                 component.syntax(),
@@ -660,17 +689,19 @@ impl Checker<'_> {
             );
             return None;
         }
-        if delegated.is_some()
+        if depth == 0
+            && delegated.is_some()
             && component.type_params().is_none()
             && !self.checked.structure.delegated_only.contains(&declaration)
         {
             // A directly mountable template keeps the first owner ID for its name.
-            self.component(
+            self.component_at_depth(
                 site,
                 component,
                 subst.clone(),
                 None,
                 NativeInputs::default(),
+                depth,
             )?;
         }
         let specialization = (
@@ -679,19 +710,55 @@ impl Checker<'_> {
             subst.values().copied().collect::<Vec<_>>(),
             delegated,
             native_inputs.clone(),
+            depth,
         );
         if let Some(&owner) = self.components.get(&specialization) {
             return Some(owner);
         }
+        let recursion = &self.checked.structure.recursion;
+        if let Some(group) = recursion.group_id(declaration) {
+            let count = self.recursive_clone_counts.entry(group).or_default();
+            if *count >= structure::MAX_CLONES {
+                if *count == structure::MAX_CLONES {
+                    *count += 1;
+                    self.error(
+                        site,
+                        component.syntax(),
+                        "E216",
+                        "recursive component group exceeds the 32-template specialization limit",
+                    );
+                }
+                return None;
+            }
+            *count += 1;
+        }
+        let authored = decl_name(component.syntax());
+        let projected = recursion.template(declaration, depth).cloned();
+        let owner_name = if projected.is_some() {
+            let base = self
+                .checked
+                .structure
+                .rom_names
+                .get(&declaration)
+                .unwrap_or(&authored);
+            format!("{base}#{depth}")
+        } else {
+            authored
+        };
+        let bounded = projected.is_some();
+        let component = projected.as_ref().unwrap_or(component);
         let site = self.add_owner(
             site.in_scope(Scope::Component),
             component.syntax(),
-            decl_name(component.syntax()),
+            owner_name,
         )?;
+        if bounded {
+            self.checked.recursion_depths.insert(site.owner, depth);
+        }
         self.components.insert(specialization, site.owner);
-        self.active_components.insert(declaration);
+        self.active_components.insert(active);
         self.component_body(site, component, subst, delegated, native_inputs);
-        self.active_components.remove(&declaration);
+        self.active_components.remove(&active);
         Some(site.owner)
     }
 
@@ -703,7 +770,13 @@ impl Checker<'_> {
         delegated: Option<RootController>,
         native_inputs: NativeInputs,
     ) {
-        let base_instance = native_inputs.is_empty() && delegated.is_none();
+        let depth = self
+            .checked
+            .recursion_depths
+            .get(&site.owner)
+            .copied()
+            .unwrap_or(0);
+        let base_instance = native_inputs.is_empty() && delegated.is_none() && depth == 0;
         let declaration = (site.module, component.syntax().range().start);
         if base_instance && component.type_params().is_none() {
             let target = &mut self.checked.owners[usize::from(site.owner)].entry_names;
@@ -885,6 +958,14 @@ impl Checker<'_> {
                     },
                 );
         }
+        if let Some((binder, remaining)) = self
+            .checked
+            .structure
+            .recursion
+            .remaining(declaration, depth)
+        {
+            env.bind(binder.to_owned(), constant(TY_INT_ID, u64::from(remaining)));
+        }
         if let Some(body) = component.body() {
             for decl in body.items() {
                 let node = decl.syntax();
@@ -983,6 +1064,18 @@ impl Checker<'_> {
         block: &ast::PureBlock,
         expected: Option<Ty>,
     ) -> Option<Expr> {
+        if self.role == PackageRole::App
+            && site.scope == Scope::Component
+            && self
+                .checked
+                .owners
+                .get(usize::from(site.owner))
+                .is_some_and(|owner| owner.node.kind() == K::Component)
+            && let Some(declaration) = block.syntax().parent()
+            && matches!(declaration.kind(), K::State | K::Computed | K::Out)
+        {
+            return self.split_pure_block(site, env, block, expected, declaration);
+        }
         let mut env = env.clone();
         for value in block.bindings() {
             self.local_let(site, &mut env, &value, false);
@@ -997,6 +1090,21 @@ impl Checker<'_> {
         decl: &ast::Let,
         retain: bool,
     ) -> Option<()> {
+        let (value, declared_ty) = self.let_value(site, env, decl)?;
+        let pat = decl.pattern()?;
+        let value = if retain && site.host_allowed() {
+            let id = self.alloc_slot(site, decl.syntax(), OP_LOAD_STATE)?;
+            let ty = declared_ty.unwrap_or(value.ty);
+            self.emit_value(site, decl.syntax(), "let", value, Some(id));
+            load(ty, OP_LOAD_STATE, id, 0)
+        } else {
+            value
+        };
+        self.bind_pattern(site, env, &pat, value);
+        Some(())
+    }
+
+    fn let_value(&mut self, site: Site, env: &Env, decl: &ast::Let) -> Option<(Expr, Option<Ty>)> {
         let declared = decl.type_expr();
         let expected = declared.as_ref().and_then(|ty| self.ty(site, ty, env));
         let expr = decl.expression()?;
@@ -1018,17 +1126,7 @@ impl Checker<'_> {
                 "null binding requires an expected type",
             );
         }
-        let pat = decl.pattern()?;
-        let value = if retain && site.host_allowed() {
-            let id = self.alloc_slot(site, decl.syntax(), OP_LOAD_STATE)?;
-            let ty = expected.unwrap_or(value.ty);
-            self.emit_value(site, decl.syntax(), "let", value, Some(id));
-            load(ty, OP_LOAD_STATE, id, 0)
-        } else {
-            value
-        };
-        self.bind_pattern(site, env, &pat, value);
-        Some(())
+        Some((value, expected))
     }
 
     fn bind_pattern(&mut self, site: Site, env: &mut Env, pat: &ast::LetPattern, value: Expr) {

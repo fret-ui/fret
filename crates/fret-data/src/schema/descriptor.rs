@@ -2241,17 +2241,20 @@ impl TagSpec {
                 );
             }
         }
-        if self.tag == "toast_viewport" {
-            // Physical authored item parts in declaration order, independent of
-            // queue order. Each unoccupied slot publishes "neutral".
-            let key = "slot_tones".to_owned();
+        let projected_list = match self.tag {
+            "toast_viewport" => Some(("slot_tones", "List<String>?")),
+            "combobox" => Some(("selected_labels", "List<String?>?")),
+            _ => None,
+        };
+        if let Some((key, kind)) = projected_list {
+            let key = key.to_owned();
             outputs.insert(
                 key.clone(),
                 OutputDescriptor {
                     key,
                     source: "root".into(),
                     owner: OutputOwner::Controller,
-                    kind: "List<String>?".into(),
+                    kind: kind.into(),
                     visibility: OutputVisibility::Public,
                     usage: OutputUse::Value,
                 },

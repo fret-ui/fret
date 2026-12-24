@@ -558,6 +558,13 @@ impl Value {
             Self::Live(live) => {
                 let (source, theme_parent, binding) = live.input(frame);
                 dags.push((source, theme_parent, binding.dag));
+                dags.extend(
+                    mount
+                        .rom
+                        .split_lets(&mount.bundle, binding.dag)
+                        .iter()
+                        .map(|chunk| (source, theme_parent, chunk.dag)),
+                );
             }
             Self::Actual(actual) => {
                 dags.push((Some(actual.source), actual.theme_parent, actual.binding.dag));
@@ -679,6 +686,12 @@ pub(super) fn link_native(
             "List<String>"
                 if mount.bundle.nominal_kind(ty) == Some(fret_loader::NominalTypeKind::List)
                     && mount.bundle.child_type(ty, 0) == Some(TY_STRING_ID) =>
+            {
+                ty & !NULLABLE_TYPE_BIT
+            }
+            "List<String?>"
+                if mount.bundle.nominal_kind(ty) == Some(fret_loader::NominalTypeKind::List)
+                    && mount.bundle.child_type(ty, 0) == Some(TY_STRING_ID | NULLABLE_TYPE_BIT) =>
             {
                 ty & !NULLABLE_TYPE_BIT
             }

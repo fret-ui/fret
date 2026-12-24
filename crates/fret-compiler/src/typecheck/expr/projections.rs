@@ -175,7 +175,7 @@ impl Checker<'_> {
                 .component_calls
                 .get(&(site.owner, start))
                 .and_then(|id| {
-                    let (_, _, args, _, _) =
+                    let (_, _, args, _, _, _) =
                         self.components.iter().find(|(_, owner)| *owner == id)?.0;
                     Some(generics.iter().cloned().zip(args.iter().copied()).collect())
                 })
