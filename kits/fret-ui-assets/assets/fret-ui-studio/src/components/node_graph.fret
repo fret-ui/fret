@@ -76,10 +76,10 @@ export component NodeGraph(
         border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator },
         ...root,
     ) as export part graph: Skin<Paint> {
-        flow(
+        row(
             w: 1fr,
             h: clamp($StudioDensityTokens.density.row, .fit, 128dp),
-            wrap: true,
+            overflow: .clip,
             gap: $StudioTokens.space.sm,
             pad_x: $StudioTokens.space.lg,
             align_y: .center,
@@ -115,6 +115,7 @@ export component NodeGraph(
                 t("fret-ui-studio-selection", args: { count: projection.selection_count }),
                 color: projection.selection_count > 0u64 ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
                 direction: .ltr,
+                font_family: $StudioTokens.font.mono,
                 font_numeric: .tabular,
                 selectable: false,
             )
@@ -142,6 +143,7 @@ export component NodeGraph(
             }
             fill overlay {
                 slot canvas
+                render_slot(key: "graph-overlay", size: .fill, hit: .none, a11y: .decorative)
                 if valid || rejected {
                     frame(
                         w: 1fr,
