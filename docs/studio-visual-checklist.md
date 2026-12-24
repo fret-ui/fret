@@ -90,7 +90,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [x] **`DopesheetEditor`** *(Plan 71 RTX 4090 verified)* — Upgraded to `dopesheet v0.5.0` (`LayerRevisions` playhead-only fast path, 1-2-5 `ValueAxis` ticks, variable row heights, Retime Cage, clean Dark/Light/HC themes, zero clipping at `2×` text scale).
 - [x] **`TimelineEditor` / `DopeSheet` / `CurveEditor`** *(Plan 71 RTX 4090 verified)* — Clean ruler ticks, crisp keyframe diamonds, subtle grid hairlines, explicit drag/press feedback.
 - [x] **`CanvasEditors` / `BezierCurve` / `GradientRamp`** *(Plan 71 RTX 4090 verified)* — Crisp control handles, clear selected handle ring, accurate color stops.
-- [ ] **`NodeGraph`** *(In Progress — Plan 64 `jellyflow 0.19.0` thin wrapper & retained `.fret` node cards)* — Clean dark node cards, crisp pin alignment, smooth Bezier wires without clunky default arrows.
+- [x] **`NodeGraph`** *(Plan 64 RTX 4090 Dark/Light/HC verified)* — Upgraded `kits/fret-graph` to `jellyflow 0.19.0` thin wrapper (`-7,263` LOC net), real retained `.fret` node cards with inline controls & `< 0.05px` measured sockets, 0 B warmed frames, `WakeDemand::Parked`, dot-matrix grid, smooth 1.9px arrowhead-free two-tone shader noodles, and colored minimap.
 - [x] **`FrameHistoryBarChart` / `ProfilerFlameGraph`** *(Plan 71 RTX 4090 verified)* — High-contrast frame bars, readable non-hover baseline summary, clear selected span focus ring.
 - [x] **`DevTools` / `DevToolsElement`** *(Plan 71 RTX 4090 verified)* — Clean split inspector/elements/style/perf chrome, selectable properties, reliable reset.
 

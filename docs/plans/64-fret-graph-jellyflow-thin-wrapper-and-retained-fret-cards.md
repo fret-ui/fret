@@ -1,6 +1,6 @@
 # Plan 64: `fret-graph` Thin `jellyflow` Consolidation & Retained `.fret` Node Card Mounting
 
-- **Status**: In Progress (Un-deferred — targeting `jellyflow 0.19.0`)
+- **Status**: Completed (Merged to `main`)
 - **Prerequisite**: Plan 63 (Tiered Examples & `node_graph` initial showcase)
 - **Goal**: Upgrade `kits/fret-graph` to `jellyflow 0.19.0`, fearlessly delete the ~7,900-line legacy pre-Jellyflow graph engine inside `kits/fret-graph`, turn `kits/fret-graph` into a pure, minimal, idiomatic Fret adapter over `jellyflow 0.19.0`'s zero-allocation two-phase frame loop (on par with `fret-dopesheet` over `dopesheet` and `fret-dockspace` over `dockspace`), add **Retained `.fret` Node Card Mounting** (`MountPlan` -> real `.fret` node subtrees -> measured `NodeMeasurement` & `PortMeasurement::Measured`), and rebuild both Studio `NodeGraph` and `crates/fret-host/examples/node_graph/` to true `jellyflow` Shader Studio visual and interactive craft.
 
