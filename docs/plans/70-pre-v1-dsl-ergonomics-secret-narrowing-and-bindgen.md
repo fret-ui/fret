@@ -1,6 +1,6 @@
 # Plan 70: Pre-v1.0 DSL Ergonomics, `Secret` Leaf Narrowing, and `.fret`-First `fret-bindgen` Unification
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Goal**: Resolve every pre-v1.0 authoring, specification, and Rust host-binding friction point without compromising Fret's core invariants (zero-VM `.fretb`, steady-state `0 B` heap alloc, `O(1)` single-node style matching, `Secret<T>` firewall, fail-closed Mod sandboxing, and `ADR-0011` controlled settlement).
 
 ---
