@@ -1,11 +1,11 @@
 #![doc = include_str!("../README.md")]
-
+#![forbid(unsafe_code)]
 extern crate proc_macro;
 
+mod codec;
 mod options;
 mod route;
 mod shape;
-mod view_model;
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as Tokens};
@@ -25,11 +25,11 @@ pub fn derive_ui_reflect(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Generates a typed host-to-store binder and authored extern declarations for a view model.
-#[proc_macro_derive(UiViewModel, attributes(view_model))]
-pub fn derive_ui_view_model(input: TokenStream) -> TokenStream {
+/// Derives the canonical Fret value codec and package-qualified type layout hash.
+#[proc_macro_derive(UiCodec, attributes(ui_codec))]
+pub fn derive_ui_codec(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
-    view_model::expand(&input)
+    codec::expand(&input)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }

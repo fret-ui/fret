@@ -36,6 +36,22 @@ fn generated_contracts_cover_all_five_verified_tables() {
     assert_eq!(bus.header.action_count, 3);
     assert_eq!(bus.header.control_wrap_count, 1);
     assert_eq!(bus.header.material_count, 1);
+    let glass = generated::GlassParams {
+        radius: 37,
+        __pad_8: [255; 8],
+    };
+    assert_eq!(
+        generated::GlassParams::PARAM_SCHEMA_HASH,
+        bus.material(0).unwrap().param_schema_hash
+    );
+    assert_eq!(
+        generated::GlassParams::HOST_SCHEMA_HASH,
+        generated::HOST_SCHEMA_HASH
+    );
+    assert_eq!(
+        glass.to_bytes(),
+        [37, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
     assert_eq!(bus.header.entry_port_count, 6);
     assert_eq!(generated::HOST_SCHEMA_HASH, bundle.header().binding_hash);
     assert_eq!(bindings.manifest.schema_hash, generated::HOST_SCHEMA_HASH);
@@ -44,7 +60,11 @@ fn generated_contracts_cover_all_five_verified_tables() {
     let contract = &bindings.manifest;
     assert_eq!(contract.paths.len(), 3);
     assert!(!contract.paths.iter().any(|path| path.name == "hud.token"));
-    assert!(!bindings.code.contains("hud.token"));
+    assert!(
+        bindings
+            .code
+            .contains("::fret_data::Secret<::std::string::String>")
+    );
     assert!(!bindings.code.contains("taffy"));
     assert_eq!(contract.entry_ports.len(), generated::ENTRY_PORTS.len());
     for (index, (port, rust)) in contract
@@ -131,7 +151,7 @@ export component Main() { row }
         ]
         .into()
     );
-    assert!(!output.code.contains("host.login"));
+    assert!(output.code.contains("pub fn submit_host_login"));
     let module = blueprint.compile(&[]).unwrap();
     let signatures = abi_signatures(&module, &Options::default()).unwrap();
     assert_eq!(

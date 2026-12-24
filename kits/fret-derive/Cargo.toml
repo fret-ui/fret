@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
-description = "Derive typed Fret view model bindings and host reflection schemas."
+description = "Derive Fret value codecs and host reflection schemas."
 exclude = ["/tests/"]
 
 [lints]
@@ -17,11 +17,13 @@ workspace = true
 proc-macro = true
 
 [dependencies]
+blake3 = { version = "1", default-features = false, features = ["pure"] }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 syn = { workspace = true }
 
 [dev-dependencies]
+fret-bindgen = { workspace = true }
 fret-data = { workspace = true, features = ["source"] }
 fret-render = { workspace = true }
 smol_str = { workspace = true }

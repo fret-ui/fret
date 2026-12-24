@@ -5,7 +5,12 @@ use crate::types::payload::{Payload, decode_fields, encode_fields, field_pattern
 
 const INVALID: &str = "::fret_data::ActionWireError::InvalidValue";
 
-pub(super) fn render(out: &mut String, actions: &[ActionHandle], offsets: &mut Offsets) {
+pub(super) fn render(
+    out: &mut String,
+    actions: &[ActionHandle],
+    offsets: &mut Offsets,
+    groups: &[(&str, &crate::Group)],
+) {
     let derives = if actions
         .iter()
         .any(|action| !matches!(action.payload, Payload::Unit))
@@ -15,13 +20,19 @@ pub(super) fn render(out: &mut String, actions: &[ActionHandle], offsets: &mut O
         "#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy, ::core::cmp::PartialEq, ::core::cmp::Eq)]\n"
     };
     let _ = writeln!(out, "\n{DEAD_CODE}{derives}pub enum Action {{");
+    for (module, group) in groups {
+        let _ = writeln!(out, "    {}({module}::Action),", group.variant);
+    }
     for action in actions {
+        if grouped(action, groups) {
+            continue;
+        }
         action.name.attributes.render(out, "    ");
         record(out, offsets, &action.name.origins, &action.variant);
         action.payload.render_variant(out, &action.variant);
     }
     out.push_str("}\n");
-    render_wire(out, actions);
+    render_wire(out, actions, groups);
     render_interner(out, actions);
 }
 
@@ -99,7 +110,15 @@ fn render_interner(out: &mut String, actions: &[ActionHandle]) {
     let _ = writeln!(out, "        {OPTION}::None\n    }}\n}}");
 }
 
-fn render_wire(out: &mut String, actions: &[ActionHandle]) {
+fn grouped(action: &ActionHandle, groups: &[(&str, &crate::Group)]) -> bool {
+    groups.iter().any(|(_, group)| {
+        group
+            .actions
+            .iter()
+            .any(|a| a.name.source == action.name.source)
+    })
+}
+fn render_wire(out: &mut String, actions: &[ActionHandle], groups: &[(&str, &crate::Group)]) {
     let payload = if actions.is_empty() {
         "_payload"
     } else {
@@ -156,7 +175,7 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
         r#"        Self::decode(&envelope.action, payload)
     }}
 
-    fn decode(name: &::core::primitive::str, {payload}: {OPTION}<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{"#
+    pub(crate) fn decode(name: &::core::primitive::str, {payload}: {OPTION}<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {{"#
     );
     if actions.is_empty() {
         out.push_str(
@@ -164,7 +183,23 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
         );
     } else {
         out.push_str("        match name {\n");
+        for (module, group) in groups {
+            let keys = group
+                .actions
+                .iter()
+                .map(|a| format!("Actions::{}", a.name.constant))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let _ = writeln!(
+                out,
+                "            {keys} => {module}::Action::decode(name,payload).map(Self::{}),",
+                group.variant
+            );
+        }
         for action in actions {
+            if grouped(action, groups) {
+                continue;
+            }
             let Name { constant, .. } = &action.name;
             let variant = &action.variant;
             match &action.payload {
@@ -208,8 +243,24 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
     if actions.is_empty() {
         out.push_str("        match self {}\n");
     } else {
-        out.push_str("        let (action, payload) = match self {\n");
+        let all_grouped = actions.iter().all(|a| grouped(a, groups));
+        out.push_str(if all_grouped {
+            "        match self {\n"
+        } else {
+            "        let (action, payload) = match self {\n"
+        });
+        for (_, group) in groups {
+            let prefix = if all_grouped { "" } else { "return " };
+            let _ = writeln!(
+                out,
+                "            Self::{}(action) => {prefix}action.into_envelope(),",
+                group.variant
+            );
+        }
         for action in actions {
+            if grouped(action, groups) {
+                continue;
+            }
             let Name { constant, .. } = &action.name;
             let variant = &action.variant;
             match &action.payload {
@@ -242,7 +293,11 @@ fn render_wire(out: &mut String, actions: &[ActionHandle]) {
                 }
             }
         }
-        out.push_str("        };\n        ::core::result::Result::Ok(::fret_data::ActionWireEnvelope { action: action.into(), payload })\n");
+        if all_grouped {
+            out.push_str("        }\n");
+        } else {
+            out.push_str("        };\n        ::core::result::Result::Ok(::fret_data::ActionWireEnvelope { action: action.into(), payload })\n");
+        }
     }
     out.push_str("    }\n}\n");
 }

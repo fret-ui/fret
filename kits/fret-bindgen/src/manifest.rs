@@ -80,6 +80,7 @@ impl BindingManifest {
         Self {
             paths: paths
                 .iter()
+                .filter(|path| !path.secret)
                 .map(|path| BindingPath {
                     name: path.name.source.clone(),
                     writable: path.writable,

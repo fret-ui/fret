@@ -218,6 +218,25 @@ impl UiBlueprint {
             })
     }
 
+    /// Source-only bus membership by canonical host key, including explicit aliases.
+    #[cfg(feature = "source")]
+    pub fn host_bus_member(
+        &self,
+        action: bool,
+        key: &str,
+    ) -> Option<&fret_compiler::HostBusMember> {
+        self.compilation
+            .as_ref()?
+            .bus_members
+            .get(&(action, key.to_owned()))
+    }
+
+    /// Source names and ordinals for matching verified type layouts in host tooling.
+    #[cfg(feature = "source")]
+    pub fn host_types(&self) -> Option<&fret_compiler::HostTypes> {
+        Some(&self.compilation.as_ref()?.host_types)
+    }
+
     /// Returns the authored name of a field or enum variant in ABI order.
     #[cfg(feature = "source")]
     pub fn authored_type_member(&self, ty: u16, ordinal: u16) -> Option<&str> {

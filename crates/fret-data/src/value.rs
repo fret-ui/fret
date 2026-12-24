@@ -587,6 +587,31 @@ mod private {
     }
 }
 
+/// Layout identity for a host type implementing the canonical v1 codec.
+pub trait UiCodecLayout {
+    /// Hash of the package-qualified type graph in ABI declaration order.
+    const TYPE_LAYOUT_HASH: u64;
+
+    /// Decodes an unboxed enum ordinal for a typed store read.
+    #[doc(hidden)]
+    fn borrow_owned_scalar<'a>(_: UiValue) -> Option<<Self as UiValueCodec>::Borrowed<'a>>
+    where
+        Self: UiValueCodec,
+    {
+        None
+    }
+}
+
+impl<T: UiCodecLayout> private::Sealed for T {
+    fn borrow_scalar<'a>(value: UiValue) -> Option<<Self as UiValueCodec>::Borrowed<'a>>
+    where
+        Self: UiValueCodec,
+    {
+        // Derived enum unit variants may use unboxed ordinal storage.
+        Self::borrow_owned_scalar(value)
+    }
+}
+
 /// Converts a supported Rust type to and from its canonical value variant.
 pub trait UiValueCodec: private::Sealed + Sized {
     /// Runtime kind carried by this codec.

@@ -14,5 +14,6 @@ pub mod readme;
 mod support;
 mod symbol_index;
 mod typed;
+mod unified;
 pub mod wide_tuples;
 mod write_if_changed;

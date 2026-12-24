@@ -108,7 +108,7 @@ impl Action {
         Self::decode(&envelope.action, payload)
     }
 
-    fn decode(name: &::core::primitive::str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
+    pub(crate) fn decode(name: &::core::primitive::str, _payload: ::core::option::Option<&::fret_data::UiValue>) -> ::core::result::Result<Self, ::fret_data::ActionWireError> {
         let _ = name;
         ::core::result::Result::Err(::fret_data::ActionWireError::UnknownAction)
     }
@@ -145,9 +145,37 @@ impl Actions {
         ::core::option::Option::None
     }
 }
+#[allow(dead_code)]
+#[derive(Debug)]
+pub enum WriteIntent<'s> {
+    #[doc(hidden)] __Empty(::core::convert::Infallible, ::core::marker::PhantomData<&'s ()>),
+}
 
 #[allow(dead_code)]
-#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy)]
+impl Bindings {
+    pub fn verify_mount(mount: &dyn ::fret_data::HostBindableMount) -> Result<(), SchemaMismatch> {
+        let hash=mount.host_schema_hash();
+        if hash==::core::option::Option::Some(HOST_SCHEMA_HASH){Ok(())}else{Err(SchemaMismatch{expected:HOST_SCHEMA_HASH,actual:hash.unwrap_or_default()})}
+    }
+    pub fn bind_mount(mount: &dyn ::fret_data::HostBindableMount, _tree:&::fret_data::UiTree, store:&mut ::fret_data::DataStore) -> Result<Self,SchemaMismatch> {
+        Self::verify_mount(mount)?;
+        Ok(Self::intern(store))
+    }
+    pub fn settle_write<B: ::fret_data::SettleBackend>(&self, backend: &mut B, action: &::fret_data::UiAction,
+        _handler: impl for<'s> FnOnce(::fret_data::WriteContext<'s>, WriteIntent<'s>) -> Result<::fret_data::Settled<'s>, ::fret_data::WriteRejection>,
+    ) -> ::fret_data::SettleDispatch {
+        let backend: &mut dyn ::fret_data::SettleBackend = backend;
+        self.dispatch_write(backend, action)
+    }
+
+    #[inline(never)]
+    fn dispatch_write(&self, _backend: &mut dyn ::fret_data::SettleBackend, action: &::fret_data::UiAction) -> ::fret_data::SettleDispatch {
+        match action { ::fret_data::UiAction::SetPath {..} => ::fret_data::SettleDispatch::UnmatchedMount, _ => ::fret_data::SettleDispatch::NotWrite }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone)]
 pub struct Bindings {
     pub paths: Paths,
     pub actions: Actions,

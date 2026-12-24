@@ -2,8 +2,11 @@
 #![forbid(unsafe_code)]
 
 mod attributes;
+mod extensions;
 mod host_bus;
 mod manifest;
+mod package;
+pub use package::{compile_package, compile_package_for_build};
 mod paths;
 mod push_constants;
 mod render;
@@ -60,6 +63,8 @@ pub struct Options {
     /// Wraps the output in a public Rust module with this snake-case identifier.
     pub module: Option<String>,
     /// Extern overrides using Rust types with a `UiValueCodec` implementation.
+    /// Nominal overrides require `UiCodecLayout`. Supply the non-null domain type
+    /// for an optional record or enum. The generated paths add the optional layer.
     /// For `Ratio?`, `RatioScale?`, `Length?`, and `Size?`, supply the scalar type.
     /// The generated path wraps it in `Option`.
     pub path_types: BTreeMap<String, String>,
@@ -216,6 +221,10 @@ fn output_target(path: &Path) -> io::Result<Cow<'_, Path>> {
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("package compilation failed: {0}")]
+    Package(String),
+    #[error(transparent)]
     Blueprint(#[from] BlueprintError),
     #[error(transparent)]
     Descriptor(#[from] fret_data::schema::DescriptorError),
@@ -325,6 +334,50 @@ pub fn abi_signatures(
     Ok(prepared.abi_signatures(options))
 }
 
+#[derive(Default)]
+struct Group {
+    variant: String,
+    paths: BTreeMap<String, String>,
+    actions: Vec<ActionHandle>,
+}
+fn groups(
+    blueprint: &UiBlueprint,
+    paths: &[paths::PathHandle],
+    actions: &[ActionHandle],
+    options: &Options,
+) -> Result<BTreeMap<String, Group>, Error> {
+    let mut groups = BTreeMap::<String, Group>::new();
+    for (name, action) in paths
+        .iter()
+        .map(|p| (&p.name, None))
+        .chain(actions.iter().map(|a| (&a.name, Some(a))))
+    {
+        let Some(member) = blueprint.host_bus_member(action.is_some(), &name.source) else {
+            continue;
+        };
+        let mut module = String::new();
+        for ch in member.bus().chars() {
+            if ch.is_ascii_uppercase() && !module.is_empty() {
+                module.push('_');
+            }
+            module.push(ch.to_ascii_lowercase());
+        }
+        let module = default_identifier(&module, options.edition);
+        let group = groups.entry(module).or_default();
+        group.variant = type_identifier(member.bus());
+        let ident = default_identifier(member.member(), options.edition);
+        if let Some(action) = action {
+            let mut local = action.clone();
+            local.name.ident = ident;
+            local.variant = type_identifier(&local.name.ident);
+            group.actions.push(local);
+        } else {
+            group.paths.insert(name.source.clone(), ident);
+        }
+    }
+    Ok(groups)
+}
+
 struct Prepared {
     manifest: BindingManifest,
     paths: Vec<paths::PathHandle>,
@@ -332,6 +385,8 @@ struct Prepared {
     entries: Vec<Name>,
     bus_signatures: BTreeMap<String, String>,
     codec_code: String,
+    groups: BTreeMap<String, Group>,
+    extras: String,
 }
 
 fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Error> {
@@ -357,7 +412,40 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
     )?;
     let bus = host_bus::HostBus::read(&bundle)?;
     let mut codecs = types::Codecs::new(compiled, &bundle, options.edition);
-    let paths = paths::collect(compiled, &bus, &mut codecs, options)?;
+    let mut paths = paths::collect(compiled, &bus, &mut codecs, options)?;
+    if options.target == TargetLanguage::Rust {
+        for slot in bundle
+            .externs()?
+            .into_iter()
+            .filter(|slot| slot.is_secret())
+        {
+            let id = slot.type_id;
+            if !codecs.supports_secret(id, &mut BTreeSet::new()) {
+                continue;
+            }
+            let mut used = paths
+                .iter()
+                .map(|p| (p.name.ident.clone(), p.name.source.clone()))
+                .collect();
+            let name = name(
+                slot.name,
+                slot.name,
+                None,
+                "path",
+                options.edition,
+                &mut used,
+            )?;
+            let ty = paths::PathType::Schema(codecs.codec(id, &name.ident)?);
+            paths.push(paths::PathHandle {
+                id,
+                secret: true,
+                name,
+                ty,
+                writable: !slot.is_read_only(),
+                push_constants: None,
+            });
+        }
+    }
     let actions = actions(compiled, bus.public_action_count, &mut codecs, options)?;
     let declarations: BTreeMap<_, _> = blueprint
         .declarations("component")
@@ -393,6 +481,20 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
     manifest.schema_hash = bundle.header().binding_hash;
     manifest.engine_schema_digest = engine_digest;
     manifest.entry_ports = bus.entry_ports;
+    let groups = groups(blueprint, &paths, &actions, options)?;
+    let extras = if options.target == TargetLanguage::Rust {
+        extensions::render(
+            compiled,
+            &bundle,
+            &mut codecs,
+            &paths,
+            &entries,
+            &groups,
+            options,
+        )?
+    } else {
+        String::new()
+    };
     let codec_code = codecs.finish(&mut manifest, &paths);
     Ok(Prepared {
         manifest,
@@ -401,6 +503,8 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
         entries,
         bus_signatures: bus.signatures,
         codec_code,
+        groups,
+        extras,
     })
 }
 
@@ -489,6 +593,7 @@ fn check_engine_schema(
     Ok(digest)
 }
 
+#[derive(Clone)]
 struct Name {
     source: String,
     ident: String,
@@ -504,6 +609,7 @@ impl Name {
     }
 }
 
+#[derive(Clone)]
 struct ActionHandle {
     name: Name,
     variant: String,

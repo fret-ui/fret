@@ -182,6 +182,17 @@ impl DataStore {
             .row_source_path(self.value_lenses.get(&path).map_or(path, |lens| lens.base))
     }
 
+    /// Enumerates mounted projections of canonical list-backed records for typed host writes.
+    pub fn write_lenses(&self) -> impl Iterator<Item = (PathId, PathId, crate::StackPath)> + '_ {
+        self.value_lenses.iter().filter_map(|(&path, lens)| {
+            let mut steps = crate::StackPath::default();
+            for field in &lens.fields {
+                steps = steps.descend(crate::PathStep::Index(field.ordinal)).ok()?;
+            }
+            Some((path, lens.base, steps))
+        })
+    }
+
     /// Resolves a projected row field into its backing list, row index, and field name.
     pub fn row_field_binding(&self, path: PathId) -> Option<(PathId, usize, &str)> {
         let lens = self.value_lenses.get(&path)?;

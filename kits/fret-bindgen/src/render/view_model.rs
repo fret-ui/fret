@@ -2,12 +2,23 @@ use std::fmt::Write;
 
 use crate::paths::{PathHandle, PathType};
 
-pub(super) fn render(out: &mut String, paths: &[PathHandle]) {
+pub(super) fn render(
+    out: &mut String,
+    paths: &[&PathHandle],
+    group: Option<&crate::Group>,
+    groups: &[&str],
+) {
+    let local = |path: &PathHandle| {
+        group
+            .and_then(|g| g.paths.get(&path.name.source))
+            .cloned()
+            .unwrap_or_else(|| path.name.ident.clone())
+    };
     let fields = paths
         .iter()
         .map(|path| (path, &path.ty))
         .collect::<Vec<_>>();
-    if fields.is_empty() {
+    if fields.is_empty() && groups.is_empty() {
         return;
     }
 
@@ -16,7 +27,7 @@ pub(super) fn render(out: &mut String, paths: &[PathHandle]) {
         let _ = writeln!(
             out,
             "    {}: ::core::option::Option<{}>,",
-            path.name.ident,
+            local(path),
             ty.rust(),
         );
     }
@@ -41,8 +52,13 @@ pub struct ViewModel {{
         };
         let _ = writeln!(out, "    key_{index}: {key},");
     }
+    for bus in groups {
+        let _ = writeln!(out, "    pub {bus}: {bus}::ViewModel,");
+    }
     out.push_str("}\n");
-    out.push_str(SYNC_ERROR);
+    if group.is_none() {
+        out.push_str(SYNC_ERROR);
+    }
     let _ = writeln!(
         out,
         r#"
@@ -50,8 +66,18 @@ pub struct ViewModel {{
 impl ViewModel {{
     /// Binds this model to the store that owns the extern paths.
     pub fn bind(bundle: &::fret_data::runtime::FretBundle, store: &mut ::fret_data::DataStore) -> ::core::result::Result<Self, SchemaMismatch> {{
-        Bindings::verify_schema(bundle)?;
-        ::core::result::Result::Ok(Self {{
+        Bindings::verify_schema(bundle)?;"#
+    );
+    for (path, _) in fields.iter().filter(|(path, _)| path.secret) {
+        let _ = writeln!(
+            out,
+            "        let secret = store.path({:?}); let _ = store.set_privacy(secret, ::fret_data::PathPrivacy::Secret);",
+            path.name.source
+        );
+    }
+    let _ = writeln!(
+        out,
+        r#"        ::core::result::Result::Ok(Self {{
             store: store.id(),
             state: ::core::default::Default::default(),
             pending: ::core::default::Default::default(),
@@ -68,6 +94,12 @@ impl ViewModel {{
             path.name.source
         );
     }
+    for bus in groups {
+        let _ = writeln!(
+            out,
+            "            {bus}: {bus}::ViewModel::bind(bundle,store)?,"
+        );
+    }
     out.push_str("        })\n    }\n");
     out.push_str(r#"
     /// Refreshes the comparison values after writes by the UI or another host caller.
@@ -78,7 +110,7 @@ impl ViewModel {{
         }
 "#);
     for (index, (path, ty)) in fields.iter().enumerate() {
-        let name = &path.name.ident;
+        let name = local(path);
         let (key, decode) = match ty {
             PathType::Stored(ty) => (
                 format!("self.key_{index}.id()"),
@@ -88,8 +120,12 @@ impl ViewModel {{
         };
         let _ = writeln!(
             out,
-            "        self.state.{name} = store.public_value({key}).and_then({decode});"
+            "        self.state.{name} = store.{}({key}).and_then({decode});",
+            if path.secret { "get" } else { "public_value" }
         );
+    }
+    for bus in groups {
+        let _ = writeln!(out, "        self.{bus}.sync_from_store(store)?;");
     }
     out.push_str(
         r#"        ::core::result::Result::Ok(())
@@ -98,12 +134,15 @@ impl ViewModel {{
     /// Forgets the comparison values while keeping pending host writes queued.
     pub fn invalidate(&mut self) {
         self.state = ::core::default::Default::default();
-    }
 "#,
     );
+    for bus in groups {
+        let _ = writeln!(out, "        self.{bus}.invalidate();");
+    }
+    out.push_str("    }\n");
 
     for (index, (path, ty)) in fields.iter().enumerate() {
-        let name = &path.name.ident;
+        let name = local(path);
         let compare = match ty {
             PathType::Stored(ty) => format!("<{ty} as ::fret_data::UiValueCodec>::storage_eq"),
             PathType::Schema(codec) => codec.storage_eq(),
@@ -126,29 +165,41 @@ impl ViewModel {{
 "#,
         );
     }
-    out.push_str(SYNC_START);
-    for (index, (path, ty)) in fields.iter().enumerate() {
-        let name = &path.name.ident;
-        let base = &path.name.source;
-        let (key, encode) = match ty {
-            PathType::Stored(ty) => (
-                format!("self.key_{index}.id()"),
-                format!("<{ty} as ::fret_data::UiValueCodec>::encode"),
-            ),
-            PathType::Schema(codec) => (format!("self.key_{index}"), codec.encode()),
-        };
-        let _ = writeln!(
-            out,
-            r#"                    {index} => {{
+    if fields.is_empty() {
+        out.push_str("    pub fn sync_to_store(&mut self, store: &mut ::fret_data::DataStore) -> ::core::result::Result<usize, ViewModelSyncError> {\n        let mut changed_count = 0;\n");
+    } else {
+        out.push_str(SYNC_START);
+        for (index, (path, ty)) in fields.iter().enumerate() {
+            let name = local(path);
+            let base = &path.name.source;
+            let privacy = if path.secret { "Secret" } else { "Public" };
+            let (key, encode) = match ty {
+                PathType::Stored(ty) => (
+                    format!("self.key_{index}.id()"),
+                    format!("<{ty} as ::fret_data::UiValueCodec>::encode"),
+                ),
+                PathType::Schema(codec) => (format!("self.key_{index}"), codec.encode()),
+            };
+            let _ = writeln!(
+                out,
+                r#"                    {index} => {{
                         let key = {key};
                         let value = self.pending.{name}.as_ref().expect("dirty view model field");
-                        let changed = Self::publish(store, key, {base:?}, value, {encode})?;
+                        let changed = Self::publish(store, key, {base:?}, ::fret_data::PathPrivacy::{privacy}, value, {encode})?;
                         self.state.{name} = self.pending.{name}.take();
                         changed
                     }}"#,
+            );
+        }
+        out.push_str(SYNC_END);
+    }
+    for bus in groups {
+        let _ = writeln!(
+            out,
+            "        changed_count += self.{bus}.sync_to_store(store)?;"
         );
     }
-    out.push_str(SYNC_END);
+    out.push_str(SYNC_PUBLISH);
 }
 
 const SYNC_ERROR: &str = r#"
@@ -189,19 +240,21 @@ const SYNC_END: &str = r#"                    _ => ::core::unreachable!("dirty v
                 changed_count += ::core::primitive::usize::from(changed);
             }
         }
-        ::core::result::Result::Ok(changed_count)
+"#;
+const SYNC_PUBLISH: &str = r#"        ::core::result::Result::Ok(changed_count)
     }
 
     fn publish<T: ::core::clone::Clone>(
         store: &mut ::fret_data::DataStore,
         key: ::fret_data::PathId,
         path: &::core::primitive::str,
+        privacy: ::fret_data::PathPrivacy,
         value: &T,
         encode: impl ::core::ops::FnOnce(T) -> ::core::option::Option<::fret_data::UiValue>,
     ) -> ::core::result::Result<::core::primitive::bool, ViewModelSyncError> {
         let rejected = ViewModelSyncError::Rejected(key);
         if store.origin(key) != ::core::option::Option::Some(::fret_data::PathOrigin::Host)
-            || store.privacy(key) != ::core::option::Option::Some(::fret_data::PathPrivacy::Public) {
+            || store.privacy(key) != ::core::option::Option::Some(privacy) {
             return ::core::result::Result::Err(rejected);
         }
         let value = encode(::core::clone::Clone::clone(value)).ok_or(rejected)?;
@@ -210,7 +263,7 @@ const SYNC_END: &str = r#"                    _ => ::core::unreachable!("dirty v
             store.try_key::<()>(path).map_err(|_| rejected)?;
         }
         let changed = store.set(key, ::core::clone::Clone::clone(&value));
-        if !changed && store.public_value(key) != ::core::option::Option::Some(&value) {
+        if !changed && store.get(key) != ::core::option::Option::Some(&value) {
             return ::core::result::Result::Err(rejected);
         }
         ::core::result::Result::Ok(changed)

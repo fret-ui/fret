@@ -19,6 +19,26 @@ assert!(generated.code.contains("pub const HOST_SCHEMA_HASH"));
 
 Use `generate_with_provider` for source closures loaded through an `AssetProvider`. `Generated::dependencies` contains their deduplicated source URIs and `Generated::manifest.dependencies` preserves provider revisions. A package with a `fret.toml` can be loaded with `UiBlueprint::from_package_files`. Set `Options::entry` to select one exported component name in `Entries`. Externs, actions and port descriptors describe the App-wide bus in every output.
 
+## Compile a package in a companion crate
+
+Give a thin bindings crate a build dependency on `fret-bindgen`. Keep the game or editor in a separate crate so Cargo can reuse its build script fingerprint across application edits. Call `compile_package("ui/fret.toml", &options)` in tests or tools. In `build.rs` the companion function also prints one `cargo:rerun-if-changed` line per compiler-read manifest, lockfile or linked source. It watches whole files, so splitting presentation from contract declarations helps keep generated source stable. Unlinked files, textures and the package directory are never watched.
+
+```rust,no_run
+use fret_bindgen::{compile_package_for_build, Options};
+use std::{env, path::PathBuf};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bindings = compile_package_for_build("ui/fret.toml", &Options::default())?;
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    bindings.write_if_changed(out.join("ui.rs"))?;
+    Ok(())
+}
+```
+
+Include the result with `include!(concat!(env!("OUT_DIR"), "/ui.rs"))`. Package paths stay inside the manifest directory. For externally supplied dependencies use the existing in-memory package or provider APIs.
+
+A `bus Table` creates `table::ViewModel`, `table::Action` and `table::Write`. The root model synchronizes its `table` field along with ungrouped setters. The action and write variants wrap their corresponding bus enums. An explicit wire key keeps the authored bus and member names. Use `Options::path_types` to substitute a domain codec for a nominal slot. The generated constant assertion checks `UiCodecLayout::TYPE_LAYOUT_HASH` against the extern descriptor. Match `#[ui_codec(package = "...")]` to the manifest name.
+
 ## Bind and mount
 
 Pass a verified `fret_data::runtime::FretBundle` to `Bindings::bind(&bundle, &mut store)`. It checks the full 128-bit `HOST_SCHEMA_HASH` before interning paths and actions. Use `Bindings::verify_schema` when another part of the host owns the store. Supply `bindings.paths.extern_paths()`, `HOST_ACTION_NAMES`, and `Some(HOST_SCHEMA_HASH)` in `BundleMountOptions` when mounting or reloading an App bundle.
@@ -39,9 +59,19 @@ let mut mount = bundle.mount(
 
 - `ENTRY_PORTS` gives the verified IDs, kind, flags, and type hashes for parameters, events and outputs. An output ID can be passed to `MountedBundle::output`.
 - Writable externs expose typed setters via `bindings.paths.writer(&mut store)`. Read-only handles provide `get` and `id`. `ViewModel::bind(&bundle, &mut store)` provides host setters for public externs, including those that are read-only from Fret. `sync_to_store` publishes queued fields and retains rejected and pending fields for retry.
-- Scalar types use `UiValueCodec`. Extern handles and the ViewModel check the ABI domains for `Ratio`, `RatioScale`, `Length`, and `Size`. `Size` also accepts `Length::Auto` and `Length::MaxContent` for layout. Linked record, enum, list and nullable types have generated conversions. Records encode in verified field order. Enums use numeric tags and, for payload variants, an ordinal tag/payload pair. Secret-bearing externs and actions have no public value handles.
+- Scalar types use `UiValueCodec`. Extern handles and the ViewModel check the ABI domains for `Ratio`, `RatioScale`, `Length`, and `Size`. `Size` also accepts `Length::Auto` and `Length::MaxContent` for layout. Linked record, enum, list and nullable types have generated conversions. Records encode in verified field order. Enums use numeric tags and, for payload variants, an ordinal tag/payload pair. Secret leaves use masked `Secret<T>` values. Public action envelopes omit private payloads.
 - `bindings.decode_action(&event)` validates the payload of a known `UiAction::Trigger`. `Action::from_envelope`, `Action::from_json`, `Action::from_js_safe_json` and `Action::into_envelope` use the generated shape. Unit actions preserve an absent payload, nullable actions preserve explicit null, and named arguments use `ActionWirePayload::Fields`.
 - `Options::path_names`, `Options::action_names` and `Options::path_types` customize host identifiers and scalar `UiValueCodec` types. Bindgen rejects known Rust types that are incompatible with the declared Fret ABI and leaves type alias resolution to the Rust compiler. `Options::edition` controls Rust keyword handling. Use `Options::engine_schema` or `generate_with_descriptor_catalog` to check registered runtime descriptors.
+
+## Settle host edits
+
+After mounting, call `Bindings::bind_mount(&mount, &tree, &mut store)` once per instance. Rebind after replacing a mount or recreating projected paths. The result holds the mount identity, claimed inout paths and live projection addresses. `panel_ports()` on a `Panel` binding gives typed IDs for parameter, event and output access. Pass `bindings.panel_ports().unwrap().result.id` to `MountedBundle::output`. `Bindings::verify_mount` checks the fingerprint without claiming ports.
+
+Use `bindings.settle_write(&mut backend, action, |ctx, intent| ...)` with a `MountSettleContext` or another `SettleBackend`. Match `WriteIntent` and consume each `Edit` using `commit_only`, `preview`, `reject` or `defer_until_commit`. `WriteLens::settle_commit_only` stages a typed record and acknowledges its normalized leaf. For an absolute proposal addressed to a root path, `settle_subpath` also accepts explicit field names and row indices. Record fields become ordinal steps in canonical storage. Relative edits and vector channels need host normalization before dispatch. A handler error is acknowledged once. Unknown paths and mismatched schemas return `UnmatchedMount`.
+
+`SecretStr` borrows a text proposal until settlement. Use `expose_secret()` only at the trusted recipient. `submit_receipt` issues a one-shot receipt for a payload-free trigger under a host `SubmitGrant`. Consume it with that grant, recipient and transaction. For a declared private action `login(Secret<String>)`, `Bindings::submit_login` checks the action and consumes the grant in one call.
+
+Exported scalar tokens such as `Palette.ink` generate `PALETTE_INK` for `mount.resolve_token(&tree, node, PALETTE_INK)`. Material parameters use a 16-byte aligned host ABI record with explicit padding. `to_bytes()` emits zero padding and little-endian fields. Use the renderer's uniform descriptors for GPU-specific packing.
 
 ## Synchronize generated source
 

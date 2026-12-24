@@ -3,6 +3,7 @@ use std::fmt::Write;
 use super::{Codec, OPTION, VALUE};
 use crate::{BindingPayload, BindingPayloadField};
 
+#[derive(Clone)]
 pub(crate) struct Field<T> {
     pub source: String,
     pub ident: String,
@@ -10,6 +11,7 @@ pub(crate) struct Field<T> {
     pub ty: T,
 }
 
+#[derive(Clone)]
 pub(crate) enum Payload<T> {
     Unit,
     Tuple { ty: T, source_type: String },

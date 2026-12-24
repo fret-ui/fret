@@ -33,6 +33,8 @@ impl PathType {
 }
 
 pub(super) struct PathHandle {
+    pub id: u16,
+    pub secret: bool,
     pub name: Name,
     pub ty: PathType,
     pub writable: bool,
@@ -110,7 +112,14 @@ pub(super) fn collect(
                         abi,
                     });
                 }
-                if checked {
+                if base >= 32 && rust_type::known_codec(&rust).is_none() {
+                    let inner = codecs.override_codec(&rust);
+                    PathType::Schema(if view.nonnull.is_some() {
+                        codecs.nullable(&inner)
+                    } else {
+                        inner
+                    })
+                } else if checked {
                     PathType::Schema(codecs.checked_path(base, view.nonnull.is_some(), rust)?)
                 } else {
                     PathType::Stored(rust)
@@ -131,6 +140,8 @@ pub(super) fn collect(
             };
             Ok(PathHandle {
                 name,
+                id,
+                secret: false,
                 ty,
                 writable: !layout.readonly,
                 push_constants: Block::for_extern(compiled, id, layout, codecs, options.edition)?,

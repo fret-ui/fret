@@ -49,7 +49,14 @@ pub use blueprint::{parse_blueprint, parse_blueprint_document, parse_blueprint_w
 #[cfg(not(feature = "source"))]
 pub use blueprint::ParseLimits;
 pub use environment::{Breakpoints, ColorScheme, SurfaceEnvironment};
+#[cfg(feature = "source")]
+#[doc(hidden)]
+pub use fret_compiler::{PackageFs, compile_package_with_host_tags};
 pub use fret_core::{ActionId, ActionInterner, UiAction};
+#[doc(hidden)]
+pub use fret_core::{EditMode, UiTree};
+#[doc(hidden)]
+pub use fret_loader::blake3_64;
 #[cfg(feature = "source")]
 pub use fret_syntax::ParseLimits;
 pub use handles::{ChannelPath, ChannelScalar, ReadChannelPath, ReadScopedPath};
@@ -83,8 +90,8 @@ pub use store::{
     ValueStep,
 };
 pub use value::{
-    MountId, PathId, PathInterner, PathKey, PathOrigin, PathPrivacy, UiValue, UiValueCodec,
-    ValueKey, ValueKeyError, ValueKind,
+    MountId, PathId, PathInterner, PathKey, PathOrigin, PathPrivacy, UiCodecLayout, UiValue,
+    UiValueCodec, ValueKey, ValueKeyError, ValueKind,
 };
 
 /// Largest magnitude in the contiguous range of integers that `f64` can represent exactly.

@@ -62,9 +62,54 @@ pub(super) fn code(
     }
     render_paths(&mut body, paths, &mut offsets);
     render_path_writer(&mut body, paths);
-    view_model::render(&mut body, paths);
-    self::actions::render(&mut body, &prepared.actions, &mut offsets);
-    body.push_str(BINDINGS);
+    let groups = &prepared.groups;
+    let locals = paths
+        .iter()
+        .filter(|p| {
+            !groups
+                .values()
+                .any(|g| g.paths.contains_key(&p.name.source))
+        })
+        .collect::<Vec<_>>();
+    let models = groups
+        .iter()
+        .filter(|(_, g)| !g.paths.is_empty())
+        .map(|(m, _)| m.as_str())
+        .collect::<Vec<_>>();
+    view_model::render(&mut body, &locals, None, &models);
+    let commands = groups
+        .iter()
+        .filter(|(_, g)| !g.actions.is_empty())
+        .map(|(m, g)| (m.as_str(), g))
+        .collect::<Vec<_>>();
+    self::actions::render(&mut body, &prepared.actions, &mut offsets, &commands);
+    for (module, group) in groups {
+        let _ = writeln!(
+            body,
+            "#[allow(dead_code, unused_imports)]\npub mod {module} {{\nuse super::*;"
+        );
+        let fields = paths
+            .iter()
+            .filter(|p| group.paths.contains_key(&p.name.source))
+            .collect::<Vec<_>>();
+        view_model::render(&mut body, &fields, Some(group), &[]);
+        self::actions::render(&mut body, &group.actions, &mut offsets, &[]);
+        let _ = writeln!(
+            body,
+            "pub use super::{}BusWrite as Write;\n}}",
+            group.variant
+        );
+    }
+    body.push_str(&prepared.extras);
+    if paths.is_empty() && prepared.manifest.entry_ports.is_empty() {
+        body.push_str(
+            &BINDINGS
+                .replace("    mounted: ::core::option::Option<MountedPaths>,\n", "")
+                .replace("mounted: ::core::option::Option::None, ", ""),
+        );
+    } else {
+        body.push_str(BINDINGS);
+    }
     let _ = writeln!(body, "\n{DEAD_CODE}pub struct Entries;");
     if !prepared.entries.is_empty() {
         begin_impl(
@@ -150,6 +195,13 @@ fn render_paths(out: &mut String, paths: &[PathHandle], offsets: &mut Offsets) {
     if paths.is_empty() {
         out.push_str("        Self {}\n");
     } else {
+        for path in paths.iter().filter(|path| path.secret) {
+            let _ = writeln!(
+                out,
+                "        let secret = store.path(Self::{}); let _ = store.set_privacy(secret, ::fret_data::PathPrivacy::Secret);",
+                path.name.constant
+            );
+        }
         out.push_str("        Self {\n");
         for path in paths {
             let Name {
@@ -157,7 +209,8 @@ fn render_paths(out: &mut String, paths: &[PathHandle], offsets: &mut Offsets) {
             } = &path.name;
             let init = match (&path.ty, path.writable) {
                 (PathType::Schema(codec), true) => format!(
-                    "SchemaPath {{ id: store.path(Self::{constant}), decode: {}, encode: {} }}",
+                    "SchemaPath {{ id: store.path(Self::{constant}), secret: {}, decode: {}, encode: {} }}",
+                    path.secret,
                     codec.decode(),
                     codec.encode()
                 ),
@@ -259,8 +312,9 @@ fn begin_impl<'a>(
 
 const BINDINGS: &str = r#"
 #[allow(dead_code)]
-#[derive(::core::fmt::Debug, ::core::clone::Clone, ::core::marker::Copy)]
+#[derive(::core::fmt::Debug, ::core::clone::Clone)]
 pub struct Bindings {
+    mounted: ::core::option::Option<MountedPaths>,
     pub paths: Paths,
     pub actions: Actions,
 }
@@ -285,7 +339,7 @@ impl Bindings {
     }
 
     pub fn intern(store: &mut ::fret_data::DataStore) -> Self {
-        Self { paths: Paths::intern(store), actions: Actions::intern(store) }
+        Self { mounted: ::core::option::Option::None, paths: Paths::intern(store), actions: Actions::intern(store) }
     }
 
     pub fn decode_action(&self, action: &::fret_data::UiAction) -> ::core::option::Option<Action> {
@@ -389,6 +443,7 @@ const SCHEMA_PATH: &::core::primitive::str = r#"
 #[allow(dead_code)]
 #[derive(::core::fmt::Debug)]
 pub struct SchemaPath<T> {
+    secret: ::core::primitive::bool,
     id: ::fret_data::PathId,
     decode: fn(&::fret_data::UiValue) -> ::core::option::Option<T>,
     encode: fn(T) -> ::core::option::Option<::fret_data::UiValue>,
@@ -409,6 +464,7 @@ impl<T> SchemaPath<T> {
 
     #[must_use]
     pub fn set(self, store: &mut ::fret_data::DataStore, value: T) -> ::core::primitive::bool {
+        if self.secret && store.privacy(self.id) != ::core::option::Option::Some(::fret_data::PathPrivacy::Secret) { return false; }
         (self.encode)(value).is_some_and(|value| store.set(self.id, value))
     }
 }

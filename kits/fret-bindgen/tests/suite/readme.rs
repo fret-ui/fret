@@ -46,22 +46,13 @@ fn quick_taste_compiles_with_generated_bindings_and_casts() {
     let fretb = compiled
         .fretb()
         .unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
-    let bindings = generate(&compiled.blueprint().unwrap().unwrap(), &Options::default()).unwrap();
-    // Compile the generated API alongside the consumer. Public test modules do not
-    // need the lint attributes the generator emits for application-private modules.
-    assert!(
-        bindings
-            .code
-            .lines()
-            .filter(|line| {
-                !matches!(
-                    line.strip_prefix("#["),
-                    Some("allow(dead_code)]" | "allow(deprecated)]")
-                )
-            })
-            .eq(include_str!("../fixtures/readme_hud_ui.rs").lines()),
-        "README bindings changed; refresh readme_hud_ui.rs with fret bindgen"
-    );
+    let mut fixture =
+        generate(&compiled.blueprint().unwrap().unwrap(), &Options::default()).unwrap();
+    fixture.code = fixture
+        .code
+        .replace("#[allow(dead_code)]\n", "")
+        .replace("#[allow(deprecated)]\n", "");
+    super::support::assert_fixture("readme_hud_ui.rs", &fixture);
 
     let mut rust = snippets(quick_taste, "rust");
     assert_snippet(

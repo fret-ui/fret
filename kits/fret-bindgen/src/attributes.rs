@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use fret_data::{BlueprintNode, UiBlueprint};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Attributes {
     docs: Vec<String>,
 }

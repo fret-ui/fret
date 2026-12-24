@@ -1,0 +1,24 @@
+@fret(1)
+export tokens Palette { ink: Color = #fff }
+export struct Item { count: Int, label: String }
+export struct Cart { selected: Item, items: List<Item> }
+export struct ReadOnly { id: u64 }
+bus Table {
+    extern rows: List<Item>
+    extern cart: Cart
+    extern readonly status: ReadOnly
+    action pick(u64) = "legacy.select"
+}
+extern total: Int
+extern password: Secret<String>
+extern pin: Secret<Int>
+extern nonce: Secret<u64>
+export struct Credentials { label: String, pin: Secret<Int> }
+extern credentials: Credentials
+action reset()
+action login(Secret<String>)
+export component App(inout selection: Int = 0) {
+    event changed(Int)
+    out result: Int = selection
+    frame &panel(bg: $Palette.ink)
+}

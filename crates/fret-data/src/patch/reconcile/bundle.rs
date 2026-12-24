@@ -76,6 +76,14 @@ impl CompiledModule {
         if bundle.taint(ty)? != TAINT_PUBLIC {
             return None;
         }
+        self.binding_type(ty)
+    }
+
+    /// Includes secret wrappers for trusted schema generation. No values are exposed.
+    pub fn binding_type(&self, ty: u16) -> Option<HostTypeView<'_>> {
+        use fret_loader::*;
+        let bundle = self.bundle()?;
+        bundle.taint(ty)?;
         let base = ty & !NULLABLE_TYPE_BIT;
         let scalar = match base {
             TY_BOOL_ID => Some(crate::ValueKind::Bool),

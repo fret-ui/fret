@@ -21,6 +21,7 @@ pub(crate) struct SourceCompilation {
     pub(crate) warnings: Arc<[Diagnostic]>,
     pub(crate) standalone_file: Option<u32>,
     pub(crate) declarations: Arc<[BlueprintNode]>,
+    pub(crate) bus_members: BTreeMap<(bool, String), fret_compiler::HostBusMember>,
     pub(crate) host_types: fret_compiler::HostTypes,
     pub(crate) material_shaders: Arc<[fret_compiler::MaterialShaderRef]>,
     pub(crate) node_sources: Arc<NodeSources>,
@@ -425,6 +426,20 @@ pub(crate) fn finish_compilation<'a>(
         warnings: warnings.into(),
         standalone_file: None,
         declarations: Arc::default(),
+        bus_members: output
+            .public_interface
+            .iter()
+            .flat_map(|model| {
+                let bus = model.host_bus_namespaces();
+                [(false, bus.externs()), (true, bus.actions())]
+                    .into_iter()
+                    .flat_map(|(action, members)| {
+                        members
+                            .iter()
+                            .map(move |(key, member)| ((action, key.clone()), member.clone()))
+                    })
+            })
+            .collect(),
         host_types: output.host_types.clone(),
         material_shaders,
         node_sources: Arc::new(NodeSources::new(&output.node_sources, |path| {
