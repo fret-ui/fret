@@ -18,7 +18,7 @@ exclude = ["/tests/", "/examples/"]
 workspace = true
 
 [features]
-default = ["backend-wgpu", "system-fonts", "hot-reload", "devtools"]
+default = ["backend-wgpu", "complex-scripts", "system-fonts", "hot-reload", "devtools"]
 backend-cpu = ["fret-driver/backend-cpu", "dep:fret-cpu", "dep:softbuffer", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:pollster", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 bundled-fonts = ["fret-core/bundled-fonts", "dep:ttf-noto-sans"]

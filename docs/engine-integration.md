@@ -149,8 +149,10 @@ publish OS IME enablement, `ImePurpose`, and the logical candidate rectangle,
 and pass the same surface root to `copy_selection`, `cut_selection`, and `paste_text`. These
 helpers enforce active modal and focus scopes, read-only edits, secret redaction, and preedit
 guards. IME purpose covers normal, password, number, decimal, email, URL, phone, and search input.
-The native `winit` adapter maps the extra input hints to its normal purpose. For CJK/SEA dictionary
-segmentation, enable the opt-in `complex-scripts` feature on `fret-core` (or `fret-host`).
+The native `winit` adapter maps the extra input hints to its normal purpose. `fret-host` enables
+`complex-scripts` by default for CJK/SEA dictionary word and line segmentation; hostless
+`fret-core` keeps `complex-scripts` opt-in so minimal and `wasm32` builds omit dictionary data
+unless requested (or supplied dynamically via `TextLayoutCache::set_dictionary_provider`).
 [Host adapter](../crates/fret-host/src/shell/mod.rs)
 
 Send `InputEvent::PointerLeave { id }` when a cursor leaves a window or a 3D ray leaves a
