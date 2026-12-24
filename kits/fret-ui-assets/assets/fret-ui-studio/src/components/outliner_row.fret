@@ -53,7 +53,7 @@ skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when (.selected || selected) && !.drop_target {
         bg: $StudioTokens.surface.selected_secondary
-        border_color: $StudioTokens.override.bar
+        border_color: $StudioTokens.border.strong
         when .hover {
             bg: mix_color(
                 $StudioTokens.surface.selected_secondary,

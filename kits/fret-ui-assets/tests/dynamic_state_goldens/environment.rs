@@ -182,6 +182,9 @@ fn painted_glyphs(ui: &mut FretTester, labels: &[&str], scale: f32) -> Vec<Vec<(
             } else {
                 return;
             };
+            // Outlined text emits an outline pass before the foreground ink pass for the same node;
+            // keep the latest (foreground) pass rather than concatenating both passes.
+            runs[index].clear();
             runs[index].extend(
                 run.glyphs
                     .iter()
@@ -358,8 +361,8 @@ export component Scene() {
                     .expect("LogConsole repeats part");
                 let severity = ui.tree.bounds(severity).unwrap();
                 let repeat = ui.tree.bounds(repeat).unwrap();
-                assert!((severity.width - 58.0 * factor).abs() <= 1.0);
-                assert!((repeat.width - 58.0 * factor).abs() <= 1.0);
+                assert!((severity.width - 64.0 * factor).abs() <= 1.0);
+                assert!((repeat.width - 64.0 * factor).abs() <= 1.0);
                 assert_eq!(repeat.x < severity.x, direction.is_rtl());
             }
             ui.pump(Duration::ZERO).unwrap();

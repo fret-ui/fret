@@ -1,6 +1,6 @@
 # Plan 71: shadcn/ui v4 Source-Code Parity, Desktop Motion Craft & Studio/Game Full Visual Audit
 
-- **Status**: In Progress
+- **Status**: Completed (Merged to `main`)
 - **Goal**: Bring `@fret_ui/app` to source-verified `shadcn/ui` v4 New York (Zinc Light & Dark) visual and motion parity (including all 25 remaining long-tail components and native-desktop micro-interaction feel), complete the full 38-item `@fret_ui/studio` Neutral Graphite visual audit (skipping deferred Plan 64 `NodeGraph`), and complete the full 35-item `@fret_ui/game` + `@fret_ui/hud_recipes` Smoked Obsidian Tactical HUD & Fantasy Parchment RPG alternate art-direction audit — backed by a 3-layer mechanical + RTX 4090 visual coverage net.
 
 ---

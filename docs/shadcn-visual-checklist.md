@@ -17,7 +17,8 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 [Game & HUD Visual Checklist](./game-hud-visual-checklist.md) |
 [Plan 65 (cmdk++)](./plans/65-command-palette-cmdk-parity-and-beyond.md) |
 [Plan 66 (Toast / Drawer / FLIP)](./plans/66-micro-interactions-toast-drawer-flip.md) |
-[Plan 67 (Component Parity & App Shell)](./plans/67-shadcn-component-parity-and-app-shell.md)
+[Plan 67 (Component Parity & App Shell)](./plans/67-shadcn-component-parity-and-app-shell.md) |
+[Plan 71 (shadcn/ui v4 Source Parity & Motion)](./plans/71-shadcn-v4-source-parity-motion-and-studio-game-visual-audit.md)
 
 ---
 
@@ -33,27 +34,27 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 ## 1. Actions & Triggers
 
 - [x] **`Button`** (`Solid` / `Secondary` / `Outline` / `Ghost` / `Destructive` / `DestructiveSolid` across `Xs`..`Xl` & `Icon`) — Crisp `h-9` (`36dp`) default proportion, subtle shadow on Solid/Outline, calm muted disabled state (no opaque battleship-gray solid block), immediate `.pressed` feedback.
-- [ ] **`IconButton`** — Concentric square hit target, clean hover/press/focus ring, consistent icon sizing.
-- [ ] **`HoldButton`** — Smooth hold-progress fill without jarring border flicker, accessible cancel/complete cue.
-- [ ] **`ButtonGroup`** — Seamless joined radii, crisp internal `1px` dividers, focus-visible `z_index` lift.
-- [ ] **`Toggle`** — Muted `bg-accent` / `bg-muted` pressed-on surface, clean icon+label spacing.
-- [ ] **`ToggleGroup`** — Joined or spaced toggle tray matching shadcn New York proportions.
-- [ ] **`ActionBar`** — Clean floating/docked toolbar surface with subtle divider and balanced action spacing.
-- [ ] **`Toolbar`** — Roving-focus horizontal/vertical strip with consistent button height and separator rhythm.
+- [x] **`IconButton`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Concentric square hit target, clean hover/press/focus ring, consistent icon sizing, explicit disabled ink inheritance.
+- [x] **`HoldButton`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Smooth hold-progress fill without jarring border flicker, accessible cancel/complete cue.
+- [x] **`ButtonGroup`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Seamless joined radii, crisp internal `1px` dividers, focus-visible `z_index` lift.
+- [x] **`Toggle`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Muted `bg-accent` / `bg-muted` pressed-on surface, clean icon+label spacing, invalid danger border.
+- [x] **`ToggleGroup`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Joined or spaced toggle tray matching shadcn New York proportions.
+- [x] **`ActionBar`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Clean floating/docked toolbar surface with subtle divider and balanced action spacing.
+- [x] **`Toolbar`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Roving-focus horizontal/vertical strip with consistent button height and separator rhythm.
 
 ---
 
 ## 2. Forms & Text Entry
 
 - [x] **`Field` / `FieldGroup` / `Fieldset`** — `14px` `font_weight: 500` label, calm secondary helper copy, crisp danger validation message & border tint.
-- [ ] **`Form`** — Consistent section vertical rhythm and right-aligned footer actions.
+- [x] **`Form`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Consistent section vertical rhythm, right-aligned footer actions, and `ButtonInkSkin` disabled text clarity.
 - [x] **`Input` / `InputGroup`** — Crisp `#E4E4E7` (Light) / `#3F3F46` (Dark) border, `shadow-xs`, concentric prefix/suffix slots, clean focus ring.
 - [x] **`NumberField`** — Clean centered or well-proportioned value between `-` / `+` steppers (no awkward left-glued digit with huge empty gap), tabular numerals.
-- [x] **`SearchInput`** — Leading search glyph, clean clear (`×`) button, optional trailing `Kbd` hint.
-- [ ] **`PasswordInput`** — Clean inline reveal toggle icon with concentric padding and focus ring.
+- [x] **`SearchInput`** — Leading search glyph, clean clear (`×`) button (`5dp` concentric reveal radius), optional trailing `Kbd` hint.
+- [x] **`PasswordInput`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Clean inline reveal toggle icon with concentric padding and focus ring.
 - [x] **`TextArea`** — Matching `Input` border/radius/padding, clean multiline scroll and resize ergonomics.
-- [ ] **`PinInput` / `SecretPinInput`** — Crisp segmented OTP cells with active-cell focus ring and group dash separator.
-- [ ] **`FileDropzone`** — Calm dashed border, subtle hover/drag-over elevation, clear icon + hint hierarchy.
+- [x] **`PinInput` / `SecretPinInput`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Crisp segmented OTP cells with active-cell focus ring and group dash separator.
+- [x] **`FileDropzone`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Calm dashed border, subtle hover/drag-over elevation, clear icon + hint hierarchy.
 
 ---
 
@@ -65,7 +66,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [x] **`Slider` / `RangeSlider`** — `6dp` (`h-1.5`) rounded track, solid primary fill, `16dp` circular thumb with crisp `1.5px` primary border & shadow that pops cleanly in both Light and Dark modes.
 - [x] **`Select`** — Trigger matches `Input` height/border/chevron; popover matches `Menu` elevation, checked checkmark alignment, smooth scroll.
 - [x] **`Combobox` / `Autocomplete` / `TagInput`** *(Plan 67 W1A completed & RTX 4090 verified across Light/Dark/HC + 2x RTL)* — Live bold matched-character `RichText` highlights, zero-alloc auto-hiding `ChoiceGroupSection`s with first-group separator suppression, leading icon + muted description `ChoiceRow` slots, keyboard-highlightable & localized `Create "{query}"` option row respecting IME & remote staleness.
-- [ ] **`Rating`** — Crisp monochrome/amber stars with hover preview and keyboard accessibility.
+- [x] **`Rating`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Crisp monochrome/amber stars with hover preview and keyboard accessibility.
 
 ---
 
@@ -73,10 +74,10 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 - [x] **`SegmentedControl`** *(Plan 66 W1C FLIP pill + Zinc Dark tray calibration verified on RTX 4090)* — Removed legacy inner `SelectionMark` double-box; active pill glides smoothly via `@flip` spring; crisp Dark `#27272A` tray vs `#111113` pill contrast verified across Light/Dark/HC/RTL/mid-flight goldens.
 - [x] **`Tabs`** *(Plan 66 W1C FLIP pill + Zinc Dark tray calibration verified on RTX 4090)* — `.Segmented` glides smoothly via `@flip` spring; `.Underline` indicator intact; crisp Dark `#27272A` tray vs `#111113` pill contrast verified.
-- [ ] **`Breadcrumb`** — Calm muted ancestors, primary current page, crisp `/` or chevron separator, clean ellipsis/wrapping.
-- [ ] **`Pagination`** — Ghost page buttons + Outline active page pill + Prev/Next chevrons.
-- [ ] **`Stepper`** — Crisp numbered/checked circles, subtle connecting tracks, clear active/completed/upcoming contrast.
-- [ ] **`PageHeader`** — Clean title/subtitle/actions horizontal rhythm and bottom divider.
+- [x] **`Breadcrumb`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Calm muted ancestors, primary current page, crisp `/` or chevron separator, clean ellipsis/wrapping.
+- [x] **`Pagination`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Ghost page buttons + Outline active page pill + Prev/Next chevrons.
+- [x] **`Stepper`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Crisp numbered/checked circles, subtle connecting tracks, clear active/completed/upcoming contrast.
+- [x] **`PageHeader`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Clean title/subtitle/actions horizontal rhythm and bottom divider.
 - [x] **`SettingsRow`** — Balanced label/description on start and control aligned on end.
 - [x] **`AppSidebar`** *(Plan 67 W1C completed & RTX 4090 verified across Light/Dark/HC/RTL expanded & icon-rail modes)* — Collapsible `204dp` expanded / icon-rail navigation sidebar with focus/hover tooltips when collapsed, grouped sections, pixel-unit `SplitPane` resizing, and responsive mobile drawer fallback.
 - [x] **`ResizablePanelGroup`** *(Plan 67 W1C completed & RTX 4090 verified across Light/Dark/HC/RTL)* — N-pane draggable dividers built on extracted `SplitPane` controller with subtle pill grip handles, keyboard arrow resize, and collapsible min-size snap.
@@ -92,7 +93,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 - [x] **`Popover`** *(Plan 67 W2 completed & RTX 4090 verified across Light/Dark/HC/RTL)* — Shared `PopupSurfaceSkin` + `PopupArrow` seamless rotated border join on all 4 edges, tight body padding when footer is omitted, clean enter/exit scale+fade.
 - [x] **`Tooltip` / `HoverCard`** *(Plan 67 W2 completed & RTX 4090 verified across Light/Dark/HC/RTL)* — Instant skip-delay warm-group switching via `TooltipProvider`, compact single-line pill with `3dp` trigger clearance and seamless `PopupArrow`, peer close veto & parked wake hygiene, clean `HoverCard` layout.
 - [x] **`Menu` / `Submenu` / `ContextMenu`** *(Plan 67 W2 completed & RTX 4090 verified across Light/Dark/HC/RTL)* — Consistent item padding, leading check/radio slot alignment, trailing `Kbd` shortcut, submenu chevron, wired `safe-corridor` hover triangle (disableable via `safe_corridor: false`, stall-timeout parked), optional `PopupArrow` positioned outside scroll clip.
-- [ ] **`Alert`** — Crisp icon + title + description alignment; neutral default vs subtle semantic `.Info`/`.Success`/`.Warning`/`.Danger` variants.
+- [x] **`Alert`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Crisp icon + title + description alignment; neutral default vs subtle semantic `.Info`/`.Success`/`.Warning`/`.Danger` variants.
 
 ---
 
@@ -100,17 +101,17 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 - [x] **`Card` / `CardFrame` / `Frame` / `FramePanel`** — Crisp `1px` Zinc border (`#E4E4E7` Light / `#27272A` Dark), `rounded-lg`/`xl`, subtle `shadow-sm`, consistent internal header/body/footer padding.
 - [x] **`Badge` / `StatusIcon`** — Compact `font_weight: 600` `12px` chip, clean `rounded-md` or `pill`, calm neutral secondary fill without harsh box border.
-- [ ] **`Tag`** — Matching pill/chip geometry with crisp inline dismiss `×`.
-- [ ] **`Avatar`** — Crisp circular fallback with centered initials, subtle ring, optional status dot.
-- [ ] **`Accordion` / `Collapsible`** — Hairline bottom dividers, smooth chevron rotation, clean focus ring and content reveal.
+- [x] **`Tag`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Matching pill/chip geometry with crisp inline dismiss `×`.
+- [x] **`Avatar`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Crisp circular fallback with centered initials, subtle ring, optional status dot.
+- [x] **`Accordion` / `Collapsible`** *(Plan 71 RTX 4090 Contact Sheet + Motion Filmstrip verified)* — Hairline bottom dividers, smooth 200ms chevron rotation, clean focus ring and content reveal.
 - [x] **`Separator`** — Crisp `1px` `#E4E4E7` (Light) / `#27272A` (Dark) hairline without linear-light disappearance.
-- [ ] **`Progress` / `ProgressBar` / `Meter` / `SparkBar` / `CapacityMeter` / `Spinner`** — Smooth `rounded-full` tracks (`#E4E4E7` / `#27272A`) with crisp primary/semantic fills and tabular readouts.
-- [ ] **`Skeleton`** — Calm Zinc pulse fill matching surface hierarchy without harsh flashing.
-- [ ] **`Empty` / `EmptyState`** — Centered icon badge, crisp title/description, balanced primary CTA.
+- [x] **`Progress` / `ProgressBar` / `Meter` / `SparkBar` / `CapacityMeter` / `Spinner`** *(Plan 71 RTX 4090 Contact Sheet + Motion Filmstrip verified)* — Smooth `rounded-full` tracks (`#E4E4E7` / `#27272A`) with crisp primary/semantic fills, 150ms fill scale transition, 1000ms spinner, and tabular readouts.
+- [x] **`Skeleton`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Calm borderless `r8` Zinc pulse fill matching surface hierarchy without harsh flashing.
+- [x] **`Empty` / `EmptyState`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Centered icon badge, crisp title/description, balanced primary CTA.
 - [x] **`Kbd`** *(Plan 67 W1C completed & RTX 4090 verified `Ctrl+K` / `⌘K` auto-platform formatting)* — Crisp micro keycap (`#F4F4F5` / `#27272A` with subtle bottom edge), automatic `⌘` / `Ctrl` chord formatting via `$env.shortcut_uses_command` + `format_key_chord` / `provide`/`consume`.
 - [x] **`ListRow` / `MetricTile` / `ComparisonRow`** — Clean typographic hierarchy, tabular numerals, consistent row hover and padding.
 - [x] **`ScrollArea`** — Overlay scrollbars that appear cleanly on hover/scroll without layout shift; smooth edge fades.
-- [ ] **`Carousel`** — Clean prev/next circular buttons and subtle pagination dots.
+- [x] **`Carousel`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Clean prev/next circular buttons and subtle pagination dots.
 - [x] **`DataTable` / `DataGrid`** *(upgraded `kits/fret-table` to `gridloom-core v0.3.0`: `display_rows()`, `project_logical_headers_into()`, `ColumnLayoutPatch`, `set_measured_column_width()`, `RemotePassthrough`, `EffectOwner`; RTX 4090 Dark/Light/HC+RTL 10k `table_showcase` verified)* — Crisp sticky headers, row hover/selection highlights, column resize handle feedback, hairline dividers.
 
 ---
@@ -119,7 +120,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 - [x] **`Calendar` / `CalendarBody`** *(Plan 67 W1B completed & RTX 4090 verified across Light/Dark/HC/RTL/2x)* — Single typed month-grid snapshot in `kits/fret-datetime`, 2-month side-by-side layout (stacking gracefully on narrow viewports), continuous subtle range band with solid primary start/end caps (16.96:1–21.00:1 measured contrast + `today` dot priority), Month/Year dropdown jump.
 - [x] **`DatePicker` / `DateTimePicker`** *(Plan 67 W1B completed & RTX 4090 verified across Light/Dark/HC/RTL/2x)* — Leading quick-presets sidebar (`Today`, `Last 7 days`, `Last 30 days`, `This quarter`) with `1px` vertical divider anchored to host-injected `today`, RTL mirroring, graceful vertical stack at 2x text scale.
-- [ ] **`DateField` / `DateSegments` / `TimePicker` / `TimeSegments`** — Matching `Input` chrome, crisp active-segment focus highlight, tabular numerals.
+- [x] **`DateField` / `DateSegments` / `TimePicker` / `TimeSegments`** *(Plan 71 RTX 4090 Contact Sheet verified)* — Matching `Input` chrome, crisp active-segment focus highlight, tabular numerals.
 
 ---
 

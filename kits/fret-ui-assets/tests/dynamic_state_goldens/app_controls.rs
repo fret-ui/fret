@@ -63,6 +63,7 @@ export component Scene() {{
                 ui.tree.semantic_node(edit).unwrap().active_descendant,
                 Some(row)
             );
+            let high_contrast = theme_name.contains("high_contrast");
             let expected_spread = if theme_name == "studio_high_contrast" {
                 3.0
             } else {
@@ -81,13 +82,20 @@ export component Scene() {{
                     })
             };
             let resting = ui.tree.style(row).unwrap().background;
-            let current_inset = inset(&ui).expect("current result has the theme focus inset");
+            let current_inset = inset(&ui);
+            if high_contrast {
+                let row_style = ui.tree.style(row).unwrap();
+                assert!(
+                    row_style.border_width >= 1.0 && row_style.border_color.a == 1.0,
+                    "{registry} {theme}: current result needs a visible HC focus border"
+                );
+            }
             mouse(&mut ui, PointerPhase::Move([0.0; 2]), row);
             mouse(&mut ui, PointerPhase::Down(PointerButton::Primary), row);
             ui.pump(Duration::ZERO).unwrap();
             assert!(ui.tree.pseudo_state(row).contains(PseudoState::ACTIVE));
             assert_eq!(ui.tree.state_attr(row, "data-active"), Some("true"));
-            assert_eq!(inset(&ui), Some(current_inset), "{registry} {theme}");
+            assert_eq!(inset(&ui), current_inset, "{registry} {theme}");
             assert_ne!(ui.tree.style(row).unwrap().background, resting);
             if env::var_os("FRET_SAVE_T2_ARTIFACTS").is_some() {
                 let size = [440, 360];

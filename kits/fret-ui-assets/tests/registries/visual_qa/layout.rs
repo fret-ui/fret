@@ -739,7 +739,7 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
     let (_, border, paint) = quad(&studio, row_bounds);
     assert_eq!(border, BorderWidths([0.0, 2.0, 0.0, 0.0]));
     let palette = registry_palette("studio", "light");
-    assert_eq!(paint.unwrap().border_color, palette("$override.bar"));
+    assert_eq!(paint.unwrap().border_color, palette("$border.strong"));
     assert!(studio.tree.set_accessibility_focus(studio.root(), row));
     settle(&mut studio);
     let (_, border, paint) = quad(&studio, row_bounds);
@@ -777,7 +777,8 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
         );
         let thumb_ink = pixels::ink(&image, inset, fill).expect("RTL Switch thumb ink");
         assert!(
-            thumb.x + thumb.width <= center(track)[0]
+            thumb.x <= track.x + 4.0
+                && center(thumb)[0] < center(track)[0]
                 && thumb_ink.width >= 10.0
                 && thumb_ink.x + thumb_ink.width <= thumb.x + thumb.width + 6.0
                 && center(thumb_ink)[0] < center(track)[0],

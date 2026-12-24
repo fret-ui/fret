@@ -352,7 +352,7 @@ fn button_ink(variant: ButtonVariant, disabled: Bool) -> Color {
     }
 }
 
-skin ButtonInkSkin(variant: ButtonVariant = .Solid) {
+export(package) skin ButtonInkSkin(variant: ButtonVariant = .Solid) {
     color: button_ink(variant, false)
     when .disabled { color: button_ink(variant, true) }
 }

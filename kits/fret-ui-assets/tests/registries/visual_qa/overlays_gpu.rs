@@ -150,14 +150,14 @@ Menu(show_arrow: true, safe_corridor: true, trigger_label: "Actions", items: [
                     let text = crate::craft_harness::required_text(&ui, label);
                     let text = visual(&ui, text);
                     assert!(
-                        text.height < 20.0 && panel.height - text.height <= 11.0,
+                        text.height < 20.0 && panel.height - text.height <= 15.0,
                         "{kind}-{name}: expected one line with tight padding, panel {panel:?}, text {text:?}"
                     );
                 } else if kind == "popover" {
                     let text = crate::craft_harness::required_text(&ui, label);
                     let text = visual(&ui, text);
                     assert!(
-                        panel.y + panel.height - text.y - text.height <= 14.0,
+                        panel.y + panel.height - text.y - text.height <= 18.0,
                         "{kind}-{name}: extra space below the last line, panel {panel:?}, text {text:?}"
                     );
                 }

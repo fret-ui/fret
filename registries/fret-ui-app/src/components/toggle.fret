@@ -58,7 +58,7 @@ skin ToggleSkin(invalid: Bool = false) {
             box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         }
     }
-    when invalid || .invalid { outline: { width: 1px, color: $AppTokens.status.danger } }
+    when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .disabled {
         opacity: 1.0
         color: $AppTokens.text.disabled

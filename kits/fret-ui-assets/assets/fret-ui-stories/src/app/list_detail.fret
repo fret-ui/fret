@@ -195,15 +195,22 @@ component ItemEditor(
                 }
                 fill primary {
                     let caption = error == "" ? "Save" : "Retry save"
+                    let save_disabled = busy || !dirty
                     button(
                         w: .fit,
                         skin: [app::ButtonSurfaceSkin, app::ButtonSizeSkin],
                         align_x: .center,
                         align_y: .center,
                         a11y_label: caption,
-                        disabled: busy || !dirty,
+                        disabled: save_disabled,
                     ) as part trigger {
-                        text(caption, selectable: false)
+                        text(
+                            caption,
+                            color: save_disabled ? (
+                                $app::AppTokens.contrast.high ? $app::AppTokens.text.primary : $app::AppTokens.text.secondary
+                            ) : $app::AppTokens.text.on_accent,
+                            selectable: false,
+                        )
                     }
                 }
             }

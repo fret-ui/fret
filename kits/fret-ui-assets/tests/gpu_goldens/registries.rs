@@ -142,7 +142,21 @@ export component Fixture() {
             capture.image.pixel(x as u32, y as u32).unwrap()
         };
         let red_at = |node, x, y| pixel_at(node, x, y)[0];
-        assert!(red_at(mark, 17.0, stroke_y) > 170);
+        let max_red_near = |node, x: f32, y: f32| {
+            let bounds = tester.tree.content_bounds(node).unwrap();
+            let cx = (2.0 * (bounds.x + x * bounds.width / 24.0)) as i32;
+            let cy = (2.0 * (bounds.y + y * bounds.height / 24.0)) as i32;
+            let mut best = 0u8;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some(pixel) = capture.image.pixel((cx + dx) as u32, (cy + dy) as u32) {
+                        best = best.max(pixel[0]);
+                    }
+                }
+            }
+            best
+        };
+        assert!(max_red_near(mark, 17.0, stroke_y) > 170);
         let background = pixel_at(mark, 17.0, background_y);
         for (channel, expected) in background.into_iter().zip([0x18, 0x18, 0x1B, 255]) {
             assert!(
