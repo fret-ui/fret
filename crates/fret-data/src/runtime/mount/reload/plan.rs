@@ -647,7 +647,8 @@ impl MountedBundle {
                         .map_or(self.root, |parent| self.nodes[parent].node)
                 })
                 .collect(),
-            window_nodes: window_only.then(|| self.changed_window_nodes(candidate, &previous)),
+            window_nodes: (window_only && !candidate.virtual_rows_touch_ports())
+                .then(|| self.changed_window_nodes(candidate, &previous)),
             previous,
             next_by_old,
             indices,

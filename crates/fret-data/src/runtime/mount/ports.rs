@@ -606,6 +606,7 @@ impl Value {
 pub(super) struct Schedule {
     reads: BTreeMap<PortSlot, Read>,
     ordered: Vec<(Slot, Value)>,
+    affected: FxHashSet<Slot>,
     native: FxHashMap<(u64, SmolStr), PortSlot>,
     structural_native: BTreeSet<PortSlot>,
 }
@@ -893,8 +894,61 @@ impl Schedule {
         self.reads.is_empty()
     }
 
+    pub(super) fn native_prior_sample(&self, key: &(u64, SmolStr)) -> Option<&NativeSample> {
+        let slot = self.native.get(key)?;
+        self.reads.get(slot)?.output.native()?.prior_sample.as_ref()
+    }
+
+    pub(super) fn controller_outputs_changed(&self, samples: &ControllerOutputs) -> bool {
+        samples
+            .iter()
+            .any(|(key, sample)| self.native_prior_sample(key) != Some(sample))
+    }
+
     pub(super) fn has_native_outputs(&self) -> bool {
         !self.native.is_empty()
+    }
+
+    pub(super) fn has_native_output_in(&self, nodes: std::ops::Range<usize>) -> bool {
+        self.reads.values().any(|read| {
+            read.output
+                .native()
+                .is_some_and(|native| nodes.contains(&native.node))
+        })
+    }
+
+    pub(super) fn touches_frame(&self, frame: usize) -> bool {
+        self.reads
+            .iter()
+            .any(|(&(reader, _), read)| reader == frame || read.instance == frame)
+    }
+
+    pub(super) fn dag_reads_port(&self, mount: &MountedBundle, instance: usize, dag: u32) -> bool {
+        if self.affected.is_empty() {
+            return false;
+        }
+        let check = |dag_id: u32| {
+            mount.bundle.dag(dag_id).is_some_and(|dag| {
+                dag.sources().any(|source| {
+                    let outer = (source.opcode == OP_LOAD_PARAM)
+                        .then(|| lexical_read(mount, &self.reads, (instance, source.a)))
+                        .flatten();
+                    let Some(origin) = outer
+                        .map(|(frame, _)| frame)
+                        .or_else(|| mount.lexical_value_frame(instance, source.opcode, source.a))
+                    else {
+                        return false;
+                    };
+                    self.affected.contains(&(origin, source.opcode, source.a))
+                })
+            })
+        };
+        check(dag)
+            || mount
+                .rom
+                .split_lets(&mount.bundle, dag)
+                .iter()
+                .any(|chunk| check(chunk.dag))
     }
 
     pub(super) fn watch_native(&mut self, slots: impl IntoIterator<Item = PortSlot>) {
@@ -915,14 +969,36 @@ impl Schedule {
         if reads.is_empty() {
             return Ok(Self::default());
         }
-        let mut values = BTreeMap::new();
+        let total = reads.len()
+            + mount
+                .instances
+                .iter()
+                .map(|instance| instance.actuals.len() + instance.live_bindings.len())
+                .sum::<usize>();
+        let mut entries: Vec<(Slot, Value)> = Vec::with_capacity(total);
+        let mut index_of: FxHashMap<Slot, usize> =
+            FxHashMap::with_capacity_and_hasher(total, Default::default());
         for (index, instance) in mount.instances.iter().enumerate() {
             for &actual in &instance.actuals {
-                values.insert((index, OP_LOAD_PARAM, actual.slot), Value::Actual(actual));
+                let slot = (index, OP_LOAD_PARAM, actual.slot);
+                let pos = entries.len();
+                if let Some(prev) = index_of.insert(slot, pos) {
+                    entries[prev].1 = Value::Actual(actual);
+                    index_of.insert(slot, prev);
+                } else {
+                    entries.push((slot, Value::Actual(actual)));
+                }
             }
             for &binding in &instance.live_bindings {
-                if let Some((opcode, slot)) = binding.target() {
-                    values.insert((index, opcode, slot), Value::Live(binding));
+                if let Some((opcode, id)) = binding.target() {
+                    let slot = (index, opcode, id);
+                    let pos = entries.len();
+                    if let Some(prev) = index_of.insert(slot, pos) {
+                        entries[prev].1 = Value::Live(binding);
+                        index_of.insert(slot, prev);
+                    } else {
+                        entries.push((slot, Value::Live(binding)));
+                    }
                 }
             }
         }
@@ -930,23 +1006,28 @@ impl Schedule {
             reads,
             ..Self::default()
         };
-        for &(index, slot) in schedule.reads.keys() {
-            if values
-                .insert((index, OP_LOAD_PARAM, slot), Value::Output)
-                .is_some()
-            {
+        let mut output_indices: SmallVec<[usize; 16]> =
+            SmallVec::with_capacity(schedule.reads.len());
+        for &(index, id) in schedule.reads.keys() {
+            let slot = (index, OP_LOAD_PARAM, id);
+            let pos = entries.len();
+            if index_of.insert(slot, pos).is_some() {
                 return Err(rom::INVALID.into());
             }
+            entries.push((slot, Value::Output));
+            output_indices.push(pos);
         }
-        let mut reverse = BTreeMap::<Slot, Vec<Slot>>::new();
-        let mut indegree = BTreeMap::new();
-        let mut ready = Vec::new();
-        for (&slot, &value) in &values {
+        let count = entries.len();
+        let mut reverse: Vec<SmallVec<[usize; 2]>> = vec![SmallVec::new(); count];
+        let mut indegree: Vec<usize> = vec![0; count];
+        let mut ready: Vec<usize> = Vec::with_capacity(count);
+        let mut dependencies: SmallVec<[usize; 8]> = SmallVec::new();
+        for (pos, &(slot, value)) in entries.iter().enumerate() {
             let (index, opcode, id) = slot;
             let read = (opcode == OP_LOAD_PARAM)
                 .then(|| schedule.read(index, id))
                 .flatten();
-            let mut dependencies = Vec::new();
+            dependencies.clear();
             for (instance, _, dag) in value.inputs(mount, Some(index), read) {
                 for source in mount.bundle.dag(dag).ok_or(rom::INVALID)?.sources() {
                     let Some(instance) = instance else { continue };
@@ -967,36 +1048,46 @@ impl Schedule {
                         continue;
                     };
                     let input = (origin, source.opcode, source.a);
-                    if values.contains_key(&input) {
-                        dependencies.push(input);
+                    if let Some(&dep) = index_of.get(&input) {
+                        dependencies.push(dep);
                     }
                 }
             }
-            dependencies.extend(Value::output_slot(read));
+            if let Some(output_slot) = Value::output_slot(read)
+                && let Some(&dep) = index_of.get(&output_slot)
+            {
+                dependencies.push(dep);
+            }
             dependencies.sort_unstable();
             dependencies.dedup();
             if dependencies.is_empty() {
-                ready.push(slot);
-            }
-            indegree.insert(slot, dependencies.len());
-            for dependency in dependencies {
-                reverse.entry(dependency).or_default().push(slot);
-            }
-        }
-        let mut ordered = Vec::with_capacity(values.len());
-        while let Some(slot) = ready.pop() {
-            ordered.push((slot, values[&slot]));
-            for dependency in reverse.get(&slot).into_iter().flatten() {
-                if let Some(degree) = indegree.get_mut(dependency) {
-                    *degree -= 1;
-                    if *degree == 0 {
-                        ready.push(*dependency);
-                    }
+                ready.push(pos);
+            } else {
+                indegree[pos] = dependencies.len();
+                for &dep in &dependencies {
+                    reverse[dep].push(pos);
                 }
             }
         }
-        if ordered.len() != values.len() {
+        let mut ordered = Vec::with_capacity(count);
+        while let Some(pos) = ready.pop() {
+            ordered.push(entries[pos]);
+            for &dependent in &reverse[pos] {
+                indegree[dependent] -= 1;
+                if indegree[dependent] == 0 {
+                    ready.push(dependent);
+                }
+            }
+        }
+        if ordered.len() != count {
             return Err(mount_error("E216", "cyclic component output dependency"));
+        }
+        let mut affected = FxHashSet::default();
+        let mut queue: SmallVec<[usize; 16]> = output_indices;
+        while let Some(pos) = queue.pop() {
+            if affected.insert(entries[pos].0) {
+                queue.extend(reverse[pos].iter().copied());
+            }
         }
         for (&slot, read) in &schedule.reads {
             if let Output::Native(output) = &read.output
@@ -1015,6 +1106,7 @@ impl Schedule {
             }
         }
         schedule.ordered = ordered;
+        schedule.affected = affected;
         Ok(schedule)
     }
 }
@@ -1109,6 +1201,10 @@ impl MountedBundle {
             .get(&(retained.identity.reload, name.into()))?;
         let read = self.port_schedule.reads.get(slot)?;
         Some((read.output.native()?, read.ty))
+    }
+
+    pub(crate) fn controller_outputs_changed(&self, samples: &ControllerOutputs) -> bool {
+        self.port_schedule.controller_outputs_changed(samples)
     }
 
     /// Reports whether a live node has a lexical subscriber to this controller output.

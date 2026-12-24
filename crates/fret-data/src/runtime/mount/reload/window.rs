@@ -359,7 +359,8 @@ impl MountedBundle {
             || self.sandbox.is_some()
             || self.structural_virtual_rows.contains(&frame)
             || !self.mods.is_empty()
-            || self.port_schedule.has_native_outputs()
+            || self.port_schedule.has_native_output_in(row.nodes.clone())
+            || self.port_schedule.touches_frame(frame)
         {
             return Ok(None);
         }

@@ -834,7 +834,7 @@ fn settings_switch_writes_back_and_survives_reload() {
         )
     );
     let (mut runtime, mut tree, mut store, mut mount) =
-        crate::common::mount(source, "Settings", store);
+        crate::common::mount(source, "SettingsPage", store);
     let surface = mount.root();
     let toggle = tree.find_by_key(surface, "details-toggle").unwrap();
     let switch = tree.parent(toggle).unwrap();

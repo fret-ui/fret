@@ -941,3 +941,93 @@ fn reload_drops_external_handles_but_rows_require_complete_mappings() {
         }
     }
 }
+
+#[test]
+fn prepare_controllers_converges_in_one_pass_when_native_output_is_unchanged() {
+    use super::super::ControllerOutputs;
+    use crate::{
+        patch::CustomTagSpec,
+        schema::{ControlPortSpec, PartSpec, PortKind, PropSpec, PropType},
+    };
+    const TOGGLE: CustomTagSpec = CustomTagSpec::new("toggle", &[])
+        .with_properties(&[PropSpec::new("value", PropType::Bool)])
+        .with_parts(&[PartSpec::required("trigger")])
+        .with_control_metadata(
+            &[ControlPortSpec {
+                default_prop: None,
+                request_action: None,
+                ..ControlPortSpec::value(PortKind::Bool)
+            }],
+            &[],
+        );
+    let source = r#"@fret(1)
+extern readonly panel: Bool
+export component Main() {
+    col {
+        toggle &toggle(key: "toggle") {
+            row as export part trigger
+        }
+        row(key: "mirror", disabled: &toggle.value)
+        if panel {
+            text("extra")
+        }
+    }
+}
+"#;
+    let bundle = FretBundle::compile_single_module_with_tags(source, &[TOGGLE]).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let panel = store.path("panel");
+    assert!(store.set(panel, UiValue::Bool(false)));
+    let paths = [panel];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with_tags(&[TOGGLE]);
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let toggle = mount.named_node("toggle").unwrap();
+    assert!(mount.publish_controller_output(&mut store, toggle, "value", &UiValue::Bool(true)));
+
+    // Flip an unrelated structural branch while the controller emits the same value.
+    assert!(store.set(panel, UiValue::Bool(true)));
+    let prepared = mount
+        .prepare_structure(
+            &mut tree,
+            &mut store,
+            None,
+            None,
+            BundleReconcile::default(),
+        )
+        .unwrap()
+        .unwrap();
+    let empty = ControllerOutputs::default();
+    let (dormancy, unchanged) =
+        prepared.prepare_controllers(&mount, None, &mut store, &empty, |_, candidate, edits| {
+            if candidate.tag() == "toggle" {
+                edits.value("value", UiValue::Bool(true));
+            }
+        });
+    assert!(dormancy.is_none());
+    assert!(
+        unchanged.is_none(),
+        "matching native output must converge in pass 0 without forcing a second rebuild"
+    );
+
+    // Emitting a different value must still report changed samples so the caller re-converges.
+    let (_, changed) =
+        prepared.prepare_controllers(&mount, None, &mut store, &empty, |_, candidate, edits| {
+            if candidate.tag() == "toggle" {
+                edits.value("value", UiValue::Bool(false));
+            }
+        });
+    let changed_outputs = changed.expect("changed native output must trigger re-convergence");
+    assert_eq!(changed_outputs.len(), 1);
+
+    // Dropping a previously staged key must also report changed samples so stale overrides clear.
+    let (_, dropped) =
+        prepared.prepare_controllers(&mount, None, &mut store, &changed_outputs, |_, _, _| {});
+    assert!(
+        dropped.is_some_and(|outputs| outputs.is_empty()),
+        "dropping a previously staged controller output must clear prior overrides"
+    );
+}

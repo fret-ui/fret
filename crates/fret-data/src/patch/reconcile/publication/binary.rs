@@ -401,19 +401,26 @@ fn prepare_bundle_candidate(
         })?;
         if let Some(PreparedBundleUpdate::Structure(plan)) = &prepared {
             let revision = store.value_revision();
-            let ((next, samples), _) = store.prepare_mount_result(owner, |store| {
-                let candidate =
-                    plan.prepare_controllers(mount, None, store, |store, candidate, edits| {
+            let ((next, next_outputs), _) = store.prepare_mount_result(owner, |store| {
+                let candidate = plan.prepare_controllers(
+                    mount,
+                    None,
+                    store,
+                    &outputs,
+                    |store, candidate, edits| {
                         controllers.prepare_bundle_controller(tree, store, mount, candidate, edits);
-                    });
+                    },
+                );
                 if store.value_revision() != revision {
                     store.settle_on(Some(tree));
                 }
                 Ok::<_, BundleError>(candidate)
             })?;
-            if next.is_some() || samples != outputs || store.value_revision() != revision {
+            if next.is_some() || next_outputs.is_some() || store.value_revision() != revision {
                 dormant = next.or(dormant);
-                outputs = samples;
+                if let Some(samples) = next_outputs {
+                    outputs = samples;
+                }
                 continue;
             }
         }

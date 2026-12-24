@@ -656,10 +656,11 @@ impl crate::runtime::mount::PreparedReload {
         current: &crate::runtime::MountedBundle,
         program: Option<&CompiledModule>,
         store: &mut DataStore,
+        previous_outputs: &crate::runtime::mount::ControllerOutputs,
         mut prepare: impl FnMut(&mut DataStore, ControllerCandidate<'_>, &mut ControllerProjections<'_>),
     ) -> (
         Option<FxHashSet<u64>>,
-        crate::runtime::mount::ControllerOutputs,
+        Option<crate::runtime::mount::ControllerOutputs>,
     ) {
         let mut overrides = FxHashMap::default();
         let mut outputs = SmallVec::new();
@@ -687,6 +688,10 @@ impl crate::runtime::mount::PreparedReload {
             view.mount()
                 .stage_controller_output(&mut samples, store, node, name, &value);
         }
-        (self.next_dormancy(overrides), samples)
+        let changed = view.mount().controller_outputs_changed(&samples)
+            || previous_outputs
+                .keys()
+                .any(|key| !samples.contains_key(key));
+        (self.next_dormancy(overrides), changed.then_some(samples))
     }
 }

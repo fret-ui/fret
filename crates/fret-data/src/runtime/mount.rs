@@ -2688,10 +2688,13 @@ impl MountedBundle {
                 },
             )?;
             let prepared = if let Some(mut prepared) = prepared {
-                let (next, samples) = prepared.prepare_controllers(self, None, store, &mut prepare);
-                if next.is_some() || samples != outputs {
+                let (next, next_outputs) =
+                    prepared.prepare_controllers(self, None, store, &outputs, &mut prepare);
+                if next.is_some() || next_outputs.is_some() {
                     dormant = next.or(dormant);
-                    outputs = samples;
+                    if let Some(samples) = next_outputs {
+                        outputs = samples;
+                    }
                     continue;
                 }
                 self.admit_mount_reconciliation(

@@ -1090,17 +1090,20 @@ impl DataStore {
             if let Some(crate::runtime::mount::PreparedBundleUpdate::Structure(structure)) =
                 &mut prepared
             {
-                let (next, samples) = structure.prepare_controllers(
+                let (next, next_outputs) = structure.prepare_controllers(
                     current,
                     Some(program),
                     self,
+                    &outputs,
                     |store, candidate, edits| {
                         controllers.prepare(tree, store, mount, candidate, edits);
                     },
                 );
-                if next.is_some() || samples != outputs {
+                if next.is_some() || next_outputs.is_some() {
                     dormant = next.or(dormant);
-                    outputs = samples;
+                    if let Some(samples) = next_outputs {
+                        outputs = samples;
+                    }
                     continue;
                 }
                 self.prepare_mount(mount.token, |store| {

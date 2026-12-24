@@ -859,7 +859,16 @@ impl<'a> Build<'a> {
         Ok(())
     }
     fn settle_branches(&mut self) -> Result<bool, BundleError> {
-        if self.mount.port_schedule.is_empty() || self.branches.is_empty() {
+        if self.mount.port_schedule.is_empty()
+            || self.branches.is_empty()
+            || !self.branches.iter().any(|&branch| {
+                branch.dags(self.mount).any(|dag| {
+                    self.mount
+                        .port_schedule
+                        .dag_reads_port(self.mount, branch.instance, dag)
+                })
+            })
+        {
             return Ok(false);
         }
         self.mount.refresh_values(self.tree, self.store)?;

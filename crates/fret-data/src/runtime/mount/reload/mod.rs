@@ -659,7 +659,10 @@ impl MountedBundle {
             && !project_in_staging
             && self.mods.is_empty()
             && self.sandbox.is_none()
-            && !self.port_schedule.has_native_outputs()
+            && reconcile
+                .controller_outputs
+                .is_none_or(super::ControllerOutputs::is_empty)
+            && !self.virtual_rows_touch_ports()
             && environment.or(self.host_environment) == self.environment
             && self.structure_dependencies_current(tree, store, environment)
             && self.invalidation.as_ref().is_some_and(|dirty| {
@@ -683,6 +686,20 @@ impl MountedBundle {
                 ..reconcile
             },
         )
+    }
+
+    pub(super) fn virtual_rows_touch_ports(&self) -> bool {
+        self.virtual_windows
+            .values()
+            .flatten()
+            .flat_map(|window| &window.rows)
+            .any(|row| {
+                self.port_schedule.has_native_output_in(row.nodes.clone())
+                    || row
+                        .frames
+                        .clone()
+                        .any(|frame| self.port_schedule.touches_frame(frame))
+            })
     }
 
     pub(super) fn structure_is_current(

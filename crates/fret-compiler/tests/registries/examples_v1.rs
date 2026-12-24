@@ -19,7 +19,7 @@ const ENTRIES: &[(&str, &[&str])] = &[
     ("hud.fret", &["PlayerHud"]),
     ("phantom_hud.fret", &["PhantomHud"]),
     ("sandbox_hud.fret", &["SandboxHud"]),
-    ("settings-starter/ui/settings.fret", &["Settings"]),
+    ("settings-starter/ui/settings.fret", &["SettingsPage"]),
     ("three_kingdoms_menu.fret", &["ThreeKingdomsMenu"]),
 ];
 const HUD_THEME: &str = "hud_theme.fret";

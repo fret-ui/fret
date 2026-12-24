@@ -388,3 +388,93 @@ export component Main() {
         );
     }
 }
+
+#[test]
+fn toast_slot_tones_survive_unrelated_branch_reload_and_update_when_changed() {
+    use fret_base::{Toast, ToastOutcome};
+
+    let source = r#"@fret(1)
+extern readonly panel: Bool
+component Deck() wraps headless::ToastViewport {
+    col &deck(key: "deck", visible_count: 2) {
+        row &slot0(key: "slot0") as export part item {
+            text(&deck.slot_tones?.[0] ?? "neutral")
+        }
+        row &slot1(key: "slot1") as export part item {
+            text(&deck.slot_tones?.[1] ?? "neutral")
+        }
+    }
+}
+export component Main() {
+    col {
+        if panel {
+            text("extra-panel")
+        }
+        Deck()
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let panel = store.path("panel");
+    assert!(store.set(panel, UiValue::Bool(false)));
+    let mut base = BaseRuntime::default();
+    let mut mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(source).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let deck_node = find_by_key(&tree, &store, &mount, mount.root(), "deck").unwrap();
+    let deck = base.control(deck_node).unwrap();
+    let first = base
+        .push_toast_with_tone(&mut tree, deck, Toast::new("Saving", None), "info")
+        .unwrap();
+    base.push_toast_with_tone(&mut tree, deck, Toast::new("Alert", None), "danger")
+        .unwrap();
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+
+    let slot_text =
+        |tree: &UiTree, store: &DataStore, mount: &fret_data::patch::MountedBlueprint, key| {
+            let node = find_by_key(tree, store, mount, mount.root(), key).unwrap();
+            tree.text_content(tree.children(node)[0])
+                .unwrap()
+                .as_str()
+                .to_owned()
+        };
+    assert_eq!(slot_text(&tree, &store, &mount, "slot0"), "info");
+    assert_eq!(slot_text(&tree, &store, &mount, "slot1"), "danger");
+
+    // Flip an unrelated structural branch while toast tones stay unchanged.
+    assert!(store.set(panel, UiValue::Bool(true)));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(slot_text(&tree, &store, &mount, "slot0"), "info");
+    assert_eq!(slot_text(&tree, &store, &mount, "slot1"), "danger");
+
+    // Flip the branch back AND settle the first toast tone simultaneously.
+    assert!(store.set(panel, UiValue::Bool(false)));
+    assert!(base.settle_toast(
+        &mut tree,
+        deck,
+        first,
+        ToastOutcome::Success,
+        Toast::new("Saved", None)
+    ));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(slot_text(&tree, &store, &mount, "slot0"), "success");
+    assert_eq!(slot_text(&tree, &store, &mount, "slot1"), "danger");
+
+    // Settled surface must park with zero follow-up mount deltas or heap allocations.
+    let idle = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, _, _| {
+                panic!("converged surface must not emit mount deltas while idle")
+            })
+            .unwrap();
+        }
+    });
+    assert_eq!(idle.bytes_total, 0, "{idle:?}");
+}
