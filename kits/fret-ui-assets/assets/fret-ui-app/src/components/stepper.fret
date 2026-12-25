@@ -1,9 +1,15 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { PressButton } from "./button.fret"
+import { AppTextSkin, PressButton, SolidFocusSkin } from "./button.fret"
+
+import { InteractiveSurfaceMotionSkin, inverted_surface } from "./overlay_motion.fret"
+
+import { LayoutOrientation } from "./separator.fret"
 
 export struct StepItem {
     id: RowKey,
@@ -96,4 +102,221 @@ export component Stepper(
             }
         }
     }
+}
+
+export enum StepperItemState { Upcoming, Active, Completed }
+
+context stepper_orientation: LayoutOrientation = .Horizontal
+
+context stepper_step_state: StepperItemState = .Upcoming
+
+context stepper_step_disabled: Bool = false
+
+context stepper_step_number: Int = 1
+
+export component StepperRoot(
+    orientation: LayoutOrientation = .Horizontal,
+    label: String = t("fret-ui-app-steps"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let vertical = orientation == .Vertical
+    col(
+        key: "stepper_root",
+        w: 100%,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
+        ...root,
+        role: .navigation,
+        a11y_label: label,
+    ) as export part root: Skin<Paint, Typography> {
+        provide stepper_orientation: orientation
+        flow(
+            key: "stepper_list",
+            dir: vertical ? .col : .row,
+            wrap: !vertical,
+            w: 100%,
+            align_y: vertical ? .start : .center,
+            gap: $AppTokens.space.sm,
+            role: .list,
+        ) as export part stepper_list: Skin<Layout, Paint> {
+            slot
+        }
+    }
+}
+
+export component StepperItem(
+    step: Int = 1,
+    active: Bool = false,
+    completed: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume stepper_orientation as orientation
+    let vertical = orientation == .Vertical
+    let step_state: StepperItemState = active ? .Active : completed ? .Completed : .Upcoming
+    flow(
+        key: "stepper_item",
+        dir: vertical ? .col : .row,
+        wrap: false,
+        w: vertical ? 100% : clamp(0dp, .fit, 100%),
+        align_y: vertical ? .start : .center,
+        gap: $AppTokens.space.sm,
+        ...root,
+        role: .listitem,
+    ) as export part stepper_item: Skin<Layout, Paint, Typography> {
+        provide stepper_step_state: step_state
+        provide stepper_step_disabled: disabled
+        provide stepper_step_number: step
+        slot
+    }
+}
+
+export component StepperTrigger(
+    label: String = "",
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    consume stepper_step_state as step_state
+    consume stepper_step_disabled as item_disabled
+    let is_disabled = disabled || item_disabled
+    let is_active = step_state == .Active
+    let is_completed = step_state == .Completed
+    row(
+        key: "stepper_trigger",
+        w: .fit,
+        h: clamp(
+            app_target($env.pointer_coarse, $AppDensityTokens.control.height_sm),
+            .fit,
+            .unbounded,
+        ),
+        pad_x: $AppTokens.space.xs,
+        pad_y: $AppTokens.space.xs,
+        gap: $AppTokens.space.sm,
+        align_y: .center,
+        radius: $AppTokens.radius.md,
+        corner_smoothing: $AppTokens.radius.smoothing,
+        border: { width: 1px, color: #00000000 },
+        skin: [InteractiveSurfaceMotionSkin, SolidFocusSkin],
+        a11y_label: label != "" ? label : null,
+        a11y_description: is_completed ? t("fret-ui-app-completed") : null,
+        aria_current: is_active ? .step : null,
+        selected: is_active,
+        disabled: is_disabled,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when .hover && !.disabled && !.pressed { bg: $AppTokens.surface.hover }
+        when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+        when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
+        on press => emit self::activate()
+        slot
+    }
+}
+
+export component StepperIndicator(
+    step: Int? = null,
+    icon: AssetRef<Icon>? = null,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume stepper_step_state as step_state
+    consume stepper_step_disabled as item_disabled
+    consume stepper_step_number as item_step
+    let display_step = step ?? item_step
+    let is_active = step_state == .Active
+    let is_completed = step_state == .Completed
+    let indicator_h = max(24dp, 1.75rem)
+    let indicator_ink = is_active ? $AppTokens.text.on_accent : item_disabled ? $AppTokens.text.disabled : is_completed ? $AppTokens.status.success_ink : $AppTokens.text.secondary
+    row(
+        key: "stepper_indicator",
+        w: clamp(indicator_h, .fit, .unbounded),
+        h: indicator_h,
+        pad_x: 6dp,
+        align_x: .center,
+        align_y: .center,
+        radius: $AppTokens.radius.pill,
+        bg: is_active ? $AppTokens.accent.primary : is_completed ? $AppTokens.status.success_tint : $AppTokens.surface.raised,
+        color: indicator_ink,
+        border: {
+            width: 1px,
+            color: is_active ? $AppTokens.accent.primary : is_completed ? $AppTokens.status.success_border : $AppTokens.border.default,
+        },
+        a11y: .decorative,
+        ...root,
+    ) as export part stepper_indicator: Skin<Paint> {
+        when .high_contrast && is_completed { border_color: $AppTokens.status.success }
+        provide inverted_surface: is_active
+        slot {
+            if let glyph = icon {
+                Icon(glyph: glyph, size: 14dp, color: indicator_ink, a11y: .decorative)
+            } else if is_completed {
+                Icon(glyph: $Icons.check, size: 14dp, color: indicator_ink, a11y: .decorative)
+            } else {
+                text(
+                    f"{display_step}",
+                    color: indicator_ink,
+                    font_size: $AppTokens.font.size_xs,
+                    font_weight: 500,
+                    font_numeric: .tabular,
+                    selectable: false,
+                )
+            }
+        }
+    }
+}
+
+export component StepperTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    consume stepper_step_state as step_state
+    consume stepper_step_disabled as item_disabled
+    row(
+        key: "stepper_title",
+        w: .fit,
+        align_y: .center,
+        color: item_disabled ? $AppTokens.text.disabled : step_state == .Upcoming ? $AppTokens.text.secondary : $AppTokens.text.primary,
+        font_size: $AppTokens.font.size_sm,
+        font_weight: step_state == .Active ? 600 : 500,
+        ...root,
+    ) as export part title: Skin<Paint, Typography> {
+        slot {
+            if title != "" {
+                text(title, selectable: false)
+            }
+        }
+    }
+}
+
+export component StepperDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume stepper_step_disabled as item_disabled
+    col(
+        key: "stepper_description",
+        w: .fit,
+        color: item_disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+        font_size: $AppTokens.font.size_xs,
+        ...root,
+    ) as export part description: Skin<Paint, Typography> {
+        slot {
+            if description != "" {
+                text(description, overflow_wrap: .anywhere, selectable: false)
+            }
+        }
+    }
+}
+
+export component StepperSeparator(completed: Bool = false, ...root: Props<Layout, Paint, A11y>) {
+    consume stepper_orientation as orientation
+    consume stepper_step_state as step_state
+    let vertical = orientation == .Vertical
+    let done = completed || step_state == .Completed
+    let indicator_h = max(24dp, 1.75rem)
+    frame(
+        key: "stepper_separator",
+        w: vertical ? 1px : 24dp,
+        h: vertical ? 20dp : 1px,
+        margin_start: vertical ? $AppTokens.space.xs + indicator_h * 0.5 : 0dp,
+        bg: done ? $AppTokens.accent.primary : $AppTokens.border.subtle,
+        a11y: .decorative,
+        ...root,
+    ) as export part separator: Skin<Paint>
 }

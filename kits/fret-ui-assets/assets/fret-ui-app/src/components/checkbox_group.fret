@@ -77,3 +77,97 @@ export component CheckboxGroup(
         }
     }
 }
+
+context checkbox_group_invalid: Bool = false
+
+export component CheckboxGroupRoot<K>(
+    inout value: List<K>,
+    default_value: List<K>? = null,
+    label: String = t("fret-ui-app-options"),
+    disabled: Bool = false,
+    aria_invalid: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::CheckboxGroup {
+    event change(List<K>)
+    col(
+        key: "checkbox_group_root",
+        w: 100%,
+        gap: $AppTokens.space.xs,
+        ...root,
+        value <=>? value,
+        default_value: default_value ?? [],
+        disabled: disabled,
+        a11y_label: label,
+        aria_invalid: aria_invalid,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        on change(keys: next) => emit self::change(next)
+        provide checkbox_group_invalid: aria_invalid
+        slot
+    }
+}
+
+export component CheckboxGroupSelectAll(
+    label: String = "",
+    disabled: Bool = false,
+    aria_invalid: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume checkbox_group_invalid as group_invalid
+    let invalid = aria_invalid || group_invalid
+    row &all(
+        key: "checkbox_group_all",
+        w: 100%,
+        skin: GroupCheckboxSkin(invalid: invalid, coarse: $env.pointer_coarse),
+        disabled: disabled,
+        a11y_label: label != "" ? label : null,
+        aria_invalid: invalid,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        CheckboxMark(invalid: invalid)
+            as export part indicator = indicator
+            @visual_from(&all, .checked, .indeterminate, .invalid, .hover, .pressed, .disabled) {
+            CheckboxGlyph() as export part glyph = glyph @visual_from(&all, .checked)
+            CheckboxGlyph(mixed: true)
+                as export part glyph = glyph
+                @visual_from(&all, .indeterminate)
+        }
+        slot {
+            if label != "" {
+                text(label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
+                    as export part label: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+export component CheckboxGroupItem<K>(
+    value: K,
+    label: String = "",
+    disabled: Bool = false,
+    aria_invalid: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume checkbox_group_invalid as group_invalid
+    let invalid = aria_invalid || group_invalid
+    row &option(
+        w: 100%,
+        skin: GroupCheckboxSkin(invalid: invalid, coarse: $env.pointer_coarse),
+        item_key: value,
+        disabled: disabled,
+        a11y_label: label != "" ? label : null,
+        aria_invalid: invalid,
+        ...root,
+    ) as export part item: Skin<Paint, Typography> {
+        CheckboxMark(invalid: invalid)
+            as export part indicator = indicator
+            @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
+            CheckboxGlyph() as export part glyph = glyph @visual_from(&option, .checked)
+        }
+        slot {
+            if label != "" {
+                text(label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
+                    as export part label: Skin<Paint, Typography>
+            }
+        }
+    }
+}

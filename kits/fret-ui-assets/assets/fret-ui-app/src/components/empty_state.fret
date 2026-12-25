@@ -119,3 +119,132 @@ export component Empty(
         }
     }
 }
+
+export enum EmptyMediaVariant { Default, Icon }
+
+export component EmptyRoot(
+    compact: Bool = false,
+    bordered: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    col(
+        key: "empty_root",
+        w: 100%,
+        pad: compact ? $AppTokens.space.md : $AppTokens.space.xl,
+        gap: compact ? $AppTokens.space.md : $AppTokens.space.lg,
+        align_x: .center,
+        align_y: .center,
+        radius: $AppTokens.radius.lg,
+        corner_smoothing: $AppTokens.radius.smoothing,
+        border: {
+            width: bordered ? 1px : 0px,
+            color: bordered ? $AppTokens.border.default : #00000000,
+        },
+        border_style: bordered ? .dashed : .solid,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
+        slot
+    }
+}
+
+export component EmptyHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(
+        key: "empty_header",
+        w: clamp(0dp, 100%, 384dp),
+        align_x: .center,
+        gap: $AppTokens.space.sm,
+        role: .status,
+        ...root,
+    ) as export part header: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component EmptyMedia(
+    variant: EmptyMediaVariant = .Icon,
+    icon: AssetRef<Icon>? = null,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    stack(
+        key: "empty_media",
+        w: variant == .Icon ? 40dp : .fit,
+        h: variant == .Icon ? 40dp : .fit,
+        margin_bottom: $AppTokens.space.xs,
+        radius: variant == .Icon ? $AppTokens.radius.lg : 0dp,
+        corner_smoothing: $AppTokens.radius.smoothing,
+        bg: variant == .Icon ? $AppTokens.surface.elevated : #00000000,
+        border: { width: 1px, color: #00000000 },
+        align_x: .center,
+        align_y: .center,
+        a11y: .decorative,
+        ...root,
+    ) as export part media: Skin<Paint> {
+        when variant == .Icon && .high_contrast { border_color: $AppTokens.border.default }
+        slot {
+            if let glyph = icon {
+                Icon(
+                    glyph: glyph,
+                    size: 24dp,
+                    color: $AppTokens.text.muted,
+                    anchor: .center,
+                    a11y: .decorative,
+                )
+            }
+        }
+    }
+}
+
+export component EmptyTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    col(
+        key: "empty_title",
+        w: 100%,
+        align_x: .center,
+        color: $AppTokens.text.primary,
+        font_size: $AppTokens.font.size_xl,
+        font_weight: 500,
+        ...root,
+    ) as export part title: Skin<Paint, Typography> {
+        slot {
+            if title != "" {
+                text(title, text_align: .center, overflow_wrap: .anywhere, selectable: false)
+            }
+        }
+    }
+}
+
+export component EmptyDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(
+        key: "empty_description",
+        w: 100%,
+        align_x: .center,
+        color: $AppTokens.text.secondary,
+        font_size: $AppTokens.font.size_md,
+        ...root,
+    ) as export part description: Skin<Paint, Typography> {
+        slot {
+            if description != "" {
+                text(description, text_align: .center, overflow_wrap: .anywhere, selectable: true)
+            }
+        }
+    }
+}
+
+export component EmptyContent(...root: Props<Layout, Paint, Typography, A11y>) {
+    flow(
+        key: "empty_content",
+        dir: .row,
+        wrap: true,
+        w: clamp(0dp, 100%, 384dp),
+        gap: $AppTokens.space.sm,
+        align_x: .center,
+        align_y: .center,
+        ...root,
+    ) as export part empty_content: Skin<Layout, Paint> {
+        slot
+    }
+}

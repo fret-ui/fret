@@ -5,9 +5,17 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusOutlineSkin } from "./button.fret"
+import {
+    AppTextSkin,
+    ButtonSize,
+    ButtonVariant,
+    FocusOutlineSkin,
+    PressButton,
+} from "./button.fret"
+
+import { LayoutOrientation } from "./separator.fret"
 
 export enum InputMode { Text, Numeric, Decimal, Search, Email, Url, None }
 
@@ -194,28 +202,231 @@ export component Field(
     }
 }
 
+export enum InputGroupAddonAlign { InlineStart, InlineEnd, BlockStart, BlockEnd }
+
+context field_invalid: Bool = false
+
+context field_disabled: Bool = false
+
+context field_orientation: LayoutOrientation = .Vertical
+
+export component FieldRoot(
+    orientation: LayoutOrientation = .Vertical,
+    invalid: Bool = false,
+    disabled: Bool = false,
+    required: Bool = false,
+    required_message: String = "",
+    error: String = "",
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Field {
+    let vertical = orientation == .Vertical
+    let has_error = invalid || error != ""
+    flow(
+        key: "field_root",
+        dir: vertical ? .col : .row,
+        wrap: false,
+        w: 100%,
+        align_y: vertical ? .stretch : .start,
+        gap: vertical ? $AppTokens.space.xs : $AppTokens.space.md,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
+        a11y_label: label != "" ? label : null,
+        aria_invalid: has_error,
+        ...root,
+        disabled: disabled,
+        required: required,
+        required_message: required_message == "" ? t("fret-ui-app-field-required") : required_message,
+        valid: invalid ? false : null,
+        error: error,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide field_invalid: has_error
+        provide field_disabled: disabled
+        provide field_orientation: orientation
+        slot
+    }
+}
+
+export component FieldLabel(
+    label: String = "",
+    required: Bool = false,
+    disabled: Bool = false,
+    invalid: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume field_invalid as ctx_invalid
+    consume field_disabled as ctx_disabled
+    let is_invalid = invalid || ctx_invalid
+    let is_disabled = disabled || ctx_disabled
+    row(
+        key: "field_label",
+        w: clamp(0dp, .fit, 100%),
+        gap: $AppTokens.space.xs,
+        align_y: .center,
+        color: is_disabled ? $AppTokens.text.disabled : is_invalid ? $AppTokens.status.danger_ink : $AppTokens.text.primary,
+        font_size: $AppTokens.font.size_md,
+        font_weight: 500,
+        line_height: 1.4x,
+        a11y_label: label != "" ? label : null,
+        ...root,
+    ) as export part label: Skin<Paint, Typography> {
+        slot {
+            if label != "" {
+                text(label, overflow_wrap: .anywhere, selectable: false, a11y: .decorative)
+            }
+        }
+        if required {
+            text("*", color: $AppTokens.status.danger_ink, selectable: false, a11y: .decorative)
+        }
+    }
+}
+
+export component FieldContent(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume field_orientation as orientation
+    col(
+        key: "field_content",
+        w: orientation == .Horizontal ? 1fr : 100%,
+        gap: $AppTokens.space.xs,
+        ...root,
+    ) as export part input: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component FieldDescription(
+    description: String = "",
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume field_disabled as ctx_disabled
+    let is_disabled = disabled || ctx_disabled
+    col(
+        key: "field_description",
+        w: 100%,
+        color: is_disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+        font_size: $AppTokens.font.size_sm,
+        line_height: 1.4x,
+        ...root,
+    ) as export part description: Skin<Paint, Typography> {
+        slot {
+            if description != "" {
+                text(description, w: 100%, overflow_wrap: .anywhere, selectable: true)
+            }
+        }
+    }
+}
+
+export component FieldError(
+    message: String = "",
+    errors: List<String> = [],
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let has_custom = message != "" || len(errors) > 0
+    col(
+        key: "field_error",
+        w: 100%,
+        gap: $AppTokens.space.xs,
+        color: $AppTokens.status.danger_ink,
+        font_size: $AppTokens.font.size_sm,
+        line_height: 1.4x,
+        role: has_custom ? .alert : .auto,
+        ...root,
+    ) as export part field_error: Skin<Paint, Typography> {
+        slot {
+            if message != "" {
+                text(message, w: 100%, overflow_wrap: .anywhere, selectable: true)
+                    as export part custom_error_text: Skin<Paint, Typography>
+            } else if len(errors) == 1 {
+                text(errors[0], w: 100%, overflow_wrap: .anywhere, selectable: true)
+                    as export part custom_error_text: Skin<Paint, Typography>
+            } else if len(errors) > 1 {
+                col(w: 100%, gap: 2dp, role: .list) {
+                    for item in errors key item {
+                        text(
+                            f"• {item}",
+                            w: 100%,
+                            role: .listitem,
+                            overflow_wrap: .anywhere,
+                            selectable: true,
+                        )
+                    }
+                }
+            } else {
+                col(w: 100%, role: .alert) as export part error: Skin<Paint, Typography> {
+                    text(
+                        "",
+                        key: "field_error_text",
+                        w: 100%,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    ) as export part error_text: Skin<Paint, Typography>
+                }
+            }
+        }
+    }
+}
+
+export component FieldSeparator(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(
+        key: "field_separator",
+        w: 100%,
+        h: .fit,
+        align_y: .center,
+        gap: label != "" ? $AppTokens.space.sm : 0dp,
+        role: .separator,
+        aria_orientation: .horizontal,
+        ...root,
+    ) as export part separator: Skin<Paint, Typography> {
+        frame(w: 1fr, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+            as export part line: Skin<Paint>
+        slot {
+            if label != "" {
+                text(
+                    label,
+                    color: $AppTokens.text.muted,
+                    font_size: $AppTokens.font.size_xs,
+                    selectable: false,
+                ) as export part separator_label: Skin<Paint, Typography>
+            }
+        }
+        frame(w: 1fr, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+            as export part line: Skin<Paint>
+    }
+}
+
 export component InputGroup(
     invalid: Bool = false,
     prefix_text: String = "",
     suffix_text: String = "",
+    orientation: LayoutOrientation = .Horizontal,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    row &input_group(
+    let vertical = orientation == .Vertical
+    flow &input_group(
         key: "input_group",
+        dir: vertical ? .col : .row,
+        wrap: false,
         w: 100%,
         skin: FieldSkin,
+        h: vertical ? .fit : clamp($AppDensityTokens.control.height, .fit, 88dp),
         gap: $AppTokens.space.sm,
-        align_y: .center,
+        align_y: vertical ? .stretch : .center,
         ...root,
+        role: .group,
         aria_invalid: invalid,
     )
         as export part frame: Skin<Paint, Typography>
         @visual_from(&group_content, .focused, .invalid, .readonly, .disabled) {
-        row &group_content(
+        flow &group_content(
+            dir: vertical ? .col : .row,
+            wrap: false,
             overflow: .clip,
-            w: 1fr,
+            w: vertical ? 100% : 1fr,
             aria_invalid: invalid,
-            align_y: .center,
+            align_y: vertical ? .stretch : .center,
             gap: $AppTokens.space.sm,
         ) {
             slot prefix {
@@ -246,6 +457,154 @@ export component InputGroup(
                         when .disabled { color: $AppTokens.text.disabled }
                     }
                 }
+            }
+        }
+    }
+}
+
+export component InputGroupAddon(
+    align: InputGroupAddonAlign = .InlineStart,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let is_block = align == .BlockStart || align == .BlockEnd
+    row(
+        key: "input_group_addon",
+        w: is_block ? 100% : .fit,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        color: $AppTokens.text.secondary,
+        font_size: $AppTokens.font.size_sm,
+        font_weight: 500,
+        role: .group,
+        ...root,
+    ) as export part addon: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component InputGroupText(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(
+        key: "input_group_text",
+        w: .fit,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        color: $AppTokens.text.secondary,
+        font_size: $AppTokens.font.size_sm,
+        ...root,
+    ) as export part addon_text: Skin<Paint, Typography> {
+        slot {
+            if label != "" {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+export component InputGroupButton(
+    label: String = t("fret-ui-app-apply"),
+    variant: ButtonVariant = .Ghost,
+    size: ButtonSize = .Xs,
+    icon: AssetRef<Icon>? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    PressButton(
+        key: "input_group_button",
+        label: label,
+        variant: variant,
+        size: size,
+        detent: false,
+        icon_tier: .Xs,
+        radius: $AppTokens.radius.reveal,
+        disabled: disabled,
+        ...root,
+    ) as export part trigger = trigger {
+        on activate => emit self::activate()
+        export part caption = caption
+        fill prefix {
+            slot prefix {
+                if let glyph = icon {
+                    Icon(glyph: glyph, size: 14dp, color: null, a11y: .decorative)
+                } else if size == .Icon {
+                    Icon(glyph: $Icons.check, size: 14dp, color: null, a11y: .decorative)
+                }
+            }
+        }
+        fill suffix => slot
+    }
+}
+
+export component InputGroupInput(
+    inout value: String,
+    default_value: String? = null,
+    label: String? = null,
+    placeholder: String = "",
+    disabled: Bool = false,
+    read_only: Bool = false,
+    invalid: Bool = false,
+    autofocus: Bool = false,
+    numeric: Bool = false,
+    max_length: Int? = null,
+    select_all_on_focus: Bool = false,
+    input_mode: InputMode? = null,
+    ime_purpose: ImePurpose = .Normal,
+    enter_key_hint: EnterKeyHint? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event submit()
+    event change(String)
+    state local_value: String = default_value ?? ""
+    text_input(
+        key: "input_group_input",
+        w: 1fr,
+        skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
+        value <=>? value ?? local_value using .change,
+        placeholder: placeholder,
+        disabled: disabled,
+        read_only: read_only,
+        autofocus: autofocus,
+        select_all_on_focus: select_all_on_focus,
+        ime_purpose: match ime_purpose {
+            .Normal => .normal,
+            .Password => .password,
+            .Number => .number,
+            .Decimal => .decimal,
+            .Email => .email,
+            .Url => .url,
+            .Phone => .phone,
+            .Search => .search,
+        },
+        a11y_label: label,
+        aria_invalid: invalid,
+        font_numeric: numeric ? .tabular : .proportional,
+        ...root,
+    ) as export part input: Skin<Paint, Typography> {
+        on submit => emit self::submit()
+        on change(next) => emit self::change(next)
+        when max_length != null { max_length: max_length ?? 0 }
+        when input_mode != null {
+            input_mode: match input_mode {
+                .Numeric => .numeric,
+                .Decimal => .decimal,
+                .Search => .search,
+                .Email => .email,
+                .Url => .url,
+                .None => .none,
+                _ => .text,
+            }
+        }
+        when enter_key_hint != null {
+            enter_key_hint: match enter_key_hint {
+                .Done => .done,
+                .Go => .go,
+                .Next => .next,
+                .Search => .search,
+                .Send => .send,
+                _ => .enter,
             }
         }
     }

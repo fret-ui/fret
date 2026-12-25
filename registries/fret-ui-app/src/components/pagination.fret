@@ -3,9 +3,9 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
-import { Icons } from "@fret_ui/icons"
+import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, Button, PressButton } from "./button.fret"
+import { AppTextSkin, Button, ButtonSize, PressButton } from "./button.fret"
 
 enum PaginationTail { Next, Status }
 
@@ -125,6 +125,158 @@ export component Pagination(
                     selectable: false,
                 ) as export part page: Skin<Paint, Typography>
             }
+        }
+    }
+}
+
+context pagination_disabled: Bool = false
+
+export component PaginationRoot(
+    label: String = t("fret-ui-app-pagination"),
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    row(
+        key: "pagination_root",
+        w: 100%,
+        align_x: .center,
+        align_y: .center,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
+        ...root,
+        role: .navigation,
+        a11y_label: label,
+        disabled: disabled,
+    ) as export part root: Skin<Paint, Typography> {
+        provide pagination_disabled: disabled
+        slot
+    }
+}
+
+export component PaginationContent(wrap: Bool = true, ...root: Props<Layout, Paint, A11y>) {
+    flow(
+        key: "pagination_content",
+        dir: .row,
+        wrap: wrap,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        ...root,
+        role: .list,
+    ) as export part pagination_content: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+export component PaginationItem(...root: Props<Layout, Paint, A11y>) {
+    row(key: "pagination_item", w: .fit, h: .fit, align_y: .center, ...root, role: .listitem)
+        as export part pagination_item: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+export component PaginationLink(
+    label: String = "",
+    a11y_label: String? = null,
+    active: Bool = false,
+    size: ButtonSize = .Md,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    consume pagination_disabled as group_disabled
+    let is_disabled = disabled || group_disabled
+    PressButton(
+        key: "pagination_link",
+        label: label,
+        a11y_label: a11y_label ?? label,
+        aria_current: active ? .page : null,
+        selected: active,
+        variant: active ? .Outline : .Ghost,
+        size: size,
+        pad_x: size == .Icon ? 0dp : 4dp,
+        font_numeric: .tabular,
+        detent: false,
+        disabled: is_disabled,
+        ...root,
+    ) as export part link = trigger {
+        when size != .Icon {
+            w: clamp(app_target($env.pointer_coarse, $AppDensityTokens.control.height), .fit, 80dp)
+        }
+        on activate => emit self::activate()
+        export part caption = caption
+        fill prefix => slot
+        fill suffix => slot
+    }
+}
+
+export component PaginationPrevious(
+    label: String = t("fret-ui-app-previous"),
+    show_label: Bool = true,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    consume pagination_disabled as group_disabled
+    Button(
+        key: "pagination_previous",
+        label: label,
+        variant: .Ghost,
+        size: show_label ? .Md : .Icon,
+        disabled: disabled || group_disabled,
+        ...root,
+    ) as export part previous = trigger {
+        on activate => emit self::activate()
+        fill prefix {
+            icon($Icons.chevron_left, size: 16dp, mirror_rtl: true, a11y: .decorative)
+        }
+    }
+}
+
+export component PaginationNext(
+    label: String = t("fret-ui-app-next"),
+    show_label: Bool = true,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    consume pagination_disabled as group_disabled
+    Button(
+        key: "pagination_next",
+        label: label,
+        variant: .Ghost,
+        size: show_label ? .Md : .Icon,
+        disabled: disabled || group_disabled,
+        ...root,
+    ) as export part next = trigger {
+        on activate => emit self::activate()
+        fill prefix {
+            if !show_label {
+                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
+            }
+        }
+        fill suffix {
+            if show_label {
+                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
+            }
+        }
+    }
+}
+
+export component PaginationEllipsis(...root: Props<Layout, Paint, A11y>) {
+    stack(
+        key: "pagination_ellipsis",
+        size: app_target($env.pointer_coarse, $AppDensityTokens.control.height),
+        a11y: .decorative,
+        ...root,
+    ) as export part ellipsis: Skin<Paint> {
+        slot {
+            Icon(
+                glyph: $Icons.more_horizontal,
+                size: 16dp,
+                color: $AppTokens.text.muted,
+                anchor: .center,
+                a11y: .decorative,
+            )
         }
     }
 }

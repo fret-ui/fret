@@ -393,6 +393,10 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
                 (920.0, 480.0),
             ),
             ("@fret_ui/stories/app/compound_wave_d.fret", (980.0, 680.0)),
+            (
+                "@fret_ui/stories/app/compound_wave_e2.fret",
+                (1120.0, 820.0),
+            ),
         ]
         .map(|(uri, size)| scope.spawn(move || (pack.load(uri), size)));
         let standalone = (
@@ -443,7 +447,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, Empty, HoldButton, HoverCardArrow, IconButton, NumberField, PinInput, PopoverArrow, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, light } from "@fret_ui/app"
+import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, Empty, FieldError, HoldButton, HoverCardArrow, IconButton, InputGroupButton, NumberField, PaginationLink, PinInput, PopoverArrow, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -453,6 +457,9 @@ export component Story() {
         HoldButton(label: "Hold to export")
         IconButton &close(icon: $Icons.close, a11y_label: "Close")
         Empty &empty(title: "No exports")
+        FieldError &field_error(message: "Subdomain is required.")
+        InputGroupButton &input_group_button(label: "Reset")
+        PaginationLink &pagination_link(label: "2", active: true)
         NumberField &number(label: "Retries", value: 2)
         PinInput &pin(label: "Code")
         SecretPinInput &secret_pin(value <=> secret, label: "Private code")
@@ -591,6 +598,17 @@ export component Story() {
         ),
         ("components/button.fret", "IconButton", "close"),
         ("components/empty_state.fret", "Empty", "empty"),
+        ("components/field.fret", "FieldError", "field_error"),
+        (
+            "components/field.fret",
+            "InputGroupButton",
+            "input_group_button",
+        ),
+        (
+            "components/pagination.fret",
+            "PaginationLink",
+            "pagination_link",
+        ),
         ("components/field.fret", "NumberField", "number"),
         ("components/pin_input.fret", "PinInput", "pin"),
         ("components/pin_input.fret", "SecretPinInput", "secret_pin"),

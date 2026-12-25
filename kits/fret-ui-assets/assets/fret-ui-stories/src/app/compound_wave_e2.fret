@@ -1,0 +1,426 @@
+// fret-story {"schema": 1, "title": "Compound App primitives wave E2", "symbols": ["SidebarProvider", "Sidebar", "SidebarHeader", "SidebarContent", "SidebarFooter", "SidebarGroup", "SidebarGroupLabel", "SidebarMenu", "SidebarMenuItem", "SidebarMenuButton", "SidebarTrigger", "SidebarInset", "FieldRoot", "FieldLabel", "FieldDescription", "FieldError", "FieldContent", "FieldSeparator", "InputGroup", "InputGroupAddon", "InputGroupButton", "InputGroupText", "InputGroupInput", "BreadcrumbRoot", "BreadcrumbList", "BreadcrumbItem", "BreadcrumbLink", "BreadcrumbPage", "BreadcrumbSeparator", "BreadcrumbEllipsis", "PaginationRoot", "PaginationContent", "PaginationItem", "PaginationLink", "PaginationPrevious", "PaginationNext", "PaginationEllipsis", "CheckboxGroupRoot", "CheckboxGroupSelectAll", "CheckboxGroupItem", "SegmentedControlRoot", "SegmentedControlItem", "AlertRoot", "AlertTitle", "AlertDescription", "AlertAction", "EmptyRoot", "EmptyHeader", "EmptyMedia", "EmptyTitle", "EmptyDescription", "EmptyContent", "StepperRoot", "StepperItem", "StepperTrigger", "StepperIndicator", "StepperTitle", "StepperDescription", "StepperSeparator", "AvatarRoot", "AvatarImage", "AvatarFallback", "AvatarBadge", "AvatarGroup"], "viewport": [1120, 820]}
+@fret(1)
+@story("app.compound-wave-e2")
+
+import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+fn story_page_window(current: Int, last: Int) -> List<Int> {
+    current <= 3 ? [1, 2, 3, -2, last] : current >= last - 2 ? [1, -1, last - 2, last - 1, last] : [
+        1,
+        -1,
+        current - 1,
+        current,
+        current + 1,
+        -2,
+        last,
+    ]
+}
+
+export component Story() {
+    state sidebar_collapsed: Bool = false
+    state active_nav: String = "overview"
+    state domain: String = "studio"
+    state channels: List<String> = ["release", "security"]
+    state view_mode: String? = "board"
+    state current_page: Int = 2
+    state current_step: Int = 2
+    state rollout_resumed: Bool = false
+    state bundle_count: Int = 0
+    let domain_invalid = domain == ""
+    col(
+        w: 100%,
+        h: clamp(820dp, 100vh, .unbounded),
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        app::SidebarProvider(
+            key: "wave_e2_provider",
+            collapsed: sidebar_collapsed,
+            variant: .Inset,
+            h: 1fr,
+        ) {
+            app::Sidebar(key: "wave_e2_sidebar", label: "Workspace") {
+                app::SidebarHeader() {
+                    row(w: 100%, align_y: .center, distribute: .space_between, gap: 8dp) {
+                        if !sidebar_collapsed {
+                            text(
+                                "Fret Cloud",
+                                font_weight: 600,
+                                pad_start: $app::AppTokens.space.sm,
+                                truncate: true,
+                                selectable: false,
+                            )
+                        }
+                        app::SidebarTrigger(key: "wave_e2_sidebar_toggle") {
+                            on activate => emit write_intent(sidebar_collapsed, !sidebar_collapsed)
+                        }
+                    }
+                }
+                app::SidebarContent() {
+                    app::SidebarGroup() {
+                        app::SidebarGroupLabel(label: "Platform")
+                        app::SidebarMenu() {
+                            app::SidebarMenuItem() {
+                                app::SidebarMenuButton(
+                                    key: "nav_overview",
+                                    label: "Overview",
+                                    icon: $Icons.home,
+                                    active: active_nav == "overview",
+                                ) {
+                                    on activate => emit write_intent(active_nav, "overview")
+                                }
+                            }
+                            app::SidebarMenuItem() {
+                                app::SidebarMenuButton(
+                                    key: "nav_deployments",
+                                    label: "Deployments",
+                                    icon: $Icons.layers,
+                                    active: active_nav == "deployments",
+                                ) {
+                                    on activate => emit write_intent(active_nav, "deployments")
+                                    fill trailing {
+                                        app::Badge(label: "3", tone: .Neutral)
+                                    }
+                                }
+                            }
+                            app::SidebarMenuItem() {
+                                app::SidebarMenuButton(
+                                    key: "nav_settings",
+                                    label: "Settings",
+                                    icon: $Icons.settings,
+                                    active: active_nav == "settings",
+                                ) {
+                                    on activate => emit write_intent(active_nav, "settings")
+                                }
+                            }
+                        }
+                    }
+                }
+                app::SidebarFooter() {
+                    row(w: 100%, align_y: .center, gap: 8dp, pad_x: 4dp) {
+                        app::AvatarRoot(label: "Ada Lovelace", size: .Sm) {
+                            app::AvatarFallback(initials: "AL")
+                            app::AvatarImage(texture: null)
+                            app::AvatarBadge(tone: .Success)
+                        }
+                        if !sidebar_collapsed {
+                            text(
+                                "Ada Lovelace",
+                                w: 1fr,
+                                font_size: $app::AppTokens.font.size_xs,
+                                truncate: true,
+                                selectable: false,
+                            )
+                        }
+                    }
+                }
+            }
+            app::SidebarInset(key: "wave_e2_inset") {
+                scroll_view(w: 100%, h: clamp(0dp, 1fr, 100vh), axis: .y, overscroll: .contain) {
+                    col(w: 100%, h: .fit, pad: 16dp, gap: 16dp) {
+                        row(w: 100%, align_y: .center, distribute: .space_between, gap: 12dp) {
+                            app::BreadcrumbRoot(w: 1fr, label: "Workspace trail") {
+                                app::BreadcrumbList() {
+                                    app::BreadcrumbItem() {
+                                        app::BreadcrumbLink(key: "crumb_home", label: "Home") {
+                                            on activate => emit write_intent(active_nav, "overview")
+                                        }
+                                    }
+                                    app::BreadcrumbSeparator()
+                                    app::BreadcrumbItem() {
+                                        app::BreadcrumbEllipsis()
+                                    }
+                                    app::BreadcrumbSeparator()
+                                    app::BreadcrumbItem() {
+                                        app::BreadcrumbLink(
+                                            key: "crumb_deploy",
+                                            label: "Projects",
+                                        ) {
+                                            on activate => emit write_intent(
+                                                active_nav,
+                                                "deployments"
+                                            )
+                                        }
+                                    }
+                                    app::BreadcrumbSeparator()
+                                    app::BreadcrumbItem() {
+                                        app::BreadcrumbPage(label: "Release Console")
+                                    }
+                                }
+                            }
+                            app::AvatarGroup(label: "Active reviewers") {
+                                app::AvatarRoot(label: "Linus Torvalds", size: .Default) {
+                                    app::AvatarFallback(initials: "LT")
+                                }
+                                app::AvatarRoot(label: "Grace Hopper", size: .Default) {
+                                    app::AvatarFallback(initials: "GH")
+                                }
+                                app::AvatarRoot(label: "Ken Thompson", size: .Default) {
+                                    app::AvatarFallback(initials: "KT")
+                                    app::AvatarBadge(tone: .Success)
+                                }
+                            }
+                        }
+                        app::StepperRoot(label: "Release pipeline") {
+                            app::StepperItem(
+                                step: 1,
+                                active: current_step == 1,
+                                completed: current_step > 1,
+                            ) {
+                                app::StepperTrigger(key: "step_1", label: "Configure") {
+                                    on activate => emit write_intent(current_step, 1)
+                                    app::StepperIndicator()
+                                    col(gap: 2dp) {
+                                        app::StepperTitle(title: "Configure")
+                                        app::StepperDescription(description: "Targets & env")
+                                    }
+                                }
+                            }
+                            app::StepperSeparator(completed: current_step > 1)
+                            app::StepperItem(
+                                step: 2,
+                                active: current_step == 2,
+                                completed: current_step > 2,
+                            ) {
+                                app::StepperTrigger(key: "step_2", label: "Verify") {
+                                    on activate => emit write_intent(current_step, 2)
+                                    app::StepperIndicator()
+                                    col(gap: 2dp) {
+                                        app::StepperTitle(title: "Verify")
+                                        app::StepperDescription(description: "GPU goldens")
+                                    }
+                                }
+                            }
+                            app::StepperSeparator(completed: current_step > 2)
+                            app::StepperItem(
+                                step: 3,
+                                active: current_step == 3,
+                                completed: current_step > 3,
+                            ) {
+                                app::StepperTrigger(key: "step_3", label: "Publish") {
+                                    on activate => emit write_intent(current_step, 3)
+                                    app::StepperIndicator()
+                                    col(gap: 2dp) {
+                                        app::StepperTitle(title: "Publish")
+                                        app::StepperDescription(description: "Signed release")
+                                    }
+                                }
+                            }
+                        }
+                        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+                            app::Card(title: "Field & InputGroup", show_footer: false) {
+                                app::FieldRoot(
+                                    label: "Subdomain",
+                                    invalid: domain_invalid,
+                                    required: true,
+                                    error: domain_invalid ? "Subdomain is required." : "",
+                                    described_by: &domain_desc,
+                                ) {
+                                    app::FieldLabel(label: "Subdomain", required: true)
+                                    app::FieldContent() {
+                                        app::InputGroup(invalid: domain_invalid, direction: .ltr) {
+                                            app::InputGroupAddon(align: .InlineStart) {
+                                                app::InputGroupText(label: "https://")
+                                            }
+                                            app::InputGroupInput(
+                                                key: "domain_input",
+                                                value <=> domain,
+                                                placeholder: "workspace",
+                                                invalid: domain_invalid,
+                                            )
+                                            app::InputGroupAddon(align: .InlineEnd) {
+                                                app::InputGroupText(label: ".fret.dev")
+                                                app::InputGroupButton(
+                                                    key: "domain_clear",
+                                                    label: "Reset",
+                                                    variant: .Ghost,
+                                                    size: .Xs,
+                                                ) {
+                                                    on activate => emit write_intent(domain, "")
+                                                }
+                                            }
+                                        }
+                                        app::FieldDescription &domain_desc(
+                                            description: "Used for live preview deployments.",
+                                        )
+                                        if domain_invalid {
+                                            app::FieldError(message: "Subdomain is required.")
+                                        }
+                                    }
+                                }
+                                app::FieldSeparator(label: "Notifications")
+                                app::CheckboxGroupRoot::<String>(
+                                    key: "channels_group",
+                                    value <=> channels,
+                                    label: "Alert channels",
+                                ) {
+                                    app::CheckboxGroupSelectAll(
+                                        key: "channels_all",
+                                        label: "All release notifications",
+                                    )
+                                    app::CheckboxGroupItem(
+                                        key: "ch_release",
+                                        value: "release",
+                                        label: "Release announcements",
+                                    )
+                                    app::CheckboxGroupItem(
+                                        key: "ch_security",
+                                        value: "security",
+                                        label: "Security advisories",
+                                    )
+                                    app::CheckboxGroupItem(
+                                        key: "ch_nightly",
+                                        value: "nightly",
+                                        label: "Nightly build digests",
+                                    )
+                                }
+                            }
+                            col(w: 100%, gap: 16dp) {
+                                app::Card(title: "Segmented & Alerts", show_footer: false) {
+                                    app::SegmentedControlRoot::<String>(
+                                        key: "view_mode_seg",
+                                        value <=> view_mode,
+                                        label: "Layout view",
+                                        equal_width: true,
+                                    ) {
+                                        app::SegmentedControlItem(
+                                            key: "seg_list",
+                                            value: "list",
+                                            label: "List",
+                                        )
+                                        app::SegmentedControlItem(
+                                            key: "seg_board",
+                                            value: "board",
+                                            label: "Board",
+                                        )
+                                        app::SegmentedControlItem(
+                                            key: "seg_timeline",
+                                            value: "timeline",
+                                            label: "Timeline",
+                                        )
+                                    }
+                                    app::AlertRoot(
+                                        tone: rollout_resumed ? .Success : .Warning,
+                                        show_icon: true,
+                                    ) {
+                                        fill action {
+                                            app::AlertAction() {
+                                                app::Button(
+                                                    key: "alert_resume",
+                                                    label: rollout_resumed ? "Pause" : "Resume",
+                                                    variant: .Outline,
+                                                    size: .Sm,
+                                                ) {
+                                                    on activate => emit write_intent(
+                                                        rollout_resumed,
+                                                        !rollout_resumed
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        app::AlertTitle(
+                                            title: rollout_resumed ? "Canary rollout active" : "Canary rollout paused",
+                                        )
+                                        app::AlertDescription(
+                                            description: rollout_resumed ? "All GPU golden checks passed and rollout resumed." : "Two checks are awaiting GPU golden confirmation.",
+                                        )
+                                    }
+                                    app::PaginationRoot(label: "Release pages") {
+                                        app::PaginationContent() {
+                                            app::PaginationItem() {
+                                                app::PaginationPrevious(
+                                                    key: "pg_prev",
+                                                    disabled: current_page <= 1,
+                                                ) {
+                                                    on activate => emit write_intent(
+                                                        current_page,
+                                                        max(1, current_page - 1)
+                                                    )
+                                                }
+                                            }
+                                            for destination in story_page_window(current_page, 8) key destination {
+                                                app::PaginationItem() {
+                                                    if destination < 0 {
+                                                        app::PaginationEllipsis()
+                                                    } else {
+                                                        app::PaginationLink(
+                                                            label: f"{destination}",
+                                                            a11y_label: f"Page {destination}",
+                                                            active: destination == current_page,
+                                                        ) {
+                                                            on activate => emit write_intent(
+                                                                current_page,
+                                                                destination
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            app::PaginationItem() {
+                                                app::PaginationNext(
+                                                    key: "pg_next",
+                                                    disabled: current_page >= 8,
+                                                ) {
+                                                    on activate => emit write_intent(
+                                                        current_page,
+                                                        min(8, current_page + 1)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    text(
+                                        f"Page {current_page} of 8",
+                                        key: "pg_status",
+                                        role: .status,
+                                        a11y_live: .polite,
+                                        color: $app::AppTokens.text.secondary,
+                                        font_size: $app::AppTokens.font.size_xs,
+                                        font_numeric: .tabular,
+                                        selectable: false,
+                                    )
+                                }
+                                app::Card(title: "Empty State", show_footer: false) {
+                                    app::EmptyRoot(compact: true, bordered: true) {
+                                        app::EmptyHeader() {
+                                            app::EmptyMedia(
+                                                variant: .Icon,
+                                                icon: $Icons.folder_open,
+                                            )
+                                            app::EmptyTitle(
+                                                title: bundle_count == 0 ? "No archived artifacts" : f"{bundle_count} archived bundle(s) queued",
+                                            )
+                                            app::EmptyDescription(
+                                                description: bundle_count == 0 ? "Completed release bundles will appear here automatically." : "Archive bundles are queued for signed publishing.",
+                                            )
+                                        }
+                                        app::EmptyContent() {
+                                            app::Button(
+                                                key: "empty_create_bundle",
+                                                label: "Create bundle",
+                                                variant: .Solid,
+                                                size: .Sm,
+                                            ) {
+                                                on activate => emit write_intent(
+                                                    bundle_count,
+                                                    bundle_count + 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

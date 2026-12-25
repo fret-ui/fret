@@ -48,3 +48,90 @@ export component Alert(
         }
     }
 }
+
+context alert_tone: StatusTone = .Neutral
+
+export component AlertRoot(
+    tone: StatusTone = .Neutral,
+    show_icon: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    row(
+        key: "alert_root",
+        w: 100%,
+        pad_x: $AppTokens.space.lg,
+        pad_y: $AppTokens.space.md,
+        gap: $AppTokens.space.md,
+        align_y: .start,
+        radius: $AppTokens.radius.lg,
+        corner_smoothing: $AppTokens.radius.smoothing,
+        bg: tone == .Neutral ? $AppTokens.surface.raised : status_tint(tone),
+        border: { width: 1px, color: status_border(tone) },
+        text_style: $AppTokens.font.body,
+        color: tone == .Neutral ? $AppTokens.text.primary : status_ink(tone),
+        a11y_live: tone == .Danger ? .assertive : .polite,
+        ...root,
+        role: match tone { .Danger => .alert, _ => .status },
+    ) as export part root: Skin<Paint, Typography> {
+        provide alert_tone: tone
+        slot icon {
+            if show_icon {
+                StatusIcon(tone: tone, margin_top: 2px) as export part alert_icon = icon
+            }
+        }
+        col(w: 1fr, gap: 2dp) as export part body: Skin<Paint, Typography> {
+            slot
+        }
+        slot action
+    }
+}
+
+export component AlertTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    row(
+        key: "alert_title",
+        w: 100%,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        font_weight: 500,
+        ...root,
+    ) as export part title: Skin<Paint, Typography> {
+        slot {
+            if title != "" {
+                text(title, w: 1fr, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
+            }
+        }
+    }
+}
+
+export component AlertDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume alert_tone as tone
+    col(
+        key: "alert_description",
+        w: 100%,
+        gap: $AppTokens.space.xs,
+        color: tone == .Neutral ? $AppTokens.text.muted : status_ink(tone),
+        ...root,
+    ) as export part description: Skin<Paint, Typography> {
+        slot {
+            if description != "" {
+                text(description, w: 100%, overflow_wrap: .anywhere, selectable: true)
+            }
+        }
+    }
+}
+
+export component AlertAction(...root: Props<Layout, Paint, Typography, A11y>) {
+    flow(
+        key: "alert_action",
+        dir: .row,
+        wrap: true,
+        gap: $AppTokens.space.sm,
+        align_y: .center,
+        ...root,
+    ) as export part actions: Skin<Layout, Paint> {
+        slot
+    }
+}

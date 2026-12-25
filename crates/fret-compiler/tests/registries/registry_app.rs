@@ -176,11 +176,40 @@ export component RegistryApp(contrast: Bool = false) {
                 }
                 Card(title: "Feedback") {
                     Alert(title: "Saved", description: "Changes are available", tone: .Info)
+                    AlertRoot(tone: .Info) {
+                        fill action { AlertAction() { Button(label: "Dismiss", variant: .Ghost, size: .Sm) } }
+                        AlertTitle(title: "Saved")
+                        AlertDescription(description: "Changes are available")
+                    }
                     StatusIcon(tone: .Warning)
                     Avatar(label: "Reviewer", initials: "RV")
+                    AvatarGroup(label: "Reviewers") {
+                        AvatarRoot(label: "Ada Lovelace", size: .Sm) {
+                            AvatarFallback(initials: "AL")
+                            AvatarImage(texture: null)
+                            AvatarBadge(tone: .Success)
+                        }
+                    }
                     Breadcrumb(items: choices, interactive: true)
+                    BreadcrumbRoot(label: "Trail") {
+                        BreadcrumbList() {
+                            BreadcrumbItem() { BreadcrumbLink(label: "Home") }
+                            BreadcrumbSeparator()
+                            BreadcrumbItem() { BreadcrumbEllipsis() }
+                            BreadcrumbSeparator()
+                            BreadcrumbItem() { BreadcrumbPage(label: "Console") }
+                        }
+                    }
                     EmptyState(shortcut: "Ctrl+N")
                     Empty(title: "Empty list", compact: true)
+                    EmptyRoot(compact: true, bordered: true) {
+                        EmptyHeader() {
+                            EmptyMedia(variant: .Icon, icon: $Icons.folder_open)
+                            EmptyTitle(title: "No bundles")
+                            EmptyDescription(description: "Create a release bundle.")
+                        }
+                        EmptyContent() { Button(label: "Create", size: .Sm) }
+                    }
                     Tag(label: "Preview")
                     Kbd(label: "Ctrl+S")
                     Skeleton(h: 24dp)
@@ -198,6 +227,19 @@ export component RegistryApp(contrast: Bool = false) {
                 Form(label: "Login and preferences", show_submit: true) {
                     on submit => set open = false
                     Field(label: "Account", required: true) { fill(invalid: invalid) { text_input(w: 100%, value <=> text_value, aria_invalid: invalid) } }
+                    FieldRoot(label: "Domain", required: true) {
+                        FieldLabel(label: "Domain", required: true)
+                        FieldContent() {
+                            InputGroup(direction: .ltr) {
+                                InputGroupAddon(align: .InlineStart) { InputGroupText(label: "https://") }
+                                InputGroupInput(value <=> text_value, placeholder: "workspace")
+                                InputGroupAddon(align: .InlineEnd) { InputGroupButton(label: "Reset", size: .Xs) }
+                            }
+                            FieldDescription(description: "Preview host")
+                            FieldError()
+                        }
+                    }
+                    FieldSeparator(label: "Preferences")
                     InputGroup(prefix_text: "Path") { text_input(w: 1fr, value <=> text_value) }
                     Input(value <=> text_value, required: true, description: "Display name")
                     PasswordInput(value <=> password, show_submit: true) { on submit => set open = false }
@@ -210,6 +252,10 @@ export component RegistryApp(contrast: Bool = false) {
                         Checkbox(checked <=> checked)
                         Switch(checked <=> enabled)
                         CheckboxGroup(items: choices, selected <=> selected_many, select_all_label: "Select all")
+                        CheckboxGroupRoot::<RowKey>(value <=> selected_many, label: "Channels") {
+                            CheckboxGroupSelectAll(label: "All channels")
+                            CheckboxGroupItem(value: 1, label: "First")
+                        }
                         RadioGroup(items: choices, selected <=> selected)
                         RadioGroupRoot::<RowKey>(selected <=> selected, label: "Delivery") {
                             RadioGroupLabel(label: "Delivery")
@@ -218,6 +264,10 @@ export component RegistryApp(contrast: Bool = false) {
                             }
                         }
                         SegmentedControl(items: choices, selected <=> selected)
+                        SegmentedControlRoot::<RowKey>(value <=> selected, label: "View") {
+                            SegmentedControlItem(value: 1, label: "First")
+                            SegmentedControlItem(value: 3, label: "Third")
+                        }
                         ToggleGroup::<RowKey?>(items: choices, selected <=> selected)
                         ToggleGroupRoot::<RowKey?>(selected <=> selected, variant: .Outline) {
                             ToggleGroupItem(value: 1, label: "Bold")
@@ -320,6 +370,22 @@ export component RegistryApp(contrast: Bool = false) {
                     CarouselThumb(key: 1, label: "Thumb 1") { text("1", selectable: false) }
                 }
                 Stepper(steps: [{ id: 1, label: "Review", completed: true }, { id: 2, label: "Submit" }], current: selected)
+                StepperRoot(label: "Pipeline") {
+                    StepperItem(step: 1, completed: true) {
+                        StepperTrigger(label: "Review") {
+                            StepperIndicator()
+                            StepperTitle(title: "Review")
+                            StepperDescription(description: "Checks")
+                        }
+                    }
+                    StepperSeparator(completed: true)
+                    StepperItem(step: 2, active: true) {
+                        StepperTrigger(label: "Submit") {
+                            StepperIndicator()
+                            StepperTitle(title: "Submit")
+                        }
+                    }
+                }
                 Dialog(open <=> open, title: "Settings", show_cancel: true, show_confirm: true) { fill body { text("Dialog content", selectable: true) } }
                 Dialog(open <=> open, presentation: .Embedded)
                 DialogRoot(open <=> open) {
@@ -438,10 +504,35 @@ export component RegistryApp(contrast: Bool = false) {
                         fill panel(panel: panel) { text(panel.label, selectable: false) }
                     }
                 }
+                SidebarProvider(h: 240dp) {
+                    Sidebar(label: "Workspace", collapsible: .Icon) {
+                        SidebarHeader() { SidebarTrigger() }
+                        SidebarContent() {
+                            SidebarGroup() {
+                                SidebarGroupLabel(label: "Platform")
+                                SidebarMenu() {
+                                    SidebarMenuItem() {
+                                        SidebarMenuButton(label: "Overview", icon: $Icons.home, active: true)
+                                    }
+                                }
+                            }
+                        }
+                        SidebarFooter() { text("Footer", selectable: false) }
+                    }
+                    SidebarInset() { text("Inset", selectable: false) }
+                }
                 DataTable(columns: columns, rows: rows, selected: selected)
                 DataTable(columns: columns, adapter: table_window) { fill cell(row: row) { text(f"{row.id}", selectable: true) } }
                 DataGrid(selection <=> selected) { fill tile { frame(w: 92dp, h: 54dp, skin: GridTileSkin, item_key: 1) as part tile { text("Preview", selectable: false) } } }
                 Pagination(page <=> page, page_count: 9)
+                PaginationRoot(label: "Pages") {
+                    PaginationContent() {
+                        PaginationItem() { PaginationPrevious() }
+                        PaginationItem() { PaginationLink(label: "1", active: true) }
+                        PaginationItem() { PaginationEllipsis() }
+                        PaginationItem() { PaginationNext() }
+                    }
+                }
                 Calendar(view: calendar)
                 CalendarBody(view: calendar)
                 DateField(view: date)

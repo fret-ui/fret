@@ -244,3 +244,331 @@ export component AppSidebar(
         }
     }
 }
+
+export enum SidebarCollapsible { Icon, Offcanvas, None }
+
+context sidebar_collapsed: Bool = false
+
+context sidebar_variant: AppSidebarVariant = .Default
+
+context sidebar_expanded_width: Length = 240dp
+
+skin SidebarMenuButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
+    h: clamp(app_target(coarse, 32dp), .fit, .unbounded)
+    pad_x: compact ? 0dp : $AppTokens.space.sm
+    pad_y: 4dp
+    gap: $AppTokens.space.sm
+    ...InteractiveSurfaceMotionSkin
+    ...SolidFocusSkin(inset: true)
+    radius: $AppTokens.radius.md
+    corner_smoothing: $AppTokens.radius.smoothing
+    border: { width: 1px, color: #00000000 }
+    color: $AppTokens.text.primary
+    font_size: $AppTokens.font.size_sm
+    line_height: 1.4x
+    when .hover && !.disabled { bg: $AppTokens.surface.hover }
+    when current {
+        bg: $AppTokens.surface.raised
+        border_color: $AppTokens.accent.selection_mark
+        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
+        font_weight: 600
+        when .hover && !.disabled { bg: $AppTokens.surface.hover }
+    }
+    when current && .high_contrast {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.accent.selection
+        box_shadow: null
+        when .hover && !.disabled { border_color: $AppTokens.accent.selection_hover }
+    }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed; box_shadow: null }
+    when .focus_visible { box_shadow: null }
+    when .disabled { color: $AppTokens.text.disabled }
+}
+
+component SidebarMenuTrigger(
+    label: String,
+    icon: AssetRef<Icon>? = null,
+    compact: Bool = false,
+    active: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    row(
+        w: 100%,
+        skin: SidebarMenuButtonSkin(current: active, compact: compact, coarse: $env.pointer_coarse),
+        align_x: compact ? .center : .start,
+        align_y: .center,
+        a11y_label: label,
+        aria_current: active ? .page : null,
+        disabled: disabled,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        slot {
+            if let glyph = icon {
+                Icon(glyph: glyph, size: 16dp, color: null, a11y: .decorative, hit: .none)
+            } else if compact {
+                Icon(glyph: $Icons.file, size: 16dp, color: null, a11y: .decorative, hit: .none)
+            }
+            if label != "" {
+                text(
+                    label,
+                    w: 1fr,
+                    skin: SidebarLabelSkin,
+                    display: compact ? .none : .auto,
+                    truncate: true,
+                    selectable: false,
+                    a11y: .decorative,
+                    hit: .none,
+                )
+            }
+        }
+        if !compact {
+            slot trailing
+        }
+    }
+}
+
+export component SidebarProvider(
+    collapsed: Bool = false,
+    variant: AppSidebarVariant = .Default,
+    expanded_width: Length = min(320dp, max(240dp, 15rem)),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(
+        key: "sidebar_provider",
+        w: 100%,
+        h: 1fr,
+        align_y: .stretch,
+        bg: $AppTokens.surface.base,
+        color: $AppTokens.text.primary,
+        text_style: $AppTokens.font.body,
+        ...root,
+    ) as export part root: Skin<Layout, Paint, Typography> {
+        provide sidebar_collapsed: collapsed
+        provide sidebar_variant: variant
+        provide sidebar_expanded_width: expanded_width
+        slot
+    }
+}
+
+export component Sidebar(
+    label: String = t("fret-ui-app-sidebar-navigation"),
+    collapsible: SidebarCollapsible = .Icon,
+    width: Length? = null,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume sidebar_collapsed as ctx_collapsed
+    consume sidebar_variant as variant
+    consume sidebar_expanded_width as ctx_width
+    let collapsed = collapsible == .None ? false : ctx_collapsed
+    let inset = variant == .Inset
+    let rail_width = ($env.pointer_coarse ? 60dp : 48dp) * $view.hud_scale
+    let hidden = collapsed && collapsible == .Offcanvas
+    let resolved_w = width ?? ctx_width
+    col(
+        key: "sidebar",
+        w: hidden ? 0dp : collapsed ? rail_width : resolved_w,
+        h: 100%,
+        display: hidden ? .none : .auto,
+        pad: 6dp,
+        gap: $AppTokens.space.sm,
+        bg: $AppTokens.surface.base,
+        border_end: { width: !inset ? 1px : 0px, color: $AppTokens.border.default },
+        text_style: $AppTokens.font.body,
+        color: $AppTokens.text.primary,
+        role: .navigation,
+        a11y_label: label,
+        ...root,
+    ) as export part sidebar: Skin<Layout, Paint, Typography> {
+        provide sidebar_collapsed: collapsed
+        slot
+    }
+}
+
+export component SidebarHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(
+        key: "sidebar_header",
+        w: 100%,
+        h: .fit,
+        pad: $AppTokens.space.xs,
+        gap: $AppTokens.space.xs,
+        ...root,
+    ) as export part header: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component SidebarContent(...root: Props<Layout, Paint, A11y>) {
+    scroll_view(
+        key: "sidebar_content",
+        w: 100%,
+        h: clamp(0dp, 1fr, 100vh),
+        axis: .y,
+        overscroll: .contain,
+        focusable: false,
+        ...root,
+    ) as export part sidebar_content: Skin<Layout, Paint> {
+        col(w: 100%, h: .fit, gap: $AppTokens.space.sm) {
+            slot
+        }
+    }
+}
+
+export component SidebarFooter(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(
+        key: "sidebar_footer",
+        w: 100%,
+        h: .fit,
+        pad: $AppTokens.space.xs,
+        gap: $AppTokens.space.xs,
+        ...root,
+    ) as export part footer: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component SidebarGroup(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(key: "sidebar_group", w: 100%, h: .fit, gap: $AppTokens.space.xs, role: .group, ...root)
+        as export part sidebar_group: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component SidebarGroupLabel(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume sidebar_collapsed as collapsed
+    row(
+        key: "sidebar_group_label",
+        w: 100%,
+        h: clamp(28dp, .fit, .unbounded),
+        pad_x: $AppTokens.space.sm,
+        align_y: .center,
+        color: $AppTokens.text.muted,
+        font_size: $AppTokens.font.size_xs,
+        font_weight: 500,
+        display: collapsed ? .none : .auto,
+        ...root,
+    ) as export part sidebar_group_label: Skin<Paint, Typography> {
+        slot {
+            if label != "" {
+                text(label, w: 1fr, skin: SidebarLabelSkin, truncate: true, selectable: false)
+            }
+        }
+    }
+}
+
+export component SidebarMenu(...root: Props<Layout, Paint, A11y>) {
+    col(key: "sidebar_menu", w: 100%, h: .fit, gap: $AppTokens.space.xs, role: .list, ...root)
+        as export part menu: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+export component SidebarMenuItem(...root: Props<Layout, Paint, A11y>) {
+    col(key: "sidebar_menu_item", w: 100%, h: .fit, role: .listitem, ...root)
+        as export part menu_item: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+export component SidebarMenuButton(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    active: Bool = false,
+    disabled: Bool = false,
+    tooltip: String? = null,
+    show_tooltip: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    consume sidebar_collapsed as collapsed
+    let hint = tooltip ?? label
+    col(w: 100%, h: .fit, ...root) as export part root: Skin<Layout, Paint, Typography> {
+        if show_tooltip && hint != "" {
+            SidebarHint(label: hint, collapsed: collapsed) {
+                SidebarMenuTrigger(
+                    label: label,
+                    icon: icon,
+                    compact: collapsed,
+                    active: active,
+                    disabled: disabled,
+                ) as export part trigger = trigger {
+                    on activate => emit self::activate()
+                    fill => slot
+                    fill trailing => slot
+                }
+            }
+        } else {
+            SidebarMenuTrigger(
+                label: label,
+                icon: icon,
+                compact: collapsed,
+                active: active,
+                disabled: disabled,
+            ) as export part trigger = trigger {
+                on activate => emit self::activate()
+                fill => slot
+                fill trailing => slot
+            }
+        }
+    }
+}
+
+export component SidebarTrigger(
+    label: String? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Button {
+    event activate()
+    consume sidebar_collapsed as collapsed
+    let resolved_label = label ?? (
+        collapsed ? t("fret-ui-app-sidebar-expand") : t("fret-ui-app-sidebar-collapse")
+    )
+    row(
+        key: "sidebar_trigger",
+        w: app_target($env.pointer_coarse, 32dp),
+        skin: SidebarButtonSkin(current: false, compact: true, coarse: $env.pointer_coarse),
+        align_x: .center,
+        align_y: .center,
+        a11y_label: resolved_label,
+        aria_expanded: !collapsed,
+        disabled: disabled,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        slot {
+            Icon(glyph: $Icons.menu, size: 16dp, color: null, a11y: .decorative, hit: .none)
+        }
+    }
+}
+
+export component SidebarInset(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume sidebar_variant as variant
+    let inset = variant == .Inset
+    col(
+        key: "sidebar_inset",
+        w: 1fr,
+        h: 100%,
+        pad: inset ? $AppTokens.space.sm : 0dp,
+        overflow: .clip,
+        hit: .passthrough,
+        role: .main,
+        ...root,
+    ) as export part inset: Skin<Layout, Paint, Typography> {
+        col(
+            w: 100%,
+            h: 1fr,
+            key: "sidebar_inset_canvas",
+            display: inset ? .auto : .contents,
+            skin: SidebarCanvasSkin(inset: inset),
+            overflow: .clip,
+            hit: .passthrough,
+        ) {
+            slot
+        }
+    }
+}
