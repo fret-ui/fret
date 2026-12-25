@@ -29,7 +29,7 @@ See also: [Plan Index](./plans/README.md) |
 
 ---
 
-## 1. Master Execution Sequence (Dependency-Ordered, Plans 73–87)
+## 1. Master Execution Sequence (Dependency-Ordered, Plans 73–88)
 
 | Plan | Track Type | Component / Subsystem Scope | Primary Source Benchmark | Status | Key Deliverables & Leverage |
 | --- | --- | --- | --- | --- | --- |
@@ -48,6 +48,7 @@ See also: [Plan Index](./plans/README.md) |
 | **Plan 85** | **Infra Track 5** | Perceptual Wide-Gamut Color Engine & `fret-editor` Decorations | **Adobe Spectrum Color** / **CodeMirror 6** (`RangeSet` / `Decoration`) | **[ ] Planned** | OKLCH/P3/HDR gamut-clipping boundaries, live APCA/WCAG contrast readouts, immutable edit transactions, and viewport-scoped syntax/diagnostic/inlay decorations |
 | **Plan 86** | **Cross-Registry** | `@fret_ui/studio` (Waves S1–S2) & `@fret_ui/game` (Waves G1–G2) | Blender 4.x / Figma / Zed / AAA 120 Hz HUD | **[ ] Planned** | Full DCC workbench & 120 Hz HUD compound primitive rollout inheriting Plans 79–85 out of the box |
 | **Plan 87** | **Pre-v0.1.0 Collapse** | **Fearless Thin-Facade Collapse & Legacy Cut** | First-principles pre-release hygiene | **[ ] Planned** | Delete duplicate monolithic internals (`ModalDialog`, `DialogPanel`, `DialogActions`, `SelectControl`, `EdgePanel`, `TooltipPopup`, legacy discrete `Carousel`), rebuild every ergonomic facade as a 10–30 line thin wrapper over compound primitives, unify defaults & authoritative `v0.1.0` GPU goldens |
+| **Plan 88** | **v0.1.0 Flagship Showcase** | **Flagship Gallery Redesign (Native Desktop + GitHub Pages Live WASM)** | `shadcn/ui` v4 (`/examples`, `/create`, `/themes`) + Linear / Zed | **[ ] Planned** | 100% dogfooded `@fret(1)` Gallery shared across `fret-host --example gallery` and GitHub Pages (`site/demos/playground` live WASM): Bento application-wall Overview, collapsible `AppSidebar*` + `⌘K` navigation across Overview / App / Studio / Game, live zero-remount Theme/Radius/Density/RTL/Scale Customizer popover, and per-component Preview / syntax-highlighted `@fret(1)` Code / live Perf HUD (`DrawCalls`, `0 B` alloc, `WakeDemand::Parked`) |
 
 ---
 
