@@ -392,6 +392,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
                 "@fret_ui/stories/app/compound_popovers.fret",
                 (920.0, 480.0),
             ),
+            ("@fret_ui/stories/app/compound_wave_d.fret", (980.0, 680.0)),
         ]
         .map(|(uri, size)| scope.spawn(move || (pack.load(uri), size)));
         let standalone = (

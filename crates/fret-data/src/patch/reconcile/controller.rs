@@ -406,6 +406,19 @@ impl<'a> ControllerCandidate<'a> {
         self.part() == Some(part)
     }
 
+    pub fn has_ancestor_part_within(&self, root: &Self, part: &str) -> bool {
+        if self.id == root.id {
+            return false;
+        }
+        std::iter::successors(self.bundle.tree().parent(self.id), |&id| {
+            (id != root.id)
+                .then(|| self.bundle.tree().parent(id))
+                .flatten()
+        })
+        .take_while(|&id| id != root.id)
+        .any(|id| self.bundle.mount().part(id) == Some(part))
+    }
+
     fn part(&self) -> Option<&str> {
         self.bundle.mount().part(self.id)
     }

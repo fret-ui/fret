@@ -55,6 +55,7 @@ const SELECTION: &[&str] = &[
 ];
 const CLOSE_STATE: &[&str] = &[
     "data-state",
+    "data-active",
     "data-invalid",
     "data-disabled",
     "data-closable",
@@ -150,6 +151,9 @@ pub(crate) struct Tabs {
     pub queued_activations: DeferredActivations,
     pub keys: FxHashMap<NodeId, RowKey>,
     duplicate_parts: SmallVec<[PartBinding; 2]>,
+    pub managed_panels: SmallVec<[OccupantId; 4]>,
+    pub exited_panels: SmallVec<[OccupantId; 2]>,
+    pub retired_panel_bindings: SmallVec<[NodeId; 2]>,
     pub orientation: Orientation,
     pub automatic: bool,
     pub roving: Option<NodeId>,
@@ -302,6 +306,9 @@ impl Default for Tabs {
             queued_activations: DeferredActivations::default(),
             keys: FxHashMap::default(),
             duplicate_parts: SmallVec::new(),
+            managed_panels: SmallVec::new(),
+            exited_panels: SmallVec::new(),
+            retired_panel_bindings: SmallVec::new(),
             orientation: Orientation::Horizontal,
             automatic: true,
             roving: None,
@@ -515,6 +522,12 @@ impl Tabs {
         self.duplicate_parts.clear();
         let mut seen = FxHashSet::default();
         for part in parts {
+            if part.owner.part == PANEL && !self.is_owned_panel(tree, root, part.node, parts) {
+                continue;
+            }
+            if part.owner.part == CLOSE && is_inside_panel(tree, root, part.node, parts) {
+                continue;
+            }
             if matches!(part.owner.part, TAB | PANEL | CLOSE)
                 && let Some(key) = keys.get(&part.node)
                 && !seen.insert((part.owner.part, key))
@@ -525,9 +538,28 @@ impl Tabs {
         let unique = |part: &PartBinding| !self.duplicate_parts.contains(part);
         let panels: FxHashMap<_, _> = parts
             .iter()
-            .filter(|part| part.owner.part == PANEL && unique(part))
+            .filter(|part| {
+                part.owner.part == PANEL
+                    && unique(part)
+                    && self.is_owned_panel(tree, root, part.node, parts)
+            })
             .filter_map(|part| Some((keys.get(&part.node)?, part.node)))
             .collect();
+        let next_managed: SmallVec<[OccupantId; 4]> = parts
+            .iter()
+            .filter(|part| {
+                part.owner.part == PANEL
+                    && unique(part)
+                    && self.is_owned_panel(tree, root, part.node, parts)
+            })
+            .filter_map(|part| tree.occupant_id(part.node))
+            .collect();
+        for &old in &self.managed_panels {
+            if !next_managed.contains(&old) && !self.exited_panels.contains(&old) {
+                self.exited_panels.push(old);
+            }
+        }
+        self.managed_panels = next_managed;
         self.tabs.extend(
             parts
                 .iter()
@@ -539,6 +571,7 @@ impl Tabs {
                         .find(|close| {
                             close.owner.part == CLOSE
                                 && unique(close)
+                                && !is_inside_panel(tree, root, close.node, parts)
                                 && (std::iter::successors(tree.parent(close.node), |&node| {
                                     tree.parent(node)
                                 })
@@ -579,6 +612,16 @@ impl Tabs {
         );
         self.tabs
             .sort_by_cached_key(|tab| crate::runtime::authored_order(tree, root, tab.header));
+    }
+
+    fn is_owned_panel(
+        &self,
+        tree: &UiTree,
+        root: NodeId,
+        node: NodeId,
+        parts: &[PartBinding],
+    ) -> bool {
+        self.keys.contains_key(&node) && !is_inside_panel(tree, root, node, parts)
     }
 
     fn control_keys(&self) -> ControlKeys {
@@ -804,7 +847,10 @@ impl Tabs {
             if let Some(close) = tab.close {
                 activation(tree, close, FocusMode::Accessibility, ControlKeys::DELETE);
                 tree.set_control_pointer_focus(close, Some(tab.header));
-                let mut projection = Projection::default();
+                let mut projection = Projection {
+                    active,
+                    ..Default::default()
+                };
                 projection.attr("data-closable", if tab.closable { "true" } else { "false" });
                 projection.attr("data-dirty", if tab.dirty { "true" } else { "false" });
                 projection.semantics.actions =
@@ -849,7 +895,13 @@ impl Tabs {
             );
         }
         let panel = selected.and_then(|tab| tab.panel);
-        for part in control.parts.iter().filter(|part| part.owner.part == PANEL) {
+        for part in &control.parts {
+            if part.owner.part != PANEL
+                || self.duplicate_parts.contains(part)
+                || !self.is_owned_panel(tree, control.root, part.node, &control.parts)
+            {
+                continue;
+            }
             let active = Some(part.node) == panel;
             let was_active = tree.state_attr(part.node, "data-state") == Some("active");
             let mut projection = Projection {
@@ -924,6 +976,16 @@ impl Tabs {
             );
         }
     }
+}
+
+fn is_inside_panel(tree: &UiTree, root: NodeId, node: NodeId, parts: &[PartBinding]) -> bool {
+    std::iter::successors(tree.parent(node), |&ancestor| tree.parent(ancestor))
+        .take_while(|&ancestor| ancestor != root)
+        .any(|ancestor| {
+            parts
+                .iter()
+                .any(|part| part.owner.part == PANEL && part.node == ancestor)
+        })
 }
 
 pub(crate) fn nearby_tabs<'a>(order: &'a [Tab], key: &RowKey) -> impl Iterator<Item = &'a Tab> {

@@ -20,6 +20,8 @@ mod compound_choices;
 mod compound_overlays;
 #[path = "gpu_goldens/compound_popovers.rs"]
 mod compound_popovers;
+#[path = "gpu_goldens/compound_wave_d.rs"]
+mod compound_wave_d;
 #[path = "fixtures/craft_harness.rs"]
 pub mod craft_harness;
 #[path = "fixtures/date_range.rs"]

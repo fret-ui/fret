@@ -1,0 +1,203 @@
+// fret-story {"schema": 1, "title": "Compound tabs, accordion, collapsible, toggle group, and radio group", "symbols": ["TabsRoot", "TabsList", "TabsTrigger", "TabsContent", "TabsIndicator", "TabsClose", "TabsScrollArea", "AccordionRoot", "AccordionSection", "AccordionTrigger", "AccordionContent", "CollapsibleRoot", "CollapsibleTrigger", "CollapsibleContent", "ToggleGroupRoot", "ToggleGroupItem", "ToggleGroupSeparator", "RadioGroupRoot", "RadioGroupItem", "RadioGroupIndicator", "RadioGroupLabel"], "viewport": [980, 680]}
+@fret(1)
+@story("app.compound-wave-d")
+
+import "@fret_ui/app" as app
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+export component Story() {
+    state primary_tab: String? = "account"
+    state billing_open: Bool = true
+    state line_tab: String? = "overview"
+    state faq_section: String? = "shipping"
+    state details_open: Bool = true
+    state alignment: String? = "center"
+    state styles: List<String>? = ["bold"]
+    state plan_tier: String? = "pro"
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 20dp,
+        gap: 16dp,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+            app::Card(
+                title: "Compound Tabs (Segmented & Underline)",
+                description: "Scrollable pill strip, nested FramePanel inside TabsContent, and underline indicator.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: 14dp) {
+                    app::TabsRoot::<String>(selected <=> primary_tab, variant: .Segmented) {
+                        on close(key) => {
+                            if key == "billing" {
+                                set billing_open = false
+                            }
+                        }
+                        app::TabsScrollArea() {
+                            app::TabsList() {
+                                app::TabsTrigger(value: "account", label: "Account")
+                                if billing_open {
+                                    app::TabsTrigger(
+                                        value: "billing",
+                                        label: "Billing",
+                                        closable: true,
+                                    ) {
+                                        fill close {
+                                            app::TabsClose(value: "billing", label: "Billing")
+                                        }
+                                    }
+                                }
+                                app::TabsTrigger(
+                                    value: "security",
+                                    label: "Security",
+                                    disabled: true,
+                                )
+                            }
+                        }
+                        app::TabsContent(value: "account", label: "Account") {
+                            app::FramePanel() {
+                                text(
+                                    "Nested FramePanel remains visible inside TabsContent.",
+                                    selectable: false,
+                                )
+                            }
+                        }
+                        if billing_open {
+                            app::TabsContent(value: "billing", label: "Billing") {
+                                text("Manage invoices and payment methods.", selectable: false)
+                            }
+                        }
+                    }
+                    app::TabsRoot::<String>(selected <=> line_tab, variant: .Underline) {
+                        app::TabsList() {
+                            fill indicator {
+                                app::TabsIndicator()
+                            }
+                            app::TabsTrigger(value: "overview", label: "Overview")
+                            app::TabsTrigger(value: "metrics", label: "Metrics")
+                            app::TabsTrigger(value: "logs", label: "Logs")
+                        }
+                        app::TabsContent(value: "overview", label: "Overview") {
+                            text(
+                                "Active underline indicator glides across tabs.",
+                                selectable: false,
+                            )
+                        }
+                        app::TabsContent(value: "metrics", label: "Metrics") {
+                            text("Zero steady-state frame allocations.", selectable: false)
+                        }
+                        app::TabsContent(value: "logs", label: "Logs") {
+                            text("Streaming diagnostics and traces.", selectable: false)
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound Accordion & Collapsible",
+                description: "AccordionSection context sharing, rotating chevron, and Display::Contents Button trigger.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: 14dp) {
+                    app::AccordionRoot::<String>(expanded <=> faq_section, collapsible: true) {
+                        app::AccordionSection(value: "shipping") {
+                            app::AccordionTrigger(label: "How fast is delivery?")
+                            app::AccordionContent() {
+                                text(
+                                    "Orders dispatch within 24 hours with live tracking.",
+                                    selectable: true,
+                                )
+                            }
+                        }
+                        app::AccordionSection(value: "returns") {
+                            app::AccordionTrigger(label: "What is the return policy?")
+                            app::AccordionContent() {
+                                text(
+                                    "Unopened items can be returned within 30 days.",
+                                    selectable: true,
+                                )
+                            }
+                        }
+                        app::AccordionSection(value: "warranty", disabled: true, divider: false) {
+                            app::AccordionTrigger(label: "Extended enterprise warranty")
+                            app::AccordionContent() {
+                                text("Available on annual workspace contracts.", selectable: true)
+                            }
+                        }
+                    }
+                    app::CollapsibleRoot(open <=> details_open) {
+                        row(w: 100%, distribute: .space_between, align_y: .center) {
+                            text("Release artifacts (3 files)", font_weight: 500, selectable: false)
+                            app::CollapsibleTrigger(attached: true) {
+                                app::Button(
+                                    label: details_open ? "Hide files" : "Show files",
+                                    variant: .Outline,
+                                    size: .Sm,
+                                )
+                            }
+                        }
+                        app::CollapsibleContent() {
+                            col(w: 100%, gap: 6dp, pad_top: 8dp) {
+                                text("fret-core-v0.1.0.crate", selectable: true)
+                                text("fret-ui-app-v0.1.0.fretpak", selectable: true)
+                            }
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound ToggleGroup",
+                description: "Joined outline single-select with separator plus spaced multi-select.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: 12dp) {
+                    app::ToggleGroupRoot::<String>(
+                        selected <=> alignment,
+                        variant: .Outline,
+                        spacing: 0dp,
+                        allow_empty: false,
+                    ) {
+                        app::ToggleGroupItem(value: "left", label: "Left")
+                        app::ToggleGroupItem(value: "center", label: "Center")
+                        app::ToggleGroupSeparator()
+                        app::ToggleGroupItem(value: "right", label: "Right")
+                    }
+                    app::ToggleGroupRoot::<List<String>>(
+                        selected <=> styles,
+                        variant: .Default,
+                        spacing: 6dp,
+                        multiple: true,
+                    ) {
+                        app::ToggleGroupItem(value: "bold", label: "Bold")
+                        app::ToggleGroupItem(value: "italic", label: "Italic")
+                        app::ToggleGroupItem(value: "code", label: "Code", disabled: true)
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound RadioGroup",
+                description: "Controller-projected RadioGroupIndicator dot with zero @visual_from boilerplate.",
+                show_footer: false,
+            ) {
+                app::RadioGroupRoot::<String>(selected <=> plan_tier, orientation: .Vertical) {
+                    app::RadioGroupLabel(label: "Billing plan")
+                    app::RadioGroupItem(value: "starter", label: "Starter — Free for solo projects")
+                    app::RadioGroupItem(
+                        value: "pro",
+                        label: "Pro — Shared libraries and GPU checks",
+                    )
+                    app::RadioGroupItem(
+                        value: "enterprise",
+                        label: "Enterprise — Dedicated SLA",
+                        disabled: true,
+                    )
+                }
+            }
+        }
+    }
+}

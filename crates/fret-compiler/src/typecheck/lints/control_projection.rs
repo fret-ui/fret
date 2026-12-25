@@ -14,6 +14,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
             &["checked", "indeterminate", "invalid"]
         }
         (RadioGroup | ToggleGroup, Some("item")) => &["checked", "invalid"],
+        (RadioGroup, Some("radio_indicator" | "radio_dot")) => &["checked", "invalid"],
         (CheckboxGroup | RadioGroup | ToggleGroup, None) => &["invalid"],
         (HoldButton, Some("trigger")) => &["active", "checked"],
         (HoldButton, None) => &["active"],
@@ -54,6 +55,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         // DRAG_OVER bit remains visible alongside the tab selection projection.
         (Tabs, Some("tab")) => &["selected", "invalid", "active", "drop_target"],
         (Tabs, Some("panel")) => &["invalid", "active"],
+        (Tabs, Some("close")) => &["active"],
         (Menu, None | Some("trigger")) | (Overlay, None | Some("content" | "trigger")) => {
             &["open", "invalid"]
         }

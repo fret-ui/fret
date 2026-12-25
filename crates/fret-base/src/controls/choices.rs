@@ -11,7 +11,8 @@ use fret_core::{
         GestureCollector, GestureId, GestureRegistration, GestureSpec, InputDeviceId, NavDirection,
         OwnerStamp, PhysicalKey, SequencePhase,
     },
-    semantics::{Orientation, SemanticsRole as Role},
+    layout::Display,
+    semantics::{Orientation, SemanticsActions as A, SemanticsFlags, SemanticsRole as Role},
 };
 use fret_data::{
     DataStore, SandboxTags, UiValue,
@@ -22,8 +23,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::{
-    BaseRuntime, PointerContact, collection::sync_selection_readback, input::RoutedInput,
-    next_roving, roving_keys, within,
+    BaseRuntime, PointerContact, collection::sync_selection_readback,
+    disclosure::WrappedDisclosureState, input::RoutedInput, next_roving, roving_keys, within,
 };
 use crate::{
     ControlEvent, ControlId, ControlInput, ControlKind, ControlPartSpec, ControlPortSpec,
@@ -52,6 +53,8 @@ const TRACK: PartId = PartId("track");
 const THUMB: PartId = PartId("thumb");
 const GLYPH: PartId = PartId("glyph");
 const DOT: PartId = PartId("dot");
+const RADIO_INDICATOR: PartId = PartId("radio_indicator");
+const RADIO_DOT: PartId = PartId("radio_dot");
 const SWITCH_PARTS: [ControlPartSpec; 3] = [
     TRIGGER_PARTS[0],
     ControlPartSpec::new(TRACK.0, Count::ZeroOrOne),
@@ -62,7 +65,7 @@ const CHECK_PARTS: [ControlPartSpec; 3] = [
     ControlPartSpec::new(INDICATOR.0, Count::ZeroOrOne),
     ControlPartSpec::new(GLYPH.0, Count::ZeroOrMore),
 ];
-const RADIO_PARTS: [ControlPartSpec; 3] = [
+const RADIO_PARTS: [ControlPartSpec; 5] = [
     ITEM_PARTS[0],
     ControlPartSpec {
         placement: PartPlacement::DescendantOf(ITEM.0),
@@ -71,6 +74,14 @@ const RADIO_PARTS: [ControlPartSpec; 3] = [
     ControlPartSpec {
         placement: PartPlacement::DescendantOf(ITEM.0),
         ..ControlPartSpec::new(DOT.0, Count::ZeroOrMore)
+    },
+    ControlPartSpec {
+        placement: PartPlacement::DescendantOf(ITEM.0),
+        ..ControlPartSpec::new(RADIO_INDICATOR.0, Count::ZeroOrMore)
+    },
+    ControlPartSpec {
+        placement: PartPlacement::DescendantOf(ITEM.0),
+        ..ControlPartSpec::new(RADIO_DOT.0, Count::ZeroOrMore)
     },
 ];
 const CHECK_GROUP_PARTS: [ControlPartSpec; 2] = [
@@ -98,6 +109,15 @@ const HOLD_STATUS: &[&str] = &[
     "data-disabled",
     "data-loading",
 ];
+const HOLD_PRESSED_STATUS: &[&str] = &[
+    "data-state",
+    "data-progress",
+    "data-active",
+    "data-disabled",
+    "data-loading",
+    "data-invalid",
+    "data-pressed",
+];
 const ORIENTATION: PropSpec = PropSpec::new(
     "orientation",
     PropType::Enum(fret_data::runtime::controller_keywords::ORIENTATION),
@@ -112,6 +132,30 @@ const BUTTON_STATUS: &[&str] = &[
 ];
 const CHECKED: P = P::CHECKED.union(P::INDETERMINATE).union(P::INVALID);
 const ON_OFF: P = P::CHECKED.union(P::INVALID);
+const RADIO_MARK: P = ON_OFF;
+const BUTTON_WRAPPED_DISCLOSURE_PROJECTIONS: &[crate::ProjectionSpec] = &[
+    project(None, Role::Button, P::OPEN, BUTTON_STATUS),
+    project(Some(TRIGGER), Role::Button, P::OPEN, BUTTON_STATUS),
+];
+const HOLD_BUTTON_WRAPPED_DISCLOSURE_PROJECTIONS: &[crate::ProjectionSpec] = &[
+    project(None, Role::Box, P::empty(), HOLD_STATUS),
+    project(
+        Some(TRIGGER),
+        Role::Button,
+        P::CHECKED.union(P::OPEN),
+        HOLD_STATUS,
+    ),
+];
+const BUTTON_WRAPPED_TOGGLE_PROJECTIONS: &[crate::ProjectionSpec] = &[
+    project(None, Role::Button, ON_OFF, PRESSED_STATUS),
+    project(Some(TRIGGER), Role::Button, ON_OFF, PRESSED_STATUS),
+];
+const HOLD_BUTTON_WRAPPED_TOGGLE_PROJECTIONS: &[crate::ProjectionSpec] = &[
+    project(None, Role::Box, P::empty(), HOLD_STATUS),
+    project(Some(TRIGGER), Role::Button, ON_OFF, HOLD_PRESSED_STATUS),
+];
+const TOGGLE_ITEM_WRAPPER_PROJECTIONS: &[crate::ProjectionSpec] =
+    &[project(Some(ITEM), Role::Auto, ON_OFF, PRESSED_STATUS)];
 const BOOL: ControlPortSpec = ControlPortSpec::value(PortKind::Bool);
 const VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::Value);
 
@@ -256,6 +300,8 @@ pub(crate) const RADIO_GROUP: ControlSpec = ControlSpec {
         project(Some(ITEM), Role::RadioButton, ON_OFF, STATUS),
         project(Some(INDICATOR), Role::Box, P::empty(), MARK_STATE),
         project(Some(DOT), Role::Box, P::empty(), MARK_STATE),
+        project(Some(RADIO_INDICATOR), Role::Box, RADIO_MARK, STATUS),
+        project(Some(RADIO_DOT), Role::Box, RADIO_MARK, STATUS),
     ],
     focus_owner: Some(ITEM),
     keyed_parts: &[ITEM],
@@ -302,6 +348,39 @@ pub(crate) const TOOLBAR: ControlSpec = ControlSpec {
     ..RADIO_GROUP
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WrappedToggleItemState {
+    checked: bool,
+    invalid: bool,
+    writable: bool,
+    duplicate: bool,
+    position: usize,
+    set_size: usize,
+    orientation: Orientation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WrappedDelegateKind {
+    Disclosure,
+    ToggleItem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WrappedDelegateStamp {
+    kind: WrappedDelegateKind,
+    controller: ControlId,
+    generation: u32,
+    wrapper: OccupantId,
+    key_hash: u64,
+}
+
+fn row_key_hash(key: Option<&RowKey>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[derive(Debug)]
 pub(crate) struct Choices {
     kind: ControlKind,
@@ -323,6 +402,9 @@ pub(crate) struct Choices {
     decay_rate: f64,
     hold_binding: Option<HoldBinding>,
     hold: Option<Hold>,
+    wrapped_disclosure: Option<WrappedDisclosureState>,
+    wrapped_toggle_item: Option<WrappedToggleItemState>,
+    wrapped_items: SmallVec<[(NodeId, OccupantId); 4]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +448,7 @@ struct Hold {
     identity: u64,
     action: Option<(NodeId, fret_data::patch::EventRoute)>,
     binding_version: u64,
+    delegate: Option<WrappedDelegateStamp>,
     focused: bool,
     input: HoldInput,
     duration: Duration,
@@ -410,8 +493,16 @@ enum SpaceBinding {
     Button {
         action: Option<(NodeId, fret_data::patch::EventRoute)>,
         version: u64,
+        delegate: Option<WrappedDelegateStamp>,
     },
-    Disclosure,
+    Disclosure {
+        wrapper: OccupantId,
+        key_hash: u64,
+    },
+    ToggleItem {
+        wrapper: OccupantId,
+        key_hash: u64,
+    },
 }
 
 impl SpacePress {
@@ -419,21 +510,68 @@ impl SpacePress {
         self.lease.surface() == surface && self.lease.seat() == seat
     }
 
-    fn held(&self, tree: &UiTree, control: &ControlState) -> bool {
-        tree.control_space_pressed_for_seat(self.lease.seat(), self.lease.owner().node)
-            && self.live(tree, control)
+    fn matches_wrapper(&self, controller: ControlId, wrapper: NodeId) -> bool {
+        if self.lease.owner().node == wrapper {
+            return true;
+        }
+        match &self.binding {
+            SpaceBinding::Button { delegate, .. } => delegate.is_some_and(|stamp| {
+                stamp.controller == controller && stamp.wrapper.node == wrapper
+            }),
+            SpaceBinding::Disclosure { wrapper: w, .. }
+            | SpaceBinding::ToggleItem { wrapper: w, .. } => {
+                self.control == controller && w.node == wrapper
+            }
+        }
     }
 
-    fn live(&self, tree: &UiTree, control: &ControlState) -> bool {
+    fn held(&self, runtime: &BaseRuntime, tree: &UiTree, control: &ControlState) -> bool {
+        tree.control_space_pressed_for_seat(self.lease.seat(), self.lease.owner().node)
+            && self.live(runtime, tree, control)
+    }
+
+    fn live(&self, runtime: &BaseRuntime, tree: &UiTree, control: &ControlState) -> bool {
         let target = self.lease.owner().node;
         let bound = match (&self.binding, &control.behavior) {
-            (SpaceBinding::Button { action, version }, Behavior::Choices(choices)) => {
+            (
+                SpaceBinding::Button {
+                    action,
+                    version,
+                    delegate,
+                },
+                Behavior::Choices(choices),
+            ) => {
                 !choices.loading
                     && *version == choices.press_binding.version
                     && button_trigger(control) == target
                     && press_target(control, target) == *action
+                    && runtime.wrapped_delegate_stamp(tree, target) == *delegate
             }
-            (SpaceBinding::Disclosure, Behavior::Disclosure(_)) => control.writable(),
+            (SpaceBinding::Disclosure { wrapper, key_hash }, Behavior::Disclosure(disclosure)) => {
+                control.writable()
+                    && wrapper.is_live_in(tree)
+                    && row_key_hash(disclosure.keys.get(&wrapper.node)) == *key_hash
+                    && if wrapper.node == target {
+                        disclosure.is_owned_trigger(tree, control, target)
+                    } else {
+                        runtime.wrapped_disclosure_owner(tree, target)
+                            == Some((self.control, wrapper.node))
+                    }
+            }
+            (SpaceBinding::ToggleItem { wrapper, key_hash }, Behavior::Choices(choices)) => {
+                choices.kind == ControlKind::ToggleGroup
+                    && control.writable()
+                    && !control.waiting_for_receipt()
+                    && wrapper.is_live_in(tree)
+                    && row_key_hash(choices.keys.get(&wrapper.node)) == *key_hash
+                    && if wrapper.node == target {
+                        choices.is_owned_item(tree, control, target)
+                            && !choices.duplicates.contains(&target)
+                    } else {
+                        runtime.wrapped_toggle_item_owner(tree, target)
+                            == Some((self.control, wrapper.node))
+                    }
+            }
             _ => false,
         };
         bound
@@ -671,6 +809,52 @@ impl Choices {
         self.kind == ControlKind::Button && !self.loading
     }
 
+    pub(super) fn wrapped_disclosure(&self) -> Option<WrappedDisclosureState> {
+        self.wrapped_disclosure
+    }
+
+    pub(in crate::runtime) fn is_toggle_group(&self) -> bool {
+        self.kind == ControlKind::ToggleGroup
+    }
+
+    pub(in crate::runtime) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
+        matches!(tree.effective_layout_display(node), Some(Display::Contents))
+    }
+
+    pub(in crate::runtime) fn wrapped_item_for(&self, wrapper: NodeId) -> Option<OccupantId> {
+        self.wrapped_items
+            .iter()
+            .find_map(|&(node, occupant)| (node == wrapper).then_some(occupant))
+    }
+
+    pub(in crate::runtime) fn take_wrapped_items(&mut self) -> SmallVec<[(NodeId, OccupantId); 4]> {
+        std::mem::take(&mut self.wrapped_items)
+    }
+
+    pub(in crate::runtime) fn take_wrapped_item_for(
+        &mut self,
+        wrapper: NodeId,
+    ) -> Option<OccupantId> {
+        let index = self
+            .wrapped_items
+            .iter()
+            .position(|&(node, _)| node == wrapper)?;
+        Some(self.wrapped_items.swap_remove(index).1)
+    }
+
+    fn is_owned_item(&self, tree: &UiTree, control: &ControlState, node: NodeId) -> bool {
+        !(matches!(
+            self.kind,
+            ControlKind::RadioGroup | ControlKind::ToggleGroup
+        ) && is_inside_choice_item(tree, control.root, node, &control.parts))
+    }
+
+    fn effective_item(&self, tree: &UiTree, node: NodeId) -> NodeId {
+        self.wrapped_item_for(node)
+            .filter(|occupant| occupant.is_live_in(tree))
+            .map_or(node, |occupant| occupant.node)
+    }
+
     pub(crate) fn new(kind: ControlKind) -> Self {
         Self {
             kind,
@@ -692,6 +876,9 @@ impl Choices {
             decay_rate: 0.0,
             hold_binding: None,
             hold: None,
+            wrapped_disclosure: None,
+            wrapped_toggle_item: None,
+            wrapped_items: SmallVec::new(),
         }
     }
 
@@ -809,9 +996,10 @@ impl Choices {
 
     fn items<'a>(
         &'a self,
+        tree: &'a UiTree,
         control: &'a ControlState,
     ) -> impl Iterator<Item = (NodeId, &'a RowKey)> {
-        items(self, control).filter(|(node, _)| !self.duplicates.contains(node))
+        items(self, tree, control).filter(|(node, _)| !self.duplicates.contains(node))
     }
 
     fn normalize(&self, tree: &UiTree, control: &ControlState) -> Option<UiValue> {
@@ -821,17 +1009,16 @@ impl Choices {
                 Some(UiValue::Bool(self.last_switch))
             }
             ControlKind::ToggleGroup => {
-                let keys = selection_keys(value);
                 let mut selected: Vec<_> = self
-                    .items(control)
-                    .filter(|(_, key)| keys.contains(*key))
+                    .items(tree, control)
+                    .filter(|(_, key)| selection_contains(value, key))
                     .map(|(_, key)| key.to_value())
                     .collect();
                 if selected.is_empty() && !self.allow_empty {
                     let first = self
-                        .items(control)
+                        .items(tree, control)
                         .find(|(node, _)| tree.is_available(*node));
-                    if let Some((_, key)) = first.or_else(|| self.items(control).next()) {
+                    if let Some((_, key)) = first.or_else(|| self.items(tree, control).next()) {
                         selected.push(key.to_value());
                     }
                 }
@@ -869,7 +1056,7 @@ impl Choices {
             return None;
         }
         if self.kind == ControlKind::ToggleGroup && self.multiple {
-            let key = item_key(self, control, target)?;
+            let key = item_key(self, tree, control, target)?;
             let keys = crate::controls::props::list_or_single(current)
                 .iter()
                 .filter_map(RowKey::from_value);
@@ -895,7 +1082,7 @@ impl Choices {
             let mut selected: Vec<_> = values.to_vec();
             if self.kind == ControlKind::CheckboxGroup && control.part(TRIGGER) == Some(target) {
                 let keys: Vec<_> = self
-                    .items(control)
+                    .items(tree, control)
                     .filter(|(node, _)| {
                         tree.can_interact_for_seat(surface, seat, *node, Interaction::Edit)
                     })
@@ -919,7 +1106,7 @@ impl Choices {
                     );
                 }
             } else {
-                let key = item_key(self, control, target)?;
+                let key = item_key(self, tree, control, target)?;
                 if values
                     .iter()
                     .any(|value| RowKey::from_value(value).as_ref() == Some(key))
@@ -931,7 +1118,7 @@ impl Choices {
             }
             return Some(UiValue::from(selected));
         }
-        let key = item_key(self, control, target)?;
+        let key = item_key(self, tree, control, target)?;
         if RowKey::from_value(current).as_ref() != Some(key) {
             return Some(key.to_value());
         }
@@ -953,7 +1140,13 @@ impl Choices {
             tree.set_control_keys(control.root, self.control_keys());
         }
         let value = control.controlled_value().accepted;
-        let selected = selection_keys(value);
+        let selected_set = (crate::controls::props::list_or_single(value).len() > 8)
+            .then(|| selection_keys(value));
+        let is_selected = |key: &RowKey| {
+            selected_set
+                .as_ref()
+                .map_or_else(|| selection_contains(value, key), |set| set.contains(key))
+        };
         let trigger = control.part(TRIGGER);
         let mut can_select_all = false;
         let check = match self.kind {
@@ -969,16 +1162,16 @@ impl Choices {
                 let mut checked = 0;
                 let mut available = 0;
                 let mut checked_available = 0;
-                for (node, key) in self.items(control) {
+                for (node, key) in self.items(tree, control) {
                     let editable =
                         crate::controls::semantic_available(tree, surface, node, Interaction::Edit);
                     if editable {
                         members += 1;
-                        checked += usize::from(selected.contains(key));
+                        checked += usize::from(is_selected(key));
                     }
                     if editable || tree.is_available(node) {
                         available += 1;
-                        checked_available += usize::from(selected.contains(key));
+                        checked_available += usize::from(is_selected(key));
                     }
                 }
                 can_select_all = members != 0
@@ -1008,7 +1201,7 @@ impl Choices {
         if self.kind != ControlKind::CheckboxGroup {
             self.project_state(&mut root, check);
         }
-        if let Some(key) = items(self, control)
+        if let Some(key) = items(self, tree, control)
             .find_map(|(node, key)| self.duplicates.contains(&node).then_some(key))
         {
             root.pseudo.insert(P::INVALID);
@@ -1024,7 +1217,13 @@ impl Choices {
             projector.project(tree, control.spec, control.root, None, root);
         }
         if let Some(trigger) = trigger.or(standalone.then_some(control.root)) {
-            activation(tree, trigger, FocusMode::All, self.activation_keys());
+            let mut activation_keys = self.activation_keys();
+            if let Some(wd) = self.wrapped_disclosure
+                && wd.accordion
+            {
+                activation_keys |= roving_keys(wd.orientation);
+            }
+            activation(tree, trigger, FocusMode::All, activation_keys);
             if matches!(
                 self.kind,
                 ControlKind::Switch | ControlKind::Checkbox | ControlKind::CheckboxGroup
@@ -1055,17 +1254,13 @@ impl Choices {
                 }
             }
             let surface = tree.interaction_root(trigger);
+            let editable =
+                crate::controls::semantic_available(tree, surface, trigger, Interaction::Edit);
             projection.semantics.actions = activatable(
                 !self.loading
                     && match self.kind {
                         ControlKind::HoldButton | ControlKind::Button => {
-                            (standalone || press_target(control, trigger).is_some())
-                                && crate::controls::semantic_available(
-                                    tree,
-                                    surface,
-                                    trigger,
-                                    Interaction::Edit,
-                                )
+                            (standalone || press_target(control, trigger).is_some()) && editable
                         }
                         ControlKind::CheckboxGroup => {
                             can_select_all && control.writable() && !control.waiting_for_receipt()
@@ -1077,11 +1272,65 @@ impl Choices {
                 projection
                     .semantics
                     .controls
-                    .extend(self.items(control).map(|(node, _)| node));
+                    .extend(self.items(tree, control).map(|(node, _)| node));
             }
+            let mut spec_override: Option<ControlSpec> = None;
+            if matches!(self.kind, ControlKind::Button | ControlKind::HoldButton) {
+                if let Some(wd) = self.wrapped_disclosure {
+                    projection.pseudo.set(P::OPEN, wd.open);
+                    if self.kind == ControlKind::Button {
+                        projection.state = Some(if wd.open { "open" } else { "closed" });
+                    }
+                    projection.semantics.controls.extend(wd.content);
+                    let disc_disabled = wd.duplicate || wd.locked;
+                    projection.semantics.aria_disabled |= disc_disabled;
+                    if wd.locked
+                        && !tree
+                            .authored_semantics(trigger)
+                            .is_some_and(|s| s.flags.contains(SemanticsFlags::DISABLED))
+                    {
+                        projection.semantics.focus_when_disabled = true;
+                    }
+                    if !self.loading && editable && wd.writable && !disc_disabled {
+                        projection.semantics.actions |=
+                            A::ACTIVATE | if wd.open { A::COLLAPSE } else { A::EXPAND };
+                    }
+                    spec_override = Some(ControlSpec {
+                        projections: if self.kind == ControlKind::HoldButton {
+                            HOLD_BUTTON_WRAPPED_DISCLOSURE_PROJECTIONS
+                        } else {
+                            BUTTON_WRAPPED_DISCLOSURE_PROJECTIONS
+                        },
+                        ..*control.spec
+                    });
+                } else if let Some(wt) = self.wrapped_toggle_item {
+                    projection.pseudo.set(P::INVALID, wt.invalid);
+                    if self.kind == ControlKind::Button {
+                        projection.pseudo.set(P::CHECKED, wt.checked);
+                        projection.state = Some(if wt.checked { "checked" } else { "unchecked" });
+                    }
+                    projection.attr("data-pressed", if wt.checked { "true" } else { "false" });
+                    projection.semantics.pressed = Some(wt.checked);
+                    projection.semantics.position_in_set = Some(wt.position);
+                    projection.semantics.size_of_set = Some(wt.set_size);
+                    projection.semantics.aria_disabled |= wt.duplicate;
+                    if !self.loading && editable && wt.writable && !wt.duplicate {
+                        projection.semantics.actions |= A::ACTIVATE;
+                    }
+                    spec_override = Some(ControlSpec {
+                        projections: if self.kind == ControlKind::HoldButton {
+                            HOLD_BUTTON_WRAPPED_TOGGLE_PROJECTIONS
+                        } else {
+                            BUTTON_WRAPPED_TOGGLE_PROJECTIONS
+                        },
+                        ..*control.spec
+                    });
+                }
+            }
+            let effective_spec = spec_override.as_ref().unwrap_or(control.spec);
             projector.project(
                 tree,
-                control.spec,
+                effective_spec,
                 trigger,
                 (!standalone).then_some(TRIGGER),
                 projection,
@@ -1095,7 +1344,7 @@ impl Choices {
             ControlKind::RadioGroup | ControlKind::ToggleGroup
         );
         let set_size = if ordered_set {
-            self.items(control).count()
+            self.items(tree, control).count()
         } else {
             0
         };
@@ -1104,6 +1353,38 @@ impl Choices {
             let node = binding.node;
             let part = binding.owner.part;
             if part != ITEM {
+                if self.kind == ControlKind::RadioGroup
+                    && matches!(part, RADIO_INDICATOR | RADIO_DOT)
+                {
+                    let enclosing_item =
+                        std::iter::successors(tree.parent(node), |&node| tree.parent(node))
+                            .take_while(|&node| node != control.root)
+                            .find_map(|node| {
+                                item_key(self, tree, control, node).map(|key| (node, key))
+                            });
+                    let duplicate =
+                        enclosing_item.is_some_and(|(item, _)| self.duplicates.contains(&item));
+                    let checked = enclosing_item.is_some_and(|(item, key)| {
+                        !self.duplicates.contains(&item) && is_selected(key)
+                    });
+                    let authored_invalid = |n: NodeId| {
+                        tree.authored_semantics(n)
+                            .is_some_and(|s| s.flags.contains(SemanticsFlags::INVALID))
+                    };
+                    let invalid = control.projected_state().contains(P::INVALID)
+                        || !self.duplicates.is_empty()
+                        || authored_invalid(control.root)
+                        || enclosing_item.is_some_and(|(item, _)| authored_invalid(item));
+                    let mut projection = Projection {
+                        state: Some(if checked { "checked" } else { "unchecked" }),
+                        ..Default::default()
+                    };
+                    projection.pseudo.set(P::CHECKED, checked);
+                    projection.pseudo.set(P::INVALID, invalid);
+                    projection.pseudo.set(P::DISABLED, duplicate);
+                    projector.project(tree, control.spec, node, Some(part), projection);
+                    continue;
+                }
                 let state = match (self.kind, part) {
                     (ControlKind::Checkbox, INDICATOR | GLYPH) => match check {
                         Some(true) => "checked",
@@ -1122,10 +1403,10 @@ impl Choices {
                             std::iter::successors(tree.parent(node), |&node| tree.parent(node))
                                 .take_while(|&node| node != control.root)
                                 .find_map(|node| {
-                                    item_key(self, control, node).map(|key| (node, key))
+                                    item_key(self, tree, control, node).map(|key| (node, key))
                                 })
                                 .is_some_and(|(node, key)| {
-                                    !self.duplicates.contains(&node) && selected.contains(key)
+                                    !self.duplicates.contains(&node) && is_selected(key)
                                 });
                         if active { "checked" } else { "unchecked" }
                     }
@@ -1152,11 +1433,14 @@ impl Choices {
                 );
                 continue;
             }
+            if !self.is_owned_item(tree, control, node) {
+                continue;
+            }
             let key = self
                 .keys
                 .get(&node)
                 .filter(|_| !self.duplicates.contains(&node));
-            let checked = key.is_some_and(|key| selected.contains(key));
+            let checked = key.is_some_and(is_selected);
             let mut projection = Projection {
                 pseudo: control.projected_state(),
                 ..Default::default()
@@ -1171,6 +1455,20 @@ impl Choices {
             if self.kind == ControlKind::ToggleGroup {
                 projection.semantics.pressed = Some(checked);
                 projection.attr("data-pressed", if checked { "true" } else { "false" });
+                let wrapper = Self::is_display_contents(tree, node);
+                tree.set_control_suppress_default_click(node, wrapper);
+                if wrapper {
+                    tree.set_control_focus_mode(node, None);
+                    tree.set_control_activation(node, false);
+                    tree.set_control_keys(node, ControlKeys::empty());
+                    tree.set_strict_pointer_tap(node, false);
+                    let spec = ControlSpec {
+                        projections: TOGGLE_ITEM_WRAPPER_PROJECTIONS,
+                        ..*control.spec
+                    };
+                    projector.project(tree, &spec, node, Some(ITEM), projection);
+                    continue;
+                }
             }
             let surface = tree.interaction_root(control.root);
             projection.semantics.actions = activatable(
@@ -1245,26 +1543,46 @@ impl Choices {
 
 fn item_key<'a>(
     choices: &'a Choices,
+    tree: &UiTree,
     control: &ControlState,
     target: NodeId,
 ) -> Option<&'a RowKey> {
-    control
-        .parts
-        .iter()
-        .any(|binding| binding.node == target && binding.owner.part == ITEM)
-        .then(|| choices.keys.get(&target))
-        .flatten()
+    (choices.is_owned_item(tree, control, target)
+        && control
+            .parts
+            .iter()
+            .any(|binding| binding.node == target && binding.owner.part == ITEM))
+    .then(|| choices.keys.get(&target))
+    .flatten()
 }
 
 fn items<'a>(
     choices: &'a Choices,
+    tree: &'a UiTree,
     control: &'a ControlState,
 ) -> impl Iterator<Item = (NodeId, &'a RowKey)> {
     control
         .parts
         .iter()
-        .filter(|binding| binding.owner.part == ITEM)
+        .filter(|binding| {
+            binding.owner.part == ITEM && choices.is_owned_item(tree, control, binding.node)
+        })
         .filter_map(|binding| Some((binding.node, choices.keys.get(&binding.node)?)))
+}
+
+fn value_matches_key(value: &UiValue, key: &RowKey) -> bool {
+    match (value, key) {
+        (UiValue::Str(value), RowKey::String(key)) => value.as_ref() == key.as_str(),
+        (UiValue::I64(value), RowKey::Int(key)) => value == key,
+        (UiValue::U64(value), RowKey::Uint(key)) => value == key,
+        _ => false,
+    }
+}
+
+fn selection_contains(accepted: &UiValue, key: &RowKey) -> bool {
+    crate::controls::props::list_or_single(accepted)
+        .iter()
+        .any(|item| value_matches_key(item, key))
 }
 
 fn selection_keys(value: &UiValue) -> FxHashSet<RowKey> {
@@ -1364,7 +1682,17 @@ impl BaseRuntime {
             if !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit) {
                 return None;
             }
-            return emit_press(tree, control, id, target, surface, seat, source);
+            let pressed = emit_press(tree, control, id, target, surface, seat, source);
+            let origin = EditOrigin {
+                target,
+                surface,
+                seat,
+                source,
+            };
+            let wrapped = self
+                .activate_wrapped_disclosure_trigger(tree, store, origin)
+                .or_else(|| self.activate_wrapped_toggle_item(tree, store, origin));
+            return wrapped.or(pressed);
         }
         if choices.kind == ControlKind::HoldButton
             && matches!(source, ChangeSource::Programmatic | ChangeSource::Agent)
@@ -1399,7 +1727,27 @@ impl BaseRuntime {
         let Behavior::Choices(choices) = &control.behavior else {
             return None;
         };
-        if !self.value_edit_allowed(tree, store, id, origin, None) {
+        let effective_origin = if choices.kind == ControlKind::ToggleGroup
+            && Choices::is_display_contents(tree, origin.target)
+        {
+            if tree
+                .semantic_flags(control.root)
+                .intersects(SemanticsFlags::HIDDEN | SemanticsFlags::DISABLED)
+                || tree
+                    .semantic_flags(origin.target)
+                    .intersects(SemanticsFlags::HIDDEN | SemanticsFlags::DISABLED)
+                || tree.pseudo_state(origin.target).contains(P::DISABLED)
+            {
+                return None;
+            }
+            EditOrigin {
+                target: choices.effective_item(tree, origin.target),
+                ..origin
+            }
+        } else {
+            origin
+        };
+        if !self.value_edit_allowed(tree, store, id, effective_origin, None) {
             return None;
         }
         let value = choices.selection(tree, control, origin.surface, origin.seat, origin.target)?;
@@ -1407,7 +1755,7 @@ impl BaseRuntime {
             return None;
         }
         let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
-        self.commit_atomic_edit_with(tree, store, id, origin, proposal, |_, _, _, _| {})
+        self.commit_atomic_edit_with(tree, store, id, effective_origin, proposal, |_, _, _, _| {})
     }
 
     fn activate_focused_choice(
@@ -1427,7 +1775,7 @@ impl BaseRuntime {
             return;
         }
         if let Some(pending) = control.edit_key().filter(|_| control.waiting_for_receipt()) {
-            if let Some(key) = item_key(choices, control, origin.target).cloned()
+            if let Some(key) = item_key(choices, tree, control, origin.target).cloned()
                 && let Behavior::Choices(choices) = &mut self.controls[id].behavior
             {
                 choices.queued_activations.queue(tree, pending, origin, key);
@@ -1456,14 +1804,18 @@ impl BaseRuntime {
                 outcome,
                 SettlementOutcome::Applied { .. } | SettlementOutcome::Rejected
             );
+        let root = control.root;
+        let parts = &control.parts;
+        let kind = choices.kind;
         let next = choices
             .queued_activations
             .settle(tree, settled, |target, key| {
                 may_resume
                     && !choices.duplicates.contains(&target)
                     && choices.keys.get(&target) == Some(key)
-                    && control
-                        .parts
+                    && !(matches!(kind, ControlKind::RadioGroup | ControlKind::ToggleGroup)
+                        && is_inside_choice_item(tree, root, target, parts))
+                    && parts
                         .iter()
                         .any(|part| part.node == target && part.owner.part == ITEM)
             });
@@ -1486,8 +1838,25 @@ impl BaseRuntime {
     }
 
     pub(super) fn sync_choices(&mut self, tree: &mut UiTree, id: ControlId) {
+        let wrapped_button_target = self.controls.get(id).and_then(|control| {
+            let Behavior::Choices(choices) = &control.behavior else {
+                return None;
+            };
+            matches!(choices.kind, ControlKind::Button | ControlKind::HoldButton)
+                .then(|| button_trigger(control))
+        });
+        let wrapped_states = wrapped_button_target.map(|trigger| {
+            (
+                self.wrapped_disclosure_state(tree, trigger),
+                self.wrapped_toggle_item_state(tree, trigger),
+            )
+        });
         let control = &mut self.controls[id];
         if let Behavior::Choices(choices) = &mut control.behavior {
+            if let Some((wd, wt)) = wrapped_states {
+                choices.wrapped_disclosure = wd;
+                choices.wrapped_toggle_item = wt;
+            }
             if matches!(choices.kind, ControlKind::Button | ControlKind::HoldButton) {
                 self.tabs.tabs_lifecycle.insert(id);
             }
@@ -1498,11 +1867,15 @@ impl BaseRuntime {
                 choices.duplicates.clear();
                 choices.item_keys.clear();
                 let mut keys = FxHashSet::default();
-                for binding in control
-                    .parts
-                    .iter()
-                    .filter(|binding| binding.owner.part == ITEM)
-                {
+                let root = control.root;
+                let parts = &control.parts;
+                for binding in parts.iter().filter(|binding| {
+                    binding.owner.part == ITEM
+                        && !(matches!(
+                            choices.kind,
+                            ControlKind::RadioGroup | ControlKind::ToggleGroup
+                        ) && is_inside_choice_item(tree, root, binding.node, parts))
+                }) {
                     if let Some(key) = choices.keys.get(&binding.node) {
                         if !keys.insert(key) {
                             choices.duplicates.insert(binding.node);
@@ -1556,17 +1929,44 @@ impl BaseRuntime {
                 let _ = tree.release_pointer_capture_for_device(device, capture.id, capture.target);
             }
         }
-        self.space_presses.0.retain(|press| {
-            let keep = press.control != id || press.held(tree, control);
+        let mut space_presses = std::mem::take(&mut self.space_presses.0);
+        space_presses.retain(|press| {
+            let keep = press.control != id
+                || self
+                    .controls
+                    .get(id)
+                    .is_some_and(|control| press.held(self, tree, control));
             if !keep {
                 press.cancel(tree);
             }
             keep
         });
-        if choices.hold.is_some_and(|hold| !hold.live(tree, control)) {
+        self.space_presses.0 = space_presses;
+        let hold_expired = self.controls.get(id).is_some_and(|control| {
+            let Behavior::Choices(choices) = &control.behavior else {
+                return false;
+            };
+            choices
+                .hold
+                .is_some_and(|hold| !self.hold_live(tree, control, hold))
+        });
+        if hold_expired {
             self.end_hold(tree, id);
             return;
         }
+        let is_toggle_group = matches!(
+            &self.controls[id].behavior,
+            Behavior::Choices(choices) if choices.kind == ControlKind::ToggleGroup
+        );
+        if is_toggle_group {
+            self.sync_wrapped_toggle_items(tree, id);
+        }
+        let Some(control) = self.controls.get(id) else {
+            return;
+        };
+        let Behavior::Choices(choices) = &control.behavior else {
+            return;
+        };
         if !choices.roves() {
             return;
         }
@@ -1595,9 +1995,21 @@ impl BaseRuntime {
                 self.discover_toolbar_items(tree, root, &mut order);
             }
         } else {
-            order.extend(items.filter(|node| {
-                choices.keys.contains_key(node) && !choices.duplicates.contains(node)
-            }));
+            order.extend(
+                items
+                    .filter(|node| {
+                        choices.is_owned_item(tree, control, *node)
+                            && choices.keys.contains_key(node)
+                            && !choices.duplicates.contains(node)
+                    })
+                    .map(|node| {
+                        if choices.kind == ControlKind::ToggleGroup {
+                            choices.effective_item(tree, node)
+                        } else {
+                            node
+                        }
+                    }),
+            );
         }
         if order == choices.focus_order {
             return;
@@ -1614,6 +2026,424 @@ impl BaseRuntime {
         if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
             choices.focus_order = order;
         }
+    }
+
+    pub(super) fn is_wrappable_button_trigger(&self, node: NodeId) -> bool {
+        let Some(id) = self
+            .part_owner(node)
+            .filter(|owner| owner.part == TRIGGER)
+            .map(|owner| owner.control)
+            .or_else(|| self.control(node))
+        else {
+            return false;
+        };
+        let control = &self.controls[id];
+        matches!(
+            control.spec.kind,
+            ControlKind::Button | ControlKind::HoldButton
+        ) && button_trigger(control) == node
+    }
+
+    pub(in crate::runtime) fn find_wrapped_choice_item(
+        &self,
+        tree: &UiTree,
+        wrapper: NodeId,
+    ) -> Option<OccupantId> {
+        if !Choices::is_display_contents(tree, wrapper) {
+            return None;
+        }
+        let mut current = *tree.children(wrapper).first()?;
+        loop {
+            let descend = if tree.layers().is_layer_root(current) || !tree.is_available(current) {
+                false
+            } else if (self.is_wrappable_button_trigger(current)
+                || (self.control(current).is_none()
+                    && self.part_owner(current).is_none()
+                    && tree
+                        .style(current)
+                        .is_some_and(|style| style.focus_mode != FocusMode::None)
+                    && tree.eligibility(current).is_focus_eligible()))
+                && let Some(occupant) = tree.occupant_id(current)
+            {
+                return Some(occupant);
+            } else {
+                true
+            };
+            current = next_choice_subtree_node(tree, wrapper, current, descend)?;
+        }
+    }
+
+    fn sync_wrapped_toggle_items(&mut self, tree: &mut UiTree, id: ControlId) {
+        let same = {
+            let control = &self.controls[id];
+            let Behavior::Choices(choices) = &control.behavior else {
+                return;
+            };
+            let mut iter = control.parts.iter().filter_map(|part| {
+                (part.owner.part == ITEM
+                    && choices.is_owned_item(tree, control, part.node)
+                    && choices.keys.contains_key(&part.node))
+                .then(|| {
+                    self.find_wrapped_choice_item(tree, part.node)
+                        .map(|occupant| (part.node, occupant))
+                })
+                .flatten()
+            });
+            choices
+                .wrapped_items
+                .iter()
+                .all(|expected| iter.next().as_ref() == Some(expected))
+                && iter.next().is_none()
+        };
+        if !same {
+            let mut next: SmallVec<[(NodeId, OccupantId); 4]> = SmallVec::new();
+            {
+                let control = &self.controls[id];
+                let Behavior::Choices(choices) = &control.behavior else {
+                    return;
+                };
+                for part in &control.parts {
+                    if part.owner.part == ITEM
+                        && choices.is_owned_item(tree, control, part.node)
+                        && choices.keys.contains_key(&part.node)
+                        && let Some(occupant) = self.find_wrapped_choice_item(tree, part.node)
+                    {
+                        next.push((part.node, occupant));
+                    }
+                }
+            }
+            let previous = {
+                let Behavior::Choices(choices) = &mut self.controls[id].behavior else {
+                    return;
+                };
+                std::mem::replace(&mut choices.wrapped_items, next)
+            };
+            for &(old_wrapper, old) in &previous {
+                let still_wrapped = match &self.controls[id].behavior {
+                    Behavior::Choices(choices) => choices
+                        .wrapped_items
+                        .iter()
+                        .any(|&(_, current)| current == old),
+                    _ => false,
+                };
+                if !still_wrapped {
+                    self.cancel_delegated_gestures_for_target(
+                        tree,
+                        id,
+                        old_wrapper,
+                        Some(old.node),
+                    );
+                    self.reproject_wrapped_toggle_item(tree, old, id, None);
+                }
+            }
+        }
+        let len = match &self.controls[id].behavior {
+            Behavior::Choices(choices) => choices.wrapped_items.len(),
+            _ => return,
+        };
+        for index in 0..len {
+            let (wrapper, occupant) = match &self.controls[id].behavior {
+                Behavior::Choices(choices) => choices.wrapped_items[index],
+                _ => return,
+            };
+            let expected = self.wrapped_toggle_item_state_for(tree, id, wrapper);
+            self.reproject_wrapped_toggle_item(tree, occupant, id, expected);
+        }
+    }
+
+    pub(in crate::runtime) fn reproject_wrapped_toggle_item(
+        &mut self,
+        tree: &mut UiTree,
+        target: OccupantId,
+        owner_id: ControlId,
+        expected: Option<WrappedToggleItemState>,
+    ) {
+        if !target.is_live_in(tree) {
+            return;
+        }
+        let child_control = self
+            .part_owner(target.node)
+            .map(|owner| owner.control)
+            .or_else(|| self.control(target.node))
+            .filter(|&child| child != owner_id);
+        if let Some(child_id) = child_control {
+            if let Some(control) = self.controls.get(child_id)
+                && let Behavior::Choices(choices) = &control.behavior
+                && choices.wrapped_toggle_item == expected
+            {
+                return;
+            }
+            self.project(tree, child_id);
+            return;
+        }
+        let Some(state) = expected else {
+            tree.set_control_semantics(target.node, None);
+            tree.set_control_activation(target.node, false);
+            tree.set_control_keys(target.node, ControlKeys::empty());
+            tree.set_control_focus_mode(target.node, None);
+            tree.set_strict_pointer_tap(target.node, false);
+            return;
+        };
+        activation(tree, target.node, FocusMode::All, ControlKeys::SPACE);
+        tree.set_strict_pointer_tap(target.node, true);
+        let mut semantics = tree
+            .control_semantics(target.node)
+            .cloned()
+            .unwrap_or_default();
+        if semantics.role == Role::Auto {
+            semantics.role = Role::Button;
+        }
+        semantics.owned |= ON_OFF;
+        semantics.state.set(P::CHECKED, state.checked);
+        semantics.state.set(P::INVALID, state.invalid);
+        semantics.pressed = Some(state.checked);
+        semantics.position_in_set = Some(state.position);
+        semantics.size_of_set = Some(state.set_size);
+        semantics.aria_disabled = state.duplicate;
+        semantics.actions = activatable(state.writable && !state.duplicate);
+        tree.set_control_semantics(target.node, Some(semantics));
+    }
+
+    fn wrapped_toggle_item_owner(
+        &self,
+        tree: &UiTree,
+        target: NodeId,
+    ) -> Option<(ControlId, NodeId)> {
+        let mut cursor = tree.parent(target);
+        while let Some(node) = cursor {
+            if let Some(owner) = self.part_owner(node)
+                && owner.part == ITEM
+                && let Some(control) = self.controls.get(owner.control)
+                && let Behavior::Choices(choices) = &control.behavior
+                && choices.kind == ControlKind::ToggleGroup
+                && choices.is_owned_item(tree, control, node)
+                && choices.keys.contains_key(&node)
+                && self
+                    .find_wrapped_choice_item(tree, node)
+                    .is_some_and(|wrapped| wrapped.node == target && wrapped.is_live_in(tree))
+            {
+                return Some((owner.control, node));
+            }
+            if tree.layers().is_layer_root(node) {
+                break;
+            }
+            cursor = tree.parent(node);
+        }
+        None
+    }
+
+    fn wrapped_toggle_item_state_for(
+        &self,
+        tree: &UiTree,
+        id: ControlId,
+        wrapper: NodeId,
+    ) -> Option<WrappedToggleItemState> {
+        let control = self.controls.get(id)?;
+        let Behavior::Choices(choices) = &control.behavior else {
+            return None;
+        };
+        if tree
+            .semantic_flags(control.root)
+            .contains(SemanticsFlags::HIDDEN)
+            || tree
+                .semantic_flags(wrapper)
+                .contains(SemanticsFlags::HIDDEN)
+        {
+            return None;
+        }
+        let duplicate = choices.duplicates.contains(&wrapper);
+        let key = choices.keys.get(&wrapper).filter(|_| !duplicate);
+        let checked =
+            key.is_some_and(|key| selection_contains(control.controlled_value().accepted, key));
+        let authored_invalid = |node: NodeId| {
+            tree.authored_semantics(node)
+                .is_some_and(|s| s.flags.contains(SemanticsFlags::INVALID))
+        };
+        let invalid = control.projected_state().contains(P::INVALID)
+            || !choices.duplicates.is_empty()
+            || authored_invalid(control.root)
+            || authored_invalid(wrapper);
+        let disabled = tree
+            .semantic_flags(control.root)
+            .contains(SemanticsFlags::DISABLED)
+            || tree
+                .semantic_flags(wrapper)
+                .contains(SemanticsFlags::DISABLED)
+            || tree.pseudo_state(wrapper).contains(P::DISABLED);
+        let mut set_size = 0;
+        let mut position = 0;
+        for (node, _) in choices.items(tree, control) {
+            set_size += 1;
+            if node == wrapper {
+                position = set_size;
+            }
+        }
+        Some(WrappedToggleItemState {
+            checked,
+            invalid,
+            writable: key.is_some()
+                && control.writable()
+                && !control.waiting_for_receipt()
+                && !disabled,
+            duplicate,
+            position,
+            set_size,
+            orientation: choices.orientation,
+        })
+    }
+
+    fn wrapped_toggle_item_state(
+        &self,
+        tree: &UiTree,
+        target: NodeId,
+    ) -> Option<WrappedToggleItemState> {
+        let (id, wrapper) = self.wrapped_toggle_item_owner(tree, target)?;
+        self.wrapped_toggle_item_state_for(tree, id, wrapper)
+    }
+
+    fn wrapped_delegate_stamp(
+        &self,
+        tree: &UiTree,
+        target: NodeId,
+    ) -> Option<WrappedDelegateStamp> {
+        if let Some((controller, wrapper)) = self.wrapped_disclosure_owner(tree, target) {
+            let control = self.controls.get(controller)?;
+            let Behavior::Disclosure(disclosure) = &control.behavior else {
+                return None;
+            };
+            return Some(WrappedDelegateStamp {
+                kind: WrappedDelegateKind::Disclosure,
+                controller,
+                generation: control.generation,
+                wrapper: tree.occupant_id(wrapper)?,
+                key_hash: row_key_hash(disclosure.keys.get(&wrapper)),
+            });
+        }
+        if let Some((controller, wrapper)) = self.wrapped_toggle_item_owner(tree, target) {
+            let control = self.controls.get(controller)?;
+            let Behavior::Choices(choices) = &control.behavior else {
+                return None;
+            };
+            return Some(WrappedDelegateStamp {
+                kind: WrappedDelegateKind::ToggleItem,
+                controller,
+                generation: control.generation,
+                wrapper: tree.occupant_id(wrapper)?,
+                key_hash: row_key_hash(choices.keys.get(&wrapper)),
+            });
+        }
+        None
+    }
+
+    fn hold_live(&self, tree: &UiTree, control: &ControlState, hold: Hold) -> bool {
+        hold.live(tree, control)
+            && self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate
+            && (hold.action.is_some()
+                || self.has_wrapped_layer_action(tree, hold.target)
+                || self.has_wrapped_disclosure_action(tree, hold.target)
+                || self.has_wrapped_toggle_item_action(tree, hold.target))
+    }
+
+    pub(in crate::runtime) fn cancel_delegated_gestures_for_target(
+        &mut self,
+        tree: &mut UiTree,
+        controller: ControlId,
+        wrapper: NodeId,
+        target: Option<NodeId>,
+    ) {
+        tree.cancel_control_space_press(wrapper);
+        if let Some(child) = target {
+            tree.cancel_control_space_press(child);
+        }
+        self.space_presses.0.retain(|press| {
+            let cancel = press.matches_wrapper(controller, wrapper)
+                || target.is_some_and(|child| press.lease.owner().node == child);
+            if cancel {
+                press.cancel(tree);
+            }
+            !cancel
+        });
+        let child_hold = target.and_then(|child| {
+            let child_id = self
+                .part_owner(child)
+                .map(|owner| owner.control)
+                .or_else(|| self.control(child))?;
+            matches!(
+                &self.controls.get(child_id)?.behavior,
+                Behavior::Choices(choices)
+                    if choices.kind == ControlKind::HoldButton && choices.hold.is_some()
+            )
+            .then_some(child_id)
+        });
+        if let Some(child_id) = child_hold {
+            self.end_hold(tree, child_id);
+            self.project(tree, child_id);
+        }
+    }
+
+    pub(in crate::runtime) fn cancel_delegated_gestures_for_wrapper(
+        &mut self,
+        tree: &mut UiTree,
+        controller: ControlId,
+        wrapper: NodeId,
+    ) {
+        let mut targets: SmallVec<[NodeId; 2]> = SmallVec::new();
+        if let Some(control) = self.controls.get(controller) {
+            match &control.behavior {
+                Behavior::Disclosure(disclosure) => {
+                    if let Some(occ) = disclosure.wrapped_trigger_for(wrapper) {
+                        targets.push(occ.node);
+                    }
+                    if let Some(occ) = self.find_wrapped_disclosure_trigger(tree, wrapper)
+                        && !targets.contains(&occ.node)
+                    {
+                        targets.push(occ.node);
+                    }
+                }
+                Behavior::Choices(choices) if choices.kind == ControlKind::ToggleGroup => {
+                    if let Some(occ) = choices.wrapped_item_for(wrapper) {
+                        targets.push(occ.node);
+                    }
+                    if let Some(occ) = self.find_wrapped_choice_item(tree, wrapper)
+                        && !targets.contains(&occ.node)
+                    {
+                        targets.push(occ.node);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if targets.is_empty() {
+            self.cancel_delegated_gestures_for_target(tree, controller, wrapper, None);
+        } else {
+            for target in targets {
+                self.cancel_delegated_gestures_for_target(tree, controller, wrapper, Some(target));
+            }
+        }
+    }
+
+    fn has_wrapped_toggle_item_action(&self, tree: &UiTree, target: NodeId) -> bool {
+        self.wrapped_toggle_item_state(tree, target)
+            .is_some_and(|state| state.writable && !state.duplicate)
+    }
+
+    fn activate_wrapped_toggle_item(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        origin: EditOrigin,
+    ) -> Option<EditKey> {
+        let (id, wrapper) = self.wrapped_toggle_item_owner(tree, origin.target)?;
+        self.commit_choice(
+            tree,
+            store,
+            id,
+            EditOrigin {
+                target: wrapper,
+                ..origin
+            },
+            ChangeReason::TriggerToggle,
+        )
     }
 
     fn toolbar_control_owner(&self, tree: &UiTree, node: NodeId) -> Option<NodeId> {
@@ -1668,16 +2498,18 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn sync_choice_credentials(&mut self, tree: &mut UiTree) {
-        self.space_presses.0.retain(|press| {
+        let mut space_presses = std::mem::take(&mut self.space_presses.0);
+        space_presses.retain(|press| {
             let keep = self
                 .controls
                 .get(press.control)
-                .is_some_and(|control| press.held(tree, control));
+                .is_some_and(|control| press.held(self, tree, control));
             if !keep {
                 press.cancel(tree);
             }
             keep
         });
+        self.space_presses.0 = space_presses;
         let cancelled: SmallVec<[_; 2]> = self
             .timed
             .iter()
@@ -1687,7 +2519,9 @@ impl BaseRuntime {
                 let Behavior::Choices(choices) = &control.behavior else {
                     return false;
                 };
-                choices.hold.is_some_and(|hold| !hold.live(tree, control))
+                choices
+                    .hold
+                    .is_some_and(|hold| !self.hold_live(tree, control, hold))
             })
             .collect();
         for id in cancelled {
@@ -1850,7 +2684,8 @@ impl BaseRuntime {
         let escape = matches!(event, InputEvent::Cancel { .. })
             || matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut());
         let mut consumed_cancel = false;
-        self.space_presses.0.retain(|press| {
+        let mut space_presses = std::mem::take(&mut self.space_presses.0);
+        space_presses.retain(|press| {
             if press.lease.surface() != surface {
                 return true;
             }
@@ -1860,7 +2695,7 @@ impl BaseRuntime {
             };
             let same_seat = press.lease.seat() == seat;
             let pointer_takeover = same_seat
-                && matches!(press.binding, SpaceBinding::Disclosure)
+                && matches!(press.binding, SpaceBinding::Disclosure { .. })
                 && matches!(
                     event,
                     InputEvent::PointerDown {
@@ -1880,7 +2715,8 @@ impl BaseRuntime {
             if explicit
                 || pointer_takeover
                 || same_seat && input.composing
-                || !(press.held(tree, control) || releasing && press.live(tree, control))
+                || !(press.held(self, tree, control)
+                    || releasing && press.live(self, tree, control))
             {
                 consumed_cancel |= explicit;
                 press.cancel(tree);
@@ -1888,6 +2724,7 @@ impl BaseRuntime {
             }
             true
         });
+        self.space_presses.0 = space_presses;
         let mut decaying: SmallVec<[ControlId; 2]> = SmallVec::new();
         let cancelled: SmallVec<[_; 2]> = self
             .timed
@@ -1921,7 +2758,7 @@ impl BaseRuntime {
                 let explicit = !outside_mount
                     && hold.is_some_and(|hold| hold.cancelled_by(tree, event, context));
                 consumed_cancel |= explicit;
-                explicit || hold.is_some_and(|hold| !hold.live(tree, control))
+                explicit || hold.is_some_and(|hold| !self.hold_live(tree, control, hold))
             })
             .collect();
         for &id in &decaying {
@@ -1953,9 +2790,13 @@ impl BaseRuntime {
         let Some(target) = tree.input_control_key() else {
             return false;
         };
+        let wrapped_disclosure = self.wrapped_disclosure_owner(tree, target);
+        let wrapped_toggle = self.wrapped_toggle_item_owner(tree, target);
         let Some(id) = self
             .control(target)
             .or_else(|| self.part_owner(target).map(|owner| owner.control))
+            .or_else(|| wrapped_disclosure.map(|(id, _)| id))
+            .or_else(|| wrapped_toggle.map(|(id, _)| id))
         else {
             return false;
         };
@@ -1977,7 +2818,8 @@ impl BaseRuntime {
             Behavior::Disclosure(_)
                 if self
                     .part_owner(target)
-                    .is_some_and(|owner| owner.part == TRIGGER) =>
+                    .is_some_and(|owner| owner.part == TRIGGER)
+                    || wrapped_disclosure.is_some() =>
             {
                 None
             }
@@ -1992,28 +2834,58 @@ impl BaseRuntime {
         if repeat || button.is_none() && !control.writable() {
             return true;
         }
-        let track_binding = button.is_some() || matches!(control.behavior, Behavior::Disclosure(_));
+        let is_toggle_group = matches!(
+            &control.behavior,
+            Behavior::Choices(choices) if choices.kind == ControlKind::ToggleGroup
+        );
+        let track_binding = button.is_some()
+            || matches!(control.behavior, Behavior::Disclosure(_))
+            || is_toggle_group;
         if down {
             if tree.begin_control_space_press_for_seat(surface, seat, target, stroke)
                 && track_binding
                 && let Some(lease) = KeyPressLease::new(tree, surface, seat, target)
             {
                 let binding = match button {
-                    Some(choices) => SpaceBinding::Button {
+                    Some(choices) => Some(SpaceBinding::Button {
                         action: press_target(control, target),
                         version: choices.press_binding.version,
+                        delegate: self.wrapped_delegate_stamp(tree, target),
+                    }),
+                    None => match &control.behavior {
+                        Behavior::Disclosure(disclosure) => {
+                            let wrapper_node =
+                                wrapped_disclosure.map(|(_, node)| node).unwrap_or(target);
+                            tree.occupant_id(wrapper_node)
+                                .map(|wrapper| SpaceBinding::Disclosure {
+                                    wrapper,
+                                    key_hash: row_key_hash(disclosure.keys.get(&wrapper_node)),
+                                })
+                        }
+                        Behavior::Choices(choices) if choices.kind == ControlKind::ToggleGroup => {
+                            let wrapper_node =
+                                wrapped_toggle.map(|(_, node)| node).unwrap_or(target);
+                            tree.occupant_id(wrapper_node)
+                                .map(|wrapper| SpaceBinding::ToggleItem {
+                                    wrapper,
+                                    key_hash: row_key_hash(choices.keys.get(&wrapper_node)),
+                                })
+                        }
+                        _ => None,
                     },
-                    None => SpaceBinding::Disclosure,
                 };
-                self.space_presses
-                    .0
-                    .retain(|press| !press.is_for(surface, seat));
-                self.space_presses.0.push(SpacePress {
-                    control: id,
-                    lease,
-                    generation: control.generation,
-                    binding,
-                });
+                if let Some(binding) = binding {
+                    let generation = control.generation;
+                    self.space_presses
+                        .0
+                        .retain(|press| !press.is_for(surface, seat));
+                    self.space_presses.0.push(SpacePress {
+                        control: id,
+                        lease,
+                        generation,
+                        binding,
+                    });
+                }
             }
             return true;
         }
@@ -2025,7 +2897,8 @@ impl BaseRuntime {
             }) else {
                 return true;
             };
-            if !self.space_presses.0.remove(index).live(tree, control) {
+            let press = self.space_presses.0.remove(index);
+            if !press.live(self, tree, &self.controls[id]) {
                 return true;
             }
         }
@@ -2157,20 +3030,28 @@ impl BaseRuntime {
                 });
             }
             ControlKind::HoldButton
-                if choices
-                    .hold
-                    .is_none_or(|hold| hold.can_resume(tree, surface, seat, target)) =>
+                if choices.hold.is_none_or(|hold| {
+                    hold.can_resume(tree, surface, seat, target)
+                        && self.wrapped_delegate_stamp(tree, target) == hold.delegate
+                }) =>
             {
                 let action = press_target(control, target);
-                if action.is_none() && !self.has_wrapped_layer_action(tree, target) {
+                if action.is_none()
+                    && !self.has_wrapped_layer_action(tree, target)
+                    && !self.has_wrapped_disclosure_action(tree, target)
+                    && !self.has_wrapped_toggle_item_action(tree, target)
+                {
                     return;
                 }
                 let Some(pressed) = tree.occupant_id(collect.target()) else {
                     return;
                 };
+                let delegate = self.wrapped_delegate_stamp(tree, target);
                 let resumed = choices
                     .hold
-                    .filter(|hold| hold.can_resume(tree, surface, seat, target))
+                    .filter(|hold| {
+                        hold.can_resume(tree, surface, seat, target) && hold.delegate == delegate
+                    })
                     .map_or(Duration::ZERO, |hold| hold.elapsed);
                 let seat_stamp = tree.seat_stamp(seat);
                 let identity = tree.semantics_id(target);
@@ -2197,6 +3078,7 @@ impl BaseRuntime {
                     identity,
                     action,
                     binding_version: choices.press_binding.version,
+                    delegate,
                     focused,
                     input: HoldInput::Pointer {
                         contact: (sequence.key.device, pointer),
@@ -2389,13 +3271,16 @@ impl BaseRuntime {
         let Some((id, target)) = self.target(tree, node) else {
             return false;
         };
+        let delegate = self.wrapped_delegate_stamp(tree, target);
         let control = &self.controls[id];
         let Behavior::Choices(choices) = &control.behavior else {
             return false;
         };
         let resumed_elapsed = choices
             .hold
-            .filter(|hold| hold.can_resume(tree, surface, seat, target))
+            .filter(|hold| {
+                hold.can_resume(tree, surface, seat, target) && hold.delegate == delegate
+            })
             .map(|hold| hold.elapsed);
         if choices.kind != ControlKind::HoldButton
             || choices.loading
@@ -2408,7 +3293,11 @@ impl BaseRuntime {
             return false;
         }
         let action = press_target(control, target);
-        if action.is_none() && !self.has_wrapped_layer_action(tree, target) {
+        if action.is_none()
+            && !self.has_wrapped_layer_action(tree, target)
+            && !self.has_wrapped_disclosure_action(tree, target)
+            && !self.has_wrapped_toggle_item_action(tree, target)
+        {
             return false;
         }
         let hold = Hold {
@@ -2424,6 +3313,7 @@ impl BaseRuntime {
             identity: tree.semantics_id(target),
             action,
             binding_version: choices.press_binding.version,
+            delegate,
             focused: tree.focused_for_seat(seat) == Some(target),
             input: key,
             duration: choices.hold_duration,
@@ -2449,6 +3339,7 @@ impl BaseRuntime {
         seat: SeatId,
         source: ChangeSource,
     ) -> (bool, Option<EditKey>) {
+        let delegate = self.wrapped_delegate_stamp(tree, target);
         let control = &self.controls[id];
         let Behavior::Choices(choices) = &control.behavior else {
             return (false, None);
@@ -2460,7 +3351,11 @@ impl BaseRuntime {
             return (true, None);
         }
         let action = press_target(control, target);
-        if action.is_none() && !self.has_wrapped_layer_action(tree, target) {
+        if action.is_none()
+            && !self.has_wrapped_layer_action(tree, target)
+            && !self.has_wrapped_disclosure_action(tree, target)
+            && !self.has_wrapped_toggle_item_action(tree, target)
+        {
             return (true, None);
         }
         if !tree.window_has_focus(surface)
@@ -2470,9 +3365,9 @@ impl BaseRuntime {
         }
         let mut resumed_elapsed = Duration::ZERO;
         if let Some(hold) = choices.hold {
-            if hold.can_resume(tree, surface, seat, target) {
+            if hold.can_resume(tree, surface, seat, target) && hold.delegate == delegate {
                 resumed_elapsed = hold.elapsed;
-            } else if hold.live(tree, control) {
+            } else if self.hold_live(tree, control, hold) {
                 if !matches!(hold.input, HoldInput::Confirm)
                     || hold.seat() != seat
                     || hold.source != source
@@ -2484,17 +3379,20 @@ impl BaseRuntime {
                 let emitted = emit_press(tree, control, id, target, surface, seat, source);
                 self.end_hold(tree, id);
                 self.project(tree, id);
-                let (_, activated) = self.activate_wrapped_layer_part_detailed(
-                    tree,
-                    store,
-                    EditOrigin {
-                        target,
-                        surface,
-                        seat,
-                        source,
-                    },
-                );
-                return (true, activated.or(emitted));
+                let origin = EditOrigin {
+                    target,
+                    surface,
+                    seat,
+                    source,
+                };
+                let (_, activated) = self.activate_wrapped_layer_part_detailed(tree, store, origin);
+                let wrapped = activated.or_else(|| {
+                    (self.wrapped_delegate_stamp(tree, target) == hold.delegate).then(|| {
+                        self.activate_wrapped_disclosure_trigger(tree, store, origin)
+                            .or_else(|| self.activate_wrapped_toggle_item(tree, store, origin))
+                    })?
+                });
+                return (true, wrapped.or(emitted));
             } else {
                 self.end_hold(tree, id);
             }
@@ -2518,6 +3416,7 @@ impl BaseRuntime {
             identity: tree.semantics_id(target),
             action,
             binding_version: choices.press_binding.version,
+            delegate,
             focused: true,
             input: HoldInput::Confirm,
             duration: choices.hold_duration,
@@ -2608,7 +3507,7 @@ impl BaseRuntime {
         {
             let _ = tree.advance_gestures(now);
         }
-        if !hold.live(tree, &self.controls[id]) {
+        if !self.hold_live(tree, &self.controls[id], hold) {
             self.end_hold(tree, id);
         } else {
             let claimed = tree.gesture_arena().candidate_state(gesture, candidate)
@@ -2633,16 +3532,17 @@ impl BaseRuntime {
                     hold.seat(),
                     hold.source,
                 );
-                let _ = self.activate_wrapped_layer_part_detailed(
-                    tree,
-                    store,
-                    EditOrigin {
-                        target: hold.target,
-                        surface: hold.surface,
-                        seat: hold.seat(),
-                        source: hold.source,
-                    },
-                );
+                let origin = EditOrigin {
+                    target: hold.target,
+                    surface: hold.surface,
+                    seat: hold.seat(),
+                    source: hold.source,
+                };
+                let _ = self.activate_wrapped_layer_part_detailed(tree, store, origin);
+                if self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate {
+                    let _ = self.activate_wrapped_disclosure_trigger(tree, store, origin);
+                    let _ = self.activate_wrapped_toggle_item(tree, store, origin);
+                }
             }
         }
         self.project(tree, id);
@@ -2664,8 +3564,9 @@ impl BaseRuntime {
             return;
         };
         let decay_rate = choices.decay_rate;
+        let live = self.hold_live(tree, control, hold);
         if hold.decaying {
-            if !hold.live(tree, control) || decay_rate <= 0.0 {
+            if !live || decay_rate <= 0.0 {
                 self.end_hold(tree, id);
                 self.project(tree, id);
                 return;
@@ -2679,11 +3580,11 @@ impl BaseRuntime {
             self.project(tree, id);
             return;
         }
-        if matches!(hold.input, HoldInput::Pointer { .. }) && hold.live(tree, control) {
+        if matches!(hold.input, HoldInput::Pointer { .. }) && live {
             self.advance_pointer_hold(tree, store, id, hold, elapsed);
             return;
         }
-        if !hold.live(tree, control) {
+        if !live {
             self.end_hold(tree, id);
         } else if hold.elapsed < hold.duration {
             hold.elapsed = hold
@@ -2703,16 +3604,17 @@ impl BaseRuntime {
                     hold.seat(),
                     hold.source,
                 );
-                let _ = self.activate_wrapped_layer_part_detailed(
-                    tree,
-                    store,
-                    EditOrigin {
-                        target: hold.target,
-                        surface: hold.surface,
-                        seat: hold.seat(),
-                        source: hold.source,
-                    },
-                );
+                let origin = EditOrigin {
+                    target: hold.target,
+                    surface: hold.surface,
+                    seat: hold.seat(),
+                    source: hold.source,
+                };
+                let _ = self.activate_wrapped_layer_part_detailed(tree, store, origin);
+                if self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate {
+                    let _ = self.activate_wrapped_disclosure_trigger(tree, store, origin);
+                    let _ = self.activate_wrapped_toggle_item(tree, store, origin);
+                }
             }
         } else {
             return;
@@ -2741,6 +3643,45 @@ impl BaseRuntime {
             .and_then(|mut node| node.set_transform(transform))
             .is_ok()
     }
+}
+
+fn next_choice_subtree_node(
+    tree: &UiTree,
+    root: NodeId,
+    mut current: NodeId,
+    descend: bool,
+) -> Option<NodeId> {
+    if descend && let Some(&first_child) = tree.children(current).first() {
+        return Some(first_child);
+    }
+    loop {
+        let parent = tree.parent(current)?;
+        let siblings = tree.children(parent);
+        if let Some(pos) = siblings.iter().position(|&node| node == current)
+            && let Some(&next) = siblings.get(pos + 1)
+        {
+            return Some(next);
+        }
+        if parent == root {
+            return None;
+        }
+        current = parent;
+    }
+}
+
+fn is_inside_choice_item(
+    tree: &UiTree,
+    root: NodeId,
+    node: NodeId,
+    parts: &[crate::PartBinding],
+) -> bool {
+    std::iter::successors(tree.parent(node), |&ancestor| tree.parent(ancestor))
+        .take_while(|&ancestor| ancestor != root)
+        .any(|ancestor| {
+            parts
+                .iter()
+                .any(|part| part.owner.part == ITEM && part.node == ancestor)
+        })
 }
 
 #[cfg(test)]

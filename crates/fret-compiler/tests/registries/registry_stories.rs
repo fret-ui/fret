@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 32] = [
+const STORIES: [Story; 33] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -224,6 +224,37 @@ const STORIES: [Story; 32] = [
             "HoverCardArrow",
         ],
         viewport: [920, 480],
+        fixture: None,
+    },
+    Story {
+        path: "app/compound_wave_d.fret",
+        id: "app.compound-wave-d",
+        alias: "AppCompoundWaveD",
+        title: "Compound tabs, accordion, collapsible, toggle group, and radio group",
+        symbols: &[
+            "TabsRoot",
+            "TabsList",
+            "TabsTrigger",
+            "TabsContent",
+            "TabsIndicator",
+            "TabsClose",
+            "TabsScrollArea",
+            "AccordionRoot",
+            "AccordionSection",
+            "AccordionTrigger",
+            "AccordionContent",
+            "CollapsibleRoot",
+            "CollapsibleTrigger",
+            "CollapsibleContent",
+            "ToggleGroupRoot",
+            "ToggleGroupItem",
+            "ToggleGroupSeparator",
+            "RadioGroupRoot",
+            "RadioGroupItem",
+            "RadioGroupIndicator",
+            "RadioGroupLabel",
+        ],
+        viewport: [980, 680],
         fixture: None,
     },
     Story {
@@ -976,7 +1007,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 39);
+    assert_eq!(sources.len(), 40);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

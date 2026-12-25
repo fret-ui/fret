@@ -701,6 +701,35 @@ impl BaseRuntime {
         if self.tabs.tab_close_width_locks.contains_key(&id) {
             self.reconcile_tab_close_widths(tree, id);
         }
+        let exited: SmallVec<[fret_core::OccupantId; 2]> = match &mut self.controls[id].behavior {
+            Behavior::Tabs(tabs) => std::mem::take(&mut tabs.exited_panels),
+            _ => return,
+        };
+        for old in exited {
+            if !old.is_live_in(tree) {
+                continue;
+            }
+            let still_owned_here = self
+                .owners
+                .get(&old.node)
+                .is_some_and(|owner| owner.control == id && owner.part == PANEL)
+                && self.control(old.node).is_none();
+            if !still_owned_here {
+                continue;
+            }
+            if let Some(projector) = &self.projector {
+                projector.clear(tree, old.node);
+            }
+            tree.set_panel_presence(old, fret_core::behaviors::PanelPresence::InFlowReveal);
+            tree.set_control_hidden(old.node, false);
+            tree.clear_logical_focus_item(old.node);
+            tree.set_control_focus_mode(old.node, None);
+            if let Behavior::Tabs(tabs) = &mut self.controls[id].behavior
+                && !tabs.retired_panel_bindings.contains(&old.node)
+            {
+                tabs.retired_panel_bindings.push(old.node);
+            }
+        }
         let control = &mut self.controls[id];
         let Behavior::Tabs(tabs) = &mut control.behavior else {
             return;
@@ -1019,7 +1048,11 @@ impl BaseRuntime {
         let mut headers = SmallVec::<[(RowKey, bool); 4]>::new();
         for part in parts {
             if part.is_part(PANEL.0) {
-                panels.push(part);
+                if candidate_tab_key(store, &part).is_some()
+                    && !part.has_ancestor_part_within(candidate, PANEL.0)
+                {
+                    panels.push(part);
+                }
             } else if destroy
                 && part.is_part(TAB.0)
                 && let Some(key) = candidate_tab_key(store, &part)
@@ -1107,15 +1140,18 @@ impl BaseRuntime {
                 );
                 return false;
             }
-            let Behavior::Tabs(tabs) = &control.behavior else {
+            let Behavior::Tabs(tabs) = &mut control.behavior else {
                 return false;
             };
             let active = tabs.active_panel();
-            for panel in control
-                .parts
-                .iter()
-                .filter(|part| part.owner.part == crate::registry::PANEL)
-            {
+            for node in tabs.retired_panel_bindings.drain(..) {
+                if self.owners.get(&node).is_some_and(|owner| {
+                    owner.control == id && owner.part == crate::registry::PANEL
+                }) {
+                    mount.set_subtree_bindings(store, node, SubtreeBindings::FollowVisibility);
+                }
+            }
+            for &panel in &tabs.managed_panels {
                 let selected = Some(panel.node) == active;
                 let bindings = match tabs.lifecycle {
                     KeepLifecycle::Keep => SubtreeBindings::KeepActive,

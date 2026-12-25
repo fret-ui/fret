@@ -56,6 +56,10 @@ fn app_bidirectional_exported_catalog_is_complete() {
             "@fret_ui/stories/src/app/compound_popovers.fret",
             (920.0, 480.0),
         ),
+        (
+            "@fret_ui/stories/src/app/compound_wave_d.fret",
+            (980.0, 680.0),
+        ),
     ] {
         coverage.mount_and_record_story(uri, viewport);
     }

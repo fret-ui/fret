@@ -1531,13 +1531,18 @@ impl BaseRuntime {
             {
                 affected.push(owner.control);
                 if self.sync_part_key(tree, store, mount, node, owner) {
-                    if owner.part == registry::TRIGGER
+                    let cancel_wrapper = (owner.part == registry::TRIGGER
                         && matches!(
                             self.controls[owner.control].behavior,
                             Behavior::Disclosure(_)
-                        )
-                    {
-                        tree.cancel_control_space_press(node);
+                        ))
+                        || (owner.part == registry::ITEM
+                            && matches!(
+                                &self.controls[owner.control].behavior,
+                                Behavior::Choices(choices) if choices.is_toggle_group()
+                            ));
+                    if cancel_wrapper {
+                        self.cancel_delegated_gestures_for_wrapper(tree, owner.control, node);
                     }
                     parts_dirty.insert(owner.control);
                 }
@@ -1917,32 +1922,63 @@ impl BaseRuntime {
         }
         if !delta.dirty_parents.is_empty()
             || !delta.spawned.is_empty()
+            || !delta.removed.is_empty()
             || !delta.parts_changed.is_empty()
             || !delta.props_changed.is_empty()
             || !delta.sessions_reset.is_empty()
         {
             let mut layer_rechecks = SmallVec::<[ControlId; 4]>::new();
+            let mut wrapped_rechecks = SmallVec::<[ControlId; 4]>::new();
             for &node in delta
                 .dirty_parents
                 .iter()
                 .chain(&delta.spawned)
+                .chain(&delta.removed)
                 .chain(&delta.parts_changed)
                 .chain(&delta.props_changed)
                 .chain(&delta.sessions_reset)
             {
                 for ancestor in std::iter::successors(Some(node), |&current| tree.parent(current)) {
-                    if let Some(owner) = self.part_owner(ancestor)
-                        && matches!(owner.part, registry::CONTENT | registry::TRIGGER)
-                        && self.control_owned_by(owner.control, instance)
-                        && matches!(self.controls[owner.control].behavior, Behavior::Layers(_))
-                        && !layer_rechecks.contains(&owner.control)
-                    {
-                        layer_rechecks.push(owner.control);
+                    let Some(owner) = self.part_owner(ancestor) else {
+                        continue;
+                    };
+                    if !self.control_owned_by(owner.control, instance) {
+                        continue;
+                    }
+                    match &self.controls[owner.control].behavior {
+                        Behavior::Layers(_)
+                            if matches!(owner.part, registry::CONTENT | registry::TRIGGER)
+                                && !layer_rechecks.contains(&owner.control) =>
+                        {
+                            layer_rechecks.push(owner.control);
+                        }
+                        Behavior::Disclosure(disclosure)
+                            if owner.part == registry::TRIGGER
+                                && (disclosure::Disclosure::is_display_contents(
+                                    tree, ancestor,
+                                ) || disclosure.wrapped_trigger_for(ancestor).is_some())
+                                && !wrapped_rechecks.contains(&owner.control) =>
+                        {
+                            wrapped_rechecks.push(owner.control);
+                        }
+                        Behavior::Choices(choices)
+                            if owner.part == registry::ITEM
+                                && choices.is_toggle_group()
+                                && (choices::Choices::is_display_contents(tree, ancestor)
+                                    || choices.wrapped_item_for(ancestor).is_some())
+                                && !wrapped_rechecks.contains(&owner.control) =>
+                        {
+                            wrapped_rechecks.push(owner.control);
+                        }
+                        _ => {}
                     }
                 }
             }
             for id in layer_rechecks {
                 self.recheck_enclosing_layer(tree, store, mount, id);
+            }
+            for id in wrapped_rechecks {
+                self.project(tree, id);
             }
         }
         for id in toolbars {
@@ -2086,17 +2122,47 @@ impl BaseRuntime {
                 .tab_close_presses
                 .retain(|_, press| press.header != node);
         }
+        let mut detached_disclosure_target = None;
+        let mut detached_toggle_target = None;
+        let cancel_wrapper = (owner.part == registry::TRIGGER
+            && matches!(
+                self.controls[owner.control].behavior,
+                Behavior::Disclosure(_)
+            ))
+            || (owner.part == registry::ITEM
+                && matches!(
+                    &self.controls[owner.control].behavior,
+                    Behavior::Choices(choices) if choices.is_toggle_group()
+                ));
+        if cancel_wrapper {
+            self.cancel_delegated_gestures_for_wrapper(tree, owner.control, node);
+        }
         let control = &mut self.controls[owner.control];
         control.parts.retain(|binding| binding.node != node);
         control.keys.remove(&node);
         if let Behavior::Tabs(tabs) = &mut control.behavior {
             tabs.keys.remove(&node);
+            if owner.part == registry::PANEL {
+                tabs.managed_panels.retain(|panel| panel.node != node);
+                tabs.exited_panels.retain(|panel| panel.node != node);
+                if !exiting && let Some(occupant) = tree.occupant_id(node) {
+                    tree.set_panel_presence(
+                        occupant,
+                        fret_core::behaviors::PanelPresence::InFlowReveal,
+                    );
+                    tree.set_control_hidden(node, false);
+                }
+            }
             crate::controls::tabs::clear_part_focus(tree, node, owner.part);
         } else if let Behavior::Choices(choices) = &mut control.behavior {
+            if owner.part == registry::ITEM && choices.is_toggle_group() {
+                detached_toggle_target = choices.take_wrapped_item_for(node);
+            }
             choices.keys.remove(&node);
         } else if let Behavior::Disclosure(disclosure) = &mut control.behavior {
             if owner.part == registry::TRIGGER {
                 tree.cancel_control_space_press(node);
+                detached_disclosure_target = disclosure.take_wrapped_trigger_for(node);
             }
             disclosure.keys.remove(&node);
         } else if let Behavior::SlotTransfer(transfer) = &mut control.behavior {
@@ -2108,6 +2174,12 @@ impl BaseRuntime {
         self.owners.remove(&node);
         if let Some(projector) = &self.projector {
             projector.clear_part(tree, node, exiting);
+        }
+        if let Some(target) = detached_disclosure_target {
+            self.reproject_wrapped_disclosure_target(tree, target, owner.control, None);
+        }
+        if let Some(target) = detached_toggle_target {
+            self.reproject_wrapped_toggle_item(tree, target, owner.control, None);
         }
     }
 
@@ -2240,11 +2312,29 @@ impl BaseRuntime {
         };
         self.timed.remove(&id);
         if reset && rebuild {
+            let previous_wrapped_disclosure = match &mut self.controls[id].behavior {
+                Behavior::Disclosure(disclosure) => disclosure.take_wrapped_triggers(),
+                _ => SmallVec::new(),
+            };
+            let previous_wrapped_toggle = match &mut self.controls[id].behavior {
+                Behavior::Choices(choices) if choices.is_toggle_group() => {
+                    choices.take_wrapped_items()
+                }
+                _ => SmallVec::new(),
+            };
             let mut behavior = Behavior::new(spec.kind);
             if let Behavior::Collection(collection) = &mut behavior {
                 collection.set_matcher(self.command_matcher.clone());
             }
             self.controls[id].behavior = behavior;
+            for (wrapper, target) in previous_wrapped_disclosure {
+                self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
+                self.reproject_wrapped_disclosure_target(tree, target, id, None);
+            }
+            for (wrapper, target) in previous_wrapped_toggle {
+                self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
+                self.reproject_wrapped_toggle_item(tree, target, id, None);
+            }
         }
         if !reset {
             self.controls_with_readbacks.remove(&id);
@@ -2315,6 +2405,21 @@ impl BaseRuntime {
                 projector.clear(tree, binding.node);
             }
             removed.push(binding);
+        }
+        match control.behavior {
+            Behavior::Disclosure(mut disclosure) => {
+                for (wrapper, target) in disclosure.take_wrapped_triggers() {
+                    self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
+                    self.reproject_wrapped_disclosure_target(tree, target, id, None);
+                }
+            }
+            Behavior::Choices(mut choices) if choices.is_toggle_group() => {
+                for (wrapper, target) in choices.take_wrapped_items() {
+                    self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
+                    self.reproject_wrapped_toggle_item(tree, target, id, None);
+                }
+            }
+            _ => {}
         }
     }
 

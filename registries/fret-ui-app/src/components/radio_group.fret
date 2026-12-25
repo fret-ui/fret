@@ -128,3 +128,141 @@ export component RadioGroup(
         }
     }
 }
+
+context radio_group_orientation: LayoutOrientation = .Vertical
+
+context radio_group_invalid: Bool = false
+
+skin RadioGroupIndicatorSkin {
+    size: 16dp
+    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill
+    border: { width: 1px, color: $AppTokens.border.choice }
+    bg: $AppTokens.surface.input
+    a11y: .decorative
+    hit: .none
+    @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when !.high_contrast && !.disabled {
+        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
+    }
+    when .checked {
+        border_color: $AppTokens.accent.selection
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .invalid { border_color: $AppTokens.status.danger }
+    when .disabled { border_color: $AppTokens.text.disabled }
+}
+
+skin RadioGroupDotSkin {
+    size: 8dp
+    anchor: .center
+    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill
+    bg: $AppTokens.accent.selection
+    opacity: 0.0
+    a11y: .decorative
+    hit: .none
+    when .checked {
+        opacity: 1.0
+        when .invalid { bg: $AppTokens.status.danger }
+        when .disabled { bg: $AppTokens.text.disabled }
+    }
+}
+
+export component RadioGroupRoot<K>(
+    inout selected: K?,
+    default_selected: K? = null,
+    label: String = t("fret-ui-app-options"),
+    orientation: LayoutOrientation = .Vertical,
+    activation: ActivationMode = .Automatic,
+    enter_activates: Bool = false,
+    disabled: Bool = false,
+    aria_invalid: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::RadioGroup {
+    let vertical = orientation == .Vertical
+    flow(
+        key: "radio_options",
+        dir: vertical ? .col : .row,
+        wrap: !vertical,
+        w: 100%,
+        gap: $AppTokens.space.md,
+        skin: AppTextSkin,
+        ...root,
+        value <=>? selected,
+        default_value: default_selected,
+        orientation: vertical ? .vertical : .horizontal,
+        activation: activation == .Manual ? "manual" : "automatic",
+        enter_activates: enter_activates,
+        disabled: disabled,
+        aria_invalid: aria_invalid,
+        a11y_label: label,
+    ) as export part root: Skin<Paint, Typography> {
+        provide radio_group_orientation: orientation
+        provide radio_group_invalid: aria_invalid
+        slot
+    }
+}
+
+export component RadioGroupLabel(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(w: 100%, align_y: .center, ...root) as export part label: Skin<Paint, Typography> {
+        slot {
+            if label != "" {
+                text(label, font_weight: 500, selectable: false)
+            }
+        }
+    }
+}
+
+export component RadioGroupItem<K>(
+    value: K,
+    label: String? = null,
+    disabled: Bool = false,
+    show_indicator: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume radio_group_orientation as orientation
+    consume radio_group_invalid as invalid
+    row(
+        key: "radio_option",
+        w: orientation == .Vertical ? 100% : clamp(app_target($env.pointer_coarse, 0dp), .fit, 100%),
+        skin: ChoiceControlSkin(invalid: invalid, coarse: $env.pointer_coarse),
+        ...root,
+        item_key: value,
+        a11y_label: label,
+        disabled: disabled,
+        aria_invalid: invalid,
+    ) as export part item: Skin<Paint, Typography> {
+        if show_indicator {
+            stack(
+                w: 16dp,
+                h: max(16dp, $AppTokens.font.size_md * 1.4),
+                self_align_y: .start,
+                a11y: .decorative,
+            ) {
+                slot indicator {
+                    RadioGroupIndicator()
+                }
+            }
+        }
+        slot {
+            if let title = label {
+                text(
+                    title,
+                    key: "radio_caption",
+                    w: orientation == .Vertical ? 1fr : .fit,
+                    overflow_wrap: .anywhere,
+                    selectable: false,
+                )
+            }
+        }
+    }
+}
+
+export component RadioGroupIndicator(...root: Props<Layout, Paint, Motion, A11y>) {
+    frame(key: "radio_indicator", skin: RadioGroupIndicatorSkin, anchor: .center, ...root)
+        as export part radio_indicator: Skin<Paint> {
+        frame(key: "radio_dot", skin: RadioGroupDotSkin) as export part radio_dot: Skin<Paint>
+    }
+}

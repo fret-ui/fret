@@ -1,5 +1,5 @@
 @fret(1)
-import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { app_target } from "../themes/comfortable.fret"
 
@@ -163,4 +163,180 @@ export component ToggleGroup<T>(
             }
         }
     }
+}
+
+export enum ToggleVariant { Default, Outline }
+
+context toggle_group_variant: ToggleVariant = .Default
+
+context toggle_group_size: ToggleSize = .Md
+
+context toggle_group_orientation: LayoutOrientation = .Horizontal
+
+context toggle_group_joined: Bool = true
+
+context toggle_group_invalid: Bool = false
+
+skin ToggleGroupItemSkin(variant: ToggleVariant) {
+    ...InstantPressMotionSkin
+    color: $AppTokens.text.primary
+    bg: #00000000
+    border: { width: 1px, color: variant == .Outline ? $AppTokens.border.input : #00000000 }
+    when .hover && !.disabled && !.checked && !.pressed {
+        bg: $AppTokens.surface.hover
+        when variant == .Outline { border_color: $AppTokens.border.strong }
+    }
+    when .checked && !.pressed {
+        z_index: 1
+        bg: $AppTokens.surface.pressed
+        border_color: $AppTokens.border.choice
+        when .hover && !.disabled {
+            bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.default, 0.3)
+        }
+    }
+    when .pressed && !.disabled {
+        bg: $AppTokens.surface.pressed
+        box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
+    }
+    when .focus_visible && !.disabled {
+        z_index: 10
+        border_color: $AppTokens.focus.edge_color
+    }
+    when .high_contrast {
+        border: { width: 1px, color: $AppTokens.border.default }
+        when .checked && !.pressed {
+            bg: $AppTokens.surface.pressed
+            border_color: $AppTokens.accent.selection_mark
+            box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
+        }
+        when .pressed && !.disabled {
+            bg: $AppTokens.surface.pressed
+            border_color: $AppTokens.border.strong
+            box_shadow: null
+        }
+    }
+    when .invalid { border_color: $AppTokens.status.danger }
+    when .disabled {
+        opacity: 1.0
+        color: $AppTokens.text.disabled
+        when variant == .Outline { border_color: $AppTokens.border.subtle }
+        when .checked { border_color: $AppTokens.border.default }
+    }
+    ...FocusSkin
+}
+
+export component ToggleGroupRoot<T>(
+    inout selected: T?,
+    default_selected: T? = null,
+    label: String = t("fret-ui-app-options"),
+    variant: ToggleVariant = .Default,
+    size: ToggleSize = .Md,
+    spacing: Length = 0dp,
+    multiple: Bool = false,
+    allow_empty: Bool = true,
+    orientation: LayoutOrientation = .Horizontal,
+    disabled: Bool = false,
+    aria_invalid: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::ToggleGroup {
+    let vertical = orientation == .Vertical
+    let joined = spacing == 0dp
+    flow(
+        dir: vertical ? .col : .row,
+        wrap: false,
+        w: .fit,
+        align_y: vertical ? .start : .center,
+        gap: spacing,
+        ...root,
+        value <=>? selected,
+        default_value: default_selected,
+        multiple: multiple,
+        allow_empty: allow_empty,
+        orientation: vertical ? .vertical : .horizontal,
+        disabled: disabled,
+        aria_invalid: aria_invalid,
+        a11y_label: label,
+    ) as export part root: Skin<Layout, Paint> {
+        when joined {
+            radius: $AppTokens.radius.md
+            overflow: .clip
+            pad_start: vertical ? 0px : 1px
+            pad_top: vertical ? 1px : 0px
+            when variant == .Outline && !disabled && !$env.prefers_high_contrast {
+                box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
+            }
+        }
+        provide toggle_group_variant: variant
+        provide toggle_group_size: size
+        provide toggle_group_orientation: orientation
+        provide toggle_group_joined: joined
+        provide toggle_group_invalid: aria_invalid
+        slot
+    }
+}
+
+export component ToggleGroupItem<K>(
+    value: K,
+    label: String? = null,
+    variant: ToggleVariant? = null,
+    size: ToggleSize? = null,
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume toggle_group_variant as inherited_variant
+    consume toggle_group_size as inherited_size
+    consume toggle_group_orientation as orientation
+    consume toggle_group_joined as joined
+    consume toggle_group_invalid as invalid
+    let resolved_variant = variant ?? inherited_variant
+    let resolved_size = size ?? inherited_size
+    row(
+        skin: [
+            attached ? null : ToggleGroupItemSkin(variant: resolved_variant),
+            attached ? null : ToggleSizeSkin(
+                size: button_size(resolved_size),
+                coarse: $env.pointer_coarse,
+            ),
+        ],
+        pad_x: attached ? 0dp : (resolved_size == .Icon ? 0dp : 12dp),
+        display: attached ? .contents : .auto,
+        item_key: value,
+        disabled: disabled,
+        a11y_label: attached ? null : label,
+        aria_invalid: invalid,
+        ...root,
+    ) as export part item: Skin<Paint, Typography> {
+        when !attached && joined {
+            radius: 0dp
+            margin_start: orientation == .Horizontal ? -1px : 0px
+            margin_top: orientation == .Vertical ? -1px : 0px
+            when .focus_visible && !.disabled {
+                z_index: 10
+                outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
+            }
+        }
+        slot {
+            if !attached {
+                if let title = label {
+                    text(title, selectable: false)
+                }
+            }
+        }
+    }
+}
+
+export component ToggleGroupSeparator(...root: Props<Layout, Paint, A11y>) {
+    consume toggle_group_orientation as orientation
+    consume toggle_group_joined as joined
+    let vertical = orientation == .Vertical
+    frame(
+        w: vertical ? 100% : 1px,
+        h: vertical ? 1px : 20dp,
+        margin_x: vertical || joined ? 0dp : $AppTokens.space.xs,
+        margin_y: !vertical || joined ? 0dp : $AppTokens.space.xs,
+        bg: $AppTokens.border.subtle,
+        a11y: .decorative,
+        ...root,
+    ) as export part separator: Skin<Paint>
 }

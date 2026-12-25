@@ -211,8 +211,19 @@ export component RegistryApp(contrast: Bool = false) {
                         Switch(checked <=> enabled)
                         CheckboxGroup(items: choices, selected <=> selected_many, select_all_label: "Select all")
                         RadioGroup(items: choices, selected <=> selected)
+                        RadioGroupRoot::<RowKey>(selected <=> selected, label: "Delivery") {
+                            RadioGroupLabel(label: "Delivery")
+                            RadioGroupItem(value: 1, label: "Standard") {
+                                fill indicator { RadioGroupIndicator() }
+                            }
+                        }
                         SegmentedControl(items: choices, selected <=> selected)
                         ToggleGroup::<RowKey?>(items: choices, selected <=> selected)
+                        ToggleGroupRoot::<RowKey?>(selected <=> selected, variant: .Outline) {
+                            ToggleGroupItem(value: 1, label: "Bold")
+                            ToggleGroupSeparator()
+                            ToggleGroupItem(value: 2, label: "Italic")
+                        }
                         ToggleGroup::<List<RowKey>>(items: choices, selected <=> selected_many, multiple: true)
                     }
                     Slider::<Number>(value <=> level, min: 25.0, max: 100.0)
@@ -266,11 +277,32 @@ export component RegistryApp(contrast: Bool = false) {
                 Tabs(items: [{ id: 1, label: "Overview", content: "Selected", closable: true }], selected <=> selected) {
                     on close(key) => { if key == selected { set selected = null } }
                 }
+                TabsRoot::<RowKey>(selected <=> selected, variant: .Underline) {
+                    TabsScrollArea() {
+                        TabsList() {
+                            TabsTrigger(value: 1, label: "Overview", closable: true) {
+                                fill close { TabsClose(value: 1, label: "Overview") }
+                            }
+                            fill indicator { TabsIndicator() }
+                        }
+                    }
+                    TabsContent(value: 1) { text("Compound panel", selectable: true) }
+                }
                 Accordion::<RowKey?>(items: [{ id: 1, label: "Details" }])
                 Accordion(items: [{ id: 1, label: "Details" }], expanded: selected)
                 Accordion::<RowKey?>(items: [{ id: 1, label: "Details", content: "Content" }], expanded <=> selected)
                 Accordion::<List<RowKey>>(items: [{ id: 1, label: "Details" }], expanded: selected_many, multiple: true)
+                AccordionRoot::<String>(expanded <=> selected_text) {
+                    AccordionSection(value: "First") {
+                        AccordionTrigger(label: "Details")
+                        AccordionContent() { text("Accordion body", selectable: true) }
+                    }
+                }
                 Collapsible(open <=> open) { text("Details", selectable: true) }
+                CollapsibleRoot(open <=> open) {
+                    CollapsibleTrigger(label: "Details")
+                    CollapsibleContent() { text("Collapsible body", selectable: true) }
+                }
                 Carousel(page <=> page, slides: [{ id: 1, label: "First slide" }, { id: 2, label: "Second slide" }], autoplay: 2.0)
                 CarouselRoot(page <=> page, loop: true, align: .center) {
                     CarouselContent() {
