@@ -13,7 +13,7 @@ import { ChoiceItem } from "./select.fret"
 
 import { ChoiceControlSkin } from "./checkbox.fret"
 
-export(package) skin RadioIndicatorSkin {
+export(package) skin RadioIndicatorSkin(invalid: Bool = false) {
     size: 16dp
     radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill
     border: { width: 1px, color: $AppTokens.border.choice }
@@ -24,18 +24,28 @@ export(package) skin RadioIndicatorSkin {
     when !.high_contrast && !.disabled {
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
-    when .hover && !.checked && !.disabled { border_color: $AppTokens.border.focus }
+    when .hover && !.checked && !.disabled && !.pressed {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.focus
+    }
     when .pressed && !.disabled {
-        bg: $AppTokens.accent.subtle
+        bg: $AppTokens.surface.pressed
         border_color: $AppTokens.accent.selection_mark
         @transition(prop: .border_color, duration: $AppTokens.motion.instant, curve: .linear)
     }
     when .checked {
         border_color: $AppTokens.accent.selection
-        when (.hover || .pressed) && !.disabled { border_color: $AppTokens.accent.selection_mark }
+        when .hover && !.disabled && !.pressed {
+            bg: $AppTokens.surface.hover
+            border_color: $AppTokens.accent.selection_hover
+        }
+        when .pressed && !.disabled {
+            bg: $AppTokens.surface.pressed
+            border_color: $AppTokens.accent.selection_active
+        }
     }
+    when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .disabled { border_color: $AppTokens.text.disabled }
-    when .invalid { border_color: $AppTokens.status.danger }
 }
 
 export(package) skin RadioDotSkin {
@@ -108,7 +118,11 @@ export component RadioGroup(
                         self_align_y: .start,
                         a11y: .decorative,
                     ) {
-                        frame(key: "radio_indicator", skin: RadioIndicatorSkin, anchor: .center)
+                        frame(
+                            key: "radio_indicator",
+                            skin: RadioIndicatorSkin(invalid: aria_invalid),
+                            anchor: .center,
+                        )
                             as export part indicator: Skin<Paint>
                             @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
                             frame(key: "radio_dot", skin: RadioDotSkin)
@@ -134,22 +148,7 @@ context radio_group_orientation: LayoutOrientation = .Vertical
 context radio_group_invalid: Bool = false
 
 skin RadioGroupIndicatorSkin {
-    size: 16dp
-    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill
-    border: { width: 1px, color: $AppTokens.border.choice }
-    bg: $AppTokens.surface.input
-    a11y: .decorative
-    hit: .none
-    @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out)
-    when !.high_contrast && !.disabled {
-        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
-    }
-    when .checked {
-        border_color: $AppTokens.accent.selection
-        when .high_contrast { border_color: $AppTokens.border.strong }
-    }
-    when .invalid { border_color: $AppTokens.status.danger }
-    when .disabled { border_color: $AppTokens.text.disabled }
+    ...RadioIndicatorSkin
 }
 
 skin RadioGroupDotSkin {
@@ -224,7 +223,7 @@ export component RadioGroupItem<K>(
 ) {
     consume radio_group_orientation as orientation
     consume radio_group_invalid as invalid
-    row(
+    row &option(
         key: "radio_option",
         w: orientation == .Vertical ? 100% : clamp(app_target($env.pointer_coarse, 0dp), .fit, 100%),
         skin: ChoiceControlSkin(invalid: invalid, coarse: $env.pointer_coarse),
@@ -242,7 +241,7 @@ export component RadioGroupItem<K>(
                 a11y: .decorative,
             ) {
                 slot indicator {
-                    RadioGroupIndicator()
+                    RadioGroupIndicator() @visual_from(&option, .hover, .pressed, .disabled)
                 }
             }
         }

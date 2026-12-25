@@ -40,7 +40,7 @@ export component SplitPanel(
     collapse_when_empty: Bool = false,
     /// Hide the resting rule for a label grip directly under a section divider.
     quiet_handle: Bool = false,
-    handle_hit_slop: Length = 3.5dp,
+    handle_hit_slop: Length = 5dp,
     label: String = t("fret-ui-studio-resize-panes"),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::SplitPane {

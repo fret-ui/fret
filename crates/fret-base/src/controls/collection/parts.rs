@@ -586,9 +586,16 @@ impl BaseRuntime {
             }
         }
         let content = collection.parts.content;
-        collection.reconcile_select_press(tree);
+        let previous_opening = collection
+            .content
+            .and_then(|node| self.floating.opening(tree, node));
+        collection.reconcile_select_press(tree, previous_opening);
         if collection.content != content {
             collection.clear_select_press(tree);
+            self.floating.select_presses.retain(|other| *other != id);
+            self.floating
+                .exiting_collections
+                .retain(|&other| other != id);
             collection.open_request = None;
             self.floating.collections.remove(&id);
             if collection.popup() {
@@ -636,31 +643,62 @@ impl BaseRuntime {
                     || request.has_typeahead() && !request.typeahead_focus_is_current(tree))
         }) {
             collection.open_request = None;
+            collection.clear_select_press(tree);
         }
         if collection.exiting
             && !content.is_some_and(|node| tree.pseudo_state(node).contains(P::EXITING))
         {
             collection.end_exit(tree, &mut self.owners);
+            self.floating
+                .exiting_collections
+                .retain(|&other| other != id);
         }
         let open_changed = collection.observed_open != collection.authored_open;
+        let should_close = open_changed
+            && collection.authored_open == Some(false)
+            && collection.accepts_close_readback(tree, &mut self.menus);
         if open_changed {
             collection.observed_open = collection.authored_open;
-            if collection.authored_open == Some(false)
-                && collection.accepts_close_readback(tree, &mut self.menus)
-            {
-                collection.close(tree, &mut self.owners, &mut self.floating);
-                self.floating.collections.remove(&id);
-                self.pending_ime_announcements
-                    .retain(|(pending, _)| *pending != id);
-            }
+            collection.execution_frame = None;
         }
+        if should_close {
+            self.finish_collection_close(tree, id);
+        }
+        let control = &mut self.controls[id];
+        let Behavior::Collection(collection) = &mut control.behavior else {
+            return;
+        };
         if collection.embedded
             && let Some(content) = content
         {
             tree.set_control_hidden(content, !collection.open.presented);
         }
-        if open_changed {
-            collection.execution_frame = None;
+        let current_opening = content.and_then(|c| self.floating.opening(tree, c));
+        collection.reconcile_select_press(tree, current_opening);
+        if collection.select_press.is_none() {
+            self.floating.select_presses.retain(|other| *other != id);
+        }
+        let selection_changed = collection
+            .selection_stamp
+            .as_ref()
+            .is_none_or(|old| !same_selection(old, &control.value_state.accepted));
+        if selection_changed {
+            collection.sync_selection(tree, &control.value_state.accepted);
+        }
+        if !collection.palette()
+            && !collection.has_active_ime(tree)
+            && (!collection.querying || (collection.exiting && selection_changed))
+        {
+            collection.inline_input_value =
+                if collection.has_inline_input(tree) && !collection.multi_combobox() {
+                    collection.value_label(&control.value_state.accepted)
+                } else {
+                    SmolStr::default()
+                };
+            if collection.exiting && selection_changed {
+                collection.querying = false;
+                collection.editor_edited = false;
+            }
         }
         let open_requested =
             collection.authored_open == Some(true) && !collection.open.presented && !suspended;
@@ -673,21 +711,6 @@ impl BaseRuntime {
             Some(request.owner()) == focus_owner && collection.reveal_index(tree, request).is_some()
         });
         collection.focus = focus;
-        if collection
-            .selection_stamp
-            .as_ref()
-            .is_none_or(|old| !same_selection(old, &control.value_state.accepted))
-        {
-            collection.sync_selection(tree, &control.value_state.accepted);
-        }
-        if !collection.palette() && !collection.querying && !collection.has_active_ime(tree) {
-            collection.inline_input_value =
-                if collection.has_inline_input(tree) && !collection.multi_combobox() {
-                    collection.value_label(&control.value_state.accepted)
-                } else {
-                    SmolStr::default()
-                };
-        }
         if !collection.popup()
             && let Some(owner) = focus_owner
         {
@@ -771,13 +794,16 @@ impl BaseRuntime {
                     }
                 });
             } else {
-                collection.close(tree, &mut self.owners, &mut self.floating);
-                self.floating.collections.remove(&id);
-                self.pending_ime_announcements
-                    .retain(|(pending, _)| *pending != id);
+                self.finish_collection_close(tree, id);
             }
         }
         if open_requested {
+            let Some(control) = self.controls.get_mut(id) else {
+                return;
+            };
+            let Behavior::Collection(collection) = &mut control.behavior else {
+                return;
+            };
             if collection.palette()
                 && collection.open_request.as_ref().is_some_and(|request| {
                     request.open
@@ -814,10 +840,13 @@ impl BaseRuntime {
                 |request| (request.origin.surface.node, request.seat),
             );
             let transaction = request.map(|request| request.origin.key);
+            let admitted_tx = request
+                .filter(|request| request.applied)
+                .map(|request| request.origin.key);
             let context = request
                 .and_then(|request| request.command_context.clone())
                 .or(queued_opener);
-            if self.present_collection(tree, surface, id, seat, context)
+            if self.present_collection(tree, surface, id, seat, context, admitted_tx)
                 && self
                     .collection(id)
                     .is_some_and(|collection| collection.open.presented)

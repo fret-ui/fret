@@ -191,6 +191,7 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                             expanded ? $Icons.chevron_down : $Icons.chevron_right,
                             size: 16dp,
                             mirror_rtl: !expanded,
+                            hit: .none,
                             a11y: .decorative,
                         )
                     }

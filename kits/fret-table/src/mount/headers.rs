@@ -16,6 +16,7 @@ use super::{MountedTable, reorder_slots};
 use crate::{ColumnKey, ColumnPin, SortDirection, TableWindow, VisibleColumn, columns::center_x};
 
 const RESIZE_DIVIDER_KEY: &str = "data_table_resize";
+const DEFAULT_RESIZE_DIVIDER_WIDTH: f64 = 12.0;
 
 #[derive(Debug)]
 struct ManagedSort {
@@ -38,6 +39,7 @@ impl ManagedSort {
 #[derive(Debug, Default)]
 pub(super) struct HeaderScratch {
     offsets: HashMap<NodeId, [NodeId; 3]>,
+    divider_widths: HashMap<NodeId, (f64, f32)>,
     managed_sort: HashMap<NodeId, ManagedSort>,
     rows: Vec<NodeId>,
     labels: Vec<(usize, usize, NodeId)>,
@@ -103,8 +105,11 @@ impl HeaderScratch {
                     return true;
                 }
                 release_offsets(tree, [clip, column, divider]);
+                self.divider_widths.remove(&divider);
                 false
             });
+        self.divider_widths
+            .retain(|node, _| tree.kind(*node).is_some());
     }
 
     pub(super) fn restore_sorts(&mut self, tree: &mut UiTree) -> Result<(), TreeError> {
@@ -143,13 +148,17 @@ impl MountedTable {
                 };
                 let mut geometry = geometry.clone();
                 geometry.x = column_x(window, &geometry, self.table.direction);
+                let authored_width = authored_divider_width(
+                    tree,
+                    divider,
+                    self.header_scratch.divider_widths.get(&divider).copied(),
+                );
                 position_header(
                     tree,
                     window.column_clip(geometry.pin),
                     &geometry,
-                    clip,
-                    column,
-                    divider,
+                    [clip, column, divider],
+                    authored_width,
                     resize_from_left(geometry.pin, self.table.direction),
                 )?;
             }
@@ -173,6 +182,7 @@ impl MountedTable {
         };
         let HeaderScratch {
             offsets,
+            divider_widths,
             managed_sort,
             rows,
             labels,
@@ -368,15 +378,20 @@ impl MountedTable {
                 tree.set_control_hidden(clip, geometry.is_none());
                 if let Some(geometry) = geometry {
                     offsets.insert(column, [header, clip, divider]);
-                    position_header(
+                    let authored_width = authored_divider_width(
+                        tree,
+                        divider,
+                        divider_widths.get(&divider).copied(),
+                    );
+                    let applied_width = position_header(
                         tree,
                         window.column_clip(geometry.pin),
                         geometry,
-                        clip,
-                        column,
-                        divider,
+                        [clip, column, divider],
+                        authored_width,
                         resize_from_left(geometry.pin, self.table.direction),
                     )?;
+                    divider_widths.insert(divider, (authored_width, applied_width));
                     self.header_targets.insert(column, geometry.key.clone());
                     if self
                         .table
@@ -612,21 +627,43 @@ pub(super) fn resize_from_left(pin: ColumnPin, direction: Direction) -> bool {
     pin == ColumnPin::Right || (pin == ColumnPin::None && direction.is_rtl())
 }
 
+fn authored_divider_width(tree: &UiTree, divider: NodeId, previous: Option<(f64, f32)>) -> f64 {
+    let raw_length = tree.style(divider).and_then(|s| match s.w {
+        Some(AxisSizing::Fixed(len) | AxisSizing::Length(len)) => Some(len),
+        _ => (s.width != Length::Auto).then_some(s.width),
+    });
+    let resolved = raw_length.and_then(|len| match len {
+        Length::Px(px) if px.is_finite() && px > 0.0 => Some(f64::from(px)),
+        Length::Rem(rem) if rem.is_finite() && rem > 0.0 => Some(f64::from(rem * 16.0)),
+        _ => None,
+    });
+    match (resolved, previous) {
+        (Some(current), Some((authored, last_applied)))
+            if (current as f32 - last_applied).abs() <= 0.01 =>
+        {
+            authored
+        }
+        (Some(current), _) => current,
+        (None, Some((authored, _))) => authored,
+        (None, None) => DEFAULT_RESIZE_DIVIDER_WIDTH,
+    }
+}
+
 fn position_header(
     tree: &mut UiTree,
     region: Range<f64>,
     geometry: &VisibleColumn,
-    clip: NodeId,
-    column: NodeId,
-    divider: NodeId,
+    [clip, column, divider]: [NodeId; 3],
+    authored_divider_width: f64,
     from_left: bool,
-) -> Result<(), TreeError> {
+) -> Result<f32, TreeError> {
     let start = geometry.x.max(region.start);
     let end = (geometry.x + geometry.width).min(region.end);
+    let divider_width = authored_divider_width.min(geometry.width).max(0.0);
     let edge = if from_left {
         geometry.x
     } else {
-        geometry.x + geometry.width - 8.0_f64.min(geometry.width)
+        geometry.x + geometry.width - divider_width
     };
     let clip_align = tree.style(clip).map(|style| style.align_items);
     position_inline(tree, clip, start, (end - start).max(0.0), false)?;
@@ -639,13 +676,8 @@ fn position_header(
     }) {
         tree.set_text_vertical_align(column, Some(vertical));
     }
-    position_inline(
-        tree,
-        divider,
-        edge - start,
-        8.0_f64.min(geometry.width),
-        false,
-    )
+    position_inline(tree, divider, edge - start, divider_width, false)?;
+    Ok(divider_width as f32)
 }
 
 pub(super) fn clear_header_activation(tree: &mut UiTree, node: NodeId) {

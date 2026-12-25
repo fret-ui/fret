@@ -108,6 +108,7 @@ component ColumnPicker(
                 $Icons.settings,
                 size: 16dp,
                 color: $StudioTokens.text.secondary,
+                hit: .none,
                 a11y: .decorative,
             ) {
                 when .disabled { color: $StudioTokens.text.disabled }
@@ -487,16 +488,39 @@ export component DataTable(
                                 }
                             }
                             if rows == null && adapter == null {
-                                frame(
+                                frame &resize_divider(
                                     key: "data_table_resize",
-                                    w: 8dp,
+                                    align_x: .center,
+                                    align_y: .center,
+                                    bg: #0000,
+                                    w: 12dp,
                                     h: 100%,
                                     cursor: .col_resize,
                                     hit: .opaque,
                                     item_key: column.id,
                                 ) as export part resize_divider: Skin<Paint> {
-                                    when .hover { bg: $StudioTokens.accent.text }
-                                    when .pressed || .dragging { bg: $StudioTokens.focus.color }
+                                    frame(
+                                        key: "data_table_resize_indicator",
+                                        w: 1px,
+                                        h: 18dp,
+                                        radius: $StudioTokens.radius.xs,
+                                        bg: mix_color(
+                                            $StudioTokens.border.default,
+                                            $StudioTokens.border.strong,
+                                            0.45,
+                                        ),
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    ) @visual_from(&resize_divider, .hover, .pressed, .dragging) {
+                                        when .hover {
+                                            w: 2dp
+                                            bg: $StudioTokens.accent.text
+                                        }
+                                        when .pressed || .dragging {
+                                            w: 2dp
+                                            bg: $StudioTokens.focus.color
+                                        }
+                                    }
                                 }
                             }
                         }

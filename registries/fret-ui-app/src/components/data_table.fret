@@ -307,7 +307,7 @@ export component DataTable(
                                     align_x: .center,
                                     align_y: .center,
                                     bg: #00000000,
-                                    w: 8dp,
+                                    w: 12dp,
                                     h: 100%,
                                     cursor: .col_resize,
                                     hit: .opaque,
@@ -315,17 +315,29 @@ export component DataTable(
                                 ) as export part resize_divider: Skin<Paint> {
                                     frame(
                                         key: "data_table_resize_indicator",
-                                        w: 2dp,
-                                        h: 16dp,
+                                        w: 1px,
+                                        h: 18dp,
                                         radius: $AppTokens.radius.grip,
-                                        bg: #00000000,
+                                        bg: mix_color(
+                                            $AppTokens.border.default,
+                                            $AppTokens.border.strong,
+                                            0.55,
+                                        ),
                                         hit: .none,
                                         a11y: .decorative,
                                     ) @visual_from(&resize_divider, .hover, .pressed) {
-                                        when .hover || .high_contrast {
+                                        when .high_contrast {
+                                            w: 2dp
                                             bg: $AppTokens.border.strong
                                         }
-                                        when .pressed { bg: $AppTokens.accent.primary }
+                                        when .hover {
+                                            w: 2dp
+                                            bg: $AppTokens.border.strong
+                                        }
+                                        when .pressed {
+                                            w: 2dp
+                                            bg: $AppTokens.accent.primary
+                                        }
                                     }
                                 }
                             }

@@ -93,6 +93,7 @@ export component Icon(
         glyph,
         w: size,
         h: size,
+        hit: .none,
         mirror_rtl: mirror_rtl,
         stroke_width: (1.5 * 1px) * (24.0 / max(1.0, size_dp ?? (size / 1px))),
         ...root,
@@ -110,7 +111,7 @@ export component NamedIcon(
     mirror_rtl: Bool = false,
     ...root: Props<Layout, Paint, Typography, Hit, A11y>,
 ) {
-    icon(path: f"icon://{name}", w: size, h: size, mirror_rtl: mirror_rtl, ...root)
+    icon(path: f"icon://{name}", w: size, h: size, hit: .none, mirror_rtl: mirror_rtl, ...root)
         as export part root: Skin<Paint> {
         when color != null { color: color ?? $Icons.default_color }
     }

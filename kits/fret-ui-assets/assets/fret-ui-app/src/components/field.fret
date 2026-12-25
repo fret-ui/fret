@@ -1,5 +1,5 @@
 @fret(1)
-import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
@@ -757,10 +757,17 @@ component NumberEditor(
         row &decrease(
             key: "number_decrease",
             skin: NumberStepSkin(coarse: $env.pointer_coarse),
+            hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-decrease", args: { label: label }),
         ) as export part decrease: Skin<Paint> {
-            icon($Icons.minus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
-                @visual_from(&decrease, .disabled) {
+            icon(
+                $Icons.minus,
+                size: 16dp,
+                hit: .none,
+                a11y: .decorative,
+                color: $AppTokens.text.secondary,
+            ) @visual_from(&decrease, .hover, .pressed, .disabled) {
+                when (.hover || .pressed) && !.disabled { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -782,10 +789,17 @@ component NumberEditor(
         row &increase(
             key: "number_increase",
             skin: NumberStepSkin(coarse: $env.pointer_coarse),
+            hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-increase", args: { label: label }),
         ) as export part increase: Skin<Paint> {
-            icon($Icons.plus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
-                @visual_from(&increase, .disabled) {
+            icon(
+                $Icons.plus,
+                size: 16dp,
+                hit: .none,
+                a11y: .decorative,
+                color: $AppTokens.text.secondary,
+            ) @visual_from(&increase, .hover, .pressed, .disabled) {
+                when (.hover || .pressed) && !.disabled { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -799,11 +813,23 @@ skin NumberStepSkin(coarse: Bool) {
     align_x: .center
     align_y: .center
     radius: $AppTokens.radius.xs
+    border: { width: 1px, color: #00000000 }
     color: $AppTokens.text.secondary
-    ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
-    when .disabled { color: $AppTokens.text.disabled }
+    cursor: .pointer
+    ...InstantPressMotionSkin
+    when .hover && !.disabled && !.pressed {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.subtle
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .pressed && !.disabled {
+        bg: $AppTokens.surface.pressed
+        border_color: $AppTokens.border.strong
+        when !.high_contrast {
+            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
+        }
+    }
+    when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }
 
 export component NumberField(

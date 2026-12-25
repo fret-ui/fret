@@ -1223,3 +1223,238 @@ fn touch_scroll_respects_propagation_explicit_capture_and_the_editor() {
         assert_eq!(tree.pointer_capture(id).unwrap().target, leaf);
     }
 }
+
+#[test]
+fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_presses() {
+    use fret_core::input::{InputDeviceId, PointerCapture};
+    use fret_core::{PointerDispatchOptions, SeatId};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let a = child(&mut tree, root, Rect::new(0.0, 0.0, 60.0, 40.0));
+    let b = child(&mut tree, root, Rect::new(80.0, 0.0, 60.0, 40.0));
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let dev1 = InputDeviceId(1);
+    let dev2 = InputDeviceId(2);
+    let seat2 = SeatId(2);
+    tree.set_pointer_device_seat(dev1, SeatId::PRIMARY);
+    tree.set_pointer_device_seat(dev2, seat2);
+    let dispatch_dev = |tree: &mut UiTree, dev, event| {
+        let _ = tree.dispatch_with_pointer_options(
+            root,
+            event,
+            Default::default(),
+            PointerDispatchOptions {
+                device: Some(dev),
+                ..Default::default()
+            },
+        );
+    };
+
+    // 1. Device 1 presses A and transfers capture preserving visual press to B.
+    dispatch_dev(
+        &mut tree,
+        dev1,
+        PointerPhase::Down(button).at(id, [10.0, 10.0]),
+    );
+    assert!(
+        tree.capture_pointer(
+            CaptureRequest::controller_pointer(PointerCapture {
+                id,
+                target: a,
+                button,
+                pointer_lock: false,
+                cancel_on_escape: false,
+            })
+            .with_device(dev1)
+            .with_pressed(true)
+        )
+    );
+    assert!(tree.transfer_pointer_capture_preserving_press_for_device(dev1, id, b));
+    assert!(tree.pseudo_state(a).contains(PseudoState::ACTIVE));
+    assert_eq!(
+        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        Some(b)
+    );
+
+    // 2. Device 2 (Seat 2) also presses A simultaneously.
+    dispatch_dev(
+        &mut tree,
+        dev2,
+        PointerPhase::Down(button).at(id, [12.0, 12.0]),
+    );
+    assert!(tree.pseudo_state(a).contains(PseudoState::ACTIVE));
+
+    // Clearing Seat 1's visual press removes only Seat 1's contribution; Seat 2 still keeps A active,
+    // while Seat 1's capture on B stays alive.
+    tree.clear_pointer_visual_press_for_device(dev1, id);
+    assert!(
+        tree.pseudo_state(a).contains(PseudoState::ACTIVE),
+        "Seat 2's active press on A must stay intact when Seat 1's visual press is cleared"
+    );
+    assert_eq!(
+        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        Some(b)
+    );
+
+    // Releasing Seat 2 now clears A because Seat 1's visual press was cleared.
+    dispatch_dev(
+        &mut tree,
+        dev2,
+        PointerPhase::Up(button).at(id, [12.0, 12.0]),
+    );
+    assert!(!tree.pseudo_state(a).contains(PseudoState::ACTIVE));
+    dispatch_dev(
+        &mut tree,
+        dev1,
+        PointerPhase::Up(button).at(id, [90.0, 10.0]),
+    );
+
+    // 3. Disabling A after transfer clears A's ACTIVE without cancelling B's capture,
+    // and subsequent motion does not resurrect A's ACTIVE.
+    dispatch_dev(
+        &mut tree,
+        dev1,
+        PointerPhase::Down(button).at(id, [10.0, 10.0]),
+    );
+    assert!(
+        tree.capture_pointer(
+            CaptureRequest::controller_pointer(PointerCapture {
+                id,
+                target: a,
+                button,
+                pointer_lock: false,
+                cancel_on_escape: false,
+            })
+            .with_device(dev1)
+            .with_pressed(true)
+        )
+    );
+    assert!(tree.transfer_pointer_capture_preserving_press_for_device(dev1, id, b));
+    assert!(tree.pseudo_state(a).contains(PseudoState::ACTIVE));
+    tree.set_pseudo_state(a, PseudoState::DISABLED, true);
+    assert!(
+        !tree.pseudo_state(a).contains(PseudoState::ACTIVE),
+        "disabling visual press owner A must clear ACTIVE immediately"
+    );
+    assert_eq!(
+        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        Some(b),
+        "disabling visual press owner A must leave live capture on B intact"
+    );
+    tree.set_pseudo_state(a, PseudoState::DISABLED, false);
+    dispatch_dev(
+        &mut tree,
+        dev1,
+        PointerPhase::Move([2.0, 0.0]).at(id, [92.0, 10.0]),
+    );
+    assert!(
+        !tree.pseudo_state(a).contains(PseudoState::ACTIVE),
+        "re-enabling A later must not resurrect pruned visual press"
+    );
+    dispatch_dev(
+        &mut tree,
+        dev1,
+        PointerPhase::Up(button).at(id, [92.0, 10.0]),
+    );
+
+    // 4. Recycling occupant A (advancing its epoch) clears visual press so the new occupant cannot inherit ACTIVE.
+    dispatch_dev(
+        &mut tree,
+        dev1,
+        PointerPhase::Down(button).at(id, [10.0, 10.0]),
+    );
+    assert!(
+        tree.capture_pointer(
+            CaptureRequest::controller_pointer(PointerCapture {
+                id,
+                target: a,
+                button,
+                pointer_lock: false,
+                cancel_on_escape: false,
+            })
+            .with_device(dev1)
+            .with_pressed(true)
+        )
+    );
+    assert!(tree.transfer_pointer_capture_preserving_press_for_device(dev1, id, b));
+    assert!(tree.pseudo_state(a).contains(PseudoState::ACTIVE));
+    let old_epoch = tree.occupant_epoch(a).unwrap();
+    let new_epoch = tree.retire_occupant(a).unwrap();
+    assert_ne!(old_epoch, new_epoch);
+    assert!(
+        !tree.pseudo_state(a).contains(PseudoState::ACTIVE),
+        "recycled occupant on A must not inherit previous occupant's visual press"
+    );
+    dispatch_dev(
+        &mut tree,
+        dev1,
+        PointerPhase::Move([1.0, 0.0]).at(id, [91.0, 10.0]),
+    );
+    assert!(!tree.pseudo_state(a).contains(PseudoState::ACTIVE));
+    assert_eq!(
+        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        Some(b)
+    );
+}
+
+#[test]
+fn transfer_or_reclaim_preserving_press_restores_live_visual_owner_and_drops_dead_owner() {
+    use fret_core::SeatId;
+    use fret_core::input::{InputDeviceId, PointerLease, PointerRoute};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let trigger = child(&mut tree, root, Rect::new(0.0, 0.0, 60.0, 40.0));
+    let panel1 = child(&mut tree, root, Rect::new(0.0, 44.0, 100.0, 60.0));
+    let panel2 = child(&mut tree, root, Rect::new(0.0, 44.0, 100.0, 60.0));
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let down = PointerPhase::Down(button).at(id, [10.0, 10.0]);
+
+    // Case 1: Live visual owner survives synchronous unmount of panel1 and reclaim onto panel2.
+    let _ = tree.dispatch(root, down.clone(), Default::default());
+    let route = PointerRoute::new(root, SeatId::PRIMARY, InputDeviceId::DEFAULT, &down);
+    let mut lease = PointerLease::new_pointer_with_button(&tree, route, trigger, button).unwrap();
+    assert!(lease.claim_pointer_pressed(&mut tree, true));
+    assert!(lease.transfer_or_reclaim_pointer_preserving_press(&mut tree, panel1, true));
+    assert!(tree.pseudo_state(trigger).contains(PseudoState::ACTIVE));
+
+    // Unmount panel1 synchronously while physical press stays held -> creates one-shot Reclaimable token.
+    assert!(tree.remove_subtree(panel1));
+    assert!(tree.pointer_capture(id).is_none());
+    assert!(!tree.pseudo_state(trigger).contains(PseudoState::ACTIVE));
+
+    // Reclaim onto panel2 preserving press -> trigger's ACTIVE must be restored!
+    assert!(lease.transfer_or_reclaim_pointer_preserving_press(&mut tree, panel2, true));
+    assert_eq!(tree.pointer_capture(id).map(|c| c.target), Some(panel2));
+    assert!(
+        tree.pseudo_state(trigger).contains(PseudoState::ACTIVE),
+        "reclaiming with preserve_press must restore ACTIVE on live original visual press owner"
+    );
+    lease.release(&mut tree);
+    let _ = tree.dispatch(
+        root,
+        PointerPhase::Up(button).at(id, [10.0, 10.0]),
+        Default::default(),
+    );
+    assert!(!tree.pseudo_state(trigger).contains(PseudoState::ACTIVE));
+
+    // Case 2: If visual owner was disabled before reclaim, reclaim succeeds on new panel without lighting dead owner.
+    let panel3 = child(&mut tree, root, Rect::new(0.0, 44.0, 100.0, 60.0));
+    let panel4 = child(&mut tree, root, Rect::new(0.0, 44.0, 100.0, 60.0));
+    let _ = tree.dispatch(root, down.clone(), Default::default());
+    let route = PointerRoute::new(root, SeatId::PRIMARY, InputDeviceId::DEFAULT, &down);
+    let mut lease = PointerLease::new_pointer_with_button(&tree, route, trigger, button).unwrap();
+    assert!(lease.claim_pointer_pressed(&mut tree, true));
+    assert!(lease.transfer_or_reclaim_pointer_preserving_press(&mut tree, panel3, true));
+    assert!(tree.remove_subtree(panel3));
+    tree.set_pseudo_state(trigger, PseudoState::DISABLED, true);
+    assert!(lease.transfer_or_reclaim_pointer_preserving_press(&mut tree, panel4, true));
+    assert_eq!(tree.pointer_capture(id).map(|c| c.target), Some(panel4));
+    assert!(
+        !tree.pseudo_state(trigger).contains(PseudoState::ACTIVE),
+        "reclaim must not restore ACTIVE onto a disabled visual press owner"
+    );
+}

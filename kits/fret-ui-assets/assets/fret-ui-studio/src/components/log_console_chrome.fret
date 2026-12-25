@@ -114,7 +114,7 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
             w: 1fr,
             h: $StudioTokens.border.divider_width,
             display: open ? .auto : .none,
-            hit_slop: 3.5dp,
+            hit_slop: 5dp,
             cursor: .row_resize,
             bg: $StudioTokens.border.separator,
             a11y_label: resize_label,

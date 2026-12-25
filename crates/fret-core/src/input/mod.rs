@@ -1746,11 +1746,11 @@ records! {
     #[derive(Clone, Copy)]
     struct Press { point: [f32; 2], owner: NodeId, count: u8, modifiers: Modifiers }
     #[derive(Clone, Copy)]
-    struct Capture { spec: PointerCapture, device: InputDeviceId, sequence: PhysicalSequenceId, seat: SeatStamp, surface: NodeId, press: Option<Press>, touch_scroll: Option<capture::TouchScroll>, mode: CaptureMode, lock_cursor: PointerLockCursor, point: Option<[f32; 2]>, token: Option<TransactionId>, edge_scroll: Option<edge_scroll::ResolvedCaptureEdgeScroll> }
+    struct Capture { spec: PointerCapture, device: InputDeviceId, sequence: PhysicalSequenceId, seat: SeatStamp, surface: NodeId, press: Option<Press>, visual_press: Option<OccupantId>, touch_scroll: Option<capture::TouchScroll>, mode: CaptureMode, lock_cursor: PointerLockCursor, point: Option<[f32; 2]>, token: Option<TransactionId>, edge_scroll: Option<edge_scroll::ResolvedCaptureEdgeScroll> }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum CaptureMode { Pointer, ExplicitPointer, ControllerPointer, BoundEdit, ControllerEdit, GestureEdit(GestureId, ArenaCandidateId) }
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum ButtonState { Held, Suppressed, Reclaimable(TransactionId), AwaitRelease, }
+    enum ButtonState { Held, Suppressed, Reclaimable { token: TransactionId, visual_press: Option<OccupantId> }, AwaitRelease, }
     #[derive(Clone, Copy)]
     struct ButtonPress { key: (PointerId, PointerButton), device: InputDeviceId, sequence: Option<PhysicalSequenceId>, state: ButtonState, surface: Option<NodeId> }
     #[derive(Clone, Copy)]
@@ -2886,7 +2886,7 @@ impl UiTree {
     ) -> InputResponse {
         // A dismissed owner can hand off its press only before the next routed input.
         for press in &mut self.input.buttons {
-            if matches!(press.state, ButtonState::Reclaimable(_)) {
+            if matches!(press.state, ButtonState::Reclaimable { .. }) {
                 press.state = ButtonState::Suppressed;
             }
         }

@@ -10,6 +10,13 @@ use super::{
 
 type PointerContact = (InputDeviceId, PointerId);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferPressMode {
+    Clear,
+    PreservePrevious,
+    RedirectToTarget,
+}
+
 /// Input routing evidence used by the lease after Core dispatch.
 #[derive(Debug, Clone, Copy)]
 pub struct PointerRoute<'a> {
@@ -497,6 +504,22 @@ impl PointerLease {
         self.claim_with_options(tree, candidate, false, true, PointerLockCursor::Visible)
     }
 
+    /// Claims edit capture while preserving `PseudoState::ACTIVE` (`.pressed`) on the owner node.
+    pub fn claim_pressed(
+        &mut self,
+        tree: &mut UiTree,
+        candidate: Option<ArenaCandidateId>,
+    ) -> bool {
+        self.claim_with_options_inner(
+            tree,
+            candidate,
+            false,
+            true,
+            PointerLockCursor::Visible,
+            true,
+        )
+    }
+
     /// Claims edit capture with explicit lock, cursor, and cancellation options.
     pub fn claim_with_options(
         &mut self,
@@ -505,6 +528,44 @@ impl PointerLease {
         pointer_lock: bool,
         cancel_on_escape: bool,
         cursor: PointerLockCursor,
+    ) -> bool {
+        self.claim_with_options_inner(
+            tree,
+            candidate,
+            pointer_lock,
+            cancel_on_escape,
+            cursor,
+            false,
+        )
+    }
+
+    /// Claims edit capture with explicit options while preserving `.pressed` on the owner node.
+    pub fn claim_with_options_pressed(
+        &mut self,
+        tree: &mut UiTree,
+        candidate: Option<ArenaCandidateId>,
+        pointer_lock: bool,
+        cancel_on_escape: bool,
+        cursor: PointerLockCursor,
+    ) -> bool {
+        self.claim_with_options_inner(
+            tree,
+            candidate,
+            pointer_lock,
+            cancel_on_escape,
+            cursor,
+            true,
+        )
+    }
+
+    fn claim_with_options_inner(
+        &mut self,
+        tree: &mut UiTree,
+        candidate: Option<ArenaCandidateId>,
+        pointer_lock: bool,
+        cancel_on_escape: bool,
+        cursor: PointerLockCursor,
+        pressed: bool,
     ) -> bool {
         let spec = PointerCapture {
             id: self.pointer(),
@@ -521,7 +582,9 @@ impl PointerLease {
         } else {
             CaptureRequest::controller_edit(spec)
         };
-        if !self.is_live(tree) || !self.claim_capture(tree, request.with_lock_cursor(cursor)) {
+        if !self.is_live(tree)
+            || !self.claim_capture(tree, request.with_lock_cursor(cursor).with_pressed(pressed))
+        {
             return false;
         }
         if candidate.is_none() {
@@ -532,6 +595,20 @@ impl PointerLease {
 
     /// Acquires a standard non-edit pointer capture (e.g. menu bar / trigger press).
     pub fn claim_pointer(&mut self, tree: &mut UiTree, cancel_on_escape: bool) -> bool {
+        self.claim_pointer_inner(tree, cancel_on_escape, false)
+    }
+
+    /// Acquires a non-edit pointer capture while preserving `.pressed` on the owner node.
+    pub fn claim_pointer_pressed(&mut self, tree: &mut UiTree, cancel_on_escape: bool) -> bool {
+        self.claim_pointer_inner(tree, cancel_on_escape, true)
+    }
+
+    fn claim_pointer_inner(
+        &mut self,
+        tree: &mut UiTree,
+        cancel_on_escape: bool,
+        pressed: bool,
+    ) -> bool {
         let spec = PointerCapture {
             id: self.pointer(),
             target: self.owner.node,
@@ -540,7 +617,10 @@ impl PointerLease {
             cancel_on_escape,
         };
         self.is_pointer_live(tree)
-            && self.claim_capture(tree, CaptureRequest::controller_pointer(spec))
+            && self.claim_capture(
+                tree,
+                CaptureRequest::controller_pointer(spec).with_pressed(pressed),
+            )
     }
 
     fn claim_capture(&mut self, tree: &mut UiTree, request: CaptureRequest) -> bool {
@@ -570,14 +650,54 @@ impl PointerLease {
 
     /// Transfers this lease's claimed capture to a new owner and adopts its rotated token.
     pub fn transfer_capture(&mut self, tree: &mut UiTree, target: NodeId) -> bool {
+        self.transfer_capture_inner(tree, target, TransferPressMode::Clear)
+    }
+
+    /// Transfers this lease's claimed capture to a new owner while retaining visual `.pressed`
+    /// state on the originating node until cleared or released.
+    pub fn transfer_capture_preserving_press(&mut self, tree: &mut UiTree, target: NodeId) -> bool {
+        self.transfer_capture_inner(tree, target, TransferPressMode::PreservePrevious)
+    }
+
+    /// Transfers this lease's claimed capture to a new owner and redirects visual `.pressed`
+    /// state to the new owner (e.g. multi-thumb Slider ownership swap).
+    pub fn transfer_capture_pressed(&mut self, tree: &mut UiTree, target: NodeId) -> bool {
+        self.transfer_capture_inner(tree, target, TransferPressMode::RedirectToTarget)
+    }
+
+    /// Clears visual `.pressed` feedback retained by this lease's capture.
+    pub fn clear_visual_press(self, tree: &mut UiTree) {
+        if self.capture_token.is_some() && self.has_capture(tree) {
+            tree.clear_pointer_visual_press_for_device(self.device(), self.pointer());
+        }
+    }
+
+    fn transfer_capture_inner(
+        &mut self,
+        tree: &mut UiTree,
+        target: NodeId,
+        press_mode: TransferPressMode,
+    ) -> bool {
         let Some(mut next) = self.for_owner(tree, target) else {
             return false;
         };
-        if !next.is_pointer_live(tree)
-            || self.capture_token.is_none()
-            || !self.has_capture(tree)
-            || !tree.transfer_pointer_capture_for_device(self.device(), self.pointer(), target)
-        {
+        if !next.is_pointer_live(tree) || self.capture_token.is_none() || !self.has_capture(tree) {
+            return false;
+        }
+        let transferred = match press_mode {
+            TransferPressMode::Clear => {
+                tree.transfer_pointer_capture_for_device(self.device(), self.pointer(), target)
+            }
+            TransferPressMode::PreservePrevious => tree
+                .transfer_pointer_capture_preserving_press_for_device(
+                    self.device(),
+                    self.pointer(),
+                    target,
+                ),
+            TransferPressMode::RedirectToTarget => tree
+                .transfer_pointer_capture_pressed_for_device(self.device(), self.pointer(), target),
+        };
+        if !transferred {
             return false;
         }
         next.capture_token =
@@ -594,8 +714,34 @@ impl PointerLease {
         target: NodeId,
         cancel_on_escape: bool,
     ) -> bool {
+        self.transfer_or_reclaim_pointer_inner(tree, target, cancel_on_escape, false)
+    }
+
+    /// Transfers this lease's claimed capture to `target` while retaining visual `.pressed`
+    /// state on the originating node until cleared or released.
+    pub fn transfer_or_reclaim_pointer_preserving_press(
+        &mut self,
+        tree: &mut UiTree,
+        target: NodeId,
+        cancel_on_escape: bool,
+    ) -> bool {
+        self.transfer_or_reclaim_pointer_inner(tree, target, cancel_on_escape, true)
+    }
+
+    fn transfer_or_reclaim_pointer_inner(
+        &mut self,
+        tree: &mut UiTree,
+        target: NodeId,
+        cancel_on_escape: bool,
+        preserve_press: bool,
+    ) -> bool {
         if self.has_capture(tree) {
-            return self.transfer_capture(tree, target);
+            let mode = if preserve_press {
+                TransferPressMode::PreservePrevious
+            } else {
+                TransferPressMode::Clear
+            };
+            return self.transfer_capture_inner(tree, target, mode);
         }
         let (Some(token), Some(press_sequence)) = (self.capture_token, self.press_sequence) else {
             return false;
@@ -613,8 +759,14 @@ impl PointerLease {
             pointer_lock: false,
             cancel_on_escape,
         };
-        next.capture_token =
-            tree.reclaim_pointer_capture(self.surface, self.device(), spec, token, press_sequence);
+        next.capture_token = tree.reclaim_pointer_capture(
+            self.surface,
+            self.device(),
+            spec,
+            token,
+            press_sequence,
+            preserve_press,
+        );
         if next.capture_token.is_none() {
             return false;
         }

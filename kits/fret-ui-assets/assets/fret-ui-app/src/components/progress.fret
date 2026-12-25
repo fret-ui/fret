@@ -134,7 +134,7 @@ export component Spinner(
         role: .status,
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
-        icon($Icons.refresh, w: size, h: size, color: color, a11y: .decorative) {
+        icon($Icons.refresh, w: size, h: size, color: color, hit: .none, a11y: .decorative) {
             when !.reduced_motion && !.high_contrast {
                 @animation(
                     frames: spin_icon,

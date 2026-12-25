@@ -141,6 +141,7 @@ export component CarouselPrevious(
                 vertical ? $Icons.chevron_up : $Icons.chevron_left,
                 size: 16dp,
                 mirror_rtl: !vertical,
+                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -160,6 +161,7 @@ export component CarouselNext(
                 vertical ? $Icons.chevron_down : $Icons.chevron_right,
                 size: 16dp,
                 mirror_rtl: !vertical,
+                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -249,11 +251,11 @@ export component CarouselAutoplayToggle(
         when .checked && !.focus_visible { border_color: $AppTokens.accent.selection_mark }
         when autoplay > 0.0 && .checked { a11y_label: start_label }
         slot {
-            icon($Icons.pause, size: 16dp, a11y: .decorative)
+            icon($Icons.pause, size: 16dp, hit: .none, a11y: .decorative)
                 @visual_from(&autoplay_btn, .checked) {
                 when autoplay > 0.0 && .checked { display: .none }
             }
-            icon($Icons.play, size: 16dp, display: .none, a11y: .decorative)
+            icon($Icons.play, size: 16dp, display: .none, hit: .none, a11y: .decorative)
                 @visual_from(&autoplay_btn, .checked) {
                 when autoplay > 0.0 && .checked { display: .auto }
             }
@@ -371,11 +373,11 @@ export component Carousel(
                 }
                 when .checked && !.focus_visible { border_color: $AppTokens.accent.selection_mark }
                 when autoplay > 0.0 && .checked { a11y_label: start_label }
-                icon($Icons.pause, size: 16dp, a11y: .decorative)
+                icon($Icons.pause, size: 16dp, hit: .none, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .none }
                 }
-                icon($Icons.play, size: 16dp, display: .none, a11y: .decorative)
+                icon($Icons.play, size: 16dp, display: .none, hit: .none, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .auto }
                 }
@@ -425,6 +427,7 @@ export component Carousel(
                     vertical ? $Icons.chevron_up : $Icons.chevron_left,
                     size: 16dp,
                     mirror_rtl: !vertical,
+                    hit: .none,
                     a11y: .decorative,
                 )
             }
@@ -445,6 +448,7 @@ export component Carousel(
                     vertical ? $Icons.chevron_down : $Icons.chevron_right,
                     size: 16dp,
                     mirror_rtl: !vertical,
+                    hit: .none,
                     a11y: .decorative,
                 )
             }

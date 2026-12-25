@@ -398,7 +398,7 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
     }
     if loading {
         frame(key: "button_spinner", size: 16dp, anchor: .center, a11y: .decorative, hit: .none) {
-            icon($Icons.refresh, size: 16dp, a11y: .decorative) {
+            icon($Icons.refresh, size: 16dp, hit: .none, a11y: .decorative) {
                 when !.reduced_motion && !.high_contrast {
                     @animation(
                         frames: rotate_loading,

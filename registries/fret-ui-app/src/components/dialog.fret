@@ -149,7 +149,7 @@ export component DialogContent(
                 a11y_label: close_label,
             ) as export part close: Skin<Paint> {
                 on click => emit self::close()
-                icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
+                icon($Icons.close, size: 14dp, hit: .none, a11y: .decorative, anchor: .center)
             }
         }
     }
@@ -501,7 +501,7 @@ component DialogPanel(
                 a11y_label: close_label,
             ) as export part close: Skin<Paint> {
                 on click => emit self::close()
-                icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
+                icon($Icons.close, size: 14dp, hit: .none, a11y: .decorative, anchor: .center)
             }
         }
         scroll_view(w: 100%, h: 1fr, gap: $AppTokens.space.md, axis: .y, overscroll: .contain)

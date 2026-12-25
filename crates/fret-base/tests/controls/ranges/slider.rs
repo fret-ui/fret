@@ -277,11 +277,23 @@ fn slider_swap_holds_capture_at_a_repeated_snapped_boundary() {
     let mut from = ui.center("peg-a");
     let rail = ui.tree.bounds(ui.node("groove")).unwrap();
     assert!(ui.pointer(PointerButton::Primary, from, true));
-    for (fraction, active, expected) in [
-        (0.81, "peg-b", [80.0, 90.0, 100.0]),
-        (0.82, "peg-b", [80.0, 90.0, 100.0]),
-        (0.822, "peg-b", [80.0, 90.0, 100.0]),
-        (0.75, "peg-a", [70.0, 80.0, 100.0]),
+    assert!(
+        ui.tree
+            .pseudo_state(ui.node("peg-a"))
+            .contains(PseudoState::ACTIVE),
+        "initial dragged thumb must have ACTIVE (.pressed)"
+    );
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("peg-b"))
+            .contains(PseudoState::ACTIVE),
+        "unpressed sibling thumb must not have ACTIVE"
+    );
+    for (fraction, active, inactive, expected) in [
+        (0.81, "peg-b", "peg-a", [80.0, 90.0, 100.0]),
+        (0.82, "peg-b", "peg-a", [80.0, 90.0, 100.0]),
+        (0.822, "peg-b", "peg-a", [80.0, 90.0, 100.0]),
+        (0.75, "peg-a", "peg-b", [70.0, 80.0, 100.0]),
     ] {
         let to = [rail.x + 6.0 + (rail.width - 12.0) * fraction, from[1]];
         assert!(ui.motion(from, to));
@@ -290,9 +302,31 @@ fn slider_swap_holds_capture_at_a_repeated_snapped_boundary() {
             ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
             ui.node(active)
         );
+        assert!(
+            ui.tree
+                .pseudo_state(ui.node(active))
+                .contains(PseudoState::ACTIVE),
+            "swapped active thumb {active} must receive ACTIVE (.pressed) on ownership transfer"
+        );
+        assert!(
+            !ui.tree
+                .pseudo_state(ui.node(inactive))
+                .contains(PseudoState::ACTIVE),
+            "previous thumb {inactive} must clear ACTIVE (.pressed) after ownership swap"
+        );
         from = to;
     }
     assert!(ui.pointer(PointerButton::Primary, from, false));
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("peg-a"))
+            .contains(PseudoState::ACTIVE)
+    );
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("peg-b"))
+            .contains(PseudoState::ACTIVE)
+    );
 }
 
 #[test]

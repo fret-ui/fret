@@ -467,7 +467,7 @@ impl BaseRuntime {
                     return false;
                 };
                 let touch = matches!(pointer, PointerId::Touch(_));
-                if !touch && !lease.claim(tree, Some(candidate)) {
+                if !touch && !lease.claim_pressed(tree, Some(candidate)) {
                     lease.cancel_candidate(tree, candidate);
                     return false;
                 }
@@ -645,7 +645,7 @@ impl BaseRuntime {
                 .gesture()
                 .and_then(|gesture| input.tree.gesture_arena().sequence(gesture))
                 .is_none_or(|sequence| sequence.winner.is_some())
-            || !lease.claim(input.tree, None)
+            || !lease.claim_pressed(input.tree, None)
         {
             return false;
         }
@@ -1140,7 +1140,7 @@ impl BaseRuntime {
             PointerLockCursor::Visible
         };
         if join.is_none()
-            && !scrub.press.lease.claim_with_options(
+            && !scrub.press.lease.claim_with_options_pressed(
                 tree,
                 Some(press.candidate),
                 capture.pointer_lock,

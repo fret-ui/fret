@@ -10,6 +10,7 @@ export theme studio_app_dark for AppTokens {
         base = $StudioTokens.surface.frame
         raised = $StudioTokens.surface.panel
         elevated = $StudioTokens.surface.section
+        tab_active = #323238
         overlay = $StudioTokens.surface.overlay
         input = $StudioTokens.surface.input
         hover = $StudioTokens.surface.hover
@@ -46,6 +47,7 @@ export theme studio_app_dark for AppTokens {
     border {
         subtle = $StudioTokens.border.subtle
         default = #929292
+        tab_active = #484852
         strong = #A8A8A8
         focus = $StudioTokens.border.focus
     }
@@ -127,6 +129,7 @@ export theme studio_app_slate_dark for AppTokens extends studio_app_dark {
         base = #1B1B1E
         raised = #212125
         elevated = #27272B
+        tab_active = #33333A
         overlay = #303035
         input = #171719
         hover = #38383D
@@ -146,6 +149,7 @@ export theme studio_app_slate_dark for AppTokens extends studio_app_dark {
     border {
         subtle = #333339
         default = #94949F
+        tab_active = #4A4A54
         strong = #A8A8B4
     }
 }
@@ -155,6 +159,8 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
         base = #F4F4F5
         raised = #FAFAFA
         elevated = #FFFFFF
+        tab_tray = #E4E4E7
+        tab_active = #FFFFFF
         overlay = #FFFFFF
         input = #FFFFFF
         hover = #E4E4E7
@@ -182,6 +188,7 @@ export theme studio_app_light for AppTokens extends studio_app_dark {
     border {
         subtle = #D4D4DB
         default = #666672
+        tab_active = #C8C8D0
         strong = #545460
         focus = #2563EB
     }
@@ -223,6 +230,7 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark @hig
         base = #050506
         raised = #111114
         elevated = #18181D
+        tab_active = $AppTokens.accent.primary
         overlay = #141418
         input = #0A0A0D
         hover = #2A2A2E
@@ -250,6 +258,7 @@ export theme studio_app_high_contrast for AppTokens extends studio_app_dark @hig
     border {
         subtle = #747484
         default = #B4B4C4
+        tab_active = $AppTokens.border.strong
         strong = #DCDCE8
         focus = #FFD43B
     }

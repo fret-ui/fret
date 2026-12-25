@@ -69,6 +69,8 @@ mod registry_goldens;
 mod rendering_primitives;
 #[path = "gpu_goldens/scroll_feedback.rs"]
 mod scroll_feedback;
+#[path = "gpu_goldens/ux_ratchets.rs"]
+mod ux_ratchets;
 #[path = "registries/visual_qa/mod.rs"]
 mod visual_qa;
 #[path = "w2b_kit_goldens/mod.rs"]

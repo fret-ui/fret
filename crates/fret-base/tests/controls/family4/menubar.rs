@@ -147,15 +147,39 @@ fn menubar_press_drag_switch_waits_for_slop_and_selects_in_the_new_panel() {
     });
     ui.pump(0);
     assert!(ui.open("first_panel"));
+    assert!(
+        ui.tree
+            .pseudo_state(ui.node("first_trigger"))
+            .contains(fret_core::PseudoState::ACTIVE),
+        "first MenuBar trigger must stay ACTIVE while pressed before drag slop"
+    );
     ui.dispatch(InputEvent::PointerMove {
         id,
         point: [edit.x + 1.0, y],
         delta: [2.0, 0.0],
     });
     assert!(ui.open("first_panel") && !ui.open("edit_panel"));
+    assert!(
+        ui.tree
+            .pseudo_state(ui.node("first_trigger"))
+            .contains(fret_core::PseudoState::ACTIVE),
+        "sub-slop jitter must preserve first MenuBar trigger ACTIVE"
+    );
     ui.hover("edit_trigger");
     ui.pump(0);
     assert!(ui.open("edit_panel") && !ui.open("first_panel"));
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("first_trigger"))
+            .contains(fret_core::PseudoState::ACTIVE),
+        "crossing drag slop into another top-level menu must clear first trigger ACTIVE"
+    );
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("edit_trigger"))
+            .contains(fret_core::PseudoState::ACTIVE),
+        "drag-switched target MenuBar trigger must not latch ACTIVE while dragging"
+    );
     assert_eq!(
         ui.tree.pointer_capture(id).unwrap().target,
         ui.node("edit_panel")
@@ -172,6 +196,16 @@ fn menubar_press_drag_switch_waits_for_slop_and_selects_in_the_new_panel() {
     });
     assert_eq!(ui.value("two"), &UiValue::Bool(true));
     assert!(ui.open("edit_panel"));
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("first_trigger"))
+            .contains(fret_core::PseudoState::ACTIVE)
+    );
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("edit_trigger"))
+            .contains(fret_core::PseudoState::ACTIVE)
+    );
 }
 
 #[test]

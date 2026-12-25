@@ -63,11 +63,19 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
                 }
             }
             if value == true {
-                icon($Icons.check, size: $StudioTokens.control.icon_size, a11y: .decorative)
-                    as part glyph
+                icon(
+                    $Icons.check,
+                    size: $StudioTokens.control.icon_size,
+                    hit: .none,
+                    a11y: .decorative,
+                ) as part glyph
             } else if value == null {
-                icon($Icons.minus, size: $StudioTokens.control.icon_size, a11y: .decorative)
-                    as part glyph
+                icon(
+                    $Icons.minus,
+                    size: $StudioTokens.control.icon_size,
+                    hit: .none,
+                    a11y: .decorative,
+                ) as part glyph
             }
         }
     }
@@ -112,7 +120,12 @@ component InspectorChoiceField(
             ) as part value_label {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            icon($Icons.chevron_down, size: $StudioTokens.control.icon_size, a11y: .decorative)
+            icon(
+                $Icons.chevron_down,
+                size: $StudioTokens.control.icon_size,
+                hit: .none,
+                a11y: .decorative,
+            )
         }
         scroll_view(
             w: clamp(0dp, max(176dp, pct(100.0)), 100vw),

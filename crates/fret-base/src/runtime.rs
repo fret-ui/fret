@@ -2847,6 +2847,7 @@ impl BaseRuntime {
         sortable::Sortable::advance_active(self, tree, elapsed, reduced_motion);
         self.sync_layer_accessibility_preferences(tree, Some(store));
         self.reconcile_number_step_holds(tree);
+        self.reconcile_exiting_collections(tree);
         self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);
         let mut active = std::mem::take(&mut self.timed_work);

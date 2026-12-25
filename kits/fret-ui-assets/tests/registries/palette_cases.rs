@@ -951,10 +951,21 @@ export component Fixture() {{
             } else {
                 let pill = ui.tree.find_by_key(node, selection).unwrap();
                 assert!(ui.tree.is_painted(pill));
+                let pill_style = ui.tree.style(pill).unwrap();
                 assert_eq!(
-                    ui.tree.style(pill).unwrap().background,
-                    palette("$surface.raised"),
+                    pill_style.background,
+                    palette("$surface.tab-active"),
                     "{theme_expr}/{name}"
+                );
+                assert_eq!(
+                    pill_style.border_color,
+                    palette("$border.tab-active"),
+                    "{theme_expr}/{name}"
+                );
+                let luma = |c: fret_render::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                assert!(
+                    luma(pill_style.background) > luma(palette("$surface.tab-tray")),
+                    "{theme_expr}/{name}: selected pill must be brighter than tray"
                 );
                 assert_eq!(
                     style.text_color,

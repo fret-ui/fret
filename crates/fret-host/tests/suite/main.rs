@@ -60,6 +60,8 @@ mod remote_selection;
 mod send_sync;
 mod serialization;
 #[cfg(not(target_arch = "wasm32"))]
+mod single_turn_redraw;
+#[cfg(not(target_arch = "wasm32"))]
 mod taffy_017_visual;
 #[cfg(not(target_arch = "wasm32"))]
 mod transfer_drags;

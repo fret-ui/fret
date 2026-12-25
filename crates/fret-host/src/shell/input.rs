@@ -326,6 +326,8 @@ impl HostedSurface {
         app: &mut impl HostApp,
     ) -> Result<(), HostError> {
         use InputEvent::*;
+        app.prepare_surface(surface, self);
+        input.root = self.root;
         if matches!(
             event,
             PointerDown { .. }

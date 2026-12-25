@@ -2,6 +2,7 @@
 
 mod accessibility;
 pub(super) mod guards;
+mod ratchets;
 mod states;
 pub(super) use states::{check_composition, referenced_skins};
 
@@ -1471,6 +1472,8 @@ impl Lints<'_, '_> {
             &skins::Bindings::default(),
             0,
         );
+        self.border_start_text_clearance(node, &inline);
+        self.resize_handle_discoverability(node, &inline);
         self.dashed_borders(&inline);
         let icon = tag
             .as_deref()

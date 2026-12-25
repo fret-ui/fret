@@ -798,7 +798,7 @@ component TagEditor(
                     ) {
                     if remote {
                         row(
-                            w: clamp(0dp, .fit, 100%),
+                            w: 100%,
                             skin: TagBorder,
                             pad_start: 6dp,
                             gap: $AppTokens.space.xs,
@@ -843,6 +843,7 @@ component TagEditor(
                                     size: 12dp,
                                     anchor: .center,
                                     color: $AppTokens.text.secondary,
+                                    hit: .none,
                                     a11y: .decorative,
                                 ) @visual_from(&remove_remote, .disabled) {
                                     when .disabled {
@@ -856,6 +857,7 @@ component TagEditor(
                                     size: 12dp,
                                     anchor: .center,
                                     color: $AppTokens.text.disabled,
+                                    hit: .none,
                                     a11y: .decorative,
                                 ) @visual_from(&remove_remote, .disabled) {
                                     when !.disabled { display: .none }
@@ -865,7 +867,7 @@ component TagEditor(
                     } else {
                         if let label = &host.selected_labels?.[index] {
                             row(
-                                w: clamp(0dp, .fit, 100%),
+                                w: 100%,
                                 skin: TagBorder,
                                 pad_start: 6dp,
                                 gap: $AppTokens.space.xs,

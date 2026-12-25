@@ -765,7 +765,7 @@ impl MountedTable {
                 && (0.0..=0.5).contains(&(tree.input_time() - click.at))
                 && pointer_distance(click.point, point) <= slop
         });
-        if !lease.claim(tree, None) {
+        if !lease.claim_pressed(tree, None) {
             return false;
         }
         let resize = Resize {

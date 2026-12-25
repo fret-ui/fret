@@ -82,8 +82,12 @@ component ToolCaption(
             a11y: .decorative,
         )
     } else if let icon = item.icon {
-        icon(icon, size: compact ? 16dp : $StudioTokens.control.icon_size, a11y: .decorative)
-            as part glyph: Skin<Paint>
+        icon(
+            icon,
+            size: compact ? 16dp : $StudioTokens.control.icon_size,
+            hit: .none,
+            a11y: .decorative,
+        ) as part glyph: Skin<Paint>
     }
     if !compact || (item.icon == null && icon_name == null) {
         text(
@@ -489,6 +493,7 @@ component ToolOverflow(
                 size: 20dp,
                 stroke_width: 3dp,
                 color: $StudioTokens.text.primary,
+                hit: .none,
                 a11y: .decorative,
             ) {
                 when .disabled { color: $StudioTokens.text.disabled }

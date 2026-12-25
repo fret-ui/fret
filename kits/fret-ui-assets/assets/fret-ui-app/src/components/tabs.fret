@@ -51,18 +51,23 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         color: $AppTokens.text.primary
     }
     when variant == .Segmented {
-        when .hover && !.disabled && !.selected && !.pressed { bg: $AppTokens.surface.hover }
+        when .hover && !.disabled && !.selected && !.pressed {
+            bg: mix_color($AppTokens.surface.tab_tray, $AppTokens.surface.pressed, 0.45)
+            when .high_contrast { bg: $AppTokens.surface.hover }
+        }
         when .active && !.disabled && !.selected && !.pressed {
             border_color: $AppTokens.accent.selection_mark
         }
         when .selected && !.pressed {
-            when .disabled || .reduced_motion {
+            when .disabled {
                 bg: $AppTokens.surface.raised
                 border_color: $AppTokens.border.default
             }
             when !.disabled {
                 when !.reduced_motion && !.high_contrast { z_index: -1 }
                 when .reduced_motion {
+                    bg: $AppTokens.surface.tab_active
+                    border_color: $AppTokens.border.tab_active
                     box_shadow: [
                         { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
                         {
@@ -114,8 +119,8 @@ skin TabSelectionSkin {
     when .selected && !.disabled {
         display: .auto
         when !.pressed && !.reduced_motion && !.high_contrast {
-            bg: $AppTokens.surface.raised
-            border_color: $AppTokens.border.default
+            bg: $AppTokens.surface.tab_active
+            border_color: $AppTokens.border.tab_active
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
                 { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
@@ -196,7 +201,7 @@ export component Tabs(
                 axis: vertical ? .y : .x,
                 scroll_bounce: scroll_bounce,
                 pad: underline ? 0dp : $AppDensityTokens.control.tray_pad,
-                bg: underline ? #00000000 : $AppTokens.surface.elevated,
+                bg: underline ? #00000000 : $AppTokens.surface.tab_tray,
                 border: {
                     width: underline || !contrast ? 0px : 1px,
                     color: contrast ? $AppTokens.border.subtle : #00000000,
@@ -321,6 +326,7 @@ export component Tabs(
                                                     key: "close_icon",
                                                     size: 12dp,
                                                     anchor: .center,
+                                                    hit: .none,
                                                     a11y: .decorative,
                                                 )
                                                     @visual_from(
@@ -498,7 +504,7 @@ export component TabsList(
         ) : underline ? 100% : clamp(0dp, .fit, 100%),
         h: .fit,
         pad: underline ? 0dp : $AppDensityTokens.control.tray_pad,
-        bg: underline ? #00000000 : $AppTokens.surface.elevated,
+        bg: underline ? #00000000 : $AppTokens.surface.tab_tray,
         border: {
             width: underline || !contrast ? 0px : 1px,
             color: contrast ? $AppTokens.border.subtle : #00000000,
@@ -679,8 +685,14 @@ export component TabsClose<K>(
             color: $AppTokens.text.primary
         }
         slot {
-            icon($Icons.close, key: "close_icon", size: 12dp, anchor: .center, a11y: .decorative)
-                @visual_from(&close_button, .hover, .pressed, .disabled) {
+            icon(
+                $Icons.close,
+                key: "close_icon",
+                size: 12dp,
+                anchor: .center,
+                hit: .none,
+                a11y: .decorative,
+            ) @visual_from(&close_button, .hover, .pressed, .disabled) {
                 when (.hover || .pressed) && !.disabled { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }

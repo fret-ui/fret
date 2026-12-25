@@ -17,6 +17,11 @@ impl Collection {
         &self.filter_query
     }
 
+    /// Whether the popup content is currently running its exit transition.
+    pub fn is_exiting(&self) -> bool {
+        self.exiting
+    }
+
     pub(super) fn editable(&self) -> bool {
         matches!(
             self.kind,

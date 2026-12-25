@@ -200,6 +200,7 @@ impl UiTree {
                     seat: capture.seat,
                     surface: root,
                     press: None,
+                    visual_press: None,
                     touch_scroll: Some(TouchScroll::Active(source)),
                     mode: CaptureMode::Pointer,
                     lock_cursor: capture.lock_cursor,

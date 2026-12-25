@@ -716,7 +716,7 @@ export component Fixture() {{
             mount_registry_fixture("app", "Fixture", source, (460.0, 320.0), DataStore::new());
         ui.pump(Duration::ZERO).unwrap();
         let palette = registry_palette("app", palette_name);
-        let tray_bg = palette("$surface.elevated");
+        let tray_bg = palette("$surface.tab-tray");
 
         let find_role = |ui: &FretTester, role, label| {
             let [node] = Finder::Role(role)
@@ -757,7 +757,7 @@ export component Fixture() {{
                 palette(if high_contrast {
                     "$border.strong"
                 } else {
-                    "$border.default"
+                    "$border.tab-active"
                 }),
                 "{theme_name}/{name}"
             );
@@ -791,8 +791,15 @@ export component Fixture() {{
             } else {
                 assert_eq!(
                     sel_style.background,
-                    palette("$surface.raised"),
+                    palette("$surface.tab-active"),
                     "{theme_name}/{name}"
+                );
+                let luma = |c: fret_render::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                assert!(
+                    luma(sel_bg) > luma(tray_bg),
+                    "{theme_name}/{name}: selected pill must be brighter than tray (sel={:?}, tray={:?})",
+                    sel_bg,
+                    tray_bg
                 );
                 assert_eq!(
                     sel_text_style.text_color,
@@ -1137,4 +1144,390 @@ export component Fixture() {
         ui.tree.bounds(menu_item).unwrap().height > 32.0,
         "2x text zoom must expand Menu item height"
     );
+}
+
+#[test]
+fn select_and_compound_radio_preserve_invalid_checked_and_disabled_borders_on_hover_and_press() {
+    use crate::palette::registry_palette;
+    use fret_core::{PointerButton, PointerId, input::PointerPhase};
+
+    for (theme_name, palette_name, high_contrast) in [
+        ("light", "light", false),
+        ("dark", "dark", false),
+        ("high_contrast", "high-contrast", true),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{
+    AppTokens,
+    RadioGroup,
+    RadioGroupItem,
+    RadioGroupRoot,
+    Select,
+    {theme_name},
+}} from "@fret_ui/app"
+
+export component Fixture() {{
+    state quality: RowKey? = 1u64
+    state legacy_choice: RowKey? = 1u64
+    state compound_choice: RowKey? = 1u64
+    state compound_valid_choice: RowKey? = 1u64
+
+    col(w: 100%, pad: 12dp, gap: 10dp, bg: $AppTokens.surface.base) @theme(apply: {theme_name}) {{
+        Select(
+            key: "invalid_select",
+            label: "Quality",
+            value <=> quality,
+            error: "Required",
+            options: [
+                {{ id: 1u64, label: "Draft" }},
+                {{ id: 2u64, label: "High" }},
+            ],
+            w: 200dp,
+        )
+        RadioGroup(
+            key: "legacy_invalid_rg",
+            label: "Legacy invalid",
+            selected <=> legacy_choice,
+            aria_invalid: true,
+            items: [
+                {{ id: 1u64, label: "Legacy Checked" }},
+                {{ id: 2u64, label: "Legacy Unchecked" }},
+                {{ id: 3u64, label: "Legacy Disabled", disabled: true }},
+            ],
+        )
+        RadioGroupRoot(
+            key: "compound_invalid_rg",
+            label: "Compound invalid",
+            selected <=> compound_choice,
+            aria_invalid: true,
+        ) {{
+            RadioGroupItem(value: 1u64, label: "Compound Checked")
+            RadioGroupItem(value: 2u64, label: "Compound Unchecked")
+            RadioGroupItem(value: 3u64, label: "Compound Disabled", disabled: true)
+        }}
+        RadioGroupRoot(
+            key: "compound_valid_rg",
+            label: "Compound valid",
+            selected <=> compound_valid_choice,
+        ) {{
+            RadioGroupItem(value: 1u64, label: "Valid Checked")
+            RadioGroupItem(value: 2u64, label: "Valid Unchecked")
+        }}
+    }}
+}}
+"#
+        );
+        let mut ui =
+            mount_registry_fixture("app", "Fixture", source, (420.0, 720.0), DataStore::new());
+        if high_contrast {
+            let mut env = fret_data::SurfaceEnvironment::new(ui.viewport(), 1.0, 1.0);
+            env.high_contrast = true;
+            ui.set_environment(env);
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        let palette = registry_palette("app", palette_name);
+        let danger = palette("$status.danger");
+        let disabled_border = palette("$text.disabled");
+        let hover_bg = palette("$surface.hover");
+        let pressed_bg = palette("$surface.pressed");
+
+        let center_of = |ui: &FretTester, node| {
+            let b = ui.tree.visual_bounds(node).unwrap();
+            [b.x + b.width * 0.5, b.y + b.height * 0.5]
+        };
+
+        // 1. Legacy & Compound invalid RadioGroup items: checked/unchecked keep danger border
+        //    through hover & press while painting hover/pressed bg; disabled keeps disabled border.
+        for (label, expected_border, interactive) in [
+            ("Legacy Checked", danger, true),
+            ("Legacy Unchecked", danger, true),
+            ("Legacy Disabled", disabled_border, false),
+            ("Compound Checked", danger, true),
+            ("Compound Unchecked", danger, true),
+            ("Compound Disabled", disabled_border, false),
+        ] {
+            let [option] = Finder::Role(SemanticsRole::RadioButton)
+                .and(Finder::Label(label))
+                .find(&ui.snapshot())
+                .try_into()
+                .unwrap();
+            let ind = ui.tree.find_by_key(option, "radio_indicator").unwrap();
+            assert_eq!(
+                ui.tree.style(ind).unwrap().border_color,
+                expected_border,
+                "{theme_name}/{label}: resting border"
+            );
+            if interactive {
+                let p = center_of(&ui, option);
+                ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, p));
+                ui.pump(Duration::from_millis(150)).unwrap();
+                assert!(
+                    ui.tree.pseudo_state(option).contains(PseudoState::HOVERED),
+                    "{theme_name}/{label}: expected option HOVERED"
+                );
+                let s_hov = ui.tree.style(ind).unwrap();
+                assert_eq!(
+                    s_hov.border_color, expected_border,
+                    "{theme_name}/{label}: hover border"
+                );
+                assert_eq!(s_hov.background, hover_bg, "{theme_name}/{label}: hover bg");
+                ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, p));
+                ui.pump(Duration::ZERO).unwrap();
+                let s_pr = ui.tree.style(ind).unwrap();
+                assert_eq!(
+                    s_pr.border_color, expected_border,
+                    "{theme_name}/{label}: pressed border"
+                );
+                assert_eq!(
+                    s_pr.background, pressed_bg,
+                    "{theme_name}/{label}: pressed bg"
+                );
+                ui.dispatch(
+                    PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [-1.0, -1.0]),
+                );
+                ui.pump(Duration::from_millis(150)).unwrap();
+            }
+        }
+
+        // 2. Valid checked Compound RadioGroupItem preserves checked border priority on hover/press & HC.
+        let [valid_checked] = Finder::Role(SemanticsRole::RadioButton)
+            .and(Finder::Label("Valid Checked"))
+            .find(&ui.snapshot())
+            .try_into()
+            .unwrap();
+        let ind = ui
+            .tree
+            .find_by_key(valid_checked, "radio_indicator")
+            .unwrap();
+        let p = center_of(&ui, valid_checked);
+        ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, p));
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(150)).unwrap();
+        assert_eq!(
+            ui.tree.style(ind).unwrap().border_color,
+            palette("$accent.selection-hover"),
+            "{theme_name}: valid checked compound radio hover border"
+        );
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, p));
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(
+            ui.tree.style(ind).unwrap().border_color,
+            palette("$accent.selection-active"),
+            "{theme_name}: valid checked compound radio pressed border"
+        );
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [-1.0, -1.0]));
+        ui.pump(Duration::from_millis(150)).unwrap();
+
+        // 3. Invalid Select: hover & press keep danger border while updating bg.
+        let [select_trigger] = Finder::Role(SemanticsRole::ComboBox)
+            .and(Finder::Label("Quality"))
+            .find(&ui.snapshot())
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            ui.tree.style(select_trigger).unwrap().border_color,
+            danger,
+            "{theme_name}: invalid Select resting border"
+        );
+        let pt = center_of(&ui, select_trigger);
+        ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, pt));
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(150)).unwrap();
+        let hov = ui.tree.style(select_trigger).unwrap();
+        assert_eq!(
+            hov.border_color, danger,
+            "{theme_name}: invalid Select hover border"
+        );
+        assert_eq!(
+            hov.background, hover_bg,
+            "{theme_name}: invalid Select hover bg"
+        );
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, pt));
+        ui.pump(Duration::ZERO).unwrap();
+        let pr = ui.tree.style(select_trigger).unwrap();
+        assert_eq!(
+            pr.border_color, danger,
+            "{theme_name}: invalid Select pressed border"
+        );
+        assert_eq!(
+            pr.background, pressed_bg,
+            "{theme_name}: invalid Select pressed bg"
+        );
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, [-1.0, -1.0]));
+        ui.pump(Duration::from_millis(150)).unwrap();
+    }
+}
+
+#[test]
+fn studio_bridge_and_legacy_custom_dark_themes_preserve_tab_active_contrast_and_polarity() {
+    use crate::craft_harness::{color_contrast, composite_over};
+
+    let luma = |c: fret_render::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+
+    // 1. Studio bridge themes (`studio_app_light`, `studio_app_dark`, `studio_app_slate_dark`):
+    //    active pill must be brighter than tray AND maintain >= 4.5:1 text contrast.
+    for bridge_theme in [
+        "studio_app_light",
+        "studio_app_dark",
+        "studio_app_slate_dark",
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, SegmentedControl, Tabs }} from "@fret_ui/app"
+import {{ {bridge_theme} }} from "@fret_ui/studio/themes"
+
+export component Fixture() {{
+    state tab: RowKey? = 1u64
+    state seg: RowKey? = 1u64
+    col(w: 100%, pad: 12dp, gap: 12dp, bg: $AppTokens.surface.base) @theme(apply: {bridge_theme}) {{
+        frame(key: "tray_probe", size: 1dp, bg: $AppTokens.surface.tab_tray)
+        Tabs(
+            selected <=> tab,
+            items: [
+                {{ id: 1u64, label: "Overview", content: "Body" }},
+                {{ id: 2u64, label: "Settings", content: "More" }},
+            ],
+        )
+        SegmentedControl(
+            selected <=> seg,
+            items: [
+                {{ id: 1u64, label: "Preview" }},
+                {{ id: 2u64, label: "Inspect" }},
+            ],
+        )
+    }}
+}}
+"#
+        );
+        let mut ui = mount_registry_fixture(
+            "studio",
+            "Fixture",
+            source,
+            (440.0, 260.0),
+            DataStore::new(),
+        );
+        ui.pump(Duration::ZERO).unwrap();
+        let tray_bg = ui.tree.style(keyed(&ui, "tray_probe")).unwrap().background;
+        for (role, selected_label, unselected_label, pill_key) in [
+            (SemanticsRole::Tab, "Overview", "Settings", "tab_selection"),
+            (
+                SemanticsRole::RadioButton,
+                "Preview",
+                "Inspect",
+                "segment_selection",
+            ),
+        ] {
+            let [node] = Finder::Role(role)
+                .and(Finder::Label(selected_label))
+                .find(&ui.snapshot())
+                .try_into()
+                .unwrap();
+            let [unsel] = Finder::Role(role)
+                .and(Finder::Label(unselected_label))
+                .find(&ui.snapshot())
+                .try_into()
+                .unwrap();
+            let pill = ui.tree.find_by_key(node, pill_key).unwrap();
+            let sel_bg = composite_over(ui.tree.style(pill).unwrap().background, tray_bg);
+            let fg = ui.tree.style(node).unwrap().text_color;
+            let unsel_fg = ui.tree.style(unsel).unwrap().text_color;
+            assert!(
+                luma(sel_bg) > luma(tray_bg) + 0.008,
+                "{bridge_theme}/{selected_label}: selected pill must be brighter than tray (sel={sel_bg:?}, tray={tray_bg:?})"
+            );
+            assert!(
+                color_contrast(fg, sel_bg) >= 4.5,
+                "{bridge_theme}/{selected_label}: selected text contrast {:.2}:1 < 4.5",
+                color_contrast(fg, sel_bg)
+            );
+            assert!(
+                color_contrast(unsel_fg, tray_bg) >= 4.5,
+                "{bridge_theme}/{unselected_label}: unselected text contrast on tray {:.2}:1 < 4.5 (fg={unsel_fg:?}, tray={tray_bg:?})",
+                color_contrast(unsel_fg, tray_bg)
+            );
+        }
+    }
+
+    // 2. Legacy custom dark theme that overrides ONLY surface.raised/elevated/text.primary
+    //    (without overriding surface.tab_active): must inherit dark surface.raised, NEVER white!
+    let legacy_source = r#"@fret(1)
+import { AppTokens, SegmentedControl, Tabs } from "@fret_ui/app"
+
+theme legacy_dark for AppTokens {
+    surface {
+        base = #101014
+        raised = #26262E
+        elevated = #1A1A20
+    }
+    text {
+        primary = #F4F4F8
+        secondary = #B8B8C4
+    }
+    border {
+        default = #3A3A46
+    }
+}
+
+export component Fixture() {
+    state tab: RowKey? = 1u64
+    state seg: RowKey? = 1u64
+    col(w: 100%, pad: 12dp, gap: 12dp, bg: $AppTokens.surface.base) @theme(apply: legacy_dark) {
+        frame(key: "raised_probe", size: 1dp, bg: $AppTokens.surface.raised)
+        frame(key: "tray_probe", size: 1dp, bg: $AppTokens.surface.tab_tray)
+        Tabs(
+            selected <=> tab,
+            items: [
+                { id: 1u64, label: "Overview", content: "Body" },
+                { id: 2u64, label: "Settings", content: "More" },
+            ],
+        )
+        SegmentedControl(
+            selected <=> seg,
+            items: [
+                { id: 1u64, label: "Preview" },
+                { id: 2u64, label: "Inspect" },
+            ],
+        )
+    }
+}
+"#
+    .to_owned();
+    let mut ui = mount_registry_fixture(
+        "app",
+        "Fixture",
+        legacy_source,
+        (440.0, 260.0),
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let expected_raised = ui
+        .tree
+        .style(keyed(&ui, "raised_probe"))
+        .unwrap()
+        .background;
+    let tray_bg = ui.tree.style(keyed(&ui, "tray_probe")).unwrap().background;
+    for (role, label, pill_key) in [
+        (SemanticsRole::Tab, "Overview", "tab_selection"),
+        (SemanticsRole::RadioButton, "Preview", "segment_selection"),
+    ] {
+        let [node] = Finder::Role(role)
+            .and(Finder::Label(label))
+            .find(&ui.snapshot())
+            .try_into()
+            .unwrap();
+        let pill = ui.tree.find_by_key(node, pill_key).unwrap();
+        let sel_bg = ui.tree.style(pill).unwrap().background;
+        let fg = ui.tree.style(node).unwrap().text_color;
+        assert_eq!(
+            sel_bg, expected_raised,
+            "legacy custom dark theme/{label}: tab_active must inherit custom surface.raised, never hardcoded white"
+        );
+        assert!(luma(sel_bg) > luma(tray_bg));
+        assert!(
+            color_contrast(fg, sel_bg) >= 4.5,
+            "legacy custom dark theme/{label}: text contrast {:.2}:1 < 4.5",
+            color_contrast(fg, sel_bg)
+        );
+    }
 }

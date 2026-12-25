@@ -857,11 +857,11 @@ export component Scene() {
         assert!(ui.store.set(active, false.into()));
         ui.pump(Duration::ZERO).unwrap();
         let reversed = positions(&ui);
-        ui.pump(Duration::from_millis(450)).unwrap();
+        ui.pump(Duration::from_millis(550)).unwrap();
         assert_eq!(positions(&ui), before);
         assert!(ui.store.set(active, true.into()));
         ui.pump(Duration::ZERO).unwrap();
-        ui.pump(Duration::from_millis(450)).unwrap();
+        ui.pump(Duration::from_millis(550)).unwrap();
         let end = positions(&ui);
         assert!(
             (end[0] - before[0] - 14.).abs() < 0.1,
@@ -1058,6 +1058,7 @@ export component Scene() {
         )
         DataTable(show_header: false, columns: [{ id: 1u64, label: "Resizable" }])
         frame(key: "selected_fill", size: 1dp, bg: $AppTokens.accent.selection_subtle)
+        frame(key: "rest_handle_fill", size: 1dp, bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.55))
         frame(key: "handle_fill", size: 1dp, bg: $AppTokens.border.strong)
     }
 }"#.replace("PALETTE", theme);
@@ -1095,13 +1096,21 @@ export component Scene() {
         }
         let divider = keyed(&ui, "data_table_resize");
         let mark = keyed(&ui, "data_table_resize_indicator");
-        assert_eq!(ui.tree.style(mark).unwrap().background.a, 0.);
+        assert_eq!(
+            ui.tree.style(mark).unwrap().background,
+            ui.tree
+                .style(keyed(&ui, "rest_handle_fill"))
+                .unwrap()
+                .background
+        );
+        let rest_pill = required_bounds(&ui, mark);
+        assert!(rest_pill.width > 0. && rest_pill.width <= 1.5 && (rest_pill.height - 18.).abs() < 0.5);
         ui.hover(&Finder::Id(divider), true).unwrap();
         ui.pump(Duration::from_millis(250)).unwrap();
         assert!(ui.tree.pseudo_state(divider).contains(PseudoState::HOVERED));
-        assert!(required_bounds(&ui, divider).width >= 8.);
+        assert!(required_bounds(&ui, divider).width >= 10.);
         let pill = required_bounds(&ui, mark);
-        assert!(pill.width > 0. && pill.width <= 2.5 && (pill.height - 16.).abs() < 0.5);
+        assert!(pill.width >= 1.5 && pill.width <= 2.5 && (pill.height - 18.).abs() < 0.5);
         assert_eq!(ui.tree.style(divider).unwrap().background.a, 0.);
         assert_eq!(
             ui.tree.style(mark).unwrap().background,

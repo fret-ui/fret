@@ -791,3 +791,212 @@ fn header_offsets_release_on_reparent_reload_and_table_removal() {
     }
     assert!(tables.get(viewport).is_none());
 }
+
+#[test]
+fn mounted_table_resize_divider_keeps_density_width_edge_alignment_and_pressed_state() {
+    use fret_core::layout::{Direction, ViewportMetrics};
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for hud_scale in [1.0_f32, 1.5_f32] {
+            let (mut ui, mut tables) = mount(
+                "dark",
+                r#"
+                DataTable(w: 280px, columns: [
+                    { id: 1u64, label: "Left" },
+                    { id: 2u64, label: "Main" },
+                    { id: 3u64, label: "Right" },
+                ])
+                "#,
+            );
+            ui.tree.set_root_language(direction, None);
+            ui.set_viewport(ViewportMetrics::new([300.0, 180.0]));
+            ui.set_environment(
+                fret_data::SurfaceEnvironment::new(ui.viewport(), 1.0, 1.0)
+                    .with_hud_scale(hud_scale),
+            );
+            ui.pump(Duration::ZERO).unwrap();
+
+            let viewport = keyed(&ui, "data_table_viewport");
+            let [left_key, main_key, right_key] = [1, 2, 3].map(column_key);
+            let [left_head, main_head, right_head] = [1, 2, 3].map(|id| heading(&ui, id));
+            let divider_of = |ui: &FretTester, head: NodeId| {
+                ui.tree
+                    .find_by_key(ui.tree.parent(head).unwrap(), "data_table_resize")
+                    .unwrap()
+            };
+            let [left_div, main_div, right_div] =
+                [left_head, main_head, right_head].map(|h| divider_of(&ui, h));
+
+            let table = tables.get_mut(viewport).unwrap();
+            let mut left = ColumnDef::new(left_key.clone(), 64.0);
+            left.pin = ColumnPin::Left;
+            let mut main = ColumnDef::new(main_key.clone(), 96.0);
+            main.min_size = 4.0;
+            let mut right = ColumnDef::new(right_key.clone(), 64.0);
+            right.pin = ColumnPin::Right;
+            table.table.set_columns(vec![left, main, right]).unwrap();
+            table.table.set_rows(vec![Row::new("r1")]).unwrap();
+
+            let request = WindowRequest {
+                viewport: [280.0, 140.0],
+                ..Default::default()
+            };
+            let reconcile = |ui: &mut FretTester, table: &mut fret_table::MountedTable| {
+                let window = table.window(&ui.tree, request);
+                table
+                    .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
+                    .unwrap();
+                ui.layout();
+            };
+            reconcile(&mut ui, table);
+
+            let expected_w = 12.0 * hud_scale;
+            for (label, head, div, from_left) in [
+                ("left_pin", left_head, left_div, false),
+                ("main", main_head, main_div, direction.is_rtl()),
+                ("right_pin", right_head, right_div, true),
+            ] {
+                let hb = ui.tree.bounds(head).unwrap();
+                let db = ui.tree.bounds(div).unwrap();
+                assert!(
+                    (db.width - expected_w).abs() <= 0.5,
+                    "{direction:?}/{hud_scale}/{label}: expected divider width {expected_w}, got {db:?}"
+                );
+                let expected_x = if from_left {
+                    hb.x
+                } else {
+                    hb.x + hb.width - db.width
+                };
+                assert!(
+                    (db.x - expected_x).abs() <= 0.5,
+                    "{direction:?}/{hud_scale}/{label}: expected divider x={expected_x}, got {db:?} (header {hb:?})"
+                );
+            }
+
+            // Narrowing a column temporarily clamps the divider width, and widening restores full authored width.
+            assert!(table.table.set_column_size(&main_key, 8.0));
+            reconcile(&mut ui, table);
+            assert!(
+                (ui.tree.bounds(main_div).unwrap().width - 8.0).abs() <= 0.5,
+                "{direction:?}/{hud_scale}: narrow column should clamp divider to 8px"
+            );
+            assert!(table.table.set_column_size(&main_key, 96.0));
+            reconcile(&mut ui, table);
+            assert!(
+                (ui.tree.bounds(main_div).unwrap().width - expected_w).abs() <= 0.5,
+                "{direction:?}/{hud_scale}: widening column must restore authored {expected_w}px divider"
+            );
+
+            let dispatch = |ui: &mut FretTester, table: &mut fret_table::MountedTable, event| {
+                let mut handled = false;
+                ui.dispatch_with(event, |tree, event, response| {
+                    handled = table.handle_input(tree, event, response);
+                });
+                handled
+            };
+
+            // Exercise hover -> press (ACTIVE preserved!) -> drag -> cancel (rollback + ACTIVE clear) -> drag -> release on both main and right-pinned dividers.
+            for (label, key, div, delta_x, expected_sign) in [
+                (
+                    "main",
+                    &main_key,
+                    main_div,
+                    if direction.is_rtl() { -18.0 } else { 18.0 },
+                    1.0_f32,
+                ),
+                ("right_pin", &right_key, right_div, -14.0, 1.0_f32),
+            ] {
+                let initial_w = table.table.column(key).unwrap().size;
+                let db = ui.tree.bounds(div).unwrap();
+                let center = [db.x + db.width * 0.5, db.y + db.height * 0.5];
+                assert_eq!(ui.tree.hit_test(ui.root(), center), Some(div));
+
+                dispatch(
+                    &mut ui,
+                    table,
+                    PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, center),
+                );
+                assert!(
+                    ui.tree.pseudo_state(div).contains(PseudoState::HOVERED),
+                    "{direction:?}/{hud_scale}/{label}: expected HOVERED"
+                );
+                assert_eq!(ui.tree.cursor_icon(PointerId::Mouse), CursorIcon::ColResize);
+
+                assert!(dispatch(
+                    &mut ui,
+                    table,
+                    PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center),
+                ));
+                assert!(
+                    ui.tree.pseudo_state(div).contains(PseudoState::ACTIVE),
+                    "{direction:?}/{hud_scale}/{label}: expected ACTIVE (.pressed) immediately after claim_pressed"
+                );
+
+                let dragged = [center[0] + delta_x, center[1]];
+                assert!(dispatch(
+                    &mut ui,
+                    table,
+                    PointerPhase::Move([delta_x, 0.0]).at(PointerId::Mouse, dragged),
+                ));
+                assert!(
+                    ui.tree.pseudo_state(div).contains(PseudoState::ACTIVE),
+                    "{direction:?}/{hud_scale}/{label}: expected ACTIVE to persist during drag"
+                );
+                assert!(
+                    (table.table.column(key).unwrap().size
+                        - (initial_w + delta_x.abs() * expected_sign))
+                        .abs()
+                        <= 0.5,
+                    "{direction:?}/{hud_scale}/{label}: expected resized width"
+                );
+
+                // Cancel rolls back width and clears ACTIVE.
+                assert!(dispatch(
+                    &mut ui,
+                    table,
+                    InputEvent::PointerCancel {
+                        id: PointerId::Mouse
+                    },
+                ));
+                assert!(
+                    !ui.tree.pseudo_state(div).contains(PseudoState::ACTIVE),
+                    "{direction:?}/{hud_scale}/{label}: expected ACTIVE cleared on cancel"
+                );
+                assert!(
+                    (table.table.column(key).unwrap().size - initial_w).abs() <= 0.5,
+                    "{direction:?}/{hud_scale}/{label}: expected width rolled back on cancel"
+                );
+
+                // Second drag commits width on PointerUp and clears ACTIVE.
+                assert!(dispatch(
+                    &mut ui,
+                    table,
+                    PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center),
+                ));
+                assert!(ui.tree.pseudo_state(div).contains(PseudoState::ACTIVE));
+                assert!(dispatch(
+                    &mut ui,
+                    table,
+                    PointerPhase::Move([delta_x, 0.0]).at(PointerId::Mouse, dragged),
+                ));
+                assert!(dispatch(
+                    &mut ui,
+                    table,
+                    PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, dragged),
+                ));
+                assert!(
+                    !ui.tree.pseudo_state(div).contains(PseudoState::ACTIVE),
+                    "{direction:?}/{hud_scale}/{label}: expected ACTIVE cleared on release"
+                );
+                assert!(
+                    (table.table.column(key).unwrap().size
+                        - (initial_w + delta_x.abs() * expected_sign))
+                        .abs()
+                        <= 0.5,
+                    "{direction:?}/{hud_scale}/{label}: expected committed width on release"
+                );
+                reconcile(&mut ui, table);
+            }
+        }
+    }
+}

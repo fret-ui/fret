@@ -49,6 +49,8 @@ export tokens AppTokens as app {
         raised: Color = #FFFFFF
         outline: Color = $app.surface.raised
         elevated: Color = #F5F5F5
+        tab_tray: Color = $app.surface.elevated
+        tab_active: Color = $app.surface.raised
         overlay: Color = #FFFFFF
         input: Color = #FFFFFF
         hover: Color = #F5F5F5
@@ -89,6 +91,7 @@ export tokens AppTokens as app {
     border {
         subtle: Color = #E5E5E5
         default: Color = #E5E5E5
+        tab_active: Color = $app.border.default
         outline: Color = $app.border.default
         input: Color = #E5E5E5
         strong: Color = #737373

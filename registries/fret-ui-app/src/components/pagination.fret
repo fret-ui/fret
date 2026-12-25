@@ -57,7 +57,13 @@ export component Pagination(
         ) as export part previous = trigger {
             on activate => emit write_intent(page, current_page - 1)
             fill prefix {
-                icon($Icons.chevron_left, size: 16dp, mirror_rtl: true, a11y: .decorative)
+                icon(
+                    $Icons.chevron_left,
+                    size: 16dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
         }
         if show_pages && last_page > 1 {
@@ -110,7 +116,13 @@ export component Pagination(
                 ) as export part next = trigger {
                     on activate => emit write_intent(page, current_page + 1)
                     fill suffix {
-                        icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
+                        icon(
+                            $Icons.chevron_right,
+                            size: 16dp,
+                            mirror_rtl: true,
+                            hit: .none,
+                            a11y: .decorative,
+                        )
                     }
                 }
             } else if show_status {
@@ -227,7 +239,7 @@ export component PaginationPrevious(
     ) as export part previous = trigger {
         on activate => emit self::activate()
         fill prefix {
-            icon($Icons.chevron_left, size: 16dp, mirror_rtl: true, a11y: .decorative)
+            icon($Icons.chevron_left, size: 16dp, mirror_rtl: true, hit: .none, a11y: .decorative)
         }
     }
 }
@@ -251,12 +263,24 @@ export component PaginationNext(
         on activate => emit self::activate()
         fill prefix {
             if !show_label {
-                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
+                icon(
+                    $Icons.chevron_right,
+                    size: 16dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
         }
         fill suffix {
             if show_label {
-                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
+                icon(
+                    $Icons.chevron_right,
+                    size: 16dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
         }
     }

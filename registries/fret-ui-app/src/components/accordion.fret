@@ -85,8 +85,14 @@ export component Accordion<T>(
                                 selectable: false,
                             )
                                 as export part title: Skin<Paint, Typography>
-                                @visual_from(&trigger, .hover, .disabled) {
-                                when .hover && !.disabled { border_color: $AppTokens.text.primary }
+                                @visual_from(&trigger, .hover, .pressed, .disabled) {
+                                when .hover && !.disabled && !.pressed {
+                                    border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                                }
+                                when .pressed && !.disabled {
+                                    color: $AppTokens.text.secondary
+                                    border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                                }
                             }
                             icon(
                                 $Icons.chevron_down,
@@ -96,7 +102,7 @@ export component Accordion<T>(
                                 a11y: .decorative,
                             )
                                 as export part indicator: Skin<Paint>
-                                @visual_from(&trigger, .open, .disabled)
+                                @visual_from(&trigger, .open, .hover, .pressed, .disabled)
                                 @transition(
                                     prop: .rotate,
                                     duration: $AppTokens.motion.disclosure,
@@ -106,6 +112,10 @@ export component Accordion<T>(
                                     ),
                                 ) {
                                 when .open { rotate: 180deg }
+                                when .hover && !.disabled && !.pressed {
+                                    color: $AppTokens.text.primary
+                                }
+                                when .pressed && !.disabled { color: $AppTokens.text.primary }
                                 when .disabled { color: $AppTokens.text.disabled }
                             }
                         }
@@ -159,8 +169,14 @@ export component Collapsible(
                     w: flex_fit(1),
                     selectable: false,
                     border_bottom: { width: 1px, color: #00000000 },
-                ) @visual_from(&trigger, .hover, .disabled) {
-                    when .hover && !.disabled { border_color: $AppTokens.text.primary }
+                ) @visual_from(&trigger, .hover, .pressed, .disabled) {
+                    when .hover && !.disabled && !.pressed {
+                        border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                    }
+                    when .pressed && !.disabled {
+                        color: $AppTokens.text.secondary
+                        border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                    }
                 }
                 icon(
                     $Icons.chevron_down,
@@ -169,7 +185,7 @@ export component Collapsible(
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
                 )
-                    @visual_from(&trigger, .open, .disabled)
+                    @visual_from(&trigger, .open, .hover, .pressed, .disabled)
                     @transition(
                         prop: .rotate,
                         duration: $AppTokens.motion.disclosure,
@@ -179,6 +195,8 @@ export component Collapsible(
                         ),
                     ) {
                     when .open { rotate: 180deg }
+                    when .hover && !.disabled && !.pressed { color: $AppTokens.text.primary }
+                    when .pressed && !.disabled { color: $AppTokens.text.primary }
                     when .disabled { color: $AppTokens.text.disabled }
                 }
             }
@@ -276,8 +294,14 @@ export component AccordionTrigger(
                         selectable: false,
                     )
                         as export part title: Skin<Paint, Typography>
-                        @visual_from(&trigger, .hover, .disabled) {
-                        when .hover && !.disabled { border_color: $AppTokens.text.primary }
+                        @visual_from(&trigger, .hover, .pressed, .disabled) {
+                        when .hover && !.disabled && !.pressed {
+                            border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                        }
+                        when .pressed && !.disabled {
+                            color: $AppTokens.text.secondary
+                            border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                        }
                     }
                 }
             }
@@ -290,7 +314,7 @@ export component AccordionTrigger(
                     a11y: .decorative,
                 )
                     as export part indicator: Skin<Paint>
-                    @visual_from(&trigger, .open, .disabled)
+                    @visual_from(&trigger, .open, .hover, .pressed, .disabled)
                     @transition(
                         prop: .rotate,
                         duration: $AppTokens.motion.disclosure,
@@ -300,6 +324,8 @@ export component AccordionTrigger(
                         ),
                     ) {
                     when .open { rotate: 180deg }
+                    when .hover && !.disabled && !.pressed { color: $AppTokens.text.primary }
+                    when .pressed && !.disabled { color: $AppTokens.text.primary }
                     when .disabled { color: $AppTokens.text.disabled }
                 }
             }
@@ -373,8 +399,14 @@ export component CollapsibleTrigger(
                     w: flex_fit(1),
                     selectable: false,
                     border_bottom: { width: 1px, color: #00000000 },
-                ) @visual_from(&trigger, .hover, .disabled) {
-                    when .hover && !.disabled { border_color: $AppTokens.text.primary }
+                ) @visual_from(&trigger, .hover, .pressed, .disabled) {
+                    when .hover && !.disabled && !.pressed {
+                        border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                    }
+                    when .pressed && !.disabled {
+                        color: $AppTokens.text.secondary
+                        border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                    }
                 }
             }
         }
@@ -386,7 +418,7 @@ export component CollapsibleTrigger(
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             )
-                @visual_from(&trigger, .open, .disabled)
+                @visual_from(&trigger, .open, .hover, .pressed, .disabled)
                 @transition(
                     prop: .rotate,
                     duration: $AppTokens.motion.disclosure,
@@ -396,6 +428,8 @@ export component CollapsibleTrigger(
                     ),
                 ) {
                 when .open { rotate: 180deg }
+                when .hover && !.disabled && !.pressed { color: $AppTokens.text.primary }
+                when .pressed && !.disabled { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }

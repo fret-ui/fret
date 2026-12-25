@@ -459,7 +459,7 @@ export component Scene() {
         .font_scale(2.0)
         .mount();
     let chips: Vec<_> = package_fixtures::parts(&ui, "chip").collect();
-    let frame = ui.tree.parent(chips[0]).unwrap();
+    let frame = package_fixtures::part(&ui, "frame");
     let frame_bounds = ui.tree.content_bounds(frame).unwrap();
     assert_eq!(chips.len(), 7);
     assert!(frame_bounds.height > 88.0);

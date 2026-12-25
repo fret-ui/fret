@@ -69,6 +69,10 @@ skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
         bg: $StudioTokens.scrub.fill
         when !.invalid { border_color: $StudioTokens.border.focus }
     }
+    when .pressed && !.disabled && !.dragging {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
 }
 
 export(package) component ScrubEditor(
@@ -162,12 +166,14 @@ skin ScrubStepperSkin(coarse: Bool) {
     align_x: .center
     align_y: .center
     color: $StudioTokens.text.secondary
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    cursor: .pointer
+    hit: .opaque
+    when .hover && !.disabled && !.pressed { bg: $StudioTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled { color: $StudioTokens.text.disabled; cursor: .auto }
 }
 
 export(package) component ScrubField<Value>(
@@ -277,7 +283,7 @@ export(package) component ScrubField<Value>(
                 }
                 if settings.show_steppers {
                     col {
-                        row(
+                        row &increase_step(
                             skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
                             a11y_label: settings.increase_label == null ? t(
                                 "fret-ui-studio-increase-label",
@@ -285,9 +291,20 @@ export(package) component ScrubField<Value>(
                             ) : f"{settings.increase_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
                         ) as export part increase: Skin<Paint> {
-                            icon($Icons.plus, size: 12dp, hit: .none, a11y: .decorative)
+                            icon(
+                                $Icons.plus,
+                                size: 12dp,
+                                hit: .none,
+                                color: $StudioTokens.text.secondary,
+                                a11y: .decorative,
+                            ) @visual_from(&increase_step, .hover, .pressed, .disabled) {
+                                when (.hover || .pressed) && !.disabled {
+                                    color: $StudioTokens.text.primary
+                                }
+                                when .disabled { color: $StudioTokens.text.disabled }
+                            }
                         }
-                        row(
+                        row &decrease_step(
                             skin: ScrubStepperSkin(coarse: $env.pointer_coarse),
                             a11y_label: settings.decrease_label == null ? t(
                                 "fret-ui-studio-decrease-label",
@@ -295,7 +312,18 @@ export(package) component ScrubField<Value>(
                             ) : f"{settings.decrease_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
                         ) as export part decrease: Skin<Paint> {
-                            icon($Icons.minus, size: 12dp, hit: .none, a11y: .decorative)
+                            icon(
+                                $Icons.minus,
+                                size: 12dp,
+                                hit: .none,
+                                color: $StudioTokens.text.secondary,
+                                a11y: .decorative,
+                            ) @visual_from(&decrease_step, .hover, .pressed, .disabled) {
+                                when (.hover || .pressed) && !.disabled {
+                                    color: $StudioTokens.text.primary
+                                }
+                                when .disabled { color: $StudioTokens.text.disabled }
+                            }
                         }
                     }
                 }

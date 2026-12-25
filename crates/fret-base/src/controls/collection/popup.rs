@@ -151,17 +151,17 @@ impl BaseRuntime {
         tree: &mut UiTree,
         id: ControlId,
     ) {
-        let control = &mut self.controls[id];
-        let Behavior::Collection(collection) = &mut control.behavior else {
-            return;
+        let should_close = {
+            let control = &mut self.controls[id];
+            let Behavior::Collection(collection) = &mut control.behavior else {
+                return;
+            };
+            collection.authored_open = Some(false);
+            collection.observed_open = Some(false);
+            collection.accepts_close_readback(tree, &mut self.menus)
         };
-        collection.authored_open = Some(false);
-        collection.observed_open = Some(false);
-        if collection.accepts_close_readback(tree, &mut self.menus) {
-            collection.close(tree, &mut self.owners, &mut self.floating);
-            self.floating.collections.remove(&id);
-            self.pending_ime_announcements
-                .retain(|(pending, _)| *pending != id);
+        if should_close {
+            self.finish_collection_close(tree, id);
         }
     }
 
@@ -173,6 +173,10 @@ impl BaseRuntime {
 
     pub(in crate::runtime) fn retire_collection(&mut self, tree: &mut UiTree, id: ControlId) {
         self.floating.collections.remove(&id);
+        self.floating
+            .exiting_collections
+            .retain(|&other| other != id);
+        self.floating.select_presses.retain(|other| *other != id);
         self.pending_ime_announcements
             .retain(|(pending, _)| *pending != id);
         let Some(control) = self.controls.get_mut(id) else {
@@ -255,6 +259,7 @@ impl BaseRuntime {
             id,
             tree.capture_presentation_seat(seat),
             context,
+            None,
         ) {
             return false;
         }
@@ -312,6 +317,7 @@ impl BaseRuntime {
         id: ControlId,
         opening_seat: PresentationSeat,
         context: Option<Arc<fret_core::CommandContext>>,
+        admitted_tx: Option<TransactionId>,
     ) -> bool {
         if !tree.is_presentation_seat_live(opening_seat) {
             return false;
@@ -409,13 +415,17 @@ impl BaseRuntime {
         };
         if collection.exiting {
             collection.end_exit(tree, &mut self.owners);
+            self.floating
+                .exiting_collections
+                .retain(|&other| other != id);
         }
         collection.open.set_requested_open(true);
         collection.request_active_reveal();
         collection.execution_frame = None;
-        if embedded {
+        let opening = if embedded {
             tree.set_control_hidden(content, false);
             collection.open.set_presented(true);
+            None
         } else {
             let presented = self.floating.present(tree, request).is_ok();
             if !presented && !self.floating.is_suspended(tree, content) {
@@ -425,9 +435,14 @@ impl BaseRuntime {
             tree.set_control_hidden(content, false);
             collection.open.set_presented(presented);
             self.floating.collections.insert(id);
-        }
+            self.floating.opening(tree, content)
+        };
         collection.embedded_context = embedded_context;
         collection.opening_seat = seat;
+        collection.bind_presented_select_press(tree, admitted_tx, opening);
+        if collection.select_press.is_none() {
+            self.floating.select_presses.retain(|other| *other != id);
+        }
         collection.sync_bound_query(tree);
         collection.sync_row_visibility(tree, control.root);
         collection.active = collection
@@ -572,6 +587,17 @@ impl BaseRuntime {
                 .filter(|text| control.value_state.accepted.as_str() == Some(text.as_str()));
         }
         collection.sync_selection(tree, &control.value_state.accepted);
+        if !collection.palette()
+            && !query_changed
+            && !collection.has_active_ime(tree)
+            && collection.has_inline_input(tree)
+            && !collection.multi_combobox()
+        {
+            collection.inline_input_value = collection.value_label(&control.value_state.accepted);
+            collection.clear_query();
+            collection.querying = false;
+            collection.editor_edited = false;
+        }
         if close {
             self.close_collection(
                 tree,
@@ -579,6 +605,14 @@ impl BaseRuntime {
                 key.control,
                 tree.active_input_device_for_seat(key.seat).source(),
             );
+            if self
+                .collection(key.control)
+                .is_some_and(|collection| collection.open.presented)
+            {
+                self.project(tree, key.control);
+            }
+        } else {
+            self.project(tree, key.control);
         }
     }
 
@@ -661,7 +695,7 @@ impl BaseRuntime {
         delegated || attempt.is_some()
     }
 
-    pub(super) fn retire_collection_presentation(&mut self, tree: &mut UiTree, id: ControlId) {
+    pub(super) fn finish_collection_close(&mut self, tree: &mut UiTree, id: ControlId) {
         let Some(control) = self.controls.get_mut(id) else {
             return;
         };
@@ -669,10 +703,58 @@ impl BaseRuntime {
             return;
         };
         collection.close(tree, &mut self.owners, &mut self.floating);
+        let exiting = collection.exiting;
         self.floating.collections.remove(&id);
+        self.floating.select_presses.retain(|other| *other != id);
+        if exiting && !self.floating.exiting_collections.contains(&id) {
+            self.floating.exiting_collections.push(id);
+        }
         self.pending_ime_announcements
             .retain(|(pending, _)| *pending != id);
+    }
+
+    pub(super) fn retire_collection_presentation(&mut self, tree: &mut UiTree, id: ControlId) {
+        self.finish_collection_close(tree, id);
         self.cancel(tree, id, false);
+    }
+
+    pub(in crate::runtime) fn reconcile_exiting_collections(&mut self, tree: &mut UiTree) {
+        if self.floating.exiting_collections.is_empty() {
+            return;
+        }
+        let mut finished = std::mem::take(&mut self.floating.exiting_collections_scratch);
+        finished.clear();
+        self.floating.exiting_collections.retain(|id| {
+            let id = *id;
+            let Some(collection) =
+                self.controls
+                    .get(id)
+                    .and_then(|control| match &control.behavior {
+                        Behavior::Collection(collection) => Some(collection),
+                        _ => None,
+                    })
+            else {
+                return false;
+            };
+            if !collection.exiting {
+                return false;
+            }
+            let still_exiting = collection
+                .content
+                .is_some_and(|node| tree.pseudo_state(node).contains(P::EXITING));
+            if !still_exiting {
+                finished.push(id);
+                return false;
+            }
+            true
+        });
+        for &id in &finished {
+            if self.controls.contains_key(id) {
+                self.project(tree, id);
+            }
+        }
+        finished.clear();
+        self.floating.exiting_collections_scratch = finished;
     }
 
     fn propose_collection_open(
@@ -710,6 +792,7 @@ impl BaseRuntime {
             return true;
         }
         collection.open_request = None;
+        collection.clear_select_press(tree);
         let (Some(route), Some(root), Some(trigger), Some(surface)) = (
             collection.open_route(),
             tree.occupant_id(root),

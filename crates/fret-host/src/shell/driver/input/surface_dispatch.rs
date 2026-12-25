@@ -396,6 +396,9 @@ impl<A: HostApp> Driver<A> {
         else {
             return InputResponse::default();
         };
+        if let Some((ui, _)) = self.session.surfaces.get_mut(&surface) {
+            self.app.prepare_surface(surface, ui);
+        }
         let fence = self
             .session
             .surfaces

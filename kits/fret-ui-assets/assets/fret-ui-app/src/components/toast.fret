@@ -102,7 +102,7 @@ component ToastCard(
             skin: CloseButtonSkin(coarse: $env.pointer_coarse),
             a11y_label: dismiss_label,
         ) as export part toast_dismiss: Skin<Paint> {
-            icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
+            icon($Icons.close, size: 14dp, anchor: .center, hit: .none, a11y: .decorative)
         }
     }
 }
@@ -201,7 +201,7 @@ component ToastDismiss(label: String) wraps headless::Button {
     frame(skin: CloseButtonSkin(coarse: $env.pointer_coarse), a11y_label: label)
         as export part trigger: Skin<Paint> {
         on click => emit self::dismiss()
-        icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
+        icon($Icons.close, size: 14dp, anchor: .center, hit: .none, a11y: .decorative)
     }
 }
 

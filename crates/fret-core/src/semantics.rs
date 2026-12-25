@@ -414,6 +414,68 @@ records! {
     }
 }
 
+impl ControlSemantics {
+    /// Returns whether `self` equals `other` when `other.controls` is replaced by `controls`,
+    /// avoiding temporary `Vec` allocation on unchanged steady-state projections.
+    #[must_use]
+    pub fn matches_with_controls(&self, other: &Self, controls: &[NodeId]) -> bool {
+        let Self {
+            role,
+            actions,
+            owned,
+            state,
+            numeric,
+            orientation,
+            pressed,
+            controls: existing_controls,
+            active_descendant,
+            has_popup,
+            level,
+            position_in_set,
+            size_of_set,
+            labelled_by,
+            described_by,
+            additional_labels,
+            additional_descriptions,
+            label,
+            description,
+            live,
+            live_off,
+            multiselectable,
+            aria_disabled,
+            focus_when_disabled,
+            inert,
+            properties,
+        } = self;
+        existing_controls.as_slice() == controls
+            && *role == other.role
+            && *actions == other.actions
+            && *owned == other.owned
+            && *state == other.state
+            && *numeric == other.numeric
+            && *orientation == other.orientation
+            && *pressed == other.pressed
+            && *active_descendant == other.active_descendant
+            && *has_popup == other.has_popup
+            && *level == other.level
+            && *position_in_set == other.position_in_set
+            && *size_of_set == other.size_of_set
+            && *labelled_by == other.labelled_by
+            && *described_by == other.described_by
+            && *additional_labels == other.additional_labels
+            && *additional_descriptions == other.additional_descriptions
+            && *label == other.label
+            && *description == other.description
+            && *live == other.live
+            && *live_off == other.live_off
+            && *multiselectable == other.multiselectable
+            && *aria_disabled == other.aria_disabled
+            && *focus_when_disabled == other.focus_when_disabled
+            && *inert == other.inert
+            && *properties == other.properties
+    }
+}
+
 impl SemanticActionRequest {
     /// Captures the current identity for a request issued directly by an embedding host.
     pub fn new(

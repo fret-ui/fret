@@ -103,9 +103,18 @@ fn exhaustive_enter_precedence() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectPressBinding {
+    PendingOpen(TransactionId),
+    Attached(fret_core::behaviors::OpeningId),
+}
+
 #[derive(Debug)]
 pub(super) struct SelectPress {
     lease: PointerLease,
+    trigger: OccupantId,
+    seat: SeatId,
+    binding: SelectPressBinding,
     origin: [f32; 2],
     dragged: bool,
 }
@@ -417,6 +426,9 @@ impl BaseRuntime {
         {
             return false;
         }
+        let Some(trigger_occupant) = input.tree.occupant_id(trigger) else {
+            return false;
+        };
         let Some(mut lease) = PointerLease::new_pointer_with_button(
             input.tree,
             route,
@@ -425,7 +437,7 @@ impl BaseRuntime {
         ) else {
             return false;
         };
-        if !lease.claim_pointer(input.tree, true) {
+        if !lease.claim_pointer_pressed(input.tree, true) {
             return false;
         }
         self.resume_collection_hover(id);
@@ -443,14 +455,43 @@ impl BaseRuntime {
             false,
             modifiers,
         );
-        if result.handled && lease.transfer_capture(input.tree, content) {
+        let binding = if !result.handled {
+            None
+        } else if self
+            .collection(id)
+            .is_some_and(|collection| collection.open.presented && collection.opening_seat == seat)
+        {
+            self.floating
+                .opening(input.tree, content)
+                .filter(|_| lease.transfer_capture_preserving_press(input.tree, content))
+                .map(SelectPressBinding::Attached)
+        } else if lease.has_capture(input.tree) {
+            self.collection(id)
+                .and_then(|collection| collection.open_request.as_ref())
+                .filter(|request| {
+                    request.open
+                        && request.origin.seat() == seat
+                        && request.origin.is_on_surface(input.surface)
+                        && request.origin.target == trigger_occupant
+                })
+                .map(|request| SelectPressBinding::PendingOpen(request.origin.key))
+        } else {
+            None
+        };
+        if let Some(binding) = binding {
             let collection = self.collection_mut(id).expect("select exists");
             collection.clear_select_press(input.tree);
             collection.select_press = Some(SelectPress {
                 lease,
+                trigger: trigger_occupant,
+                seat,
+                binding,
                 origin,
                 dragged: false,
             });
+            if !self.floating.select_presses.contains(&id) {
+                self.floating.select_presses.push(id);
+            }
         } else {
             lease.release(input.tree);
         }
@@ -460,20 +501,20 @@ impl BaseRuntime {
     fn route_select_press(&mut self, input: &mut RoutedInput<'_>) -> bool {
         let route = input.pointer_route();
         if input.event.pointer_id().is_none() {
-            let cancelled: SmallVec<[_; 2]> = self
-                .floating
-                .collections
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    self.collection(id)
-                        .and_then(|collection| collection.select_press.as_ref())
-                        .is_some_and(|press| press.lease.matches_cancel(route))
-                })
-                .collect();
-            for id in cancelled {
-                if let Some(collection) = self.collection_mut(id) {
-                    collection.clear_select_press(input.tree);
+            let mut idx = 0;
+            while idx < self.floating.select_presses.len() {
+                let id = self.floating.select_presses[idx];
+                let should_clear = self
+                    .collection(id)
+                    .and_then(|collection| collection.select_press.as_ref())
+                    .is_none_or(|press| press.lease.matches_cancel(route));
+                if should_clear {
+                    if let Some(collection) = self.collection_mut(id) {
+                        collection.clear_select_press(input.tree);
+                    }
+                    self.floating.select_presses.remove(idx);
+                } else {
+                    idx += 1;
                 }
             }
             return false;
@@ -493,24 +534,36 @@ impl BaseRuntime {
             return false;
         };
         let id = owner.control;
+        let current_opening = self
+            .collection(id)
+            .and_then(|collection| collection.content)
+            .and_then(|content| self.floating.opening(input.tree, content));
         let Some(collection) = self.collection_mut(id) else {
             return false;
         };
-        let Some(press) = &mut collection.select_press else {
+        let Some(press) = collection.select_press.as_ref() else {
             return false;
         };
         let lease = press.lease;
-        if collection.content != Some(capture.target)
+        if (collection.content != Some(capture.target)
+            && collection.parts.trigger != Some(capture.target))
             || lease.owner().node != capture.target
             || !lease.matches_input(route)
             || lease.is_stale_termination(input.tree, route)
         {
             return false;
         }
-        if lease.matches_cancel(route) || !lease.is_pointer_live(input.tree) {
+        let binding_live = collection.select_press_binding_live(input.tree, current_opening);
+        if lease.matches_cancel(route) || !lease.is_pointer_live(input.tree) || !binding_live {
             collection.clear_select_press(input.tree);
+            self.floating.select_presses.retain(|other| *other != id);
             return true;
         }
+        let press = collection
+            .select_press
+            .as_mut()
+            .expect("active select press");
+        let attached = matches!(press.binding, SelectPressBinding::Attached(_));
         let (point, release) = match *input.event {
             InputEvent::PointerMove { point, .. }
                 if !input.cleanup_only
@@ -519,10 +572,18 @@ impl BaseRuntime {
             {
                 if !lease.has_capture(input.tree) {
                     collection.clear_select_press(input.tree);
+                    self.floating.select_presses.retain(|other| *other != id);
                     return false;
                 }
+                let was_dragged = press.dragged;
                 press.dragged |=
                     (point[0] - press.origin[0]).hypot(point[1] - press.origin[1]) >= 5.0;
+                if !was_dragged && press.dragged {
+                    lease.clear_visual_press(input.tree);
+                }
+                if !attached {
+                    return true;
+                }
                 (point, false)
             }
             InputEvent::PointerUp {
@@ -531,9 +592,13 @@ impl BaseRuntime {
                 ..
             } => {
                 let press = collection.select_press.take().expect("active select press");
+                self.floating.select_presses.retain(|other| *other != id);
                 let moved = press.dragged
                     || (point[0] - press.origin[0]).hypot(point[1] - press.origin[1]) >= 5.0;
-                if !lease.accepts_release(route, Some(capture), capture.target) || !moved {
+                if !attached
+                    || !lease.accepts_release(route, Some(capture), capture.target)
+                    || !moved
+                {
                     return true;
                 }
                 (point, true)
@@ -1556,18 +1621,102 @@ impl BaseRuntime {
 
 impl BaseRuntime {
     pub(in crate::runtime) fn reconcile_select_presses(&mut self, tree: &mut UiTree) {
-        for &id in &self.floating.collections {
-            if let Behavior::Collection(collection) = &mut self.controls[id].behavior {
-                collection.reconcile_select_press(tree);
+        let mut idx = 0;
+        while idx < self.floating.select_presses.len() {
+            let id = self.floating.select_presses[idx];
+            let current_opening = self
+                .collection(id)
+                .and_then(|collection| collection.content)
+                .and_then(|content| self.floating.opening(tree, content));
+            let keep = self
+                .controls
+                .get_mut(id)
+                .and_then(|control| match &mut control.behavior {
+                    Behavior::Collection(collection) => {
+                        collection.reconcile_select_press(tree, current_opening);
+                        Some(collection.select_press.is_some())
+                    }
+                    _ => None,
+                })
+                .unwrap_or(false);
+            if keep {
+                idx += 1;
+            } else {
+                self.floating.select_presses.remove(idx);
             }
         }
     }
 }
 
 impl Collection {
-    pub(super) fn reconcile_select_press(&mut self, tree: &mut UiTree) {
+    pub(super) fn select_press_binding_live(
+        &self,
+        tree: &UiTree,
+        current_opening: Option<fret_core::behaviors::OpeningId>,
+    ) -> bool {
+        let Some(press) = self.select_press.as_ref() else {
+            return false;
+        };
+        if !press.trigger.is_live_in(tree) || self.parts.trigger != Some(press.trigger.node) {
+            return false;
+        }
+        match press.binding {
+            SelectPressBinding::PendingOpen(tx) => {
+                !self.open.presented
+                    && self.open_request.as_ref().is_some_and(|request| {
+                        request.open
+                            && request.origin.key == tx
+                            && request.origin.target == press.trigger
+                            && request.origin.seat() == press.seat
+                    })
+            }
+            SelectPressBinding::Attached(opening) => {
+                self.open.presented
+                    && self.opening_seat == press.seat
+                    && self.content == Some(press.lease.owner().node)
+                    && current_opening == Some(opening)
+            }
+        }
+    }
+
+    pub(super) fn bind_presented_select_press(
+        &mut self,
+        tree: &mut UiTree,
+        admitted_tx: Option<TransactionId>,
+        opening: Option<fret_core::behaviors::OpeningId>,
+    ) {
+        let Some(press) = self.select_press.as_mut() else {
+            return;
+        };
+        let matched = self.open.presented
+            && press.trigger.is_live_in(tree)
+            && self.parts.trigger == Some(press.trigger.node)
+            && self.opening_seat == press.seat
+            && press.lease.is_pointer_live(tree)
+            && press.lease.has_capture(tree)
+            && matches!(
+                (press.binding, admitted_tx),
+                (SelectPressBinding::PendingOpen(tx), Some(admitted)) if tx == admitted
+            );
+        if matched
+            && let (Some(content), Some(opening)) = (self.content, opening)
+            && press.lease.transfer_capture_preserving_press(tree, content)
+        {
+            press.binding = SelectPressBinding::Attached(opening);
+        } else {
+            self.clear_select_press(tree);
+        }
+    }
+
+    pub(super) fn reconcile_select_press(
+        &mut self,
+        tree: &mut UiTree,
+        current_opening: Option<fret_core::behaviors::OpeningId>,
+    ) {
         if self.select_press.as_ref().is_some_and(|press| {
-            !press.lease.is_pointer_live(tree) || !press.lease.has_capture(tree)
+            !press.lease.is_pointer_live(tree)
+                || !press.lease.has_capture(tree)
+                || !self.select_press_binding_live(tree, current_opening)
         }) {
             self.clear_select_press(tree);
         }

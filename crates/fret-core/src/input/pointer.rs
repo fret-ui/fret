@@ -36,6 +36,13 @@ pub(super) struct PinchSession {
     pub(super) target: Option<OccupantId>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferPressPolicy {
+    Clear,
+    PreservePrevious,
+    RedirectToTarget,
+}
+
 /// Ownership and edit policy for a pointer capture request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -65,6 +72,7 @@ pub struct CaptureRequest {
     spec: PointerCapture,
     device: Option<InputDeviceId>,
     lock_cursor: PointerLockCursor,
+    pressed: bool,
 }
 
 impl CaptureRequest {
@@ -74,6 +82,7 @@ impl CaptureRequest {
             spec,
             device: None,
             lock_cursor,
+            pressed: false,
         }
     }
 
@@ -126,6 +135,13 @@ impl CaptureRequest {
     #[must_use]
     pub fn with_lock_cursor(mut self, cursor: PointerLockCursor) -> Self {
         self.lock_cursor = cursor;
+        self
+    }
+
+    /// Preserves `PseudoState::ACTIVE` (`.pressed`) on the capture target while held.
+    #[must_use]
+    pub fn with_pressed(mut self, pressed: bool) -> Self {
+        self.pressed = pressed;
         self
     }
 
@@ -659,6 +675,7 @@ impl UiTree {
             spec,
             device,
             lock_cursor,
+            pressed,
         } = request;
         let explicit_or_default = device.unwrap_or_default();
         let (device, mode) = match kind {
@@ -674,7 +691,7 @@ impl UiTree {
             CaptureKind::Edit => (explicit_or_default, CaptureMode::BoundEdit),
             CaptureKind::ControllerEdit => (explicit_or_default, CaptureMode::ControllerEdit),
         };
-        self.capture_pointer_for(device, spec, mode, lock_cursor)
+        self.capture_pointer_for(device, spec, mode, lock_cursor, pressed)
     }
 
     /// Grants one exclusive lease of an implicit press while preserving tap and pan recognition.
@@ -802,9 +819,11 @@ impl UiTree {
         spec: PointerCapture,
         mode: CaptureMode,
         lock_cursor: PointerLockCursor,
+        pressed: bool,
     ) -> bool {
         let surface = self.interaction_root(spec.target);
         let seat = self.pointer_device_seat(device);
+        let visual_press = pressed.then(|| self.occupant_id(spec.target)).flatten();
         if self.pointer_transfer_for(device, spec.id).is_some()
             || self.capture_for(device, spec.id).is_some_and(|capture| {
                 capture.surface != surface
@@ -827,8 +846,9 @@ impl UiTree {
             && old.mode.captures_path_edits()
         {
             if old.mode == mode && old.spec == spec && old.seat == self.seat_stamp(seat) {
-                if old.lock_cursor != lock_cursor {
+                if old.lock_cursor != lock_cursor || old.visual_press != visual_press {
                     old.lock_cursor = lock_cursor;
+                    old.visual_press = visual_press;
                     self.set_capture_for(device, spec.id, Some(old));
                 }
                 return true;
@@ -872,6 +892,7 @@ impl UiTree {
             seat: self.seat_stamp(seat),
             surface,
             press: None,
+            visual_press,
             touch_scroll: None,
             mode,
             lock_cursor,
@@ -908,6 +929,71 @@ impl UiTree {
         pointer: PointerId,
         new_target: NodeId,
     ) -> bool {
+        self.transfer_pointer_capture_inner(device, pointer, new_target, TransferPressPolicy::Clear)
+    }
+
+    /// Hands a specific device's active capture to another node while retaining the
+    /// prior visual press state on the originating control (e.g. Select trigger drag-open).
+    #[must_use]
+    pub fn transfer_pointer_capture_preserving_press_for_device(
+        &mut self,
+        device: InputDeviceId,
+        pointer: PointerId,
+        new_target: NodeId,
+    ) -> bool {
+        self.transfer_pointer_capture_inner(
+            device,
+            pointer,
+            new_target,
+            TransferPressPolicy::PreservePrevious,
+        )
+    }
+
+    /// Hands a specific device's active capture to another node and redirects visual
+    /// `.pressed` state to the new target (e.g. multi-thumb Slider ownership swap).
+    #[must_use]
+    pub fn transfer_pointer_capture_pressed_for_device(
+        &mut self,
+        device: InputDeviceId,
+        pointer: PointerId,
+        new_target: NodeId,
+    ) -> bool {
+        self.transfer_pointer_capture_inner(
+            device,
+            pointer,
+            new_target,
+            TransferPressPolicy::RedirectToTarget,
+        )
+    }
+
+    /// Clears visual `.pressed` feedback retained by a controller capture without ending the capture.
+    pub fn clear_pointer_visual_press_for_device(
+        &mut self,
+        device: InputDeviceId,
+        pointer: PointerId,
+    ) {
+        let Some(index) = self
+            .input
+            .captures
+            .iter()
+            .position(|c| c.route.device == device && c.route.spec.id == pointer)
+        else {
+            return;
+        };
+        let old = self.input.captures[index].route;
+        if old.visual_press.is_some() {
+            self.input.captures[index].route.visual_press = None;
+            self.refresh_press_path(old);
+        }
+    }
+
+    fn transfer_pointer_capture_inner(
+        &mut self,
+        device: InputDeviceId,
+        pointer: PointerId,
+        new_target: NodeId,
+        press_policy: TransferPressPolicy,
+    ) -> bool {
         let Some(index) = self
             .input
             .captures
@@ -924,6 +1010,20 @@ impl UiTree {
         }
         if old.spec.target != new_target || old.touch_scroll.is_some() {
             next.press = None;
+            match press_policy {
+                TransferPressPolicy::Clear => next.visual_press = None,
+                TransferPressPolicy::PreservePrevious => {
+                    if next
+                        .visual_press
+                        .is_some_and(|visual| !self.visual_press_available(next, visual))
+                    {
+                        next.visual_press = None;
+                    }
+                }
+                TransferPressPolicy::RedirectToTarget => {
+                    next.visual_press = self.occupant_id(new_target);
+                }
+            }
             next.touch_scroll = None;
             next.edge_scroll = None;
             next.token = next.token.map(|_| super::TransactionId::allocate());
@@ -931,6 +1031,7 @@ impl UiTree {
             self.input.captures[index] = self.retain_capture(next);
             self.retire_edge_scroll_capture(old);
             self.refresh_press_path(old);
+            self.refresh_press_path(next);
             if let Some(TouchScroll::Active(source)) = old.touch_scroll {
                 self.cancel_touch_pan(old.surface, source);
             }
@@ -1050,31 +1151,72 @@ impl UiTree {
         old
     }
 
+    fn visual_press_available(&self, capture: Capture, visual: OccupantId) -> bool {
+        let seat = capture.seat.seat;
+        visual.is_live_in(self)
+            && self.is_seat_stamp_live(capture.seat)
+            && self.pointer_device_seat(capture.device) == seat
+            && self.can_interact_for_seat(capture.surface, seat, visual.node, Interaction::Pointer)
+            && self.input_route_policy_for_seat(capture.surface, seat, visual.node)
+                != InputRoutePolicy::EngineOnly
+            && (!capture.mode.edits()
+                || self.can_interact_for_seat(
+                    capture.surface,
+                    seat,
+                    visual.node,
+                    Interaction::Edit,
+                ))
+    }
+
+    fn prune_visual_press_where(
+        &mut self,
+        mut predicate: impl FnMut(&Self, Capture, OccupantId) -> bool,
+    ) {
+        let mut cleared = smallvec::SmallVec::<[NodeId; 4]>::new();
+        for index in 0..self.input.captures.len() {
+            let capture = self.input.captures[index].route;
+            if let Some(visual) = capture.visual_press
+                && predicate(self, capture, visual)
+            {
+                self.input.captures[index].route.visual_press = None;
+                cleared.push(visual.node);
+            }
+        }
+        for node in cleared {
+            self.refresh_pressed_pseudo(node);
+        }
+    }
+
     pub(crate) fn refresh_pressed_pseudo(&mut self, node: NodeId) {
+        let occupant = self.occupant_id(node);
         let active = self.has_active_space_press_on(node)
             || self.captures().any(|capture| {
                 capture.point.is_some()
                     && !self.touch_highlight_pending(capture)
-                    && capture.press.is_some_and(|press| {
+                    && (capture.press.is_some_and(|press| {
                         self.is_within(capture.spec.target, node)
                             && self.is_within(node, press.owner)
-                    })
+                    }) || capture.visual_press.is_some_and(|visual| {
+                        Some(visual) == occupant && self.visual_press_available(capture, visual)
+                    }))
             });
         self.set_pseudo_state(node, PseudoState::ACTIVE, active);
     }
 
     pub(super) fn refresh_press_path(&mut self, capture: Capture) {
-        let Some(press) = capture.press else {
-            return;
-        };
-        let mut current = Some(capture.spec.target);
-        while let Some(id) = current {
-            self.refresh_pressed_pseudo(id);
-            current = if id == press.owner {
-                None
-            } else {
-                self.route_parent(id)
-            };
+        if let Some(press) = capture.press {
+            let mut current = Some(capture.spec.target);
+            while let Some(id) = current {
+                self.refresh_pressed_pseudo(id);
+                current = if id == press.owner {
+                    None
+                } else {
+                    self.route_parent(id)
+                };
+            }
+        }
+        if let Some(visual_press) = capture.visual_press {
+            self.refresh_pressed_pseudo(visual_press.node);
         }
     }
 
@@ -1099,6 +1241,12 @@ impl UiTree {
             },
             ChangeReason::Programmatic,
         );
+        self.prune_visual_press_where(|tree, capture, visual| {
+            capture.mode.edits()
+                && tree
+                    .surface_ancestors(visual.node)
+                    .any(|ancestor| ancestor == root)
+        });
     }
 
     /// Cancels the text, pointer-edit capture, and path transactions owned by one node.
@@ -1716,6 +1864,10 @@ impl UiTree {
                 ChangeReason::CaptureLost,
             );
         }
+        self.prune_visual_press_where(|tree, capture, visual| {
+            !visual.is_live_in(tree)
+                || blocked(tree, capture.surface, capture.seat.seat, visual.node)
+        });
         self.cancel_transfers_where(|tree, transfer| {
             let target = if transfer.session.origin().tree == tree.id() {
                 transfer.session.source()
@@ -1749,6 +1901,9 @@ impl UiTree {
             self.clear_transfer_overs(|tree, target| !tree.is_available(target));
             self.cancel_captures(|tree, capture| !tree.capture_available(capture), ChangeReason::CaptureLost);
             self.retire_invalid_edge_scroll_overrides();
+            self.prune_visual_press_where(|tree, capture, visual| {
+                !tree.visual_press_available(capture, visual)
+            });
             self.clear_space_press_where(|tree, surface, press_seat, target| {
                 !tree.is_seat_stamp_live(press_seat)
                     || !tree.can_interact_for_seat(surface, press_seat.seat, target, Interaction::Edit)
@@ -1790,6 +1945,9 @@ impl UiTree {
             ChangeReason::Programmatic,
         );
         self.retire_edge_scroll_overrides_in(root, subtree);
+        self.prune_visual_press_where(|tree, _, visual| {
+            !visual.is_live_in(tree) || matches(tree, visual.node)
+        });
         self.retire_wheel_targets_in(root, subtree);
         self.clear_file_hover_in(matches);
         self.clear_hovers(Some(root));
@@ -2606,6 +2764,7 @@ impl UiTree {
                         seat: self.seat_stamp(seat),
                         surface: root,
                         press: None,
+                        visual_press: None,
                         touch_scroll: Some(TouchScroll::Pending),
                         mode: CaptureMode::Pointer,
                         lock_cursor: PointerLockCursor::Hidden,
@@ -2770,6 +2929,7 @@ impl UiTree {
                     seat: self.seat_stamp(seat),
                     surface: root,
                     press: Some(press),
+                    visual_press: None,
                     touch_scroll: None,
                     mode: CaptureMode::Pointer,
                     lock_cursor: PointerLockCursor::Hidden,
@@ -3204,7 +3364,10 @@ impl UiTree {
                     && press.sequence == Some(key.sequence)
                     && press.state == ButtonState::Suppressed
             }) {
-                press.state = ButtonState::Reclaimable(token);
+                press.state = ButtonState::Reclaimable {
+                    token,
+                    visual_press: capture.visual_press,
+                };
             }
         }
     }
@@ -3216,21 +3379,44 @@ impl UiTree {
         spec: PointerCapture,
         token: super::TransactionId,
         sequence: PhysicalSequenceId,
+        preserve_visual_press: bool,
     ) -> Option<super::TransactionId> {
-        if self.capture_for(device, spec.id).is_some()
-            || !self.input.buttons.iter().any(|press| {
-                press.device == device
-                    && press.key == (spec.id, spec.button)
-                    && press.surface == Some(surface)
-                    && press.sequence == Some(sequence)
-                    && press.state == ButtonState::Reclaimable(token)
-            })
-        {
+        if self.capture_for(device, spec.id).is_some() {
             return None;
         }
+        let saved_visual_press = self.input.buttons.iter().find_map(|press| {
+            let ButtonState::Reclaimable {
+                token: saved_token,
+                visual_press,
+            } = press.state
+            else {
+                return None;
+            };
+            (press.device == device
+                && press.key == (spec.id, spec.button)
+                && press.surface == Some(surface)
+                && press.sequence == Some(sequence)
+                && saved_token == token)
+                .then_some(visual_press)
+        })?;
         // Installing capture changes the matching button back to Held, consuming the token.
         if !self.capture_pointer(CaptureRequest::controller_pointer(spec).with_device(device)) {
             return None;
+        }
+        if preserve_visual_press
+            && let Some(visual) = saved_visual_press
+            && let Some(index) = self
+                .input
+                .captures
+                .iter()
+                .position(|c| c.route.device == device && c.route.spec.id == spec.id)
+        {
+            let capture = self.input.captures[index].route;
+            if self.visual_press_available(capture, visual) {
+                self.input.captures[index].route.visual_press = Some(visual);
+                let updated = self.input.captures[index].route;
+                self.refresh_press_path(updated);
+            }
         }
         self.controller_capture_token_for_device(device, spec.id)
     }
@@ -3309,7 +3495,7 @@ impl UiTree {
                     && p.key.0 == id
                     && matches!(
                         p.state,
-                        ButtonState::Suppressed | ButtonState::Reclaimable(_)
+                        ButtonState::Suppressed | ButtonState::Reclaimable { .. }
                     )
             }) =>
             {

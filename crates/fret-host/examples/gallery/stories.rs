@@ -177,7 +177,8 @@ pub(super) fn seed_disclosure(
     );
 }
 
-#[cfg_attr(test, derive(Clone, PartialEq))]
+#[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct StoryHeader {
     pub id: String,
     pub title: String,
@@ -186,7 +187,8 @@ pub(super) struct StoryHeader {
     pub fixture: Option<StoryFixture>,
 }
 
-#[cfg_attr(test, derive(Clone, PartialEq))]
+#[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Story {
     pub uri: AssetUri,
     pub header: StoryHeader,
@@ -204,7 +206,8 @@ impl Story {
     }
 }
 
-#[cfg_attr(test, derive(Clone, PartialEq))]
+#[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct StoryCatalog(BTreeMap<String, Story>);
 
 impl StoryCatalog {

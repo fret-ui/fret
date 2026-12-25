@@ -1050,3 +1050,236 @@ export component App() {
         fret_compiler::compile_package(&fs, "ui", None, &fret_compiler::CompileOptions::default());
     assert_output_lint_count("cross-package Icon", &output, rule, 2);
 }
+
+#[test]
+fn border_start_text_clearance_flags_zero_padding_floor_and_allows_positive_clearance() {
+    let rule = "border_start_text_clearance";
+    let failing = r#"
+export component App(label_indent: Length = 0dp, overridden: Bool = true) {
+    col {
+        row(
+            pad_start: label_indent,
+            border_start_width: 2px,
+            border_start_color: overridden ? #3b82f6 : #0000,
+        ) {
+            slot label {
+                text("Exposure")
+            }
+        }
+        row(border_start: { width: 2px, color: #3b82f6 }) {
+            text("Flush")
+        }
+        row(direction: .rtl, border_right_width: 2px, border_right_color: #3b82f6, pad: { left: 8dp }) {
+            text("RTL flush")
+        }
+        row(border_x_width: 2px, border_color: #3b82f6, pad: { y: 8dp }) {
+            text("Vertical pad only")
+        }
+        row(border_start: { width: 2px, color: #3b82f6 }) {
+            text("Decorative still painted", a11y: .decorative)
+        }
+    }
+}
+"#;
+    let out = check(failing, "");
+    let full = format!("@fret(1)\n{failing}");
+    let span_text = |d: &fret_compiler::CompilerDiagnostic| -> &str {
+        let (s, e) = d.span.expect("expected diagnostic span");
+        &full[s as usize..e as usize]
+    };
+    let diags: Vec<_> = out.diagnostics.iter().filter(|d| d.code == rule).collect();
+    assert_eq!(diags.len(), 5, "unexpected diagnostics: {diags:#?}");
+    assert!(span_text(diags[0]).contains("\"Exposure\""));
+    assert!(span_text(diags[1]).contains("\"Flush\""));
+    assert!(span_text(diags[2]).contains("\"RTL flush\""));
+    assert!(span_text(diags[3]).contains("\"Vertical pad only\""));
+    assert!(span_text(diags[4]).contains("\"Decorative still painted\""));
+    for d in &diags {
+        assert!(d.message.contains("inline-start border"));
+    }
+    assert_eq!(lint(&out, rule), Some(Severity::Warning));
+    assert_eq!(
+        lint(&check(failing, "a11y = 'deny'"), rule),
+        Some(Severity::Error)
+    );
+    assert_eq!(
+        lint(&check(failing, &format!("{rule} = 'allow'")), rule),
+        None
+    );
+
+    let passing = r#"
+skin Centered { align_x: .center }
+skin EndAligned { align_x: .end }
+skin Bordered { border: { width: 1px, color: #555 } }
+export component App(label_indent: Length = 0dp, overridden: Bool = true, dyn_pad: Length) {
+    col {
+        row(
+            pad_start: label_indent + 8dp,
+            border_start_width: 2px,
+            border_start_color: overridden ? #3b82f6 : #0000,
+        ) {
+            slot label {
+                text("Exposure")
+            }
+        }
+        row(skin: Centered, border_width: 1px, border_color: #555) {
+            text("Centered")
+        }
+        row(skin: EndAligned, border_width: 1px, border_color: #555) {
+            text("End aligned")
+        }
+        row(border_start: { width: 2px, color: #3b82f6 }) {
+            let start_pad = 6dp
+            text("Indented child", pad_start: start_pad)
+        }
+        row(border_start: { width: 2px, color: #3b82f6 }) {
+            text("Child margin inset", margin: { start: 8dp })
+        }
+        row(skin: Bordered, border_start_width: 0dp) {
+            text("Start border overridden to 0dp")
+        }
+        row(border_start_width: 2px) {
+            text("Default transparent border color")
+        }
+        row(direction: .rtl, border_right_width: 2px, border_right_color: #3b82f6, pad: { right: 8dp }) {
+            text("RTL properly padded")
+        }
+        row(border_start: { width: 2px, color: #3b82f6 }, pad_start: dyn_pad) {
+            text("Unknown dynamic pad not coerced to zero")
+        }
+        row(border_start: { width: 2px, color: #3b82f6 }) {
+            frame(w: 12dp, h: 12dp, bg: #888)
+            text("Pushed away by leading sibling")
+        }
+    }
+}
+"#;
+    check_rule(rule, passing, 0);
+}
+
+#[test]
+fn resize_handle_discoverability_flags_narrow_zero_or_invisible_handles() {
+    let rule = "resize_handle_discoverability";
+    let failing = r#"
+tokens T { color { clear: Color = #00000000 } }
+skin ParamHandle(thickness: Length = 12dp) {
+    w: thickness
+    h: 100%
+    bg: #666
+    cursor: .col_resize
+}
+export component App(enabled: Bool = true, compact: Bool = false) {
+    col {
+        frame &div(w: 8dp, h: 100%, bg: #0000, cursor: .col_resize) {
+            frame(w: 2dp, h: 16dp, bg: #0000) @visual_from(&div, .hover) {
+                when .hover { bg: #888 }
+            }
+        }
+        frame(w: 0dp, h: 40dp, hit_slop: 10dp, bg: #555, cursor: .col_resize)
+        frame(w: 12dp, h: 0dp, bg: #555, cursor: .col_resize)
+        frame(w: 8dp, h: 100%, bg: #555, cursor: enabled ? .col_resize : .default)
+        frame(w: 8dp, h: 100%, bg: #555, cursor: .col_resize) {
+            when .disabled { cursor: .auto }
+        }
+        frame(w: compact ? 4dp : 12dp, h: 100%, bg: #555, cursor: .col_resize)
+        frame(w: clamp(2dp, .fit, 8dp), h: 100%, bg: #555, cursor: .col_resize)
+        frame(skin: ParamHandle(thickness: 4dp))
+        frame(w: 12dp, h: 12dp, bg: $T.color.clear, cursor: .grab) {
+            frame(w: 6dp, h: 6dp, bg: #888, opacity: 0.0)
+        }
+        frame(w: 12dp, h: 40dp, bg: #888, opacity: 0.0, cursor: .col_resize)
+    }
+}
+"#;
+    let out = check(failing, "");
+    let full = format!("@fret(1)\n{failing}");
+    let span_text = |d: &fret_compiler::CompilerDiagnostic| -> &str {
+        let (s, e) = d.span.expect("expected diagnostic span");
+        &full[s as usize..e as usize]
+    };
+    let diags: Vec<_> = out.diagnostics.iter().filter(|d| d.code == rule).collect();
+    assert_eq!(diags.len(), 11, "unexpected diagnostics: {diags:#?}");
+    assert!(
+        diags
+            .iter()
+            .any(|d| span_text(d).contains("&div") && d.message.contains("< 10dp"))
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| span_text(d).contains("&div") && d.message.contains("invisible at rest"))
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| span_text(d).contains("w: 0dp") && d.message.contains("0dp"))
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| span_text(d).contains("h: 0dp") && d.message.contains("0dp"))
+    );
+    assert!(diags.iter().any(
+        |d| span_text(d).contains("enabled ? .col_resize : .default")
+            && d.message.contains("< 10dp")
+    ));
+    assert!(diags.iter().any(
+        |d| span_text(d).contains("when .disabled { cursor: .auto }")
+            && d.message.contains("< 10dp")
+    ));
+    assert!(
+        diags
+            .iter()
+            .any(|d| span_text(d).contains("compact ? 4dp : 12dp") && d.message.contains("< 10dp"))
+    );
+    assert!(diags.iter().any(|d| span_text(d).contains("clamp(2dp, .fit, 8dp)") && d.message.contains("< 10dp")));
+    assert!(
+        diags
+            .iter()
+            .any(|d| span_text(d).contains("ParamHandle(thickness: 4dp)")
+                && d.message.contains("< 10dp"))
+    );
+    assert!(diags.iter().any(
+        |d| span_text(d).contains("$T.color.clear") && d.message.contains("invisible at rest")
+    ));
+    assert!(diags.iter().any(|d| {
+        span_text(d).contains("bg: #888, opacity: 0.0, cursor: .col_resize")
+            && d.message.contains("invisible at rest")
+    }));
+    assert_eq!(lint(&out, rule), Some(Severity::Warning));
+    assert_eq!(
+        lint(&check(failing, "a11y = 'deny'"), rule),
+        Some(Severity::Error)
+    );
+    assert_eq!(
+        lint(&check(failing, &format!("{rule} = 'allow'")), rule),
+        None
+    );
+
+    let passing = r#"
+export component App(vertical: Bool = false, open: Bool = false, quiet_handle: Bool = false, dyn_slop: Length) {
+    col {
+        frame &div(w: 12dp, h: 100%, bg: #0000, cursor: .col_resize) {
+            frame(w: 1px, h: 18dp, bg: #666) @visual_from(&div, .hover, .pressed) {
+                when .hover { w: 2dp; bg: #aaa }
+                when .pressed { w: 2dp; bg: #fff }
+            }
+        }
+        frame(w: 4dp, h: 100%, hit_slop: { start: 3dp, end: 3dp }, bg: #555, cursor: .col_resize)
+        frame(w: 1px, h: 100%, hit_slop: dyn_slop, bg: #555, cursor: .col_resize)
+        frame(
+            w: vertical ? 100% : 12dp,
+            h: vertical ? 12dp : 100%,
+            bg: #555,
+            cursor: vertical ? .row_resize : .col_resize,
+        )
+        frame(w: 5dp, h: 10dp, hit_slop: 3dp, bg: #f59e0b, cursor: .grab)
+        frame(w: 100%, h: 1px, display: open ? .auto : .none, hit_slop: 5dp, bg: #666, cursor: .row_resize)
+        frame(w: 12dp, h: 100%, bg: #666, cursor: .col_resize) {
+            when quiet_handle { opacity: 0.0 }
+        }
+    }
+}
+"#;
+    check_rule(rule, passing, 0);
+}

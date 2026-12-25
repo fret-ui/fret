@@ -225,6 +225,7 @@ impl HostSession {
                             .surfaces
                             .get_mut(&id)
                             .ok_or(HostError::MissingSurface(id))?;
+                        app.prepare_surface(id, ui);
                         let mut input =
                             super::super::window::pane_frame_input(pane, ui, 0., mapping);
                         let clock = FrameClockSample {
@@ -863,6 +864,7 @@ fn compose_dock<A: HostApp>(
         (surfaces, app),
         (text, actions, siblings),
         |pane, surface, ui, app| {
+            app.prepare_surface(surface, ui);
             if window.active == Some(surface) && !ui.virtual_clock_active() {
                 window.caret_clock.tick(ui, now);
             }
@@ -926,6 +928,7 @@ fn begin_window_frame(
     text: &mut TextLayoutCache,
     actions: &mut RedrawActions<'_>,
 ) -> Result<(SurfaceFrameInput, FrameClockSample), HostError> {
+    app.prepare_surface(surface, ui);
     let _ = ui.tree.admit_anim_frame_requests(ui.root);
     let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());
     // The source window owns the clock until a pending presentation is accepted.

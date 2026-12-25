@@ -158,6 +158,7 @@ export component AssetReferenceField(
                             invalid ? $Icons.warning : accepting ? $Icons.check : pending ? $Icons.refresh : $Icons.minus,
                             size: $StudioTokens.control.icon_size,
                             color: invalid ? $StudioTokens.status.danger : $StudioTokens.accent.text,
+                            hit: .none,
                             a11y: .decorative,
                         )
                     } else if current == .Empty {
@@ -165,6 +166,7 @@ export component AssetReferenceField(
                             compact ? $Icons.folder : $Icons.plus,
                             size: $StudioTokens.control.icon_size,
                             color: compact ? $StudioTokens.text.secondary : ink,
+                            hit: .none,
                             a11y: .decorative,
                         )
                     } else {
@@ -173,6 +175,7 @@ export component AssetReferenceField(
                                 $Icons.mesh,
                                 size: $StudioTokens.control.icon_size,
                                 color: ink,
+                                hit: .none,
                                 a11y: .decorative,
                             )
                         }

@@ -75,6 +75,7 @@ export component DatePicker(
                     $Icons.chevron_down,
                     size: 16dp,
                     color: $AppTokens.text.secondary,
+                    hit: .none,
                     a11y: .decorative,
                 ) @visual_from(&picker_trigger, .disabled) {
                     when .disabled { color: $AppTokens.text.disabled }

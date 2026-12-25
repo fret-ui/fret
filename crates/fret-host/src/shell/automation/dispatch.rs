@@ -64,13 +64,14 @@ impl<App: HostApp> Host<'_, App> {
     }
 
     fn target(&mut self, requested: Option<SurfaceId>) -> Result<SurfaceId, Error> {
-        let session = self.parts().0;
+        let (session, app) = self.parts();
         let surface = requested.unwrap_or_else(|| active(session));
-        session
+        let (ui, _) = session
             .surfaces
-            .contains_key(&surface)
-            .then_some(surface)
-            .ok_or(Error::MissingSurface)
+            .get_mut(&surface)
+            .ok_or(Error::MissingSurface)?;
+        app.prepare_surface(surface, ui);
+        Ok(surface)
     }
 
     fn admission(&mut self, surface: SurfaceId) -> Result<(HostWindowId, bool), Error> {
@@ -180,6 +181,7 @@ impl<App: HostApp> Host<'_, App> {
             .surfaces
             .get_mut(&surface)
             .ok_or(Error::MissingSurface)?;
+        app.prepare_surface(surface, ui);
         rebase_clock(ui);
         let dt = Duration::from_millis(ms);
         let start = virtual_time(ui)?;
@@ -287,6 +289,10 @@ impl<App: HostApp> Host<'_, App> {
                 InputEvent::KeyUp { .. } | InputEvent::PointerCancel { .. } => {}
                 _ => return Err(Error::ModalBlocked),
             }
+        }
+        let (session, app) = self.parts();
+        if let Some((ui, _)) = session.surfaces.get_mut(&surface) {
+            app.prepare_surface(surface, ui);
         }
         let now = virtual_time(ui(self.parts().0, surface)?)?;
         let response = match self {

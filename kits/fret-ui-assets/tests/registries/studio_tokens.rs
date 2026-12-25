@@ -217,11 +217,11 @@ export component Fixture() {
     let resting = palette("$border.separator");
     let hover = palette("$accent.text");
     assert_eq!(
-        ui.tree.hit_test(ui.root(), [rect.x - 3.25, middle]),
+        ui.tree.hit_test(ui.root(), [rect.x - 4.75, middle]),
         Some(divider)
     );
     assert_ne!(
-        ui.tree.hit_test(ui.root(), [rect.x - 3.75, middle]),
+        ui.tree.hit_test(ui.root(), [rect.x - 5.75, middle]),
         Some(divider)
     );
 

@@ -58,7 +58,7 @@ export(package) skin StudioIconButtonSkin {
 }
 
 skin StudioIconInk(disabled: Bool) {
-    when .hover && !disabled { color: $StudioTokens.text.primary }
+    when (.hover || .pressed) && !disabled { color: $StudioTokens.text.primary }
     when disabled { color: $StudioTokens.text.disabled }
 }
 
@@ -94,7 +94,7 @@ export component IconButton(
                     skin: StudioIconInk(disabled: disabled),
                     mirror_rtl: mirror_rtl,
                     a11y: .decorative,
-                ) @visual_from(&trigger, .hover)
+                ) @visual_from(&trigger, .hover, .pressed)
             } else {
                 Icon(
                     glyph: icon,
@@ -103,7 +103,7 @@ export component IconButton(
                     skin: StudioIconInk(disabled: disabled),
                     mirror_rtl: mirror_rtl,
                     a11y: .decorative,
-                ) @visual_from(&trigger, .hover)
+                ) @visual_from(&trigger, .hover, .pressed)
             }
         }
     }

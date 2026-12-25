@@ -327,6 +327,7 @@ component SubmenuCaption(item: MenuItem) {
         size: 16dp,
         color: item.disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
         mirror_rtl: true,
+        hit: .none,
         a11y: .decorative,
     )
 }

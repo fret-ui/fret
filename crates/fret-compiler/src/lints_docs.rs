@@ -597,6 +597,18 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo() {\n    Icon(name: glyph, color: $Palette.foreground)\n}",
                 fix: "Pass a semantic color or null for inherited ink.",
             },
+            "border_start_text_clearance" => LintExplanation {
+                rationale: "A visible inline-start border without positive start padding causes label glyphs to collide directly with the border stroke.",
+                bad: "@fret(1)\nexport component Demo(indent: Length = 0dp) {\n    row(pad_start: indent, border_start_width: 2px, border_start_color: #3B82F6) { text(\"Exposure\") }\n}",
+                good: "@fret(1)\nexport component Demo(indent: Length = 0dp) {\n    row(pad_start: indent + 8dp, border_start_width: 2px, border_start_color: #3B82F6) { text(\"Exposure\") }\n}",
+                fix: "Add a positive pad_start, pad_x, or pad floor so text never touches the inline-start border.",
+            },
+            "resize_handle_discoverability" => LintExplanation {
+                rationale: "Narrow (< 10dp) or invisible-at-rest resize and drag handles force users into blind pixel hunting.",
+                bad: "@fret(1)\nexport component Demo() {\n    frame(w: 8dp, h: 100%, bg: #00000000, cursor: .col_resize) {}\n}",
+                good: "@fret(1)\nexport component Demo() {\n    frame(w: 12dp, h: 100%, bg: #00000000, cursor: .col_resize) {\n        frame(w: 1px, h: 18dp, bg: #3A3A3A, hit: .none) {}\n    }\n}",
+                fix: "Ensure the handle hit target (size + 2 * hit_slop) is at least 10dp and render a subtle resting hairline or grip indicator.",
+            },
             "mod_breaking_part_removed" => LintExplanation {
                 rationale: "Renaming a part leaves installed overrides stale.",
                 bad: "@fret(1)\nexport component Demo() {\n    row() as export part panel: Skin<Paint>\n}",

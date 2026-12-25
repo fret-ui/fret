@@ -202,6 +202,7 @@ component MenuCaption(
                 $Icons.chevron_right,
                 size: $StudioTokens.control.icon_size,
                 mirror_rtl: true,
+                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -214,6 +215,7 @@ component MenuOptionRow(item: MenuOption, presentation: MenuPresentation) {
             $Icons.check,
             size: $StudioTokens.control.icon_size,
             skin: MenuCheckSkin,
+            hit: .none,
             a11y: .decorative,
         ) as export part indicator: Skin<Paint>
     } else if item.kind == .Radio {

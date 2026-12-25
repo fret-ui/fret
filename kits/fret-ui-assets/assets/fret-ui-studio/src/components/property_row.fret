@@ -206,7 +206,7 @@ export component PropertyRow(
                     w: aligned ? .split_lead : standalone_label_width,
                     align_y: .center,
                     gap: $StudioTokens.space.sm,
-                    pad_start: label_indent,
+                    pad_start: label_indent + $StudioTokens.space.sm,
                     border_start_width: 2px,
                     border_start_color: overridden ? $StudioTokens.override.bar : #0000,
                 ) as export part label_column: Skin<Paint> {

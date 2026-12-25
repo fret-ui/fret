@@ -38,6 +38,7 @@ mod mounted_heap_baseline;
 mod native_value_outputs;
 mod overlay_settlement;
 mod pin_input;
+mod pressed_state_ratchet;
 mod radial_and_tree_gestures;
 mod ranges;
 mod route_host;

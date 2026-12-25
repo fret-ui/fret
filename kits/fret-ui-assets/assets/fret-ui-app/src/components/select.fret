@@ -73,7 +73,8 @@ export skin SelectTriggerSkin(invalid: Bool = false) {
         box_shadow: [{ offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }]
     }
     @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
-    when .hover && !.disabled && !.focus_visible {
+    when .hover && !.disabled && !.pressed && !.focus_visible {
+        bg: $AppTokens.surface.hover
         border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
         when .high_contrast { border_color: $AppTokens.border.strong }
     }
@@ -82,6 +83,14 @@ export skin SelectTriggerSkin(invalid: Bool = false) {
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }
     when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
+    when .pressed && !.disabled && !.readonly {
+        bg: $AppTokens.surface.pressed
+        when !invalid && !.invalid { border_color: $AppTokens.border.strong }
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+        when !.high_contrast {
+            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
+        }
+    }
     when .focus_visible && !.disabled {
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
         border_color: $AppTokens.focus.edge_color
@@ -371,6 +380,7 @@ export component SelectItem<K>(
             size: 16dp,
             color: $AppTokens.accent.selection_mark,
             opacity: 0.0,
+            hit: .none,
             a11y: .decorative,
         ) @visual_from(&option, .selected, .disabled) {
             when .selected { opacity: 1.0 }

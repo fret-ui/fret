@@ -589,7 +589,7 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
             let hovered_frame = tester.pump(Duration::from_millis(120)).unwrap();
             let hovered = quad(&tester, bounds).0;
             assert_ne!(hovered, resting, "{theme}/{target}");
-            if target != "submit" {
+            if target == "item" || (target == "tab" && theme == "high-contrast") {
                 assert_eq!(hovered, hover_color, "{theme}/{target}");
             }
 
@@ -736,8 +736,13 @@ fn segmented_tabs_and_segments_retarget_the_pill_during_scroll_in_both_direction
                 assert_pill_rect(paint(&ui, pill), before[index]);
                 let style = ui.tree.style(pill).unwrap();
                 let palette = registry_palette("app", theme);
-                assert_eq!(style.background, palette("$surface.raised"));
-                assert_eq!(style.border_color, palette("$border.default"));
+                let luma = |c: fret_render::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                assert_eq!(style.background, palette("$surface.tab-active"));
+                assert_eq!(style.border_color, palette("$border.tab-active"));
+                assert!(
+                    luma(style.background) > luma(palette("$surface.tab-tray")),
+                    "{theme}: selected pill must be brighter than tray"
+                );
                 assert!(
                     style
                         .decoration
@@ -842,11 +847,19 @@ fn segmented_tabs_and_segments_snap_for_high_contrast_or_reduced_motion() {
             assert_eq!(
                 style.background,
                 palette(if reduced {
-                    "$surface.raised"
+                    "$surface.tab-active"
                 } else {
                     "$accent.primary"
                 })
             );
+            if reduced {
+                assert_eq!(style.border_color, palette("$border.tab-active"));
+                let luma = |c: fret_render::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                assert!(
+                    luma(style.background) > luma(palette("$surface.tab-tray")),
+                    "{theme}: reduced-motion selected pill must be brighter than tray"
+                );
+            }
             assert_eq!(
                 style.text_color,
                 palette(if reduced {

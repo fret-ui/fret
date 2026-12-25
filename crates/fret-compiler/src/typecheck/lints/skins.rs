@@ -45,6 +45,8 @@ impl Value {
 #[derive(Clone, Default)]
 pub(super) struct Bindings {
     values: BTreeMap<String, Option<Value>>,
+    /// Raw expression bindings `(declaring_module, expr)` for length/color parameter evaluation.
+    raw_exprs: BTreeMap<String, (usize, Expr)>,
     /// Unknown parameter/`let` bindings forwarded from an outer `(scope_id, name, negated)`.
     aliases: BTreeMap<String, (usize, String, bool)>,
     scope_id: usize,
@@ -53,6 +55,12 @@ pub(super) struct Bindings {
 impl Bindings {
     pub(super) fn scope_id(&self) -> usize {
         self.scope_id
+    }
+
+    pub(super) fn raw_expr(&self, ident: &str) -> Option<(usize, &Expr)> {
+        self.raw_exprs
+            .get(ident)
+            .map(|(module, expr)| (*module, expr))
     }
 
     pub(super) fn resolve_alias(&self, ident: &str) -> (usize, String, bool) {
@@ -192,11 +200,24 @@ impl Bindings {
         }
     }
 
-    fn set(&mut self, key: String, expr: Option<Expr>, outer: &Self) {
+    fn set(&mut self, key: String, module: usize, expr: Option<Expr>, outer: &Self) {
         let resolved = expr
             .as_ref()
             .and_then(|value| outer.value(value.clone(), &|_| None, true));
         self.aliases.remove(&key);
+        self.raw_exprs.remove(&key);
+        if let Some(expr_val) = expr.as_ref() {
+            if let Some(Expr::Name(ident)) = ungroup(expr_val.clone())
+                && let Some(ident_tok) = ident.name()
+                && let Some((outer_mod, outer_expr)) = outer.raw_expr(&name(ident_tok))
+            {
+                self.raw_exprs
+                    .insert(key.clone(), (outer_mod, outer_expr.clone()));
+            } else {
+                self.raw_exprs
+                    .insert(key.clone(), (module, expr_val.clone()));
+            }
+        }
         if resolved.is_none()
             && let Some(expr) = expr
             && let Some(alias) = outer.extract_alias(expr, false, 0)
@@ -277,6 +298,7 @@ pub(super) fn declaration<'a>(source: Source<'a>, skin: &ast::Skin) -> Vec<Item<
             .parameters()
             .filter_map(|param| Some((name(param.name()?), None)))
             .collect(),
+        raw_exprs: BTreeMap::new(),
         aliases: BTreeMap::new(),
         scope_id: 1,
     };
@@ -421,16 +443,22 @@ impl Resolver {
         self.next_scope = self.next_scope.saturating_add(1);
         let mut bindings = Bindings {
             values: BTreeMap::new(),
+            raw_exprs: BTreeMap::new(),
             aliases: BTreeMap::new(),
             scope_id,
         };
         for (parameter, default) in &params {
-            bindings.set(parameter.clone(), default.clone(), &Bindings::default());
+            bindings.set(
+                parameter.clone(),
+                origin.module,
+                default.clone(),
+                &Bindings::default(),
+            );
         }
         for (index, argument) in arguments.into_iter().enumerate() {
             let parameter =
                 key(argument.key()).or_else(|| params.get(index).map(|(name, _)| name.clone()))?;
-            bindings.set(parameter, argument.value(), outer);
+            bindings.set(parameter, source.module, argument.value(), outer);
         }
         let public = skin
             .visibility()
@@ -475,6 +503,7 @@ impl Resolver {
                     let previous = bindings.clone();
                     Rc::make_mut(&mut bindings).set(
                         binder.text().to_owned(),
+                        source.module,
                         binding.expression(),
                         &previous,
                     );

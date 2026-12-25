@@ -266,15 +266,33 @@ export component CalendarBody(
         row(w: 100%, gap: 3dp, align_y: .center) {
             row(skin: CalendarNavSkin, pad_x: 3dp, gap: 0dp, a11y_label: previous_year_label)
                 as export part previous_year: Skin<Paint> {
-                icon($Icons.chevron_left, size: 9dp, mirror_rtl: true, a11y: .decorative)
-                icon($Icons.chevron_left, size: 9dp, mirror_rtl: true, a11y: .decorative)
+                icon(
+                    $Icons.chevron_left,
+                    size: 9dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                icon(
+                    $Icons.chevron_left,
+                    size: 9dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
             frame(
                 skin: CalendarNavSkin,
                 pad_x: 4dp,
                 a11y_label: years ? previous_decade_label : months ? previous_year_label : previous_month_label,
             ) as export part previous_month: Skin<Paint> {
-                icon($Icons.chevron_left, size: 14dp, mirror_rtl: true, a11y: .decorative)
+                icon(
+                    $Icons.chevron_left,
+                    size: 14dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
             flow(dir: .row, w: 1fr, wrap: true, gap: 3dp, align_x: .center, align_y: .center) {
                 if (days && view.month_name != "") || view.jump != null {
@@ -289,7 +307,7 @@ export component CalendarBody(
                         aria_expanded: view.jump == "month",
                     ) as export part month_jump: Skin<Paint, Typography> {
                         text(view.month_name, selectable: false, font_weight: 500)
-                        icon($Icons.chevron_down, size: 12dp, a11y: .decorative)
+                        icon($Icons.chevron_down, size: 12dp, hit: .none, a11y: .decorative)
                     }
                     row(
                         w: clamp(0dp, .fit, 100%),
@@ -299,7 +317,7 @@ export component CalendarBody(
                         aria_expanded: view.jump == "year",
                     ) as export part year_jump: Skin<Paint, Typography> {
                         text(view.year, selectable: false, font_weight: 500)
-                        icon($Icons.chevron_down, size: 12dp, a11y: .decorative)
+                        icon($Icons.chevron_down, size: 12dp, hit: .none, a11y: .decorative)
                     }
                 }
                 frame(
@@ -308,7 +326,7 @@ export component CalendarBody(
                     a11y_label: years ? view.label : f"{view.label}, {drill_up_label}",
                 ) as export part drill_up: Skin<Paint, Typography> {
                     if days && view.month_name != "" || view.jump != null {
-                        icon($Icons.chevron_up, size: 12dp, a11y: .decorative)
+                        icon($Icons.chevron_up, size: 12dp, hit: .none, a11y: .decorative)
                     } else {
                         text(view.label, font_weight: 600, text_align: .center, selectable: false)
                     }
@@ -319,12 +337,30 @@ export component CalendarBody(
                 pad_x: 4dp,
                 a11y_label: years ? next_decade_label : months ? next_year_label : next_month_label,
             ) as export part next_month: Skin<Paint> {
-                icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
+                icon(
+                    $Icons.chevron_right,
+                    size: 14dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
             row(skin: CalendarNavSkin, pad_x: 3dp, gap: 0dp, a11y_label: next_year_label)
                 as export part next_year: Skin<Paint> {
-                icon($Icons.chevron_right, size: 9dp, mirror_rtl: true, a11y: .decorative)
-                icon($Icons.chevron_right, size: 9dp, mirror_rtl: true, a11y: .decorative)
+                icon(
+                    $Icons.chevron_right,
+                    size: 9dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+                icon(
+                    $Icons.chevron_right,
+                    size: 9dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
         }
         flow &grid(

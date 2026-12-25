@@ -29,12 +29,13 @@ skin SliderThumbSkin(invalid: Bool = false) {
     cursor: .default
     ...InteractiveSurfaceMotionSkin
     when (.pressed || .active) && !.disabled {
-        border_color: $AppTokens.accent.selection
+        bg: mix_color($AppTokens.slider.thumb, $AppTokens.surface.pressed, 0.35)
+        border_color: $AppTokens.accent.selection_active
+        @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear)
         when .high_contrast {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }
-        when .active { @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear) }
     }
     when invalid || .invalid {
         bg: $AppTokens.surface.input;
@@ -47,10 +48,19 @@ skin SliderThumbSkin(invalid: Bool = false) {
     }
     ...FocusSkin(invalid: invalid)
     when .focus_visible { box_shadow: null }
-    when (.hover || .focus_visible || .pressed || .active) && !.disabled && !.high_contrast && !invalid && !.invalid {
+    when (.hover || .focus_visible) && !.pressed && !.active && !.disabled && !.high_contrast && !invalid && !.invalid {
         outline: {
             width: 4px,
             color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+        }
+    }
+    when (.pressed || .active) && !.disabled && !.high_contrast && !invalid && !.invalid {
+        outline: {
+            width: 4px,
+            color: with_alpha(
+                $AppTokens.focus.ring_color,
+                min(1.0, $AppTokens.focus.halo_alpha + 0.25),
+            ),
         }
     }
 }

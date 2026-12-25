@@ -103,7 +103,7 @@ export(package) component TimelineRuler(
                             anchor: .top_start,
                             bg: $StudioTokens.accent.primary,
                             hit: .opaque,
-                            hit_slop: 3dp,
+                            hit_slop: 4dp,
                             cursor: .ew_resize,
                             a11y_label: t("fret-ui-studio-loop-start"),
                         ) as export part loop_start = trigger: Skin<Paint> {
@@ -119,7 +119,7 @@ export(package) component TimelineRuler(
                             anchor: .top_start,
                             bg: $StudioTokens.accent.primary,
                             hit: .opaque,
-                            hit_slop: 3dp,
+                            hit_slop: 4dp,
                             cursor: .ew_resize,
                             a11y_label: t("fret-ui-studio-loop-end"),
                         ) as export part loop_end = trigger: Skin<Paint> {
@@ -168,6 +168,7 @@ export(package) component TimelineRuler(
                     a11y_label: marker.label,
                     focusable: true,
                     hit: .opaque,
+                    hit_slop: 3dp,
                     cursor: .grab,
                 ) {
                     override part trigger {
@@ -251,6 +252,7 @@ component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout,
             collapsed ? $Icons.chevron_right : $Icons.chevron_down,
             size: $StudioTokens.control.icon_size_small,
             mirror_rtl: collapsed,
+            hit: .none,
             a11y: .decorative,
         )
     }

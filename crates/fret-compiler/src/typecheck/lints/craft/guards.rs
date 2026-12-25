@@ -7,10 +7,13 @@ use super::super::{AstNode, Expr, K, SyntaxNode, ast, dot, literal, skins, ungro
 // Use the same bit positions as PSEUDO_STATES and skins::Bindings.
 pub(super) const HOVER: u16 = 1 << 0;
 pub(super) const PRESSED: u16 = 1 << 1;
+pub(super) const FOCUSED: u16 = 1 << 2;
+pub(super) const FOCUS_VISIBLE: u16 = 1 << 3;
 pub(super) const DISABLED: u16 = 1 << 4;
 pub(in crate::typecheck::structure::lints) const RTL: u16 = 1 << 6;
 pub(super) const SELECTED: u16 = 1 << 7;
 pub(super) const CHECKED: u16 = 1 << 8;
+pub(super) const INVALID: u16 = 1 << 14;
 pub(super) const CONTRAST: u16 = 1 << PSEUDO_STATES.len();
 
 // Each clause is a conjunction. Separate clauses retain alternatives such as
@@ -628,6 +631,18 @@ impl Guard {
             clause.on = bit;
         }
         Some(Self(vec![clause]))
+    }
+
+    pub(super) fn contradicts_bool_defaults(&self, defaults: &BTreeMap<String, bool>) -> bool {
+        !self.0.is_empty()
+            && self.0.iter().all(|clause| {
+                clause.local.iter().any(|((scope, name), &required)| {
+                    *scope == 0
+                        && defaults
+                            .get(name.trim_end_matches('\0'))
+                            .is_some_and(|&def| def != required)
+                })
+            })
     }
 
     pub(in crate::typecheck::structure::lints) fn requires(&self, any: u16) -> bool {

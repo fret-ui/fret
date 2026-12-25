@@ -22,6 +22,7 @@ stack(w: 0px, h: 0px, overflow: .clip, hit: .none, a11y: .decorative) {
     frame(key: "surface.overlay", bg: $AppTokens.surface.overlay)
     frame(key: "accent.primary", bg: $AppTokens.accent.primary)
     frame(key: "accent.selection", bg: $AppTokens.accent.selection)
+    frame(key: "accent.selection_active", bg: $AppTokens.accent.selection_active)
     frame(key: "text.primary", bg: $AppTokens.text.primary)
     frame(key: "border.focus", bg: $AppTokens.border.focus)
     frame(key: "focus.ring_color", bg: $AppTokens.focus.ring_color)
@@ -159,7 +160,7 @@ ScrollArea(visibility: "always", h: 120px) {
     let track = ui.tree.visual_bounds(keyed(&ui, "slider_track")).unwrap();
     let start = [track.x + track.width * 0.15, center(track)[1]];
     let end = [track.x + track.width * 0.75, start[1]];
-    let selection = token(&ui, "accent.selection");
+    let selection = token(&ui, "accent.selection_active");
     ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start));
     settle(&mut ui);
     assert_eq!(ui.tree.state_attr(lower, "data-active"), Some("true"));

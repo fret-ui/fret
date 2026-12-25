@@ -138,6 +138,7 @@ export component BreadcrumbSeparator(...root: Props<Layout, Paint, Typography, A
                 size: 14dp,
                 color: $AppTokens.text.muted,
                 mirror_rtl: true,
+                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -196,6 +197,7 @@ export component Breadcrumb(
                             size: 14dp,
                             color: $AppTokens.text.muted,
                             mirror_rtl: true,
+                            hit: .none,
                             a11y: .decorative,
                         )
                     }

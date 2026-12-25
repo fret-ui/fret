@@ -28,6 +28,7 @@ export component Scene() {
         frame(key: "selection-border", size: 1dp, bg: $AppTokens.accent.selection_on_solid)
         frame(key: "pressed-fill", size: 1dp, bg: $AppTokens.accent.active)
         frame(key: "choice-fill", size: 1dp, bg: $AppTokens.accent.selection)
+        frame(key: "choice-pressed", size: 1dp, bg: $AppTokens.accent.selection_active)
         frame(key: "choice-edge", size: 1dp, bg: $AppTokens.accent.selection_mark)
         frame(key: "tile-fill", size: 1dp, bg: $AppTokens.accent.selection_subtle)
         frame(key: "drop-edge", size: 1dp, bg: $AppTokens.status.info)
@@ -149,8 +150,8 @@ export component Scene() {
         );
         let mark = ui.tree.style(keyed(&ui, "checkbox_mark")).unwrap();
         let glyph = ui.tree.style(keyed(&ui, "checkbox_glyph")).unwrap();
-        assert_eq!(mark.background, token(&ui, "choice-fill"));
-        assert_eq!(mark.border_color, token(&ui, "choice-edge"));
+        assert_eq!(mark.background, token(&ui, "choice-pressed"));
+        assert_eq!(mark.border_color, token(&ui, "choice-pressed"));
         assert_eq!(glyph.opacity, 1.0);
         assert!(
             color_contrast(glyph.text_color, mark.background) >= 3.0,

@@ -243,6 +243,9 @@ pub(crate) struct FloatingTree {
     // Collection panels participate in anchor reconciliation but have no menu
     // direction to synchronize. Keep them out of the menu projection pass.
     pub(crate) collections: FxHashSet<crate::ControlId>,
+    pub(crate) exiting_collections: Vec<crate::ControlId>,
+    pub(crate) exiting_collections_scratch: Vec<crate::ControlId>,
+    pub(crate) select_presses: SmallVec<[crate::ControlId; 2]>,
     pub(crate) announcements: crate::runtime::collection::AnnouncementFormatter,
     changed: Vec<FloatingRequest>,
     authored_placement: FxHashMap<NodeId, (InstanceId, AnchorPlacementOverrides)>,

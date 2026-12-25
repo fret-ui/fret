@@ -45,12 +45,25 @@ skin ChoiceMarkSkin(invalid: Bool = false) {
     when !.high_contrast && !.disabled {
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
-    when .hover && !.disabled { border_color: $AppTokens.border.focus }
-    when .pressed && !.disabled { border_color: $AppTokens.accent.selection_mark }
+    when .hover && !.disabled && !.pressed {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.focus
+    }
+    when .pressed && !.disabled {
+        bg: $AppTokens.surface.pressed
+        border_color: $AppTokens.accent.selection_mark
+    }
     when .checked || .indeterminate {
         bg: $AppTokens.accent.selection
         border_color: $AppTokens.accent.selection
-        when (.hover || .pressed) && !.disabled { border_color: $AppTokens.accent.selection_mark }
+        when .hover && !.disabled && !.pressed {
+            bg: $AppTokens.accent.selection_hover
+            border_color: $AppTokens.accent.selection_hover
+        }
+        when .pressed && !.disabled {
+            bg: $AppTokens.accent.selection_active
+            border_color: $AppTokens.accent.selection_active
+        }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
 }
@@ -69,6 +82,7 @@ export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Pain
         anchor: .center,
         color: $AppTokens.text.on_selection,
         opacity: 0.0,
+        hit: .none,
         a11y: .decorative,
         ...root,
     ) as export part glyph: Skin<Paint> {

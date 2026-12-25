@@ -171,8 +171,16 @@ impl GalleryApp {
         // Poll both providers to rearm both native event streams, even on simultaneous saves.
         if watch.gallery.changed() | watch.app.changed() {
             watch.pending.extend(self.mounts.keys().copied());
+            watch.pending.extend(self.pending_stories.keys().copied());
         }
         if !watch.pending.remove(&id) {
+            return Ok(());
+        }
+        if self.pending_stories.contains_key(&id) {
+            let _ = self.ensure_story_mounted(id, ui)?;
+            return Ok(());
+        }
+        if !self.mounts.contains_key(&id) {
             return Ok(());
         }
         let blueprint = watch.compile(id)?;

@@ -34,6 +34,7 @@ export theme high_contrast for AppTokens @high_contrast {
         base = #000000
         raised = #0A0A0A
         elevated = #141414
+        tab_active = $AppTokens.accent.primary
         overlay = #000000
         input = #000000
         hover = #272727
@@ -68,6 +69,7 @@ export theme high_contrast for AppTokens @high_contrast {
     border {
         subtle = #8C8C8C
         default = #B3B3B3
+        tab_active = $AppTokens.border.strong
         input = #FFFFFF
         strong = #FFFFFF
         focus = #FFDF5D

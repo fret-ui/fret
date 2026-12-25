@@ -142,7 +142,7 @@ col() {
     button &before(key: "before", a11y_label: "Before")
     RadioGroup(items: options, selected <=> selected, orientation: axis == "vertical" ? .Vertical : .Horizontal, label: "Quality")
     button &after(key: "after", a11y_label: "After")
-    frame &pressed_color(key: "pressed_color", bg: $AppTokens.accent.subtle)
+    frame &pressed_color(key: "pressed_color", bg: $AppTokens.surface.pressed)
 }
 "#,
     );

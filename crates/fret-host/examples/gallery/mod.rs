@@ -359,6 +359,17 @@ fn register_gallery_commands(ui: &mut HostedSurface, id: SurfaceId) {
     }
 }
 
+fn new_placeholder_surface(store: DataStore) -> Box<HostedSurface> {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    Box::new(HostedSurface::new(
+        tree,
+        store,
+        BaseRuntime::default(),
+        root,
+    ))
+}
+
 fn new_gallery_surface(store: DataStore) -> Box<HostedSurface> {
     Box::new(HostedSurface::new(
         UiTree::new(),
@@ -537,9 +548,13 @@ struct GalleryApp {
     inventories: BTreeMap<SurfaceId, fret_game::inventory::showcase::InventoryShowcase>,
     date_times: BTreeMap<SurfaceId, datetime::ScheduleMount>,
     story_surfaces: BTreeMap<String, SurfaceId>,
+    pending_stories: BTreeMap<SurfaceId, stories::Story>,
+    story_commands: Vec<(String, String)>,
     catalog_surface: Option<SurfaceId>,
     #[cfg(test)]
     errors: Vec<String>,
+    #[cfg(test)]
+    fail_next_story_compile: Option<String>,
 }
 
 impl GalleryApp {
@@ -719,6 +734,87 @@ impl GalleryApp {
         }
     }
 
+    fn compile_lazy_story(&mut self, story: &stories::Story) -> Result<UiBlueprint> {
+        #[cfg(test)]
+        if let Some(target_id) = self
+            .fail_next_story_compile
+            .take_if(|id| id == &story.header.id)
+        {
+            return Err(format!("injected compile failure for `{target_id}`").into());
+        }
+        compile_story(story)
+    }
+
+    fn ensure_story_mounted(&mut self, id: SurfaceId, ui: &mut HostedSurface) -> Result<bool> {
+        let Some(story) = self.pending_stories.get(&id).cloned() else {
+            return Ok(false);
+        };
+        let blueprint = self.compile_lazy_story(&story).map_err(|error| {
+            format!(
+                "story `{}` ({}): {error}",
+                story.header.id,
+                story.uri.as_str()
+            )
+        })?;
+        let (mut mounted_ui, mount) =
+            mount_story_blueprint(id, &story, blueprint).map_err(|error| {
+                format!(
+                    "story `{}` ({}): {error}",
+                    story.header.id,
+                    story.uri.as_str()
+                )
+            })?;
+        register_story_commands(&mut mounted_ui, &self.story_commands);
+        // Complete ALL fallible state construction on temporary values BEFORE mutating `ui` or `self`.
+        let schedule = if story.header.id == "app.datetime" {
+            Some(datetime::ScheduleMount::new(&mut mounted_ui.tree, &mount)?)
+        } else {
+            None
+        };
+        let inventory = if story.header.id == "game.combat-and-rpg" {
+            Some(fret_game::inventory::showcase::InventoryShowcase::mount(
+                &mut mounted_ui.store,
+                fret_core::SeatId::PRIMARY,
+            ))
+        } else {
+            None
+        };
+        let viewport = mount
+            .live_nodes()
+            .find(|&node| mount.tag(node) == Some("toast_viewport"))
+            .and_then(|node| mounted_ui.controls.control(node));
+
+        // Commit atomically: install content in place (preserving host clock, driver_time, wake
+        // callbacks, and clearing cached window_environment so the host's real environment sync
+        // applies theme/RTL/reduced_motion/font_scale/DPI on frame 1).
+        let (tree, store, controls, root) = mounted_ui.into_parts();
+        ui.install_content(tree, store, controls, root);
+        if matches!(
+            story.header.id.as_str(),
+            "studio.gallery" | "studio.workspace"
+        ) {
+            self.gallery_tints.insert(id, Default::default());
+        }
+        if let Some(inventory) = inventory {
+            self.inventories.insert(id, inventory);
+        }
+        if let Some(schedule) = schedule {
+            self.date_times.insert(id, schedule);
+        }
+        let action = format!("{OPEN_STORY}{}", story.header.id);
+        self.story_surfaces.insert(action, id);
+        if story.header.fixture == Some(StoryFixture::AppCraft) {
+            self.motion.insert(id, StoryMotion::default());
+        }
+        if let Some(viewport) = viewport {
+            self.story_viewports.insert(id, viewport);
+        }
+        self.mounts.insert(id, mount);
+        self.pending_stories.remove(&id);
+        self.sync_shared_paths(id, ui);
+        Ok(true)
+    }
+
     fn advance_frame(
         &mut self,
         id: SurfaceId,
@@ -753,7 +849,13 @@ impl HostApp for GalleryApp {
     #[cfg(feature = "hot-reload")]
     fn ready(&mut self, proxy: fret_host::HostEventProxy) {
         if self.watch_enabled {
-            match watch::Watch::new(proxy, self.mounts.keys().copied().collect()) {
+            let watched: Vec<_> = self
+                .mounts
+                .keys()
+                .copied()
+                .chain(self.pending_stories.keys().copied())
+                .collect();
+            match watch::Watch::new(proxy, watched) {
                 Ok(watch) => self.watch = Some(Box::new(watch)),
                 Err(error) => eprintln!("gallery watcher could not start: {error}"),
             }
@@ -839,6 +941,14 @@ impl HostApp for GalleryApp {
         preferences.locale = Some(if self.rtl { "ar" } else { "en-US" }.to_owned());
     }
 
+    fn prepare_surface(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        if let Err(error) = self.ensure_story_mounted(id, ui) {
+            let message = format!("gallery lazy mount {id:?}: {error}");
+            self.status = message.clone();
+            self.on_error(HostWindowId::PRIMARY, &message);
+        }
+    }
+
     fn before_frame(
         &mut self,
         id: SurfaceId,
@@ -851,7 +961,32 @@ impl HostApp for GalleryApp {
         let mut requests = FrameRequests::default();
         #[cfg(feature = "hot-reload")]
         if let Err(error) = self.reload_changed(id, ui) {
-            eprintln!("gallery reload {id:?}: {error}");
+            let message = format!("gallery reload {id:?}: {error}");
+            self.status = message.clone();
+            self.on_error(HostWindowId::PRIMARY, &message);
+        }
+        if self.advance_frame(id, ui, input) {
+            requests.redraw = RedrawPolicy::Continuous;
+        }
+        self.sync_shared_paths(id, ui);
+        requests
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn before_cpu_frame(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        _cpu: &mut fret_host::session::SharedCpuContext,
+        input: SurfaceFrameInput,
+        _text: &mut TextLayoutCache,
+    ) -> FrameRequests {
+        let mut requests = FrameRequests::default();
+        #[cfg(feature = "hot-reload")]
+        if let Err(error) = self.reload_changed(id, ui) {
+            let message = format!("gallery reload {id:?}: {error}");
+            self.status = message.clone();
+            self.on_error(HostWindowId::PRIMARY, &message);
         }
         if self.advance_frame(id, ui, input) {
             requests.redraw = RedrawPolicy::Continuous;
@@ -1436,9 +1571,13 @@ fn gallery_app(
         inventories: BTreeMap::new(),
         date_times: BTreeMap::new(),
         story_surfaces: BTreeMap::new(),
+        pending_stories: BTreeMap::new(),
+        story_commands: Vec::new(),
         catalog_surface: None,
         #[cfg(test)]
         errors: Vec::new(),
+        #[cfg(test)]
+        fail_next_story_compile: None,
     }))
 }
 
@@ -1591,6 +1730,90 @@ fn mount_story_catalog(
     )
 }
 
+fn attach_story_state(
+    app: &mut GalleryApp,
+    id: SurfaceId,
+    story: &stories::Story,
+    ui: &mut HostedSurface,
+    mount: MountedBlueprint,
+) -> Result<()> {
+    if matches!(
+        story.header.id.as_str(),
+        "studio.gallery" | "studio.workspace"
+    ) {
+        app.gallery_tints.insert(id, Default::default());
+    }
+    if story.header.id == "game.combat-and-rpg" {
+        app.inventories.insert(
+            id,
+            fret_game::inventory::showcase::InventoryShowcase::mount(
+                &mut ui.store,
+                fret_core::SeatId::PRIMARY,
+            ),
+        );
+    }
+    if story.header.id == "app.datetime" {
+        app.date_times
+            .insert(id, datetime::ScheduleMount::new(&mut ui.tree, &mount)?);
+    }
+    let action = format!("{OPEN_STORY}{}", story.header.id);
+    app.story_surfaces.insert(action, id);
+    if story.header.fixture == Some(StoryFixture::AppCraft) {
+        app.motion.insert(id, StoryMotion::default());
+    }
+    if let Some(viewport) = mount
+        .live_nodes()
+        .find(|&node| mount.tag(node) == Some("toast_viewport"))
+        .and_then(|node| ui.controls.control(node))
+    {
+        app.story_viewports.insert(id, viewport);
+    }
+    app.mounts.insert(id, mount);
+    Ok(())
+}
+
+fn story_commands(catalog: &StoryCatalog) -> Vec<(String, String)> {
+    catalog
+        .iter()
+        .map(|story| {
+            (
+                format!("{OPEN_STORY}{}", story.header.id),
+                format!("Open story: {}", story.header.title),
+            )
+        })
+        .collect()
+}
+
+fn register_story_commands(ui: &mut HostedSurface, commands: &[(String, String)]) {
+    for (name, label) in commands {
+        let action = ui.store.action_interner_mut().intern(name);
+        ui.tree
+            .commands_mut()
+            .register(CommandDescriptor::new(action, label.as_str()));
+    }
+}
+
+fn register_lazy_stories(
+    app: &mut GalleryApp,
+    showcases: &mut GallerySurfaces,
+    catalog: &StoryCatalog,
+) -> Result<Vec<GallerySurface>> {
+    let commands = story_commands(catalog);
+    for (_, ui) in showcases.iter_mut() {
+        register_story_commands(ui, &commands);
+    }
+    app.story_commands = commands;
+    let mut placeholders = Vec::new();
+    for (index, story) in catalog.iter().enumerate() {
+        let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
+        let action = format!("{OPEN_STORY}{}", story.header.id);
+        app.story_surfaces.insert(action, id);
+        app.pending_stories.insert(id, story.clone());
+        placeholders.push((id, new_placeholder_surface(DataStore::new())));
+    }
+    Ok(placeholders)
+}
+
 fn mount_stories<'a>(
     app: &mut GalleryApp,
     showcases: &mut GallerySurfaces,
@@ -1608,56 +1831,13 @@ fn mount_stories<'a>(
                 story.uri.as_str()
             )
         })?;
-        if matches!(
-            story.header.id.as_str(),
-            "studio.gallery" | "studio.workspace"
-        ) {
-            app.gallery_tints.insert(id, Default::default());
-        }
-        if story.header.id == "game.combat-and-rpg" {
-            app.inventories.insert(
-                id,
-                fret_game::inventory::showcase::InventoryShowcase::mount(
-                    &mut ui.store,
-                    fret_core::SeatId::PRIMARY,
-                ),
-            );
-        }
-        if story.header.id == "app.datetime" {
-            app.date_times
-                .insert(id, datetime::ScheduleMount::new(&mut ui.tree, &mount)?);
-        }
-        let action = format!("{OPEN_STORY}{}", story.header.id);
-        app.story_surfaces.insert(action, id);
-        if story.header.fixture == Some(StoryFixture::AppCraft) {
-            app.motion.insert(id, StoryMotion::default());
-        }
-        if let Some(viewport) = mount
-            .live_nodes()
-            .find(|&node| mount.tag(node) == Some("toast_viewport"))
-            .and_then(|node| ui.controls.control(node))
-        {
-            app.story_viewports.insert(id, viewport);
-        }
-        app.mounts.insert(id, mount);
+        attach_story_state(app, id, story, &mut ui, mount)?;
         views.push((id, ui));
     }
-    let commands: Vec<_> = catalog
-        .iter()
-        .map(|story| {
-            (
-                format!("{OPEN_STORY}{}", story.header.id),
-                format!("Open story: {}", story.header.title),
-            )
-        })
-        .collect();
+    let commands = story_commands(catalog);
+    app.story_commands = commands.clone();
     for (_, ui) in showcases.iter_mut().chain(&mut views) {
-        for (name, label) in &commands {
-            let action = ui.store.action_interner_mut().intern(name);
-            ui.tree
-                .commands_mut()
-                .register(CommandDescriptor::new(action, label.as_str()));
-        }
+        register_story_commands(ui, &commands);
     }
     Ok(views)
 }
@@ -2727,33 +2907,59 @@ fn compile_catalog_parallel(catalog: &StoryCatalog) -> Result<CatalogBlueprints>
 }
 
 fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
-    let (app_blueprint, studio_blueprint) = thread::scope(|scope| -> Result<_> {
+    let catalog = StoryCatalog::discover()?;
+    let (app_blueprint, studio_blueprint, lazy_index) = thread::scope(|scope| -> Result<_> {
         let studio = thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn_scoped(scope, || {
                 compile_studio_showcase().map_err(|error| error.to_string())
             })?;
+        let index = (!headless)
+            .then(|| {
+                thread::Builder::new()
+                    .stack_size(1024 * 1024)
+                    .spawn_scoped(scope, || {
+                        compile_catalog_index(&catalog).map_err(|error| error.to_string())
+                    })
+            })
+            .transpose()?;
         let app = compile_app_showcase()?;
-        Ok((
-            app,
-            studio
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
-        ))
+        let studio = studio
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        let index = index
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .transpose()?;
+        Ok((app, studio, index))
     })?;
-    let catalog = StoryCatalog::discover()?;
-    let blueprints = compile_catalog(&catalog)?;
     let (mut app, mut surfaces) =
         build_showcases(GalleryTheme::Dark, app_blueprint, studio_blueprint)?;
-    let mut shells = blueprints.stories.into_iter();
-    let stories = mount_stories(
-        &mut app,
-        &mut surfaces,
-        &catalog,
-        catalog.iter().enumerate(),
-        |id, story| mount_story_blueprint(id, story, shells.next().expect("compiled story")),
-    )?;
-    let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog, blueprints.index)?;
+    let (stories, index_blueprint) = if headless {
+        // Headless and full verification runs compile and mount the entire story catalog upfront.
+        let blueprints = compile_catalog(&catalog)?;
+        let mut shells = blueprints.stories.into_iter();
+        let stories = mount_stories(
+            &mut app,
+            &mut surfaces,
+            &catalog,
+            catalog.iter().enumerate(),
+            |id, story| mount_story_blueprint(id, story, shells.next().expect("compiled story")),
+        )?;
+        (stories, blueprints.index)
+    } else {
+        // Interactive GUI startup compiles only the primary showcases + catalog index and mounts
+        // individual stories lazily on first navigation.
+        let placeholders = register_lazy_stories(&mut app, &mut surfaces, &catalog)?;
+        (
+            placeholders,
+            lazy_index.expect("interactive bootstrap compiles catalog index"),
+        )
+    };
+    let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog, index_blueprint)?;
     let [(_, app_ui), (studio_id, studio_ui), (dual_id, dual_ui)] = surfaces;
     let mut host = AppHost::new(
         HostConfig::new(
@@ -5499,6 +5705,286 @@ mod tests {
             ui.store.get(samples_path),
             Some(&UiValue::F64(9.0)),
             "second click on Samples + must increment Samples once the dropdown is closed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quality_select_updates_value_label_on_immediate_next_frame_without_stall() -> Result<()> {
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        let screen = SCREEN;
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        select_page(&mut gallery, &mut ui, screen, "Workspace")?;
+
+        let trigger = verification::by_role_label(&ui, SemanticsRole::ComboBox, "Quality")?;
+        let value_label = find_node_by_key(&ui.tree, trigger, "select_value")
+            .ok_or("missing select_value inside Quality trigger")?;
+        assert_eq!(
+            ui.tree
+                .text_content(value_label)
+                .map(|t| t.as_str().to_owned()),
+            Some("Balanced".to_owned())
+        );
+
+        let rect = ui.tree.visual_bounds(trigger).ok_or("trigger bounds")?;
+        let trigger_pt = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+        let run_turn = |gallery: &mut HeadlessGallery,
+                        ui: &mut HostedSurface,
+                        event: InputEvent|
+         -> Result<bool> {
+            let (input, env) = headless_frame_input(ui.root, screen, gallery.text_scale);
+            prepare_headless_frame(&mut gallery.app, id, ui, input, env);
+            ui.prepare_input_layout(
+                id,
+                &event,
+                input,
+                &mut gallery.text_cache,
+                gallery.app.as_mut(),
+            )?;
+            let _ = dispatch_gallery_event(gallery, id, ui, event);
+            Ok(fret_host::driver_core::redraw_after_input(&ui.tree, false))
+        };
+
+        let mut now = Instant::now();
+        let _ = run_turn(
+            &mut gallery,
+            &mut ui,
+            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, trigger_pt),
+        )?;
+        let open_redraw = run_turn(
+            &mut gallery,
+            &mut ui,
+            PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, trigger_pt),
+        )?;
+        assert!(
+            open_redraw,
+            "clicking Quality trigger must request immediate redraw"
+        );
+        for dt_ms in [0u64, 200] {
+            now += Duration::from_millis(dt_ms);
+            let (mut input, env) = headless_frame_input(ui.root, screen, gallery.text_scale);
+            input.delta_seconds = (dt_ms as f32) / 1000.0;
+            prepare_headless_frame(&mut gallery.app, id, &mut ui, input, env);
+            let _ = ui.step_with_app_at(
+                id,
+                input,
+                now,
+                &mut gallery.text_cache,
+                gallery.app.as_mut(),
+            )?;
+        }
+
+        let high = verification::by_role_label(&ui, SemanticsRole::Option, "High")?;
+        let hrect = ui.tree.visual_bounds(high).ok_or("high bounds")?;
+        let high_pt = [hrect.x + hrect.width * 0.5, hrect.y + hrect.height * 0.5];
+
+        // Split-frame scenario (P2-12): present Move and Down FIRST so their own dirty visuals
+        // are completely flushed, then dispatch PointerUp ALONE and verify Up independently
+        // triggers immediate presentation on Frame 0 (0ms)!
+        let _ = run_turn(
+            &mut gallery,
+            &mut ui,
+            PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, high_pt),
+        )?;
+        let (input, env) = headless_frame_input(ui.root, screen, gallery.text_scale);
+        prepare_headless_frame(&mut gallery.app, id, &mut ui, input, env);
+        let _ = ui.step_with_app_at(
+            id,
+            input,
+            now,
+            &mut gallery.text_cache,
+            gallery.app.as_mut(),
+        )?;
+
+        let _ = run_turn(
+            &mut gallery,
+            &mut ui,
+            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, high_pt),
+        )?;
+        let (input, env) = headless_frame_input(ui.root, screen, gallery.text_scale);
+        prepare_headless_frame(&mut gallery.app, id, &mut ui, input, env);
+        let _ = ui.step_with_app_at(
+            id,
+            input,
+            now,
+            &mut gallery.text_cache,
+            gallery.app.as_mut(),
+        )?;
+
+        let select_redraw = run_turn(
+            &mut gallery,
+            &mut ui,
+            PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, high_pt),
+        )?;
+        assert!(
+            select_redraw,
+            "standalone PointerUp selecting High option must independently request an immediate redraw"
+        );
+        // Frame 0 (0ms elapsed): value_label MUST already display "High" without waiting for popup exit or mouse move!
+        let (input, env) = headless_frame_input(ui.root, screen, gallery.text_scale);
+        prepare_headless_frame(&mut gallery.app, id, &mut ui, input, env);
+        let frame0 = ui.step_with_app_at(
+            id,
+            input,
+            now,
+            &mut gallery.text_cache,
+            gallery.app.as_mut(),
+        )?;
+        assert!(frame0.repainted, "frame 0 after option select must repaint");
+        assert_eq!(
+            ui.tree
+                .text_content(value_label)
+                .map(|t| t.as_str().to_owned()),
+            Some("High".to_owned()),
+            "Quality trigger value_label must update to High immediately on Frame 0 (0ms)"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn interactive_bootstrap_mounts_stories_lazily_on_first_navigation() -> Result<()> {
+        let lazy_start = Instant::now();
+        let (host, mut app, story_count) = build_app_host(false)?;
+        let lazy_elapsed = lazy_start.elapsed();
+        let mut session = host.into_session()?;
+        let post_bootstrap = Instant::now();
+        assert!(story_count > 0, "expected discovered stories");
+        assert_eq!(
+            app.mounts.len(),
+            4,
+            "interactive bootstrap must mount only App, Studio, Dual, and Catalog upfront"
+        );
+        assert_eq!(
+            app.pending_stories.len(),
+            story_count,
+            "all individual stories must start pending for lazy compilation"
+        );
+        assert_eq!(app.story_surfaces.len(), story_count);
+
+        // Pick a real registered story from the real HostSession built by build_app_host(false).
+        let (&story_id, story) = app
+            .pending_stories
+            .iter()
+            .next()
+            .ok_or("missing pending story")?;
+        let story_name = story.header.id.clone();
+
+        // Placeholder surface registered in session must already carry a valid live root occupant
+        // so native InputFence::capture can never reject a pre-materialization surface (P2-9).
+        {
+            let placeholder = session
+                .surface(story_id)
+                .ok_or("story not registered in HostSession")?;
+            assert!(
+                placeholder.tree.occupant_id(placeholder.root).is_some(),
+                "placeholder surface must hold a live root occupant"
+            );
+        }
+
+        // 1. Atomic failure recovery (P1-3): inject a compile failure on first navigation attempt.
+        app.fail_next_story_compile = Some(story_name.clone());
+        let _ = session.prepare_show(app.as_mut(), story_id)?;
+        assert!(
+            app.pending_stories.contains_key(&story_id),
+            "failed lazy compile must retain pending_stories entry for retry"
+        );
+        assert!(
+            !app.mounts.contains_key(&story_id),
+            "failed lazy compile must not install a partial mount"
+        );
+        assert!(
+            app.errors
+                .iter()
+                .any(|err| err.contains("injected compile failure")),
+            "failed lazy compile must report through unified on_error channel"
+        );
+
+        // 2. Configure non-default Light + RTL + reduced_motion + font_scale + separate DPI/logical scale (P2-8),
+        //    and advance wall clock by 5 seconds before first successful navigation to verify clock preservation (P1-4)!
+        app.theme = GalleryTheme::Light;
+        app.rtl = true;
+        let mount_start = Instant::now();
+        let _ = session.prepare_show(app.as_mut(), story_id)?;
+        let first_mount = mount_start.elapsed();
+        assert!(app.mounts.contains_key(&story_id));
+        assert_eq!(app.pending_stories.len(), story_count - 1);
+
+        // Revisit must be a zero-work cache hit.
+        let root_after_first = session.surface(story_id).unwrap().root;
+        let _ = session.prepare_show(app.as_mut(), story_id)?;
+        assert_eq!(
+            session.surface(story_id).unwrap().root,
+            root_after_first,
+            "revisiting a mounted story must reuse the cached surface without remounting"
+        );
+
+        // Drive frame 1 with delayed clock (+5s after bootstrap!) and full environment preferences
+        // (Light, RTL, reduced_motion, reduced_transparency, text_scale_factor, distinct DPI vs logical scale).
+        let mut text = showcase_fonts(true);
+        let ui = session.surface_mut(story_id).unwrap();
+        let mut prefs = fret_host::HostEnvironment {
+            reduced_motion: true,
+            reduced_transparency: true,
+            text_scale_factor: 1.3,
+            ..Default::default()
+        };
+        app.environment(story_id, &mut prefs);
+        assert_eq!(prefs.theme, Some(Theme::Light));
+        assert_eq!(prefs.locale.as_deref(), Some("ar"));
+        let (mut frame_input, base_env) =
+            headless_frame_input(ui.root, SCREEN, prefs.text_scale_factor);
+        let mut surface_env = SurfaceEnvironment::new(base_env.viewport, 2.0, 2.5)
+            .with_font_scale(prefs.text_scale_factor);
+        surface_env.color_scheme = Some(ColorScheme::Light);
+        surface_env.high_contrast = prefs.high_contrast;
+        surface_env.reduced_motion = Some(prefs.reduced_motion);
+        surface_env.reduced_transparency = prefs.reduced_transparency;
+        frame_input.viewport = surface_env.viewport;
+        prepare_headless_frame(app.as_mut(), story_id, ui, frame_input, surface_env);
+        ui.tree.set_reduced_motion(prefs.reduced_motion);
+        let delayed_now = post_bootstrap + Duration::from_secs(5);
+        let result =
+            ui.step_with_app_at(story_id, frame_input, delayed_now, &mut text, app.as_mut())?;
+        assert!(
+            result.repainted,
+            "lazily mounted story must paint on frame 1"
+        );
+        assert!(
+            !ui.draw_list().commands().is_empty(),
+            "lazily mounted story must emit draw commands on frame 1"
+        );
+        assert!(
+            ui.tree.reduced_motion(),
+            "first visible frame of lazily mounted story must preserve reduced_motion preference"
+        );
+        assert_eq!(
+            ui.tree.resolved_layout_direction(ui.root),
+            fret_core::layout::Direction::Rtl,
+            "first visible frame of lazily mounted story must preserve RTL direction"
+        );
+        // Clock continuity check (P1-4): advancing by +16ms after delayed first frame must preserve
+        // the original SurfaceClock origin (>= 5s elapsed) and advance by ~16ms without stalling!
+        let t1 = ui.tree.frame_monotonic_ns();
+        assert!(
+            t1 >= 5_000_000_000,
+            "delayed first frame must preserve pre-materialization SurfaceClock origin (t1={t1}ns)"
+        );
+        frame_input.delta_seconds = 0.016;
+        let _ = ui.step_with_app_at(
+            story_id,
+            frame_input,
+            delayed_now + Duration::from_millis(16),
+            &mut text,
+            app.as_mut(),
+        )?;
+        let t2 = ui.tree.frame_monotonic_ns();
+        assert!(
+            t2 >= t1 + 15_000_000,
+            "monotonic frame clock must advance smoothly after delayed lazy mount (t1={t1}, t2={t2})"
+        );
+        eprintln!(
+            "gallery lazy bootstrap ({story_count} pending stories): {:?}, first lazy mount ({story_name}): {:?}",
+            lazy_elapsed, first_mount
         );
         Ok(())
     }

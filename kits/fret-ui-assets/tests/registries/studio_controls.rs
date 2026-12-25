@@ -87,7 +87,7 @@ fn studio_label_divider_drags_from_hit_slop_and_resizes_every_property() {
     assert_ne!(
         tester
             .tree
-            .hit_test(tester.root(), [bounds.x + 4.0, point[1]]),
+            .hit_test(tester.root(), [bounds.x + 6.5, point[1]]),
         Some(divider)
     );
     let drag = |phase: PointerPhase, point| phase.at(PointerId::Mouse, point);

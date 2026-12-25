@@ -210,7 +210,14 @@ impl BaseRuntime {
                     && held.contains(&contact)
                     && let Some(presentation) = presentation
                 {
-                    if !press.lease.transfer_or_reclaim_pointer(tree, content, true) {
+                    let transferred = if press.armed {
+                        press.lease.transfer_or_reclaim_pointer(tree, content, true)
+                    } else {
+                        press
+                            .lease
+                            .transfer_or_reclaim_pointer_preserving_press(tree, content, true)
+                    };
+                    if !transferred {
                         press.lease.release(tree);
                         return false;
                     }
@@ -322,7 +329,7 @@ impl BaseRuntime {
                     trigger,
                     PointerButton::Primary,
                 )?;
-                if !lease.claim_pointer(input.tree, true) {
+                if !lease.claim_pointer_pressed(input.tree, true) {
                     return None;
                 }
                 self.menus.menu_bar_presses.insert(

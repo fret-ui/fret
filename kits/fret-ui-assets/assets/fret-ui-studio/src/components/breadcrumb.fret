@@ -105,6 +105,7 @@ export component Breadcrumb(
                                 color: $StudioTokens.text.muted,
                                 stroke_width: 3dp,
                                 mirror_rtl: true,
+                                hit: .none,
                                 a11y: .decorative,
                             ) as part separator
                         }

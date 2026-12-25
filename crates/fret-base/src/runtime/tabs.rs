@@ -1225,6 +1225,7 @@ impl BaseRuntime {
         self.sync_toast_grid_layout(tree);
         self.sync_choice_credentials(tree);
         self.reconcile_number_step_holds(tree);
+        self.reconcile_exiting_collections(tree);
         self.sync_tree_view_focus(tree);
         self.sync_tooltip_truncation(tree, text);
         super::carousel::Carousel::sync_all_tracks(self, tree);

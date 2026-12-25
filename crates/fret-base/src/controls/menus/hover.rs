@@ -39,7 +39,11 @@ impl BaseRuntime {
             && let Some(press) = self.menus.menu_bar_presses.get_mut(&(surface, contact))
             && press.holds_capture(tree, &self.controls)
         {
+            let was_armed = press.armed;
             press.armed |= press.moved(point);
+            if !was_armed && press.armed {
+                press.lease.clear_visual_press(tree);
+            }
         }
         if matches!(
             event,

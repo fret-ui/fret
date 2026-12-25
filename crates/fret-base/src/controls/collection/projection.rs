@@ -33,6 +33,7 @@ impl Collection {
         let owner = self.editor_owner(control);
         if self.exiting {
             self.project_owner(projector, tree, control);
+            self.project_trigger_accessories(projector, tree, control);
             return;
         }
         self.project_groups(projector, tree, control);
@@ -60,19 +61,51 @@ impl Collection {
         if let Some(failure) = control.part(FAILURE) {
             tree.set_control_hidden(failure, !self.results_error());
         }
+        for part in control
+            .parts
+            .iter()
+            .filter(|part| matches!(part.owner.part, CONTENT | RESULTS))
+        {
+            let mut projection = Projection::default();
+            projection.semantics.multiselectable = part.owner.part == CONTENT && self.multiple;
+            self.project_status(tree, &mut projection);
+            projector.project(
+                tree,
+                control.spec,
+                part.node,
+                Some(part.owner.part),
+                projection,
+            );
+        }
+        self.project_trigger_accessories(projector, tree, control);
+        if let Some(close) = self.parts.close {
+            activation(tree, close, FocusMode::All, ControlKeys::empty());
+        }
+    }
+
+    fn project_trigger_accessories(
+        &self,
+        projector: &ControlProjector,
+        tree: &mut UiTree,
+        control: &ControlState,
+    ) {
+        let frozen_in_content = |tree: &UiTree, node: NodeId| {
+            self.exiting
+                && self
+                    .content
+                    .is_some_and(|content| within(tree, node, content))
+        };
         let chip = self.active_chip(tree);
         for part in control
             .parts
             .iter()
-            .filter(|part| matches!(part.owner.part, CONTENT | RESULTS | CHIP | CHIP_REMOVE))
+            .filter(|part| matches!(part.owner.part, CHIP | CHIP_REMOVE))
         {
+            if frozen_in_content(tree, part.node) {
+                continue;
+            }
             let mut projection = Projection::default();
             match part.owner.part {
-                CONTENT | RESULTS => {
-                    projection.semantics.multiselectable =
-                        part.owner.part == CONTENT && self.multiple;
-                    self.project_status(tree, &mut projection);
-                }
                 CHIP => {
                     projection.active = chip == Some(part.node);
                     if let Some(key) = self.chip_keys.get(&part.node) {
@@ -141,7 +174,9 @@ impl Collection {
                 projection,
             );
         }
-        if let Some(label) = self.parts.value_label {
+        if let Some(label) = self.parts.value_label
+            && !frozen_in_content(tree, label)
+        {
             let resolved = self.value_label(&control.accepted);
             let fallback = resolved
                 .is_empty()
@@ -165,10 +200,9 @@ impl Collection {
             }
             projector.project(tree, control.spec, label, Some(VALUE_LABEL), projection);
         }
-        if let Some(close) = self.parts.close {
-            activation(tree, close, FocusMode::All, ControlKeys::empty());
-        }
-        if let Some(clear) = self.parts.clear {
+        if let Some(clear) = self.parts.clear
+            && !frozen_in_content(tree, clear)
+        {
             let has_clearable_selection = self.has_clearable_selection(tree, &control.accepted);
             let has_clearable_query = self.has_clearable_query();
             let has_clearable = has_clearable_selection || has_clearable_query;
@@ -592,10 +626,7 @@ impl Collection {
             } else {
                 HasPopup::ListBox
             });
-        projection
-            .semantics
-            .controls
-            .extend(results.or(self.content));
+        let single_control = results.or(self.content);
         if (!self.palette() || part == INPUT) && !inline_button {
             projection.semantics.active_descendant = active;
         }
@@ -619,8 +650,16 @@ impl Collection {
         }
         projection.semantics.actions = actions;
         if self.kind == ControlKind::Select && part == TRIGGER {
-            projection.semantics.properties_mut().valuetext =
-                Some(self.value_label(&control.accepted));
+            let label = self.value_label(&control.accepted);
+            if let Some(existing) = tree
+                .control_semantics(node)
+                .and_then(|s| s.properties.as_ref())
+                .filter(|props| props.valuetext.as_deref() == Some(label.as_str()))
+            {
+                projection.semantics.properties = Some(Arc::clone(existing));
+            } else {
+                projection.semantics.properties_mut().valuetext = Some(label);
+            }
         }
         if let Some(value) = control.accepted.as_str() {
             projection.attr("data-value", value);
@@ -629,15 +668,23 @@ impl Collection {
             feedback.apply(node, &mut projection);
         }
         if inline_button {
-            projector.project_rules(
+            projector.project_rules_with_single_control(
                 tree,
                 node,
                 &[INLINE_TRIGGER_PROJECTION],
                 Some(part),
                 projection,
+                single_control,
             );
         } else {
-            projector.project(tree, control.spec, node, Some(part), projection);
+            projector.project_with_single_control(
+                tree,
+                control.spec,
+                node,
+                Some(part),
+                projection,
+                single_control,
+            );
         }
     }
 

@@ -1534,7 +1534,7 @@ pub(super) fn run_t09() {
         (&mut right, &mut other, &mut right_clock, "remote B"),
     ] {
         let mut text = TextLayoutCache::new();
-        for _ in 0..3 {
+        for _ in 0..10 {
             clock.step(ui, mount, 16, &mut text);
         }
         assert_eq!(

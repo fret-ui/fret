@@ -22,6 +22,7 @@ mod tests;
 
 impl HostedSurface {
     pub(super) fn connect_event_proxy(&mut self, proxy: &crate::HostEventProxy, id: SurfaceId) {
+        self.event_proxy = Some((proxy.clone(), id));
         proxy.wake_on_publication(&mut self.store, id);
         if let Some(mount) = &mut self.live_mount {
             mount.set_event_proxy(proxy.clone(), id);

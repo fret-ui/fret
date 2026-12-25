@@ -676,6 +676,18 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         default_level: LintLevel::Warn,
         summary: "an Icon component call omits `color:` and silently falls back to a fixed default color",
     },
+    LintRuleSpec {
+        name: "border_start_text_clearance",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a container with a visible inline-start border hosts text without a positive inline-start padding floor",
+    },
+    LintRuleSpec {
+        name: "resize_handle_discoverability",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a resize or drag handle has a hit target below 10dp or lacks a visible resting indicator",
+    },
     // Mod ABI evolution group (fret semver-check)
     LintRuleSpec {
         name: "mod_breaking_part_removed",

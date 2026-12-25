@@ -281,17 +281,23 @@ fn hosted_table_text_and_resize_geometry_follow_the_skin() -> Result<()> {
         let pills = find_nodes_by_key(&ui.tree, ui.root, "data_table_resize_indicator");
         assert_eq!(pills.len(), collections::EXPORT_COLUMNS.len());
         for pill in pills {
-            assert_eq!(
+            assert!(
                 ui.tree.style(pill).unwrap().background.a > 0.,
-                theme == GalleryTheme::HighContrast
+                "resize divider hairline must stay visibly discoverable at rest"
             );
+            let rest_mark = ui.tree.visual_bounds(pill).unwrap();
+            if theme == GalleryTheme::HighContrast {
+                assert!(rest_mark.width >= 1.5 && rest_mark.width <= 2.5);
+            } else {
+                assert!(rest_mark.width > 0. && rest_mark.width <= 1.5);
+            }
         }
         let divider = hover_divider(&mut gallery, &mut ui)?;
         assert_ne!(ui.tree.style(row).unwrap().background, hover);
         let pill = find_node_by_key(&ui.tree, divider, "data_table_resize_indicator").unwrap();
         let hit = ui.tree.visual_bounds(divider).unwrap();
         let mark = ui.tree.visual_bounds(pill).unwrap();
-        assert!(hit.width >= 8. && mark.width > 0. && mark.width <= 2.5);
+        assert!(hit.width >= 10. && mark.width >= 1.5 && mark.width <= 2.5);
         assert!((hit.x + hit.width / 2. - mark.x - mark.width / 2.).abs() <= 0.5);
         assert_eq!(ui.tree.style(divider).unwrap().background.a, 0.);
         assert!(ui.tree.style(pill).unwrap().background.a > 0.);

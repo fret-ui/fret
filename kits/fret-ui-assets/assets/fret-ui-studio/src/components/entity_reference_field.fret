@@ -62,6 +62,7 @@ export component EntityReferenceField(
                     $Icons.prefab,
                     size: $StudioTokens.control.icon_size,
                     color: $StudioTokens.text.primary,
+                    hit: .none,
                     a11y: .decorative,
                 )
             }

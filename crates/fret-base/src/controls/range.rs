@@ -2563,7 +2563,7 @@ impl BaseRuntime {
         id: ControlId,
         drag: &mut Drag,
     ) -> bool {
-        let captured = drag.lease.claim_with_options(
+        let captured = drag.lease.claim_with_options_pressed(
             input.tree,
             Some(drag.candidate),
             false,
@@ -2846,7 +2846,7 @@ impl BaseRuntime {
                 return false;
             }
             if captured {
-                if !drag.lease.transfer_capture(input.tree, next) {
+                if !drag.lease.transfer_capture_pressed(input.tree, next) {
                     return false;
                 }
             } else if let Some(lease) = drag.lease.for_owner(input.tree, next) {

@@ -377,6 +377,8 @@ records! {
         published_actions: Vec<PublishedAction>,
         delivered_edits: EditLeases,
         live_mount: Option<crate::LiveMount>,
+        event_proxy: Option<(HostEventProxy, SurfaceId)>,
+        shared_store: Option<fret_data::SharedReadStore>,
     }
 }
 
@@ -392,6 +394,44 @@ type SurfacePaintIdentity = (SurfaceId, fret_core::TreeId, NodeId);
 impl HostedSurface {
     /// Take ownership in `HostApp::on_surface_destroyed`. The session disposes of
     /// the empty replacement while the original tree, mounts and store stay together.
+    /// Replaces this surface's tree, store, controls, and root in place without resetting the
+    /// host-owned clock origin, virtual driver clock, wake callbacks, or lifecycle state.
+    pub fn install_content(
+        &mut self,
+        mut tree: UiTree,
+        mut store: DataStore,
+        controls: BaseRuntime,
+        root: NodeId,
+    ) {
+        tree.set_default_shortcut_platform(ShortcutPlatform::from_os(std::env::consts::OS));
+        if let Some(shared) = &self.shared_store {
+            store.set_fallback(Some(shared));
+        }
+        if let Some((proxy, id)) = &self.event_proxy {
+            proxy.wake_on_publication(&mut store, *id);
+        }
+        self.tree = tree;
+        self.store = store;
+        self.controls = controls;
+        self.root = root;
+        self.paint_cache = PaintCache::new();
+        self.focused = None;
+        self.active_touches.clear();
+        self.accessibility_scroll = Default::default();
+        self.pending_environment = None;
+        self.window_environment = None;
+        self.published_actions.clear();
+        self.delivered_edits = EditLeases::default();
+        self.live_mount = None;
+        self.pane = Default::default();
+        self.pane.redraw();
+    }
+
+    /// Consumes this surface and returns its retained tree, store, controls, and root.
+    pub fn into_parts(self) -> (UiTree, DataStore, BaseRuntime, NodeId) {
+        (self.tree, self.store, self.controls, self.root)
+    }
+
     pub fn take_on_destroy(&mut self) -> Box<Self> {
         let mut tree = fret_core::UiTree::new();
         let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
@@ -431,6 +471,8 @@ impl HostedSurface {
                 published_actions: Vec::new(),
                 delivered_edits: EditLeases::default(),
                 live_mount: None,
+                event_proxy: None,
+                shared_store: None,
             }
         };
         /// Routes a native request through the published tree, host, and built-in controls.
@@ -966,6 +1008,7 @@ impl HostedSurface {
         text: &mut TextLayoutCache,
         app: &mut impl HostApp,
     ) -> Result<SurfaceFrameResult, HostError> {
+        app.prepare_surface(surface, self);
         input.root = self.root;
         let result = self.with_redraw_epoch(|ui| {
             let epoch = ui.join_frame_epoch(input.frame_epoch());
@@ -1754,6 +1797,10 @@ pub trait HostApp {
     /// through [`HostEventProxy`] to close that opening from deferred work.
     fn on_popup_opened(&mut self, _surface: SurfaceId, _opening: PopupOpening) {}
 
+    /// Prepares or lazily materializes surface content before the host samples clocks,
+    /// applies environment preferences, captures input fences, or runs automation queries.
+    fn prepare_surface(&mut self, _id: SurfaceId, _ui: &mut HostedSurface) {}
+
     /// Runs before the session destroys a surface, while its tree and store are still available.
     /// Application-owned mounts can unmount here and dispatch their final deltas.
     fn on_surface_destroyed(&mut self, _id: SurfaceId, _ui: &mut HostedSurface) {}
@@ -2084,6 +2131,7 @@ impl HostSession {
                 .restore_tab(surface)
                 .ok_or(HostError::MissingSurface(surface))?;
             if let Some(shared) = &self.shared_store {
+                ui.shared_store = Some(shared.clone());
                 ui.store.set_fallback(Some(shared));
             }
             if let Some(proxy) = &self.proxy {
@@ -2126,6 +2174,9 @@ impl HostSession {
             return Ok(Some(window));
         }
         self.restore_surface(app, surface)?;
+        if let Some((ui, _)) = self.surfaces.get_mut(&surface) {
+            app.prepare_surface(surface, ui);
+        }
         if let Some(dock) = &mut self.dock {
             dock.show(surface)?;
         }
@@ -2351,6 +2402,7 @@ impl HostSession {
             let Entry::Vacant(entry) = self.surfaces.entry(id) else { return false; };
             let mut ui = ui.into();
             if let Some(shared) = &self.shared_store {
+                ui.shared_store = Some(shared.clone());
                 ui.store.set_fallback(Some(shared));
             }
             if let Some(proxy) = &self.proxy { ui.connect_event_proxy(proxy, id); }
@@ -2376,6 +2428,7 @@ impl HostSession {
     /// Attaches the same publisher to existing surfaces and subsequently registered tabs.
     pub fn set_shared_store(&mut self, publisher: Option<&fret_data::SharedReadStore>) {
         for (&id, (ui, _)) in &mut self.surfaces {
+            ui.shared_store = publisher.cloned();
             ui.store.set_fallback(publisher);
             if let Some(proxy) = &self.proxy {
                 proxy.wake_on_publication(&mut ui.store, id);
