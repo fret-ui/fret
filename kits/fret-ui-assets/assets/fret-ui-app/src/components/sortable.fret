@@ -1,0 +1,444 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
+
+import { AppTextSkin, FocusSkin } from "./button.fret"
+
+import { LayoutOrientation } from "./separator.fret"
+
+export enum SortableCollision { ClosestCenter, ClosestCorners, PointerWithin }
+
+export enum SortableDisplacement { Transform, Indicator, None }
+
+export enum SortableEdge { Before, After, Inside }
+
+export struct SortableDragEvent<K> {
+    key: K
+    container: K? = null
+    index: Int = 0
+}
+
+export struct SortableMoveEvent<K> {
+    key: K
+    from_container: K? = null
+    to_container: K? = null
+    from_index: Int = 0
+    to_index: Int = 0
+    edge: SortableEdge = .After
+}
+
+context sortable_orientation: LayoutOrientation = .Vertical
+
+context sortable_displacement: SortableDisplacement = .Transform
+
+context sortable_enabled: Bool = true
+
+fn sortable_edge(raw: String) -> SortableEdge = match raw {
+    "before" => .Before,
+    "inside" => .Inside,
+    _ => .After,
+}
+
+skin SortableListSkin {
+    pad: $AppTokens.space.sm
+    gap: $AppTokens.space.sm
+    radius: $AppTokens.radius.lg
+    bg: $AppTokens.surface.elevated
+    border: { width: 1px, color: $AppTokens.border.subtle }
+    when .high_contrast { border_color: $AppTokens.border.default }
+    when .drop_target && !.invalid {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.accent.selection_mark
+        when .high_contrast {
+            border_color: $AppTokens.border.focus
+            outline: { width: 2px, color: $AppTokens.border.focus, offset: -2px }
+        }
+    }
+    when .invalid {
+        bg: $AppTokens.status.danger_tint
+        border_color: $AppTokens.status.danger
+    }
+}
+
+skin SortableItemSkin {
+    ...FocusSkin
+    pad_x: $AppDensityTokens.control.pad_x
+    pad_y: $AppDensityTokens.control.pad_y
+    gap: $AppTokens.space.sm
+    radius: $AppTokens.radius.md
+    bg: $AppTokens.surface.raised
+    color: $AppTokens.text.primary
+    border: { width: 1px, color: $AppTokens.border.default }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+    when .hover && !.dragging && !.disabled && !.focus_visible {
+        border_color: $AppTokens.border.strong
+        when .high_contrast { border_color: $AppTokens.text.primary }
+    }
+    when .drop_target && !.dragging && !.invalid && !.focus_visible {
+        border_color: $AppTokens.accent.selection_mark
+        when .high_contrast { border_color: $AppTokens.border.focus }
+    }
+    when .dragging {
+        opacity: 0.35
+        border_style: .dashed
+        border_color: $AppTokens.accent.selection_mark
+        when .high_contrast {
+            opacity: 0.55
+            border_color: $AppTokens.border.focus
+        }
+    }
+    when .invalid {
+        bg: $AppTokens.status.danger_tint
+        border_color: $AppTokens.status.danger
+    }
+    when .disabled {
+        opacity: 0.48
+        color: $AppTokens.text.disabled
+        cursor: .default
+    }
+}
+
+skin SortableHandleSkin(coarse: Bool) {
+    ...FocusSkin(validates: false)
+    w: coarse ? app_target(true, 28dp) : 24dp
+    h: coarse ? app_target(true, 28dp) : 24dp
+    radius: $AppTokens.radius.sm
+    border: { width: 1px, color: #00000000 }
+    cursor: .grab
+    when .hover && !.disabled && !.pressed && !.dragging {
+        bg: $AppTokens.surface.hover
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when .pressed && !.disabled && !.dragging {
+        bg: $AppTokens.surface.pressed
+        border_color: $AppTokens.border.strong
+        cursor: .grabbing
+        when .high_contrast { border_color: $AppTokens.border.focus }
+    }
+    when .dragging {
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.accent.selection_mark
+        cursor: .grabbing
+        when .high_contrast { border_color: $AppTokens.border.focus }
+    }
+    when .disabled {
+        opacity: 0.4
+        cursor: .default
+    }
+}
+
+skin SortableOverlaySkin {
+    pad_x: $AppDensityTokens.control.pad_x
+    pad_y: $AppDensityTokens.control.pad_y
+    gap: $AppTokens.space.sm
+    radius: $AppTokens.radius.md
+    bg: $AppTokens.surface.overlay
+    color: $AppTokens.text.primary
+    border: { width: 1px, color: $AppTokens.accent.primary }
+    box_shadow: { offset_y: 8dp, blur: 20dp, color: $AppTokens.shadow.overlay }
+    when .high_contrast {
+        border_color: $AppTokens.border.focus
+        outline: { width: 1px, color: $AppTokens.border.focus, offset: 0px }
+        box_shadow: null
+    }
+}
+
+skin SortableIndicatorSkin {
+    radius: $AppTokens.radius.pill
+    bg: $AppTokens.accent.primary
+    when .high_contrast { bg: $AppTokens.border.focus }
+}
+
+/// Root coordinator for single-list and cross-container drag-and-drop sorting.
+export component SortableRoot<K>(
+    enabled: Bool = true,
+    orientation: LayoutOrientation = .Vertical,
+    collision_detection: SortableCollision = .ClosestCenter,
+    displacement: SortableDisplacement = .Transform,
+    auto_scroll: Bool = true,
+    edge_zone: Length = 24dp,
+    max_scroll_speed: Number = 720.0,
+    axis_lock: Bool = false,
+    wrap_navigation: Bool = false,
+    preview_rejected: Bool = false,
+    preview_target: K? = null,
+    label: String? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Sortable {
+    event drag_start(SortableDragEvent<K>)
+    event drag_over(SortableMoveEvent<K>)
+    event reorder(SortableMoveEvent<K>)
+    event cancel(SortableDragEvent<K>)
+
+    let vertical = orientation == .Vertical
+    flow(
+        dir: vertical ? .col : .row,
+        wrap: false,
+        w: 100%,
+        gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
+        ...root,
+        enabled: enabled,
+        orientation: vertical ? .vertical : .horizontal,
+        collision_detection: match collision_detection {
+            .ClosestCenter => "closest_center",
+            .ClosestCorners => "closest_corners",
+            .PointerWithin => "pointer_within",
+        },
+        displacement: match displacement {
+            .Transform => "transform",
+            .Indicator => "indicator",
+            .None => "none",
+        },
+        auto_scroll: auto_scroll,
+        edge_zone: edge_zone,
+        max_scroll_speed: max_scroll_speed,
+        axis_lock: axis_lock,
+        wrap_navigation: wrap_navigation,
+        preview_rejected: preview_rejected,
+        preview_target: preview_target,
+        a11y_label: label,
+    ) as export part root: Skin<Paint, Typography> {
+        on drag_start(key: k, container: c, index: i) => emit self::drag_start(
+            { key: k, container: c, index: i },
+        )
+        on drag_over(
+            key: k,
+            from_container: fc,
+            to_container: tc,
+            from_index: fi,
+            to_index: ti,
+            edge: e,
+        ) => emit self::drag_over(
+            {
+                key: k,
+                from_container: fc,
+                to_container: tc,
+                from_index: fi,
+                to_index: ti,
+                edge: sortable_edge(e),
+            },
+        )
+        on reorder(
+            key: k,
+            from_container: fc,
+            to_container: tc,
+            from_index: fi,
+            to_index: ti,
+            edge: e,
+        ) => emit self::reorder(
+            {
+                key: k,
+                from_container: fc,
+                to_container: tc,
+                from_index: fi,
+                to_index: ti,
+                edge: sortable_edge(e),
+            },
+        )
+        on cancel(key: k, container: c, index: i) => emit self::cancel(
+            { key: k, container: c, index: i },
+        )
+        provide sortable_orientation: orientation
+        provide sortable_displacement: displacement
+        provide sortable_enabled: enabled
+        slot
+    }
+}
+
+/// Optional container bucket for multi-container Kanban drag-and-drop.
+export component SortableList<K>(
+    value: K,
+    label: String? = null,
+    orientation: LayoutOrientation? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume sortable_orientation as root_orientation
+    let resolved = orientation ?? root_orientation
+    let vertical = resolved == .Vertical
+    flow(
+        dir: vertical ? .col : .row,
+        wrap: false,
+        w: vertical ? 100% : .fit,
+        h: vertical ? .fit : 100%,
+        skin: SortableListSkin,
+        ...root,
+        item_key: value,
+        a11y_label: label,
+    ) as export part sortable_list: Skin<Paint, Typography> {
+        slot
+    }
+}
+
+/// Sortable item surface with `@flip` spring layout transitions and drop-target feedback.
+export component SortableItem<K>(
+    value: K,
+    label: String? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume sortable_enabled as root_enabled
+    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
+    row(
+        w: 100%,
+        align_y: .center,
+        skin: SortableItemSkin,
+        ...root,
+        item_key: value,
+        disabled: disabled || !root_enabled,
+        a11y_label: label,
+    )
+        @flip(
+            duration: contrast || $env.prefers_reduced_motion ? 0ms : 180ms,
+            curve: .spring(120ms, 1.0),
+        )
+        as export part sortable_item: Skin<Paint, Typography> {
+        slot
+    }
+}
+
+/// Tactile 6-dot drag grip handle. Pass `attached: true` to delegate directly to a child button.
+export component SortableHandle(
+    label: String = t("fret-ui-app-sortable-handle"),
+    attached: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    consume sortable_enabled as root_enabled
+    let coarse = $env.pointer_coarse
+    let is_disabled = disabled || !root_enabled
+    stack &grip(
+        skin: attached ? null : SortableHandleSkin(coarse: coarse),
+        display: attached ? .contents : .auto,
+        align_x: .center,
+        align_y: .center,
+        disabled: is_disabled,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part sortable_handle: Skin<Paint, Typography> {
+        slot {
+            if !attached {
+                col(gap: 2dp, anchor: .center, hit: .none, a11y: .decorative) {
+                    row(gap: 2dp, hit: .none, a11y: .decorative) {
+                        frame(
+                            size: 2.5dp,
+                            radius: $AppTokens.radius.pill,
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                        frame(
+                            size: 2.5dp,
+                            radius: $AppTokens.radius.pill,
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                    }
+                    row(gap: 2dp, hit: .none, a11y: .decorative) {
+                        frame(
+                            size: 2.5dp,
+                            radius: $AppTokens.radius.pill,
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                        frame(
+                            size: 2.5dp,
+                            radius: $AppTokens.radius.pill,
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                    }
+                    row(gap: 2dp, hit: .none, a11y: .decorative) {
+                        frame(
+                            size: 2.5dp,
+                            radius: $AppTokens.radius.pill,
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                        frame(
+                            size: 2.5dp,
+                            radius: $AppTokens.radius.pill,
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Floating elevated drag preview rendered on a persistent non-interactive overlay layer.
+export component SortableOverlay(
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    row(
+        w: .fit,
+        h: .fit,
+        align_y: .center,
+        skin: SortableOverlaySkin,
+        hit: .none,
+        focus_mode: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part sortable_overlay: Skin<Paint, Typography> {
+        slot
+    }
+}
+
+/// Insertion hairline positioned at the resolved drop edge in `displacement: .Indicator` mode.
+export component SortableDropIndicator(...root: Props<Layout, Paint, Motion, A11y>) {
+    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
+    frame(
+        w: 100%,
+        h: contrast ? 3dp : 2dp,
+        skin: SortableIndicatorSkin,
+        hit: .none,
+        focus_mode: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part sortable_drop_indicator: Skin<Paint>
+}

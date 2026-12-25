@@ -159,6 +159,8 @@ impl PropKey {
             "orientation" => Self::Keyword(ControlKeyword::Orientation),
             "value_unit" => Self::Keyword(ControlKeyword::ValueUnit),
             "collision" => Self::Keyword(ControlKeyword::Collision),
+            "collision_detection" => Self::Keyword(ControlKeyword::CollisionDetection),
+            "displacement" => Self::Keyword(ControlKeyword::SortableDisplacement),
             "activation" => Self::Keyword(ControlKeyword::Activation),
             "visibility" => Self::Keyword(ControlKeyword::Visibility),
             "pattern" => Self::Keyword(ControlKeyword::Pattern),
@@ -231,6 +233,8 @@ pub(in crate::runtime::mount) enum ControlKeyword {
     Orientation,
     ValueUnit,
     Collision,
+    CollisionDetection,
+    SortableDisplacement,
     Activation,
     Visibility,
     Pattern,
@@ -1490,6 +1494,12 @@ pub(super) fn control_keyword_value(key: PropKey, value: vm::ValueRef<'_>) -> Op
         PropKey::Keyword(ControlKeyword::Orientation) => &["horizontal", "vertical"],
         PropKey::Keyword(ControlKeyword::ValueUnit) => &["ratio", "pixels"],
         PropKey::Keyword(ControlKeyword::Collision) => &["none", "push", "swap"],
+        PropKey::Keyword(ControlKeyword::CollisionDetection) => {
+            fret_loader::schema::controller_keywords::COLLISION_DETECTION
+        }
+        PropKey::Keyword(ControlKeyword::SortableDisplacement) => {
+            fret_loader::schema::controller_keywords::SORTABLE_DISPLACEMENT
+        }
         PropKey::Keyword(ControlKeyword::Activation) => &["automatic", "manual"],
         PropKey::Keyword(ControlKeyword::Visibility) => &["always", "hover", "scrolling"],
         PropKey::Keyword(ControlKeyword::Pattern) => &["numeric", "alphanumeric", "any"],

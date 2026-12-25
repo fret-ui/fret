@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 35] = [
+const STORIES: [Story; 36] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -263,6 +263,22 @@ const STORIES: [Story; 35] = [
             "HoverCardArrow",
         ],
         viewport: [920, 480],
+        fixture: None,
+    },
+    Story {
+        path: "app/compound_sortable.fret",
+        id: "app.compound-sortable",
+        alias: "AppCompoundSortable",
+        title: "Compound sortable lists and cross-container Kanban DnD",
+        symbols: &[
+            "SortableRoot",
+            "SortableList",
+            "SortableItem",
+            "SortableHandle",
+            "SortableOverlay",
+            "SortableDropIndicator",
+        ],
+        viewport: [1040, 720],
         fixture: None,
     },
     Story {
@@ -1127,7 +1143,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 42);
+    assert_eq!(sources.len(), 43);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

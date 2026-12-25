@@ -569,6 +569,42 @@ impl UiTree {
         )
     }
 
+    /// Returns the container's resolved `[column_gap, row_gap]` in logical pixels,
+    /// honoring active container queries and surface viewport metrics.
+    pub fn effective_layout_gap(&self, node: NodeId) -> Option<[f32; 2]> {
+        self.kind(node)?;
+        let layout = &self.styles.layout[node];
+        let query = self.layout.queries.value(node);
+        let direction = layout.direction.resolve(self.layout.direction(node));
+        let viewport = self
+            .layout_view(node)
+            .unwrap_or_else(|| ViewportMetrics::new([0.0, 0.0]));
+        let size = self.local_bounds(node).unwrap_or_default();
+        let units = Cell::default();
+        let resolve = |axis: Option<Length>, extent: f32| {
+            let len = axis.unwrap_or(query.gap.unwrap_or(layout.gap));
+            self.resolve_length(node, len, viewport, direction, &units, extent)
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        let col_gap = resolve(
+            query
+                .column_gap
+                .or(query.gap)
+                .or_else(|| self.styles.column_gap(node).copied()),
+            size.width,
+        );
+        let row_gap = resolve(
+            query
+                .row_gap
+                .or(query.gap)
+                .or_else(|| self.styles.row_gap(node).copied()),
+            size.height,
+        );
+        Some([col_gap, row_gap])
+    }
+
     /// Resolves the current lexical direction using the presenting surface's default.
     pub fn resolved_layout_direction(&self, node: NodeId) -> Direction {
         self.layout_direction_for(node, self.root_direction)

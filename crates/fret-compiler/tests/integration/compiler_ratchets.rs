@@ -1531,3 +1531,51 @@ export component App(duration: Duration = 75ms) {
         );
     }
 }
+
+#[test]
+fn sortable_container_preview_target_preserves_distinct_item_and_container_key_domains() {
+    let valid_source = r#"
+struct StartEv { key: Int; container: String? }
+struct MoveEv { key: Int; from_c: String?; to_c: String? }
+action started(StartEv)
+action moved(MoveEv)
+action reordered(MoveEv)
+action cancelled(StartEv)
+export component App() {
+    sortable(preview_target: "done") {
+        on drag_start(key: k, container: c, index: i) => emit started({ key: k, container: c })
+        on drag_over(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
+            emit moved({ key: k, from_c: fc, to_c: tc })
+        on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
+            emit reordered({ key: k, from_c: fc, to_c: tc })
+        on cancel(key: k, container: c, index: i) => emit cancelled({ key: k, container: c })
+        row {
+            col(item_key: "todo") as part sortable_list {
+                frame(item_key: 1) as part sortable_item
+                frame(item_key: 2) as part sortable_item
+            }
+            col(item_key: "done") as part sortable_list
+        }
+    }
+}
+"#;
+    clean(&package("app", valid_source));
+
+    // Prove item key stayed statically `Int` (not degraded to `Unknown`):
+    // passing `k` where `String` is expected must be rejected by the typechecker.
+    let wrong_item_type = r#"
+action started(String)
+export component App() {
+    sortable(preview_target: "done") {
+        on drag_start(key: k, container: c, index: i) => emit started(k)
+        row {
+            col(item_key: "todo") as part sortable_list {
+                frame(item_key: 1) as part sortable_item
+            }
+            col(item_key: "done") as part sortable_list
+        }
+    }
+}
+"#;
+    rejects(&package("app", wrong_item_type), "E205", "");
+}

@@ -132,6 +132,9 @@ impl UiTree {
         let mut presentation = self
             .authored_semantics(id)
             .map_or(Flags::empty(), |node| node.flags);
+        if self.control_debug_overlay.contains(&id) {
+            presentation.insert(Flags::DEBUG_OVERLAY);
+        }
         let style = self.styles.flags.get(id);
         if style.is_none_or(|style| style.display() == Display::None)
             || self.layers.is_closed(id)

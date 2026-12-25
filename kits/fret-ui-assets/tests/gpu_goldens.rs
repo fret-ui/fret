@@ -22,6 +22,8 @@ mod compound_menus;
 mod compound_overlays;
 #[path = "gpu_goldens/compound_popovers.rs"]
 mod compound_popovers;
+#[path = "gpu_goldens/compound_sortable.rs"]
+mod compound_sortable;
 #[path = "gpu_goldens/compound_wave_d.rs"]
 mod compound_wave_d;
 #[path = "gpu_goldens/compound_wave_e2.rs"]

@@ -21,6 +21,8 @@ pub(crate) mod menus;
 pub(crate) mod range;
 #[path = "controls/slot_transfer.rs"]
 pub(crate) mod slot_transfer;
+#[path = "controls/sortable/mod.rs"]
+pub(crate) mod sortable;
 mod tabs;
 mod timers;
 #[path = "controls/toasts.rs"]
@@ -211,6 +213,7 @@ impl ControlState {
                 disclosure.keys.get(&node)?.as_str()
             }
             Behavior::SlotTransfer(transfer) => transfer.keys.get(&node)?.as_str(),
+            Behavior::Sortable(sortable) => sortable.keys.get(&node)?.as_str(),
             _ => self.keys.get(&node).map(SmolStr::as_str),
         }
     }
@@ -574,6 +577,8 @@ pub struct BaseRuntime {
     pub(crate) defer_collection_reveals: bool,
     pending_collection_reveals: FxHashSet<ControlId>,
     picked_transfers: FxHashSet<ControlId>,
+    active_sortables: FxHashSet<ControlId>,
+    sortable_work: Vec<ControlId>,
     armed_captures: FxHashMap<(NodeId, SeatId), ControlId>,
     captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
     range_drags: FxHashMap<PointerContact, ControlId>,
@@ -1171,6 +1176,9 @@ impl BaseRuntime {
                 Behavior::TreeView(_) => self.restore_tree_item(tree, id, request),
                 Behavior::Collection(_) => self.restore_collection_item(tree, id, request),
                 Behavior::Tabs(tabs) => tabs.restore_focus_request(tree, request),
+                Behavior::Sortable(sortable) => {
+                    sortable.restore_focus_request(tree, &self.controls[id], request);
+                }
                 _ => {}
             }
         }
@@ -1183,7 +1191,10 @@ impl BaseRuntime {
             .filter(|&id| {
                 matches!(
                     self.controls[id].behavior,
-                    Behavior::TreeView(_) | Behavior::Collection(_) | Behavior::Tabs(_)
+                    Behavior::TreeView(_)
+                        | Behavior::Collection(_)
+                        | Behavior::Tabs(_)
+                        | Behavior::Sortable(_)
                 )
             })
     }
@@ -1598,7 +1609,7 @@ impl BaseRuntime {
                 && (owner.part == collection::OPTION
                     || matches!(
                         self.controls[owner.control].behavior,
-                        Behavior::SlotTransfer(_)
+                        Behavior::SlotTransfer(_) | Behavior::Sortable(_)
                     ))
                 && self.control_owned_by(owner.control, instance)
             {
@@ -1950,6 +1961,7 @@ impl BaseRuntime {
                     self.sync_range_parts(tree, id, mount);
                 }
                 Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(self, tree, id),
+                Behavior::Sortable(_) => sortable::Sortable::reconcile(self, tree, id),
                 _ => {}
             }
             let session_reset = delta.sessions_reset.contains(&root);
@@ -2042,6 +2054,14 @@ impl BaseRuntime {
                                 && choices.is_toggle_group()
                                 && (choices::Choices::is_display_contents(tree, ancestor)
                                     || choices.wrapped_item_for(ancestor).is_some())
+                                && !wrapped_rechecks.contains(&owner.control) =>
+                        {
+                            wrapped_rechecks.push(owner.control);
+                        }
+                        Behavior::Sortable(sortable)
+                            if owner.part == sortable::SORTABLE_HANDLE
+                                && (sortable::Sortable::is_display_contents(tree, ancestor)
+                                    || sortable.wrapped_handle_for(ancestor).is_some())
                                 && !wrapped_rechecks.contains(&owner.control) =>
                         {
                             wrapped_rechecks.push(owner.control);
@@ -2217,6 +2237,7 @@ impl BaseRuntime {
         let control = &mut self.controls[owner.control];
         control.parts.retain(|binding| binding.node != node);
         control.keys.remove(&node);
+        let mut detached_sortable_target = None;
         if let Behavior::Tabs(tabs) = &mut control.behavior {
             tabs.keys.remove(&node);
             if owner.part == registry::PANEL {
@@ -2245,6 +2266,12 @@ impl BaseRuntime {
         } else if let Behavior::SlotTransfer(transfer) = &mut control.behavior {
             transfer.keys.remove(&node);
             slot_transfer::SlotTransfer::clear_slot_state(tree, node);
+        } else if let Behavior::Sortable(sortable) = &mut control.behavior {
+            if owner.part == sortable::SORTABLE_HANDLE {
+                detached_sortable_target = sortable.take_wrapped_handle_for(node);
+            }
+            sortable.keys.remove(&node);
+            sortable.clear_part_state(tree, &mut self.floating, node, owner.part);
         } else if let Behavior::Range(range) = &mut control.behavior {
             range.clear_part_layout(tree, owner.part);
         }
@@ -2257,6 +2284,9 @@ impl BaseRuntime {
         }
         if let Some(target) = detached_toggle_target {
             self.reproject_wrapped_toggle_item(tree, target, owner.control, None);
+        }
+        if let Some(target) = detached_sortable_target {
+            self.reproject_wrapped_sortable_handle(tree, target, owner.control, None);
         }
     }
 
@@ -2382,6 +2412,23 @@ impl BaseRuntime {
                 }
                 false
             }
+            Behavior::Sortable(_) => {
+                let ControlState {
+                    parts, behavior, ..
+                } = &mut self.controls[id];
+                if let Behavior::Sortable(sortable) = behavior {
+                    if reset {
+                        sortable.reset(tree, &mut self.floating, parts);
+                    } else {
+                        sortable.retire(tree, &mut self.floating, parts);
+                    }
+                }
+                self.active_sortables.remove(&id);
+                if reset {
+                    tree.suspend_input(root);
+                }
+                false
+            }
             Behavior::InputCapture(_) => {
                 self.armed_captures.retain(|_, owner| *owner != id);
                 true
@@ -2399,6 +2446,10 @@ impl BaseRuntime {
                 }
                 _ => SmallVec::new(),
             };
+            let previous_wrapped_sortable = match &mut self.controls[id].behavior {
+                Behavior::Sortable(sortable) => sortable.take_wrapped_handles(),
+                _ => Vec::new(),
+            };
             let mut behavior = Behavior::new(spec.kind);
             if let Behavior::Collection(collection) = &mut behavior {
                 collection.set_matcher(self.command_matcher.clone());
@@ -2411,6 +2462,9 @@ impl BaseRuntime {
             for (wrapper, target) in previous_wrapped_toggle {
                 self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
                 self.reproject_wrapped_toggle_item(tree, target, id, None);
+            }
+            for (_, target) in previous_wrapped_sortable {
+                self.reproject_wrapped_sortable_handle(tree, target, id, None);
             }
         }
         if !reset {
@@ -2497,6 +2551,11 @@ impl BaseRuntime {
                     self.reproject_wrapped_toggle_item(tree, target, id, None);
                 }
             }
+            Behavior::Sortable(mut sortable) => {
+                for (_, target) in sortable.take_wrapped_handles() {
+                    self.reproject_wrapped_sortable_handle(tree, target, id, None);
+                }
+            }
             _ => {}
         }
     }
@@ -2569,6 +2628,7 @@ impl BaseRuntime {
                 Some(&mut disclosure.keys)
             }
             Behavior::SlotTransfer(transfer) => Some(&mut transfer.keys),
+            Behavior::Sortable(sortable) => Some(&mut sortable.keys),
             _ => None,
         };
         if let Some(keys) = typed_keys {
@@ -2695,6 +2755,7 @@ impl BaseRuntime {
                     carousel::Carousel::sync_timer(self, tree, id);
                 }
                 Behavior::Typewriter(_) => typewriter::Typewriter::sync_timer(self, tree, id),
+                Behavior::Sortable(_) => self.sync_sortable(tree, id),
                 _ => {}
             }
         }
@@ -2783,6 +2844,7 @@ impl BaseRuntime {
         self.tick(tree, frame);
         input_capture::InputCapture::advance(self, tree);
         slot_transfer::SlotTransfer::advance(self, tree);
+        sortable::Sortable::advance_active(self, tree, elapsed, reduced_motion);
         self.sync_layer_accessibility_preferences(tree, Some(store));
         self.reconcile_number_step_holds(tree);
         self.settle_floating_hover(tree, store);
@@ -2816,6 +2878,9 @@ impl BaseRuntime {
                 Behavior::Typewriter(_) if reduced_motion == tree.reduced_motion() => {
                     typewriter::Typewriter::advance(self, tree, id);
                 }
+                Behavior::Sortable(_) => {
+                    sortable::Sortable::advance_timed(self, tree, id, elapsed, reduced_motion);
+                }
                 _ => {}
             }
         }
@@ -2838,6 +2903,15 @@ impl BaseRuntime {
                 .get(&(action, owner))
                 .map(|route| (owner, *route))
         })
+    }
+
+    pub(in crate::runtime) fn has_control_action(
+        &self,
+        id: ControlId,
+        target: NodeId,
+        action: &'static str,
+    ) -> bool {
+        self.control_action_route(id, target, action).is_some()
     }
 
     fn emit_control_action(
@@ -3000,6 +3074,7 @@ impl BaseRuntime {
             | Behavior::Carousel(_)
             | Behavior::Typewriter(_)
             | Behavior::SlotTransfer(_)
+            | Behavior::Sortable(_)
             | Behavior::InputCapture(_) => false,
             Behavior::Layers(layers) => {
                 self.layer_modal_exit_changed(tree, Some(store), id)

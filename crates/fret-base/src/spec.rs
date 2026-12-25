@@ -150,6 +150,8 @@ pub enum ControlKind {
     Typewriter,
     /// Emits transfer requests between keyed slots.
     SlotTransfer,
+    /// Coordinates single-list and cross-container drag-and-drop sorting.
+    Sortable,
     /// Captures an input binding after an explicit activation.
     InputCapture,
     /// Resizes a keyed group of panels through shared separators.
@@ -382,6 +384,12 @@ impl ControlSpec {
                 ("pickup", "RowKey"),
                 ("preview", "Object"),
                 ("cancel", "RowKey"),
+            ]),
+            ControlKind::Sortable => tag.with_value_events(&[
+                ("drag_start", "Object"),
+                ("drag_over", "Object"),
+                ("reorder", "Object"),
+                ("cancel", "Object"),
             ]),
             _ => tag,
         }

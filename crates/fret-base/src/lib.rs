@@ -68,6 +68,7 @@ pub use runtime::form::{
     ValidationKey,
 };
 pub use runtime::slot_transfer::SlotTransferCopy;
+pub use runtime::sortable::SortableCopy;
 pub use runtime::toasts::{Toast, ToastId, ToastOutcome, ToastPresentation, ToastTimer};
 pub use runtime::tree_view::{
     IndentGuideSpan, IndentGuides, StickyParent, TreeDelta, TreeDeltaStats, TreeRow, TreeRowFlags,

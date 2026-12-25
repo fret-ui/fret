@@ -1413,13 +1413,15 @@ impl BaseRuntime {
         input.confirmed_field_edit |= text_edit;
         let enter = self.collection_enter(&input);
         let allow_form = enter.is_none_or(|enter| enter.allows_form());
-        let rating_key = self.route_rating(&mut input, rating_event);
-        let mut routed = rating_key
+        let sortable_priority = super::sortable::Sortable::route_priority(self, &mut input);
+        let rating_key = !sortable_priority && self.route_rating(&mut input, rating_event);
+        let mut routed = sortable_priority
+            | rating_key
             | text_edit
             | self.route_number_step_hold(&mut input)
             | self.route_tabs_input(&mut input)
             | self.route_number_key(&mut input)
-            | self.route_choices(&mut input);
+            | (!sortable_priority && self.route_choices(&mut input));
         let form_submit = !rating_key && self.route_form(&mut input, action_start, allow_form);
         routed |= form_submit
             | self.route_range(&mut input)
@@ -1435,7 +1437,7 @@ impl BaseRuntime {
         routed |= layer_routed
             | self.route_feedback(&mut input, escape_handled)
             | self.route_tree_view(&mut input)
-            | self.route_leaf(&mut input);
+            | (!sortable_priority && self.route_leaf(&mut input));
         let confirmed_field_edit = input.confirmed_field_edit;
         let modifiers = input.modifiers();
         response.consumed |= routed || click_through_dismissed;
@@ -1693,6 +1695,7 @@ impl BaseRuntime {
             Behavior::Carousel(_) => super::carousel::Carousel::route(self, id, input),
             Behavior::Typewriter(_) => super::typewriter::Typewriter::route(self, id, input),
             Behavior::SlotTransfer(_) => super::slot_transfer::SlotTransfer::route(self, id, input),
+            Behavior::Sortable(_) => super::sortable::Sortable::route(self, id, input),
             Behavior::InputCapture(_) => super::input_capture::InputCapture::route(self, id, input),
             _ => false,
         }
@@ -1743,6 +1746,7 @@ impl BaseRuntime {
         let mut consumed =
             self.cleanup_choices(&mut input) | self.route_number_step_hold(&mut input);
         consumed |= super::slot_transfer::SlotTransfer::cleanup(self, &mut input);
+        consumed |= super::sortable::Sortable::cleanup(self, &mut input);
         self.cleanup_tab_presses(&mut input);
         if matches!(
             event,
@@ -2083,6 +2087,37 @@ impl BaseRuntime {
                         edit_key: None,
                         consumed_activate: handled,
                     };
+                }
+                (SemanticsActions::ACTIVATE, ControlKind::Sortable) => {
+                    let handled = super::sortable::Sortable::activate_semantic(
+                        self, tree, id, surface, target, seat,
+                    );
+                    return SemanticDispatch {
+                        handled,
+                        edit_key: None,
+                        consumed_activate: handled,
+                    };
+                }
+                (SemanticsActions::ACTIVATE, ControlKind::Button | ControlKind::HoldButton)
+                    if self.wrapped_sortable_handle_owner(tree, target).is_some() =>
+                {
+                    if let Some((sortable_id, _)) = self.wrapped_sortable_handle_owner(tree, target)
+                        && self.is_wrapped_sortable_handle_target(tree, sortable_id, target)
+                        && super::sortable::Sortable::activate_semantic(
+                            self,
+                            tree,
+                            sortable_id,
+                            surface,
+                            target,
+                            seat,
+                        )
+                    {
+                        return SemanticDispatch {
+                            handled: true,
+                            edit_key: None,
+                            consumed_activate: true,
+                        };
+                    }
                 }
                 (SemanticsActions::ACTIVATE, ControlKind::HoldButton) => {
                     let (handled, edit_key) = self.confirm_hold(

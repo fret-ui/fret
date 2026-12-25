@@ -1056,6 +1056,23 @@ impl UiTree {
         self.mark_semantics(id);
     }
 
+    /// Marks a controller-owned overlay node as a decorative debug/drag overlay excluded from
+    /// public accessibility and pointer inspection while keeping it painted in normal frames.
+    pub fn set_control_debug_overlay(&mut self, id: NodeId, enabled: bool) {
+        if self.kind(id).is_none() || self.control_debug_overlay.contains(&id) == enabled {
+            return;
+        }
+        if enabled {
+            self.control_debug_overlay.insert(id);
+        } else {
+            self.control_debug_overlay.remove(&id);
+        }
+        self.mark_semantics(id);
+        if let Some(parent) = self.parent(id) {
+            self.mark_semantics(parent);
+        }
+    }
+
     pub(crate) fn control_focus_when_disabled(&self, id: NodeId) -> bool {
         self.control_semantics
             .get(id)

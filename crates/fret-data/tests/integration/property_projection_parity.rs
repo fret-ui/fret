@@ -146,6 +146,8 @@ fn controller_keyword_contract_stays_in_sync_with_runtime_decoder() {
         "placement",
         "swipe_direction",
         "selection_mode",
+        "collision_detection",
+        "displacement",
     ]
     .into_iter()
     .collect();
@@ -819,6 +821,7 @@ fn every_controller_keyword_decodes_to_its_runtime_property_value() {
             "placement" => "menu",
             "swipe_direction" => "toast_viewport",
             "selection_mode" => "tree_view",
+            "collision_detection" | "displacement" => "sortable",
             _ => panic!("missing receiver for controller keyword `{prop}`"),
         };
         assert_eq!(

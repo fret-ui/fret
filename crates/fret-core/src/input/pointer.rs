@@ -887,6 +887,7 @@ impl UiTree {
                     | CaptureMode::GestureEdit(..)
             )
             .then(super::TransactionId::allocate),
+            edge_scroll: None,
         };
         self.set_capture_for(device, spec.id, Some(capture));
         true
@@ -924,6 +925,7 @@ impl UiTree {
         if old.spec.target != new_target || old.touch_scroll.is_some() {
             next.press = None;
             next.touch_scroll = None;
+            next.edge_scroll = None;
             next.token = next.token.map(|_| super::TransactionId::allocate());
             self.cancel_captured_edits(device, pointer, ChangeReason::CaptureLost);
             self.input.captures[index] = self.retain_capture(next);
@@ -1746,6 +1748,7 @@ impl UiTree {
             });
             self.clear_transfer_overs(|tree, target| !tree.is_available(target));
             self.cancel_captures(|tree, capture| !tree.capture_available(capture), ChangeReason::CaptureLost);
+            self.retire_invalid_edge_scroll_overrides();
             self.clear_space_press_where(|tree, surface, press_seat, target| {
                 !tree.is_seat_stamp_live(press_seat)
                     || !tree.can_interact_for_seat(surface, press_seat.seat, target, Interaction::Edit)
@@ -1786,6 +1789,7 @@ impl UiTree {
             |tree, c| matches(tree, c.spec.target),
             ChangeReason::Programmatic,
         );
+        self.retire_edge_scroll_overrides_in(root, subtree);
         self.retire_wheel_targets_in(root, subtree);
         self.clear_file_hover_in(matches);
         self.clear_hovers(Some(root));
@@ -2607,6 +2611,7 @@ impl UiTree {
                         lock_cursor: PointerLockCursor::Hidden,
                         point: Some(point),
                         token: None,
+                        edge_scroll: None,
                     };
                     self.install_pointer_gestures(capture, point, None);
                 }
@@ -2770,6 +2775,7 @@ impl UiTree {
                     lock_cursor: PointerLockCursor::Hidden,
                     point: Some(point),
                     token: None,
+                    edge_scroll: None,
                 };
                 if !self.install_pointer_gestures(
                     next_capture,

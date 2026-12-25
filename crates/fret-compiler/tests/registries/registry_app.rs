@@ -77,6 +77,7 @@ const MODULES: &[&str] = &[
     "components/settings_row.fret",
     "components/skeleton.fret",
     "components/slider.fret",
+    "components/sortable.fret",
     "components/stepper.fret",
     "components/summary.fret",
     "components/switch.fret",
@@ -371,6 +372,16 @@ export component RegistryApp(contrast: Bool = false) {
                     CarouselAutoplayToggle()
                     CarouselThumb(key: 1, label: "Thumb 1") { text("1", selectable: false) }
                 }
+                SortableRoot::<String>(collision_detection: .ClosestCorners, displacement: .Transform) {
+                    SortableList::<String>(value: "todo", label: "To Do") {
+                        SortableItem::<String>(value: "task-1", label: "Task 1") {
+                            SortableHandle()
+                            text("Task 1", selectable: false)
+                        }
+                    }
+                    SortableOverlay() { text("Dragging", selectable: false) }
+                    SortableDropIndicator()
+                }
                 Stepper(steps: [{ id: 1, label: "Review", completed: true }, { id: 2, label: "Submit" }], current: selected)
                 StepperRoot(label: "Pipeline") {
                     StepperItem(step: 1, completed: true) {
@@ -642,7 +653,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 73);
+    assert_eq!(MODULES.len(), 74);
     assert_eq!(
         modules,
         MODULES

@@ -453,6 +453,7 @@ pub(crate) enum Controller {
     Carousel,
     Typewriter,
     SlotTransfer,
+    Sortable,
     InputCapture,
 }
 
@@ -521,6 +522,7 @@ impl Controller {
             "Carousel" | "carousel" => Carousel,
             "Typewriter" | "typewriter" => Typewriter,
             "SlotTransfer" | "slot_transfer" => SlotTransfer,
+            "Sortable" | "sortable" => Sortable,
             "InputCapture" | "input_capture" => InputCapture,
             _ => return None,
         })
@@ -563,7 +565,7 @@ impl Controller {
             )
             | (ResizablePanelGroup, "panels" | "value" | "default_value")
             | (Carousel, "page" | "default_page")
-            | (SlotTransfer, "preview_target")
+            | (SlotTransfer | Sortable, "preview_target")
             | (Combobox | Autocomplete | CommandPalette, "results_revision")
             | (Combobox, "selected_items" | "local_chip_items")
             | (CommandPalette, "item_metadata")
@@ -571,11 +573,12 @@ impl Controller {
             | (Button | HoldButton | Menu | MenuItem, "arg") => Any,
             (
                 RadioGroup | ToggleGroup | Toolbar | Slider | ScrollBar | SplitPane
-                | ResizablePanelGroup | Collapsible | Accordion | Tabs | Carousel,
+                | ResizablePanelGroup | Collapsible | Accordion | Tabs | Carousel | Sortable,
                 "orientation",
             )
             | (SplitPane, "value_unit")
             | (Slider, "collision")
+            | (Sortable, "collision_detection" | "displacement")
             | (RadioGroup | Tabs, "activation")
             | (ScrollBar | ScrollArea, "visibility")
             | (PinInput, "pattern")
@@ -690,6 +693,10 @@ impl Controller {
             )
             | (Typewriter, "paused" | "reduced_motion")
             | (SlotTransfer, "enabled" | "preview_rejected" | "drop_rejected")
+            | (
+                Sortable,
+                "enabled" | "auto_scroll" | "axis_lock" | "wrap_navigation" | "preview_rejected",
+            )
             | (InputCapture, "allow_modifiers")
             | (Toggle, "reset_on_disable")
             | (TextEdit, "multiline" | "secret" | "reveal") => Exact(TY_BOOL_ID),
@@ -712,7 +719,8 @@ impl Controller {
             | (ToastViewport, "queue_capacity" | "visible_count")
             | (Carousel, "slides_per_page" | "slides_per_move" | "autoplay" | "spring_response")
             | (RadialMenu, "stick_deadzone")
-            | (Typewriter, "speed" | "punctuation_pause") => Scalar,
+            | (Typewriter, "speed" | "punctuation_pause")
+            | (Sortable, "max_scroll_speed") => Scalar,
             (ScrollBar | ScrollArea, "min_thumb_length")
             | (ScrollBar, "content_size" | "viewport_size")
             | (SplitPane, "min_first" | "min_second" | "max_first" | "max_second" | "reset_size")
@@ -725,7 +733,8 @@ impl Controller {
             | (HoldButton, "cancel_threshold")
             | (TreeView, "row_height" | "indentation")
             | (RadialMenu, "deadzone" | "confirm_radius")
-            | (Overlay | EdgeOverlay, "scrim_blur") => ScalarOr(TY_LENGTH_ID),
+            | (Overlay | EdgeOverlay, "scrim_blur")
+            | (Sortable, "edge_zone") => ScalarOr(TY_LENGTH_ID),
             (RadialMenu, "start_angle") => ScalarOr(TY_ANGLE_ID),
             (Collapsible | Accordion, "reveal_duration")
             | (Tabs, "indicator_duration")
@@ -972,7 +981,12 @@ impl NativeInputs {
             name,
             "multiple" | "integer" | "allow_empty" | "selection_mode"
         );
-        if mode_props || matches!(name, "value" | "default_value" | "key" | "item_key") {
+        if mode_props
+            || matches!(
+                name,
+                "value" | "default_value" | "key" | "item_key" | "preview_target"
+            )
+        {
             let input = value.map(|value| NativeInput {
                 ty: value.ty,
                 mode: if name == "selection_mode" {
@@ -1098,6 +1112,7 @@ pub(super) struct NativeEvents {
     controller: Option<Controller>,
     value: Option<Ty>,
     row_key: Option<Ty>,
+    sortable_container_key: Option<Ty>,
     slider_list: Option<bool>,
     multiple: Option<bool>,
     integer: Option<bool>,
@@ -1242,6 +1257,7 @@ impl Checker<'_> {
             }
             Listbox | Select | Combobox | CommandPalette => &["option"],
             SlotTransfer => &["slot"],
+            Sortable => &["sortable_item"],
             _ => &[],
         };
         let parts = if parts.is_empty() {
@@ -1249,23 +1265,43 @@ impl Checker<'_> {
         } else {
             self.part_shapes(owner, body, parts, false)
         };
-        let row_key = values
-            .into_iter()
-            .flatten()
-            .fold(parts.key, |keys, input| {
-                keys.merge(match input {
-                    Some(input) if input.ty == TY_NULL_LITERAL => KeyDomain::Unspecified,
-                    Some(input) => {
-                        KeyDomain::of(self.checked.types.list_elem(input.ty).unwrap_or(input.ty))
-                    }
-                    None => KeyDomain::Unknown,
-                })
+        let item_key_domain = values.into_iter().flatten().fold(parts.key, |keys, input| {
+            keys.merge(match input {
+                Some(input) if input.ty == TY_NULL_LITERAL => KeyDomain::Unspecified,
+                Some(input) => {
+                    KeyDomain::of(self.checked.types.list_elem(input.ty).unwrap_or(input.ty))
+                }
+                None => KeyDomain::Unknown,
             })
-            .ty();
+        });
+        let row_key = if controller == Sortable
+            && matches!(item_key_domain, KeyDomain::Unspecified)
+            && let Some(preview) = properties.0.get("preview_target").copied()
+        {
+            match preview {
+                Some(input) if input.ty == TY_NULL_LITERAL => None,
+                Some(input) => {
+                    KeyDomain::of(self.checked.types.list_elem(input.ty).unwrap_or(input.ty)).ty()
+                }
+                None => None,
+            }
+        } else {
+            item_key_domain.ty()
+        };
+        let sortable_container_key = if controller == Sortable {
+            let list_key = self
+                .part_shapes(owner, body, &["sortable_list"], false)
+                .key
+                .ty();
+            list_key.or(row_key)
+        } else {
+            None
+        };
         NativeEvents {
             controller: Some(controller),
             value,
             row_key,
+            sortable_container_key,
             slider_list: (controller == Slider)
                 .then(|| self.slider_list(parts.count, values.into_iter().flatten()))
                 .flatten(),
@@ -1381,6 +1417,7 @@ impl Checker<'_> {
                 | (CheckboxGroup | RadioGroup, "change")
                 | (Menu | MenuItem | MenuBar | CommandPalette, "select")
                 | (SlotTransfer, "pickup" | "cancel" | "transfer" | "preview")
+                | (Sortable, "drag_start" | "drag_over" | "reorder" | "cancel")
         );
         if matches!(
             (controller, event),
@@ -1407,6 +1444,7 @@ impl Checker<'_> {
             None => TY_NULL_LITERAL,
         };
         let optional_key = nullable(row_key);
+        let container_key = nullable(context.sortable_container_key.unwrap_or(row_key));
         let selected_key = if context.value == Some(row_key) {
             row_key
         } else {
@@ -1478,6 +1516,19 @@ impl Checker<'_> {
             (Menu | MenuItem | MenuBar | CommandPalette, "select") => &[("key", optional_key)],
             (SlotTransfer, "pickup" | "cancel") => &[("key", row_key)],
             (SlotTransfer, "transfer" | "preview") => &[("from", row_key), ("to", row_key)],
+            (Sortable, "drag_start" | "cancel") => &[
+                ("key", row_key),
+                ("container", container_key),
+                ("index", TY_INT_ID),
+            ],
+            (Sortable, "drag_over" | "reorder") => &[
+                ("key", row_key),
+                ("from_container", container_key),
+                ("to_container", container_key),
+                ("from_index", TY_INT_ID),
+                ("to_index", TY_INT_ID),
+                ("edge", TY_STRING_ID),
+            ],
             (Overlay | EdgeOverlay | Menu | CommandPalette, "dismiss")
             | (CommandPalette, "back")
             | (InputCapture, "cancel")

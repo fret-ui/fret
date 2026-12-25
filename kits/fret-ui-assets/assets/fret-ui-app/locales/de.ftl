@@ -205,3 +205,4 @@ fret-ui-app-sidebar-collapse = Seitenleiste einklappen
 fret-ui-app-sidebar-resize = Breite der Seitenleiste ändern
 fret-ui-app-resize-panes = Größe der Bereiche ändern
 fret-ui-app-resize-panel = Größe ändern: { $panel }
+fret-ui-app-sortable-handle = Zum Neuordnen ziehen

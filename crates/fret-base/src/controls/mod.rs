@@ -1,6 +1,7 @@
 pub(crate) use crate::runtime::carousel;
 pub(crate) use crate::runtime::input_capture;
 pub(crate) use crate::runtime::slot_transfer;
+pub(crate) use crate::runtime::sortable;
 pub(crate) use crate::runtime::typewriter;
 pub(crate) mod controlled;
 pub(crate) mod meter;
@@ -109,6 +110,7 @@ pub(crate) enum Behavior {
     Carousel(Box<carousel::Carousel>),
     Typewriter(Box<typewriter::Typewriter>),
     SlotTransfer(Box<slot_transfer::SlotTransfer>),
+    Sortable(Box<sortable::Sortable>),
     InputCapture(Box<input_capture::InputCapture>),
 }
 
@@ -165,6 +167,7 @@ impl Behavior {
             ControlKind::Carousel => Self::Carousel(Box::default()),
             ControlKind::Typewriter => Self::Typewriter(Box::default()),
             ControlKind::SlotTransfer => Self::SlotTransfer(Box::default()),
+            ControlKind::Sortable => Self::Sortable(Box::default()),
             ControlKind::InputCapture => Self::InputCapture(Box::default()),
         }
     }
@@ -182,6 +185,7 @@ impl Behavior {
             }
             Self::Typewriter(tw) => tw.configure(prop, now),
             Self::SlotTransfer(st) => st.configure(prop),
+            Self::Sortable(sortable) => sortable.configure(prop),
             Self::InputCapture(cap) => cap.configure(prop),
             Self::Tabs(tabs) => tabs.configure(prop),
             Self::DragNumber(number) => number.configure(prop),
@@ -205,6 +209,7 @@ impl Behavior {
             Self::Carousel(carousel) => carousel.default_value(),
             Self::Typewriter(tw) => tw.default_value(),
             Self::SlotTransfer(st) => st.default_value(),
+            Self::Sortable(sortable) => sortable.default_value(),
             Self::InputCapture(cap) => cap.default_value(),
             Self::Tabs(tabs) => tabs
                 .tabs
@@ -238,6 +243,7 @@ impl Behavior {
             Self::Carousel(carousel) => carousel.accepts(value),
             Self::Typewriter(tw) => tw.accepts(value),
             Self::SlotTransfer(st) => st.accepts(value),
+            Self::Sortable(sortable) => sortable.accepts(value),
             Self::InputCapture(cap) => cap.accepts(value),
             Self::Tabs(_) => matches!(
                 value,
@@ -275,6 +281,7 @@ impl Behavior {
             Self::Carousel(behavior) => behavior.project(projector, tree, control),
             Self::Typewriter(behavior) => behavior.project(projector, tree, control),
             Self::SlotTransfer(behavior) => behavior.project(projector, tree, control),
+            Self::Sortable(behavior) => behavior.project(projector, tree, control),
             Self::InputCapture(behavior) => behavior.project(projector, tree, control),
         }
     }

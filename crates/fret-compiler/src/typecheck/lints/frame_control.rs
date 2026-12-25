@@ -48,7 +48,7 @@ fn uses_frame(control: Controller) -> bool {
         | Slider | DragNumber | Meter | ScrollBar | ScrollArea | Listbox | Select | Combobox
         | Autocomplete | CommandPalette | Collapsible | Accordion | Tabs | MenuItem
         | MenuItemCheckbox | MenuItemRadio | TreeView | Carousel | Typewriter | SlotTransfer
-        | InputCapture => true,
+        | Sortable | InputCapture => true,
     }
 }
 
@@ -266,6 +266,7 @@ impl Lints<'_, '_> {
                 Controller::Select | Controller::Combobox | Controller::Autocomplete => {
                     &["content"]
                 }
+                Controller::Sortable => &["sortable_overlay", "sortable_drop_indicator"],
                 _ => &[],
             },
             exclusive_parts: match control {

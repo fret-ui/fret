@@ -79,6 +79,14 @@ impl Announcements {
         }
     }
 
+    fn has_subscriber(&self, surface: NodeId) -> bool {
+        self.histories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&surface)
+            .is_some_and(|history| history.strong_count() > 0)
+    }
+
     fn history(&mut self, surface: NodeId) -> Option<Arc<Mutex<History>>> {
         self.histories
             .get_mut()
@@ -151,6 +159,12 @@ impl A11yAnnouncementCursor {
 }
 
 impl UiTree {
+    /// Reports whether `surface` currently has at least one live accessibility announcement
+    /// subscriber and is eligible to emit announcements.
+    pub fn has_a11y_announcement_subscribers(&self, surface: NodeId) -> bool {
+        self.can_announce_on(surface) && self.a11y_changes.announcements.has_subscriber(surface)
+    }
+
     /// Subscribes to future announcements for a presenting root.
     pub fn subscribe_a11y_announcements(&self, surface: NodeId) -> A11yAnnouncementCursor {
         self.a11y_changes

@@ -154,6 +154,39 @@ const HOLD_BUTTON_WRAPPED_TOGGLE_PROJECTIONS: &[crate::ProjectionSpec] = &[
     project(None, Role::Box, P::empty(), HOLD_STATUS),
     project(Some(TRIGGER), Role::Button, ON_OFF, HOLD_PRESSED_STATUS),
 ];
+const BUTTON_SORTABLE_STATUS: &[&str] = &[
+    "data-state",
+    "data-invalid",
+    "data-disabled",
+    "data-loading",
+    "data-dragging",
+];
+const HOLD_SORTABLE_STATUS: &[&str] = &[
+    "data-state",
+    "data-progress",
+    "data-active",
+    "data-disabled",
+    "data-loading",
+    "data-dragging",
+];
+const BUTTON_WRAPPED_SORTABLE_PROJECTIONS: &[crate::ProjectionSpec] = &[
+    project(None, Role::Button, P::DRAGGING, BUTTON_SORTABLE_STATUS),
+    project(
+        Some(TRIGGER),
+        Role::Button,
+        P::DRAGGING,
+        BUTTON_SORTABLE_STATUS,
+    ),
+];
+const HOLD_BUTTON_WRAPPED_SORTABLE_PROJECTIONS: &[crate::ProjectionSpec] = &[
+    project(None, Role::Box, P::empty(), HOLD_STATUS),
+    project(
+        Some(TRIGGER),
+        Role::Button,
+        P::CHECKED.union(P::DRAGGING),
+        HOLD_SORTABLE_STATUS,
+    ),
+];
 const TOGGLE_ITEM_WRAPPER_PROJECTIONS: &[crate::ProjectionSpec] =
     &[project(Some(ITEM), Role::Auto, ON_OFF, PRESSED_STATUS)];
 const BOOL: ControlPortSpec = ControlPortSpec::value(PortKind::Bool);
@@ -404,6 +437,7 @@ pub(crate) struct Choices {
     hold: Option<Hold>,
     wrapped_disclosure: Option<WrappedDisclosureState>,
     wrapped_toggle_item: Option<WrappedToggleItemState>,
+    wrapped_sortable_handle: Option<crate::controls::sortable::WrappedSortableHandleState>,
     wrapped_items: SmallVec<[(NodeId, OccupantId); 4]>,
 }
 
@@ -895,6 +929,7 @@ impl Choices {
             hold: None,
             wrapped_disclosure: None,
             wrapped_toggle_item: None,
+            wrapped_sortable_handle: None,
             wrapped_items: SmallVec::new(),
         }
     }
@@ -985,6 +1020,12 @@ impl Choices {
             self.kind,
             ControlKind::RadioGroup | ControlKind::ToggleGroup | ControlKind::Toolbar
         )
+    }
+
+    pub(in crate::runtime) fn wrapped_sortable_handle(
+        &self,
+    ) -> Option<crate::controls::sortable::WrappedSortableHandleState> {
+        self.wrapped_sortable_handle
     }
 
     fn control_keys(&self) -> ControlKeys {
@@ -1240,6 +1281,15 @@ impl Choices {
             {
                 activation_keys |= roving_keys(wd.orientation);
             }
+            if let Some(ws) = self.wrapped_sortable_handle
+                && ws.enabled
+            {
+                activation_keys |= ControlKeys::SPACE | ControlKeys::ENTER;
+                if ws.keyboard_dragging {
+                    activation_keys |=
+                        ControlKeys::HORIZONTAL | ControlKeys::VERTICAL | ControlKeys::EDGES;
+                }
+            }
             activation(tree, trigger, FocusMode::All, activation_keys);
             if matches!(
                 self.kind,
@@ -1339,6 +1389,24 @@ impl Choices {
                             HOLD_BUTTON_WRAPPED_TOGGLE_PROJECTIONS
                         } else {
                             BUTTON_WRAPPED_TOGGLE_PROJECTIONS
+                        },
+                        ..*control.spec
+                    });
+                } else if let Some(ws) = self.wrapped_sortable_handle {
+                    projection.pseudo.set(P::DRAGGING, ws.dragging);
+                    tree.set_pseudo_state(trigger, P::DRAGGING, ws.dragging);
+                    projection.semantics.pressed = Some(ws.dragging);
+                    if ws.dragging {
+                        projection.attr("data-dragging", "true");
+                    }
+                    if !self.loading && editable && ws.enabled {
+                        projection.semantics.actions |= A::ACTIVATE;
+                    }
+                    spec_override = Some(ControlSpec {
+                        projections: if self.kind == ControlKind::HoldButton {
+                            HOLD_BUTTON_WRAPPED_SORTABLE_PROJECTIONS
+                        } else {
+                            BUTTON_WRAPPED_SORTABLE_PROJECTIONS
                         },
                         ..*control.spec
                     });
@@ -1959,13 +2027,15 @@ impl BaseRuntime {
             (
                 self.wrapped_disclosure_state(tree, trigger),
                 self.wrapped_toggle_item_state(tree, trigger),
+                self.wrapped_sortable_handle_state(tree, trigger),
             )
         });
         let control = &mut self.controls[id];
         if let Behavior::Choices(choices) = &mut control.behavior {
-            if let Some((wd, wt)) = wrapped_states {
+            if let Some((wd, wt, ws)) = wrapped_states {
                 choices.wrapped_disclosure = wd;
                 choices.wrapped_toggle_item = wt;
+                choices.wrapped_sortable_handle = ws;
             }
             if matches!(choices.kind, ControlKind::Button | ControlKind::HoldButton) {
                 self.tabs.tabs_lifecycle.insert(id);

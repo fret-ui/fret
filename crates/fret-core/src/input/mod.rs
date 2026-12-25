@@ -43,7 +43,9 @@ pub use drag::{
     ActiveTransferDrag, DragHandles, DragPreview, DragPreviewContent, DragSession, DropReceipt,
     ExternalDropHandoff, ExternalDropOutcome, SpringLoad, SpringLoadEvent, TransferDropValidator,
 };
-pub use edge_scroll::{DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED, edge_scroll_velocity};
+pub use edge_scroll::{
+    CaptureEdgeScrollOverride, DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED, edge_scroll_velocity,
+};
 pub use gamepad::{AxisSettings, GamepadAxis, GamepadRepeatSettings};
 pub use gestures::{
     AxisLockConfig, GestureCollector, LockedAxis, PINCH_SCALE_ANGLE_RATIO_DEG, PINCH_WHEEL_RATIO,
@@ -1744,7 +1746,7 @@ records! {
     #[derive(Clone, Copy)]
     struct Press { point: [f32; 2], owner: NodeId, count: u8, modifiers: Modifiers }
     #[derive(Clone, Copy)]
-    struct Capture { spec: PointerCapture, device: InputDeviceId, sequence: PhysicalSequenceId, seat: SeatStamp, surface: NodeId, press: Option<Press>, touch_scroll: Option<capture::TouchScroll>, mode: CaptureMode, lock_cursor: PointerLockCursor, point: Option<[f32; 2]>, token: Option<TransactionId> }
+    struct Capture { spec: PointerCapture, device: InputDeviceId, sequence: PhysicalSequenceId, seat: SeatStamp, surface: NodeId, press: Option<Press>, touch_scroll: Option<capture::TouchScroll>, mode: CaptureMode, lock_cursor: PointerLockCursor, point: Option<[f32; 2]>, token: Option<TransactionId>, edge_scroll: Option<edge_scroll::ResolvedCaptureEdgeScroll> }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum CaptureMode { Pointer, ExplicitPointer, ControllerPointer, BoundEdit, ControllerEdit, GestureEdit(GestureId, ArenaCandidateId) }
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1959,7 +1961,7 @@ impl UiTree {
                 .arena
                 .transfers()
                 .any(|(_, transfer)| transfer.root == root))
-            && self.has_edge_scroll_work()
+            && self.has_edge_scroll_work_on(root)
             || self.has_gamepad_work_on(root)
     }
 

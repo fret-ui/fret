@@ -61,6 +61,10 @@ fn app_bidirectional_exported_catalog_is_complete() {
             (920.0, 480.0),
         ),
         (
+            "@fret_ui/stories/src/app/compound_sortable.fret",
+            (1040.0, 720.0),
+        ),
+        (
             "@fret_ui/stories/src/app/compound_wave_d.fret",
             (980.0, 680.0),
         ),

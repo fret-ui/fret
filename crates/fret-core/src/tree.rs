@@ -770,7 +770,7 @@ tree_columns! {
         themed_backgrounds: SparseSecondaryMap<NodeId, ThemedBackground>,
         frozen_backgrounds: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
     }
-    sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, pub(crate) control_suppress_default_click, anim_frame_requests, }
+    sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, pub(crate) control_suppress_default_click, pub(crate) control_debug_overlay, anim_frame_requests, }
     fields {
         pub(crate) source_revision: u64,
         pub(crate) document_selections: Vec<crate::text::ActiveDocument>,

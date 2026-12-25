@@ -153,6 +153,11 @@ impl UiTree {
         self.retire_shared_element_occupant(node, old_epoch);
         self.set_control_width_fraction(node, None);
         self.set_paint_transform(node, None);
+        if self.control_debug_overlay.remove(&node)
+            && let Some(parent) = self.parent(node)
+        {
+            self.mark_semantics(parent);
+        }
         self.clear_reveal_start_extents(node);
         self.retire_anim_frame_request(node);
         self.scope_tree.retire_node(node);

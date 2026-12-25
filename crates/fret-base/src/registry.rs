@@ -36,7 +36,8 @@ macro_rules! catalog {
 
 use crate::{
     controls::{
-        carousel, input_capture, rating, slot_transfer, split_pane, tabs, toggle, typewriter,
+        carousel, input_capture, rating, slot_transfer, sortable, split_pane, tabs, toggle,
+        typewriter,
     },
     runtime::drag_number,
     runtime::{choices, collection, disclosure, form, layers, menus, range, toasts, tree_view},
@@ -89,12 +90,13 @@ catalog![
     carousel::SPEC,
     typewriter::SPEC,
     slot_transfer::SPEC,
+    sortable::SPEC,
     input_capture::SPEC,
     rating::SPEC,
     split_pane::RESIZABLE_PANEL_GROUP,
 ];
 
-const _: () = assert!(CONTROL_TAGS.len() == 49);
+const _: () = assert!(CONTROL_TAGS.len() == 50);
 
 /// Identifies a named part on a retained controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

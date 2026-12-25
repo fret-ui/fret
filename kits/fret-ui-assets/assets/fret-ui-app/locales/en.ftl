@@ -210,3 +210,4 @@ fret-ui-app-sidebar-collapse = Collapse sidebar
 fret-ui-app-sidebar-resize = Resize sidebar
 fret-ui-app-resize-panes = Resize panels
 fret-ui-app-resize-panel = Resize { $panel }
+fret-ui-app-sortable-handle = Drag to reorder

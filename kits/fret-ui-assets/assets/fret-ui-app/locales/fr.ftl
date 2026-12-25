@@ -205,3 +205,4 @@ fret-ui-app-sidebar-collapse = Réduire la barre latérale
 fret-ui-app-sidebar-resize = Redimensionner la barre latérale
 fret-ui-app-resize-panes = Redimensionner les panneaux
 fret-ui-app-resize-panel = Redimensionner { $panel }
+fret-ui-app-sortable-handle = Glisser pour réorganiser

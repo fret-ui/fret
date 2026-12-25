@@ -87,6 +87,8 @@ export import "./components/stepper.fret"
 
 export import "./components/carousel.fret"
 
+export import "./components/sortable.fret"
+
 export import "./components/skeleton.fret"
 
 export import "./components/toggle.fret"

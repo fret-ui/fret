@@ -205,6 +205,7 @@ impl UiTree {
                     lock_cursor: capture.lock_cursor,
                     point: Some(point),
                     token: None,
+                    edge_scroll: None,
                 }),
             );
             target

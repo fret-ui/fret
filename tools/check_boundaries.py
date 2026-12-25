@@ -1071,7 +1071,7 @@ FRET_SCRIM_TAGS = FRET_SHELL_TAGS | {"stack", "grid", "grid_lanes", "flow"} | FR
 # AlertDialogTrigger, AlertDialogCancel, SheetClose, and DrawerClose) to an
 # enclosing `wraps headless::*` controller, matching `registry::TRIGGER` and
 # `crates/fret-base/src/controls/layers/mod.rs::is_layer_close_part`.
-FRET_COMPOUND_HEADLESS_PARTS = {"trigger", "close", "safe_action", "authored_close"}
+FRET_COMPOUND_HEADLESS_PARTS = {"trigger", "close", "safe_action", "authored_close", "sortable_handle"}
 
 # Existing collection, timeline, and action surfaces, keyed by registry,
 # component, tag, and part/handle/key/label. Each entry covers a single node

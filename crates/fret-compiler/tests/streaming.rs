@@ -298,11 +298,13 @@ fn assert_registry_prefixes(studio: bool, source: &str, char_sweep: bool, token_
             ".",
             "src/components/status_bar.fret",
         );
-        select_registry_export(
-            &mut package,
-            "fret-ui-app",
-            "./core",
-            "src/themes/light.fret",
+        select_registry_export(&mut package, "fret-ui-app", "./core", "src/core.fret");
+        package.insert_text(
+            "registries/fret-ui-app/src/core.fret",
+            r#"@fret(1)
+export { AppTokens } from "./themes/light.fret"
+export { Kbd } from "./components/kbd.fret"
+"#,
         );
     } else {
         select_registry_export(&mut package, "fret-ui-app", "./core", "src/core.fret");

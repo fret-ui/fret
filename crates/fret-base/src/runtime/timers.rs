@@ -273,7 +273,8 @@ impl BaseRuntime {
                 | crate::controls::Behavior::Collection(_)
                 | crate::controls::Behavior::Disclosure(_)
                 | crate::controls::Behavior::TreeView(_)
-                | crate::controls::Behavior::SlotTransfer(_) => {}
+                | crate::controls::Behavior::SlotTransfer(_)
+                | crate::controls::Behavior::Sortable(_) => {}
                 crate::controls::Behavior::InputCapture(_) => {
                     let rebased = if let crate::controls::Behavior::InputCapture(capture) =
                         &mut self.controls[id].behavior

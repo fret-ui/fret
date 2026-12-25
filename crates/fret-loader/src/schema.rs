@@ -2138,6 +2138,11 @@ pub mod controller_keywords {
     pub const SWIPE_DIRECTION: &[&str] = &["left", "right", "up", "down"];
     /// Allowed values of `selection_mode`.
     pub const SELECTION_MODE: &[&str] = &["single", "multiple"];
+    /// Allowed values of `collision_detection`.
+    pub const COLLISION_DETECTION: &[&str] =
+        &["closest_center", "closest_corners", "pointer_within"];
+    /// Allowed values of `displacement`.
+    pub const SORTABLE_DISPLACEMENT: &[&str] = &["transform", "indicator", "none"];
 }
 
 /// Closed dot-enum domains for built-in headless controller keyword properties.
@@ -2160,6 +2165,11 @@ pub const CONTROLLER_KEYWORDS: &[(&str, &[&str])] = &[
     ("placement", controller_keywords::PLACEMENT),
     ("swipe_direction", controller_keywords::SWIPE_DIRECTION),
     ("selection_mode", controller_keywords::SELECTION_MODE),
+    (
+        "collision_detection",
+        controller_keywords::COLLISION_DETECTION,
+    ),
+    ("displacement", controller_keywords::SORTABLE_DISPLACEMENT),
 ];
 
 /// Source variant order for the nullable host color scheme.
