@@ -18,6 +18,7 @@ const apply = document.querySelector('#apply');
 const guardStatus = document.querySelector('#guard-status');
 const guardButtons = [...document.querySelectorAll('[data-guard]')];
 const storageKey = 'fret.playground.v1';
+let officialSource = null;
 const maxBytes = 256 * 1024;
 const encoder = new TextEncoder();
 const number = new Intl.NumberFormat('en', {maximumFractionDigits: 1});
@@ -180,7 +181,12 @@ function restore() {
 }
 
 function save() {
-  try { localStorage.setItem(storageKey, JSON.stringify({preset: preset.value, code: source.value})); } catch { /* Storage is optional. */ }
+  try {
+    const payload = officialSource !== null && source.value === officialSource
+      ? {preset: preset.value}
+      : {preset: preset.value, code: source.value};
+    localStorage.setItem(storageKey, JSON.stringify(payload));
+  } catch { /* Storage is optional. */ }
 }
 
 function reorderMeters(text) {
@@ -226,10 +232,12 @@ async function main() {
   if (knownPreset(requested)) preset.value = requested;
   else if (knownPreset(saved?.preset)) preset.value = saved.preset;
 
+  const official = await loadPreset(preset.value);
+  officialSource = official;
   let incoming;
   try { incoming = await sharedCode(); } catch (error) { showError(status, error); }
-  const resume = saved?.preset === preset.value && typeof saved.code === 'string';
-  const initial = incoming ?? (resume ? saved.code : await loadPreset(preset.value));
+  const resume = saved?.preset === preset.value && typeof saved.code === 'string' && saved.code !== official;
+  const initial = incoming ?? (resume ? saved.code : official);
   source.value = initial;
   highlight([], []);
   save();
@@ -244,20 +252,30 @@ async function main() {
     for (const button of guardButtons) button.disabled = !view || !game;
   };
   // Try the complete module first. Only on a sample-budget rejection, retry
-  // without the two original Gallery effects. Preserve editor byte offsets.
+  // without the two original Gallery effects. Preserve editor byte offsets, and
+  // compute syntax highlights from the unmodified editor source whenever the
+  // compiled module was rewritten (e.g. Fluent t("...") expansion or effect strip).
   function loadPreview(text, highlights = true) {
     const module = playable(text, messages);
-    const result = view.loadSource(module, highlights);
-    if (preset.value !== 'story:primitives' ||
-        !result.diagnostics.some(({message}) => message.includes('OffscreenSamples'))) return result;
-    const effects = [
-      'drop_shadow: { x: 0dp, y: 6dp, blur: 6px, color: $ui.shadow },',
-      'filter_blur: 10px,',
-    ];
-    const reduced = module.split('\n').map((line) =>
-      effects.includes(line.trim()) ? ' '.repeat(line.length) : line).join('\n');
-    if (reduced === module) return result;
-    return view.loadSource(reduced, highlights);
+    let rewritten = module !== text;
+    let result = view.loadSource(module, highlights && !rewritten);
+    if (preset.value === 'story:primitives' &&
+        result.diagnostics.some(({message}) => message.includes('OffscreenSamples'))) {
+      const effects = [
+        'drop_shadow: { x: 0dp, y: 6dp, blur: 6px, color: $ui.shadow },',
+        'filter_blur: 10px,',
+      ];
+      const reduced = module.split('\n').map((line) =>
+        effects.includes(line.trim()) ? ' '.repeat(line.length) : line).join('\n');
+      if (reduced !== module) {
+        rewritten = true;
+        result = view.loadSource(reduced, false);
+      }
+    }
+    if (highlights && rewritten) {
+      result.highlights = view.player.highlight(text);
+    }
+    return result;
   }
   let staticBuild = false;
   function staticPreview() {
@@ -324,6 +342,7 @@ async function main() {
       const text = await loadPreset(preset.value);
       if (generation !== loadGeneration) return;
       activeKey = preset.value;
+      officialSource = text;
       selectSample(activeKey);
       source.value = text;
       source.scrollTop = source.scrollLeft = 0;

@@ -137,6 +137,14 @@ impl WebPlayer {
         serde_wasm_bindgen::to_value(&result).map_err(error)
     }
 
+    pub fn highlight(&self, code: &str) -> Result<JsValue, JsError> {
+        let mut highlights = Vec::new();
+        if self.highlight {
+            source::highlight_source(code, &mut highlights);
+        }
+        serde_wasm_bindgen::to_value(&highlights).map_err(error)
+    }
+
     pub fn frame(&mut self, timestamp_ms: f64) -> Result<TickSample, JsError> {
         let start = self.performance.now();
         let before = allocations::BYTES.load(Relaxed);

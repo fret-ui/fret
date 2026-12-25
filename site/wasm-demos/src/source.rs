@@ -60,6 +60,11 @@ pub(crate) struct Highlight {
     class: &'static str,
 }
 
+pub(crate) fn highlight_source(code: &str, highlights: &mut Vec<Highlight>) {
+    let parsed = fret_syntax::parse_with_limits(code, PARSE_LIMITS);
+    syntax_colors(&parsed.root(), highlights);
+}
+
 pub(crate) fn read(
     code: &str,
     policy: &SandboxPolicy,
