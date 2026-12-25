@@ -1,12 +1,20 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { app_target } from "../themes/comfortable.fret"
+
 import {
     AppTextSkin,
     ValidatedAppControl,
     Button,
+    ButtonVariant,
+    ButtonSize,
+    ButtonSkin,
+    ButtonSizeSkin,
     ActionButtonSkin,
     action_button_height,
+    button_extent,
+    button_height_limit,
     ButtonValidationSkin,
 } from "./button.fret"
 
@@ -17,6 +25,290 @@ import {
     OverlayDescriptionSkin,
     ModalMotionSkin,
 } from "./overlay_motion.fret"
+
+export enum AlertDialogSize { Default, Sm }
+
+context alert_dialog_size: AlertDialogSize = .Default
+
+export component AlertDialogRoot(
+    inout open: Bool = false,
+    attached: Bool = false,
+    request_open: Bool = false,
+    request_cancel: Bool = false,
+    dismiss_on_backdrop: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::AlertDialog {
+    event open_change()
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    col(
+        key: "alert_dialog",
+        w: .fit,
+        gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        trigger_wrapper: attached,
+        delegate_open: request_open,
+        delegate_close: request_cancel,
+        delegate_dismiss: request_cancel,
+        allow_alert_backdrop: dismiss_on_backdrop,
+        scrim_color: scrim.color,
+        scrim_blur: scrim.blur,
+    ) as export part root: Skin<Paint> {
+        on open_change => emit self::open_change()
+        slot
+    }
+}
+
+export component AlertDialogTrigger(
+    label: String = t("fret-ui-app-confirm-open"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open()
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "alert_dialog_trigger",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached {
+                emit self::open()
+            }
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+export component AlertDialogContent(
+    size: AlertDialogSize = .Default,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    col(
+        key: "dialog_panel",
+        w: clamp(0dp, size == .Sm ? 320dp : 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
+        h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 24dp))),
+        skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
+        gap: $AppTokens.space.md,
+        pad: $AppTokens.space.xl,
+        radius: $AppTokens.radius.lg,
+        anchor: .center,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
+        provide alert_dialog_size: size
+        on dismiss => emit self::dismiss()
+        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+            col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
+                slot
+            }
+        }
+    }
+}
+
+export component AlertDialogHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume alert_dialog_size as dialog_size
+    col(
+        w: 100%,
+        h: .fit,
+        gap: $AppTokens.space.sm,
+        align_x: dialog_size == .Sm ? .center : .start,
+        ...root,
+    ) {
+        slot
+    }
+}
+
+export component AlertDialogMedia(...root: Props<Layout, Paint, Typography, A11y>) {
+    row(
+        size: 64dp,
+        radius: $AppTokens.radius.md,
+        corner_smoothing: $AppTokens.radius.smoothing,
+        bg: $AppTokens.surface.elevated,
+        align_x: .center,
+        align_y: .center,
+        margin_bottom: $AppTokens.space.sm,
+        ...root,
+    ) {
+        slot
+    }
+}
+
+export component AlertDialogTitle(
+    title: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume alert_dialog_size as dialog_size
+    text(
+        title,
+        key: "dialog_title",
+        w: 100%,
+        skin: DialogTitleSkin,
+        text_align: dialog_size == .Sm ? .center : .start,
+        selectable: false,
+        ...root,
+    ) as export part overlay_title: Skin<Paint, Typography>
+}
+
+export component AlertDialogDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume alert_dialog_size as dialog_size
+    text(
+        description,
+        key: "dialog_description",
+        w: 100%,
+        skin: OverlayDescriptionSkin,
+        text_align: dialog_size == .Sm ? .center : .start,
+        selectable: true,
+        ...root,
+    ) as export part overlay_description: Skin<Paint, Typography>
+}
+
+export component AlertDialogFooter(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume alert_dialog_size as dialog_size
+    frame(w: 100%, h: .fit, ...root) as export part footer: Skin<Paint> {
+        if dialog_size == .Sm {
+            grid(w: 100%, cols: [1fr, 1fr], gap: $AppTokens.space.sm) {
+                slot
+            }
+        } else {
+            flow(w: 100%, dir: .row, wrap: true, distribute: .end, gap: $AppTokens.space.sm) {
+                slot
+            }
+        }
+    }
+}
+
+export component AlertDialogCancel(
+    label: String = t("fret-ui-app-cancel"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event cancel()
+    consume alert_dialog_size as dialog_size
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "alert_dialog_cancel",
+        skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
+        w: dialog_size == .Sm ? 100% : (
+            size == .Icon ? icon_side : clamp(app_target(coarse, 88dp), .fit, .unbounded)
+        ),
+        align_x: .center,
+        align_y: .center,
+        a11y_label: label,
+        ...root,
+    ) as export part safe_action: Skin<Paint, Typography> {
+        when size == .Icon { h: icon_side }
+        when coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => emit self::cancel()
+        slot {
+            text(label, selectable: false)
+        }
+    }
+}
+
+export component AlertDialogAction(
+    label: String = t("fret-ui-app-confirm"),
+    variant: ButtonVariant = .Solid,
+    size: ButtonSize = .Md,
+    destructive: Bool = false,
+    hold_ms: Int? = null,
+    auto_close: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event activate()
+    consume alert_dialog_size as dialog_size
+    let effective_variant: ButtonVariant = (
+        destructive && variant == .Solid ? .DestructiveSolid : variant
+    )
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    let target_width = app_target(coarse, 88dp)
+    frame(
+        w: dialog_size == .Sm ? 100% : (
+            size == .Icon ? icon_side : clamp(target_width, .fit, .unbounded)
+        ),
+        ...root,
+    ) {
+        if hold_ms == null && auto_close {
+            row(
+                key: "alert_dialog_action",
+                skin: [ButtonSkin(variant: effective_variant), ButtonSizeSkin(size: size)],
+                w: size == .Icon ? icon_side : 100%,
+                align_x: .center,
+                align_y: .center,
+                a11y_label: label,
+            ) as export part close: Skin<Paint, Typography> {
+                when size == .Icon { h: icon_side }
+                when coarse && size != .Icon {
+                    h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+                }
+                on click => emit self::activate()
+                slot prefix
+                slot {
+                    text(label, selectable: false)
+                }
+                slot suffix
+            }
+        } else if hold_ms != null && auto_close {
+            col(display: .contents) as export part close: Skin<Paint, Typography> {
+                Button(
+                    key: "alert_dialog_action",
+                    label: label,
+                    min_w: size == .Icon ? 0dp : 88dp,
+                    variant: effective_variant,
+                    size: size,
+                    hold_ms: hold_ms,
+                    block: true,
+                ) {
+                    on activate => emit self::activate()
+                    fill prefix => slot prefix
+                    fill suffix => slot suffix
+                }
+            }
+        } else {
+            Button(
+                key: "alert_dialog_action",
+                label: label,
+                min_w: size == .Icon ? 0dp : 88dp,
+                variant: effective_variant,
+                size: size,
+                hold_ms: hold_ms,
+                block: true,
+            ) {
+                on activate => emit self::activate()
+                fill prefix => slot prefix
+                fill suffix => slot suffix
+            }
+        }
+    }
+}
 
 component SafeAction(label: String, request_cancel: Bool) {
     event cancel()

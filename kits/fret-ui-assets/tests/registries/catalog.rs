@@ -380,6 +380,10 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
             ("@fret_ui/stories/app/overlays.fret", (720.0, 760.0)),
             ("@fret_ui/stories/app/app_shell.fret", (900.0, 440.0)),
             ("@fret_ui/stories/app/compound_choices.fret", (920.0, 460.0)),
+            (
+                "@fret_ui/stories/app/compound_overlays.fret",
+                (920.0, 480.0),
+            ),
         ]
         .map(|(uri, size)| scope.spawn(move || (pack.load(uri), size)));
         let standalone = (
@@ -430,7 +434,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
+import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -455,6 +459,30 @@ export component Story() {
             ComboboxSeparator &combo_sep()
             ComboboxLabel &combo_label(label: "Formats")
             ComboboxItem &combo_item(value: "png", label: "PNG")
+        }
+        col(w: 100%, gap: 8px) {
+            SheetTrigger &sheet_trigger(label: "Inspect")
+            SheetContent &sheet_content(w: 320dp, h: 180dp) {
+                SheetHeader &sheet_header() {
+                    SheetTitle &sheet_title(title: "Inspector")
+                    SheetDescription &sheet_desc(description: "Layer properties")
+                }
+                SheetFooter &sheet_footer() {
+                    SheetClose &sheet_close(label: "Close")
+                }
+            }
+        }
+        col(w: 100%, gap: 8px) {
+            DrawerTrigger &drawer_trigger(label: "Open drawer")
+            DrawerContent &drawer_content(w: 320dp, h: 180dp, show_handle: false) {
+                DrawerHeader &drawer_header() {
+                    DrawerTitle &drawer_title(title: "Quick actions")
+                    DrawerDescription &drawer_desc(description: "Review recent updates")
+                }
+                DrawerFooter &drawer_footer() {
+                    DrawerClose &drawer_close(label: "Done")
+                }
+            }
         }
     }
 }
@@ -485,6 +513,68 @@ export component Story() {
         ("components/combobox.fret", "ComboboxSeparator", "combo_sep"),
         ("components/combobox.fret", "ComboboxLabel", "combo_label"),
         ("components/combobox.fret", "ComboboxItem", "combo_item"),
+        (
+            "components/edge_overlays.fret",
+            "SheetTrigger",
+            "sheet_trigger",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "SheetContent",
+            "sheet_content",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "SheetHeader",
+            "sheet_header",
+        ),
+        ("components/edge_overlays.fret", "SheetTitle", "sheet_title"),
+        (
+            "components/edge_overlays.fret",
+            "SheetDescription",
+            "sheet_desc",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "SheetFooter",
+            "sheet_footer",
+        ),
+        ("components/edge_overlays.fret", "SheetClose", "sheet_close"),
+        (
+            "components/edge_overlays.fret",
+            "DrawerTrigger",
+            "drawer_trigger",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "DrawerContent",
+            "drawer_content",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "DrawerHeader",
+            "drawer_header",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "DrawerTitle",
+            "drawer_title",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "DrawerDescription",
+            "drawer_desc",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "DrawerFooter",
+            "drawer_footer",
+        ),
+        (
+            "components/edge_overlays.fret",
+            "DrawerClose",
+            "drawer_close",
+        ),
         ("components/button.fret", "IconButton", "close"),
         ("components/empty_state.fret", "Empty", "empty"),
         ("components/field.fret", "NumberField", "number"),

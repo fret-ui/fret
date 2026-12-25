@@ -1,0 +1,125 @@
+// fret-story {"schema": 1, "title": "Compound modal and edge overlays", "symbols": ["DialogRoot", "DialogTrigger", "DialogContent", "DialogHeader", "DialogTitle", "DialogDescription", "DialogFooter", "DialogClose", "AlertDialogRoot", "AlertDialogTrigger", "AlertDialogContent", "AlertDialogHeader", "AlertDialogMedia", "AlertDialogTitle", "AlertDialogDescription", "AlertDialogFooter", "AlertDialogCancel", "AlertDialogAction", "SheetRoot", "SheetTrigger", "SheetContent", "SheetHeader", "SheetTitle", "SheetDescription", "SheetFooter", "SheetClose", "DrawerRoot", "DrawerTrigger", "DrawerContent", "DrawerHandle", "DrawerHeader", "DrawerTitle", "DrawerDescription", "DrawerFooter", "DrawerClose"], "viewport": [920, 480]}
+@fret(1)
+@story("app.compound-overlays")
+
+import "@fret_ui/app" as app
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+export component Story() {
+    state dialog_open: Bool = false
+    state alert_open: Bool = false
+    state sheet_open: Bool = false
+    state drawer_open: Bool = false
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 20dp,
+        gap: 16dp,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+            app::Card(
+                title: "Compound Dialog",
+                description: "Modal dialog with custom header, body, and footer actions.",
+                show_footer: false,
+            ) {
+                app::DialogRoot(open <=> dialog_open) {
+                    app::DialogTrigger(label: "Edit workspace")
+                    app::DialogContent(close_label: "Close dialog") {
+                        app::DialogHeader() {
+                            app::DialogTitle(title: "Edit workspace profile")
+                            app::DialogDescription(
+                                description: "Update the shared workspace export label.",
+                            )
+                        }
+                        app::DialogFooter() {
+                            app::DialogClose(label: "Cancel")
+                            app::Button(label: "Save changes", variant: .Solid) {
+                                on activate => set dialog_open = false
+                            }
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound Alert Dialog",
+                description: "Compact confirmation modal with media badge and safe cancel action.",
+                show_footer: false,
+            ) {
+                app::AlertDialogRoot(open <=> alert_open) {
+                    app::AlertDialogTrigger(label: "Archive workspace", variant: .Destructive)
+                    app::AlertDialogContent(size: .Sm) {
+                        app::AlertDialogHeader() {
+                            app::AlertDialogMedia(bg: $app::AppTokens.status.danger_tint) {
+                                Icon(
+                                    glyph: $Icons.warning,
+                                    size: 32dp,
+                                    color: $app::AppTokens.status.danger_ink,
+                                    a11y: .decorative,
+                                )
+                            }
+                            app::AlertDialogTitle(title: "Archive workspace?")
+                            app::AlertDialogDescription(
+                                description: "Archived workspaces stay read-only until restored.",
+                            )
+                        }
+                        app::AlertDialogFooter() {
+                            app::AlertDialogCancel(label: "Keep")
+                            app::AlertDialogAction(label: "Archive", destructive: true)
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound Sheet",
+                description: "Edge-docked inspector panel anchored to the inline end edge.",
+                show_footer: false,
+            ) {
+                app::SheetRoot(open <=> sheet_open, side: .End) {
+                    app::SheetTrigger(label: "Open inspector")
+                    app::SheetContent(close_label: "Close inspector") {
+                        app::SheetHeader() {
+                            app::SheetTitle(title: "Layer inspector")
+                            app::SheetDescription(
+                                description: "Adjust export defaults without leaving the canvas.",
+                            )
+                        }
+                        app::SheetFooter() {
+                            app::SheetClose(label: "Done")
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound Drawer",
+                description: "Swipeable bottom drawer with explicit handle and footer controls.",
+                show_footer: false,
+            ) {
+                app::DrawerRoot(open <=> drawer_open, side: .Bottom, swipe: true) {
+                    app::DrawerTrigger(label: "Open quick actions")
+                    app::DrawerContent() {
+                        fill handle {
+                            app::DrawerHandle()
+                        }
+                        app::DrawerHeader() {
+                            app::DrawerTitle(title: "Workspace quick actions")
+                            app::DrawerDescription(
+                                description: "Drag the handle or choose an action to dismiss.",
+                            )
+                        }
+                        app::DrawerFooter() {
+                            app::DrawerClose(label: "Dismiss")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

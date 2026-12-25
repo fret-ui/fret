@@ -7,6 +7,7 @@ mod bundle_parity_and_coercions;
 mod bundle_reload;
 mod choices_form;
 mod combobox_multi;
+mod compound_overlays;
 mod controller_mount_matrix;
 mod desktop_ergonomics;
 mod disclosure_menu;

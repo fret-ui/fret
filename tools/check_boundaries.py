@@ -1075,6 +1075,13 @@ FRET_MODAL_CONTROLLERS = {"Dialog", "AlertDialog", "Drawer", "Sheet", "CommandPa
 FRET_MODAL_TAGS = {"dialog", "alert_dialog", "drawer", "sheet", "command_palette"}
 FRET_SCRIM_TAGS = FRET_SHELL_TAGS | {"stack", "grid", "grid_lanes", "flow"} | FRET_MODAL_TAGS
 
+# Closed set of official headless overlay/compound activation parts that propagate
+# upward from compound subcomponents (for example DialogTrigger, DialogClose,
+# AlertDialogTrigger, AlertDialogCancel, SheetClose, and DrawerClose) to an
+# enclosing `wraps headless::*` controller, matching `registry::TRIGGER` and
+# `crates/fret-base/src/controls/layers/mod.rs::is_layer_close_part`.
+FRET_COMPOUND_HEADLESS_PARTS = {"trigger", "close", "safe_action", "authored_close"}
+
 # Existing collection, timeline, and action surfaces, keyed by registry,
 # component, tag, and part/handle/key/label. Each entry covers a single node
 # across the registry so moving a component between modules preserves the check.
@@ -1082,10 +1089,7 @@ EXISTING_REGISTRY_SHELLS = {
     ("fret-ui-app", "Combobox", "button", "retry"),
     ("fret-ui-app", "CommandOption", "row", "option"),
     ("fret-ui-app", "DataTable", "button", "column"),
-    ("fret-ui-app", "DialogActions", "button", "close"),
-    ("fret-ui-app", "DialogPanel", "button", "close"),
     ("fret-ui-app", "FileDropzone", "button", "target"),
-    ("fret-ui-app", "SafeAction", "row", "safe_action"),
     ("fret-ui-app", "SearchInput", "button", "clear"),
     ("fret-ui-app", "TableRow", "row", "row"),
     ("fret-ui-studio", "AssetPickerRow", "row", "item"),
@@ -1232,7 +1236,10 @@ def fret_component_issues(
                         token == "button" or fret_has_click(tokens, groups, child)
                     ):
                         wrapped_root = depth == 0 and controller in FRET_ACTIVATION_CONTROLLERS
-                        projected_part = bool(controller) and bool(part) and part != "root"
+                        projected_part = (
+                            (bool(controller) and bool(part) and part != "root")
+                            or part in FRET_COMPOUND_HEADLESS_PARTS
+                        )
                         if not wrapped_root and not projected_part:
                             anchor = fret_shell_anchor(tokens, props, handle, part)
                             site = (registry, name, token, anchor)

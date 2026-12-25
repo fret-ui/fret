@@ -318,6 +318,43 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
             "4: DataTable uses raw button", "5: DataTable uses raw button",
         ])
 
+    def test_compound_overlay_dismissal_parts_pass_while_arbitrary_parts_still_fail(self):
+        for registry in ("app", "studio"):
+            with self.subTest(registry=registry):
+                errors = self.diagnostics(registry, '''\
+                    @fret(1)
+                    export component DialogTrigger() {
+                        row() as export part trigger: Skin<Paint> {
+                            on click => emit open()
+                        }
+                    }
+                    export component DialogClose() {
+                        button() as export part close: Skin<Paint> {}
+                    }
+                    export component AlertDialogCancel() {
+                        row() as export part safe_action: Skin<Paint> {
+                            on click => emit cancel()
+                        }
+                    }
+                    export component AuthoredClose() {
+                        button() as export part authored_close: Skin<Paint> {}
+                    }
+                    export component ArbitraryParts() {
+                        button() as export part extra: Skin<Paint> {}
+                        row() as export part body: Skin<Paint> {
+                            on click => emit activate()
+                        }
+                        button() as export part root: Skin<Paint> {}
+                        button()
+                    }
+                    ''')
+                self.assertEqual([error.split(". ")[0] for error in errors], [
+                    "19: ArbitraryParts uses raw button",
+                    "20: ArbitraryParts uses raw row",
+                    "23: ArbitraryParts uses raw button",
+                    "24: ArbitraryParts uses raw button",
+                ])
+
     def test_paths_outside_canonical_app_and_studio_sources_are_ignored(self):
         root = check_boundaries.ROOT
         errors = []
@@ -339,7 +376,10 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
         }, errors)
         self.assertEqual(len(errors), len(check_boundaries.EXISTING_REGISTRY_SHELLS))
         self.assertTrue(all("stale EXISTING_REGISTRY_SHELLS entry" in error for error in errors))
-        for retired in ("DopeSheet", "GradientRamp", "LogSelection", "TimelineEditor", "TimelineRuler"):
+        for retired in (
+            "DialogActions", "DialogPanel", "SafeAction",
+            "DopeSheet", "GradientRamp", "LogSelection", "TimelineEditor", "TimelineRuler",
+        ):
             self.assertFalse(
                 any(entry[1] == retired for entry in check_boundaries.EXISTING_REGISTRY_SHELLS),
                 f"{retired} should be removed from EXISTING_REGISTRY_SHELLS",

@@ -1,13 +1,21 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { app_target } from "../themes/comfortable.fret"
+
 import { Icons } from "@fret_ui/icons"
 
 import {
     AppTextSkin,
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonSkin,
+    ButtonVariant,
     CloseButtonSkin,
     ActionButtonSkin,
     action_button_height,
+    button_extent,
+    button_height_limit,
     PressButton,
     ValidatedAppControl,
 } from "./button.fret"
@@ -23,6 +31,226 @@ import {
 export enum DialogPresentation { Modal, Embedded }
 
 export enum DialogRole { Dialog, AlertDialog }
+
+export(package) context dialog_has_close_button: Bool = false
+
+context dialog_role: DialogRole = .Dialog
+
+export component DialogRoot(
+    inout open: Bool = false,
+    modal: Bool = true,
+    role: DialogRole = .Dialog,
+    attached: Bool = false,
+    request_open: Bool = false,
+    request_close: Bool = false,
+    request_dismiss: Bool = false,
+    dismiss_on_backdrop: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Dialog {
+    event open_change()
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    col(
+        key: "dialog",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        modal: modal,
+        trigger_wrapper: attached,
+        delegate_open: request_open,
+        delegate_close: request_close || request_dismiss,
+        delegate_dismiss: request_dismiss,
+        dismiss_on_backdrop: dismiss_on_backdrop,
+        allow_alert_backdrop: role == .AlertDialog && dismiss_on_backdrop,
+        scrim_color: scrim.color,
+        scrim_blur: scrim.blur,
+    ) as export part root: Skin<Paint> {
+        provide dialog_role: role
+        on open_change => emit self::open_change()
+        slot
+    }
+}
+
+export component DialogTrigger(
+    label: String = t("fret-ui-app-dialog-open"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open()
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "dialog_trigger",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached {
+                emit self::open()
+            }
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+export component DialogContent(
+    close_label: String = t("fret-ui-app-close"),
+    role: DialogRole? = null,
+    show_close_button: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event close()
+    event dismiss()
+    consume dialog_role as inherited_role
+    let resolved_role = role ?? inherited_role
+    stack(
+        key: "dialog_panel",
+        w: clamp(0dp, 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
+        h: clamp(0dp, .fit, max(0px, 100vh - 2 * $AppTokens.space.sm)),
+        pad: $AppTokens.space.xl,
+        radius: $AppTokens.radius.lg,
+        skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
+        anchor: .center,
+        ...root,
+        role: match resolved_role { .Dialog => .dialog, .AlertDialog => .alertdialog },
+    ) as export part content: Skin<Paint, Typography> {
+        provide dialog_has_close_button: show_close_button
+        on dismiss => emit self::dismiss()
+        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+            col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
+                slot
+            }
+        }
+        if show_close_button {
+            button &dialog_close(
+                key: "dialog_close",
+                anchor: .top_end,
+                margin_top: $env.pointer_coarse ? 0dp : -8dp,
+                margin_end: $env.pointer_coarse ? 0dp : -8dp,
+                skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+                a11y_label: close_label,
+            ) as export part close: Skin<Paint> {
+                on click => emit self::close()
+                icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
+            }
+        }
+    }
+}
+
+export component DialogHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume dialog_has_close_button as has_close_button
+    let close_clearance = $env.pointer_coarse ? 40dp : 32dp
+    col(
+        w: 100%,
+        h: .fit,
+        gap: $AppTokens.space.sm,
+        pad_end: has_close_button ? close_clearance : 0dp,
+        ...root,
+    ) {
+        slot
+    }
+}
+
+export component DialogTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    text(title, key: "dialog_title", w: 100%, skin: DialogTitleSkin, selectable: false, ...root)
+        as export part overlay_title: Skin<Paint, Typography>
+}
+
+export component DialogDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        description,
+        key: "dialog_description",
+        w: 100%,
+        skin: OverlayDescriptionSkin,
+        selectable: true,
+        ...root,
+    ) as export part overlay_description: Skin<Paint, Typography>
+}
+
+export component DialogFooter(
+    show_close_button: Bool = false,
+    close_label: String = t("fret-ui-app-close"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event close()
+    flow(
+        w: 100%,
+        h: .fit,
+        dir: .row,
+        wrap: true,
+        distribute: .end,
+        gap: $AppTokens.space.sm,
+        ...root,
+    ) as export part footer: Skin<Paint> {
+        slot
+        if show_close_button {
+            DialogClose(label: close_label) as export part close = close {
+                on close => emit self::close()
+            }
+        }
+    }
+}
+
+export component DialogClose(
+    label: String = t("fret-ui-app-close"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event close()
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "dialog_close_action",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part close: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached {
+                emit self::close()
+            }
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
 
 export component Dialog(
     close_label: String = t("fret-ui-app-close"),

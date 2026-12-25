@@ -364,7 +364,7 @@ struct Hold {
     source: ChangeSource,
     generation: u32,
     identity: u64,
-    action: (NodeId, fret_data::patch::EventRoute),
+    action: Option<(NodeId, fret_data::patch::EventRoute)>,
     binding_version: u64,
     focused: bool,
     input: HoldInput,
@@ -554,7 +554,7 @@ impl Hold {
             && self.duration == choices.hold_duration
             && self.identity == tree.semantics_id(self.target)
             && control.part(TRIGGER) == Some(self.target)
-            && press_target(control, self.target) == Some(self.action)
+            && press_target(control, self.target) == self.action
             && tree.window_has_focus(self.surface)
             && tree.input_route_policy_for_seat(self.surface, self.seat(), self.target)
                 != InputRoutePolicy::EngineOnly
@@ -663,8 +663,12 @@ impl Hold {
 }
 
 impl Choices {
-    pub(super) fn is_loading(&self) -> bool {
+    pub(in crate::runtime) fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    pub(in crate::runtime) fn is_activatable_button(&self) -> bool {
+        self.kind == ControlKind::Button && !self.loading
     }
 
     pub(crate) fn new(kind: ControlKind) -> Self {
@@ -1365,7 +1369,9 @@ impl BaseRuntime {
         if choices.kind == ControlKind::HoldButton
             && matches!(source, ChangeSource::Programmatic | ChangeSource::Agent)
         {
-            return self.confirm_hold(tree, id, surface, target, seat, source).1;
+            return self
+                .confirm_hold(tree, store, id, surface, target, seat, source)
+                .1;
         }
         self.commit_choice(
             tree,
@@ -1822,7 +1828,8 @@ impl BaseRuntime {
             tree.input_activation()
                 .and_then(|node| self.target(tree, node))
                 .is_some_and(|(id, target)| {
-                    self.confirm_hold(tree, id, surface, target, seat, source).0
+                    self.confirm_hold(tree, input.store, id, surface, target, seat, source)
+                        .0
                 })
         } else {
             false
@@ -2024,22 +2031,18 @@ impl BaseRuntime {
         }
         let source = ChangeSource::Keyboard;
         keyboard_click(tree, surface, seat, target);
-        if button.is_some() {
-            emit_press(tree, control, id, target, surface, seat, source);
-        } else {
-            self.handle_with_reason(
-                tree,
-                input.store,
-                surface,
-                ControlInput {
-                    target,
-                    source,
-                    seat,
-                    event: ControlEvent::Activate,
-                },
-                ChangeReason::TriggerToggle,
-            );
-        }
+        self.handle_with_reason(
+            tree,
+            input.store,
+            surface,
+            ControlInput {
+                target,
+                source,
+                seat,
+                event: ControlEvent::Activate,
+            },
+            ChangeReason::TriggerToggle,
+        );
         true
     }
 
@@ -2158,9 +2161,10 @@ impl BaseRuntime {
                     .hold
                     .is_none_or(|hold| hold.can_resume(tree, surface, seat, target)) =>
             {
-                let Some(action) = press_target(control, target) else {
+                let action = press_target(control, target);
+                if action.is_none() && !self.has_wrapped_layer_close(tree, target) {
                     return;
-                };
+                }
                 let Some(pressed) = tree.occupant_id(collect.target()) else {
                     return;
                 };
@@ -2313,7 +2317,7 @@ impl BaseRuntime {
                     hold.focused = tree.focused_for_seat(seat) == Some(hold.target);
                     self.begin_hold(tree, id, hold);
                 } else {
-                    self.advance_pointer_hold(tree, id, hold, Duration::ZERO);
+                    self.advance_pointer_hold(tree, input.store, id, hold, Duration::ZERO);
                 }
                 return true;
             }
@@ -2403,9 +2407,10 @@ impl BaseRuntime {
         {
             return false;
         }
-        let Some(action) = press_target(control, target) else {
+        let action = press_target(control, target);
+        if action.is_none() && !self.has_wrapped_layer_close(tree, target) {
             return false;
-        };
+        }
         let hold = Hold {
             surface,
             target,
@@ -2430,9 +2435,14 @@ impl BaseRuntime {
         true
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Hold confirmation shares target, surface, seat, and source routing credentials"
+    )]
     pub(crate) fn confirm_hold(
         &mut self,
         tree: &mut UiTree,
+        store: &mut DataStore,
         id: ControlId,
         surface: NodeId,
         target: NodeId,
@@ -2449,9 +2459,10 @@ impl BaseRuntime {
         if choices.loading {
             return (true, None);
         }
-        let Some(action) = press_target(control, target) else {
+        let action = press_target(control, target);
+        if action.is_none() && !self.has_wrapped_layer_close(tree, target) {
             return (true, None);
-        };
+        }
         if !tree.window_has_focus(surface)
             || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
         {
@@ -2473,7 +2484,17 @@ impl BaseRuntime {
                 let emitted = emit_press(tree, control, id, target, surface, seat, source);
                 self.end_hold(tree, id);
                 self.project(tree, id);
-                return (true, emitted);
+                let (_, closed) = self.activate_wrapped_layer_close(
+                    tree,
+                    store,
+                    EditOrigin {
+                        target,
+                        surface,
+                        seat,
+                        source,
+                    },
+                );
+                return (true, closed.or(emitted));
             } else {
                 self.end_hold(tree, id);
             }
@@ -2555,6 +2576,7 @@ impl BaseRuntime {
     fn advance_pointer_hold(
         &mut self,
         tree: &mut UiTree,
+        store: &mut DataStore,
         id: ControlId,
         mut hold: Hold,
         elapsed: Duration,
@@ -2611,6 +2633,16 @@ impl BaseRuntime {
                     hold.seat(),
                     hold.source,
                 );
+                let _ = self.activate_wrapped_layer_close(
+                    tree,
+                    store,
+                    EditOrigin {
+                        target: hold.target,
+                        surface: hold.surface,
+                        seat: hold.seat(),
+                        source: hold.source,
+                    },
+                );
             }
         }
         self.project(tree, id);
@@ -2619,7 +2651,7 @@ impl BaseRuntime {
     pub(super) fn advance_choices(
         &mut self,
         tree: &mut UiTree,
-        _store: &mut DataStore,
+        store: &mut DataStore,
         id: ControlId,
         elapsed: Duration,
     ) {
@@ -2648,7 +2680,7 @@ impl BaseRuntime {
             return;
         }
         if matches!(hold.input, HoldInput::Pointer { .. }) && hold.live(tree, control) {
-            self.advance_pointer_hold(tree, id, hold, elapsed);
+            self.advance_pointer_hold(tree, store, id, hold, elapsed);
             return;
         }
         if !hold.live(tree, control) {
@@ -2670,6 +2702,16 @@ impl BaseRuntime {
                     hold.surface,
                     hold.seat(),
                     hold.source,
+                );
+                let _ = self.activate_wrapped_layer_close(
+                    tree,
+                    store,
+                    EditOrigin {
+                        target: hold.target,
+                        surface: hold.surface,
+                        seat: hold.seat(),
+                        source: hold.source,
+                    },
                 );
             }
         } else {

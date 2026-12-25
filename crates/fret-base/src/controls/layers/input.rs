@@ -387,6 +387,113 @@ impl BaseRuntime {
         )
     }
 
+    pub(in crate::runtime) fn activate_wrapped_layer_part_detailed(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        origin: EditOrigin,
+    ) -> (bool, Option<EditKey>) {
+        let mut cursor = tree.parent(origin.target);
+        let mut hit = None;
+        while let Some(node) = cursor {
+            if let Some(owner) = self.part_owner(node)
+                && let Behavior::Layers(layers) = &self.controls[owner.control].behavior
+            {
+                if owner.part == CLOSE
+                    && Layers::is_display_contents(tree, node)
+                    && layers.presented(tree)
+                    && layers
+                        .content
+                        .is_some_and(|content| within(tree, origin.target, content))
+                {
+                    hit = Some(owner.control);
+                    break;
+                }
+                if owner.part == TRIGGER
+                    && !layers.hover_kind()
+                    && layers.wrapped_trigger.is_some_and(|wrapped| {
+                        wrapped.node == origin.target && wrapped.is_live_in(tree)
+                    })
+                {
+                    hit = Some(owner.control);
+                    break;
+                }
+            }
+            if tree.layers().is_layer_root(node) {
+                break;
+            }
+            cursor = tree.parent(node);
+        }
+        let Some(id) = hit else {
+            return (false, None);
+        };
+        self.activate_layers_detailed(tree, store, id, origin)
+    }
+
+    pub(in crate::runtime) fn has_wrapped_layer_close(
+        &self,
+        tree: &UiTree,
+        target: NodeId,
+    ) -> bool {
+        let mut cursor = tree.parent(target);
+        while let Some(node) = cursor {
+            if let Some(owner) = self.part_owner(node)
+                && owner.part == CLOSE
+                && Layers::is_display_contents(tree, node)
+                && let Behavior::Layers(layers) = &self.controls[owner.control].behavior
+                && layers.presented(tree)
+                && !layers.delegate_close
+                && layers
+                    .content
+                    .is_some_and(|content| within(tree, target, content))
+            {
+                let layer = &self.controls[owner.control];
+                let content_delegates = !layer.value_state.secret
+                    && layers
+                        .content
+                        .is_some_and(|c| layers.has_exit_event(tree, c, &EventKind::Dismiss));
+                return (layer.writable() && !layers.delegate_dismiss) || content_delegates;
+            }
+            if tree.layers().is_layer_root(node) {
+                break;
+            }
+            cursor = tree.parent(node);
+        }
+        false
+    }
+
+    pub(in crate::runtime) fn activate_wrapped_layer_close(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        origin: EditOrigin,
+    ) -> (bool, Option<EditKey>) {
+        let mut cursor = tree.parent(origin.target);
+        let mut hit = None;
+        while let Some(node) = cursor {
+            if let Some(owner) = self.part_owner(node)
+                && owner.part == CLOSE
+                && Layers::is_display_contents(tree, node)
+                && let Behavior::Layers(layers) = &self.controls[owner.control].behavior
+                && layers.presented(tree)
+                && layers
+                    .content
+                    .is_some_and(|content| within(tree, origin.target, content))
+            {
+                hit = Some(owner.control);
+                break;
+            }
+            if tree.layers().is_layer_root(node) {
+                break;
+            }
+            cursor = tree.parent(node);
+        }
+        let Some(id) = hit else {
+            return (false, None);
+        };
+        self.activate_layers_detailed(tree, store, id, origin)
+    }
+
     fn route_attached_context(&mut self, input: &mut RoutedInput<'_>, seat: SeatId) -> bool {
         if !input.physical_pointer
             || !matches!(

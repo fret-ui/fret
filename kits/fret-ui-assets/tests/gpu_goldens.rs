@@ -14,6 +14,8 @@ macro_rules! cpu_only {
 mod app_shell;
 #[path = "gpu_goldens/compound_choices.rs"]
 mod compound_choices;
+#[path = "gpu_goldens/compound_overlays.rs"]
+mod compound_overlays;
 #[path = "fixtures/craft_harness.rs"]
 pub mod craft_harness;
 #[path = "fixtures/date_range.rs"]

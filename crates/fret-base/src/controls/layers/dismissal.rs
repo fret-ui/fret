@@ -179,30 +179,74 @@ impl BaseRuntime {
         id: ControlId,
         origin: EditOrigin,
     ) -> Option<EditKey> {
+        self.activate_layers_detailed(tree, store, id, origin).1
+    }
+
+    pub(in crate::runtime) fn activate_layers_detailed(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        id: ControlId,
+        origin: EditOrigin,
+    ) -> (bool, Option<EditKey>) {
         let EditOrigin {
             surface,
             target,
             seat,
             source,
         } = origin;
-        let control = self.controls.get_mut(id)?;
+        let Some(control) = self.controls.get_mut(id) else {
+            return (false, None);
+        };
         let Behavior::Layers(layers) = &mut control.behavior else {
-            return None;
+            return (false, None);
         };
         if !tree.can_interact_for_seat(surface, seat, target, Interaction::Activate) {
-            return None;
+            return (false, None);
         }
-        let part = if control.decorator_anchor == Some(target) {
+        let part = if control.decorator_anchor == Some(target)
+            || layers
+                .wrapped_trigger
+                .is_some_and(|wrapped| wrapped.node == target && wrapped.is_live_in(tree))
+        {
             TRIGGER
+        } else if let Some(owner) = self.owners.get(&target)
+            && owner.control == id
+        {
+            owner.part
         } else {
-            self.owners.get(&target)?.part
+            let mut cursor = tree.parent(target);
+            let mut wrapped_close = false;
+            while let Some(node) = cursor {
+                if self
+                    .owners
+                    .get(&node)
+                    .is_some_and(|owner| owner.control == id && owner.part == CLOSE)
+                    && Layers::is_display_contents(tree, node)
+                    && layers
+                        .content
+                        .is_some_and(|content| within(tree, target, content))
+                {
+                    wrapped_close = true;
+                    break;
+                }
+                if tree.layers().is_layer_root(node) {
+                    break;
+                }
+                cursor = tree.parent(node);
+            }
+            if wrapped_close {
+                CLOSE
+            } else {
+                return (false, None);
+            }
         };
         let open = match part {
             TRIGGER => {
                 if layers.kind == ControlKind::Tooltip
                     || layers.delegate_open && !layers.requested_open
                 {
-                    return None;
+                    return (false, None);
                 }
                 let pointer = matches!(
                     source,
@@ -220,12 +264,12 @@ impl BaseRuntime {
                         layers.hover.suppressed = true;
                         layers.hover.clear_dwell();
                     }
-                    return None;
+                    return (false, None);
                 }
                 !layers.requested_open
             }
             SAFE_ACTION | CLOSE if layers.presented(tree) && !layers.delegate_close => false,
-            _ => return None,
+            _ => return (false, None),
         };
         if layers.hover_kind() && open {
             layers.hover.suppressed = false;
@@ -233,22 +277,29 @@ impl BaseRuntime {
         }
         let reason = ChangeReason::TriggerToggle;
         if !open {
-            let intent = DismissIntent::new(
+            let Some(content) = layers.content else {
+                return (false, None);
+            };
+            let Some(intent) = DismissIntent::new(
                 tree,
                 EditOrigin {
-                    target: layers.content?,
+                    target: content,
                     surface,
                     seat,
                     source,
                 },
                 reason,
                 control.generation,
-            )?;
-            return self
-                .request_layer_close(tree, store, id, target, intent)
-                .edit();
+            ) else {
+                return (false, None);
+            };
+            return match self.request_layer_close(tree, store, id, target, intent) {
+                LayerDismiss::Proposed(key) => (true, Some(key)),
+                LayerDismiss::Delegated => (true, None),
+                LayerDismiss::Rejected => (false, None),
+            };
         }
-        self.write_layer(
+        let edit = self.write_layer(
             tree,
             store,
             LayerWrite {
@@ -262,7 +313,8 @@ impl BaseRuntime {
                 dismiss: None,
                 reason,
             },
-        )
+        );
+        (edit.is_some(), edit)
     }
 
     pub(in crate::runtime) fn dismiss_layers(
@@ -600,13 +652,4 @@ pub(super) enum LayerDismiss {
     Rejected,
     Delegated,
     Proposed(EditKey),
-}
-
-impl LayerDismiss {
-    fn edit(self) -> Option<EditKey> {
-        match self {
-            Self::Proposed(key) => Some(key),
-            _ => None,
-        }
-    }
 }

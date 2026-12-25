@@ -275,10 +275,55 @@ export component RegistryApp(contrast: Bool = false) {
                 Stepper(steps: [{ id: 1, label: "Review", completed: true }, { id: 2, label: "Submit" }], current: selected)
                 Dialog(open <=> open, title: "Settings", show_cancel: true, show_confirm: true) { fill body { text("Dialog content", selectable: true) } }
                 Dialog(open <=> open, presentation: .Embedded)
+                DialogRoot(open <=> open) {
+                    DialogTrigger(label: "Edit")
+                    DialogContent() {
+                        DialogHeader() {
+                            DialogTitle(title: "Settings")
+                            DialogDescription(description: "Update workspace profile")
+                        }
+                        DialogFooter() { DialogClose(label: "Close") }
+                    }
+                }
                 ConfirmDialog(open <=> open, destructive: true, confirm_hold_ms: 600)
                 AlertDialog(open <=> open)
+                AlertDialogRoot(open <=> open) {
+                    AlertDialogTrigger(label: "Remove")
+                    AlertDialogContent(size: .Sm) {
+                        AlertDialogHeader() {
+                            AlertDialogMedia() { icon($Icons.warning, size: 24dp, color: $AppTokens.status.danger, a11y: .decorative) }
+                            AlertDialogTitle(title: "Delete project?")
+                            AlertDialogDescription(description: "This cannot be undone.")
+                        }
+                        AlertDialogFooter() {
+                            AlertDialogCancel(label: "Cancel")
+                            AlertDialogAction(label: "Delete", destructive: true)
+                        }
+                    }
+                }
                 Sheet(open <=> open) { text("Sheet content", selectable: true) }
+                SheetRoot(open <=> open) {
+                    SheetTrigger(label: "Open sheet")
+                    SheetContent() {
+                        SheetHeader() {
+                            SheetTitle(title: "Inspector")
+                            SheetDescription(description: "Surface configuration")
+                        }
+                        SheetFooter() { SheetClose(label: "Done") }
+                    }
+                }
                 Drawer(open <=> open) { text("Drawer content", selectable: true) }
+                DrawerRoot(open <=> open) {
+                    DrawerTrigger(label: "Open drawer")
+                    DrawerContent() {
+                        fill handle { DrawerHandle() }
+                        DrawerHeader() {
+                            DrawerTitle(title: "Activity")
+                            DrawerDescription(description: "Recent render jobs")
+                        }
+                        DrawerFooter() { DrawerClose(label: "Close") }
+                    }
+                }
                 Popover(open <=> open, title: "Details") { fill body { text("Popover content", selectable: true) } }
                 TooltipProvider() { Tooltip(message: "Keyboard help") }
                 HoverCard(description: "Preview details") { text("More information", selectable: true) }

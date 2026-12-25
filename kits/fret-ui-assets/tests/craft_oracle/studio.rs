@@ -2100,9 +2100,20 @@ mod registry_authoring {
                 && let Some(node) = syntax.ancestors().find_map(ast::Node::cast)
                 && let Some(tag) = node.name()
                 && matches!(tag.syntax().text().trim(), "row" | "col" | "frame" | "flow" | "stack" | "grid" | "text" | "button")
-                && !node.parts().any(|part| part.name().is_some_and(|key| matches!(
-                    key.syntax().text().trim(), "option" | "item" | "row" | "safe_action"
-                )))
+                && !node.parts().any(|part| {
+                    part.name().is_some_and(|key| {
+                        matches!(
+                            key.syntax().text().trim(),
+                            "option"
+                                | "item"
+                                | "row"
+                                | "trigger"
+                                | "close"
+                                | "safe_action"
+                                | "authored_close"
+                        )
+                    })
+                })
                 && !component.and_then(|c| c.wraps()).and_then(|wraps| wraps.controller())
                     .is_some_and(|controller| controller.segments().next().is_some_and(|s| s.text() == "headless"))
             {
@@ -2144,8 +2155,6 @@ component Bad(title: String = "Settings") {
             "app ChoiceRows eager items",
             "app CommandPalettePanel eager active_adapters",
             "app DataTable raw button click self::sort",
-            "app DialogActions raw button click self::close",
-            "app DialogPanel raw button click self::close",
             "app FileDropzone raw button click self::browse",
             "app Tabs eager items",
             "app TagEditor eager items",
@@ -2167,7 +2176,6 @@ component Bad(title: String = "Settings") {
             "studio StudioCommandResults eager active_adapters",
             "studio SwatchButton raw button click self::choose",
             "studio TimelineEditor raw stack click self::range_change",
-            "studio TimelinePointerTarget raw stack click self::activate",
             "studio TimelineRuler raw stack click self::seek",
             "studio ToolOverflow eager tools",
             "studio TreeOutliner eager items ?? []",

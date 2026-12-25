@@ -65,7 +65,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 29] = [
+const STORIES: [Story; 30] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -129,6 +129,51 @@ const STORIES: [Story; 29] = [
             "ComboboxCreateItem",
         ],
         viewport: [920, 460],
+        fixture: None,
+    },
+    Story {
+        path: "app/compound_overlays.fret",
+        id: "app.compound-overlays",
+        alias: "AppCompoundOverlays",
+        title: "Compound modal and edge overlays",
+        symbols: &[
+            "DialogRoot",
+            "DialogTrigger",
+            "DialogContent",
+            "DialogHeader",
+            "DialogTitle",
+            "DialogDescription",
+            "DialogFooter",
+            "DialogClose",
+            "AlertDialogRoot",
+            "AlertDialogTrigger",
+            "AlertDialogContent",
+            "AlertDialogHeader",
+            "AlertDialogMedia",
+            "AlertDialogTitle",
+            "AlertDialogDescription",
+            "AlertDialogFooter",
+            "AlertDialogCancel",
+            "AlertDialogAction",
+            "SheetRoot",
+            "SheetTrigger",
+            "SheetContent",
+            "SheetHeader",
+            "SheetTitle",
+            "SheetDescription",
+            "SheetFooter",
+            "SheetClose",
+            "DrawerRoot",
+            "DrawerTrigger",
+            "DrawerContent",
+            "DrawerHandle",
+            "DrawerHeader",
+            "DrawerTitle",
+            "DrawerDescription",
+            "DrawerFooter",
+            "DrawerClose",
+        ],
+        viewport: [920, 480],
         fixture: None,
     },
     Story {
@@ -881,7 +926,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 36);
+    assert_eq!(sources.len(), 37);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

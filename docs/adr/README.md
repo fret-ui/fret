@@ -51,3 +51,4 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 | [ADR-0023](./0023-measured-cache-admission.md) | Admit Retained Caches Against Measured Workloads | Accepted |
 | [ADR-0024](./0024-validated-tooling.md) | Share Compiler Diagnostics and Loader Verification | Accepted |
 | [ADR-0025](./0025-source-registries.md) | Distribute Reusable Components as Explicit Source Packages | Accepted |
+| [ADR-0027](./0027-compound-primitives-over-frozen-v1.md) | Compose Skin Primitives Without New Language Syntax | Accepted |

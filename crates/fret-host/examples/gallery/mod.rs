@@ -3785,7 +3785,7 @@ mod tests {
                     format!("showcases painted on a 1 MiB stack, catalog mount: {error}")
                 })?;
                 assert_eq!(stories.len(), catalog.iter().count());
-                assert_eq!(stories.len(), 28);
+                assert_eq!(stories.len(), 30);
                 for ((id, ui), story) in stories.iter_mut().zip(catalog.iter()) {
                     let [width, height] = story.header.viewport;
                     let screen = UiSurface::Offscreen {

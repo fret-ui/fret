@@ -1,9 +1,21 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { app_target } from "../themes/comfortable.fret"
+
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, AppControl, CloseButtonSkin } from "./button.fret"
+import {
+    AppTextSkin,
+    AppControl,
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonSkin,
+    ButtonVariant,
+    CloseButtonSkin,
+    button_extent,
+    button_height_limit,
+} from "./button.fret"
 
 import {
     modal_scrim,
@@ -13,6 +25,14 @@ import {
 } from "./overlay_motion.fret"
 
 export enum OverlayEdge { Start, End, Left, Right, Top, Bottom }
+
+context edge_overlay_side: OverlayEdge = .End
+
+context edge_overlay_swipe: Bool = false
+
+context edge_overlay_has_close: Bool = false
+
+context edge_overlay_is_drawer: Bool = false
 
 keyframes left_enter { from { transform: { x: -360dp } } to { transform: { x: 0dp } } }
 
@@ -30,19 +50,34 @@ keyframes bottom_enter { from { transform: { y: 420dp } } to { transform: { y: 0
 
 keyframes bottom_exit { from { transform: { y: 0dp } } to { transform: { y: 420dp } } }
 
-skin EdgeMotion(edge: OverlayEdge, drawer: Bool) {
+skin EdgeMotion(edge: OverlayEdge, drawer: Bool, strip_docked: Bool = false) {
     radius: drawer ? $AppTokens.radius.lg : 0dp
-    when !drawer { border: { width: 0px, color: $AppTokens.border.default } }
-    when edge == .Start || (edge == .Left && !.rtl) || (edge == .Right && .rtl) {
+    when (!drawer || strip_docked) && edge != .Left && edge != .Right {
+        border: { width: 0px, color: $AppTokens.border.default }
+    }
+    when (!drawer || strip_docked) && (edge == .Left || edge == .Right) {
+        border_color: with_alpha($AppTokens.border.default, 0.0)
+    }
+    when edge == .Start {
         radius_top_start: 0dp
         radius_bottom_start: 0dp
         border_end_width: 1px
         border_end_color: $AppTokens.border.default
     }
-    when edge == .End || (edge == .Right && !.rtl) || (edge == .Left && .rtl) {
+    when edge == .End {
         radius_top_end: 0dp
         radius_bottom_end: 0dp
         border_start_width: 1px
+        border_start_color: $AppTokens.border.default
+    }
+    when (edge == .Left && !.rtl) || (edge == .Right && .rtl) {
+        radius_top_start: 0dp
+        radius_bottom_start: 0dp
+        border_end_color: $AppTokens.border.default
+    }
+    when (edge == .Right && !.rtl) || (edge == .Left && .rtl) {
+        radius_top_end: 0dp
+        radius_bottom_end: 0dp
         border_start_color: $AppTokens.border.default
     }
     when edge == .Left || (edge == .Start && !.rtl) || (edge == .End && .rtl) {
@@ -140,9 +175,25 @@ skin EdgeHandleSkin {
     }
 }
 
+skin DrawerHandlePillSkin {
+    bg: mix_color($AppTokens.surface.elevated, $AppTokens.border.strong, 0.55)
+    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
+    when .high_contrast { bg: $AppTokens.text.muted }
+}
+
+skin EdgeTitleSkin {
+    ...OverlayTitleSkin
+    font_size: $AppTokens.font.size_lg
+}
+
 component EdgeHandle(vertical: Bool) {
-    frame(w: vertical ? 24dp : 100%, h: vertical ? 100% : 24dp, skin: EdgeHandleSkin, hit: .opaque)
-        as export part handle: Skin<Paint> {
+    let grab_extent = $env.pointer_coarse ? 44dp : 24dp
+    frame(
+        w: vertical ? grab_extent : 100%,
+        h: vertical ? 100% : grab_extent,
+        skin: EdgeHandleSkin,
+        hit: .opaque,
+    ) as export part handle: Skin<Paint> {
         frame(
             w: vertical ? 6dp : 80dp,
             h: vertical ? 80dp : 6dp,
@@ -152,6 +203,540 @@ component EdgeHandle(vertical: Bool) {
             a11y: .decorative,
             hit: .none,
         )
+    }
+}
+
+component CompoundEdgeHandle(vertical: Bool) {
+    let grab_extent = $env.pointer_coarse ? 44dp : 24dp
+    frame(
+        w: vertical ? grab_extent : 100%,
+        h: vertical ? 100% : grab_extent,
+        skin: EdgeHandleSkin,
+        hit: .opaque,
+    ) as export part handle: Skin<Paint> {
+        frame(
+            w: vertical ? 8dp : 100dp,
+            h: vertical ? 100dp : 8dp,
+            anchor: .center,
+            skin: DrawerHandlePillSkin,
+            a11y: .decorative,
+            hit: .none,
+        )
+    }
+}
+
+component EdgeTrigger(
+    label: String,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    attached: Bool,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "edge_trigger",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+component EdgeClose(
+    label: String,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    attached: Bool,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event close()
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "edge_close_action",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part close: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached {
+                emit self::close()
+            }
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+component EdgeSheetPanel(
+    close_label: String,
+    show_handle: Bool,
+    show_close_button: Bool,
+    side: OverlayEdge,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    event close()
+    let horizontal = side == .Top || side == .Bottom
+    let handle_start = side == .Bottom || side == .End || side == .Right
+    let physical = side == .Left || side == .Right
+    flow(
+        key: "edge_panel",
+        dir: horizontal ? .col : .row,
+        wrap: false,
+        reverse: !handle_start,
+        w: clamp(0dp, horizontal ? 100vw : 384dp, 100vw),
+        h: clamp(0dp, horizontal ? 420dp : 100vh, 100vh),
+        skin: [
+            ElevatedSurfaceSkin(elevation: .Modal),
+            EdgeMotion(edge: side, drawer: false, strip_docked: true),
+        ],
+        pad: $AppTokens.space.lg,
+        gap: horizontal ? $AppTokens.space.md : $AppTokens.space.sm,
+        ...root,
+        anchor: match side {
+            .Top => .top,
+            .Bottom => .bottom,
+            .Left => .left,
+            .Right => .right,
+            .Start => .start,
+            .End => .end,
+        },
+    ) as export part content: Skin<Paint, Typography> {
+        provide edge_overlay_side: side
+        provide edge_overlay_has_close: show_close_button
+        provide edge_overlay_is_drawer: false
+        on dismiss => emit self::dismiss()
+        when physical && .rtl { reverse: handle_start }
+        slot handle {
+            if show_handle {
+                CompoundEdgeHandle(vertical: !horizontal) as export part handle = handle
+            }
+        }
+        stack(w: horizontal ? 100% : 1fr, h: horizontal ? 1fr : 100%) {
+            scroll_view(w: 100%, h: 100%, axis: .y, overscroll: .contain) {
+                col(w: 100%, h: clamp(100%, .fit, .unbounded), gap: $AppTokens.space.md) {
+                    slot
+                }
+            }
+            if show_close_button {
+                button(
+                    key: "edge_close",
+                    anchor: .top_end,
+                    skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+                    a11y_label: close_label,
+                ) as export part close: Skin<Paint, Typography> {
+                    on click => emit self::close()
+                    icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
+                }
+            }
+        }
+    }
+}
+
+component EdgeDrawerPanel(
+    close_label: String,
+    show_handle: Bool,
+    show_close_button: Bool,
+    side: OverlayEdge,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    event close()
+    let horizontal = side == .Top || side == .Bottom
+    let handle_start = side == .Bottom || side == .End || side == .Right
+    let physical = side == .Left || side == .Right
+    flow(
+        key: "edge_panel",
+        dir: horizontal ? .col : .row,
+        wrap: false,
+        reverse: !handle_start,
+        w: clamp(0dp, horizontal ? 100vw : 384dp, 100vw),
+        h: horizontal ? clamp(0dp, .fit, 80vh) : 100vh,
+        skin: [
+            ElevatedSurfaceSkin(elevation: .Modal),
+            EdgeMotion(edge: side, drawer: true, strip_docked: true),
+        ],
+        pad: $AppTokens.space.lg,
+        gap: horizontal ? $AppTokens.space.md : $AppTokens.space.sm,
+        ...root,
+        anchor: match side {
+            .Top => .top,
+            .Bottom => .bottom,
+            .Left => .left,
+            .Right => .right,
+            .Start => .start,
+            .End => .end,
+        },
+    ) as export part content: Skin<Paint, Typography> {
+        provide edge_overlay_side: side
+        provide edge_overlay_has_close: show_close_button
+        provide edge_overlay_is_drawer: true
+        on dismiss => emit self::dismiss()
+        when physical && .rtl { reverse: handle_start }
+        slot handle {
+            if show_handle {
+                CompoundEdgeHandle(vertical: !horizontal) as export part handle = handle
+            }
+        }
+        stack(w: horizontal ? 100% : 1fr, h: horizontal ? clamp(0dp, .fit, 1fr) : 100%) {
+            scroll_view(
+                w: 100%,
+                h: horizontal ? clamp(0dp, .fit, 1fr) : clamp(0dp, 100%, 100%),
+                axis: .y,
+                overscroll: .contain,
+            ) {
+                col(
+                    w: 100%,
+                    h: horizontal ? .fit : clamp(100%, .fit, .unbounded),
+                    gap: $AppTokens.space.md,
+                ) {
+                    slot
+                }
+            }
+            if show_close_button {
+                button(
+                    key: "edge_close",
+                    anchor: .top_end,
+                    skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+                    a11y_label: close_label,
+                ) as export part close: Skin<Paint, Typography> {
+                    on click => emit self::close()
+                    icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
+                }
+            }
+        }
+    }
+}
+
+component EdgeHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume edge_overlay_has_close as has_close
+    let close_clearance = $env.pointer_coarse ? 44dp : 32dp
+    col(
+        w: 100%,
+        h: .fit,
+        align_x: .start,
+        gap: $AppTokens.space.xs,
+        pad_end: has_close ? close_clearance : 0dp,
+        ...root,
+    ) as export part header: Skin<Paint> {
+        slot
+    }
+}
+
+component EdgeTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    text(title, key: "edge_title", w: 100%, skin: EdgeTitleSkin, selectable: false, ...root)
+        as export part overlay_title: Skin<Paint, Typography>
+}
+
+component EdgeDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        description,
+        key: "edge_description",
+        w: 100%,
+        skin: OverlayDescriptionSkin,
+        selectable: true,
+        ...root,
+    ) as export part overlay_description: Skin<Paint, Typography>
+}
+
+component EdgeFooter(...root: Props<Layout, Paint, Typography, A11y>) {
+    flow(
+        w: 100%,
+        h: .fit,
+        dir: .row,
+        wrap: true,
+        distribute: .end,
+        gap: $AppTokens.space.sm,
+        ...root,
+    ) as export part footer: Skin<Paint> {
+        slot
+    }
+}
+
+export component SheetRoot(
+    inout open: Bool = false,
+    attached: Bool = false,
+    side: OverlayEdge = .End,
+    swipe: Bool = false,
+    snap_points: List<Number>? = null,
+    default_snap_point: Number? = null,
+    dismiss_on_backdrop: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Sheet {
+    event open_change()
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    col(
+        key: "sheet",
+        w: .fit,
+        gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        trigger_wrapper: attached,
+        side: physical_side(side, false),
+        swipe: swipe,
+        snap_points: snap_points,
+        default_snap_point: default_snap_point,
+        dismiss_on_backdrop: dismiss_on_backdrop,
+        scrim_color: scrim.color,
+        scrim_blur: scrim.blur,
+    ) as export part root: Skin<Paint> {
+        on open_change => emit self::open_change()
+        when .rtl { side: physical_side(side, true) }
+        provide edge_overlay_side: side
+        provide edge_overlay_swipe: swipe
+        provide edge_overlay_has_close: false
+        provide edge_overlay_is_drawer: false
+        slot
+    }
+}
+
+export component SheetTrigger(
+    label: String = t("fret-ui-app-sheet-open"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    EdgeTrigger(label: label, variant: variant, size: size, attached: attached, ...root)
+        as export part trigger = trigger {
+        fill => slot
+    }
+}
+
+export component SheetContent(
+    close_label: String = t("fret-ui-app-close"),
+    show_close_button: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    event close()
+    consume edge_overlay_side as inherited_side
+    consume edge_overlay_swipe as inherited_swipe
+    EdgeSheetPanel(
+        close_label: close_label,
+        show_handle: inherited_swipe,
+        show_close_button: show_close_button,
+        side: inherited_side,
+        ...root,
+    ) as export part content = content {
+        export part { handle = handle, close = close }
+        on dismiss => emit self::dismiss()
+        on close => emit self::close()
+        fill => slot
+    }
+}
+
+export component SheetHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    EdgeHeader(...root) as export part header = header {
+        fill => slot
+    }
+}
+
+export component SheetTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    EdgeTitle(title: title, ...root) as export part overlay_title = overlay_title
+}
+
+export component SheetDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    EdgeDescription(description: description, ...root)
+        as export part overlay_description = overlay_description
+}
+
+export component SheetFooter(...root: Props<Layout, Paint, Typography, A11y>) {
+    EdgeFooter(...root) as export part footer = footer {
+        fill => slot
+    }
+}
+
+export component SheetClose(
+    label: String = t("fret-ui-app-close"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event close()
+    EdgeClose(label: label, variant: variant, size: size, attached: attached, ...root)
+        as export part close = close {
+        on close => emit self::close()
+        fill => slot
+    }
+}
+
+export component DrawerRoot(
+    inout open: Bool = false,
+    attached: Bool = false,
+    side: OverlayEdge = .Bottom,
+    swipe: Bool = true,
+    snap_points: List<Number>? = null,
+    default_snap_point: Number? = null,
+    dismiss_on_backdrop: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Drawer {
+    event open_change()
+    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
+    col(
+        key: "drawer",
+        w: .fit,
+        gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        trigger_wrapper: attached,
+        side: physical_side(side, false),
+        swipe: swipe,
+        snap_points: snap_points,
+        default_snap_point: default_snap_point,
+        dismiss_on_backdrop: dismiss_on_backdrop,
+        scrim_color: scrim.color,
+        scrim_blur: scrim.blur,
+    ) as export part root: Skin<Paint> {
+        on open_change => emit self::open_change()
+        when .rtl { side: physical_side(side, true) }
+        provide edge_overlay_side: side
+        provide edge_overlay_swipe: swipe
+        provide edge_overlay_has_close: false
+        provide edge_overlay_is_drawer: true
+        slot
+    }
+}
+
+export component DrawerTrigger(
+    label: String = t("fret-ui-app-drawer-open"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    EdgeTrigger(label: label, variant: variant, size: size, attached: attached, ...root)
+        as export part trigger = trigger {
+        fill => slot
+    }
+}
+
+export component DrawerHandle(vertical: Bool? = null, ...root: Props<Layout, Paint, A11y>) {
+    consume edge_overlay_side as inherited_side
+    let is_vertical = vertical ?? (inherited_side != .Top && inherited_side != .Bottom)
+    let grab_extent = $env.pointer_coarse ? 44dp : 24dp
+    frame(
+        key: "drawer_handle",
+        w: is_vertical ? grab_extent : 100%,
+        h: is_vertical ? 100% : grab_extent,
+        skin: EdgeHandleSkin,
+        hit: .opaque,
+        ...root,
+    ) as export part handle: Skin<Paint> {
+        frame(
+            w: is_vertical ? 8dp : 100dp,
+            h: is_vertical ? 100dp : 8dp,
+            anchor: .center,
+            skin: DrawerHandlePillSkin,
+            a11y: .decorative,
+            hit: .none,
+        )
+    }
+}
+
+export component DrawerContent(
+    close_label: String = t("fret-ui-app-close"),
+    show_handle: Bool? = null,
+    show_close_button: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    event close()
+    consume edge_overlay_side as inherited_side
+    consume edge_overlay_swipe as inherited_swipe
+    let render_handle = show_handle ?? inherited_swipe
+    EdgeDrawerPanel(
+        close_label: close_label,
+        show_handle: render_handle,
+        show_close_button: show_close_button,
+        side: inherited_side,
+        ...root,
+    ) as export part content = content {
+        export part { handle = handle, close = close }
+        on dismiss => emit self::dismiss()
+        on close => emit self::close()
+        fill handle => slot handle
+        fill => slot
+    }
+}
+
+export component DrawerHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    EdgeHeader(...root) as export part header = header {
+        fill => slot
+    }
+}
+
+export component DrawerTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    EdgeTitle(title: title, ...root) as export part overlay_title = overlay_title
+}
+
+export component DrawerDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    EdgeDescription(description: description, ...root)
+        as export part overlay_description = overlay_description
+}
+
+export component DrawerFooter(...root: Props<Layout, Paint, Typography, A11y>) {
+    EdgeFooter(...root) as export part footer = footer {
+        fill => slot
+    }
+}
+
+export component DrawerClose(
+    label: String = t("fret-ui-app-close"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event close()
+    EdgeClose(label: label, variant: variant, size: size, attached: attached, ...root)
+        as export part close = close {
+        on close => emit self::close()
+        fill => slot
     }
 }
 

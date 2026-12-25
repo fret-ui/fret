@@ -481,10 +481,18 @@ impl BaseRuntime {
         reason: ChangeReason,
     ) -> Option<EditKey> {
         let modifiers = tree.input_modifiers_for_seat(surface, input.seat);
-        self.handle_with_activation(tree, store, surface, input, reason, (false, modifiers))
+        self.handle_with_activation_detailed(
+            tree,
+            store,
+            surface,
+            input,
+            reason,
+            (false, modifiers),
+        )
+        .1
     }
 
-    fn handle_with_activation(
+    fn handle_with_activation_detailed(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
@@ -492,9 +500,9 @@ impl BaseRuntime {
         input: ControlInput,
         reason: ChangeReason,
         (enter, modifiers): (bool, Modifiers),
-    ) -> Option<EditKey> {
+    ) -> (bool, Option<EditKey>) {
         if !self.owns(tree, store) {
-            return None;
+            return (false, None);
         }
         let attached = if matches!(input.event, ControlEvent::Activate) {
             self.activate_attached_popover(
@@ -515,7 +523,7 @@ impl BaseRuntime {
             .map(|id| (id, input.target))
             .or_else(|| self.target(tree, input.target))
         else {
-            return attached;
+            return (attached.is_some(), attached);
         };
         // A native editor embedded in an option owns its own activation.
         if target != input.target
@@ -526,26 +534,33 @@ impl BaseRuntime {
                 .text_edit(input.target)
                 .is_some_and(|edit| edit.config().is_some())
         {
-            return attached;
+            return (attached.is_some(), attached);
         }
         let control = &self.controls[id];
         if matches!(input.event, ControlEvent::Cancel) {
-            let key = control.edit_key().filter(|key| key.seat == input.seat)?;
+            let Some(key) = control.edit_key().filter(|key| key.seat == input.seat) else {
+                return (false, None);
+            };
             self.cancel_edit(tree, id, false, reason);
             if let Some(editor) = self.text_field_input(id) {
                 let _ = tree.cancel_text_editing(editor);
             }
             self.project(tree, id);
-            return Some(key);
+            return (true, Some(key));
         }
         if let Behavior::Rating(rating) = &control.behavior {
             let next = match &input.event {
                 ControlEvent::Activate => Some(rating.activate(control, None)),
-                ControlEvent::Commit(value) => Some(crate::controls::props::scalar(value)?),
+                ControlEvent::Commit(value) => {
+                    let Some(scalar) = crate::controls::props::scalar(value) else {
+                        return (false, None);
+                    };
+                    Some(scalar)
+                }
                 _ => None,
             };
             if let Some(value) = next {
-                return self.commit_rating(
+                let edit = self.commit_rating(
                     tree,
                     store,
                     id,
@@ -558,6 +573,7 @@ impl BaseRuntime {
                     value,
                     reason,
                 );
+                return (edit.is_some(), edit);
             }
         }
         if matches!(input.event, ControlEvent::Activate)
@@ -574,11 +590,17 @@ impl BaseRuntime {
                         .part_owner(target)
                         .is_some_and(|part| part.part == CLOSE) =>
                 {
-                    return self.request_tab_close(tree, surface, id, target, seat, source);
+                    let edit = self.request_tab_close(tree, surface, id, target, seat, source);
+                    return (edit.is_some(), edit);
                 }
                 Behavior::DragNumber(ref number) => {
-                    let proposal = number.button_step(control, self.part_owner(target)?.part)?;
-                    return self.commit_atomic_edit(
+                    let Some(part) = self.part_owner(target).map(|owner| owner.part) else {
+                        return (false, None);
+                    };
+                    let Some(proposal) = number.button_step(control, part) else {
+                        return (false, None);
+                    };
+                    let edit = self.commit_atomic_edit(
                         tree,
                         store,
                         id,
@@ -590,17 +612,36 @@ impl BaseRuntime {
                         },
                         proposal,
                     );
+                    return (edit.is_some(), edit);
                 }
-                Behavior::Choices(_) => {
-                    return self
-                        .activate_choices(tree, store, surface, id, target, seat, source)
-                        .or(attached);
+                Behavior::Choices(ref choices) => {
+                    let button_active = choices.is_activatable_button()
+                        && tree.can_interact_for_seat(surface, seat, target, Interaction::Edit);
+                    let choice_edit =
+                        self.activate_choices(tree, store, surface, id, target, seat, source);
+                    let (wrapped_handled, wrapped_edit) = if button_active && attached.is_none() {
+                        self.activate_wrapped_layer_part_detailed(
+                            tree,
+                            store,
+                            EditOrigin {
+                                target,
+                                surface,
+                                seat,
+                                source,
+                            },
+                        )
+                    } else {
+                        (false, None)
+                    };
+                    let edit = wrapped_edit.or(choice_edit).or(attached);
+                    return (wrapped_handled || edit.is_some(), edit);
                 }
                 Behavior::Form(_) => {
-                    return self.activate_form(tree, store, surface, id, target, seat, source);
+                    let edit = self.activate_form(tree, store, surface, id, target, seat, source);
+                    return (edit.is_some(), edit);
                 }
                 Behavior::Collection(_) => {
-                    return self
+                    let edit = self
                         .activate_collection(
                             tree,
                             store,
@@ -615,17 +656,20 @@ impl BaseRuntime {
                             modifiers,
                         )
                         .edit_key;
+                    return (edit.is_some(), edit);
                 }
                 Behavior::Disclosure(_) => {
-                    return self
-                        .activate_disclosure(tree, store, surface, id, target, seat, source);
+                    let edit =
+                        self.activate_disclosure(tree, store, surface, id, target, seat, source);
+                    return (edit.is_some(), edit);
                 }
                 Behavior::Menus(_) => {
-                    return self
-                        .activate_menus(tree, store, surface, id, target, seat, source, enter);
+                    let edit =
+                        self.activate_menus(tree, store, surface, id, target, seat, source, enter);
+                    return (edit.is_some(), edit);
                 }
                 Behavior::Layers(_) => {
-                    return self.activate_layers(
+                    return self.activate_layers_detailed(
                         tree,
                         store,
                         id,
@@ -638,10 +682,12 @@ impl BaseRuntime {
                     );
                 }
                 Behavior::Feedback(_) => {
-                    return self.activate_feedback(tree, store, surface, id, target, seat, source);
+                    let edit =
+                        self.activate_feedback(tree, store, surface, id, target, seat, source);
+                    return (edit.is_some(), edit);
                 }
                 Behavior::Carousel(_) => {
-                    return super::carousel::Carousel::activate(
+                    let edit = super::carousel::Carousel::activate(
                         self,
                         tree,
                         store,
@@ -653,9 +699,10 @@ impl BaseRuntime {
                             source,
                         },
                     );
+                    return (edit.is_some(), edit);
                 }
                 Behavior::TreeView(_) => {
-                    return self.activate_tree_view(
+                    let edit = self.activate_tree_view(
                         tree,
                         store,
                         id,
@@ -667,12 +714,13 @@ impl BaseRuntime {
                         },
                         modifiers,
                     );
+                    return (edit.is_some(), edit);
                 }
                 _ => {}
             }
         }
         if attached.is_some() {
-            return attached;
+            return (true, attached);
         }
         let origin = EditOrigin {
             target,
@@ -682,43 +730,55 @@ impl BaseRuntime {
         };
         let value = match input.event {
             ControlEvent::Activate => {
-                let proposal = control.behavior.activation(target, control.read_view())?;
-                return self.commit_atomic_edit(tree, store, id, origin, proposal);
+                let Some(proposal) = control.behavior.activation(target, control.read_view())
+                else {
+                    return (false, None);
+                };
+                let edit = self.commit_atomic_edit(tree, store, id, origin, proposal);
+                return (edit.is_some(), edit);
             }
             ControlEvent::Commit(value) => {
                 let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
-                return self.commit_atomic_edit(tree, store, id, origin, proposal);
+                let edit = self.commit_atomic_edit(tree, store, id, origin, proposal);
+                return (edit.is_some(), edit);
             }
             ControlEvent::Preview(value) => {
                 Some(if let Behavior::Rating(rating) = &control.behavior {
-                    UiValue::F64(
-                        rating.user_value(control, crate::controls::props::scalar(&value)?),
-                    )
+                    let Some(scalar) = crate::controls::props::scalar(&value) else {
+                        return (false, None);
+                    };
+                    UiValue::F64(rating.user_value(control, scalar))
                 } else {
                     value
                 })
             }
             ControlEvent::Begin => None,
-            ControlEvent::Cancel => return None,
+            ControlEvent::Cancel => return (false, None),
         };
         if !self.value_edit_allowed(tree, store, id, origin, value.as_ref()) {
-            return None;
+            return (false, None);
         }
         let field_changed = self.field_proposal_changed(id, value.as_ref());
-        let key = self.begin_edit(tree, id, origin, reason)?;
+        let Some(key) = self.begin_edit(tree, id, origin, reason) else {
+            return (false, None);
+        };
         if field_changed {
             self.invalidate_field_validation(id);
         }
         self.start_host_edit(tree, store, id);
-        if let Some(value) = value {
-            self.preview_edit(
-                tree,
-                id,
-                EditProposal::absolute(value, EditPhase::Live, reason),
-            )?;
+        if let Some(value) = value
+            && self
+                .preview_edit(
+                    tree,
+                    id,
+                    EditProposal::absolute(value, EditPhase::Live, reason),
+                )
+                .is_none()
+        {
+            return (false, None);
         }
         self.project(tree, id);
-        Some(key)
+        (true, Some(key))
     }
 
     pub(super) fn value_edit_allowed(
@@ -1430,7 +1490,7 @@ impl BaseRuntime {
             && !self.is_authored_palette_option(tree, target)
         {
             response.consumed |= self
-                .handle_with_activation(
+                .handle_with_activation_detailed(
                     tree,
                     store,
                     surface,
@@ -1443,7 +1503,7 @@ impl BaseRuntime {
                     ChangeReason::Programmatic,
                     (confirm, modifiers),
                 )
-                .is_some();
+                .0;
         }
         if !defer_dismissals {
             response.consumed |= self.resolve_routed_dismissals(tree, store, surface, None);
@@ -1912,6 +1972,45 @@ impl BaseRuntime {
                         consumed_activate: true,
                     };
                 }
+                (
+                    SemanticsActions::ACTIVATE,
+                    ControlKind::Dialog
+                    | ControlKind::AlertDialog
+                    | ControlKind::Sheet
+                    | ControlKind::Drawer,
+                ) if self
+                    .part_owner(owner)
+                    .is_some_and(|part| super::layers::is_layer_close_part(part.part))
+                    && tree.can_interact_for_seat(surface, seat, owner, Interaction::Activate) =>
+                {
+                    let source = ChangeSource::Programmatic;
+                    let click_target = if target != owner
+                        && super::layers::Layers::is_display_contents(tree, owner)
+                    {
+                        target
+                    } else {
+                        owner
+                    };
+                    let click = tree.with_input_origin(surface, seat, |tree| {
+                        tree.trigger_for_seat(click_target, &EventKind::Click, source, seat)
+                    });
+                    let (activated, edit_key) = self.activate_layers_detailed(
+                        tree,
+                        store,
+                        id,
+                        EditOrigin {
+                            target: owner,
+                            surface,
+                            seat,
+                            source,
+                        },
+                    );
+                    return SemanticDispatch {
+                        handled: click || activated,
+                        edit_key,
+                        consumed_activate: true,
+                    };
+                }
                 (SemanticsActions::ACTIVATE, ControlKind::Carousel)
                     if super::carousel::Carousel::activate_autoplay_toggle(
                         self,
@@ -1964,6 +2063,7 @@ impl BaseRuntime {
                 (SemanticsActions::ACTIVATE, ControlKind::HoldButton) => {
                     let (handled, edit_key) = self.confirm_hold(
                         tree,
+                        store,
                         id,
                         surface,
                         owner,
@@ -2013,19 +2113,23 @@ impl BaseRuntime {
                 _ => {}
             }
         }
-        SemanticDispatch::from_edit(
-            self.dispatch_semantic_edit(tree, store, surface, seat, request),
-        )
+        let (handled, edit_key) =
+            self.dispatch_semantic_edit_detailed(tree, store, surface, seat, request);
+        SemanticDispatch {
+            handled: handled || edit_key.is_some(),
+            edit_key,
+            consumed_activate: false,
+        }
     }
 
-    fn dispatch_semantic_edit(
+    fn dispatch_semantic_edit_detailed(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         surface: NodeId,
         seat: SeatId,
         request: SemanticActionRequest,
-    ) -> Option<EditKey> {
+    ) -> (bool, Option<EditKey>) {
         let target = request.target;
         let event = match request.action {
             SemanticsActions::ACTIVATE | SemanticsActions::EXPAND | SemanticsActions::COLLAPSE => {
@@ -2034,7 +2138,9 @@ impl BaseRuntime {
             SemanticsActions::SET_VALUE
             | SemanticsActions::INCREMENT
             | SemanticsActions::DECREMENT => {
-                let (id, _) = self.target(tree, target)?;
+                let Some((id, _)) = self.target(tree, target) else {
+                    return (false, None);
+                };
                 let control = &self.controls[id];
                 if let Behavior::Rating(rating) = &control.behavior {
                     let operand = if request.action == SemanticsActions::SET_VALUE {
@@ -2042,10 +2148,13 @@ impl BaseRuntime {
                     } else {
                         None
                     };
-                    let value = rating
+                    let Some(value) = rating
                         .numeric(control)
-                        .action_value(request.action, operand)?;
-                    return self.commit_rating(
+                        .action_value(request.action, operand)
+                    else {
+                        return (false, None);
+                    };
+                    let edit = self.commit_rating(
                         tree,
                         store,
                         id,
@@ -2058,10 +2167,14 @@ impl BaseRuntime {
                         value,
                         ChangeReason::Programmatic,
                     );
+                    return (edit.is_some(), edit);
                 }
                 match &control.behavior {
                     Behavior::DragNumber(number) if self.number_input(target).is_some() => {
-                        let proposal = number.semantic_proposal(&control.accepted, request)?;
+                        let Some(proposal) = number.semantic_proposal(&control.accepted, request)
+                        else {
+                            return (false, None);
+                        };
                         let origin = EditOrigin {
                             target,
                             surface,
@@ -2079,21 +2192,25 @@ impl BaseRuntime {
                                 origin,
                                 Some(&proposal.value),
                             ) {
-                                return None;
+                                return (false, None);
                             }
-                            return self.commit_number_step(tree, store, id, origin, proposal);
+                            let edit = self.commit_number_step(tree, store, id, origin, proposal);
+                            return (edit.is_some(), edit);
                         }
-                        return self.commit_atomic_edit(tree, store, id, origin, proposal);
+                        let edit = self.commit_atomic_edit(tree, store, id, origin, proposal);
+                        return (edit.is_some(), edit);
                     }
                     Behavior::Range(_) => {
-                        return self.semantic_range(tree, store, surface, seat, request);
+                        let edit = self.semantic_range(tree, store, surface, seat, request);
+                        return (edit.is_some(), edit);
                     }
-                    _ => return None,
+                    _ => return (false, None),
                 }
             }
-            _ => return None,
+            _ => return (false, None),
         };
-        self.handle_with_reason(
+        let modifiers = tree.input_modifiers_for_seat(surface, seat);
+        self.handle_with_activation_detailed(
             tree,
             store,
             surface,
@@ -2104,6 +2221,7 @@ impl BaseRuntime {
                 event,
             },
             ChangeReason::Programmatic,
+            (false, modifiers),
         )
     }
 

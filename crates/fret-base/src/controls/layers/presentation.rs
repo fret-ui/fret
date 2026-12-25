@@ -11,43 +11,66 @@ use crate::{
     projector::activation,
 };
 
-use super::*;
+use super::{
+    projection::{SubtreeVisit, find_in_subtree},
+    *,
+};
 use crate::overlay::DismissalInvalidation;
+
+fn has_deliverable_exit_event(
+    layers: &Layers,
+    tree: &UiTree,
+    store: Option<&DataStore>,
+    node: NodeId,
+    event: &EventKind,
+) -> bool {
+    if let Some(store) = store {
+        if tree.authored_handler(node, event).is_some() {
+            store.has_deliverable_event(tree, node, event)
+        } else {
+            tree.has_node_event(node, event)
+        }
+    } else {
+        layers.has_exit_event(tree, node, event)
+    }
+}
+
+fn modal_close_editable(tree: &UiTree, node: NodeId, content: NodeId) -> bool {
+    tree.interaction_mount_live(node)
+        && std::iter::successors(Some(node), |&current| tree.parent(current)).all(|current| {
+            let state = tree.pseudo_state(current);
+            !state.intersects(P::DISABLED | P::READ_ONLY | P::EXITING)
+                && !tree
+                    .semantic_flags(current)
+                    .intersects(Flags::DISABLED | Flags::READ_ONLY)
+                && (current == content
+                    || !tree.layers().is_layer_root(current)
+                    || tree.eligibility(current).is_a11y_projected())
+        })
+}
 
 impl Layers {
     pub(super) fn presented(&self, tree: &UiTree) -> bool {
         self.content.is_some_and(|node| layer_live(tree, node))
     }
 
-    pub(in crate::runtime) fn modal_exit_changed(
-        &self,
-        tree: &UiTree,
-        control: &ControlState,
-    ) -> bool {
-        self.modal()
-            && self.requested_open
-            && self.content.is_some_and(|content| {
-                self.has_exit
-                    != self.has_exit(
-                        tree,
-                        content,
-                        &control.parts,
-                        control.writable(),
-                        !control.value_state.secret,
-                    )
-            })
-    }
-
     pub(in crate::runtime) fn sync_modal_exit_bindings(
         &self,
+        tree: &UiTree,
+        parts: &[crate::PartBinding],
         mount: crate::runtime::ControlMount<'_>,
         store: &mut DataStore,
     ) {
         if self.modal()
             && let Some(content) = self.content
         {
-            // An exit's wrapper can become available while the modal is parked.
-            let policy = if self.requested_open && !self.has_exit && !self.exit_handlers.is_empty()
+            // An exit's wrapper or wrapped close button can become available while the modal is parked.
+            let has_close_wrapper = parts
+                .iter()
+                .any(|part| part.owner.part == CLOSE && Self::is_display_contents(tree, part.node));
+            let policy = if self.requested_open
+                && !self.has_exit
+                && (!self.exit_handlers.is_empty() || has_close_wrapper)
             {
                 SubtreeBindings::KeepActive
             } else {
@@ -55,32 +78,6 @@ impl Layers {
             };
             mount.set_subtree_bindings(store, content, policy);
         }
-    }
-
-    fn has_exit(
-        &self,
-        tree: &UiTree,
-        content: NodeId,
-        parts: &[crate::PartBinding],
-        writable: bool,
-        public: bool,
-    ) -> bool {
-        if !self.modal() || writable && !self.delegate_dismiss {
-            return true;
-        }
-        let delegates = public && self.has_exit_event(tree, content, &EventKind::Dismiss);
-        delegates
-            && (self.swipe_enabled
-                || self.dismiss_escape
-                || self.dismisses_on_backdrop(self.alert(tree, content)))
-            || parts.iter().any(|binding| {
-                matches!(binding.owner.part, CLOSE | AUTHORED_CLOSE | SAFE_ACTION)
-                    && (self.has_exit_event(tree, binding.node, &EventKind::Click)
-                        || delegates
-                            && !self.delegate_close
-                            && matches!(binding.owner.part, CLOSE | SAFE_ACTION))
-                    && interactive_modal_close(tree, binding.node, content)
-            })
     }
 
     fn spec(
@@ -191,18 +188,214 @@ impl Layers {
 }
 
 impl BaseRuntime {
+    pub(super) fn wrapped_close_button_control(&self, node: NodeId) -> Option<ControlId> {
+        let id = self
+            .part_owner(node)
+            .filter(|owner| owner.part == TRIGGER)
+            .map(|owner| owner.control)
+            .or_else(|| self.control(node))?;
+        let control = self.controls.get(id)?;
+        match control.spec.kind {
+            ControlKind::Button => {
+                (control.part(TRIGGER).unwrap_or(control.root) == node).then_some(id)
+            }
+            ControlKind::HoldButton => (control.part(TRIGGER) == Some(node)).then_some(id),
+            _ => None,
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SSOT modal exit predicate shared across sync, layout, and reconcile paths"
+    )]
+    pub(super) fn has_activatable_wrapped_close(
+        &self,
+        tree: &UiTree,
+        store: Option<&DataStore>,
+        id: ControlId,
+        wrapper: NodeId,
+        content: NodeId,
+        writable: bool,
+        content_delegates: bool,
+    ) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let Behavior::Layers(layers) = &control.behavior else {
+            return false;
+        };
+        let direct_close =
+            !layers.delegate_close && ((writable && !layers.delegate_dismiss) || content_delegates);
+        let press_event = EventKind::named("press");
+        find_in_subtree(tree, wrapper, |node| {
+            if tree.layers().is_layer_root(node) {
+                return SubtreeVisit::SkipChildren;
+            }
+            if !interactive_modal_close(tree, node, content)
+                || tree.focus_mode(node) == FocusMode::None
+            {
+                return SubtreeVisit::Descend;
+            }
+            if let Some(btn_id) = self.wrapped_close_button_control(node) {
+                let btn = &self.controls[btn_id];
+                let Behavior::Choices(choices) = &btn.behavior else {
+                    return SubtreeVisit::Descend;
+                };
+                if choices.is_loading() || !modal_close_editable(tree, node, content) {
+                    return SubtreeVisit::Descend;
+                }
+                let has_press = [node, btn.root].into_iter().any(|handler_node| {
+                    has_deliverable_exit_event(layers, tree, store, handler_node, &press_event)
+                });
+                if direct_close || has_press {
+                    return SubtreeVisit::Found(());
+                }
+                return SubtreeVisit::Descend;
+            }
+            if self.control(node).is_none()
+                && self.part_owner(node).is_none()
+                && (direct_close
+                    || has_deliverable_exit_event(layers, tree, store, node, &EventKind::Click))
+            {
+                return SubtreeVisit::Found(());
+            }
+            SubtreeVisit::Descend
+        })
+        .is_some()
+    }
+
+    pub(super) fn layer_has_exit(
+        &self,
+        tree: &UiTree,
+        store: Option<&DataStore>,
+        id: ControlId,
+        content: NodeId,
+    ) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let Behavior::Layers(layers) = &control.behavior else {
+            return false;
+        };
+        let writable = control.writable();
+        let public = !control.value_state.secret;
+        if !layers.modal() || writable && !layers.delegate_dismiss {
+            return true;
+        }
+        let delegates =
+            public && has_deliverable_exit_event(layers, tree, store, content, &EventKind::Dismiss);
+        if delegates
+            && (layers.swipe_enabled
+                || layers.dismiss_escape
+                || layers.dismisses_on_backdrop(layers.alert(tree, content)))
+        {
+            return true;
+        }
+        control.parts.iter().any(|binding| {
+            if binding.owner.part == CLOSE && Layers::is_display_contents(tree, binding.node) {
+                self.has_activatable_wrapped_close(
+                    tree,
+                    store,
+                    id,
+                    binding.node,
+                    content,
+                    writable,
+                    delegates,
+                )
+            } else {
+                matches!(binding.owner.part, CLOSE | AUTHORED_CLOSE | SAFE_ACTION)
+                    && (has_deliverable_exit_event(
+                        layers,
+                        tree,
+                        store,
+                        binding.node,
+                        &EventKind::Click,
+                    ) || delegates
+                        && !layers.delegate_close
+                        && matches!(binding.owner.part, CLOSE | SAFE_ACTION))
+                    && interactive_modal_close(tree, binding.node, content)
+            }
+        })
+    }
+
+    pub(in crate::runtime) fn layer_modal_exit_changed(
+        &self,
+        tree: &UiTree,
+        store: Option<&DataStore>,
+        id: ControlId,
+    ) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let Behavior::Layers(layers) = &control.behavior else {
+            return false;
+        };
+        layers.modal()
+            && layers.requested_open
+            && layers.content.is_some_and(|content| {
+                layers.has_exit != self.layer_has_exit(tree, store, id, content)
+            })
+    }
+
     pub(in crate::runtime) fn configure_layer_parts(
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
         mount: crate::runtime::ControlMount<'_>,
         id: ControlId,
-    ) {
+    ) -> bool {
+        let mut next_exit_handlers: SmallVec<[(NodeId, u64); 4]> = SmallVec::new();
+        {
+            let control = &self.controls[id];
+            let press_event = EventKind::named("press");
+            for part in &control.parts {
+                if part.owner.part == CLOSE && Layers::is_display_contents(tree, part.node) {
+                    let _ = find_in_subtree::<()>(tree, part.node, |node| {
+                        if tree.layers().is_layer_root(node) {
+                            return SubtreeVisit::SkipChildren;
+                        }
+                        if let Some(btn_id) = self.wrapped_close_button_control(node) {
+                            let btn_root = self.controls[btn_id].root;
+                            for handler_node in [node, btn_root] {
+                                if store.has_deliverable_event(tree, handler_node, &press_event)
+                                    && let Some(handler) =
+                                        tree.authored_handler(handler_node, &press_event)
+                                    && !next_exit_handlers.contains(&(handler_node, handler))
+                                {
+                                    next_exit_handlers.push((handler_node, handler));
+                                }
+                            }
+                        } else if self.control(node).is_none()
+                            && self.part_owner(node).is_none()
+                            && store.has_deliverable_event(tree, node, &EventKind::Click)
+                            && let Some(handler) = tree.authored_handler(node, &EventKind::Click)
+                            && !next_exit_handlers.contains(&(node, handler))
+                        {
+                            next_exit_handlers.push((node, handler));
+                        }
+                        SubtreeVisit::Descend
+                    });
+                    continue;
+                }
+                let event = match part.owner.part {
+                    CONTENT => EventKind::Dismiss,
+                    CLOSE | AUTHORED_CLOSE | SAFE_ACTION => EventKind::Click,
+                    _ => continue,
+                };
+                if store.has_deliverable_event(tree, part.node, &event)
+                    && let Some(handler) = tree.authored_handler(part.node, &event)
+                    && !next_exit_handlers.contains(&(part.node, handler))
+                {
+                    next_exit_handlers.push((part.node, handler));
+                }
+            }
+        }
         let control = &mut self.controls[id];
         let safe_focus = control
             .part(SAFE_ACTION)
             .map(|safe| (safe, mount.active_prop(store, safe, "focus-mode").is_some()));
         let trigger = control.part(TRIGGER);
+        let mut exit_handlers_changed = false;
         if let Behavior::Layers(layers) = &mut control.behavior {
             let spring = (control.spec.kind == ControlKind::Popover)
                 .then(|| mount.active_prop(store, control.root, "spring-load-delay"))
@@ -220,18 +413,9 @@ impl BaseRuntime {
                 self.spring_loads.insert(target, id);
                 tree.set_spring_load(target, Some(fret_core::SpringLoad { dwell }));
             }
-            layers.exit_handlers.clear();
-            for part in &control.parts {
-                let event = match part.owner.part {
-                    CONTENT => EventKind::Dismiss,
-                    CLOSE | AUTHORED_CLOSE | SAFE_ACTION => EventKind::Click,
-                    _ => continue,
-                };
-                if store.has_deliverable_event(tree, part.node, &event)
-                    && let Some(handler) = tree.authored_handler(part.node, &event)
-                {
-                    layers.exit_handlers.push((part.node, handler));
-                }
+            if layers.exit_handlers != next_exit_handlers {
+                layers.exit_handlers = next_exit_handlers;
+                exit_handlers_changed = true;
             }
             let previous = std::mem::replace(&mut layers.safe_focus, safe_focus);
             if let Some((safe, authored)) = safe_focus {
@@ -243,6 +427,36 @@ impl BaseRuntime {
                 } else {
                     tree.set_control_activation(safe, true);
                 }
+            }
+        }
+        exit_handlers_changed
+    }
+
+    pub(in crate::runtime) fn recheck_enclosing_layer(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: crate::runtime::ControlMount<'_>,
+        id: ControlId,
+    ) {
+        let handlers_changed = self.configure_layer_parts(tree, store, mount, id);
+        let needs_project = handlers_changed
+            || self.layer_modal_exit_changed(tree, Some(store), id)
+            || self.controls.get(id).is_some_and(|control| {
+                let Behavior::Layers(layers) = &control.behavior else {
+                    return false;
+                };
+                let trigger = control
+                    .part(TRIGGER)
+                    .filter(|&node| tree.kind(node).is_some());
+                layers.relation_targets_changed(tree, control)
+                    || layers.find_wrapped_trigger(tree, trigger) != layers.wrapped_trigger
+            });
+        if needs_project {
+            self.project(tree, id);
+            if let Behavior::Layers(layers) = &self.controls[id].behavior {
+                layers.sync_modal_exit_bindings(tree, &self.controls[id].parts, mount, store);
+                self.settle_unavailable_hover(tree, store, id);
             }
         }
     }
@@ -313,8 +527,6 @@ impl BaseRuntime {
         let issue = control.issue.is_some();
         let draft_busy = hover::hover_draft_busy(control);
         let bound = matches!(control.port, crate::ValuePort::TwoWay { .. });
-        let writable = control.writable();
-        let public = !control.value_state.secret;
         let Behavior::Layers(layers) = &mut control.behavior else {
             return;
         };
@@ -340,6 +552,8 @@ impl BaseRuntime {
             }
         }
         let Some(content) = content else {
+            layers.projected_title = None;
+            layers.projected_description = None;
             self.anchored_overlays.remove(&id);
             self.timed.remove(&id);
             self.sync_wrapped_trigger(tree, id);
@@ -436,7 +650,7 @@ impl BaseRuntime {
         if (requested
             || layers.truncation.is_some()
             || layers.hover.waiting_for_group
-            || layers.trigger_wrapper)
+            || layers.is_trigger_wrapper(tree, trigger))
             && !layers.retired
             && (layers.modal() || !layers.requires_trigger() || trigger.is_some())
         {
@@ -471,12 +685,19 @@ impl BaseRuntime {
         layers.requested_open = requested;
         for binding in &control.parts {
             match binding.owner.part {
-                TRIGGER if layers.trigger_wrapper => {}
+                TRIGGER if layers.is_trigger_wrapper(tree, Some(binding.node)) => {
+                    tree.set_control_activation(binding.node, false);
+                    tree.set_control_focus_mode(binding.node, None);
+                }
                 TRIGGER if layers.kind != ControlKind::Tooltip => {
                     activation(tree, binding.node, FocusMode::All, ControlKeys::empty())
                 }
                 TRIGGER if tree.focus_mode(binding.node) == FocusMode::None => {
                     tree.set_control_focus_mode(binding.node, Some(FocusMode::All));
+                }
+                CLOSE if Layers::is_display_contents(tree, binding.node) => {
+                    tree.set_control_activation(binding.node, false);
+                    tree.set_control_focus_mode(binding.node, None);
                 }
                 CLOSE | AUTHORED_CLOSE => {
                     activation(tree, binding.node, FocusMode::All, ControlKeys::empty());
@@ -484,7 +705,12 @@ impl BaseRuntime {
                 _ => {}
             }
         }
-        layers.has_exit = layers.has_exit(tree, content, &control.parts, writable, public);
+        let has_exit = self.layer_has_exit(tree, None, id, content);
+        let control = &mut self.controls[id];
+        let Behavior::Layers(layers) = &mut control.behavior else {
+            return;
+        };
+        layers.has_exit = has_exit;
         // Placement can advance the layout revision without changing the trigger text.
         // Keep a live opening while waiting for a current text measurement.
         let permitted = layers
@@ -587,7 +813,19 @@ impl BaseRuntime {
         if layers.modal() && presented && !live {
             self.validate_pending_layer_closes(tree, surface);
         }
+        let relations = {
+            let control = &self.controls[id];
+            match &control.behavior {
+                Behavior::Layers(layers) => layers.relation_targets(tree, control),
+                _ => (None, None),
+            }
+        };
+        if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
+            layers.projected_title = relations.0;
+            layers.projected_description = relations.1;
+        }
         self.sync_wrapped_trigger(tree, id);
+        self.sync_wrapped_close_buttons(tree, id);
     }
 
     /// Reconciles overlay anchors after the surface's scroll or layout geometry changes.
@@ -646,7 +884,8 @@ impl BaseRuntime {
                     && layers.edge_viewport != edge_viewport(tree, owner);
                 (opening_changed
                     || layers.find_wrapped_trigger(tree, trigger) != layers.wrapped_trigger
-                    || layers.modal_exit_changed(tree, control)
+                    || self.layer_modal_exit_changed(tree, None, id)
+                    || layers.relation_targets_changed(tree, control)
                     || layers.lost_swipe_capture(tree)
                     || snap_extent_changed
                     || edge_viewport_changed
@@ -704,6 +943,8 @@ impl BaseRuntime {
         self.anchored_overlays.remove(&id);
         let mut wrapped_popup = None;
         if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
+            layers.projected_title = None;
+            layers.projected_description = None;
             let wrapped_trigger = layers.wrapped_trigger.take();
             if layers.kind != ControlKind::Tooltip {
                 wrapped_popup = wrapped_trigger;
@@ -721,6 +962,7 @@ impl BaseRuntime {
                 self.floating.unregister(tree, content);
             }
         }
+        self.sync_wrapped_close_buttons(tree, id);
         if let Some(target) = wrapped_popup {
             self.clear_wrapped_popup(tree, target);
         }

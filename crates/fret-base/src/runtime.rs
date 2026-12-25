@@ -1515,8 +1515,8 @@ impl BaseRuntime {
                             && self.control_owned_by(owner.control, instance)
                     })
                     .filter_map(|owner| {
-                        let control = &self.controls[owner.control];
-                        ancestry_prop_change_affects_content(tree, control).then_some(owner.control)
+                        self.ancestry_prop_change_affects_content(tree, store, owner.control)
+                            .then_some(owner.control)
                     }),
             );
             if let Some(owner) = self
@@ -1861,7 +1861,9 @@ impl BaseRuntime {
             let session_reset = delta.sessions_reset.contains(&root);
             match self.controls[id].behavior {
                 Behavior::Collection(_) => self.configure_collection_parts(tree, store, mount, id),
-                Behavior::Layers(_) => self.configure_layer_parts(tree, store, mount, id),
+                Behavior::Layers(_) => {
+                    let _ = self.configure_layer_parts(tree, store, mount, id);
+                }
                 Behavior::TreeView(_) => {
                     if let ControlMount::Source(source) = mount {
                         self.reconcile_tree_view(tree, store, source, id);
@@ -1896,8 +1898,38 @@ impl BaseRuntime {
             }
             self.project(tree, id);
             if let Behavior::Layers(layers) = &self.controls[id].behavior {
-                layers.sync_modal_exit_bindings(mount, store);
+                layers.sync_modal_exit_bindings(tree, &self.controls[id].parts, mount, store);
                 self.settle_unavailable_hover(tree, store, id);
+            }
+        }
+        if !delta.dirty_parents.is_empty()
+            || !delta.spawned.is_empty()
+            || !delta.parts_changed.is_empty()
+            || !delta.props_changed.is_empty()
+            || !delta.sessions_reset.is_empty()
+        {
+            let mut layer_rechecks = SmallVec::<[ControlId; 4]>::new();
+            for &node in delta
+                .dirty_parents
+                .iter()
+                .chain(&delta.spawned)
+                .chain(&delta.parts_changed)
+                .chain(&delta.props_changed)
+                .chain(&delta.sessions_reset)
+            {
+                for ancestor in std::iter::successors(Some(node), |&current| tree.parent(current)) {
+                    if let Some(owner) = self.part_owner(ancestor)
+                        && matches!(owner.part, registry::CONTENT | registry::TRIGGER)
+                        && self.control_owned_by(owner.control, instance)
+                        && matches!(self.controls[owner.control].behavior, Behavior::Layers(_))
+                        && !layer_rechecks.contains(&owner.control)
+                    {
+                        layer_rechecks.push(owner.control);
+                    }
+                }
+            }
+            for id in layer_rechecks {
+                self.recheck_enclosing_layer(tree, store, mount, id);
             }
         }
         for id in toolbars {
@@ -2672,25 +2704,38 @@ fn reset_local_toggle_port(store: &mut DataStore, port: &crate::ValuePort) -> bo
     store.set(write.path, UiValue::Bool(false))
 }
 
-fn ancestry_prop_change_affects_content(tree: &UiTree, control: &ControlState) -> bool {
-    match &control.behavior {
-        Behavior::Toggle(_)
-        | Behavior::Tabs(_)
-        | Behavior::DragNumber(_)
-        | Behavior::Choices(_)
-        | Behavior::Form(_)
-        | Behavior::Rating(_)
-        | Behavior::Range(_)
-        | Behavior::Collection(_)
-        | Behavior::Disclosure(_)
-        | Behavior::Menus(_)
-        | Behavior::Feedback(_)
-        | Behavior::TreeView(_)
-        | Behavior::Carousel(_)
-        | Behavior::Typewriter(_)
-        | Behavior::SlotTransfer(_)
-        | Behavior::InputCapture(_) => false,
-        Behavior::Layers(layers) => layers.modal_exit_changed(tree, control),
+impl BaseRuntime {
+    fn ancestry_prop_change_affects_content(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        id: ControlId,
+    ) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        match &control.behavior {
+            Behavior::Toggle(_)
+            | Behavior::Tabs(_)
+            | Behavior::DragNumber(_)
+            | Behavior::Choices(_)
+            | Behavior::Form(_)
+            | Behavior::Rating(_)
+            | Behavior::Range(_)
+            | Behavior::Collection(_)
+            | Behavior::Disclosure(_)
+            | Behavior::Menus(_)
+            | Behavior::Feedback(_)
+            | Behavior::TreeView(_)
+            | Behavior::Carousel(_)
+            | Behavior::Typewriter(_)
+            | Behavior::SlotTransfer(_)
+            | Behavior::InputCapture(_) => false,
+            Behavior::Layers(layers) => {
+                self.layer_modal_exit_changed(tree, Some(store), id)
+                    || layers.relation_targets_changed(tree, control)
+            }
+        }
     }
 }
 

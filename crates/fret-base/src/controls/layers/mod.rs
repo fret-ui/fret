@@ -45,6 +45,20 @@ pub(super) use swipe::{Swipe, SwipeDirection, SwipeRelease, cancel_swipe, route_
 const SAFE_ACTION: PartId = PartId("safe_action");
 const CLOSE: PartId = PartId("close");
 const AUTHORED_CLOSE: PartId = PartId("authored_close");
+
+pub(in crate::runtime) fn is_layer_close_part(part: PartId) -> bool {
+    matches!(part, CLOSE | SAFE_ACTION | AUTHORED_CLOSE)
+}
+const TITLE: PartId = PartId("overlay_title");
+const DESCRIPTION: PartId = PartId("overlay_description");
+const CONTENT_TITLE: ControlPartSpec = ControlPartSpec {
+    placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
+    ..ControlPartSpec::new(TITLE.0, Count::ZeroOrOne)
+};
+const CONTENT_DESCRIPTION: ControlPartSpec = ControlPartSpec {
+    placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
+    ..ControlPartSpec::new(DESCRIPTION.0, Count::ZeroOrOne)
+};
 const OPEN_VALUE_PORTS: [ControlPortSpec; 2] = value_ports(OPEN);
 const OPEN_PORTS: &[ControlPortSpec] = &[
     OPEN_VALUE_PORTS[0],
@@ -136,7 +150,7 @@ const POPOVER_PARTS: [ControlPartSpec; 4] = [
     ANCHORED_PARTS[2],
     ANCHORED_PARTS[3],
 ];
-const ALERT_PARTS: [ControlPartSpec; 4] = [
+const ALERT_PARTS: [ControlPartSpec; 6] = [
     MODAL_PARTS[0],
     MODAL_PARTS[1],
     MODAL_PARTS[2],
@@ -144,19 +158,25 @@ const ALERT_PARTS: [ControlPartSpec; 4] = [
         placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
         ..ControlPartSpec::new(SAFE_ACTION.0, Count::ZeroOrOne)
     },
+    CONTENT_TITLE,
+    CONTENT_DESCRIPTION,
 ];
-const DIALOG_PARTS: [ControlPartSpec; 5] = [
+const DIALOG_PARTS: [ControlPartSpec; 7] = [
     ALERT_PARTS[0],
     ALERT_PARTS[1],
     ALERT_PARTS[2],
     ALERT_PARTS[3],
     ControlPartSpec::new(AUTHORED_CLOSE.0, Count::ZeroOrMore),
+    CONTENT_TITLE,
+    CONTENT_DESCRIPTION,
 ];
-const DRAWER_PARTS: [ControlPartSpec; 4] = [
+const DRAWER_PARTS: [ControlPartSpec; 6] = [
     MODAL_PARTS[0],
     MODAL_PARTS[1],
     MODAL_PARTS[2],
     ControlPartSpec::new(HANDLE.0, Count::ZeroOrOne),
+    CONTENT_TITLE,
+    CONTENT_DESCRIPTION,
 ];
 
 const fn overlay_spec(
@@ -207,6 +227,8 @@ const ROOT: crate::ProjectionSpec = project(None, Role::Box, P::OPEN.union(P::IN
 const BUTTON: crate::ProjectionSpec = project(Some(TRIGGER), Role::Button, P::OPEN, ATTRS);
 const TRIGGER_WRAPPER: &[crate::ProjectionSpec] =
     &[project(Some(TRIGGER), Role::Box, P::OPEN, ATTRS)];
+const CLOSE_WRAPPER: &[crate::ProjectionSpec] =
+    &[project(Some(CLOSE), Role::Box, P::empty(), ATTRS)];
 const DISMISS: crate::ProjectionSpec = project(Some(CLOSE), Role::Button, P::empty(), ATTRS);
 const DIALOG_CONTENT: crate::ProjectionSpec = project(
     Some(CONTENT),
@@ -375,9 +397,11 @@ pub(crate) struct Layers {
     retired: bool,
     opening_seat: Option<fret_core::behaviors::PresentationSeat>,
     has_exit: bool,
+    projected_title: Option<NodeId>,
+    projected_description: Option<NodeId>,
     pending_close: PendingIntentSlot<PendingClosePayload>,
     close_readback: Option<crate::overlay::PendingDismiss>,
-    exit_handlers: SmallVec<[(NodeId, u64); 2]>,
+    exit_handlers: SmallVec<[(NodeId, u64); 4]>,
     guarded_revision: Option<u64>,
     anchor_hidden: bool,
     safe_focus: Option<(NodeId, bool)>,
@@ -427,6 +451,8 @@ impl Layers {
             retired: false,
             opening_seat: None,
             has_exit: false,
+            projected_title: None,
+            projected_description: None,
             pending_close: PendingIntentSlot::default(),
             close_readback: None,
             exit_handlers: SmallVec::new(),
@@ -540,6 +566,14 @@ impl Layers {
 
     pub fn accepts(&self, value: &UiValue) -> bool {
         matches!(value, UiValue::Null | UiValue::Bool(_))
+    }
+
+    pub(in crate::runtime) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
+        tree.effective_layout_display(node) == Some(fret_core::layout::Display::Contents)
+    }
+
+    pub(super) fn is_trigger_wrapper(&self, tree: &UiTree, wrapper: Option<NodeId>) -> bool {
+        self.trigger_wrapper || wrapper.is_some_and(|node| Self::is_display_contents(tree, node))
     }
 }
 

@@ -4,13 +4,15 @@ This is Fret's canonical execution index. It owns active plan status and depende
 [Core Language & Layout Specification](../fret-language-spec.md) (`v1.0-final`) and
 [Package & Binary ABI Specification](../fret-pkg-abi-spec.md) (`v1.0-final`) are the frozen technical
 truth; [ADRs](../adr/README.md) own architectural decisions;
-[component craft standards](../component-craft-standards.md) own UI UX benchmarks; and the
+[component craft standards](../component-craft-standards.md) own UI UX benchmarks;
+[compound primitives tracker](../compound-primitives-roadmap.md) tracks `@fret_ui/app` wave progress; and the
 [roadmap](../roadmap.md) tracks longer-term ecosystem explorations.
 
 ## Active Plan Index
 
 | # | Plan Document | Priority | Execution Mode | Status | Authoritative Specs |
 | --- | --- | --- | --- | --- | --- |
+| **74** | [74-compound-primitives-wave-a-modal-and-edge-overlays.md](./74-compound-primitives-wave-a-modal-and-edge-overlays.md) | P1 | Seam 1 (`fret-base` `layers` `overlay_title`/`overlay_description` + wrapped-button trigger/close) → Parallel Disjoint Seam 2 (`Dialog*` \|\| `AlertDialog*` \|\| `Sheet*`/`Drawer*`) → RTX 4090 Visual Proof & Audit | **Completed (Merged to `main`)** | [ADR-0027](../adr/0027-compound-primitives-over-frozen-v1.md), [Compound Primitives Tracker](../compound-primitives-roadmap.md), [Component Craft Standards](../component-craft-standards.md), [shadcn/ui Visual Checklist](../shadcn-visual-checklist.md) |
 | **73** | [73-compound-primitives-vertical-spike-select-and-combobox.md](./73-compound-primitives-vertical-spike-select-and-combobox.md) | P1 | Vertical Spike (`fret-base` `anchor`/`clear`/inline-input → `@fret_ui/app` `Select*`/`Combobox*` Compound Primitives → RTX 4090 Visual Proof & Audit) | **Completed (Merged to `main`)** | [Component Craft Standards](../component-craft-standards.md), [shadcn/ui Visual Checklist](../shadcn-visual-checklist.md), [ADR-0012](../adr/0012-skin-agnostic-controls.md) |
 | **72** | [72-test-architecture-consolidation-gpu-pool-and-speedup.md](./72-test-architecture-consolidation-gpu-pool-and-speedup.md) | P1 | Parallel Disjoint Waves (`P72-W1A` Core/Data/WGPU \|\| `P72-W1B` Host/Examples \|\| `P72-W1C` Kits/Assets) → Audit, Benchmark & Full CI | **Completed (Merged to `main`)** | [AGENTS.md](../../AGENTS.md), [CI Workflow](../../.github/workflows/ci.yml), [Nextest Config](../../.config/nextest.toml) |
 | **71** | [71-shadcn-v4-source-parity-motion-and-studio-game-visual-audit.md](./71-shadcn-v4-source-parity-motion-and-studio-game-visual-audit.md) | P1 | Parallel Disjoint Waves (`P71-W1A` App shadcn v4 + Motion \|\| `P71-W1B` Studio 38-Item \|\| `P71-W1C` Game/HUD 35-Item) → RTX 4090 Contact Sheets & Filmstrips → Audit & Gates | **Completed (Merged to `main`)** | [shadcn/ui Visual Checklist](../shadcn-visual-checklist.md), [Studio Visual Checklist](../studio-visual-checklist.md), [Game & HUD Visual Checklist](../game-hud-visual-checklist.md), [Component Craft Standards](../component-craft-standards.md) |
