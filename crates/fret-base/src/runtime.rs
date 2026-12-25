@@ -553,6 +553,8 @@ pub struct BaseRuntime {
     paused_toasts: FxHashSet<ControlId>,
     toast_grids: FxHashSet<ControlId>,
     autoplay_carousels: FxHashSet<ControlId>,
+    track_carousels: FxHashSet<ControlId>,
+    carousel_work: Vec<ControlId>,
     revealing_typewriters: FxHashSet<ControlId>,
     indicators: FxHashSet<ControlId>,
     pending_ime_announcements: SmallVec<[(ControlId, u64); 2]>,
@@ -1717,6 +1719,13 @@ impl BaseRuntime {
                 .spec
                 .value_port()
                 .is_some_and(|port| mount.has_controller_output(root, port.name));
+            if let Behavior::Carousel(carousel) = &mut control.behavior {
+                carousel.set_meta_output_mask(
+                    mount.has_controller_output(root, carousel::PAGE_COUNT),
+                    mount.has_controller_output(root, carousel::CAN_PREV),
+                    mount.has_controller_output(root, carousel::CAN_NEXT),
+                );
+            }
             if parts_dirty.contains(&id) {
                 control
                     .parts
@@ -2203,11 +2212,13 @@ impl BaseRuntime {
                 }
                 false
             }
-            Behavior::Carousel(_) => {
+            Behavior::Carousel(carousel) => {
+                carousel.release_motion_leases(tree);
                 if reset {
                     tree.suspend_input(root);
                 }
                 self.autoplay_carousels.remove(&id);
+                self.track_carousels.remove(&id);
                 true
             }
             Behavior::Typewriter(_) => {
@@ -2420,12 +2431,8 @@ impl BaseRuntime {
                 Behavior::Layers(_) => self.sync_layers(tree, id),
                 Behavior::Feedback(_) => self.sync_feedback(tree, id),
                 Behavior::TreeView(_) => self.sync_tree_view(tree, id),
-                Behavior::Carousel(ref carousel) => {
-                    if carousel.autoplay() {
-                        self.autoplay_carousels.insert(id);
-                    } else {
-                        self.autoplay_carousels.remove(&id);
-                    }
+                Behavior::Carousel(_) => {
+                    carousel::Carousel::sync_track(self, tree, id);
                     carousel::Carousel::sync_timer(self, tree, id);
                 }
                 Behavior::Typewriter(_) => typewriter::Typewriter::sync_timer(self, tree, id),
@@ -2540,10 +2547,9 @@ impl BaseRuntime {
                 Behavior::Layers(_) => self.advance_layers(tree, store, id, elapsed),
                 Behavior::Feedback(_) => self.advance_feedback(tree, store, id, elapsed),
                 Behavior::TreeView(_) => self.advance_tree_view(tree, store, id, elapsed),
-                // Candidate preferences can suppress autoplay while admission is pending.
-                // The live timer and its wake demand are updated when the preference commits.
-                Behavior::Carousel(_) if !reduced_motion => {
-                    carousel::Carousel::advance(self, tree, store, id);
+                // Track springs snap immediately under reduced_motion while autoplay stays paused.
+                Behavior::Carousel(_) => {
+                    carousel::Carousel::advance(self, tree, store, id, elapsed, reduced_motion);
                 }
                 // A preference change may complete the reveal. Wait for admission before
                 // changing the typewriter's progress or queueing its completion.

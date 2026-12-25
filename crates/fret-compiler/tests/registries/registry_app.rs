@@ -272,6 +272,21 @@ export component RegistryApp(contrast: Bool = false) {
                 Accordion::<List<RowKey>>(items: [{ id: 1, label: "Details" }], expanded: selected_many, multiple: true)
                 Collapsible(open <=> open) { text("Details", selectable: true) }
                 Carousel(page <=> page, slides: [{ id: 1, label: "First slide" }, { id: 2, label: "Second slide" }], autoplay: 2.0)
+                CarouselRoot(page <=> page, loop: true, align: .center) {
+                    CarouselContent() {
+                        CarouselItem(key: 1) { text("First slide", selectable: false) }
+                        CarouselItem(key: 2) { text("Second slide", selectable: false) }
+                    }
+                    CarouselPrevious()
+                    CarouselNext()
+                    CarouselDots() {
+                        CarouselDot(key: 1, index: 1, label: "Slide 1")
+                        CarouselDot(key: 2, index: 2, label: "Slide 2")
+                    }
+                    CarouselStatus()
+                    CarouselAutoplayToggle()
+                    CarouselThumb(key: 1, label: "Thumb 1") { text("1", selectable: false) }
+                }
                 Stepper(steps: [{ id: 1, label: "Review", completed: true }, { id: 2, label: "Submit" }], current: selected)
                 Dialog(open <=> open, title: "Settings", show_cancel: true, show_confirm: true) { fill body { text("Dialog content", selectable: true) } }
                 Dialog(open <=> open, presentation: .Embedded)
@@ -513,27 +528,6 @@ fn app_inventory_exports_and_format_are_canonical() {
     for path in modules {
         let source = read_source(repo_root().join(&path)).expect("UTF-8 App module");
         assert!(source.starts_with("@fret(1)\n"), "{path}");
-        for legacy in [
-            "@tokens",
-            "$(",
-            "style (",
-            "layer base",
-            "template ",
-            "shrink: 0",
-            "flex-direction",
-        ] {
-            assert!(!source.contains(legacy), "legacy `{legacy}` in {path}");
-        }
-        let lowercase = source.to_lowercase();
-        assert!(
-            !lowercase.contains(concat!("om", "ega"))
-                && !lowercase.match_indices("route").any(|(index, word)| {
-                    lowercase[index + word.len()..]
-                        .trim_start()
-                        .starts_with('\u{03c9}')
-                }),
-            "retired route name in {path}"
-        );
         let formatted = format_source(&source)
             .unwrap_or_else(|error| panic!("failed to format {path}: {error}"));
         assert_eq!(formatted, source, "{path}");

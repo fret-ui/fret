@@ -1,15 +1,17 @@
 use fret_core::{NodeId, UiTree};
 use fret_data::{
-    BlueprintError, UiBlueprint,
+    BlueprintError, PathPrivacy, UiBlueprint, WriterAuthority,
     frame::{EditSettlement, SettlementOutcome},
     patch::{
         ControllerCandidate, ControllerProjections, MountAdmission, MountDelta, MountPublication,
         ResidentMountCandidate,
     },
     runtime::MountedBundle,
+    store::BindingExpr,
 };
 use smallvec::SmallVec;
 
+use super::carousel::{CAN_NEXT, CAN_PREV, Carousel, PAGE_COUNT, SPEC as CAROUSEL};
 use super::collection::{COMBOBOX, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
@@ -43,6 +45,9 @@ impl BaseRuntime {
                     .value()
                     .clone(),
             );
+        }
+        if matches!(name, PAGE_COUNT | CAN_PREV | CAN_NEXT) && !control.secret {
+            return self.carousel(id)?.scalar_output(control, name);
         }
         (control.spec.value_port()?.name == name && !control.secret)
             .then(|| control.accepted_value().clone())
@@ -106,7 +111,10 @@ impl BaseRuntime {
                     .is_some_and(|deck| deck.slot_tones_pending)
                 || self
                     .collection(id)
-                    .is_some_and(|collection| collection.selected_labels.is_some()))
+                    .is_some_and(|collection| collection.selected_labels.is_some())
+                || self
+                    .carousel(id)
+                    .is_some_and(|carousel| carousel.has_meta_outputs()))
         {
             self.pending_value_outputs
                 .entry(instance)
@@ -118,11 +126,18 @@ impl BaseRuntime {
     pub(super) fn clear_pending_value_outputs(&mut self, instance: InstanceId) {
         if let Some(pending) = self.pending_value_outputs.get_mut(&instance) {
             for id in pending.drain() {
-                if let Some(control) = self.controls.get_mut(id)
-                    && let Behavior::Feedback(feedback) = &mut control.behavior
-                    && let Feedback::Toast(deck) = feedback.as_mut()
-                {
-                    deck.slot_tones_pending = false;
+                if let Some(control) = self.controls.get_mut(id) {
+                    match &mut control.behavior {
+                        Behavior::Feedback(feedback) => {
+                            if let Feedback::Toast(deck) = feedback.as_mut() {
+                                deck.slot_tones_pending = false;
+                            }
+                        }
+                        Behavior::Carousel(carousel) => {
+                            carousel.meta_outputs_pending = false;
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -164,6 +179,10 @@ impl BaseRuntime {
                     self.controls[id].has_value_output
                         || self.controls[id].spec.tag == COMBOBOX.tag
                             && mount.has_controller_output(node, SELECTED_LABELS)
+                        || self.controls[id].spec.tag == CAROUSEL.tag
+                            && (mount.has_controller_output(node, PAGE_COUNT)
+                                || mount.has_controller_output(node, CAN_PREV)
+                                || mount.has_controller_output(node, CAN_NEXT))
                 })
             },
             |node| {
@@ -194,10 +213,14 @@ impl BaseRuntime {
             }
             let selected_labels = control.spec.tag == COMBOBOX.tag
                 && mount.has_controller_output(control.root, SELECTED_LABELS);
+            let carousel_meta = control.spec.tag == CAROUSEL.tag
+                && (mount.has_controller_output(control.root, PAGE_COUNT)
+                    || mount.has_controller_output(control.root, CAN_PREV)
+                    || mount.has_controller_output(control.root, CAN_NEXT));
             let Some(port) = control
                 .spec
                 .value_port()
-                .filter(|_| control.has_value_output || selected_labels)
+                .filter(|_| control.has_value_output || selected_labels || carousel_meta)
             else {
                 continue;
             };
@@ -258,6 +281,48 @@ impl BaseRuntime {
                 let labels = SelectedLabels::sample(previous, &source, &value);
                 mount.publish_controller_output(store, control.root, SELECTED_LABELS, &labels);
             }
+            if carousel_meta
+                && !control.secret
+                && !control.port.is_secret(store)
+                && let Behavior::Carousel(carousel) = &control.behavior
+            {
+                let port_writable =
+                    control.port.writer_authority(store) != WriterAuthority::ReadOnly;
+                let (pages, can_prev, can_next) = carousel.scalar_outputs_for_props(
+                    control,
+                    crate::controls::props::TypedProps::new(|key| {
+                        mount
+                            .projected_property(tree, store, control.root, key)
+                            .unwrap_or_default()
+                    }),
+                    &value,
+                    port_writable,
+                );
+                if mount.has_controller_output(control.root, PAGE_COUNT) {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        PAGE_COUNT,
+                        &UiValue::I64(pages),
+                    );
+                }
+                if mount.has_controller_output(control.root, CAN_PREV) {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        CAN_PREV,
+                        &UiValue::Bool(can_prev),
+                    );
+                }
+                if mount.has_controller_output(control.root, CAN_NEXT) {
+                    mount.publish_controller_output(
+                        store,
+                        control.root,
+                        CAN_NEXT,
+                        &UiValue::Bool(can_next),
+                    );
+                }
+            }
             if control.has_value_output {
                 mount.publish_controller_output(store, control.root, port.name, &value);
             }
@@ -310,9 +375,13 @@ impl BaseRuntime {
             edits.value(SLOT_TONES, UiValue::List(tones));
         }
         let selected_labels = spec.tag == COMBOBOX.tag && candidate.has_output(SELECTED_LABELS);
+        let carousel_meta = spec.tag == CAROUSEL.tag
+            && (candidate.has_output(PAGE_COUNT)
+                || candidate.has_output(CAN_PREV)
+                || candidate.has_output(CAN_NEXT));
         let Some(port) = spec
             .value_port()
-            .filter(|port| candidate.has_output(port.name) || selected_labels)
+            .filter(|port| candidate.has_output(port.name) || selected_labels || carousel_meta)
         else {
             return;
         };
@@ -392,6 +461,85 @@ impl BaseRuntime {
                 SELECTED_LABELS,
                 SelectedLabels::sample(retained, &source, &value),
             );
+        }
+        if carousel_meta {
+            let mut slides = 0usize;
+            let mut has_track = false;
+            for part in candidate.bundle_parts() {
+                if part.is_part("slide") {
+                    slides += 1;
+                } else if part.is_part("carousel_track") {
+                    has_track = true;
+                }
+            }
+            let disabled = candidate.property(store, "disabled") == Some(UiValue::Bool(true));
+            let readonly = candidate.property(store, "read-only") == Some(UiValue::Bool(true));
+            let read_secret = candidate
+                .read_binding(port.name)
+                .and_then(BindingExpr::direct_path)
+                .or_else(|| {
+                    candidate
+                        .write_binding(port.name)
+                        .map(|binding| binding.path)
+                })
+                .is_some_and(|path| {
+                    let base = store.vector_projection(path).map_or(path, |(base, _)| base);
+                    store.privacy(base) == Some(PathPrivacy::Secret)
+                });
+            let port_writable = if read_secret || readonly {
+                false
+            } else if let Some(write) = candidate.write_binding(port.name) {
+                store.writer_authority(write.path) != WriterAuthority::ReadOnly
+            } else if candidate.has_active_property(port.name) {
+                let has_input = candidate.property(store, port.name).is_some();
+                has_input
+                    && port
+                        .request_action
+                        .is_some_and(|request| candidate.has_authored_event(request))
+            } else {
+                true
+            };
+            let writable = port_writable && !disabled;
+            let properties = candidate.evaluated_properties(store);
+            let measured_can_loop = has_track
+                .then(|| {
+                    previous.and_then(|control| match &control.behavior {
+                        Behavior::Carousel(carousel) => carousel.measured_can_loop_if_matching(
+                            slides,
+                            crate::controls::props::TypedProps::new(|key| {
+                                properties
+                                    .iter()
+                                    .rfind(|(name, _)| *name == key)
+                                    .map_or(UiValue::Null, |(_, value)| value.clone())
+                            })
+                            .with_view(view),
+                        ),
+                        _ => None,
+                    })
+                })
+                .flatten();
+            let (pages, can_prev, can_next) = Carousel::candidate_outputs(
+                slides,
+                crate::controls::props::TypedProps::new(|key| {
+                    properties
+                        .iter()
+                        .rfind(|(name, _)| *name == key)
+                        .map_or(UiValue::Null, |(_, value)| value.clone())
+                })
+                .with_view(view),
+                &value,
+                writable,
+                measured_can_loop,
+            );
+            if candidate.has_output(PAGE_COUNT) {
+                edits.value(PAGE_COUNT, UiValue::I64(pages));
+            }
+            if candidate.has_output(CAN_PREV) {
+                edits.value(CAN_PREV, UiValue::Bool(can_prev));
+            }
+            if candidate.has_output(CAN_NEXT) {
+                edits.value(CAN_NEXT, UiValue::Bool(can_next));
+            }
         }
         if candidate.has_output(port.name) {
             edits.value(port.name, value);

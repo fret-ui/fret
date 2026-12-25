@@ -1190,6 +1190,7 @@ impl BaseRuntime {
         self.reconcile_number_step_holds(tree);
         self.sync_tree_view_focus(tree);
         self.sync_tooltip_truncation(tree, text);
+        super::carousel::Carousel::sync_all_tracks(self, tree);
         self.floating.refresh(tree);
         self.sync_overlay_anchors(tree, None);
         let locked: SmallVec<[_; 4]> = self.tabs.tab_close_width_locks.keys().copied().collect();

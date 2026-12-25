@@ -41,6 +41,10 @@ fn app_bidirectional_exported_catalog_is_complete() {
         ("@fret_ui/stories/src/app/workspace.fret", (1220.0, 990.0)),
         ("@fret_ui/stories/src/app/app_shell.fret", (900.0, 440.0)),
         (
+            "@fret_ui/stories/src/app/compound_carousel.fret",
+            (960.0, 760.0),
+        ),
+        (
             "@fret_ui/stories/src/app/compound_choices.fret",
             (920.0, 460.0),
         ),

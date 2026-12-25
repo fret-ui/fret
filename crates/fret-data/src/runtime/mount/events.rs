@@ -1111,6 +1111,36 @@ impl MountedBundle {
         walker.axes
     }
 
+    pub(crate) fn has_authored_event(&self, id: NodeId, name: &str) -> bool {
+        let Some(node_index) = self.node_index(id) else {
+            return false;
+        };
+        for &Site {
+            node, frame, body, ..
+        } in &self.event_sites
+        {
+            if node != node_index {
+                continue;
+            }
+            let Some(owner) = self
+                .instances
+                .get(frame)
+                .and_then(|instance| self.rom.owners.get(&instance.owner))
+            else {
+                continue;
+            };
+            for (_, record) in owner
+                .children(body)
+                .filter(|(_, record)| record.tag == rom::ON)
+            {
+                if self.bundle.string(record.symbol) == Some(name) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn link_handlers(
         &self,
         sites: &mut BTreeMap<usize, Vec<Handler>>,

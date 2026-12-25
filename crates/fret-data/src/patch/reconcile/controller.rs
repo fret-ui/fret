@@ -586,6 +586,14 @@ impl<'a> ControllerCandidate<'a> {
         self.bundle.mount().property_is_bound(self.id, name)
     }
 
+    pub fn has_active_property(&self, name: &str) -> bool {
+        self.bundle.mount().has_active_property(self.id, name)
+    }
+
+    pub fn has_authored_event(&self, name: &str) -> bool {
+        self.bundle.mount().has_authored_event(self.id, name)
+    }
+
     pub fn evaluated_properties(&self, store: &mut DataStore) -> SmallVec<[(&str, UiValue); 16]> {
         self.bundle.evaluated_properties(store, self.id)
     }

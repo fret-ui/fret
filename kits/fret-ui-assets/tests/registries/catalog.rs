@@ -379,6 +379,10 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
             ("@fret_ui/stories/app/tag_input.fret", (560.0, 420.0)),
             ("@fret_ui/stories/app/overlays.fret", (720.0, 760.0)),
             ("@fret_ui/stories/app/app_shell.fret", (900.0, 440.0)),
+            (
+                "@fret_ui/stories/app/compound_carousel.fret",
+                (960.0, 760.0),
+            ),
             ("@fret_ui/stories/app/compound_choices.fret", (920.0, 460.0)),
             (
                 "@fret_ui/stories/app/compound_overlays.fret",

@@ -533,13 +533,15 @@ impl Controller {
                 Collapsible | Menu | Overlay | Select | Combobox | Autocomplete | CommandPalette,
                 "open",
             )
-            | (ToastViewport, "expanded") => TY_BOOL_ID,
+            | (ToastViewport, "expanded")
+            | (Carousel, "can_prev" | "can_next") => TY_BOOL_ID,
             (ToastViewport, "slot_tones") => return Some(NativeOutput::NullableList(TY_STRING_ID)),
             (Combobox, "selected_labels") => {
                 return Some(NativeOutput::NullableList(nullable(TY_STRING_ID)));
             }
             (Field | PinInput | InputCapture | RadialMenu, "value") => nullable(TY_STRING_ID),
             (Carousel, "page") => nullable(TY_INT_ID),
+            (Carousel, "page_count") => TY_INT_ID,
             (Rating | Meter | ScrollBar | SplitPane | DragNumber, "value") => TY_NUMBER_ID,
             _ => return None,
         };
@@ -584,7 +586,8 @@ impl Controller {
                     .iter()
                     .find_map(|&(key, names)| (key == property).then_some(names))?,
             ),
-            (Rating, "item_label") => Exact(TY_STRING_ID),
+            (Carousel, "snap_align") => Keyword(fret_loader::schema::controller_keywords::ALIGN),
+            (Rating, "item_label") | (Carousel, "page_prefix") => Exact(TY_STRING_ID),
             (Button | HoldButton | Toggle | Form | RadialMenu, "cue_asset") => {
                 Exact(TY_ASSET_CUE_ID)
             }
@@ -671,7 +674,17 @@ impl Controller {
             | (Listbox, "click_replaces")
             | (TreeView, "activate_on_click" | "swipe_toggle")
             | (Rating, "allow_half" | "allow_clear")
-            | (Carousel, "loop" | "swipe")
+            | (
+                Carousel,
+                "loop"
+                | "swipe"
+                | "drag_free"
+                | "drag_free_snap"
+                | "contain_scroll"
+                | "skip_snaps"
+                | "stop_on_interaction"
+                | "stop_on_last",
+            )
             | (Typewriter, "paused" | "reduced_motion")
             | (SlotTransfer, "enabled" | "preview_rejected" | "drop_rejected")
             | (InputCapture, "allow_modifiers")
@@ -692,7 +705,7 @@ impl Controller {
             | (Overlay, "default_snap_point" | "skip_delay_ms")
             | (Accordion, "heading_level")
             | (ToastViewport, "queue_capacity" | "visible_count")
-            | (Carousel, "slides_per_page" | "slides_per_move" | "autoplay")
+            | (Carousel, "slides_per_page" | "slides_per_move" | "autoplay" | "spring_response")
             | (RadialMenu, "stick_deadzone")
             | (Typewriter, "speed" | "punctuation_pause") => Scalar,
             (ScrollBar | ScrollArea, "min_thumb_length")
@@ -816,7 +829,7 @@ impl Checker<'_> {
         };
         let enum_name = match name {
             "side" => "AnchorSide",
-            "align" => "AnchorAlign",
+            "align" | "snap_align" => "AnchorAlign",
             "placement" => "Placement",
             "orientation" => "Orientation",
             _ => return self.expr(site, env, ast, None),

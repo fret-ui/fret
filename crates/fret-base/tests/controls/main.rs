@@ -5,6 +5,7 @@ mod common;
 
 mod bundle_parity_and_coercions;
 mod bundle_reload;
+mod carousel_embla;
 mod choices_form;
 mod combobox_multi;
 mod compound_overlays;

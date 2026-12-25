@@ -284,6 +284,49 @@ export component Main() {
     );
 }
 
+#[test]
+fn carousel_meta_outputs_are_read_only_scalars_in_the_control_catalog() {
+    let catalog = builtin_descriptor_catalog().unwrap();
+    let carousel = catalog.get("fret-base", "carousel").unwrap();
+    for (key, expected_kind) in [
+        ("page_count", "Int"),
+        ("can_prev", "Bool"),
+        ("can_next", "Bool"),
+    ] {
+        let output = carousel.value_output(key).unwrap();
+        assert_eq!(output.kind, expected_kind, "{key}");
+        assert_eq!(output.source, "root", "{key}");
+        assert!(carousel.effective_property(key).is_none(), "{key}");
+    }
+    let source = r#"@fret(1)
+export component Main() {
+    out pages: Int = &car.page_count
+    out prev: Bool = &car.can_prev
+    out next: Bool = &car.can_next
+    carousel &car(snap_align: .center, drag_free: true, contain_scroll: true) {
+        frame as part viewport {
+            row as part carousel_track {
+                row as part slide {
+                    button as part carousel_thumb
+                }
+                row as part slide {
+                    button as part carousel_thumb
+                }
+            }
+        }
+    }
+}
+"#;
+    compiler_catalog(source, [carousel]).unwrap();
+    assert!(
+        compiler_catalog(
+            &source.replace("out pages: Int", "out pages: Bool"),
+            [carousel]
+        )
+        .is_err()
+    );
+}
+
 const FAMILIES: &str = r#"@fret(1)
 action pressed()
 export component Main() {

@@ -2241,12 +2241,17 @@ impl TagSpec {
                 );
             }
         }
-        let projected_list = match self.tag {
-            "toast_viewport" => Some(("slot_tones", "List<String>?")),
-            "combobox" => Some(("selected_labels", "List<String?>?")),
-            _ => None,
+        let projected_outputs: &[(&str, &str)] = match self.tag {
+            "toast_viewport" => &[("slot_tones", "List<String>?")],
+            "combobox" => &[("selected_labels", "List<String?>?")],
+            "carousel" => &[
+                ("page_count", "Int"),
+                ("can_prev", "Bool"),
+                ("can_next", "Bool"),
+            ],
+            _ => &[],
         };
-        if let Some((key, kind)) = projected_list {
+        for &(key, kind) in projected_outputs {
             let key = key.to_owned();
             outputs.insert(
                 key.clone(),

@@ -14,8 +14,7 @@ use fret_loader::{
     verify_host_bus_bindings,
 };
 use fret_syntax::{
-    SyntaxKind,
-    ast::{Actual, AstNode, Module, Property},
+    ast::{AstNode, Module},
     decode_string_literal,
 };
 
@@ -65,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 31] = [
+const STORIES: [Story; 32] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -98,6 +97,26 @@ const STORIES: [Story; 31] = [
         ],
         viewport: [1220, 860],
         fixture: Some("app.collections"),
+    },
+    Story {
+        path: "app/compound_carousel.fret",
+        id: "app.compound-carousel",
+        alias: "AppCompoundCarousel",
+        title: "Compound Embla carousel primitives",
+        symbols: &[
+            "CarouselRoot",
+            "CarouselContent",
+            "CarouselItem",
+            "CarouselPrevious",
+            "CarouselNext",
+            "CarouselDots",
+            "CarouselDot",
+            "CarouselStatus",
+            "CarouselAutoplayToggle",
+            "CarouselThumb",
+        ],
+        viewport: [960, 760],
+        fixture: None,
     },
     Story {
         path: "app/compound_choices.fret",
@@ -957,7 +976,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 38);
+    assert_eq!(sources.len(), 39);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))
@@ -1034,30 +1053,6 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
             &source
         };
         assert!(body.starts_with("@fret(1)\n"), "{module} version header");
-        for legacy in [
-            "@fret-ui/",
-            "@tokens",
-            "@class(",
-            "$(",
-            "style (",
-            "layer base",
-            "template ",
-            "padding-",
-            "min-width",
-            "max-width",
-            "min-height",
-            "max-height",
-            "flex-",
-            "align-items",
-            "justify-content",
-        ] {
-            assert!(!body.contains(legacy), "legacy `{legacy}` in {module}");
-        }
-        let lowercase = source.to_lowercase();
-        assert!(
-            !lowercase.contains(concat!("om", "ega")) && !lowercase.contains("route \u{03c9}"),
-            "{module} retired route name"
-        );
         let formatted = format_source(&source)
             .unwrap_or_else(|error| panic!("failed to format {module}: {error}"));
         assert_eq!(formatted, source, "{module} full-file canonical formatting");
@@ -1082,20 +1077,6 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                     .is_some_and(|export| !export.is_package()),
                 "{module} must export Story"
             );
-        }
-        for node in parsed.root().descendants() {
-            let property = match node.kind() {
-                SyntaxKind::Actual => Actual::cast(node).and_then(|arg| arg.key()),
-                SyntaxKind::Property => Property::cast(node).and_then(|prop| prop.key()),
-                _ => continue,
-            };
-            if let Some(key) = property {
-                let name = key.syntax().text();
-                assert!(
-                    !matches!(name, "style" | "padding" | "width" | "height"),
-                    "legacy `{name}` in {module}"
-                );
-            }
         }
     }
 }

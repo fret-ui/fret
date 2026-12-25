@@ -40,6 +40,21 @@ body copy, and code. Let diagnostic text wrap when users need to read or copy it
   Reserve `reduced_motion: .keep` for first-party gameplay readouts. Clear
   backdrop blur when high contrast or the host's reduced-transparency
   preference calls for it. Check `WakeDemand::Parked` after the surface settles.
+- Calibrate tactile motion physics across three semantic tiers rather than ad-hoc
+  curves: `snappy` (`response ~0.22–0.26s, damping 1.0`, zero overshoot) for
+  desktop controls, menus, popovers, switches, and tabs; `smooth`
+  (`response ~0.34–0.40s, damping 1.0` / Apple Sheet deceleration
+  `cubic_bezier(0.32, 0.72, 0, 1)`) for drawers, sheets, accordions, and FLIP
+  reflow; and `bouncy` (`response ~0.35s, damping 0.78–0.85`) reserved strictly
+  for `@fret_ui/game` 120 Hz HUD or expressive feedback (never dense
+  `@fret_ui/studio` workbenches).
+- Verify every physically animated or interruptible control against four
+  objective kinematics gates plus a 6-frame RTX 4090 filmstrip (`0ms`, `32ms`,
+  `64ms`, `128ms`, mid-flight reversal/interrupt, and settled): (1) first-frame
+  response with zero dead-frame lag; (2) $C^1$ position and velocity continuity
+  on mid-flight catch or reversal; (3) frame-rate invariance across 60 Hz
+  (`16ms`) and 120 Hz (`8ms`); and (4) `WakeDemand::Parked` with `0 B`
+  steady-state allocations once settled.
 - Use `when .high_contrast` and `when .reduced_motion` in static skins to
   select paint and motion treatments from the presenting surface's preferences.
   Contrast treatments can use dedicated tokens under the active `@theme`.
@@ -352,6 +367,7 @@ above (including `desynced_bg_color_transition` and `implicit_icon_color`) defau
 | Diagnostic and progress text | Registry craft oracle: `app_paint::diagnostics_wrap_and_progress_and_editor_colors_resolve` | Keep diagnostics selectable and wrapping. Clamp out-of-range progress values and give each progress indicator a name. Inspect placeholder and selection contrast on the resolved editor fill. |
 | Container-control part bubbling collision | `fret-base` regression (`compound_overlays`, `compound_popovers`); `fret check` lint candidate | Non-controller display and layout components (`Card`, `SettingsRow`, `Alert`, `PageHeader`, `FieldGroup`, `EmptyState`, `ListRow`, `Field`) export generic Mod skinning parts (`title`, `description`, `header`, `footer`, `body`, `anchor`, `track`) that propagate upward to the nearest enclosing `wraps headless::*` controller. Container-control headless specs (`Dialog`, `AlertDialog`, `Sheet`, `Drawer`, `Popover`, `HoverCard`, `Carousel`) must use controller-scoped part IDs (`overlay_title`, `overlay_description`, `safe_action`, `authored_close`, `popover_anchor`, `carousel_track`) rather than generic Mod part names, and must test nested display components inside every container control so descendant Mod parts never hijack or collide with controller ARIA relations or cardinality limits. |
 | Inverted-surface slotted typography & `Kbd` adaptation | Registry GPU oracle (`gpu_goldens::compound_popovers`) | Because frozen `@fret(1)` preserves lexical theme/typography inheritance across `slot` fills, bare caller `text(...)` inside an inverted-background container (such as `TooltipContent` using `bg: $AppTokens.text.primary`) inherits the caller's `text.primary` ink (1:1 white-on-white / black-on-black). Inverted compound containers must render primary copy lexically (`message` alongside `slot`), provide `inverted_surface: true` so nested `Kbd` switches to translucent borderless inverted chrome, and assert independent pixel contrast on both text and nested badge interiors across Light, Dark, and High Contrast. |
+| Tactile physics filmstrip & $C^1$ interruption gate | Registry GPU oracle & `fret-base` kinematics suite (Plans 76, 77, 80, 83) | Extract mathematical equations, damping constants, velocity thresholds, and interruption rules from reference motion libraries (`motion`, `vaul`, `sonner`, `use-gesture`, `base-ui`, Flutter physics) into Fret's `0 B` analytical springs and semantic motion tokens without copying DOM hacks. Verify first-frame movement, mid-flight $C^1$ reversal continuity, 60 Hz vs 120 Hz settle parity, 6-frame RTX 4090 filmstrip inspection, and `WakeDemand::Parked`. |
 
 Preview JSON records `warmup_frames`, `sampled_frames`, and `text_scale` in
 `repro`. Findings with unknown contrast backdrops or unproven geometry stay

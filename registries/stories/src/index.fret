@@ -5,6 +5,8 @@ export { Story as AppShell } from "./app/app_shell.fret"
 
 export { Story as AppCollections } from "./app/collections.fret"
 
+export { Story as AppCompoundCarousel } from "./app/compound_carousel.fret"
+
 export { Story as AppCompoundChoices } from "./app/compound_choices.fret"
 
 export { Story as AppCompoundOverlays } from "./app/compound_overlays.fret"

@@ -1,0 +1,232 @@
+// fret-story {"schema": 1, "title": "Compound Embla carousel primitives", "symbols": ["CarouselRoot", "CarouselContent", "CarouselItem", "CarouselPrevious", "CarouselNext", "CarouselDots", "CarouselDot", "CarouselStatus", "CarouselAutoplayToggle", "CarouselThumb"], "viewport": [960, 760]}
+@fret(1)
+@story("app.compound-carousel")
+
+import "@fret_ui/app" as app
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+struct DemoSlide {
+    id: RowKey,
+    title: String,
+    subtitle: String,
+    tag: String
+}
+
+const demo_slides: List<DemoSlide> = [
+    {
+        id: 1,
+        title: "Retained GPU Pipeline",
+        subtitle: "Single DrawList ABI across CPU and wgpu.",
+        tag: "Core",
+    },
+    {
+        id: 2,
+        title: "Interruptible Drag Springs",
+        subtitle: "Catch mid-flight motion with 1:1 pointer tracking.",
+        tag: "Motion",
+    },
+    {
+        id: 3,
+        title: "Seamless Loop Engine",
+        subtitle: "Zero-clone boundary slide wrapping with 0 B idle heap.",
+        tag: "Physics",
+    },
+    {
+        id: 4,
+        title: "Multi-Slide Peeking",
+        subtitle: "Start, center, and end snap alignment with rubber-band edges.",
+        tag: "Layout",
+    },
+    {
+        id: 5,
+        title: "Synchronized Thumbnails",
+        subtitle: "Two independent carousels bound over one shared page state.",
+        tag: "Sync",
+    },
+]
+
+component DemoCard(slide: DemoSlide) {
+    col(
+        w: 100%,
+        pad: $app::AppTokens.space.lg,
+        gap: $app::AppTokens.space.xs,
+        radius: $app::AppTokens.radius.md,
+        bg: $app::AppTokens.surface.elevated,
+        border: { width: 1px, color: $app::AppTokens.border.subtle },
+    ) {
+        row(w: 100%, distribute: .space_between, align_y: .center, gap: $app::AppTokens.space.sm) {
+            text(slide.title, font_weight: 600, selectable: false)
+            app::Badge(label: slide.tag)
+        }
+        text(slide.subtitle, color: $app::AppTokens.text.secondary, selectable: false)
+    }
+}
+
+export component Story() {
+    state loop_page: Int = 1
+    state drag_free_page: Int = 1
+    state vertical_page: Int = 1
+    state gallery_page: Int = 1
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 20dp,
+        gap: 16dp,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+            app::Card(
+                title: "Centered Loop & Peeking",
+                description: "Seamless infinite loop with align: .center, autoplay toggle, and active pill dots.",
+                show_footer: false,
+            ) {
+                app::CarouselRoot(
+                    page <=> loop_page,
+                    align: .center,
+                    loop: true,
+                    autoplay: 3500.0,
+                    stop_on_interaction: true,
+                    gap: 12dp,
+                    label: "Centered looping showcase",
+                ) {
+                    app::CarouselContent() {
+                        for slide in demo_slides key slide.id {
+                            app::CarouselItem(w: 72%, label: slide.title) {
+                                DemoCard(slide: slide)
+                            }
+                        }
+                    }
+                    row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
+                        row(gap: 8dp, align_y: .center) {
+                            app::CarouselPrevious()
+                            app::CarouselNext()
+                            app::CarouselStatus()
+                        }
+                        row(gap: 8dp, align_y: .center) {
+                            app::CarouselDots() {
+                                for slide in demo_slides key slide.id {
+                                    app::CarouselDot(label: slide.title)
+                                }
+                            }
+                            app::CarouselAutoplayToggle()
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Drag-Free Momentum Strip",
+                description: "Multi-slide view with drag_free coasting and rubber-band overscroll.",
+                show_footer: false,
+            ) {
+                app::CarouselRoot(
+                    page <=> drag_free_page,
+                    slides_per_page: 2,
+                    slides_per_move: 1,
+                    drag_free: true,
+                    contain_scroll: true,
+                    gap: 12dp,
+                    label: "Drag-free feature cards",
+                ) {
+                    app::CarouselContent() {
+                        for slide in demo_slides key slide.id {
+                            app::CarouselItem(label: slide.title) {
+                                DemoCard(slide: slide)
+                            }
+                        }
+                    }
+                    row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
+                        row(gap: 8dp, align_y: .center) {
+                            app::CarouselPrevious()
+                            app::CarouselNext()
+                        }
+                        app::CarouselStatus()
+                    }
+                }
+            }
+            app::Card(
+                title: "Vertical Carousel",
+                description: "Vertical track orientation with translated Y motion and clipping viewport.",
+                show_footer: false,
+            ) {
+                app::CarouselRoot(
+                    page <=> vertical_page,
+                    orientation: .vertical,
+                    gap: 12dp,
+                    label: "Vertical release notes",
+                ) {
+                    app::CarouselContent(h: clamp(160dp, 11rem, .unbounded)) {
+                        for slide in demo_slides key slide.id {
+                            app::CarouselItem(label: slide.title) {
+                                DemoCard(slide: slide)
+                            }
+                        }
+                    }
+                    row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
+                        row(gap: 8dp, align_y: .center) {
+                            app::CarouselPrevious()
+                            app::CarouselNext()
+                        }
+                        app::CarouselStatus()
+                    }
+                }
+            }
+            app::Card(
+                title: "Main + Synchronized Thumbnails",
+                description: "Two CarouselRoot instances synchronized natively over one shared state page.",
+                show_footer: false,
+            ) {
+                col(w: 100%, gap: 12dp) {
+                    app::CarouselRoot(page <=> gallery_page, gap: 12dp, label: "Primary preview") {
+                        app::CarouselContent() {
+                            for slide in demo_slides key slide.id {
+                                app::CarouselItem(label: slide.title) {
+                                    DemoCard(slide: slide)
+                                }
+                            }
+                        }
+                        row(w: 100%, distribute: .space_between, align_y: .center, gap: 8dp) {
+                            row(gap: 8dp, align_y: .center) {
+                                app::CarouselPrevious()
+                                app::CarouselNext()
+                            }
+                            app::CarouselStatus()
+                        }
+                    }
+                    app::CarouselRoot(
+                        page <=> gallery_page,
+                        contain_scroll: true,
+                        drag_free: true,
+                        gap: 8dp,
+                        label: "Preview thumbnails",
+                    ) {
+                        app::CarouselContent() {
+                            for slide in demo_slides key slide.id {
+                                app::CarouselThumb(label: slide.title) {
+                                    col(
+                                        w: 100%,
+                                        pad: $app::AppTokens.space.xs,
+                                        radius: $app::AppTokens.radius.sm,
+                                        bg: $app::AppTokens.surface.elevated,
+                                        align_x: .center,
+                                    ) {
+                                        text(
+                                            slide.tag,
+                                            font_size: $app::AppTokens.font.size_xs,
+                                            font_weight: 600,
+                                            selectable: false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -12,6 +12,8 @@ macro_rules! cpu_only {
 
 #[path = "fixtures/app_shell.rs"]
 mod app_shell;
+#[path = "gpu_goldens/compound_carousel.rs"]
+mod compound_carousel;
 #[path = "gpu_goldens/compound_choices.rs"]
 mod compound_choices;
 #[path = "gpu_goldens/compound_overlays.rs"]
