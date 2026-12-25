@@ -9,7 +9,7 @@ use fret_render::{
     Color, DrawCmd, DrawList, Icon, IconPath, IconStyle, Isolation, MaterialId, Rect,
 };
 
-#[path = "../../../src/paint/verify/tests/fixtures.rs"]
+#[path = "../../../src/paint/verify/unit/fixtures.rs"]
 mod fixtures;
 mod scroll_ranges;
 use fixtures::*;

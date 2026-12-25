@@ -100,7 +100,7 @@ export component Main() {{
                     key: "loop_car",
                     page <=> loop_page,
                     align: .center,
-                    loop: true,
+                    wrap: true,
                     gap: 12dp,
                     label: "Centered looping carousel",
                 ) {{
@@ -400,7 +400,7 @@ export component Main() {
                     key: "nonloop_car",
                     w: 360dp,
                     page <=> nonloop_page,
-                    loop: false,
+                    wrap: false,
                     gap: 0dp,
                     label: "Non-looping carousel",
                 ) {
@@ -454,7 +454,7 @@ export component Main() {
                     key: "seam_loop_car",
                     w: 360dp,
                     page <=> loop_page,
-                    loop: true,
+                    wrap: true,
                     gap: 0dp,
                     label: "Seamless looping carousel",
                 ) {
@@ -750,7 +750,7 @@ export component Main() {
             CarouselRoot(
                 key: "auto_car",
                 page <=> auto_page,
-                loop: true,
+                wrap: true,
                 autoplay: 120.0,
                 stop_on_last: true,
                 gap: 0dp,
@@ -1874,7 +1874,7 @@ fn compound_carousel_autoplay_pause_on_hover_and_toggle_resume() {
         .demand;
     assert!(
         matches!(timer_wake, WakeDemand::OneShotDeadline { .. }),
-        "resuming at last page with loop: true must schedule wrap deadline, got {timer_wake:?}"
+        "resuming at last page with wrap: true must schedule wrap deadline, got {timer_wake:?}"
     );
 
     for _ in 0..20 {

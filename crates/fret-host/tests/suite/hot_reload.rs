@@ -250,7 +250,6 @@ export component App() {
         fs::write(&path, b"original").unwrap();
         let (first_call, panicked) = mpsc::channel();
         let (send, wake) = mpsc::channel();
-        const ERROR_SHARING_VIOLATION: i32 = 32;
         let first = std::cell::Cell::new(true);
         let mut assets = FsAssetProvider::with_wakeup(&root, move || {
             if first.replace(false) {
@@ -263,25 +262,13 @@ export component App() {
         let revision = ready_bytes(&mut assets, "asset.fret", b"original");
 
         let write_atomic = |bytes: &[u8]| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut delay = Duration::from_millis(1);
+            let mut backoff = sharing_violation_backoff();
             loop {
                 let mut staged = tempfile::NamedTempFile::new_in(&root).unwrap();
                 staged.write_all(bytes).unwrap();
                 match staged.persist(&path) {
                     Ok(_) => break,
-                    Err(error) => {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        assert!(
-                            cfg!(windows)
-                                && error.error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
-                                && !remaining.is_zero(),
-                            "failed to atomically replace asset revision: {}",
-                            error.error
-                        );
-                        std::thread::park_timeout(delay.min(remaining));
-                        delay = (delay * 2).min(Duration::from_millis(16));
-                    }
+                    Err(error) => backoff(&error.error),
                 }
             }
         };

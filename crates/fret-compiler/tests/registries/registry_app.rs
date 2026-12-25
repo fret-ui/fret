@@ -354,7 +354,7 @@ export component RegistryApp(contrast: Bool = false) {
                     CollapsibleContent() { text("Collapsible body", selectable: true) }
                 }
                 Carousel(page <=> page, slides: [{ id: 1, label: "First slide" }, { id: 2, label: "Second slide" }], autoplay: 2.0)
-                CarouselRoot(page <=> page, loop: true, align: .center) {
+                CarouselRoot(page <=> page, wrap: true, align: .center) {
                     CarouselContent() {
                         CarouselItem(key: 1) { text("First slide", selectable: false) }
                         CarouselItem(key: 2) { text("Second slide", selectable: false) }

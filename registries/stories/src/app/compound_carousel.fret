@@ -88,7 +88,7 @@ export component Story() {
                 app::CarouselRoot(
                     page <=> loop_page,
                     align: .center,
-                    loop: true,
+                    wrap: true,
                     autoplay: 3500.0,
                     stop_on_interaction: true,
                     gap: 12dp,

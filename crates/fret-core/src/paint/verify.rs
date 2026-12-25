@@ -7,6 +7,7 @@ use crate::{NodeId, UiTree, text::TextLayoutCache};
 
 mod scroll;
 #[cfg(test)]
+#[path = "verify/unit/mod.rs"]
 mod tests;
 
 #[derive(Debug, Default)]

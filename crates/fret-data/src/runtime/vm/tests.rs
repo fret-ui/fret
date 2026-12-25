@@ -4,6 +4,7 @@ use fret_compiler::{CompileOptions, MemoryPackageFs, Severity};
 
 use super::*;
 
+#[path = "bounded_lookup_tests.rs"]
 mod bounded_lookup;
 
 const PRIVATE: &str = r#"@fret(1)
