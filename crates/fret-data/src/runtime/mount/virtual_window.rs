@@ -1,6 +1,6 @@
 //! Projects the admitted adapter coordinates onto retained layout nodes.
 
-use std::collections::{BTreeMap, hash_map::Entry};
+use std::collections::hash_map::Entry;
 
 use fret_core::{
     ClipPath, Direction, NodeId, NodeStyle, OccupantId, SeatId, UiTree,
@@ -15,9 +15,9 @@ use smallvec::SmallVec;
 use crate::{
     DataStore, UiValue, ValueKey,
     patch::{
-        AdmittedWindow, VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters,
-        VirtualAdmission, VirtualAxis, VirtualAxisSize, VirtualItemKey, VirtualKeyLease,
-        VirtualRegion, VirtualRevision, WindowBudget,
+        AdmittedWindow, DEFAULT_MEASURED_CAPACITY, MeasuredExtentIndex, VirtualAdapterError,
+        VirtualAdapterSnapshot, VirtualAdapters, VirtualAdmission, VirtualAxis, VirtualAxisSize,
+        VirtualItemKey, VirtualKeyLease, VirtualRegion, VirtualRevision, WindowBudget,
     },
 };
 
@@ -27,11 +27,13 @@ use super::{
     rom, style, tree_error, vm,
 };
 
-const MEASURED_WINDOWS: usize = 4;
 // Match the scene-origin convention of fret-base's VirtualAxis without making
 // the binary mount depend on the controller layer.
 const REBASE_THRESHOLD: f64 = 131_072.0;
 const SCENE_ORIGIN_SPAN: f64 = 4096.0;
+const FIRST_MEASURED_EPSILON: f32 = 1e-4;
+const MEASURED_EPSILON: f32 = 0.25;
+const MAX_VIRTUAL_FEEDBACK_PASSES: u8 = 2;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Occupant {
@@ -292,6 +294,143 @@ pub(super) struct AdmittedItems {
     pub(super) grid_placements: Option<Vec<Placement>>,
 }
 
+/// Reusable scratch buffers for zero-allocation virtual window admission during scroll slides.
+#[derive(Default)]
+pub(super) struct AdmitWindowScratch {
+    pub(super) admission: crate::patch::AdmissionScratch,
+    pub(super) added_rows: SmallVec<[usize; 2]>,
+    pub(super) added_columns: SmallVec<[usize; 2]>,
+}
+
+pub(super) fn admit_window_into(
+    scratch: &mut AdmitWindowScratch,
+    snapshot: &VirtualAdapterSnapshot,
+    budget: WindowBudget,
+    pins: &mut SmallVec<[EditPin; 1]>,
+    admitted: &mut std::sync::Arc<AdmittedWindow>,
+    occupants: &mut Vec<Occupant>,
+    grid_placements: &mut Option<Vec<Placement>>,
+) -> Result<(), BundleError> {
+    if std::sync::Arc::get_mut(admitted).is_none() {
+        *admitted = std::sync::Arc::new(AdmittedWindow::default());
+    }
+    let admitted_mut = std::sync::Arc::get_mut(admitted).ok_or(rom::INVALID)?;
+    snapshot
+        .admit_into(budget, &mut scratch.admission, admitted_mut)
+        .map_err(BundleError::VirtualAdapter)?;
+    let exceeds_capacity = select_occupants_into(
+        admitted_mut,
+        budget,
+        pins,
+        &mut scratch.added_rows,
+        &mut scratch.added_columns,
+        occupants,
+    )?;
+    if exceeds_capacity && budget.overscan != 0 {
+        let tight = WindowBudget {
+            overscan: 0,
+            ..budget
+        };
+        snapshot
+            .admit_into(tight, &mut scratch.admission, admitted_mut)
+            .map_err(BundleError::VirtualAdapter)?;
+        let _ = select_occupants_into(
+            admitted_mut,
+            budget,
+            pins,
+            &mut scratch.added_rows,
+            &mut scratch.added_columns,
+            occupants,
+        )?;
+    }
+    pins.retain(|pin| !pin.is_admitted(admitted_mut));
+    let maybe_grid = snapshot
+        .as_window()
+        .map(|snapshot| snapshot.grid_placement(admitted_mut, budget))
+        .transpose()
+        .map_err(BundleError::VirtualAdapter)?
+        .flatten();
+    if let Some(grid) = maybe_grid {
+        let columns = admitted_mut.columns.as_ref().map_or(0, Vec::len);
+        let placements = grid_placements.get_or_insert_with(Vec::new);
+        placements.clear();
+        for occupant in occupants.iter() {
+            let cell = admitted_mut
+                .ordinal(occupant.row, occupant.column)
+                .filter(|_| columns != 0)
+                .map(|ordinal| grid.cell(ordinal / columns, ordinal % columns));
+            placements.push(Placement {
+                origin: cell.map_or([0.0; 2], |cell| [cell.rect.x, cell.rect.y]),
+                size: cell.map_or([None; 2], |cell| {
+                    [cell.rect.width, cell.rect.height].map(|size| Some(Length::Px(size)))
+                }),
+                rtl: false,
+                bands: 0,
+                clip: Some(
+                    cell.and_then(|cell| cell.clip)
+                        .map_or_else(ClipPath::empty, rect_clip),
+                ),
+            });
+        }
+    } else {
+        *grid_placements = None;
+    }
+    Ok(())
+}
+
+fn select_occupants_into(
+    admitted: &AdmittedWindow,
+    budget: WindowBudget,
+    pins: &[EditPin],
+    added_rows: &mut SmallVec<[usize; 2]>,
+    added_columns: &mut SmallVec<[usize; 2]>,
+    occupants: &mut Vec<Occupant>,
+) -> Result<bool, BundleError> {
+    occupants.clear();
+    for index in 0..admitted.item_count() {
+        occupants.push(Occupant::at(admitted, index).ok_or(rom::INVALID)?);
+    }
+    added_rows.clear();
+    added_columns.clear();
+    for pin in pins {
+        if occupants
+            .iter()
+            .any(|occupant| occupant.key == *pin.lease.key())
+        {
+            continue;
+        }
+        let new_row = !added_rows.contains(&pin.address.row)
+            && admitted
+                .rows
+                .binary_search_by_key(&pin.address.row, |(row, _)| *row)
+                .is_err();
+        let new_column = admitted
+            .columns
+            .as_ref()
+            .zip(pin.address.column)
+            .filter(|(columns, column)| {
+                !added_columns.contains(column)
+                    && columns
+                        .binary_search_by_key(column, |(column, _)| *column)
+                        .is_err()
+            })
+            .map(|(_, column)| column);
+        if new_row {
+            added_rows.push(pin.address.row);
+        }
+        added_columns.extend(new_column);
+        occupants.push(pin.address.clone());
+    }
+    if !pins.is_empty() {
+        occupants.sort_by_key(|occupant| (occupant.row, occupant.column));
+    }
+    let exceeds_capacity = occupants.len() > budget.cells
+        || admitted.rows.len() + added_rows.len() > budget.rows
+        || admitted.columns.as_ref().map_or(0, Vec::len) + added_columns.len()
+            > budget.columns.unwrap_or(0);
+    Ok(exceeds_capacity)
+}
+
 fn select_occupants(
     admitted: &AdmittedWindow,
     budget: WindowBudget,
@@ -395,23 +534,21 @@ pub(super) struct RevealWindowId {
 pub(super) struct WindowGeometry {
     reveal_id: Option<RevealWindowId>,
     revision: Option<VirtualRevision>,
+    projected_revision: Option<VirtualRevision>,
+    order_revision: Option<u64>,
     constraints: Option<Constraints>,
     admitted_estimate: Option<[Option<f32>; 2]>,
-    measured: BTreeMap<usize, MeasuredRow>,
-    adjustments: Vec<(usize, f64)>,
+    measured: MeasuredExtentIndex,
     provider_measurements: bool,
     scroll_extent: [f32; 2],
     sample: Option<Sample>,
     anchor: Option<PendingAnchor>,
     reading: [Option<SavedReading>; 2],
     reading_scroll: Option<[f64; 2]>,
-    measurement_scratch: Vec<(usize, MeasuredRow)>,
-}
-
-#[derive(Clone)]
-struct MeasuredRow {
-    key: ValueKey,
-    size: f32,
+    measurement_scratch: Vec<(usize, ValueKey, f32)>,
+    feedback_passes_this_frame: u8,
+    feedback_frame_generation: u64,
+    geometry_version: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -445,7 +582,9 @@ pub(super) struct ScrollGeometry {
 struct PendingAnchor {
     scroll: [f64; 2],
     target: [f64; 2],
+    reading: [Option<SavedReading>; 2],
     layout: u64,
+    awaiting_limit: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -622,15 +761,118 @@ impl WindowGeometry {
             .axis_offset(axis, index, self.provider_measurements, self.estimate(axis))
             .ok_or_else(geometry_error)?;
         if axis == VirtualAxis::Row {
-            let count = self.adjustments.partition_point(|&(row, _)| row < index);
-            if count != 0 {
-                start += self.adjustments[count - 1].1;
-            }
+            start += self.measured.prefix_delta(index);
         }
         if (start as f32).is_finite() && start >= 0.0 {
             Ok(start)
         } else {
             Err(geometry_error())
+        }
+    }
+
+    pub(super) fn offset_for_inspection(
+        &self,
+        snapshot: &VirtualAdapterSnapshot,
+        axis: VirtualAxis,
+        index: usize,
+    ) -> Option<f64> {
+        self.offset(snapshot, axis, index).ok()
+    }
+
+    pub(super) fn size_for_inspection(
+        &self,
+        snapshot: &VirtualAdapterSnapshot,
+        axis: VirtualAxis,
+        index: usize,
+    ) -> Option<f32> {
+        self.size(snapshot, axis, index).ok()
+    }
+
+    pub(super) fn geometry_version(&self) -> u64 {
+        self.geometry_version
+    }
+
+    pub(super) fn is_rtl(&self) -> bool {
+        self.inline_sign() < 0.0
+    }
+
+    pub(super) fn adopt_scroll_revision(
+        &mut self,
+        revision: VirtualRevision,
+        order_revision: Option<u64>,
+    ) {
+        self.revision = Some(revision);
+        self.order_revision = order_revision;
+    }
+
+    pub(super) fn reanchor_for_band_change(
+        &mut self,
+        old: &VirtualAdapterSnapshot,
+        old_admitted: &AdmittedWindow,
+        next: &VirtualAdapterSnapshot,
+        next_admitted: &AdmittedWindow,
+        budget: WindowBudget,
+        view: ReadingView<f32, WindowScroll>,
+    ) -> Result<(), BundleError> {
+        if self.sample.is_none() && self.anchor.is_none() {
+            return Ok(());
+        }
+        let view = ReadingView {
+            scroll: view
+                .axes
+                .offset
+                .unwrap_or_else(|| view.scroll.map(f64::from)),
+            axes: view.axes.mapping,
+            layout: view.layout,
+        };
+        let old_tracks = WindowTracks {
+            snapshot: old,
+            admitted: old_admitted,
+            budget,
+        };
+        let next_tracks = WindowTracks {
+            snapshot: next,
+            admitted: next_admitted,
+            budget,
+        };
+        let reading = if let Some(anchor) = self
+            .anchor
+            .as_ref()
+            .filter(|anchor| anchor.scroll == view.scroll)
+        {
+            anchor.reading.clone()
+        } else if self.reading_scroll == Some(view.scroll) {
+            self.reading.clone()
+        } else {
+            self.sample_reading(old_tracks, view, false)?
+        };
+        self.anchor = self.resolve_reading(next_tracks, view, &reading)?;
+        Ok(())
+    }
+
+    pub(super) fn reset_feedback_budget(&mut self) {
+        self.feedback_passes_this_frame = 0;
+    }
+
+    fn sync_feedback_frame(&mut self, tree: &UiTree) {
+        let frame_gen = tree.frame_generation();
+        if !tree.is_applying_layout_feedback() && self.feedback_frame_generation != frame_gen {
+            self.feedback_frame_generation = frame_gen;
+            self.feedback_passes_this_frame = 0;
+        }
+    }
+
+    fn measurement_changed(
+        &self,
+        snapshot: &VirtualAdapterSnapshot,
+        row: usize,
+        measured_size: f32,
+    ) -> Result<bool, BundleError> {
+        if let Some(existing) = self.measured.get(row) {
+            Ok((measured_size - existing.size).abs() > MEASURED_EPSILON)
+        } else {
+            let base = self.provider_size(snapshot, VirtualAxis::Row, row)?;
+            Ok((measured_size - base).abs() > FIRST_MEASURED_EPSILON)
         }
     }
 
@@ -645,70 +887,30 @@ impl WindowGeometry {
             .ok_or_else(geometry_error)
     }
 
-    fn rebuild_adjustments(
-        &mut self,
-        snapshot: &VirtualAdapterSnapshot,
-    ) -> Result<(), BundleError> {
-        let mut sum = 0.0;
-        let mut adjustments = std::mem::take(&mut self.adjustments);
-        adjustments.clear();
-        for (&row, measured) in &self.measured {
-            sum += f64::from(measured.size)
-                - f64::from(self.provider_size(snapshot, VirtualAxis::Row, row)?);
-            adjustments.push((row, sum));
-        }
-        self.adjustments = adjustments;
-        Ok(())
-    }
-
     fn trim_measurements(
         &mut self,
         snapshot: &VirtualAdapterSnapshot,
         retained: &[VirtualRow],
         capacity: usize,
         center: f64,
-    ) -> Result<(), BundleError> {
-        let visible = snapshot.visible();
-        let evictable = |&row: &usize| {
-            !visible.contains(&row)
-                && retained
+    ) -> Result<usize, BundleError> {
+        let provider_measurements = self.provider_measurements;
+        let estimate = self.estimate(VirtualAxis::Row);
+        self.measured.evict_farthest(
+            capacity,
+            snapshot.visible(),
+            |row| {
+                retained
                     .binary_search_by_key(&row, |entry| entry.occupant.row)
-                    .is_err()
-        };
-        let excess = self.measured.len().saturating_sub(capacity);
-        if excess != 0 {
-            let candidates = self.measured.keys().copied().filter(evictable);
-            let mut front = candidates.clone().peekable();
-            let mut back = candidates.rev().peekable();
-            let distance = |row| -> Result<f64, BundleError> {
-                let start = self.offset(snapshot, VirtualAxis::Row, row)?;
-                let size = f64::from(self.size(snapshot, VirtualAxis::Row, row)?);
-                Ok((start + size * 0.5 - center).abs())
-            };
-            let mut left = None;
-            let mut right = None;
-            // Compare the two tails using the same prefix sums throughout this
-            // eviction pass. The extremes suffice because row centers are ordered.
-            for _ in 0..excess {
-                let (Some(&first), Some(&last)) = (front.peek(), back.peek()) else {
-                    break;
-                };
-                if first > last {
-                    break;
-                }
-                if distance(first)? >= distance(last)? {
-                    left = front.next();
-                } else {
-                    right = back.next();
-                }
-            }
-            self.measured.retain(|&row, _| {
-                !evictable(&row)
-                    || (left.is_none_or(|left| row > left) && right.is_none_or(|right| row < right))
-            });
-            self.rebuild_adjustments(snapshot)?;
-        }
-        Ok(())
+                    .is_ok()
+            },
+            |row| {
+                snapshot
+                    .axis_offset(VirtualAxis::Row, row, provider_measurements, estimate)
+                    .ok_or_else(geometry_error)
+            },
+            center,
+        )
     }
 
     fn size(
@@ -718,7 +920,7 @@ impl WindowGeometry {
         index: usize,
     ) -> Result<f32, BundleError> {
         if axis == VirtualAxis::Row
-            && let Some(measured) = self.measured.get(&index)
+            && let Some(measured) = self.measured.get(index)
         {
             return Ok(measured.size);
         }
@@ -726,13 +928,81 @@ impl WindowGeometry {
     }
 
     fn intrinsic(&self, snapshot: &VirtualAdapterSnapshot, row: usize) -> bool {
-        snapshot
-            .as_window()
-            .and_then(|window| window.axis(VirtualAxis::Row))
-            .is_some_and(|axis| {
-                matches!(&axis.sizes, VirtualAxisSize::Estimated { measured, .. }
-                if !self.provider_measurements || !measured.contains_key(&row))
-            })
+        row_is_intrinsic(snapshot, self.provider_measurements, row)
+    }
+
+    pub(super) fn has_pending_measurement_feedback(
+        &self,
+        tree: &UiTree,
+        parent: NodeId,
+        window: &VirtualWindow,
+        nodes: &[Retained],
+        snapshot: &VirtualAdapterSnapshot,
+    ) -> bool {
+        let passes = if !tree.is_applying_layout_feedback()
+            && self.feedback_frame_generation != tree.frame_generation()
+        {
+            0
+        } else {
+            self.feedback_passes_this_frame
+        };
+        if passes >= MAX_VIRTUAL_FEEDBACK_PASSES {
+            return false;
+        }
+        let layout = tree.surface_geometry_revision(parent);
+        if let Some(pending) = &self.anchor
+            && (!pending.awaiting_limit || pending.layout != layout)
+            && tree.local_bounds(parent).is_some()
+        {
+            return true;
+        }
+        let Some(prior) = self.sample else {
+            return false;
+        };
+        if prior.layout == layout {
+            return false;
+        }
+        let size = viewport_size(tree, parent);
+        let axes = window.scroll_axes(nodes, tree).mapping;
+        if prior.size == [0.0; 2] && size != [0.0; 2] && window.extents.iter().any(Option::is_some)
+        {
+            return true;
+        }
+        if let Some(constraints) = &self.constraints {
+            let cross = if axes[0] == Some(VirtualAxis::Row) {
+                size[1]
+            } else {
+                size[0]
+            };
+            if constraints.cross > 0.0 && (constraints.cross - cross).abs() > MEASURED_EPSILON {
+                return true;
+            }
+        }
+        let Some(component) = axes.iter().position(|axis| *axis == Some(VirtualAxis::Row)) else {
+            return false;
+        };
+        for row in &window.rows {
+            if !row.public_geometry || !self.intrinsic(snapshot, row.occupant.row) {
+                continue;
+            }
+            let measured = nodes[row.nodes.clone()]
+                .iter()
+                .filter(|node| node.parent == window.parent && !node.secret)
+                .filter_map(|node| tree.local_bounds(node.node))
+                .map(|bounds| [bounds.width, bounds.height][component])
+                .filter(|size| size.is_finite() && *size > 0.0)
+                .fold(0.0, f32::max);
+            if measured <= 0.0 {
+                continue;
+            }
+            if self
+                .measurement_changed(snapshot, row.occupant.row, measured)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn restore_from(
@@ -755,23 +1025,51 @@ impl WindowGeometry {
         self.constraints.clone_from(&geometry.constraints);
         let revision = super::adapter_revision(next.snapshot);
         self.revision = Some(revision);
-        if super::adapter_revision(old) == revision {
+        self.order_revision = next.snapshot.order_revision();
+        let same_order = old.order_revision().is_some()
+            && old.order_revision() == next.snapshot.order_revision();
+        if super::adapter_revision(old) == revision
+            || old.same_order_and_provider_sizes(next.snapshot)
+        {
             self.provider_measurements = geometry.provider_measurements;
-            self.measured.clone_from(&geometry.measured);
-            self.adjustments.clone_from(&geometry.adjustments);
+            self.measured.clone_from_index(&geometry.measured);
+            self.sample = geometry.sample;
+        } else if same_order {
+            self.provider_measurements = true;
+            let provider_measurements = self.provider_measurements;
+            self.measured.clone_from_index(&geometry.measured);
+            self.measured
+                .retain(|entry| row_is_intrinsic(next.snapshot, provider_measurements, entry.row));
+            let estimate = self.estimate(VirtualAxis::Row);
+            self.measured.recalc_deltas(|row| {
+                next.snapshot
+                    .axis_size(VirtualAxis::Row, row, provider_measurements, estimate)
+                    .ok_or_else(geometry_error)
+            })?;
+            self.sample = geometry.sample;
         } else {
             self.provider_measurements = true;
             if let Some(window) = next.snapshot.as_window() {
-                for measured in geometry.measured.values() {
+                for entry in geometry.measured.iter() {
                     let row = window
-                        .index_of(VirtualAxis::Row, &measured.key)
+                        .index_of(VirtualAxis::Row, &entry.key)
                         .map_err(BundleError::VirtualAdapter)?;
                     if let Some(row) = row.filter(|&row| self.intrinsic(next.snapshot, row)) {
-                        self.measured.insert(row, measured.clone());
+                        let base = self.provider_size(next.snapshot, VirtualAxis::Row, row)?;
+                        self.measured
+                            .upsert(row, entry.key.clone(), entry.size, base);
                     }
                 }
-                self.rebuild_adjustments(next.snapshot)?;
+            } else if next.snapshot.is_eager_estimated() {
+                for entry in geometry.measured.iter() {
+                    if let Some(row) = next.snapshot.lookup(&entry.key) {
+                        let base = self.provider_size(next.snapshot, VirtualAxis::Row, row)?;
+                        self.measured
+                            .upsert(row, entry.key.clone(), entry.size, base);
+                    }
+                }
             }
+            self.sample = geometry.sample;
         }
         let view = ReadingView {
             scroll: view
@@ -782,7 +1080,13 @@ impl WindowGeometry {
             layout: view.layout,
         };
         let fallback;
-        let reading = if geometry.reading_scroll == Some(view.scroll) {
+        let reading = if let Some(anchor) = geometry
+            .anchor
+            .as_ref()
+            .filter(|anchor| anchor.scroll == view.scroll)
+        {
+            &anchor.reading
+        } else if geometry.reading_scroll == Some(view.scroll) {
             &geometry.reading
         } else {
             // Input can scroll between the last flush and adapter publication. In that
@@ -827,16 +1131,26 @@ impl WindowGeometry {
             }
             let past_band = scroll + tracks.band_extent(self, axis)?;
             let count = axis_count(tracks.snapshot, axis);
-            let mut first = 0;
-            let mut end = count;
-            while first < end {
-                let mid = first + (end - first) / 2;
-                if self.offset(tracks.snapshot, axis, mid + 1)? <= past_band {
-                    first = mid + 1;
-                } else {
-                    end = mid;
+            let mut first = if axis == VirtualAxis::Row
+                && let Some(base) = tracks.snapshot.uniform_base_extent(
+                    axis,
+                    self.provider_measurements,
+                    self.estimate(axis),
+                ) {
+                self.measured.index_at_offset(base, past_band, count).0
+            } else {
+                let mut low = 0;
+                let mut high = count;
+                while low < high {
+                    let mid = low + (high - low) / 2;
+                    if self.offset(tracks.snapshot, axis, mid + 1)? <= past_band {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
                 }
-            }
+                low
+            };
             while first < count && tracks.is_in_band(axis, first) {
                 first += 1;
             }
@@ -905,10 +1219,12 @@ impl WindowGeometry {
                 }
             }
         }
-        Ok((target != view.scroll).then_some(PendingAnchor {
+        Ok((target != view.scroll).then(|| PendingAnchor {
             scroll: view.scroll,
             target,
+            reading: reading.clone(),
             layout: view.layout,
+            awaiting_limit: false,
         }))
     }
 }
@@ -920,6 +1236,7 @@ pub(super) struct ReadingView<Coordinate = f64, Axes = [Option<VirtualAxis>; 2]>
     pub(super) layout: u64,
 }
 
+#[derive(Clone)]
 struct SavedReading {
     keys: [Option<ValueKey>; 3],
     within: f64,
@@ -929,6 +1246,12 @@ struct SavedReading {
 pub(super) struct WindowScroll {
     mapping: [Option<VirtualAxis>; 2],
     offset: Option<[f64; 2]>,
+}
+
+impl WindowScroll {
+    pub(super) fn mapping_axes(self) -> [Option<VirtualAxis>; 2] {
+        self.mapping
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -990,6 +1313,27 @@ impl<'a> WindowTracks<'a> {
             Err(error) => Err(BundleError::VirtualAdapter(error)),
         }
     }
+}
+
+fn row_is_intrinsic(
+    snapshot: &VirtualAdapterSnapshot,
+    provider_measurements: bool,
+    row: usize,
+) -> bool {
+    if snapshot.is_eager_estimated() {
+        return true;
+    }
+    snapshot
+        .as_window()
+        .and_then(|window| {
+            let live_remeasure = window.live_remeasure();
+            let axis = window.axis(VirtualAxis::Row)?;
+            Some((live_remeasure, axis))
+        })
+        .is_some_and(|(live_remeasure, axis)| {
+            matches!(&axis.sizes, VirtualAxisSize::Estimated { measured, .. }
+            if live_remeasure || !provider_measurements || !measured.contains_key(&row))
+        })
 }
 
 fn geometry_error() -> BundleError {
@@ -1214,6 +1558,53 @@ impl MountedBundle {
         Ok(())
     }
 
+    pub(crate) fn reset_virtual_feedback_budget(&mut self) {
+        for windows in self.virtual_windows.values_mut() {
+            for window in windows {
+                window.geometry.reset_feedback_budget();
+            }
+        }
+    }
+
+    pub(super) fn has_pending_virtual_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
+        if self.root == NodeId::default()
+            || self.tree != tree.id()
+            || self.virtual_windows.is_empty()
+        {
+            return false;
+        }
+        for (adapter, windows) in &self.virtual_windows {
+            let Some(snapshot) = self.virtual_adapters.get(adapter) else {
+                continue;
+            };
+            for window in windows {
+                let Some(parent_index) = window.parent else {
+                    continue;
+                };
+                let parent = self.nodes[parent_index].node;
+                if tree.kind(parent).is_none() {
+                    continue;
+                }
+                if tree.interaction_root(parent) != surface
+                    && !std::iter::successors(Some(parent), |&node| tree.parent(node))
+                        .any(|node| node == surface)
+                {
+                    continue;
+                }
+                if window.geometry.has_pending_measurement_feedback(
+                    tree,
+                    parent,
+                    window,
+                    &self.nodes,
+                    snapshot,
+                ) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn refresh_virtual_geometry(
         &mut self,
         tree: &mut UiTree,
@@ -1317,6 +1708,7 @@ impl MountedBundle {
                     layout: sample.layout,
                 };
                 let geometry = &mut window.geometry;
+                geometry.sync_feedback_frame(tree);
                 let environment = self.environment;
                 let cross = if axes[0] == Some(VirtualAxis::Row) {
                     size[1]
@@ -1346,14 +1738,45 @@ impl MountedBundle {
                     direction: style::layout_direction(tree, parent),
                 };
                 let revision = super::adapter_revision(snapshot);
+                let revision_changed = geometry.projected_revision != Some(revision);
                 if geometry.revision != Some(revision) {
                     if let Some(reveal) = self.tables.scroll_reveals.get_mut(&parent) {
                         reveal.adapter_changed();
                     }
+                    let preserve_measured = geometry.revision.is_some_and(|prior| {
+                        prior.generation == revision.generation
+                            && geometry.order_revision.is_some()
+                            && geometry.order_revision == snapshot.order_revision()
+                    });
                     geometry.revision = Some(revision);
-                    geometry.provider_measurements = true;
-                    geometry.measured.clear();
-                    geometry.adjustments.clear();
+                    geometry.order_revision = snapshot.order_revision();
+                    if !preserve_measured {
+                        geometry.provider_measurements = true;
+                        geometry.measured.clear();
+                    }
+                }
+                let anchor_matches_scroll = |pending: &PendingAnchor| -> bool {
+                    if viewport.local_bounds(viewport_node).is_none() {
+                        pending.scroll == sample.scroll
+                    } else {
+                        let limits = viewport.scroll_limit(viewport_node).map(f64::from);
+                        let clamped = std::array::from_fn(|i| {
+                            pending.scroll[i].clamp(limits[i].min(0.0), limits[i].max(0.0))
+                        });
+                        sample.scroll == clamped
+                    }
+                };
+                let mut pending_reading: Option<[Option<SavedReading>; 2]> = None;
+                let mut needs_anchor_resolve = false;
+                let mut preserve_awaiting_limit = false;
+                if let Some(pending) = &geometry.anchor {
+                    if anchor_matches_scroll(pending) {
+                        pending_reading = Some(pending.reading.clone());
+                        preserve_awaiting_limit =
+                            pending.awaiting_limit && pending.layout == sample.layout;
+                    } else {
+                        geometry.anchor = None;
+                    }
                 }
                 let constraints_changed = geometry.constraints.as_ref() != Some(&constraints);
                 if constraints_changed
@@ -1362,133 +1785,208 @@ impl MountedBundle {
                         .as_ref()
                         .is_some_and(|constraints| constraints.cross > 0.0)
                 {
-                    let next = WindowGeometry {
-                        constraints: Some(constraints.clone()),
-                        provider_measurements: false,
-                        ..Default::default()
-                    };
-                    let reading = geometry.sample_reading(tracks, view, true)?;
-                    geometry.anchor = next.resolve_reading(tracks, view, &reading)?;
+                    if pending_reading.is_none() {
+                        pending_reading = Some(geometry.sample_reading(tracks, view, true)?);
+                    }
                     geometry.provider_measurements = false;
                     geometry.measured.clear();
-                    geometry.adjustments.clear();
+                    needs_anchor_resolve = true;
+                    preserve_awaiting_limit = false;
                 }
                 geometry.constraints = Some(constraints);
                 // A retained viewport applies scroll compensation after the next
                 // live layout. Sampling its geometry here leaves its scroll state intact.
-                if self
+                let reveal_owns_scroll = self
                     .tables
                     .scroll_reveals
                     .get(&parent)
-                    .is_some_and(|reveal| reveal.owns_scroll(viewport))
-                {
+                    .is_some_and(|reveal| reveal.owns_scroll(viewport));
+                if reveal_owns_scroll {
                     geometry.anchor = None;
+                    pending_reading = None;
+                    needs_anchor_resolve = false;
                 }
-                if retained.is_none()
-                    && let Some(pending) = &geometry.anchor
-                    && pending.layout != sample.layout
+                let sample_changed = constraints_changed || geometry.sample != Some(sample);
+                let mut mutated_geometry = false;
+                if (sample_changed || revision_changed)
+                    && let Some(component) =
+                        axes.iter().position(|axis| *axis == Some(VirtualAxis::Row))
                 {
-                    let limits = tree.scroll_limit(parent).map(f64::from);
-                    let clamped = std::array::from_fn(|i| {
-                        pending.scroll[i].clamp(limits[i].min(0.0), limits[i].max(0.0))
-                    });
-                    if sample.scroll == clamped {
-                        let _ = tree.compensate_prepend_f64(
-                            parent,
-                            std::array::from_fn(|i| pending.target[i] - clamped[i]),
-                        );
-                        sample.scroll = tree.scroll_offset_f64(parent);
-                        view.scroll = sample.scroll;
+                    let mut measured = std::mem::take(&mut geometry.measurement_scratch);
+                    measured.clear();
+                    let layout_changed = geometry
+                        .sample
+                        .is_some_and(|prior| prior.layout != sample.layout);
+                    let rows = if layout_changed {
+                        &window.rows[..]
+                    } else {
+                        &[]
+                    };
+                    for row in rows {
+                        if row.public_geometry && geometry.intrinsic(snapshot, row.occupant.row) {
+                            let size = self.nodes[row.nodes.clone()]
+                                .iter()
+                                .filter(|node| node.parent == window.parent && !node.secret)
+                                .filter_map(|node| tree.local_bounds(node.node))
+                                .map(|bounds| [bounds.width, bounds.height][component])
+                                .filter(|size| size.is_finite() && *size > 0.0)
+                                .fold(0.0, f32::max);
+                            if size > 0.0 {
+                                if let Some((_, _, prior)) = measured
+                                    .last_mut()
+                                    .filter(|(index, _, _)| *index == row.occupant.row)
+                                {
+                                    *prior = prior.max(size);
+                                } else {
+                                    let key = match &row.occupant.key {
+                                        VirtualItemKey::Row(key)
+                                        | VirtualItemKey::Cell { row: key, .. } => key,
+                                    };
+                                    measured.push((row.occupant.row, key.clone(), size));
+                                }
+                            }
+                        }
                     }
-                    geometry.anchor = None;
+                    let mut changed = false;
+                    for &(row, _, new_size) in &measured {
+                        if geometry.measurement_changed(snapshot, row, new_size)? {
+                            changed = true;
+                            break;
+                        }
+                    }
+                    let capacity = self
+                        .virtual_measured_capacity
+                        .unwrap_or(DEFAULT_MEASURED_CAPACITY);
+                    if changed || geometry.measured.len() > capacity {
+                        if pending_reading.is_none() && !reveal_owns_scroll {
+                            pending_reading = Some(geometry.sample_reading(tracks, view, true)?);
+                        }
+                        if changed {
+                            for (row, key, new_size) in measured.drain(..) {
+                                if geometry.measurement_changed(snapshot, row, new_size)? {
+                                    let base =
+                                        geometry.provider_size(snapshot, VirtualAxis::Row, row)?;
+                                    geometry.measured.upsert(row, key, new_size, base);
+                                }
+                            }
+                            mutated_geometry = true;
+                        }
+                        let sign = if component == 0 {
+                            geometry.inline_sign()
+                        } else {
+                            1.0
+                        };
+                        let center =
+                            sample.scroll[component] * sign + f64::from(size[component]) * 0.5;
+                        let evicted =
+                            geometry.trim_measurements(snapshot, &window.rows, capacity, center)?;
+                        if evicted > 0 {
+                            mutated_geometry = true;
+                        }
+                        if changed || evicted > 0 {
+                            needs_anchor_resolve = true;
+                            preserve_awaiting_limit = false;
+                        }
+                    }
+                    geometry.measurement_scratch = measured;
+                }
+                if needs_anchor_resolve
+                    && !reveal_owns_scroll
+                    && let Some(reading) = pending_reading.as_ref()
+                {
+                    geometry.anchor = geometry.resolve_reading(tracks, view, reading)?;
+                    if preserve_awaiting_limit && let Some(anchor) = &mut geometry.anchor {
+                        anchor.awaiting_limit = true;
+                    }
+                }
+                let prospective_extent: [f32; 2] = if geometry.anchor.is_some() {
+                    let [w, h] = axes.map(|axis| {
+                        axis.map_or(Ok(0.0), |axis| {
+                            geometry
+                                .offset(snapshot, axis, axis_count(snapshot, axis))
+                                .map(|extent| extent as f32)
+                        })
+                    });
+                    [w?, h?]
+                } else {
+                    geometry.scroll_extent
+                };
+                if retained.is_none()
+                    && let Some(pending) = geometry.anchor.take()
+                {
+                    if tree.local_bounds(parent).is_none() {
+                        geometry.anchor = Some(pending);
+                    } else {
+                        let limits = tree.scroll_limit(parent).map(f64::from);
+                        let clamped = std::array::from_fn(|i| {
+                            pending.scroll[i].clamp(limits[i].min(0.0), limits[i].max(0.0))
+                        });
+                        if sample.scroll == clamped {
+                            if pending.awaiting_limit && pending.layout == sample.layout {
+                                geometry.anchor = Some(pending);
+                            } else {
+                                let delta = std::array::from_fn(|i| pending.target[i] - clamped[i]);
+                                let inline_sign = geometry.inline_sign();
+                                let exceeds_limit = (0..2).any(|i| {
+                                    if axes[i].is_none()
+                                        || delta[i].abs() <= 1e-4
+                                        || tree.has_non_wheel_scroll_lease(parent, i)
+                                    {
+                                        return false;
+                                    }
+                                    let lo = limits[i].min(0.0);
+                                    let hi = limits[i].max(0.0);
+                                    let target_clamped = pending.target[i].clamp(lo, hi);
+                                    if (target_clamped - pending.target[i]).abs() <= 1e-4 {
+                                        return false;
+                                    }
+                                    let next_limit = (f64::from(prospective_extent[i])
+                                        - f64::from(sample.size[i]))
+                                    .max(0.0);
+                                    let next_signed = if i == 0 && inline_sign < 0.0 {
+                                        -next_limit
+                                    } else {
+                                        next_limit
+                                    };
+                                    let next_lo = next_signed.min(0.0);
+                                    let next_hi = next_signed.max(0.0);
+                                    (pending.target[i].clamp(next_lo, next_hi) - target_clamped)
+                                        .abs()
+                                        > 1e-4
+                                });
+                                let _ = tree.compensate_prepend_f64(parent, delta);
+                                sample.scroll = tree.scroll_offset_f64(parent);
+                                view.scroll = sample.scroll;
+                                mutated_geometry = true;
+                                if exceeds_limit
+                                    && (0..2).any(|i| {
+                                        axes[i].is_some()
+                                            && !tree.has_non_wheel_scroll_lease(parent, i)
+                                            && (sample.scroll[i] - pending.target[i]).abs() > 1e-4
+                                    })
+                                {
+                                    geometry.anchor = Some(PendingAnchor {
+                                        scroll: sample.scroll,
+                                        target: pending.target,
+                                        reading: pending.reading,
+                                        layout: sample.layout,
+                                        awaiting_limit: true,
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
                 let origin = sample.rebase();
                 if origin != [0.0; 2] && window.owns_viewport_children(&self.nodes, tree, parent) {
                     sample.origin = origin;
                 }
                 let geometry = &mut window.geometry;
-                if constraints_changed || geometry.sample != Some(sample) {
-                    if let Some(component) =
-                        axes.iter().position(|axis| *axis == Some(VirtualAxis::Row))
-                    {
-                        let mut measured = std::mem::take(&mut geometry.measurement_scratch);
-                        measured.clear();
-                        let layout_changed = geometry
-                            .sample
-                            .is_some_and(|prior| prior.layout != sample.layout);
-                        let rows = if layout_changed {
-                            &window.rows[..]
-                        } else {
-                            &[]
-                        };
-                        for row in rows {
-                            if row.public_geometry && geometry.intrinsic(snapshot, row.occupant.row)
-                            {
-                                let size = self.nodes[row.nodes.clone()]
-                                    .iter()
-                                    .filter(|node| node.parent == window.parent && !node.secret)
-                                    .filter_map(|node| tree.local_bounds(node.node))
-                                    .map(|bounds| [bounds.width, bounds.height][component])
-                                    .filter(|size| size.is_finite() && *size > 0.0)
-                                    .fold(0.0, f32::max);
-                                if size > 0.0 {
-                                    if let Some((_, prior)) = measured
-                                        .last_mut()
-                                        .filter(|(index, _)| *index == row.occupant.row)
-                                    {
-                                        prior.size = prior.size.max(size);
-                                    } else {
-                                        let key = match &row.occupant.key {
-                                            VirtualItemKey::Row(key)
-                                            | VirtualItemKey::Cell { row: key, .. } => key,
-                                        };
-                                        measured.push((
-                                            row.occupant.row,
-                                            MeasuredRow {
-                                                key: key.clone(),
-                                                size,
-                                            },
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        let changed = measured.iter().any(|(row, new)| {
-                            geometry
-                                .measured
-                                .get(row)
-                                .is_none_or(|old| old.size != new.size)
-                        });
-                        let capacity = window
-                            .budget
-                            .rows
-                            .saturating_mul(MEASURED_WINDOWS)
-                            .max(window.budget.rows.saturating_add(window.edit_pins.len()));
-                        if changed || geometry.measured.len() > capacity {
-                            let reading = if geometry.anchor.is_none() {
-                                Some(geometry.sample_reading(tracks, view, true)?)
-                            } else {
-                                None
-                            };
-                            if changed {
-                                geometry.measured.extend(measured.drain(..));
-                                geometry.rebuild_adjustments(snapshot)?;
-                            }
-                            let sign = if component == 0 {
-                                geometry.inline_sign()
-                            } else {
-                                1.0
-                            };
-                            let center =
-                                sample.scroll[component] * sign + f64::from(size[component]) * 0.5;
-                            geometry.trim_measurements(snapshot, &window.rows, capacity, center)?;
-                            if let Some(reading) = reading {
-                                geometry.anchor =
-                                    geometry.resolve_reading(tracks, view, &reading)?;
-                            }
-                        }
-                        geometry.measurement_scratch = measured;
-                    }
+                if revision_changed
+                    || sample_changed
+                    || mutated_geometry
+                    || geometry.sample != Some(sample)
+                {
                     geometry.reading = geometry.sample_reading(tracks, view, true)?;
                     geometry.reading_scroll = Some(view.scroll);
                     if axes != [None; 2]
@@ -1514,6 +2012,13 @@ impl MountedBundle {
                         }
                     })?;
                     window.geometry.sample = Some(sample);
+                    window.geometry.projected_revision = Some(revision);
+                    window.geometry.geometry_version =
+                        window.geometry.geometry_version.wrapping_add(1);
+                    if mutated_geometry {
+                        window.geometry.feedback_passes_this_frame =
+                            window.geometry.feedback_passes_this_frame.saturating_add(1);
+                    }
                 }
                 if let Some(scroll) = self.tables.virtual_scrolls.get_mut(&parent) {
                     if sample.origin != [0.0; 2] {

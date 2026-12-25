@@ -702,8 +702,12 @@ impl<'a> UiSurfaceRuntime<'a> {
         if let Some((_, controls)) = additional {
             self.additional_layout = true;
             controls.sync_control_geometry(self.frame.tree, Some(self.frame.text));
-            self.feedback_pending |=
-                sync_resident_rows(controls, &mut self.frame, allow_publication)?;
+            self.feedback_pending |= sync_resident_rows(
+                controls,
+                &mut self.frame,
+                allow_publication,
+                !self.feedback_pending,
+            )?;
         }
         Ok(())
     }
@@ -844,7 +848,9 @@ fn solve_surface_layout<T, E: From<BlueprintError>>(
         &mut context,
         |(controls, context, ..), input, tree, text| {
             layout(context, input, tree, text);
+            controls.defer_collection_reveals = true;
             controls.sync_control_geometry(tree, Some(text));
+            controls.defer_collection_reveals = false;
         },
         |(controls, context, additional_layout, scroll_revision), frame, allow_publication| {
             let mut runtime = UiSurfaceRuntime::new(frame.reborrow(), controls);
@@ -854,8 +860,17 @@ fn solve_surface_layout<T, E: From<BlueprintError>>(
             };
             feedback(context, &mut runtime)?;
             *additional_layout |= runtime.additional_layout;
-            let rows = sync_resident_rows(runtime.controls, &mut runtime.frame, allow_publication)?;
+            // Record scroll_revision BEFORE sync_resident_rows so reveal-induced scrolls
+            // trigger the final PostLayout scroll-progress publication.
             *scroll_revision = runtime.frame.tree.scroll_revision();
+            let mounts_settled = !runtime.feedback_pending
+                && !input.needs_layout(runtime.frame.tree, runtime.frame.text);
+            let rows = sync_resident_rows(
+                runtime.controls,
+                &mut runtime.frame,
+                allow_publication,
+                mounts_settled,
+            )?;
             Ok::<_, E>(
                 runtime.feedback_pending
                     || rows
@@ -878,11 +893,16 @@ fn sync_resident_rows(
     controls: &mut BaseRuntime,
     frame: &mut SurfaceFrame<'_>,
     allow_publication: bool,
+    mounts_settled: bool,
 ) -> Result<bool, BlueprintError> {
     if allow_publication {
-        controls.sync_tree_view_layout(frame.tree, frame.store)
+        let trees = controls.sync_tree_view_layout(frame.tree, frame.store)?;
+        let settled = mounts_settled && !trees && !controls.tree_view_layout_changed(frame.tree);
+        let reveals = controls.sync_collection_reveals_on_layout(frame.tree, settled);
+        Ok(trees || reveals)
     } else {
-        Ok(controls.tree_view_layout_changed(frame.tree))
+        Ok(controls.tree_view_layout_changed(frame.tree)
+            || controls.has_pending_collection_reveal(frame.tree))
     }
 }
 

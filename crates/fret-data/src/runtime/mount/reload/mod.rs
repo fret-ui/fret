@@ -31,7 +31,7 @@ pub(super) use prior::{
     PriorIndices, PriorOwnershipSnapshot, PriorState, loop_identity, prior_diagnostic_path,
 };
 pub(super) use scoped::ScopeScratch;
-pub(crate) use window::PreparedVirtualUpdate;
+pub(crate) use window::{PreparedVirtualUpdate, VirtualUpdateScratch};
 
 use super::virtual_window::{ReadingView, WindowGeometry, WindowTracks};
 use plan::ReloadPlan;
@@ -218,7 +218,7 @@ impl ThemeTopology {
 pub(crate) enum PreparedBundleUpdate {
     Structure(Box<PreparedReload>),
     Presentation(super::presentation_reload::PresentationReload),
-    Window(Box<PreparedVirtualUpdate>),
+    Window(PreparedVirtualUpdate),
     Themes(ThemeUpdate),
 }
 
@@ -419,17 +419,13 @@ impl MountedBundle {
             && let Some(adapters) = adapters
             && !self.needs_projection_admission(tree, store, environment, reconcile)
             && !self.needs_portal_admission(tree, store, environment, reconcile)
-            && let Some((id, plan)) =
-                self.plan_virtual_update(tree, store, adapters, environment)?
+            && let Some(id) = self.plan_virtual_update(tree, store, adapters, environment)?
         {
             self.admit_live_choreography(tree, store, environment)?;
-            return Ok(Some(PreparedBundleUpdate::Window(Box::new(
-                PreparedVirtualUpdate {
-                    adapters: adapters.clone(),
-                    id,
-                    plan,
-                },
-            ))));
+            return Ok(Some(PreparedBundleUpdate::Window(PreparedVirtualUpdate {
+                id,
+                use_staged_adapters: false,
+            })));
         }
         self.prepare_structure(tree, store, adapters, environment, reconcile)
             .map(|plan| plan.map(PreparedBundleUpdate::Structure))
@@ -618,6 +614,7 @@ impl MountedBundle {
                 .input_seats
                 .map_or(self.presentation_seat, |input| input.presentation.0),
             virtual_adapters: Some(adapters),
+            virtual_measured_capacity: self.virtual_measured_capacity,
             textures: &self
                 .textures
                 .iter()

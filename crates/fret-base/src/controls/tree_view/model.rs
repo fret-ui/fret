@@ -444,18 +444,18 @@ impl<'model> NavDelegate<RowKey> for TreeNavigation<'model> {
     }
 }
 
-pub(super) enum TreeAxis {
-    Uniform(VirtualAxis),
-    Measured(Arc<VirtualAxis>),
+pub(super) enum TreeAxis<'a> {
+    Borrowed(&'a VirtualAxis),
+    Owned(VirtualAxis),
 }
 
-impl Deref for TreeAxis {
+impl Deref for TreeAxis<'_> {
     type Target = VirtualAxis;
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Uniform(axis) => axis,
-            Self::Measured(axis) => axis,
+            Self::Borrowed(axis) => axis,
+            Self::Owned(axis) => axis,
         }
     }
 }
@@ -615,15 +615,62 @@ impl TreeView {
         Some(guides)
     }
 
-    pub(super) fn axis(&self) -> Result<TreeAxis, TreeViewError> {
-        if self.row_heights.is_empty() {
-            return self.axis_for(&self.model).map(TreeAxis::Uniform);
+    pub(super) fn axis(&self) -> Result<TreeAxis<'_>, TreeViewError> {
+        if let Some(axis) = &self.axis_cache
+            && axis.band_count() == self.model.visible.len()
+        {
+            return Ok(TreeAxis::Borrowed(axis));
         }
-        self.variable_axis
-            .get_or_init(|| self.axis_for(&self.model).ok().map(Arc::new))
-            .clone()
-            .map(TreeAxis::Measured)
-            .ok_or(TreeViewError::InvalidGeometry)
+        self.axis_for(&self.model).map(TreeAxis::Owned)
+    }
+
+    pub(super) fn ensure_axis_cache(&mut self) -> Result<&mut VirtualAxis, TreeViewError> {
+        let stale = self
+            .axis_cache
+            .as_ref()
+            .is_none_or(|axis| axis.band_count() != self.model.visible.len());
+        if stale {
+            self.axis_cache = Some(self.axis_for(&self.model)?);
+        }
+        Ok(self.axis_cache.as_mut().expect("populated tree axis cache"))
+    }
+
+    pub(super) fn effective_row_height(&self, key: &RowKey) -> f32 {
+        if let Some(&manual) = self.row_heights.get(key) {
+            return manual;
+        }
+        if self.variable_row_height
+            && let Some(&measured) = self.auto_row_heights.get(key)
+        {
+            return measured;
+        }
+        self.row_height
+    }
+
+    pub(super) fn resize_cached_row_height(
+        &mut self,
+        key: &RowKey,
+        height: f32,
+        previous_height: f32,
+    ) -> Result<bool, TreeViewError> {
+        let Some(visible) = self.model.get(key).and_then(|entry| entry.visible) else {
+            return Ok(false);
+        };
+        if let Some(axis) = &mut self.axis_cache
+            && axis.band_count() == self.model.visible.len()
+        {
+            let _ = axis
+                .resize(visible.index, f64::from(height))
+                .ok_or(TreeViewError::InvalidGeometry)?;
+            if !axis.total_size().is_finite() || axis.total_size() > f64::from(f32::MAX) {
+                let _ = axis.resize(visible.index, f64::from(previous_height));
+                return Err(TreeViewError::InvalidGeometry);
+            }
+            return Ok(true);
+        }
+        let axis = self.axis_for(&self.model)?;
+        self.axis_cache = Some(axis);
+        Ok(true)
     }
 
     fn axis_for(&self, model: &Model) -> Result<VirtualAxis, TreeViewError> {
@@ -641,6 +688,19 @@ impl TreeView {
             SizeModel::Uniform(f64::from(row_height)),
         )
         .ok_or(TreeViewError::InvalidGeometry)?;
+        if self.variable_row_height {
+            for (key, &height) in &self.auto_row_heights {
+                if !self.row_heights.contains_key(key)
+                    && let Some(visible) = model
+                        .indices
+                        .get(key)
+                        .and_then(|&index| model.entries[index].visible)
+                {
+                    axis.resize(visible.index, f64::from(height))
+                        .ok_or(TreeViewError::InvalidGeometry)?;
+                }
+            }
+        }
         for (key, &height) in &self.row_heights {
             if let Some(visible) = model
                 .indices
@@ -651,7 +711,7 @@ impl TreeView {
                     .ok_or(TreeViewError::InvalidGeometry)?;
             }
         }
-        (axis.total_size() <= f64::from(f32::MAX))
+        (axis.total_size().is_finite() && axis.total_size() <= f64::from(f32::MAX))
             .then_some(axis)
             .ok_or(TreeViewError::InvalidGeometry)
     }
@@ -660,6 +720,15 @@ impl TreeView {
         self.row_revision = self.row_revision.wrapping_add(1);
         if let Some(rows) = &mut self.rows {
             rows.dirty = true;
+            rows.geometry_dirty = true;
+            rows.variable_feedback_passes = 0;
+        }
+    }
+
+    pub(super) fn invalidate_geometry(&mut self) {
+        self.row_revision = self.row_revision.wrapping_add(1);
+        if let Some(rows) = &mut self.rows {
+            rows.geometry_dirty = true;
         }
     }
 
@@ -668,7 +737,7 @@ impl TreeView {
         (order, self.reading_anchor(tree))
     }
 
-    fn reading_anchor(&self, tree: &UiTree) -> Option<(ReadingAnchor<RowKey>, f64)> {
+    pub(super) fn reading_anchor(&self, tree: &UiTree) -> Option<(ReadingAnchor<RowKey>, f64)> {
         self.rows.as_ref().and_then(|rows| {
             let axis = self.axis().ok()?;
             let viewport = rows.viewport(tree, self.row_height);
@@ -690,6 +759,62 @@ impl TreeView {
                 },
                 band,
                 self.model.key(band)?.clone(),
+            );
+            Some((anchor, (offset - native).max(0.0)))
+        })
+    }
+
+    pub(super) fn reading_anchor_for_measurement(
+        &self,
+        tree: &UiTree,
+        newly_measured_indices: &[usize],
+    ) -> Option<(ReadingAnchor<RowKey>, f64)> {
+        self.rows.as_ref().and_then(|rows| {
+            let axis = self.axis().ok()?;
+            let viewport = rows.viewport(tree, self.row_height);
+            let native = rows.pending_scroll.unwrap_or(viewport.offset);
+            let (offset, extent) = viewport.visible(&axis, native);
+            if extent == 0.0 {
+                return None;
+            }
+            let limit = axis.scroll_limit(viewport.extent);
+            let top_band = axis.lookup(offset);
+            // When scrolled past the top and the leading visible row is itself being measured
+            // for the first time (e.g. scrolling upward into unmeasured rows), anchor to the
+            // first visible row that is NOT newly measured so existing reading content stays
+            // fixed at 0px drift instead of getting pushed down.
+            if offset > 0.0 && newly_measured_indices.contains(&top_band) {
+                let count = axis.band_count();
+                for cand in (top_band + 1)..count {
+                    let cand_start = axis.prefix(cand);
+                    if cand_start >= offset + extent {
+                        break;
+                    }
+                    if !newly_measured_indices.contains(&cand)
+                        && let Some(key) = self.model.key(cand)
+                    {
+                        let anchor = ReadingAnchor {
+                            key: key.clone(),
+                            index: cand,
+                            within_row_offset: 0.0,
+                            at_tail: false,
+                        };
+                        let leading = (offset - native).max(0.0) + (cand_start - offset);
+                        return Some((anchor, leading));
+                    }
+                }
+            }
+            let anchor = ReadingAnchor::capture(
+                &axis,
+                offset,
+                extent,
+                if limit > 0.0 && offset <= limit {
+                    ScrollAnchor::End
+                } else {
+                    ScrollAnchor::Start
+                },
+                top_band,
+                self.model.key(top_band)?.clone(),
             );
             Some((anchor, (offset - native).max(0.0)))
         })
@@ -742,7 +867,7 @@ impl TreeView {
     }
 
     fn apply_model_position(&mut self, tree: &UiTree, order: &[RowKey], scroll: Option<f64>) {
-        self.variable_axis.take();
+        self.axis_cache = None;
         let model = &self.model;
         let topology = TreeTopology {
             model,
@@ -938,6 +1063,8 @@ impl BaseRuntime {
         view.model = model;
         view.row_heights
             .retain(|key, _| view.model.get(key).is_some());
+        view.auto_row_heights
+            .retain(|key, _| view.model.get(key).is_some());
         view.apply_model_position(tree, &order, scroll);
         self.refresh_tree_view(tree, store, id)
     }
@@ -964,21 +1091,107 @@ impl BaseRuntime {
         if view.row_heights.get(&key).copied() == height {
             return Ok(false);
         }
-        let (order, reading) = view.model_position(tree);
-        let previous = if let Some(height) = height {
-            view.row_heights.insert(key.clone(), height)
-        } else {
-            view.row_heights.remove(&key)
-        };
-        match view.check_model_position(tree, &view.model, &order, reading.as_ref()) {
-            Ok(scroll) => view.apply_model_position(tree, &order, scroll),
-            Err(error) => {
+        let previous_height = view.effective_row_height(&key);
+        let can_update_in_place = view
+            .axis_cache
+            .as_ref()
+            .is_some_and(|axis| axis.band_count() == view.model.visible.len());
+        if can_update_in_place {
+            let reading = view.reading_anchor(tree);
+            let previous = if let Some(height) = height {
+                view.row_heights.insert(key.clone(), height)
+            } else {
+                view.row_heights.remove(&key)
+            };
+            let target_height = view.effective_row_height(&key);
+            if let Err(error) = view.resize_cached_row_height(&key, target_height, previous_height)
+            {
                 if let Some(previous) = previous {
                     view.row_heights.insert(key, previous);
                 } else {
                     view.row_heights.remove(&key);
                 }
                 return Err(error);
+            }
+            let scroll_result = (|| -> Result<Option<f64>, TreeViewError> {
+                let axis = view.axis_cache.as_ref().expect("in-place tree axis");
+                let Some(rows) = &view.rows else {
+                    return Ok(None);
+                };
+                let viewport = rows.viewport(tree, view.row_height);
+                let scroll = reading.as_ref().map(|(reading, leading)| {
+                    let index = view
+                        .model
+                        .get(&reading.key)
+                        .and_then(|entry| entry.visible)
+                        .map(|visible| visible.index);
+                    reading.restore(axis, viewport.extent, index) - leading
+                });
+                if rows.skin.capacity.is_some() {
+                    rows.plan(
+                        tree,
+                        &view.model,
+                        axis,
+                        view.row_height,
+                        view.rename.as_ref(),
+                        scroll,
+                    )?;
+                    if let Some(scroll) = scroll {
+                        let reachable = viewport.reachable(scroll);
+                        if reachable != scroll {
+                            rows.plan(
+                                tree,
+                                &view.model,
+                                axis,
+                                view.row_height,
+                                view.rename.as_ref(),
+                                Some(reachable),
+                            )?;
+                        }
+                    }
+                }
+                Ok(scroll)
+            })();
+            match scroll_result {
+                Ok(scroll) => {
+                    if let Some(rows) = &mut view.rows {
+                        rows.pending_scroll = scroll;
+                    }
+                    view.invalidate_geometry();
+                }
+                Err(error) => {
+                    let _ = view.resize_cached_row_height(&key, previous_height, target_height);
+                    if let Some(previous) = previous {
+                        view.row_heights.insert(key, previous);
+                    } else {
+                        view.row_heights.remove(&key);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            let (order, reading) = view.model_position(tree);
+            let previous = if let Some(height) = height {
+                view.row_heights.insert(key.clone(), height)
+            } else {
+                view.row_heights.remove(&key)
+            };
+            match view.check_model_position(tree, &view.model, &order, reading.as_ref()) {
+                Ok(scroll) => {
+                    view.axis_cache = None;
+                    if let Some(rows) = &mut view.rows {
+                        rows.pending_scroll = scroll;
+                    }
+                    view.invalidate_geometry();
+                }
+                Err(error) => {
+                    if let Some(previous) = previous {
+                        view.row_heights.insert(key, previous);
+                    } else {
+                        view.row_heights.remove(&key);
+                    }
+                    return Err(error);
+                }
             }
         }
         self.refresh_tree_view(tree, store, id)?;

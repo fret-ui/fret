@@ -809,3 +809,541 @@ fn tree_swipe_cannot_survive_a_recycled_source_occupant() {
     ui.up(end);
     assert_eq!(ui.toggle_intents(), [(second, true)]);
 }
+
+#[test]
+fn tree_view_variable_row_height_measures_in_place_and_anchors_upward_scroll() {
+    let source = r#"
+@fret(1)
+component VariableTree() wraps headless::TreeView {
+    tree_view(
+        key: "control",
+        row_template: "Row",
+        row_height: 24,
+        variable_row_height: true,
+        row_overscan: 0,
+        w: 200px,
+        h: 144px,
+    ) {
+        scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
+            host_slot(key: "content") as export part content
+        }
+    }
+}
+export component Main() {
+    VariableTree()
+}
+export component Row() {
+    state row_key: String = ""
+    state label: String = ""
+    row(w: 200px, h: label == "Tall" ? 72px : 24px) as export part item {
+        text(label)
+    }
+}
+"#;
+    let mut ui = Ui::mount(source, DataStore::new());
+    let rows: Vec<_> = (0..60usize)
+        .map(|i| {
+            let label = if i < 26 && i % 2 == 0 {
+                "Tall"
+            } else {
+                "Normal"
+            };
+            TreeRow::new_typed(RowKey::from(format!("r{i}")), label)
+        })
+        .collect();
+    ui.set_rows(rows);
+
+    let scroller =
+        find_by_key(&ui.tree, &ui.store, &ui.mount, ui.mount.root(), "scroller").unwrap();
+
+    let step_frame = |ui: &mut Ui| {
+        let mut text = fret_core::text::TextLayoutCache::new();
+        let mut paint_cache = fret_core::paint::PaintCache::default();
+        let mut draw_list = fret_render::DrawList::default();
+        let root = ui.mount.root();
+        let frame = fret_data::frame::SurfaceFrame {
+            tree: &mut ui.tree,
+            store: &mut ui.store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        };
+        fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
+            .step(
+                fret_data::frame::SurfaceFrameInput::new(
+                    root,
+                    ViewportMetrics::new([240.0, 240.0]),
+                    1.0,
+                    0.0,
+                ),
+                [&mut ui.mount],
+            )
+            .unwrap()
+    };
+
+    // Single UiSurfaceRuntime::step settles initial viewport (rows 0..6 contain Tall 72px rows).
+    let first = step_frame(&mut ui);
+    assert_eq!(first.wake, fret_core::WakeDemand::Parked);
+    let row_node = |ui: &Ui, key: &str| {
+        ui.base
+            .tree_view(ui.control())
+            .unwrap()
+            .row_node_by_key(&RowKey::from(key))
+            .unwrap()
+    };
+    let row0 = row_node(&ui, "r0");
+    let row1 = row_node(&ui, "r1");
+    let row2 = row_node(&ui, "r2");
+    assert_eq!(ui.tree.local_bounds(row0).unwrap().height, 72.0);
+    assert_eq!(ui.tree.local_bounds(row1).unwrap().height, 24.0);
+    assert_eq!(ui.tree.local_bounds(row2).unwrap().height, 72.0);
+    assert_eq!(
+        ui.tree
+            .local_bounds(ui.tree.parent(row1).unwrap())
+            .unwrap()
+            .y,
+        72.0
+    );
+    assert_eq!(
+        ui.tree
+            .local_bounds(ui.tree.parent(row2).unwrap())
+            .unwrap()
+            .y,
+        96.0
+    );
+
+    // Jump to row 26 so unmeasured Tall row r24 (72px) sits immediately above the viewport.
+    let target_offset = 26.0 * 24.0 + 3.0 * 48.0;
+    assert!(ui.tree.set_scroll_offset(scroller, [0.0, target_offset]));
+    let settled = step_frame(&mut ui);
+    assert_eq!(settled.wake, fret_core::WakeDemand::Parked);
+    let row26_before = row_node(&ui, "r26");
+    let row26_visual_before = ui.tree.visual_bounds(row26_before).unwrap().y;
+    let scroll_before = ui.tree.scroll_offset_f64(scroller)[1];
+
+    // Scroll upward by 48px directly across unmeasured Tall row r24 (72px).
+    assert!(
+        ui.tree
+            .set_scroll_offset(scroller, [0.0, (scroll_before - 48.0) as f32])
+    );
+    let after = step_frame(&mut ui);
+    assert_eq!(after.wake, fret_core::WakeDemand::Parked);
+    let view = ui.base.tree_view(ui.control()).unwrap();
+    // P1-3: variable-row-height TreeView must NOT accumulate unconsumed resize observer events.
+    assert!(
+        ui.tree.drain_resized_nodes().is_empty(),
+        "variable-row-height TreeView must not accumulate unconsumed resized_nodes"
+    );
+    let row24 = view
+        .row_node_by_key(&RowKey::from("r24"))
+        .expect("upward scroll must cross and materialize unmeasured tall row r24");
+    assert_eq!(
+        ui.tree.local_bounds(row24).unwrap().height,
+        72.0,
+        "tall row r24 must measure to 72px on first frame"
+    );
+    let mut spans: Vec<(f32, f32)> = view
+        .row_slots()
+        .map(|(_, mount)| mount.root())
+        .filter_map(|node| ui.tree.local_bounds(node))
+        .filter(|rect| rect.height > 0.0)
+        .map(|rect| (rect.y, rect.y + rect.height))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in spans.windows(2) {
+        assert!(
+            pair[0].1 <= pair[1].0 + 0.5,
+            "overlapping variable-height tree rows: {:?} vs {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    // P2-19: strictly require the anchor business key to remain realized with 0px jump.
+    let row26_after = view
+        .row_node_by_key(&RowKey::from("r26"))
+        .expect("anchor business key r26 must stay realized after upward scroll");
+    let row26_bounds = ui
+        .tree
+        .visual_bounds(row26_after)
+        .expect("anchor r26 visual bounds");
+    assert!(
+        (row26_bounds.y - (row26_visual_before + 48.0)).abs() <= 0.5,
+        "expected r26 anchored at {}, got {}",
+        row26_visual_before + 48.0,
+        row26_bounds.y
+    );
+}
+
+#[test]
+fn tree_view_short_non_overflowing_measures_five_consecutive_height_updates() {
+    let source = r#"
+@fret(1)
+extern readonly row0_h: Int
+component ShortVariableTree() wraps headless::TreeView {
+    tree_view(
+        key: "control",
+        row_template: "Row",
+        row_height: 24,
+        variable_row_height: true,
+        row_overscan: 0,
+        w: 200px,
+        h: 320px,
+    ) {
+        scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
+            host_slot(key: "content") as export part content
+        }
+    }
+}
+export component Main() {
+    ShortVariableTree()
+}
+export component Row() {
+    state row_key: String = ""
+    state label: String = ""
+    row(w: 200px, h: row_key == "r0" ? row0_h * 1px : 24px) as export part item {
+        text(label)
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let row0_h = store.path("row0_h");
+    assert!(store.set(row0_h, 24i64.into()));
+    let mut ui = Ui::mount(source, store);
+    ui.set_rows(vec![
+        TreeRow::new_typed(RowKey::from("r0"), "Zero"),
+        TreeRow::new_typed(RowKey::from("r1"), "One"),
+        TreeRow::new_typed(RowKey::from("r2"), "Two"),
+    ]);
+
+    let step_frame = |ui: &mut Ui| {
+        let mut text = fret_core::text::TextLayoutCache::new();
+        let mut paint_cache = fret_core::paint::PaintCache::default();
+        let mut draw_list = fret_render::DrawList::default();
+        let root = ui.mount.root();
+        let frame = fret_data::frame::SurfaceFrame {
+            tree: &mut ui.tree,
+            store: &mut ui.store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        };
+        fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
+            .step(
+                fret_data::frame::SurfaceFrameInput::new(
+                    root,
+                    ViewportMetrics::new([240.0, 360.0]),
+                    1.0,
+                    0.0,
+                ),
+                [&mut ui.mount],
+            )
+            .unwrap()
+    };
+
+    // 5+ consecutive single-row height updates on a non-overflowing tree (P1-4).
+    for expected in [36i64, 52, 68, 40, 84, 28] {
+        assert!(ui.store.set(row0_h, expected.into()));
+        let res = step_frame(&mut ui);
+        assert_eq!(res.wake, fret_core::WakeDemand::Parked);
+        let view = ui.base.tree_view(ui.control()).unwrap();
+        let r0 = view.row_node_by_key(&RowKey::from("r0")).unwrap();
+        let r1 = view.row_node_by_key(&RowKey::from("r1")).unwrap();
+        assert_eq!(ui.tree.local_bounds(r0).unwrap().height, expected as f32);
+        assert_eq!(
+            ui.tree.local_bounds(ui.tree.parent(r1).unwrap()).unwrap().y,
+            expected as f32,
+            "r1 must follow r0 height={expected}"
+        );
+    }
+    assert!(ui.tree.drain_resized_nodes().is_empty());
+}
+
+#[test]
+fn tree_view_bidirectional_variable_mode_toggle_preserves_manual_and_clears_auto_heights() {
+    let source = r#"
+@fret(1)
+extern readonly variable: Bool
+component ToggleVarTree() wraps headless::TreeView {
+    tree_view(
+        key: "control",
+        row_template: "Row",
+        row_height: 24,
+        variable_row_height: variable,
+        row_overscan: 0,
+        w: 200px,
+        h: 240px,
+    ) {
+        scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
+            host_slot(key: "content") as export part content
+        }
+    }
+}
+export component Main() {
+    ToggleVarTree()
+}
+export component Row() {
+    state row_key: String = ""
+    state label: String = ""
+    row(w: 200px, h: label == "Tall" ? 64px : 24px) as export part item {
+        text(label)
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let variable = store.path("variable");
+    assert!(store.set(variable, false.into()));
+    let mut ui = Ui::mount(source, store);
+    ui.set_rows(vec![
+        TreeRow::new_typed(RowKey::from("r0"), "Tall"),
+        TreeRow::new_typed(RowKey::from("r1"), "Manual"),
+        TreeRow::new_typed(RowKey::from("r2"), "Tail"),
+    ]);
+    let id = ui.control();
+    // Apply a manual override on r1 = 50px while in fixed mode.
+    ui.base
+        .set_tree_row_height(&mut ui.tree, &mut ui.store, id, "r1", Some(50.0))
+        .unwrap();
+
+    let step = |ui: &mut Ui| {
+        let mut text = fret_core::text::TextLayoutCache::new();
+        let mut paint_cache = fret_core::paint::PaintCache::default();
+        let mut draw_list = fret_render::DrawList::default();
+        let root = ui.mount.root();
+        let frame = fret_data::frame::SurfaceFrame {
+            tree: &mut ui.tree,
+            store: &mut ui.store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        };
+        fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
+            .step(
+                fret_data::frame::SurfaceFrameInput::new(
+                    root,
+                    ViewportMetrics::new([240.0, 280.0]),
+                    1.0,
+                    0.0,
+                ),
+                [&mut ui.mount],
+            )
+            .unwrap()
+    };
+
+    // Fixed mode: r0 forced to 24px, manual r1 = 50px, r2 at y = 74px.
+    step(&mut ui);
+    {
+        let view = ui.base.tree_view(id).unwrap();
+        let r0 = view.row_node_by_key(&RowKey::from("r0")).unwrap();
+        let r1 = view.row_node_by_key(&RowKey::from("r1")).unwrap();
+        let r2 = view.row_node_by_key(&RowKey::from("r2")).unwrap();
+        assert_eq!(
+            ui.tree
+                .local_bounds(ui.tree.parent(r0).unwrap())
+                .unwrap()
+                .height,
+            24.0
+        );
+        assert_eq!(
+            ui.tree
+                .local_bounds(ui.tree.parent(r1).unwrap())
+                .unwrap()
+                .height,
+            50.0
+        );
+        assert_eq!(
+            ui.tree.local_bounds(ui.tree.parent(r2).unwrap()).unwrap().y,
+            74.0
+        );
+    }
+
+    // Toggle false -> true: r0 releases fixed height and measures intrinsic 64px; manual r1 stays 50px!
+    assert!(ui.store.set(variable, true.into()));
+    step(&mut ui);
+    {
+        let view = ui.base.tree_view(id).unwrap();
+        let r0 = view.row_node_by_key(&RowKey::from("r0")).unwrap();
+        let r1 = view.row_node_by_key(&RowKey::from("r1")).unwrap();
+        let r2 = view.row_node_by_key(&RowKey::from("r2")).unwrap();
+        assert_eq!(
+            ui.tree
+                .local_bounds(ui.tree.parent(r0).unwrap())
+                .unwrap()
+                .height,
+            64.0
+        );
+        assert_eq!(
+            ui.tree
+                .local_bounds(ui.tree.parent(r1).unwrap())
+                .unwrap()
+                .height,
+            50.0
+        );
+        assert_eq!(
+            ui.tree.local_bounds(ui.tree.parent(r2).unwrap()).unwrap().y,
+            114.0
+        );
+    }
+
+    // Toggle true -> false: auto-measured 64px is cleared (no leaked auto height in fixed mode), manual r1 stays 50px!
+    assert!(ui.store.set(variable, false.into()));
+    step(&mut ui);
+    {
+        let view = ui.base.tree_view(id).unwrap();
+        let r0 = view.row_node_by_key(&RowKey::from("r0")).unwrap();
+        let r1 = view.row_node_by_key(&RowKey::from("r1")).unwrap();
+        let r2 = view.row_node_by_key(&RowKey::from("r2")).unwrap();
+        assert_eq!(
+            ui.tree
+                .local_bounds(ui.tree.parent(r0).unwrap())
+                .unwrap()
+                .height,
+            24.0
+        );
+        assert_eq!(
+            ui.tree
+                .local_bounds(ui.tree.parent(r1).unwrap())
+                .unwrap()
+                .height,
+            50.0
+        );
+        assert_eq!(
+            ui.tree.local_bounds(ui.tree.parent(r2).unwrap()).unwrap().y,
+            74.0
+        );
+    }
+}
+
+#[test]
+fn tree_view_variable_measurement_respects_drag_lease_header_and_offscreen_eligibility() {
+    let source = r#"
+@fret(1)
+component VarTreeWithHeader() wraps headless::TreeView {
+    tree_view(
+        key: "control",
+        row_template: "Row",
+        row_height: 24,
+        variable_row_height: true,
+        selection_mode: .multiple,
+        row_overscan: 0,
+        w: 200px,
+        h: 120px,
+    ) {
+        scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
+            col(w: 100%, h: .fit) {
+                frame(key: "header", w: 100%, h: 20px)
+                host_slot(key: "content") as export part content
+            }
+        }
+    }
+}
+export component Main() {
+    VarTreeWithHeader()
+}
+export component Row() {
+    state row_key: String = ""
+    state label: String = ""
+    row(w: 200px, h: label == "Tall" ? 64px : 24px, disabled: label == "Disabled") as export part item {
+        text(label)
+    }
+}
+"#;
+    let mut ui = Ui::mount(source, DataStore::new());
+    let rows: Vec<_> = (0..20usize)
+        .map(|i| {
+            let label = match i {
+                0 => "Disabled",
+                2 | 12 => "Tall",
+                _ => "Normal",
+            };
+            TreeRow::new_typed(RowKey::from(format!("r{i}")), label)
+        })
+        .collect();
+    ui.set_rows(rows);
+
+    let scroller =
+        find_by_key(&ui.tree, &ui.store, &ui.mount, ui.mount.root(), "scroller").unwrap();
+
+    let step = |ui: &mut Ui| {
+        let mut text = fret_core::text::TextLayoutCache::new();
+        let mut paint_cache = fret_core::paint::PaintCache::default();
+        let mut draw_list = fret_render::DrawList::default();
+        let root = ui.mount.root();
+        let frame = fret_data::frame::SurfaceFrame {
+            tree: &mut ui.tree,
+            store: &mut ui.store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        };
+        fret_base::UiSurfaceRuntime::new(frame, &mut ui.base)
+            .step(
+                fret_data::frame::SurfaceFrameInput::new(
+                    root,
+                    ViewportMetrics::new([240.0, 240.0]),
+                    1.0,
+                    0.0,
+                ),
+                [&mut ui.mount],
+            )
+            .unwrap()
+    };
+
+    // P2-7: 20px header above tree canvas must NOT be scrolled offscreen on first measurement!
+    let first = step(&mut ui);
+    assert_eq!(first.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(
+        ui.tree.scroll_offset_f64(scroller)[1],
+        0.0,
+        "20px header above tree canvas must remain visible at scroll_offset == 0.0"
+    );
+
+    // Scroll down so Disabled r0 goes offscreen (cached as ineligible) while Tall r12 is measured.
+    // P1-6: Hold a non-wheel drag lease during measurement -> drag lease must NOT be cancelled!
+    let root = ui.mount.root();
+    let lease = ui
+        .tree
+        .acquire_scroll_write_lease(root, scroller, 1)
+        .expect("acquire drag lease");
+    assert!(ui.tree.write_leased_scroll(lease, 260.0));
+    let during_drag = step(&mut ui);
+    assert_eq!(during_drag.wake, fret_core::WakeDemand::Parked);
+    assert_eq!(
+        ui.tree.scroll_write_lease(scroller, 1),
+        Some(lease),
+        "variable-height measurement must NOT cancel an active non-wheel drag lease"
+    );
+    ui.tree.release_scroll_write_lease(lease);
+
+    // P1-7: Measuring Tall r12 must NOT wipe offscreen Disabled eligibility for r0; Ctrl+A excludes r0!
+    let control_node = ui.control_node();
+    assert!(ui.tree.set_focus_in(root, control_node));
+    ui.base.dispatch(
+        &mut ui.tree,
+        &mut ui.store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                KeyCode::Character("a".into()),
+                fret_core::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            ),
+            repeat: false,
+        },
+        Default::default(),
+    );
+    let selected = ui
+        .accepted()
+        .as_list()
+        .expect("multiple-selection tree accepted list");
+    assert!(
+        !selected.iter().any(|v| *v == RowKey::from("r0").to_value()),
+        "Ctrl+A must NOT select offscreen template-disabled row r0 after variable measurement: {selected:?}"
+    );
+    assert!(
+        selected.len() >= 18,
+        "expected enabled rows selected by Ctrl+A, got {}",
+        selected.len()
+    );
+}

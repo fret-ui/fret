@@ -10,6 +10,7 @@ use thiserror::Error;
 
 use crate::{UiValue, UiValueCodec, ValueKey};
 
+pub(crate) mod extent_index;
 pub(super) mod geometry;
 pub(super) mod window;
 pub use super::row_pool::VirtualFieldSource;
@@ -27,6 +28,8 @@ pub enum VirtualRowSize {
     Fixed(f32),
     /// Resolved size for each row in order.
     Measured(Arc<[f32]>),
+    /// Default estimate in logical pixels; mounted rows measure intrinsically after layout.
+    Estimated(f32),
 }
 
 #[derive(Debug, Error)]
@@ -103,6 +106,7 @@ pub struct VirtualAdapterSnapshot {
     revision: u64,
     data: SnapshotData,
     eager_visible: Range<usize>,
+    eager_order_revision: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -147,7 +151,7 @@ impl VirtualAdapterSnapshot {
         }
         let valid_size = |size: f32| size.is_finite() && size > 0.0;
         let valid_sizes = match &sizes {
-            VirtualRowSize::Fixed(size) => valid_size(*size),
+            VirtualRowSize::Fixed(size) | VirtualRowSize::Estimated(size) => valid_size(*size),
             VirtualRowSize::Measured(sizes) => {
                 sizes.len() == rows.len() && sizes.iter().copied().all(valid_size)
             }
@@ -156,7 +160,7 @@ impl VirtualAdapterSnapshot {
             return Err(VirtualAdapterError::InvalidWindow);
         }
         let offsets = match &sizes {
-            VirtualRowSize::Fixed(_) => Box::default(),
+            VirtualRowSize::Fixed(_) | VirtualRowSize::Estimated(_) => Box::default(),
             VirtualRowSize::Measured(sizes) => {
                 let mut offsets = Vec::with_capacity(sizes.len() + 1);
                 let mut total = 0.0;
@@ -178,6 +182,7 @@ impl VirtualAdapterSnapshot {
             generation,
             revision,
             eager_visible: visible,
+            eager_order_revision: revision,
             data: SnapshotData::Eager(Arc::new(EagerSnapshot {
                 rows: rows.into(),
                 lookup,
@@ -195,6 +200,75 @@ impl VirtualAdapterSnapshot {
     /// Returns the data revision pinned by the snapshot.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Marks the data-order revision independently from scroll-only window updates.
+    /// Snapshots sharing the same provider generation and `order_revision` preserve
+    /// cached row measurements in `O(1)` without re-querying keys.
+    #[must_use]
+    pub fn with_order_revision(mut self, order_revision: u64) -> Self {
+        match &mut self.data {
+            SnapshotData::Eager(_) => self.eager_order_revision = order_revision,
+            SnapshotData::Window(window) => {
+                *window = window.clone().with_order_revision(order_revision);
+            }
+        }
+        self
+    }
+
+    /// Returns the data-order revision when available.
+    pub fn order_revision(&self) -> Option<u64> {
+        match &self.data {
+            SnapshotData::Eager(_) => Some(self.eager_order_revision),
+            SnapshotData::Window(window) => window.order_revision(),
+        }
+    }
+
+    pub(crate) fn is_eager_estimated(&self) -> bool {
+        matches!(
+            &self.data,
+            SnapshotData::Eager(data) if matches!(data.sizes, VirtualRowSize::Estimated(_))
+        )
+    }
+
+    pub(crate) fn same_order_and_provider_sizes(&self, other: &Self) -> bool {
+        if self.generation != other.generation {
+            return false;
+        }
+        let Some(order_rev) = self.order_revision() else {
+            return false;
+        };
+        if other.order_revision() != Some(order_rev) {
+            return false;
+        }
+        match (&self.data, &other.data) {
+            (SnapshotData::Eager(old), SnapshotData::Eager(next)) => {
+                Arc::ptr_eq(old, next)
+                    || (old.rows.len() == next.rows.len()
+                        && match (&old.sizes, &next.sizes) {
+                            (VirtualRowSize::Fixed(a), VirtualRowSize::Fixed(b))
+                            | (VirtualRowSize::Estimated(a), VirtualRowSize::Estimated(b)) => {
+                                a.to_bits() == b.to_bits()
+                            }
+                            (VirtualRowSize::Measured(a), VirtualRowSize::Measured(b)) => {
+                                Arc::ptr_eq(a, b)
+                            }
+                            _ => false,
+                        })
+            }
+            (SnapshotData::Window(old), SnapshotData::Window(next)) => {
+                old.same_order_and_provider_sizes(next)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn same_sticky_bands(&self, other: &Self) -> bool {
+        match (&self.data, &other.data) {
+            (SnapshotData::Eager(_), SnapshotData::Eager(_)) => true,
+            (SnapshotData::Window(old), SnapshotData::Window(next)) => old.same_sticky_bands(next),
+            _ => false,
+        }
     }
 
     /// Returns the full logical row count, including rows outside the window.
@@ -236,7 +310,7 @@ impl VirtualAdapterSnapshot {
         };
         data.rows.get(index)?;
         match &data.sizes {
-            VirtualRowSize::Fixed(size) => Some(*size),
+            VirtualRowSize::Fixed(size) | VirtualRowSize::Estimated(size) => Some(*size),
             VirtualRowSize::Measured(sizes) => sizes.get(index).copied(),
         }
     }
@@ -284,6 +358,7 @@ impl From<VirtualWindowSnapshot> for VirtualAdapterSnapshot {
             revision: version.revision,
             data: SnapshotData::Window(snapshot),
             eager_visible: 0..0,
+            eager_order_revision: 0,
         }
     }
 }
@@ -299,6 +374,7 @@ pub struct KeyedVecAdapter<K, T> {
     encode: Box<RowEncoder<T>>,
     generation: u64,
     revision: u64,
+    order_revision: u64,
     visible: Range<usize>,
     sizes: VirtualRowSize,
     cached: Option<VirtualAdapterSnapshot>,
@@ -330,6 +406,7 @@ impl<K: Into<ValueKey>, T> KeyedVecAdapter<K, T> {
             encode: Box::new(encode),
             generation,
             revision: 0,
+            order_revision: 0,
             visible: 0..0,
             sizes,
             cached: None,
@@ -356,6 +433,7 @@ impl<K: Into<ValueKey>, T> KeyedVecAdapter<K, T> {
         if let Some(snapshot) = &mut self.cached {
             snapshot.revision = self.revision;
             snapshot.eager_visible = visible;
+            snapshot.eager_order_revision = self.order_revision;
             return Ok(snapshot.clone());
         }
         let rows = self
@@ -372,7 +450,8 @@ impl<K: Into<ValueKey>, T> KeyedVecAdapter<K, T> {
             rows,
             visible,
             self.sizes.clone(),
-        )?;
+        )?
+        .with_order_revision(self.order_revision);
         self.cached = Some(snapshot.clone());
         Ok(snapshot)
     }
@@ -385,6 +464,7 @@ impl<K: Into<ValueKey>, T> KeyedVecAdapter<K, T> {
     /// Borrows the rows for editing and invalidates the encoded snapshot.
     pub fn items_mut(&mut self) -> &mut Vec<T> {
         self.revision = self.revision.saturating_add(1);
+        self.order_revision = self.order_revision.saturating_add(1);
         self.cached = None;
         &mut self.items
     }
@@ -411,6 +491,7 @@ impl<K: Into<ValueKey>, T> KeyedVecAdapter<K, T> {
         self.sizes = sizes;
         self.cached = None;
         self.revision = self.revision.saturating_add(1);
+        self.order_revision = self.order_revision.saturating_add(1);
     }
 
     /// Appends a logical row.
@@ -444,16 +525,36 @@ pub struct VirtualAdapters {
     entries: FxHashMap<SmolStr, AdapterEntry>,
 }
 
+#[derive(Debug, Default)]
+struct LeasePool {
+    active: FxHashMap<VirtualItemKey, Weak<()>>,
+    free_proofs: Vec<Arc<()>>,
+}
+
 #[derive(Clone, Debug)]
 struct AdapterEntry {
     revision: VirtualRevision,
     snapshot: Option<VirtualAdapterSnapshot>,
     // Clones of one unpublished/published revision share its registrations. An insert
-    // forks the map, so rejecting an update cannot revoke credentials on the live revision.
-    leases: Arc<Mutex<FxHashMap<VirtualItemKey, Weak<()>>>>,
+    // forks the map on structural/data changes so rejecting an update cannot revoke
+    // credentials on the live revision; pure same-order scroll slides reuse it in place.
+    leases: Arc<Mutex<LeasePool>>,
 }
 
 impl VirtualAdapters {
+    /// Copies all adapter entries from `other`, reusing existing map capacity (`0 B` steady state).
+    pub(crate) fn copy_from(&mut self, other: &Self) {
+        self.entries
+            .retain(|key, _| other.entries.contains_key(key));
+        for (key, entry) in &other.entries {
+            if let Some(slot) = self.entries.get_mut(key) {
+                slot.clone_from(entry);
+            } else {
+                self.entries.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+
     /// Publishes a checked snapshot under the named adapter.
     pub fn insert(
         &mut self,
@@ -466,28 +567,46 @@ impl VirtualAdapters {
             generation: snapshot.generation(),
             revision: snapshot.revision(),
         };
-        let mut leases = FxHashMap::default();
-        let mut positions = FxHashMap::default();
-        if let Some(old) = self.entries.get(&id) {
+        if let Some(old) = self.entries.get_mut(&id) {
             if revision.generation < old.revision.generation
                 || revision.generation == old.revision.generation
                     && (revision.revision <= old.revision.revision || old.snapshot.is_none())
             {
                 return Err(VirtualAdapterError::StaleRevision);
             }
-            if revision.generation == old.revision.generation {
-                let registered = old
-                    .leases
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                for (key, proof) in registered {
-                    if proof.strong_count() != 0
-                        && let Some(position) = snapshot.item_indices(&key)?
-                    {
-                        positions.insert(key.clone(), position);
-                        leases.insert(key, proof);
-                    }
+            if old
+                .snapshot
+                .as_ref()
+                .is_some_and(|prior| prior.same_order_and_provider_sizes(&snapshot))
+                && snapshot
+                    .as_window()
+                    .is_none_or(|window| window.persisted_keys().next().is_none())
+            {
+                if let SnapshotData::Window(window) = &snapshot.data {
+                    window.check_revision()?;
+                }
+                old.revision = revision;
+                old.snapshot = Some(snapshot);
+                return Ok(());
+            }
+        }
+        let mut leases = FxHashMap::default();
+        let mut positions = FxHashMap::default();
+        if let Some(old) = self.entries.get(&id)
+            && revision.generation == old.revision.generation
+        {
+            let registered = old
+                .leases
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .active
+                .clone();
+            for (key, proof) in registered {
+                if proof.strong_count() != 0
+                    && let Some(position) = snapshot.item_indices(&key)?
+                {
+                    positions.insert(key.clone(), position);
+                    leases.insert(key, proof);
                 }
             }
         }
@@ -504,7 +623,10 @@ impl VirtualAdapters {
             AdapterEntry {
                 revision,
                 snapshot: Some(snapshot),
-                leases: Arc::new(Mutex::new(leases)),
+                leases: Arc::new(Mutex::new(LeasePool {
+                    active: leases,
+                    free_proofs: Vec::new(),
+                })),
             },
         );
         Ok(())
@@ -552,15 +674,70 @@ impl VirtualAdapters {
         key: VirtualItemKey,
     ) -> Option<VirtualKeyLease> {
         let entry = self.entries.get(id)?;
-        let mut leases = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
-        let proof = leases.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
-            let proof = Arc::new(());
-            leases.insert(key.clone(), Arc::downgrade(&proof));
-            proof
-        });
+        let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
+        let proof = pool
+            .active
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let proof = pool.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
+                // Keep load factor well below 50% so steady-state delete+insert cycles
+                // rehash in-place without reallocating.
+                let len = pool.active.len();
+                let needed = len.saturating_add(1);
+                if pool.active.capacity() < needed.saturating_mul(2).max(16) {
+                    let target = needed.saturating_mul(4).max(32);
+                    pool.active.reserve(target - len);
+                }
+                pool.active.insert(key.clone(), Arc::downgrade(&proof));
+                proof
+            });
         Some(VirtualKeyLease {
             generation: entry.revision.generation,
             key,
+            proof,
+        })
+    }
+
+    /// Reclaims a retiring row's unshared proof into the pool and leases `new_key` in place.
+    pub(crate) fn recycle_row_lease(
+        &self,
+        id: &str,
+        old_lease: VirtualKeyLease,
+        new_key: VirtualItemKey,
+    ) -> Option<VirtualKeyLease> {
+        let entry = self.entries.get(id)?;
+        let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
+        if old_lease.generation == entry.revision.generation
+            && Arc::strong_count(&old_lease.proof) == 1
+            && pool
+                .active
+                .get(&old_lease.key)
+                .is_some_and(|weak| weak.as_ptr() == Arc::as_ptr(&old_lease.proof))
+        {
+            pool.active.remove(&old_lease.key);
+            if Arc::weak_count(&old_lease.proof) == 0 && pool.free_proofs.len() < 128 {
+                pool.free_proofs.push(old_lease.proof);
+            }
+        }
+        let proof = pool
+            .active
+            .get(&new_key)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let proof = pool.free_proofs.pop().unwrap_or_else(|| Arc::new(()));
+                let len = pool.active.len();
+                let needed = len.saturating_add(1);
+                if pool.active.capacity() < needed.saturating_mul(2).max(16) {
+                    let target = needed.saturating_mul(4).max(32);
+                    pool.active.reserve(target - len);
+                }
+                pool.active.insert(new_key.clone(), Arc::downgrade(&proof));
+                proof
+            });
+        Some(VirtualKeyLease {
+            generation: entry.revision.generation,
+            key: new_key,
             proof,
         })
     }
@@ -571,6 +748,7 @@ impl VirtualAdapters {
                 .leases
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .active
                 .get(lease.key())
                 .is_some_and(|proof| lease.matches(entry.revision.generation, proof))
         })

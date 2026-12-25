@@ -519,12 +519,7 @@ fn native_window_and_dock_publish_virtual_items_and_route_their_reveal() {
                     fixed_nodes: &[],
                     a11y_focused_item: None,
                 },
-                |index| {
-                    Some(VirtualItem {
-                        key: index.to_string().into(),
-                        node: None,
-                    })
-                },
+                |index| Some(VirtualItem::new(index.to_string(), None)),
             );
         }
 
@@ -675,10 +670,7 @@ fn warmed_virtual_viewport_scroll_allocates_only_provider_keys() {
         let mut keys: Vec<_> = (start..visible.end + 12)
             .map(|index| Some(index.to_string().into_boxed_str()))
             .collect();
-        let pin = VirtualItem {
-            key: "first row".into(),
-            node: None,
-        };
+        let pin = VirtualItem::new("first row", None);
         let expected_lookups = keys.len();
         let allocations = allocation_counter::measure(|| {
             bridge.set_virtual_viewport(
@@ -691,10 +683,10 @@ fn warmed_virtual_viewport_scroll_allocates_only_provider_keys() {
                     a11y_focused_item: Some((0, pin)),
                 },
                 |index| {
-                    Some(VirtualItem {
-                        key: keys[index - start].take().unwrap(),
-                        node: Some(slots[index % slots.len()]),
-                    })
+                    Some(VirtualItem::new(
+                        keys[index - start].take().unwrap(),
+                        Some(slots[index % slots.len()]),
+                    ))
                 },
             );
         });

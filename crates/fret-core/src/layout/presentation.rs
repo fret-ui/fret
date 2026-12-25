@@ -174,11 +174,73 @@ impl UiTree {
 
     /// Returns the most recent geometry publication for the node's layout surface.
     pub fn surface_geometry_revision(&self, node: NodeId) -> u64 {
-        self.layout
+        let stop = self.layout_surface_root(node);
+        let mut best = self
+            .layout
             .surface_geometry
-            .get(self.layout_surface_root(node))
+            .get(stop)
             .copied()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let mut cursor = Some(node);
+        while let Some(current) = cursor {
+            if let Some(&rev) = self.layout.surface_geometry.get(current) {
+                best = best.max(rev);
+            }
+            if current == stop {
+                break;
+            }
+            cursor = self.parent(current);
+        }
+        best
+    }
+
+    /// Returns whether the node currently has pending layout work before the next layout pass.
+    #[doc(hidden)]
+    pub fn node_layout_pending(&self, id: NodeId) -> bool {
+        self.layout.pending.contains_key(&id)
+    }
+
+    /// Returns the most recent settled layout pass revision for the node's layout surface.
+    #[doc(hidden)]
+    pub fn surface_layout_revision(&self, node: NodeId) -> u64 {
+        let stop = self.layout_surface_root(node);
+        let mut best = self
+            .layout
+            .surface_layout
+            .get(stop)
+            .copied()
+            .unwrap_or_default();
+        let mut cursor = Some(node);
+        while let Some(current) = cursor {
+            if let Some(&rev) = self.layout.surface_layout.get(current) {
+                best = best.max(rev);
+            }
+            if current == stop {
+                break;
+            }
+            cursor = self.parent(current);
+        }
+        best
+    }
+
+    pub(super) fn record_surface_layout(&mut self, scope: &LayoutScope) {
+        self.layout.surface_layout_epoch = self.layout.surface_layout_epoch.wrapping_add(1);
+        let rev = self.layout.surface_layout_epoch;
+        if let Some(surface) = scope.surface {
+            self.layout.surface_layout.insert(surface, rev);
+        } else {
+            let super::LayoutState {
+                roots,
+                nodes,
+                surface_layout,
+                ..
+            } = &mut self.layout;
+            for &root in roots.iter() {
+                if scope.includes(nodes, &self.layers, root) {
+                    surface_layout.insert(root, rev);
+                }
+            }
+        }
     }
 
     // Caller-managed bounds also affect descendants whose rounded paint anchors are unchanged.
@@ -239,6 +301,12 @@ impl UiTree {
             placing,
         };
         publish(guard.tree)
+    }
+
+    /// Reports whether the tree is currently executing a layout-feedback pass.
+    #[doc(hidden)]
+    pub fn is_applying_layout_feedback(&self) -> bool {
+        self.layout.applying_feedback
     }
 
     /// Applies changes derived from settled layout metrics without rearming layout feedback.

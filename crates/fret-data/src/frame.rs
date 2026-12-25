@@ -523,9 +523,29 @@ impl SurfaceFrame<'_> {
         }
         publication?;
         prune_controllers(self.tree);
+        for mount in &mut mounts {
+            mount.reset_virtual_feedback_budget();
+        }
         self.try_finish_with_layout(input, |frame| {
-            input.layout(frame.tree, frame.text);
-            frame.settle_container_metrics(input, SurfaceFrameInput::layout);
+            frame.settle_layout_with_feedback(
+                input,
+                &mut mounts,
+                |_, input, tree, text| input.layout(tree, text),
+                |mounts, frame, allow_publication| {
+                    let pending = mounts
+                        .iter()
+                        .any(|mount| mount.has_pending_container_feedback(frame.tree, input.root));
+                    if pending && allow_publication {
+                        frame.store.publish_mount_layout_feedback(
+                            frame.tree,
+                            mounts.iter_mut().map(|mount| &mut **mount),
+                            [],
+                            &mut (),
+                        )?;
+                    }
+                    Ok::<_, BlueprintError>(pending)
+                },
+            )?;
             for mount in &mut mounts {
                 mount.flush_scroll_progress(frame.tree, frame.store)?;
             }
@@ -628,6 +648,12 @@ impl SurfaceFrame<'_> {
         overlay: impl FnOnce(T) -> Option<&'overlay mut dyn PaintOverlay>,
     ) -> Result<SurfaceFrameResult, BlueprintError> {
         self.try_finish_with_layout(input, |frame| {
+            for mount in &mut *mounts.0 {
+                mount.reset_virtual_feedback_budget();
+            }
+            for bundle in &mut *mounts.1 {
+                bundle.reset_virtual_feedback_budget();
+            }
             frame.settle_layout_with_feedback(
                 input,
                 &mut context,

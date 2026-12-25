@@ -81,14 +81,18 @@ impl BaseRuntime {
         let reveal = first
             .then(|| rows.reveal_offset(tree, &view.model, &axis, view.row_height, index))
             .flatten();
+        let viewport = reveal.map(|_| rows.viewport(tree, view.row_height));
+        drop(axis);
         if !view
             .focus_requests
             .request(tree, surface, control.root, seat, key.clone())
         {
             return false;
         }
-        if let Some(offset) = reveal {
-            rows.scroll_to(tree, offset, rows.viewport(tree, view.row_height));
+        if let (Some(offset), Some(viewport)) = (reveal, viewport)
+            && let Some(rows) = &view.rows
+        {
+            rows.scroll_to(tree, offset, viewport);
         }
         tree.request_anim_frame(surface);
         true

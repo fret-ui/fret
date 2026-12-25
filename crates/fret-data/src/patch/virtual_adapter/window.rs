@@ -73,6 +73,29 @@ pub enum VirtualAxisSize {
     },
 }
 
+fn axis_sizes_equal(a: &VirtualAxisSize, b: &VirtualAxisSize) -> bool {
+    match (a, b) {
+        (VirtualAxisSize::Fixed(x), VirtualAxisSize::Fixed(y)) => x.to_bits() == y.to_bits(),
+        (
+            VirtualAxisSize::Estimated {
+                estimate: ea,
+                measured: ma,
+            },
+            VirtualAxisSize::Estimated {
+                estimate: eb,
+                measured: mb,
+            },
+        ) => {
+            ea.to_bits() == eb.to_bits()
+                && ma.len() == mb.len()
+                && ma
+                    .iter()
+                    .all(|(k, v)| mb.get(k).is_some_and(|w| v.to_bits() == w.to_bits()))
+        }
+        _ => false,
+    }
+}
+
 /// The provider's requested bands on one axis. Sticky and pinned indices are in ascending source
 /// order. The admitted window includes each required index once, even when bands overlap.
 #[derive(Debug, Clone)]
@@ -143,6 +166,45 @@ impl VirtualAxisWindow {
             overscan,
         )
     }
+
+    fn select_into(
+        &self,
+        capacity: usize,
+        frozen: usize,
+        overscan: usize,
+        persisted: &[usize],
+        scratch: &mut AxisSelectScratch,
+        out: &mut Vec<usize>,
+    ) -> Result<(), VirtualAdapterError> {
+        select_axis_into(
+            self.count,
+            &self.visible,
+            [self.sticky.as_slice(), self.pinned.as_slice(), persisted],
+            capacity,
+            frozen,
+            overscan,
+            scratch,
+            out,
+        )
+    }
+}
+
+#[derive(Default)]
+struct AxisSelectScratch {
+    mandatory: Vec<usize>,
+    present: FxHashSet<usize>,
+    left: Vec<usize>,
+    right: Vec<usize>,
+}
+
+/// Reusable scratch buffers for zero-allocation virtual window admission.
+#[derive(Default)]
+pub(crate) struct AdmissionScratch {
+    axis: AxisSelectScratch,
+    row_indices: Vec<usize>,
+    col_indices: Vec<usize>,
+    seen_keys: FxHashSet<ValueKey>,
+    verified: VerifiedKeys,
 }
 
 fn select_axis(
@@ -153,23 +215,50 @@ fn select_axis(
     frozen: usize,
     overscan: usize,
 ) -> Result<Vec<usize>, VirtualAdapterError> {
+    let mut scratch = AxisSelectScratch::default();
+    let mut selected = Vec::new();
+    select_axis_into(
+        count,
+        visible,
+        required,
+        capacity,
+        frozen,
+        overscan,
+        &mut scratch,
+        &mut selected,
+    )?;
+    Ok(selected)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_axis_into(
+    count: usize,
+    visible: &Range<usize>,
+    required: [&[usize]; 3],
+    capacity: usize,
+    frozen: usize,
+    overscan: usize,
+    scratch: &mut AxisSelectScratch,
+    selected: &mut Vec<usize>,
+) -> Result<(), VirtualAdapterError> {
+    scratch.mandatory.clear();
+    selected.clear();
     // Merge a constant number of sorted bands, stopping at the first excess occupant.
     let mut bands = [
         (0..frozen.min(count)).peekable(),
         visible.clone().peekable(),
     ];
     let mut extra = required.map(|indices| indices.iter().peekable());
-    let mut mandatory = Vec::new();
     while let Some(index) = bands
         .iter_mut()
         .filter_map(|band| band.peek().copied())
         .chain(extra.iter_mut().filter_map(|band| band.peek().map(|&&i| i)))
         .min()
     {
-        if mandatory.len() == capacity {
+        if scratch.mandatory.len() == capacity {
             return Err(VirtualAdapterError::Capacity);
         }
-        mandatory.push(index);
+        scratch.mandatory.push(index);
         for band in &mut bands {
             band.next_if_eq(&index);
         }
@@ -177,42 +266,49 @@ fn select_axis(
             band.next_if_eq(&&index);
         }
     }
-    if overscan == 0 || visible.is_empty() || mandatory.len() == capacity {
-        return Ok(mandatory);
+    if overscan == 0 || visible.is_empty() || scratch.mandatory.len() == capacity {
+        selected.extend_from_slice(&scratch.mandatory);
+        return Ok(());
     }
-    let present: FxHashSet<_> = mandatory.iter().copied().collect();
+    scratch.present.clear();
+    scratch.present.extend(scratch.mandatory.iter().copied());
     let mut before = (visible.start.saturating_sub(overscan)..visible.start).rev();
     let mut after = visible.end..visible.end.saturating_add(overscan).min(count);
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    let mut remaining = capacity - mandatory.len();
+    scratch.left.clear();
+    scratch.right.clear();
+    let mut remaining = capacity - scratch.mandatory.len();
     while remaining > 0 {
-        let preceding = before.find(|index| !present.contains(index));
+        let preceding = before.find(|index| !scratch.present.contains(index));
         if let Some(index) = preceding {
-            left.push(index);
+            scratch.left.push(index);
             remaining -= 1;
         }
         if remaining == 0 {
             break;
         }
-        let following = after.find(|index| !present.contains(index));
+        let following = after.find(|index| !scratch.present.contains(index));
         if let Some(index) = following {
-            right.push(index);
+            scratch.right.push(index);
             remaining -= 1;
         } else if preceding.is_none() {
             break;
         }
     }
-    let mut overscan = left.into_iter().rev().chain(right).peekable();
-    let mut selected = Vec::with_capacity(capacity - remaining);
-    for index in mandatory {
-        while let Some(earlier) = overscan.next_if(|&earlier| earlier < index) {
+    let mut overscan_iter = scratch
+        .left
+        .iter()
+        .copied()
+        .rev()
+        .chain(scratch.right.iter().copied())
+        .peekable();
+    for &index in &scratch.mandatory {
+        while let Some(earlier) = overscan_iter.next_if(|&earlier| earlier < index) {
             selected.push(earlier);
         }
         selected.push(index);
     }
-    selected.extend(overscan);
-    Ok(selected)
+    selected.extend(overscan_iter);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -308,6 +404,8 @@ struct WindowData {
 #[derive(Debug, Clone)]
 pub struct VirtualWindowSnapshot {
     revision: VirtualRevision,
+    order_revision: Option<u64>,
+    live_remeasure: bool,
     oracle: Arc<dyn VirtualKeyOracle>,
     data: Arc<WindowData>,
     geometry: Option<Arc<GridGeometry>>,
@@ -331,6 +429,7 @@ pub(crate) struct WindowBudget {
     pub(crate) overscan: usize,
 }
 
+#[derive(Default)]
 pub(crate) struct AdmittedWindow {
     pub(crate) rows: Vec<(usize, ValueKey)>,
     pub(crate) columns: Option<Vec<(usize, ValueKey)>>,
@@ -459,12 +558,40 @@ impl VirtualAdapterSnapshot {
             }
             SnapshotData::Eager(data) if axis == VirtualAxis::Row && index <= data.rows.len() => {
                 let offset = match &data.sizes {
-                    super::VirtualRowSize::Fixed(size) => {
+                    super::VirtualRowSize::Fixed(size) | super::VirtualRowSize::Estimated(size) => {
                         f64::from(estimate.unwrap_or(*size)) * index as f64
                     }
                     super::VirtualRowSize::Measured(_) => *data.offsets.get(index)?,
                 };
                 (offset as f32).is_finite().then_some(offset)
+            }
+            SnapshotData::Eager(_) => None,
+        }
+    }
+
+    pub(crate) fn uniform_base_extent(
+        &self,
+        axis: VirtualAxis,
+        measured: bool,
+        estimate: Option<f32>,
+    ) -> Option<f64> {
+        match &self.data {
+            SnapshotData::Eager(data) if axis == VirtualAxis::Row => match &data.sizes {
+                super::VirtualRowSize::Fixed(size) | super::VirtualRowSize::Estimated(size) => {
+                    Some(f64::from(estimate.unwrap_or(*size)))
+                }
+                super::VirtualRowSize::Measured(_) => None,
+            },
+            SnapshotData::Window(window) => {
+                let axis_window = window.axis(axis)?;
+                match &axis_window.sizes {
+                    VirtualAxisSize::Fixed(size) => Some(f64::from(estimate.unwrap_or(*size))),
+                    VirtualAxisSize::Estimated {
+                        estimate: fallback,
+                        measured: sizes,
+                    } => (!measured || sizes.is_empty())
+                        .then(|| f64::from(estimate.unwrap_or(*fallback))),
+                }
             }
             SnapshotData::Eager(_) => None,
         }
@@ -500,13 +627,58 @@ impl VirtualAdapterSnapshot {
             }
             SnapshotData::Eager(data) if axis == VirtualAxis::Row => {
                 let size = self.row_size(index)?;
-                Some(if matches!(data.sizes, super::VirtualRowSize::Fixed(_)) {
-                    estimate.unwrap_or(size)
-                } else {
-                    size
-                })
+                Some(
+                    if matches!(
+                        data.sizes,
+                        super::VirtualRowSize::Fixed(_) | super::VirtualRowSize::Estimated(_)
+                    ) {
+                        estimate.unwrap_or(size)
+                    } else {
+                        size
+                    },
+                )
             }
             SnapshotData::Eager(_) => None,
+        }
+    }
+    pub(crate) fn admit_into(
+        &self,
+        budget: WindowBudget,
+        scratch: &mut AdmissionScratch,
+        out: &mut AdmittedWindow,
+    ) -> Result<(), VirtualAdapterError> {
+        match &self.data {
+            SnapshotData::Eager(data) => {
+                if budget.columns.is_some() {
+                    return Err(VirtualAdapterError::Dimensions);
+                }
+                select_axis_into(
+                    data.rows.len(),
+                    &self.eager_visible,
+                    [&[]; 3],
+                    budget.rows.min(budget.cells),
+                    budget.frozen_rows,
+                    budget.overscan,
+                    &mut scratch.axis,
+                    &mut scratch.row_indices,
+                )?;
+                out.rows.clear();
+                out.rows.extend(
+                    scratch
+                        .row_indices
+                        .iter()
+                        .map(|&index| (index, data.rows[index].0.clone())),
+                );
+                if let Some(columns) = &mut out.columns {
+                    columns.clear();
+                }
+                out.columns = None;
+                Ok(())
+            }
+            SnapshotData::Window(window) => {
+                window.check_revision()?;
+                window.admit_into(budget, scratch, out)
+            }
         }
     }
 }
@@ -575,11 +747,63 @@ impl<'a> VirtualAdmission<'a> {
 impl VirtualWindowSnapshot {
     pub(super) fn same_admitted_window(&self, other: &Self) -> bool {
         self.revision == other.revision
+            && self.order_revision == other.order_revision
+            && self.live_remeasure == other.live_remeasure
             && Arc::ptr_eq(&self.oracle, &other.oracle)
             && Arc::ptr_eq(&self.data, &other.data)
             && self.geometry.as_ref().map(Arc::as_ptr) == other.geometry.as_ref().map(Arc::as_ptr)
             && self.persisted.as_ref().map(Arc::as_ptr) == other.persisted.as_ref().map(Arc::as_ptr)
             && self.check_revision().is_ok()
+    }
+
+    pub(super) fn same_order_and_provider_sizes(&self, other: &Self) -> bool {
+        self.revision.generation == other.revision.generation
+            && self.order_revision.is_some()
+            && self.order_revision == other.order_revision
+            && self.live_remeasure == other.live_remeasure
+            && self.data.rows.count == other.data.rows.count
+            && axis_sizes_equal(&self.data.rows.sizes, &other.data.rows.sizes)
+            && match (&self.data.columns, &other.data.columns) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.count == b.count && axis_sizes_equal(&a.sizes, &b.sizes),
+                _ => false,
+            }
+    }
+
+    pub(super) fn same_sticky_bands(&self, other: &Self) -> bool {
+        self.data.rows.sticky == other.data.rows.sticky
+            && match (&self.data.columns, &other.data.columns) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.sticky == b.sticky,
+                _ => false,
+            }
+    }
+
+    /// Marks the data-order revision independently from scroll-only window slides.
+    /// Snapshots sharing the same provider generation and `order_revision` skip
+    /// `O(M)` oracle key lookups in the measurement cache during scrolling.
+    #[must_use]
+    pub fn with_order_revision(mut self, order_revision: u64) -> Self {
+        self.order_revision = Some(order_revision);
+        self
+    }
+
+    /// Returns the provider's data-order revision when supplied.
+    pub fn order_revision(&self) -> Option<u64> {
+        self.order_revision
+    }
+
+    /// Enables live post-layout re-measurement for mounted `Estimated` rows even when
+    /// the provider supplied an initial measured size hint for a row.
+    #[must_use]
+    pub fn with_live_remeasure(mut self, enabled: bool) -> Self {
+        self.live_remeasure = enabled;
+        self
+    }
+
+    /// Reports whether mounted `Estimated` rows participate in live post-layout re-measurement.
+    pub fn live_remeasure(&self) -> bool {
+        self.live_remeasure
     }
 
     /// Validates axis bounds, identities, and supplied items for a windowed snapshot.
@@ -620,6 +844,8 @@ impl VirtualWindowSnapshot {
         }
         Ok(Self {
             revision,
+            order_revision: None,
+            live_remeasure: false,
             oracle,
             data: Arc::new(WindowData {
                 rows,
@@ -965,6 +1191,113 @@ impl VirtualWindowSnapshot {
         }
         self.check_revision()?;
         Ok(AdmittedWindow { rows, columns })
+    }
+
+    fn admit_into(
+        &self,
+        budget: WindowBudget,
+        scratch: &mut AdmissionScratch,
+        out: &mut AdmittedWindow,
+    ) -> Result<(), VirtualAdapterError> {
+        self.data.rows.select_into(
+            budget.rows,
+            budget.frozen_rows,
+            budget.overscan,
+            self.persisted
+                .as_ref()
+                .map_or(&[], |pins| pins.rows.as_slice()),
+            &mut scratch.axis,
+            &mut scratch.row_indices,
+        )?;
+        let has_columns = match (&self.data.columns, budget.columns) {
+            (None, None) => false,
+            (Some(axis), Some(capacity)) => {
+                axis.select_into(
+                    capacity,
+                    budget.frozen_columns,
+                    budget.overscan,
+                    self.persisted
+                        .as_ref()
+                        .map_or(&[], |pins| pins.columns.as_slice()),
+                    &mut scratch.axis,
+                    &mut scratch.col_indices,
+                )?;
+                true
+            }
+            _ => return Err(VirtualAdapterError::Dimensions),
+        };
+        let col_len = if has_columns {
+            scratch.col_indices.len()
+        } else {
+            1
+        };
+        if scratch
+            .row_indices
+            .len()
+            .checked_mul(col_len)
+            .is_none_or(|count| count > budget.cells)
+        {
+            return Err(VirtualAdapterError::Capacity);
+        }
+        scratch.verified.clear();
+        scratch.seen_keys.clear();
+        out.rows.clear();
+        for &index in &scratch.row_indices {
+            let key = match scratch.verified.entry((VirtualAxis::Row, index)) {
+                Entry::Occupied(entry) => entry.get().clone(),
+                Entry::Vacant(entry) => {
+                    let key = self
+                        .key_at(VirtualAxis::Row, index)?
+                        .ok_or(VirtualAdapterError::InvalidKey)?;
+                    entry.insert(key.clone());
+                    key
+                }
+            };
+            if !scratch.seen_keys.insert(key.clone()) {
+                return Err(VirtualAdapterError::InvalidKey);
+            }
+            out.rows.push((index, key));
+        }
+        if has_columns {
+            scratch.seen_keys.clear();
+            let cols = out.columns.get_or_insert_with(Vec::new);
+            cols.clear();
+            for &index in &scratch.col_indices {
+                let key = match scratch.verified.entry((VirtualAxis::Column, index)) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => {
+                        let key = self
+                            .key_at(VirtualAxis::Column, index)?
+                            .ok_or(VirtualAdapterError::InvalidKey)?;
+                        entry.insert(key.clone());
+                        key
+                    }
+                };
+                if !scratch.seen_keys.insert(key.clone()) {
+                    return Err(VirtualAdapterError::InvalidKey);
+                }
+                cols.push((index, key));
+            }
+        } else {
+            out.columns = None;
+        }
+        for &(row, _) in &out.rows {
+            match &out.columns {
+                None if self.item(row, None).is_none() => {
+                    return Err(VirtualAdapterError::MissingItem);
+                }
+                Some(columns)
+                    if columns
+                        .iter()
+                        .any(|&(column, _)| self.item(row, Some(column)).is_none()) =>
+                {
+                    return Err(VirtualAdapterError::MissingItem);
+                }
+                _ => {}
+            }
+        }
+        self.check_revision()?;
+        Ok(())
     }
 }
 

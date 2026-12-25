@@ -44,6 +44,131 @@ export component App(adapter: VirtualAdapter<Int>, step: Length = 1.5rem, height
 }
 
 #[test]
+fn fixed_virtual_row_extent_checks_virtual_list_estimate_and_item_height() {
+    let source = r#"
+component VirtualList<T>(adapter: VirtualAdapter<T>?, estimated_extent: Length = 2.5rem) {
+    scroll_view(w: 100%, h: 120dp, axis: .y) {
+        if let rows = adapter {
+            for item in @virtual(rows, extent: estimated_extent, capacity: 8, overscan: 0) {
+                slot item(item: item)
+            }
+        }
+    }
+}
+export component App(adapter: VirtualAdapter<Int>?) {
+    col {
+        VirtualList::<Int>(adapter: adapter, estimated_extent: 40dp) {
+            fill item(item) {
+                row(h: clamp(2.5rem, .fit, .unbounded)) { text(f"{item}") }
+            }
+        }
+        VirtualList::<Int>(adapter: adapter, estimated_extent: 2.5rem) {
+            fill item(item) {
+                row(h: 40dp) { text(f"{item}") }
+            }
+        }
+        VirtualList::<Int>(adapter: adapter, estimated_extent: 2.5rem) {
+            fill item(item) {
+                row(h: clamp(2.5rem, .fit, .unbounded)) { text(f"{item}") }
+            }
+        }
+    }
+}
+"#;
+    expect_warnings(source, "fixed_virtual_row_extent", 2);
+}
+
+#[test]
+fn fixed_virtual_row_extent_resolves_virtual_list_identity_branches_and_decorative_children() {
+    let rule = "fixed_virtual_row_extent";
+    // 1. Unrelated same-name local component without @virtual must NOT trigger.
+    expect_warnings(
+        r#"
+component VirtualList<T>(estimated_extent: Length = 2.5rem) {
+    col { slot item }
+}
+export component App() {
+    VirtualList::<Int>(estimated_extent: 40dp) {
+        fill item {
+            row(h: 40dp) { text("Local non-virtual component") }
+        }
+    }
+}
+"#,
+        rule,
+        0,
+    );
+
+    // 2. Aliased import of a virtual-list contract MUST trigger on estimate AND `if` branch,
+    //    while skipping decorative non-row children (divider/spacer) and horizontal orientation.
+    let virtual_list_module = r#"@fret(1)
+export enum ScrollOrientation { Vertical, Horizontal }
+export component VirtualList<T>(
+    adapter: VirtualAdapter<T>?,
+    orientation: ScrollOrientation = .Vertical,
+    estimated_extent: Length = 2.5rem,
+) {
+    scroll_view(w: 100%, h: 120dp, axis: orientation == .Horizontal ? .x : .y) {
+        if let rows = adapter {
+            for item in @virtual(rows, extent: estimated_extent, capacity: 8, overscan: 0) {
+                slot item(item: item)
+            }
+        }
+    }
+}
+"#;
+    let main_module = r#"@fret(1)
+import { VirtualList as FeedList } from "./feed_list.fret"
+
+export component App(adapter: VirtualAdapter<Int>?, compact: Bool = false) {
+    col {
+        FeedList::<Int>(adapter: adapter, estimated_extent: 40dp) {
+            fill item(item) {
+                if compact {
+                    row(h: 36dp) { text(f"{item}") }
+                } else {
+                    row(h: clamp(2.5rem, .fit, .unbounded)) { text(f"{item}") }
+                }
+                frame(h: 1px, a11y: .decorative) {}
+                spacer(8dp)
+            }
+        }
+        FeedList::<Int>(adapter: adapter, orientation: .Horizontal, estimated_extent: 40dp) {
+            fill item(item) {
+                row(h: 40dp) { text(f"{item}") }
+            }
+        }
+    }
+}
+"#;
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "ui/fret.toml",
+        r#"
+[package]
+name = 'ui'
+version = '1.0.0'
+role = 'app'
+entry = 'src/main.fret'
+"#,
+    );
+    fs.insert_text("ui/src/feed_list.fret", virtual_list_module);
+    fs.insert_text("ui/src/main.fret", main_module);
+    let output = compile_package(&fs, "ui", None, &CompileOptions::default());
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    let hits: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == rule)
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected exactly 2 warnings (aliased estimated_extent + if-branch fixed row h), got: {hits:#?}"
+    );
+}
+
+#[test]
 fn nested_scroll_missing_overscroll_checks_lexical_ancestors_and_attached_skins() {
     expect_warnings(
         r#"

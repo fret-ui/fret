@@ -410,7 +410,7 @@ impl BaseRuntime {
             collection.end_exit(tree, &mut self.owners);
         }
         collection.open.set_requested_open(true);
-        collection.reveal_after_layout = true;
+        collection.request_active_reveal();
         collection.execution_frame = None;
         if embedded {
             tree.set_control_hidden(content, false);
@@ -448,6 +448,7 @@ impl BaseRuntime {
                 .and_then(|node| tree.occupant_id(node))
                 .map(|opener| (opener, tree.focus_intent_revision_for_seat(seat)));
         }
+        self.track_collection_reveal(id);
         true
     }
 
@@ -896,7 +897,7 @@ impl Collection {
         }
         self.open.set_requested_open(false);
         self.remote.failure_pending = false;
-        self.reveal_after_layout = false;
+        self.clear_pending_reveal();
         self.execution_frame = None;
         self.open_request = None;
         self.clear_focus();

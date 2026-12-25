@@ -402,6 +402,17 @@ impl LiveMount {
             Mount::Bundle(mount) => mount.has_pending_container_feedback(tree, root),
         }
     }
+
+    pub(crate) fn visit_virtual_viewports(
+        &self,
+        tree: &UiTree,
+        visit: impl FnMut(fret_data::runtime::VirtualViewportSummary<'_>),
+    ) {
+        match &self.mount {
+            Mount::Blueprint(mount) => mount.visit_virtual_viewports(tree, visit),
+            Mount::Bundle(mount) => mount.visit_virtual_viewports(tree, visit),
+        }
+    }
 }
 
 impl HostBindableMount for LiveMount {

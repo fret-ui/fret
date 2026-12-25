@@ -11,12 +11,7 @@ mod row_pool;
 mod swipe;
 
 use crate::controls::props::{TypedProps, value_props};
-use std::{
-    fmt,
-    iter::successors,
-    ops::Range,
-    sync::{Arc, OnceLock},
-};
+use std::{fmt, iter::successors, ops::Range, sync::Arc};
 
 use fret_core::{
     ChangeSource, FocusMode, InputEvent, KeyCode, NavDirection, NodeId, OccupantId, PseudoState,
@@ -138,6 +133,7 @@ pub(crate) const TREE_VIEW: ControlSpec = ControlSpec {
         PropSpec::new("external-drop-kind", PropType::Value(ValueKind::I64)),
         PropSpec::new("activate-on-click", PropType::Value(ValueKind::Bool)),
         PropSpec::new("swipe-toggle", PropType::Bool),
+        PropSpec::new("variable-row-height", PropType::Bool),
     ],
     projections: &[
         project(None, Role::Tree, PseudoState::INVALID, &["data-invalid"]),
@@ -461,8 +457,10 @@ pub struct TreeView {
     skin_override: Option<TreeViewSkin>,
     pending_skin: Option<Box<PendingSkin>>,
     row_height: f32,
+    variable_row_height: bool,
     row_heights: FxHashMap<RowKey, f32>,
-    variable_axis: OnceLock<Option<Arc<VirtualAxis>>>,
+    auto_row_heights: FxHashMap<RowKey, f32>,
+    axis_cache: Option<VirtualAxis>,
     indentation: f32,
     drag_kind: Option<DragKindId>,
     focus_requests: VirtualFocus<RowKey, SeatStamp>,
@@ -492,8 +490,10 @@ impl TreeView {
             skin_override: None,
             pending_skin: None,
             row_height: 24.0,
+            variable_row_height: false,
             row_heights: FxHashMap::default(),
-            variable_axis: OnceLock::new(),
+            auto_row_heights: FxHashMap::default(),
+            axis_cache: None,
             indentation: 0.0,
             drag_kind: None,
             focus_requests: VirtualFocus::stamped(),
@@ -525,6 +525,7 @@ impl TreeView {
         }
         self.activate_on_click = prop.bool("activate-on-click", false);
         self.swipe_toggle = prop.bool("swipe-toggle", false);
+        let variable_row_height = prop.bool("variable-row-height", false);
         let height = row_height(prop.length_px_or_scalar("row-height"));
         let indentation = prop.nonnegative_pixels("indentation", 0.0);
         let drag_kind = prop
@@ -533,16 +534,32 @@ impl TreeView {
             .map(DragKindId)
             .filter(|kind| !matches!(*kind, DragKindId::DOCK | DragKindId::EXTERNAL_FILES));
         if self.row_height != height
+            || self.variable_row_height != variable_row_height
             || self.indentation != indentation
             || self.drag_kind != drag_kind
         {
-            if self.row_height != height {
-                self.variable_axis.take();
+            let mode_toggled = self.variable_row_height != variable_row_height;
+            let geometry_only = self.drag_kind == drag_kind;
+            if self.row_height != height || mode_toggled {
+                self.axis_cache = None;
+            }
+            if mode_toggled {
+                self.auto_row_heights.clear();
+                if let Some(rows) = &mut self.rows {
+                    rows.measured_layout_revision = None;
+                    rows.variable_feedback_passes = 0;
+                    rows.pending_compensation = None;
+                }
             }
             self.row_height = height;
+            self.variable_row_height = variable_row_height;
             self.indentation = indentation;
             self.drag_kind = drag_kind;
-            self.invalidate_rows();
+            if geometry_only {
+                self.invalidate_geometry();
+            } else {
+                self.invalidate_rows();
+            }
         }
     }
 

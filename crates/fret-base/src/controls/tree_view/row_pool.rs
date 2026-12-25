@@ -14,6 +14,8 @@ use crate::{
 use super::*;
 
 const ROW_FIELDS: [&str; 2] = ["row_key", "label"];
+const VARIABLE_ROW_EPSILON: f32 = 0.25;
+const MAX_VARIABLE_FEEDBACK_PASSES: u8 = 2;
 
 pub(super) fn project_label_parts(
     mount: &MountedBlueprint,
@@ -40,6 +42,20 @@ pub(super) fn project_label_parts(
         }
     }
     previous
+}
+
+pub(super) fn project_variable_row_height(
+    mount: &MountedBlueprint,
+    store: &mut DataStore,
+    variable_row_height: bool,
+) -> bool {
+    let Some(path) = mount.state_path(None, "variable_row_height") else {
+        return false;
+    };
+    if store.get(path).and_then(UiValue::as_bool) != Some(variable_row_height) {
+        return store.set(path, UiValue::Bool(variable_row_height));
+    }
+    false
 }
 
 pub(super) fn plan_tree_window(
@@ -181,6 +197,12 @@ impl RowParts {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PendingTreeCompensation {
+    remaining_delta: f64,
+    layout: u64,
+}
+
 #[derive(Debug)]
 pub(super) struct Rows {
     pub(super) pool: VirtualRowPool<RowKey>,
@@ -198,11 +220,18 @@ pub(super) struct Rows {
     pub(super) drags: Vec<RowDrag>,
     pub(super) swipe: Option<RowSwipe>,
     window: Vec<usize>,
+    window_scratch: Vec<usize>,
+    values_scratch: Vec<(RowKey, [UiValue; 2])>,
     last_viewport: Option<RowViewport>,
     pub(super) scene_origin: f64,
     pub(super) failed_window: Option<FailedWindow>,
     pub(super) dirty: bool,
+    pub(super) geometry_dirty: bool,
     pub(super) pending_scroll: Option<f64>,
+    pub(super) pending_compensation: Option<PendingTreeCompensation>,
+    pub(super) measured_layout_revision: Option<u64>,
+    pub(super) variable_feedback_passes: u8,
+    variable_feedback_epoch: (u64, u64, u64),
     canvas_resize: Option<u64>,
     binding_layout: FxHashMap<RowKey, (SlotToken, u64)>,
     pub(super) string_row_key: bool,
@@ -413,6 +442,13 @@ impl TreeView {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RowLayoutSpec {
+    pub(super) row_height: f32,
+    pub(super) indentation: f32,
+    pub(super) variable_row_height: bool,
+}
+
 impl Rows {
     pub(super) fn new_pool(host_surface: NodeId, skin: &TreeViewSkin) -> VirtualRowPool<RowKey> {
         VirtualRowPool::new(
@@ -456,11 +492,18 @@ impl Rows {
             drags: Vec::new(),
             swipe: None,
             window: Vec::new(),
+            window_scratch: Vec::new(),
+            values_scratch: Vec::new(),
             last_viewport: None,
             scene_origin: 0.0,
             failed_window: None,
             dirty: true,
+            geometry_dirty: true,
             pending_scroll: None,
+            pending_compensation: None,
+            measured_layout_revision: None,
+            variable_feedback_passes: 0,
+            variable_feedback_epoch: (0, 0, 0),
             canvas_resize: None,
             binding_layout: FxHashMap::default(),
             string_row_key: false,
@@ -677,6 +720,74 @@ impl Rows {
         Ok(())
     }
 
+    fn effective_variable_feedback_passes(&self, tree: &UiTree, frame_counter: u64) -> u8 {
+        let epoch = (
+            tree.frame_generation(),
+            tree.layout_feedback_revision(),
+            frame_counter,
+        );
+        if self.variable_feedback_epoch != epoch {
+            0
+        } else {
+            self.variable_feedback_passes
+        }
+    }
+
+    fn sync_variable_feedback_epoch(&mut self, tree: &UiTree, frame_counter: u64) {
+        let epoch = (
+            tree.frame_generation(),
+            tree.layout_feedback_revision(),
+            frame_counter,
+        );
+        if self.variable_feedback_epoch != epoch {
+            self.variable_feedback_epoch = epoch;
+            self.variable_feedback_passes = 0;
+        }
+    }
+
+    pub(super) fn has_pending_variable_measurements(
+        &self,
+        tree: &UiTree,
+        frame_counter: u64,
+        manual_heights: &FxHashMap<RowKey, f32>,
+        auto_heights: &FxHashMap<RowKey, f32>,
+        default_height: f32,
+    ) -> bool {
+        if self.effective_variable_feedback_passes(tree, frame_counter)
+            >= MAX_VARIABLE_FEEDBACK_PASSES
+        {
+            return false;
+        }
+        let layout = tree.surface_layout_revision(self.host.viewport);
+        if self.measured_layout_revision == Some(layout) {
+            return false;
+        }
+        for (key, parts) in &self.live {
+            if manual_heights.contains_key(key) {
+                continue;
+            }
+            let Some(mount) = self.pool.row_mount(key) else {
+                continue;
+            };
+            let root = mount.root();
+            let root_h = tree.local_bounds(root).map_or(0.0, |b| b.height);
+            let item_h = if parts.item != root {
+                tree.local_bounds(parts.item).map_or(0.0, |b| b.height)
+            } else {
+                0.0
+            };
+            let measured_h = root_h.max(item_h);
+            if !measured_h.is_finite() || measured_h <= 0.0 {
+                continue;
+            }
+            let cached = auto_heights.get(key).copied().unwrap_or(default_height);
+            if (measured_h - cached).abs() > VARIABLE_ROW_EPSILON {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn position_row(
         tree: &mut UiTree,
         store: &DataStore,
@@ -684,6 +795,7 @@ impl Rows {
         parts: RowParts,
         [top, height]: [f32; 2],
         indentation: f32,
+        fixed_height: bool,
     ) -> Result<(), fret_core::TreeError> {
         if let Some(indent) = parts.indent {
             tree.node_mut(indent)?.edit_style(|style| {
@@ -697,9 +809,12 @@ impl Rows {
         {
             tree.set_pseudo_state(toggle, PseudoState::CHECKED, checked);
         }
-        tree.node_mut(mount.root())?.edit_style(|style| {
+        let root = mount.root();
+        let wrapper_root = parts.item != root;
+        tree.node_mut(root)?.edit_style(|style| {
             style.position = Position::Absolute;
             style.inset.top = Length::Px(top);
+            style.inset.bottom = Length::Auto;
             style.inset.start = Length::Px(if parts.indent.is_some() {
                 0.0
             } else {
@@ -707,7 +822,17 @@ impl Rows {
             });
             style.inset.end = Length::Px(0.0);
             style.w = None;
-            style.h = Some(AxisSizing::Fixed(Length::Px(height)));
+            if fixed_height {
+                style.h = Some(AxisSizing::Fixed(Length::Px(height)));
+            } else {
+                if wrapper_root {
+                    style.h = Some(AxisSizing::Fit);
+                    style.max_height = Length::Auto;
+                } else if matches!(style.h, Some(AxisSizing::Fixed(_) | AxisSizing::Length(_))) {
+                    style.h = None;
+                }
+                style.height = Length::Auto;
+            }
             style.overflow_anchor = OverflowAnchor::None;
             style.pointer_filter = PointerFilter::IgnoreSelf;
         })
@@ -720,19 +845,25 @@ impl Rows {
         ]
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Row window binding takes tree, store, model, axis origin, layout spec, manual heights, and realized indices"
+    )]
     pub(super) fn bind_window(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         model: &Model,
         (axis, scene_origin): (&VirtualAxis, f64),
-        indentation: f32,
+        layout: RowLayoutSpec,
+        manual_heights: &FxHashMap<RowKey, f32>,
         window: Vec<usize>,
     ) -> Result<(), TreeViewError> {
         self.live.clear();
         self.by_node.clear();
         self.binding_layout
             .retain(|key, (token, _)| self.pool.slot_token(key) == Some(*token));
+        let mut template_state_changed = false;
         for &index in &window {
             let entry = &model.entries[model.visible[index]];
             let key = &entry.key;
@@ -741,6 +872,19 @@ impl Rows {
                 .row_mount(key)
                 .ok_or(VirtualRowPoolError::Detached)?;
             project_label_parts(mount, store, &entry.row.label);
+            template_state_changed |=
+                project_variable_row_height(mount, store, layout.variable_row_height);
+        }
+        if template_state_changed {
+            self.pool.flush(tree, store)?;
+        }
+        for &index in &window {
+            let entry = &model.entries[model.visible[index]];
+            let key = &entry.key;
+            let mount = self
+                .pool
+                .row_mount(key)
+                .ok_or(VirtualRowPoolError::Detached)?;
             let root = mount.root();
             if let Some(token) = self.pool.slot_token(key) {
                 self.binding_layout
@@ -753,13 +897,15 @@ impl Rows {
                     *entry.insert(RowParts::read(tree, mount)?)
                 }
             };
+            let fixed_height = !layout.variable_row_height || manual_heights.contains_key(key);
             Self::position_row(
                 tree,
                 store,
                 mount,
                 parts,
                 Self::row_geometry(axis, index, scene_origin),
-                scaled_pixels(indentation, entry.depth),
+                scaled_pixels(layout.indentation, entry.depth),
+                fixed_height,
             )?;
             self.by_node
                 .extend(parts.nodes().map(|(_, node)| (node, key.clone())));
@@ -777,6 +923,7 @@ impl Rows {
         self.scene_origin = scene_origin;
         tree.set_scroll_scene_origin(self.host.viewport, [0.0, scene_origin]);
         self.dirty = false;
+        self.geometry_dirty = false;
         Ok(())
     }
 
@@ -810,43 +957,50 @@ impl Rows {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sync(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         model: &Model,
         axis: &VirtualAxis,
-        geometry: [f32; 2],
+        layout: RowLayoutSpec,
+        manual_heights: &FxHashMap<RowKey, f32>,
         rename: Option<&Rename>,
     ) -> Result<(), TreeViewError> {
-        let [row_height, indentation] = geometry;
+        let RowLayoutSpec {
+            row_height,
+            indentation,
+            variable_row_height,
+        } = layout;
         let viewport = self.viewport(tree, row_height);
         let reachable = self.pending_scroll.map(|offset| viewport.reachable(offset));
         let plan = self.plan(tree, model, axis, row_height, rename, reachable)?;
         let origin = VirtualAxis::scene_origin(reachable.unwrap_or(viewport.offset));
-        let mut window: Vec<_> = plan.indices().collect();
+        let mut window = std::mem::take(&mut self.window_scratch);
+        window.clear();
+        window.extend(plan.indices());
         window.sort_unstable();
         if self.dirty || self.window != window {
             if !self.dirty {
                 self.snapshot_recycled_eligibility(tree, model, &window);
             }
-            let mut values: Vec<_> = window
-                .iter()
-                .map(|&index| {
-                    let entry = &model.entries[model.visible[index]];
-                    (
-                        entry.key.clone(),
-                        [
-                            if self.string_row_key {
-                                UiValue::from(entry.row.key.as_str())
-                            } else {
-                                entry.key.to_value()
-                            },
-                            UiValue::from(entry.row.label.as_str()),
-                        ],
-                    )
-                })
-                .collect();
+            let mut values = std::mem::take(&mut self.values_scratch);
+            values.clear();
+            for &index in &window {
+                let entry = &model.entries[model.visible[index]];
+                values.push((
+                    entry.key.clone(),
+                    [
+                        if self.string_row_key {
+                            UiValue::from(entry.row.key.as_str())
+                        } else {
+                            entry.key.to_value()
+                        },
+                        UiValue::from(entry.row.label.as_str()),
+                    ],
+                ));
+            }
             let result = self.pool.reconcile_authoritative_checked(
                 tree,
                 store,
@@ -856,14 +1010,14 @@ impl Rows {
                     .map(|(key, values)| (key.clone(), values.as_slice())),
                 RowParts::validate,
             );
-            if matches!(&result, Err(TreeViewError::Pool(VirtualRowPoolError::InvalidValue(name))) if name == "row_key")
+            let reconcile_res = if matches!(&result, Err(TreeViewError::Pool(VirtualRowPoolError::InvalidValue(name))) if name == "row_key")
                 && !self.string_row_key
                 && values.iter().any(|(key, _)| key.as_str().is_none())
             {
                 for (key, values) in &mut values {
                     values[0] = UiValue::from(key.focus_key());
                 }
-                self.pool.reconcile_authoritative_checked(
+                let retry = self.pool.reconcile_authoritative_checked(
                     tree,
                     store,
                     self.canvas,
@@ -871,37 +1025,75 @@ impl Rows {
                         .iter()
                         .map(|(key, values)| (key.clone(), values.as_slice())),
                     RowParts::validate,
-                )?;
-                self.string_row_key = true;
+                );
+                if retry.is_ok() {
+                    self.string_row_key = true;
+                }
+                retry
             } else {
-                result?;
+                result
+            };
+            values.clear();
+            self.values_scratch = values;
+            if let Err(err) = reconcile_res {
+                self.window_scratch = window;
+                return Err(err);
             }
             if self.dirty {
                 self.invalidate_eligibility();
             }
-            self.bind_window(tree, store, model, (axis, origin), indentation, window)?;
-        } else if self.scene_origin != origin {
-            for &index in &self.window {
-                let entry = &model.entries[model.visible[index]];
-                let mount = self
-                    .pool
-                    .row_mount(&entry.key)
-                    .ok_or(VirtualRowPoolError::Detached)?;
-                let parts = *self
-                    .live
-                    .get(&entry.key)
-                    .ok_or(VirtualRowPoolError::Detached)?;
-                Self::position_row(
-                    tree,
-                    store,
-                    mount,
-                    parts,
-                    Self::row_geometry(axis, index, origin),
-                    scaled_pixels(indentation, entry.depth),
-                )?;
+            let old_window = std::mem::take(&mut self.window);
+            let bind_res = self.bind_window(
+                tree,
+                store,
+                model,
+                (axis, origin),
+                layout,
+                manual_heights,
+                window,
+            );
+            self.window_scratch = old_window;
+            bind_res?;
+        } else {
+            self.window_scratch = window;
+            if self.geometry_dirty || self.scene_origin != origin {
+                let mut template_state_changed = false;
+                for &index in &self.window {
+                    let entry = &model.entries[model.visible[index]];
+                    if let Some(mount) = self.pool.row_mount(&entry.key) {
+                        template_state_changed |=
+                            project_variable_row_height(mount, store, variable_row_height);
+                    }
+                }
+                if template_state_changed {
+                    self.pool.flush(tree, store)?;
+                }
+                for &index in &self.window {
+                    let entry = &model.entries[model.visible[index]];
+                    let mount = self
+                        .pool
+                        .row_mount(&entry.key)
+                        .ok_or(VirtualRowPoolError::Detached)?;
+                    let parts = *self
+                        .live
+                        .get(&entry.key)
+                        .ok_or(VirtualRowPoolError::Detached)?;
+                    let fixed_height =
+                        !variable_row_height || manual_heights.contains_key(&entry.key);
+                    Self::position_row(
+                        tree,
+                        store,
+                        mount,
+                        parts,
+                        Self::row_geometry(axis, index, origin),
+                        scaled_pixels(indentation, entry.depth),
+                        fixed_height,
+                    )?;
+                }
+                self.scene_origin = origin;
+                tree.set_scroll_scene_origin(self.host.viewport, [0.0, origin]);
+                self.geometry_dirty = false;
             }
-            self.scene_origin = origin;
-            tree.set_scroll_scene_origin(self.host.viewport, [0.0, origin]);
         }
         let height = Some(AxisSizing::Fixed(Length::Px(axis.total_size() as f32)));
         let layout = tree.settled_layout_revision();
@@ -1190,7 +1382,12 @@ impl BaseRuntime {
                 store,
                 &view.model,
                 &axis,
-                [view.row_height, view.indentation],
+                RowLayoutSpec {
+                    row_height: view.row_height,
+                    indentation: view.indentation,
+                    variable_row_height: view.variable_row_height,
+                },
+                &view.row_heights,
                 None,
             )
         };
@@ -1299,6 +1496,7 @@ impl BaseRuntime {
                 self.commit_tree_rename(tree, store, id, false);
             }
         }
+        let frame_counter = self.frame_counter();
         let control = self
             .controls
             .get_mut(id)
@@ -1309,20 +1507,246 @@ impl BaseRuntime {
         view.focus_requests.retain(|request| {
             request.is_current(tree, root) && view.model.focus_index(&request.key).is_some()
         });
-        let focus = view.focus_requests.first();
-        let reveal = focus.and_then(|request| view.model.focus_index(&request.key));
-        let axis = view.axis()?;
+        if !already_published
+            && let Some(rows) = &mut view.rows
+            && let Some(comp) = rows.pending_compensation
+        {
+            let surface_layout = tree.surface_layout_revision(rows.host.viewport);
+            if tree.has_non_wheel_scroll_lease(rows.host.viewport, 1) {
+                rows.pending_compensation = None;
+            } else if comp.layout != surface_layout {
+                rows.pending_compensation = None;
+                let before = tree.scroll_offset_f64(rows.host.viewport)[1];
+                let _ =
+                    tree.compensate_prepend_f64(rows.host.viewport, [0.0, comp.remaining_delta]);
+                let after = tree.scroll_offset_f64(rows.host.viewport)[1];
+                if (after - before).abs() > 1e-4 {
+                    rows.geometry_dirty = true;
+                }
+            }
+        }
+        if !already_published && view.variable_row_height {
+            let mut updates = SmallVec::<[(RowKey, usize, f32, Option<f32>, f32); 16]>::new();
+            let layout_rev = view
+                .rows
+                .as_ref()
+                .map(|rows| tree.surface_layout_revision(rows.host.viewport));
+            if let Some(rows) = &mut view.rows {
+                rows.sync_variable_feedback_epoch(tree, frame_counter);
+            }
+            let should_measure = layout_rev.is_some_and(|rev| {
+                view.rows.as_ref().is_some_and(|rows| {
+                    rows.variable_feedback_passes < MAX_VARIABLE_FEEDBACK_PASSES
+                        && rows.measured_layout_revision != Some(rev)
+                })
+            });
+            if should_measure && let Some(layout_rev) = layout_rev {
+                if let Some(rows) = &view.rows {
+                    for (key, parts) in &rows.live {
+                        if view.row_heights.contains_key(key) {
+                            continue;
+                        }
+                        let Some(visible) = view.model.get(key).and_then(|e| e.visible) else {
+                            continue;
+                        };
+                        let Some(mount) = rows.pool.row_mount(key) else {
+                            continue;
+                        };
+                        let root = mount.root();
+                        let root_h = tree.local_bounds(root).map_or(0.0, |b| b.height);
+                        let item_h = if parts.item != root {
+                            tree.local_bounds(parts.item).map_or(0.0, |b| b.height)
+                        } else {
+                            0.0
+                        };
+                        let measured_h = root_h.max(item_h);
+                        if !measured_h.is_finite() || measured_h <= 0.0 {
+                            continue;
+                        }
+                        let prev_auto = view.auto_row_heights.get(key).copied();
+                        let prev_effective = prev_auto.unwrap_or(view.row_height);
+                        if (measured_h - prev_effective).abs() > VARIABLE_ROW_EPSILON {
+                            updates.push((
+                                key.clone(),
+                                visible.index,
+                                measured_h,
+                                prev_auto,
+                                prev_effective,
+                            ));
+                        }
+                    }
+                }
+                if !updates.is_empty() {
+                    let newly_measured: SmallVec<[usize; 16]> = updates
+                        .iter()
+                        .filter_map(|&(_, visible_idx, _, prev_auto, _)| {
+                            prev_auto.is_none().then_some(visible_idx)
+                        })
+                        .collect();
+                    let reading = view.reading_anchor_for_measurement(tree, &newly_measured);
+                    let default_height = view.row_height;
+                    let _ = view.ensure_axis_cache()?;
+                    let mut applied = SmallVec::<[(usize, f32); 16]>::new();
+                    let mut valid = true;
+                    {
+                        let axis = view.axis_cache.as_mut().expect("populated tree axis cache");
+                        for &(_, visible_idx, height, _, prev_effective) in &updates {
+                            if axis.resize(visible_idx, f64::from(height)).is_some()
+                                && axis.total_size().is_finite()
+                                && axis.total_size() <= f64::from(f32::MAX)
+                            {
+                                applied.push((visible_idx, prev_effective));
+                            } else {
+                                valid = false;
+                                break;
+                            }
+                        }
+                    }
+                    let mut candidate_scroll = None;
+                    if valid && let (Some(rows), Some(axis)) = (&view.rows, &view.axis_cache) {
+                        let viewport = rows.viewport(tree, default_height);
+                        candidate_scroll = reading.as_ref().map(|(anchor, leading)| {
+                            let index = view
+                                .model
+                                .get(&anchor.key)
+                                .and_then(|entry| entry.visible)
+                                .map(|visible| visible.index);
+                            // Preserve signed canvas-relative offset (e.g. negative when a header
+                            // sits above the canvas); clamp only in native scroll coordinates.
+                            anchor.restore(axis, viewport.extent, index) - leading
+                        });
+                        if rows.skin.capacity.is_some() {
+                            if rows
+                                .plan(
+                                    tree,
+                                    &view.model,
+                                    axis,
+                                    default_height,
+                                    view.rename.as_ref(),
+                                    candidate_scroll,
+                                )
+                                .is_err()
+                            {
+                                valid = false;
+                            } else if let Some(scroll) = candidate_scroll {
+                                let reachable = viewport.reachable(scroll);
+                                if reachable != scroll
+                                    && rows
+                                        .plan(
+                                            tree,
+                                            &view.model,
+                                            axis,
+                                            default_height,
+                                            view.rename.as_ref(),
+                                            Some(reachable),
+                                        )
+                                        .is_err()
+                                {
+                                    valid = false;
+                                }
+                            }
+                        }
+                    }
+                    if !valid {
+                        if let Some(axis) = view.axis_cache.as_mut() {
+                            for (visible_idx, prev_effective) in applied.into_iter().rev() {
+                                let _ = axis.resize(visible_idx, f64::from(prev_effective));
+                            }
+                        }
+                    } else {
+                        for (key, _, height, _, _) in updates {
+                            view.auto_row_heights.insert(key, height);
+                        }
+                        if let (Some(rows), Some(axis)) = (&mut view.rows, &view.axis_cache) {
+                            let viewport = rows.viewport(tree, default_height);
+                            let old_native = tree.scroll_offset_f64(rows.host.viewport)[1];
+                            let canvas_height =
+                                Some(AxisSizing::Fixed(Length::Px(axis.total_size() as f32)));
+                            let canvas_grew = tree
+                                .style(rows.canvas)
+                                .is_some_and(|style| style.h != canvas_height);
+                            if canvas_grew {
+                                tree.node_mut(rows.canvas)?
+                                    .edit_style(|style| style.h = canvas_height)?;
+                                rows.canvas_resize = Some(tree.settled_layout_revision());
+                            }
+                            if let Some(target) = candidate_scroll {
+                                if tree.has_non_wheel_scroll_lease(rows.host.viewport, 1) {
+                                    rows.pending_compensation = None;
+                                } else {
+                                    let new_native_limit = (viewport.origin + axis.total_size()
+                                        - viewport.extent)
+                                        .max(viewport.limit)
+                                        .max(0.0);
+                                    let desired_native =
+                                        viewport.native(target).clamp(0.0, new_native_limit);
+                                    let delta = desired_native - old_native;
+                                    if delta.abs() > 1e-4 {
+                                        let _ = tree.compensate_prepend_f64(
+                                            rows.host.viewport,
+                                            [0.0, delta],
+                                        );
+                                        let after = tree.scroll_offset_f64(rows.host.viewport)[1];
+                                        let remaining = desired_native - after;
+                                        if remaining.abs() > 1e-3 && desired_native > viewport.limit
+                                        {
+                                            rows.pending_compensation =
+                                                Some(PendingTreeCompensation {
+                                                    remaining_delta: remaining,
+                                                    layout: layout_rev,
+                                                });
+                                        } else {
+                                            rows.pending_compensation = None;
+                                        }
+                                    }
+                                }
+                            }
+                            rows.geometry_dirty = true;
+                            rows.measured_layout_revision = Some(layout_rev);
+                            rows.variable_feedback_passes =
+                                rows.variable_feedback_passes.saturating_add(1);
+                        }
+                    }
+                } else if let Some(rows) = &mut view.rows {
+                    rows.measured_layout_revision = Some(layout_rev);
+                }
+            }
+        }
+        let (focus_sequence, reveal) = {
+            let focus = view.focus_requests.first();
+            (
+                focus.map(|request| request.sequence),
+                focus.and_then(|request| view.model.focus_index(&request.key)),
+            )
+        };
+        let _ = view.ensure_axis_cache()?;
         let mut renames = SmallVec::<[_; 1]>::new();
         let mut range_edits = SmallVec::<[_; 2]>::new();
-        if let Some(rows) = &mut view.rows {
+        let mut landed_cursors = SmallVec::<[_; 2]>::new();
+        let TreeView {
+            model,
+            rows,
+            axis_cache,
+            row_height,
+            variable_row_height,
+            row_heights,
+            indentation,
+            drag_kind: view_drag_kind,
+            row_revision,
+            rename,
+            focus_requests,
+            ..
+        } = &mut **view;
+        let axis = axis_cache.as_ref().expect("populated tree axis cache");
+        if let Some(rows) = rows {
             let previous_scroll = rows.pending_scroll;
             if !already_published && let Some(index) = reveal {
                 rows.pending_scroll = rows
-                    .reveal_offset(tree, &view.model, &axis, view.row_height, index)
+                    .reveal_offset(tree, model, axis, *row_height, index)
                     .or(previous_scroll);
             }
             let previous = published.unwrap_or_else(|| rows.by_node.keys().copied().collect());
-            let drag_kind = view.drag_kind.or(rows.skin.drag_kind);
+            let drag_kind = (*view_drag_kind).or(rows.skin.drag_kind);
             if rows.drag_kind != drag_kind {
                 for node in rows.draggable.drain().map(|(node, _)| node) {
                     tree.set_drag_source(node, None);
@@ -1335,14 +1759,19 @@ impl BaseRuntime {
                 && let Err(error) = rows.sync(
                     tree,
                     store,
-                    &view.model,
-                    &axis,
-                    [view.row_height, view.indentation],
-                    view.rename.as_ref(),
+                    model,
+                    axis,
+                    RowLayoutSpec {
+                        row_height: *row_height,
+                        indentation: *indentation,
+                        variable_row_height: *variable_row_height,
+                    },
+                    row_heights,
+                    rename.as_ref(),
                 )
             {
                 rows.pending_scroll = previous_scroll;
-                rows.register_drop_targets(tree, &view.model);
+                rows.register_drop_targets(tree, model);
                 let admission = match &error {
                     TreeViewError::Pool(VirtualRowPoolError::Blueprint(error)) => {
                         Some(FailedAdmission {
@@ -1360,10 +1789,10 @@ impl BaseRuntime {
                     )
                 {
                     rows.failed_window = Some(FailedWindow {
-                        viewport: rows.viewport(tree, view.row_height),
-                        row_revision: view.row_revision,
-                        pinned: rows.pinned_indices(tree, &view.model, view.rename.as_ref()),
-                        focus_sequence: focus.map(|request| request.sequence),
+                        viewport: rows.viewport(tree, *row_height),
+                        row_revision: *row_revision,
+                        pinned: rows.pinned_indices(tree, model, rename.as_ref()),
+                        focus_sequence,
                         // A rejected publication may become viable after data changes or another
                         // mount releases its reserved resources.
                         admission,
@@ -1387,15 +1816,15 @@ impl BaseRuntime {
                 tree.clear_logical_focus_item(node);
                 self.owners.remove(&node);
             }
-            rows.install_owners(tree, &view.model, &mut self.owners, root, id);
-            let viewport = rows.viewport(tree, view.row_height);
-            let (offset, extent) = viewport.visible(&axis, viewport.offset);
-            let sticky = Rows::sticky_at(&view.model, &axis, offset);
+            rows.install_owners(tree, model, &mut self.owners, root, id);
+            let viewport = rows.viewport(tree, *row_height);
+            let (offset, extent) = viewport.visible(axis, viewport.offset);
+            let sticky = Rows::sticky_at(model, axis, offset);
             let mut terminal = SmallVec::<[_; 2]>::new();
-            for request in view.focus_requests.iter() {
+            for request in focus_requests.iter() {
                 let outcome = rows.focus_outcome(tree, request);
                 let ready = matches!(outcome, VirtualFocusOutcome::Ready(_))
-                    && view.model.focus_index(&request.key).is_some_and(|index| {
+                    && model.focus_index(&request.key).is_some_and(|index| {
                         let leading = sticky
                             .filter(|(_, parent, _)| parent.index != index)
                             .map_or(0.0, |(_, _, inset)| inset);
@@ -1407,7 +1836,7 @@ impl BaseRuntime {
                 }
             }
             for (seat, ready) in terminal {
-                let request = view.focus_requests.take(seat).expect("resolved tree focus");
+                let request = focus_requests.take(seat).expect("resolved tree focus");
                 if ready {
                     if let Some(range) = request.range {
                         range_edits.push((request.surface, seat, request.key.clone(), range));
@@ -1415,12 +1844,15 @@ impl BaseRuntime {
                     if request.rename {
                         renames.push((request.surface, seat, request.key.clone()));
                     }
-                    view.land_cursor(request.seat_stamp, request.key);
+                    landed_cursors.push((request.seat_stamp, request.key));
                 }
             }
-            if let Some(request) = view.focus_requests.first() {
-                tree.request_anim_frame(request.surface);
-            }
+        }
+        for (seat_stamp, key) in landed_cursors {
+            view.land_cursor(seat_stamp, key);
+        }
+        if let Some(request) = view.focus_requests.first() {
+            tree.request_anim_frame(request.surface);
         }
         for (surface, seat, key, range) in range_edits {
             let control = &mut self.controls[id];
@@ -1535,8 +1967,21 @@ impl BaseRuntime {
                     }
                     focus.is_some()
                         || rows.dirty
+                        || rows.geometry_dirty
                         || rows.pending_scroll.is_some()
+                        || rows.pending_compensation.is_some_and(|comp| {
+                            comp.layout != tree.surface_layout_revision(rows.host.viewport)
+                                || tree.has_non_wheel_scroll_lease(rows.host.viewport, 1)
+                        })
                         || rows.last_viewport != Some(rows.viewport(tree, view.row_height))
+                        || (view.variable_row_height
+                            && rows.has_pending_variable_measurements(
+                                tree,
+                                self.frame_counter(),
+                                &view.row_heights,
+                                &view.auto_row_heights,
+                                view.row_height,
+                            ))
                 })
         })
     }

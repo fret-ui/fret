@@ -383,7 +383,13 @@ impl MountedBlueprint {
         };
         publication.start_projection(closing);
         let result = tree.defer_observer_invalidations(|tree| {
-            tree.begin_mount_frame(None);
+            if !tree.is_applying_layout_feedback() {
+                let before = tree.frame_generation();
+                tree.begin_mount_frame(None);
+                if tree.frame_generation() != before {
+                    self.reset_virtual_feedback_budget();
+                }
+            }
             publication.sync_tree_language(tree);
             publication.release_reserved_overlays(tree);
             if reconcile.reset {
@@ -660,9 +666,13 @@ impl MountedBlueprint {
             return;
         };
         let (spawned, removed, removed_host_attachments) = mount.take_control_membership();
-        let structure = mount.take_structure_changes();
         if changes.track_changes {
-            changes.authored_structure.merge(structure);
+            if mount.has_structure_changes() {
+                let structure = mount.take_structure_changes();
+                changes.authored_structure.merge(structure);
+            }
+        } else {
+            mount.clear_structure_changes();
         }
         for id in removed {
             changes.parts_changed.remove(&id);
@@ -686,18 +696,22 @@ impl MountedBlueprint {
         for id in mount.changed_properties.drain() {
             changes.changed(id);
         }
-        for id in std::mem::take(&mut mount.changed_parts) {
-            if changes.track_changes
-                && !matches!(changes.pending.get(&id), Some(Change::Spawned { .. }))
-            {
-                changes.parts_changed.insert(id);
+        if !mount.changed_parts.is_empty() {
+            for id in std::mem::take(&mut mount.changed_parts) {
+                if changes.track_changes
+                    && !matches!(changes.pending.get(&id), Some(Change::Spawned { .. }))
+                {
+                    changes.parts_changed.insert(id);
+                }
             }
         }
-        for id in std::mem::take(&mut mount.reset_sessions) {
-            if changes.track_changes
-                && !matches!(changes.pending.get(&id), Some(Change::Spawned { .. }))
-            {
-                changes.sessions_reset.insert(id);
+        if !mount.reset_sessions.is_empty() {
+            for id in std::mem::take(&mut mount.reset_sessions) {
+                if changes.track_changes
+                    && !matches!(changes.pending.get(&id), Some(Change::Spawned { .. }))
+                {
+                    changes.sessions_reset.insert(id);
+                }
             }
         }
     }
@@ -838,9 +852,12 @@ impl MountedBlueprint {
             Some(PreparedBundleUpdate::Presentation(plan)) => {
                 mount.publish_presentation_reload(plan, tree, store)
             }
-            Some(PreparedBundleUpdate::Window(plan)) => {
-                mount.publish_virtual_update(tree, store, *plan)
-            }
+            Some(PreparedBundleUpdate::Window(plan)) => mount.publish_virtual_update_with_adapters(
+                tree,
+                store,
+                &self.virtual_adapters,
+                plan,
+            ),
             Some(PreparedBundleUpdate::Themes(plan)) => {
                 mount.publish_theme_update(tree, store, plan)
             }

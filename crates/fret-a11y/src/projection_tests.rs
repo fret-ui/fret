@@ -664,12 +664,7 @@ fn realized_plain_virtual_rows_block_inherited_live_announcements() {
                 fixed_nodes: &[],
                 a11y_focused_item: None,
             },
-            |_| {
-                Some(super::VirtualItem {
-                    key: label.into(),
-                    node: Some(row),
-                })
-            },
+            |_| Some(super::VirtualItem::new(label, Some(row))),
         );
         let update = window_update(&mut bridge, tree, root);
         let access = bridge.published_id(row).unwrap();
@@ -738,10 +733,10 @@ fn stage_live_rows(
             a11y_focused_item: None,
         },
         |index| {
-            Some(super::VirtualItem {
-                key: index.to_string().into(),
-                node: Some(rows[index]),
-            })
+            Some(super::VirtualItem::new(
+                index.to_string(),
+                Some(rows[index]),
+            ))
         },
     );
 }
@@ -904,4 +899,50 @@ fn projects_reveal_clips_and_scroll_from_retained_style_flags() {
     let clipped = node(&delta, viewport_id);
     assert!(clipped.clips_children());
     assert!(clipped.scroll_y().is_none() && !clipped.supports_action(Action::ScrollDown));
+}
+
+#[test]
+fn virtual_viewport_stub_bounds_preserve_f64_precision_at_large_offsets() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let list = add_box(&mut tree, root);
+    set_semantics(&mut tree, list, SemanticsNode::new(SemanticsRole::List));
+    tree.layout(LayoutPass::new(ViewportMetrics::new([300.0, 200.0])));
+
+    let mut bridge = active_bridge();
+    let huge_y0 = 100_000_000.0_f64;
+    let huge_y1 = huge_y0 + 32.5_f64;
+    bridge.set_virtual_viewport(
+        &tree,
+        crate::VirtualViewport {
+            container: list,
+            total_count: 10,
+            visible: 0..1,
+            fixed_nodes: &[],
+            a11y_focused_item: None,
+        },
+        |index| {
+            let y0 = huge_y0 + (index as f64) * 32.5;
+            let y1 = y0 + 32.5;
+            Some(
+                crate::VirtualItem::new(format!("u:{index}"), None)
+                    .with_estimated_bounds_f64(0.0, y0, 240.0, y1),
+            )
+        },
+    );
+    let update = window_update(&mut bridge, &tree, root);
+    let list_id = bridge.published_id(list).unwrap();
+    let children = node(&update, list_id).children();
+    assert!(!children.is_empty());
+    let first_stub = node(&update, children[0]);
+    let bounds = first_stub.bounds().expect("stub bounds");
+    assert!(
+        (bounds.y0 - huge_y0).abs() <= 1e-6 && (bounds.y1 - huge_y1).abs() <= 1e-6,
+        "f64 stub bounds must not collapse at huge offsets: {bounds:?}"
+    );
+    assert!(
+        (bounds.y1 - bounds.y0 - 32.5).abs() <= 1e-6,
+        "extent must remain 32.5 at 1e8 offset, got {}",
+        bounds.y1 - bounds.y0
+    );
 }

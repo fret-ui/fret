@@ -22,3 +22,5 @@ export import "./components/date_time_picker.fret"
 export import "./components/app_sidebar.fret"
 
 export import "./components/resizable.fret"
+
+export import "./components/virtual_list.fret"

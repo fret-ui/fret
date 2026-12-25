@@ -973,10 +973,7 @@ fn native_and_browser_share_virtual_viewport_membership() {
             59 => last,
             _ => return None,
         };
-        Some(VirtualItem {
-            key: index.to_string().into(),
-            node: Some(node),
-        })
+        Some(VirtualItem::new(index.to_string(), Some(node)))
     };
     let mut previous = None;
     for index in [0, 59] {

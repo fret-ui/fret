@@ -1340,5 +1340,654 @@ fn modal_and_focus_scope_block_every_background_semantic_request() {
         assert!(app.requests.is_empty());
     }
 }
+#[test]
+fn hosted_surface_auto_publishes_mounted_virtual_viewports_with_stub_bounds() {
+    use fret_data::{
+        ValueKey,
+        patch::{KeyedVecAdapter, VirtualAdapters, VirtualRowSize},
+        runtime::{BundleMountOptions, FretBundle},
+    };
+    use fret_host::LiveMount;
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 240px, h: 120px, role: .list) {
+        for item in @virtual(rows, capacity: 8, overscan: 0) {
+            row(key: f"{item}", role: .list_item, h: item % 2 == 0 ? 32px : 64px) {
+                text(f"Row {item}")
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut adapter = KeyedVecAdapter::new(
+        1,
+        (0..24usize).collect(),
+        VirtualRowSize::Estimated(32.0),
+        |&index| ValueKey::U64(index as u64),
+        |&index| Some((index as i64).into()),
+    );
+    adapter.set_visible(0..4).unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", adapter.snapshot().unwrap())
+        .unwrap();
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut controls = BaseRuntime::default();
+    let live = LiveMount::mount_bundle(
+        (&mut tree, &mut store, &mut controls),
+        &bundle,
+        "Main",
+        BundleMountOptions::default().with_virtual_adapters(&adapters),
+    )
+    .unwrap();
+    let list = live.named_node("list").unwrap();
+    let mut ui = HostedSurface::from_live_mount(tree, store, controls, live);
+    let mut text = test_text();
+    let frame = ui
+        .step_with_app(
+            SurfaceId(1),
+            SurfaceFrameInput::new(ui.root, ViewportMetrics::new([240.0, 120.0]), 1.0, 0.0),
+            &mut text,
+            &mut (),
+        )
+        .unwrap();
+    assert_eq!(frame.wake, fret_core::WakeDemand::Parked);
+
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    ui.publish_mounted_virtual_viewports(&mut bridge);
+    let projected = update(&mut bridge, &ui.tree, ui.root, &mut text);
+    let list_id = access_id(&bridge, list);
+    let mut items_parent = node(&projected, list_id);
+    // Scrollable containers can wrap virtual items inside clip/scroll geometry shells.
+    while items_parent.children().len() == 1 {
+        items_parent = node(&projected, items_parent.children()[0]);
+    }
+    // 4 visible rows + overscan stubs published by fret-a11y's VirtualWindows.
+    assert!(
+        items_parent.children().len() >= 5,
+        "{:?}",
+        items_parent.children()
+    );
+    // Rows 0..4 have intrinsic measured heights 32, 64, 32, 64 -> total 192px.
+    // Unrealized stub for index 4 ("Row 5") must carry non-zero estimated bounds at y = 192.
+    let stub_id = items_parent.children()[4];
+    let stub_node = node(&projected, stub_id);
+    assert_eq!(stub_node.label(), Some("Row 5"));
+    let bounds = stub_node
+        .bounds()
+        .expect("unrealized virtual stub must carry estimated bounds");
+    assert!(bounds.y1 - bounds.y0 >= 31.5, "stub height: {bounds:?}");
+    assert!(
+        (bounds.y0 - 192.0).abs() <= 1.0,
+        "expected stub y0 near 192.0 after measured rows 0..4, got {bounds:?}"
+    );
+}
+
+#[test]
+fn auto_virtual_viewport_skips_2d_grid_clears_on_exit_and_respects_host_owned_containers() {
+    use fret_data::{
+        ValueKey,
+        patch::{
+            KeyedVecAdapter, VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow,
+            VirtualKeyOracle, VirtualRevision, VirtualRowSize, VirtualWindowItem,
+            VirtualWindowSnapshot,
+        },
+        runtime::{BundleMountOptions, FretBundle},
+    };
+    use fret_host::LiveMount;
+
+    // 1. P1-10: 2x2 virtual grid must NOT be overwritten by 1D row-only auto-publish; all 4 cells stay exposed!
+    #[derive(Debug)]
+    struct GridOracle(VirtualRevision);
+    impl VirtualKeyOracle for GridOracle {
+        fn revision(&self) -> VirtualRevision {
+            self.0
+        }
+        fn key_at(
+            &self,
+            _rev: VirtualRevision,
+            axis: VirtualAxis,
+            index: usize,
+        ) -> Result<Option<ValueKey>, fret_data::patch::VirtualAdapterError> {
+            let prefix = if axis == VirtualAxis::Row { "r" } else { "c" };
+            Ok((index < 2).then(|| ValueKey::from(format!("{prefix}{index}"))))
+        }
+        fn index_of(
+            &self,
+            _rev: VirtualRevision,
+            _axis: VirtualAxis,
+            key: &ValueKey,
+        ) -> Result<Option<usize>, fret_data::patch::VirtualAdapterError> {
+            let ValueKey::Str(s) = key else {
+                return Ok(None);
+            };
+            Ok(s.get(1..).and_then(|n| n.parse::<usize>().ok()))
+        }
+    }
+    let rev = VirtualRevision {
+        generation: 1,
+        revision: 1,
+    };
+    let mut cells = Vec::new();
+    for r in 0..2 {
+        for c in 0..2 {
+            cells.push(VirtualWindowItem {
+                row: r,
+                column: Some(c),
+                value: format!("Cell {r},{c}").into(),
+                fields: vec![],
+            });
+        }
+    }
+    let grid_snap = VirtualWindowSnapshot::new(
+        rev,
+        Arc::new(GridOracle(rev)),
+        VirtualAxisWindow {
+            count: 2,
+            visible: 0..2,
+            sticky: vec![],
+            pinned: vec![],
+            sizes: VirtualAxisSize::Fixed(32.0),
+        },
+        Some(VirtualAxisWindow {
+            count: 2,
+            visible: 0..2,
+            sticky: vec![],
+            pinned: vec![],
+            sizes: VirtualAxisSize::Fixed(80.0),
+        }),
+        cells,
+    )
+    .unwrap();
+    let grid_bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly grid: VirtualAdapter<String>
+export component Main() {
+    scroll_view &grid_view(w: 200px, h: 100px, axis: .both) {
+        for cell, (r, c) in @virtual(grid, row_extent: 2rem, col_extent: 5rem, capacity: 4, rows: 2, cols: 2, overscan: 0) {
+            row(key: f"{r}_{c}", role: .cell, a11y_label: cell.value) { text(cell.value) }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("grid", grid_snap).unwrap();
+    let (mut tree, mut store, mut controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let live = LiveMount::mount_bundle(
+        (&mut tree, &mut store, &mut controls),
+        &grid_bundle,
+        "Main",
+        BundleMountOptions::default().with_virtual_adapters(&adapters),
+    )
+    .unwrap();
+    let mut ui = HostedSurface::from_live_mount(tree, store, controls, live);
+    let mut text = test_text();
+    ui.step_with_app(
+        SurfaceId(1),
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([200.0, 100.0]), 1.0, 0.0),
+        &mut text,
+        &mut (),
+    )
+    .unwrap();
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    ui.publish_mounted_virtual_viewports(&mut bridge);
+    let projected = update(&mut bridge, &ui.tree, ui.root, &mut text);
+    let labels: Vec<&str> = projected
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| n.label())
+        .collect();
+    for expected in ["Cell 0,0", "Cell 0,1", "Cell 1,0", "Cell 1,1"] {
+        assert!(
+            labels.contains(&expected),
+            "2x2 virtual grid must preserve all 4 cells including col 1 ({expected}): {labels:?}"
+        );
+    }
+
+    // 2. P1-11 + P2-13 + P2-14: container exiting @virtual clears viewport, unchanged publish allocates 0 B,
+    //    and host-managed custom virtual viewports are never overwritten!
+    let toggle_bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly show_virtual: Bool
+export component Main() {
+    scroll_view &list(w: 240px, h: 120px, role: .list) {
+        if show_virtual {
+            for item in @virtual(rows, capacity: 8, overscan: 0) {
+                row(key: f"{item}", role: .list_item, h: 32px) { text(f"Row {item}") }
+            }
+        } else {
+            text("Empty state", role: .status)
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut adapter = KeyedVecAdapter::new(
+        1,
+        (0..12usize).collect(),
+        VirtualRowSize::Estimated(32.0),
+        |&i| ValueKey::U64(i as u64),
+        |&i| Some((i as i64).into()),
+    );
+    adapter.set_visible(0..4).unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", adapter.snapshot().unwrap())
+        .unwrap();
+    let (mut tree, mut store, mut controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let show = store.path("show_virtual");
+    assert!(store.set(show, true.into()));
+    let live = LiveMount::mount_bundle(
+        (&mut tree, &mut store, &mut controls),
+        &toggle_bundle,
+        "Main",
+        BundleMountOptions::default()
+            .with_extern_paths(&[show])
+            .with_virtual_adapters(&adapters),
+    )
+    .unwrap();
+    let list = live.named_node("list").unwrap();
+    let mut ui = HostedSurface::from_live_mount(tree, store, controls, live);
+    ui.step_with_app(
+        SurfaceId(2),
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([240.0, 120.0]), 1.0, 0.0),
+        &mut text,
+        &mut (),
+    )
+    .unwrap();
+
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    ui.publish_mounted_virtual_viewports(&mut bridge);
+    let _ = update(&mut bridge, &ui.tree, ui.root, &mut text);
+
+    // P2-13: Warmed unchanged host virtual viewport publish allocates 0 B!
+    let alloc = allocation_counter::measure(|| {
+        ui.publish_mounted_virtual_viewports(&mut bridge);
+    });
+    assert_eq!(
+        alloc.bytes_total, 0,
+        "unchanged host publish_mounted_virtual_viewports must allocate 0 B: {alloc:?}"
+    );
+
+    // P1-11: Exit @virtual on the SAME scroll_view -> clear_virtual_viewport exposes "Empty state"!
+    assert!(ui.store.set(show, false.into()));
+    ui.step_with_app(
+        SurfaceId(2),
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([240.0, 120.0]), 1.0, 0.0),
+        &mut text,
+        &mut (),
+    )
+    .unwrap();
+    ui.publish_mounted_virtual_viewports(&mut bridge);
+    let after_exit = update(&mut bridge, &ui.tree, ui.root, &mut text);
+    assert!(
+        after_exit
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Empty state")),
+        "exiting @virtual on same scroll_view must clear virtual viewport and expose Empty state"
+    );
+
+    // P2-14: Re-enter @virtual, claim container via HostApp manual publish FIRST -> auto-publish skips it!
+    assert!(ui.store.set(show, true.into()));
+    ui.step_with_app(
+        SurfaceId(2),
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([240.0, 120.0]), 1.0, 0.0),
+        &mut text,
+        &mut (),
+    )
+    .unwrap();
+    bridge.begin_virtual_viewport_publish();
+    bridge.set_virtual_viewport(
+        &ui.tree,
+        fret_host::a11y::VirtualViewport {
+            container: list,
+            total_count: 99,
+            visible: 0..1,
+            fixed_nodes: &[],
+            a11y_focused_item: None,
+        },
+        |idx| {
+            Some(fret_host::a11y::VirtualItem::new(
+                format!("host:{idx}"),
+                None,
+            ))
+        },
+    );
+    ui.publish_mounted_virtual_viewports_in_pass(&mut bridge);
+    bridge.finish_auto_virtual_viewport_pass();
+    let host_owned = update(&mut bridge, &ui.tree, ui.root, &mut text);
+    let list_node = node(&host_owned, access_id(&bridge, list));
+    let first_stub_id = list_node.children()[0];
+    // Repeat pass: host-owned stub AccessId must remain stable (no overwrite churn!).
+    bridge.begin_virtual_viewport_publish();
+    bridge.set_virtual_viewport(
+        &ui.tree,
+        fret_host::a11y::VirtualViewport {
+            container: list,
+            total_count: 99,
+            visible: 0..1,
+            fixed_nodes: &[],
+            a11y_focused_item: None,
+        },
+        |idx| {
+            Some(fret_host::a11y::VirtualItem::new(
+                format!("host:{idx}"),
+                None,
+            ))
+        },
+    );
+    ui.publish_mounted_virtual_viewports_in_pass(&mut bridge);
+    bridge.finish_auto_virtual_viewport_pass();
+    let host_owned_2 = bridge.update(
+        &ui.tree,
+        ui.root,
+        &mut text,
+        GraftTarget {
+            tree_id: TreeId::ROOT,
+            scale: 1.0,
+        },
+    );
+    assert!(
+        host_owned_2.is_empty(),
+        "repeat pass with host-owned viewport must emit zero dirty churn updates, got {} updates",
+        host_owned_2.len()
+    );
+    let _ = first_stub_id;
+}
+
+#[test]
+fn auto_virtual_viewport_preserves_sticky_offscreen_focus_disjoint_keys_provider_swap_and_rtl() {
+    use fret_data::{
+        ValueKey,
+        patch::{
+            VirtualAdapters, VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualKeyOracle,
+            VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,
+        },
+        runtime::{BundleMountOptions, FretBundle},
+    };
+    use fret_host::LiveMount;
+
+    // 1. P1-12 + P1-13: Sticky row 0 while scrolled to 100..104, offscreen focused row,
+    //    disjoint ValueKey encoding (Str("u:1") vs U64(1)), and provider generation swap!
+    #[derive(Debug)]
+    struct CollisionOracle(VirtualRevision);
+    impl VirtualKeyOracle for CollisionOracle {
+        fn revision(&self) -> VirtualRevision {
+            self.0
+        }
+        fn key_at(
+            &self,
+            _rev: VirtualRevision,
+            _axis: VirtualAxis,
+            index: usize,
+        ) -> Result<Option<ValueKey>, fret_data::patch::VirtualAdapterError> {
+            Ok(match index {
+                0 => Some(ValueKey::from("u:1")),
+                1 => Some(ValueKey::U64(1)),
+                i if i < 120 => Some(ValueKey::U64(i as u64 + 10)),
+                _ => None,
+            })
+        }
+        fn index_of(
+            &self,
+            _rev: VirtualRevision,
+            _axis: VirtualAxis,
+            key: &ValueKey,
+        ) -> Result<Option<usize>, fret_data::patch::VirtualAdapterError> {
+            Ok(match key {
+                ValueKey::Str(s) if s.as_ref() == "u:1" => Some(0),
+                ValueKey::U64(1) => Some(1),
+                ValueKey::U64(n) if *n >= 10 && (*n as usize - 10) < 120 => Some(*n as usize - 10),
+                _ => None,
+            })
+        }
+    }
+    let make_snap = |generation: u64,
+                     revision: u64,
+                     visible: std::ops::Range<usize>,
+                     sticky: Vec<usize>,
+                     pinned: Vec<usize>| {
+        let rev = VirtualRevision {
+            generation,
+            revision,
+        };
+        let mut indices: Vec<usize> = sticky.iter().chain(pinned.iter()).copied().collect();
+        indices.extend(visible.clone());
+        indices.sort_unstable();
+        indices.dedup();
+        let items = indices.into_iter().map(|row| VirtualWindowItem {
+            row,
+            column: None,
+            value: (row as i64).into(),
+            fields: vec![],
+        });
+        VirtualWindowSnapshot::new(
+            rev,
+            Arc::new(CollisionOracle(rev)),
+            VirtualAxisWindow {
+                count: 120,
+                visible,
+                sticky,
+                pinned,
+                sizes: VirtualAxisSize::Estimated {
+                    estimate: 32.0,
+                    measured: Default::default(),
+                },
+            },
+            None,
+            items,
+        )
+        .unwrap()
+    };
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 240px, h: 128px, role: .list) {
+        for item in @virtual(rows, capacity: 16, overscan: 0) {
+            row(key: f"r{item}", role: .list_item, a11y_label: f"Item {item}", h: 32px, focusable: true) {
+                text(f"Item {item}")
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", make_snap(1, 1, 0..4, vec![0], vec![]))
+        .unwrap();
+    let (mut tree, mut store, mut controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let live = LiveMount::mount_bundle(
+        (&mut tree, &mut store, &mut controls),
+        &bundle,
+        "Main",
+        BundleMountOptions::default().with_virtual_adapters(&adapters),
+    )
+    .unwrap();
+    let list = live.named_node("list").unwrap();
+    let mut ui = HostedSurface::from_live_mount(tree, store, controls, live);
+    let mut text = test_text();
+    ui.step_with_app(
+        SurfaceId(3),
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([240.0, 128.0]), 1.0, 0.0),
+        &mut text,
+        &mut (),
+    )
+    .unwrap();
+
+    // Focus row 1 (offscreen once we scroll to 100..104, kept mounted via pinned=[1] / focus lease).
+    let row0_node = ui.tree.find_by_key(list, "r0").unwrap();
+    let row1_node = ui.tree.find_by_key(list, "r1").unwrap();
+    assert!(ui.tree.set_focus_in(ui.root, row1_node));
+
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    ui.publish_mounted_virtual_viewports(&mut bridge);
+    let u1 = update(&mut bridge, &ui.tree, ui.root, &mut text);
+    // Str("u:1") and U64(1) must NOT collide!
+    assert_ne!(access_id(&bridge, row0_node), access_id(&bridge, row1_node));
+    assert!(u1.nodes.iter().any(|(_, n)| n.label() == Some("Item 0")));
+    assert!(u1.nodes.iter().any(|(_, n)| n.label() == Some("Item 1")));
+
+    // Scroll to 100..104 with sticky row 0 and pinned focused row 1!
+    let _ = ui.tree.set_scroll_offset(list, [0.0, 100.0 * 32.0]);
+    {
+        let (tree, store, _, bundle) = ui.bundle_parts_mut().unwrap();
+        bundle
+            .set_virtual_adapter(
+                tree,
+                store,
+                "rows",
+                make_snap(1, 2, 100..104, vec![0], vec![1]),
+            )
+            .unwrap();
+    }
+    ui.step_with_app(
+        SurfaceId(3),
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([240.0, 128.0]), 1.0, 0.0),
+        &mut text,
+        &mut (),
+    )
+    .unwrap();
+    ui.publish_mounted_virtual_viewports(&mut bridge);
+    let u2 = update(&mut bridge, &ui.tree, ui.root, &mut text);
+    let labels_u2: Vec<&str> = u2.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(
+        labels_u2.contains(&"Item 0"),
+        "sticky row 0 must remain exposed in a11y tree while scrolled to 100..104: {labels_u2:?}"
+    );
+    assert!(
+        labels_u2.contains(&"Item 1"),
+        "offscreen focused row 1 must remain exposed in a11y tree while scrolled to 100..104: {labels_u2:?}"
+    );
+
+    // P1-13: Swap provider generation (1 -> 2) -> stale stub AccessIds must be revoked!
+    let list_id = access_id(&bridge, list);
+    let mut items_parent = node(&u2, list_id);
+    while items_parent.children().len() == 1 {
+        items_parent = node(&u2, items_parent.children()[0]);
+    }
+    let old_stub_id = *items_parent.children().last().unwrap();
+    {
+        let (tree, store, _, bundle) = ui.bundle_parts_mut().unwrap();
+        bundle
+            .set_virtual_adapter(
+                tree,
+                store,
+                "rows",
+                make_snap(2, 1, 100..104, vec![0], vec![]),
+            )
+            .unwrap();
+    }
+    ui.step_with_app(
+        SurfaceId(3),
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([240.0, 128.0]), 1.0, 0.0),
+        &mut text,
+        &mut (),
+    )
+    .unwrap();
+    ui.publish_mounted_virtual_viewports(&mut bridge);
+    let u3 = update(&mut bridge, &ui.tree, ui.root, &mut text);
+    let mut items_parent_3 = node(&u3, list_id);
+    while items_parent_3.children().len() == 1 {
+        items_parent_3 = node(&u3, items_parent_3.children()[0]);
+    }
+    assert!(
+        !items_parent_3.children().contains(&old_stub_id),
+        "provider generation swap must revoke stale stub AccessIds"
+    );
+
+    // 2. P2-12: Horizontal RTL realized-vs-stub spatial parity!
+    let rtl_bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &hlist(w: 200px, h: 60px, axis: .x, direction: .rtl, role: .list) {
+        for item in @virtual(rows, capacity: 8, overscan: 0) {
+            row(key: f"h{item}", role: .list_item, a11y_label: f"Col {item}", w: 50px, h: 60px) {
+                text(f"Col {item}")
+            }
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut rtl_adapters = VirtualAdapters::default();
+    rtl_adapters
+        .insert("rows", make_snap(1, 1, 0..2, vec![], vec![]))
+        .unwrap();
+    let (mut rtl_tree, mut rtl_store, mut rtl_controls) =
+        (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let rtl_live = LiveMount::mount_bundle(
+        (&mut rtl_tree, &mut rtl_store, &mut rtl_controls),
+        &rtl_bundle,
+        "Main",
+        BundleMountOptions::default().with_virtual_adapters(&rtl_adapters),
+    )
+    .unwrap();
+    let hlist = rtl_live.named_node("hlist").unwrap();
+    let mut rtl_ui = HostedSurface::from_live_mount(rtl_tree, rtl_store, rtl_controls, rtl_live);
+    rtl_ui
+        .step_with_app(
+            SurfaceId(4),
+            SurfaceFrameInput::new(rtl_ui.root, ViewportMetrics::new([200.0, 60.0]), 1.0, 0.0),
+            &mut text,
+            &mut (),
+        )
+        .unwrap();
+    let mut rtl_bridge = Accessibility::default();
+    rtl_bridge.set_active(true);
+    rtl_ui.publish_mounted_virtual_viewports(&mut rtl_bridge);
+    let rtl_update = update(&mut rtl_bridge, &rtl_ui.tree, rtl_ui.root, &mut text);
+    let mut hlist_node = node(&rtl_update, access_id(&rtl_bridge, hlist));
+    while hlist_node.children().len() == 1 {
+        hlist_node = node(&rtl_update, hlist_node.children()[0]);
+    }
+    assert!(
+        hlist_node.children().len() >= 3,
+        "expected >= 3 children (realized + stub) on RTL hlist, got {:?}",
+        hlist_node.children()
+    );
+    // In horizontal RTL (viewport_width = 200px), item 0 is at right edge (150..200),
+    // item 1 is at (100..150), and unrealized stub item 2 must sit to the LEFT of item 1!
+    let item1 = node(&rtl_update, hlist_node.children()[1]);
+    let stub2 = node(&rtl_update, hlist_node.children()[2]);
+    let b1 = item1.bounds().expect("realized RTL item 1 bounds");
+    let b2 = stub2.bounds().expect("unrealized RTL stub 2 bounds");
+    let b1_tx = item1.transform().map_or(0.0, |t| t.as_coeffs()[4]);
+    let b2_tx = stub2.transform().map_or(0.0, |t| t.as_coeffs()[4]);
+    let item1_x0 = b1.x0 + b1_tx;
+    let stub2_x1 = b2.x1 + b2_tx;
+    assert!(
+        (stub2_x1 - item1_x0).abs() <= 0.5,
+        "horizontal RTL stub 2 ({}..{}) must sit flush to the left of realized item 1 ({}..{})",
+        b2.x0 + b2_tx,
+        stub2_x1,
+        item1_x0,
+        b1.x1 + b1_tx
+    );
+}
+
 use super::common::test_text;
 use super::package;

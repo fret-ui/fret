@@ -475,7 +475,12 @@ impl BaseRuntime {
                 store,
                 &view.model,
                 geometry,
-                view.indentation,
+                super::row_pool::RowLayoutSpec {
+                    row_height: view.row_height,
+                    indentation: view.indentation,
+                    variable_row_height: view.variable_row_height,
+                },
+                &view.row_heights,
                 indices,
             )
             .expect("admitted tree row parts");
@@ -503,14 +508,26 @@ impl BaseRuntime {
             let Behavior::TreeView(view) = &mut self.controls[control].behavior else {
                 unreachable!("prepared tree view");
             };
-            let current_axis = view.axis().ok();
-            let rows = view.rows.as_mut().expect("prepared tree view pool");
+            let _ = view.ensure_axis_cache();
+            let TreeView {
+                model,
+                rows,
+                axis_cache,
+                row_height,
+                indentation,
+                variable_row_height,
+                row_heights,
+                pending_skin,
+                ..
+            } = &mut **view;
+            let current_axis = axis_cache.as_ref();
+            let rows = rows.as_mut().expect("prepared tree view pool");
             if tree.parent(rows.canvas) != Some(rows.host.content) {
                 continue;
             }
             rows.dirty |= rows.skin.overscan != skin.overscan;
             rows.skin = skin;
-            view.pending_skin = None;
+            *pending_skin = None;
             match prepared {
                 ResidentPoolUpdate::Source {
                     prepared,
@@ -523,20 +540,36 @@ impl BaseRuntime {
                         rows.invalidate_eligibility();
                     }
                     // The cascade may have rewritten properties owned by the virtual layout.
-                    if let Some(axis) = &current_axis {
-                        for (key, &parts) in &rows.live {
-                            if let Some(entry) = view.model.get(key)
-                                && let Some(visible) = entry.visible
+                    if let Some(axis) = current_axis {
+                        let mut template_state_changed = false;
+                        for key in rows.live.keys() {
+                            if let Some(entry) = model.get(key)
                                 && let Some(row) = rows.pool.row_mount(key)
                             {
                                 row_pool::project_label_parts(row, store, &entry.row.label);
+                                template_state_changed |= row_pool::project_variable_row_height(
+                                    row,
+                                    store,
+                                    *variable_row_height,
+                                );
+                            }
+                        }
+                        if template_state_changed {
+                            let _ = rows.pool.flush(tree, store);
+                        }
+                        for (key, &parts) in &rows.live {
+                            if let Some(entry) = model.get(key)
+                                && let Some(visible) = entry.visible
+                                && let Some(row) = rows.pool.row_mount(key)
+                            {
                                 let _ = Rows::position_row(
                                     tree,
                                     store,
                                     row,
                                     parts,
                                     Rows::row_geometry(axis, visible.index, rows.scene_origin),
-                                    scaled_pixels(view.indentation, entry.depth),
+                                    scaled_pixels(*indentation, entry.depth),
+                                    !*variable_row_height || row_heights.contains_key(key),
                                 );
                             }
                         }
@@ -556,9 +589,14 @@ impl BaseRuntime {
                     rows.bind_window(
                         tree,
                         store,
-                        &view.model,
+                        model,
                         geometry,
-                        view.indentation,
+                        super::row_pool::RowLayoutSpec {
+                            row_height: *row_height,
+                            indentation: *indentation,
+                            variable_row_height: *variable_row_height,
+                        },
+                        row_heights,
                         indices,
                     )
                     .expect("admitted tree row window");
@@ -569,7 +607,7 @@ impl BaseRuntime {
                         tree.clear_logical_focus_item(node);
                         self.owners.remove(&node);
                     }
-                    rows.install_owners(tree, &view.model, &mut self.owners, root, control);
+                    rows.install_owners(tree, model, &mut self.owners, root, control);
                     self.project(tree, control);
                 }
             }

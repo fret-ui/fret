@@ -269,12 +269,11 @@ export component Row() {
                 a11y_focused_item: None,
             },
             |index| {
-                Some(VirtualItem {
-                    key: index.to_string().into(),
-                    node: pool
-                        .row_mount(&index)
+                Some(VirtualItem::new(
+                    index.to_string(),
+                    pool.row_mount(&index)
                         .map(|mount| tree.children(mount.root())[0]),
-                })
+                ))
             },
         );
         let updates = bridge.update_with_dt(
@@ -492,4 +491,122 @@ export component Row() {
     );
     assert!(pool.validate_action(&receiver, guarded).is_none());
     assert!(pool.guard_action(&receiver, &store, action).is_none());
+}
+
+#[test]
+fn unrealized_virtual_stubs_project_and_update_estimated_bounds() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.node_mut(root)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::new(SemanticsRole::List)))
+        .unwrap();
+    let row0 = tree
+        .spawn_child(root, NodeKind::Text("Row 0".into()), NodeStyle::default())
+        .unwrap();
+    let row1 = tree
+        .spawn_child(root, NodeKind::Text("Row 1".into()), NodeStyle::default())
+        .unwrap();
+    let mut text = TextLayoutCache::new();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 120.0])).with_text(&mut text, 1.0));
+
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    let target = GraftTarget {
+        tree_id: AccessTreeId::ROOT,
+        scale: 1.0,
+    };
+
+    // Initial pass: realized rows 0..2 at 28px each; unrealized stub index 2 at y = 56..84.
+    bridge.set_virtual_viewport(
+        &tree,
+        VirtualViewport {
+            container: root,
+            total_count: 10,
+            visible: 0..2,
+            fixed_nodes: &[],
+            a11y_focused_item: None,
+        },
+        |index| {
+            let node = match index {
+                0 => Some(row0),
+                1 => Some(row1),
+                _ => None,
+            };
+            Some(
+                VirtualItem::new(index.to_string(), node).with_estimated_bounds(
+                    fret_render::Rect::new(0.0, index as f32 * 28.0, 200.0, 28.0),
+                ),
+            )
+        },
+    );
+    let [initial]: [_; 1] = bridge
+        .update(&tree, root, &mut text, target)
+        .try_into()
+        .unwrap();
+    let stub2_before = initial
+        .nodes
+        .iter()
+        .find_map(|(_, node)| (node.label() == Some("Row 3")).then_some(node))
+        .expect("unrealized stub for index 2");
+    let bounds_before = stub2_before
+        .bounds()
+        .expect("stub must project estimated bounds");
+    assert_eq!(
+        (
+            bounds_before.x0,
+            bounds_before.y0,
+            bounds_before.x1,
+            bounds_before.y1
+        ),
+        (0.0, 56.0, 200.0, 84.0)
+    );
+
+    // After dynamic measurement grows rows 0..2 to 64px each, stub index 2 shifts to y = 128..156.
+    bridge.set_virtual_viewport(
+        &tree,
+        VirtualViewport {
+            container: root,
+            total_count: 10,
+            visible: 0..2,
+            fixed_nodes: &[],
+            a11y_focused_item: None,
+        },
+        |index| {
+            let node = match index {
+                0 => Some(row0),
+                1 => Some(row1),
+                _ => None,
+            };
+            let (y, h) = if index < 2 {
+                (index as f32 * 64.0, 64.0)
+            } else {
+                (128.0 + (index - 2) as f32 * 28.0, 28.0)
+            };
+            Some(
+                VirtualItem::new(index.to_string(), node)
+                    .with_estimated_bounds(fret_render::Rect::new(0.0, y, 200.0, h)),
+            )
+        },
+    );
+    let updates = bridge.update(&tree, root, &mut text, target);
+    assert!(
+        !updates.is_empty(),
+        "updating stub estimated_bounds must mark the virtual viewport dirty"
+    );
+    let stub2_after = updates
+        .iter()
+        .flat_map(|update| &update.nodes)
+        .find_map(|(_, node)| (node.label() == Some("Row 3")).then_some(node))
+        .expect("updated stub for index 2");
+    let bounds_after = stub2_after.bounds().expect("updated stub bounds");
+    assert_eq!(
+        (
+            bounds_after.x0,
+            bounds_after.y0,
+            bounds_after.x1,
+            bounds_after.y1
+        ),
+        (0.0, 128.0, 200.0, 156.0)
+    );
 }

@@ -820,7 +820,12 @@ impl TreeView {
             store,
             &self.model,
             &axis,
-            [self.row_height, self.indentation],
+            super::row_pool::RowLayoutSpec {
+                row_height: self.row_height,
+                indentation: self.indentation,
+                variable_row_height: self.variable_row_height,
+            },
+            &self.row_heights,
             self.rename.as_ref(),
         ) {
             rows.dirty = dirty;

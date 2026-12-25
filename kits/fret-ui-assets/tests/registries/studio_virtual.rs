@@ -569,3 +569,102 @@ export component Scene() {
         assert!(crate::craft_harness::find_plain_text(&ui.tree, "Row 128").is_some());
     }
 }
+
+#[test]
+fn tree_outliner_variable_row_height_wraps_long_labels_at_2x_text_scale() {
+    let source = r#"@fret(1)
+import { TreeOutliner, StudioTokens, studio_dark } from "@fret_ui/studio"
+
+export component Scene() {
+    col(w: 220dp, h: 320dp, bg: $StudioTokens.surface.panel) @theme(apply: studio_dark) {
+        TreeOutliner(
+            key: "outliner",
+            label: "Scene Hierarchy",
+            view_height: 260dp,
+            variable_row_height: true,
+        )
+    }
+}
+"#;
+    let mut ui = SceneBuilder::new(source, [220, 320])
+        .font_scale(2.0)
+        .mount();
+    let outline = keyed(&ui, "outline");
+    ui.with_mount(|tree, store, base, _| {
+        let id = base.control(outline).unwrap();
+        let rows = vec![
+            fret_base::TreeRow::new_typed(1u64, "Short"),
+            fret_base::TreeRow::new_typed(
+                2u64,
+                "EnvironmentLightingDeferredShadowCascadeVolumeControllerLongName.asset",
+            ),
+            fret_base::TreeRow::new_typed(3u64, "TailNode"),
+        ];
+        base.set_tree_view_rows_by_key(tree, store, id, rows)
+            .unwrap();
+    })
+    .unwrap();
+    ui.pump_until_settled().unwrap();
+
+    let id = ui.base.control(outline).unwrap();
+    let view = ui.base.tree_view(id).unwrap();
+    let short_row = view
+        .row_node_by_key(&fret_base::RowKey::from(1u64))
+        .unwrap();
+    let long_row = view
+        .row_node_by_key(&fret_base::RowKey::from(2u64))
+        .unwrap();
+    let tail_row = view
+        .row_node_by_key(&fret_base::RowKey::from(3u64))
+        .unwrap();
+    let short_bounds = required_bounds(&ui, short_row);
+    let long_bounds = required_bounds(&ui, long_row);
+    let tail_bounds = required_bounds(&ui, tail_row);
+    assert!(
+        long_bounds.height > short_bounds.height * 1.6,
+        "expected built-in OutlinerPoolRow to wrap long label at 2x text scale: short={short_bounds:?} long={long_bounds:?}"
+    );
+    assert!(
+        tail_bounds.y >= long_bounds.y + long_bounds.height - 0.5,
+        "tail row must sit below wrapped long row without overlap: long={long_bounds:?} tail={tail_bounds:?}"
+    );
+}
+
+#[test]
+fn studio_data_table_forwards_wrap_cells_to_inline_rows() {
+    let source = r#"@fret(1)
+import { DataTable, StudioDataTableColumn, StudioDataTableRow, StudioTokens, studio_dark } from "@fret_ui/studio"
+
+export component Scene() {
+    let cols: List<StudioDataTableColumn> = [
+        { id: 1u64, label: "Name", width: 120dp },
+    ]
+    let short_rows: List<StudioDataTableRow> = [
+        { id: 1u64, cells: [{ id: 1u64, label: "Short", width: 120dp }] },
+        { id: 2u64, cells: [{ id: 1u64, label: "A very long cell label that must wrap onto multiple lines inside inline Studio DataTable rows", width: 120dp }] },
+    ]
+    col(w: 200dp, h: 320dp, bg: $StudioTokens.surface.panel) @theme(apply: studio_dark) {
+        DataTable(
+            key: "inline_wrapped",
+            label: "Wrapped Inline Table",
+            viewport_height: 260dp,
+            columns: cols,
+            rows: short_rows,
+            wrap_cells: true,
+        )
+    }
+}
+"#;
+    let ui = SceneBuilder::new(source, [200, 320]).mount();
+    let short_text = required_text(&ui, "Short");
+    let long_text = required_text(
+        &ui,
+        "A very long cell label that must wrap onto multiple lines inside inline Studio DataTable rows",
+    );
+    let short_b = required_bounds(&ui, short_text);
+    let long_b = required_bounds(&ui, long_text);
+    assert!(
+        long_b.height > short_b.height * 2.0,
+        "expected Studio DataTable inline row to wrap when wrap_cells: true, short={short_b:?} long={long_b:?}"
+    );
+}

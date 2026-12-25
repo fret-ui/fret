@@ -19,6 +19,7 @@ import {
 } from "./field.fret"
 
 import {
+    ChoiceGroupItem,
     ChoiceGroupSection,
     ChoiceItem,
     ChoiceRow,
@@ -266,6 +267,7 @@ export component ComboboxContent(...root: Props<Layout, Paint, Typography, Motio
 export component ComboboxList(
     max_height: Length = 240dp,
     grouped: Bool = false,
+    virtualized: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     let results_limit = choice_results_limit(max_height, grouped)
@@ -277,7 +279,8 @@ export component ComboboxList(
         focusable: false,
         ...root,
     ) {
-        when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+        when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+        when virtualized { h: results_limit }
         slot
     }
 }
@@ -362,6 +365,8 @@ export component Combobox(
     virtualized: Bool = false,
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
+    rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
+    variable_height: Bool = false,
     inout value: RowKey? = null,
     label: String = t("fret-ui-app-option"),
     description: String = "",
@@ -405,6 +410,8 @@ export component Combobox(
                 virtualized: virtualized,
                 local_filter: local_filter,
                 adapter: adapter,
+                rich_adapter: rich_adapter,
+                variable_height: variable_height,
                 value <=>? value,
                 label: label,
                 invalid: invalid,
@@ -482,6 +489,8 @@ component ComboboxControl(
     virtualized: Bool = false,
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
+    rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
+    variable_height: Bool = false,
     inout value: RowKey? = null,
     label: String = t("fret-ui-app-option"),
     invalid: Bool = false,
@@ -533,12 +542,18 @@ component ComboboxControl(
                 a11y_label: search_label,
                 placeholder: search_label,
             ) as export part input: Skin<Paint, Typography>
-            ComboboxList(max_height: results_height * 1dp, grouped: grouped) {
+            ComboboxList(
+                max_height: results_height * 1dp,
+                grouped: grouped,
+                virtualized: virtualized,
+            ) {
                 ChoiceRows(
                     items: items,
                     groups: groups,
                     virtualized: virtualized,
                     adapter: adapter,
+                    rich_adapter: rich_adapter,
+                    variable_height: variable_height,
                 ) {
                     export part { group, group_label, group_separator, option, option_label }
                 }
@@ -979,6 +994,8 @@ export component Autocomplete<T>(
     virtualized: Bool = false,
     local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
+    rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
+    variable_height: Bool = false,
     inout! value: T,
     label: String = t("fret-ui-app-search"),
     placeholder: String? = null,
@@ -1035,12 +1052,15 @@ export component Autocomplete<T>(
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+                when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+                when virtualized { h: results_limit }
                 ChoiceRows(
                     items: items,
                     groups: groups,
                     virtualized: virtualized,
                     adapter: adapter,
+                    rich_adapter: rich_adapter,
+                    variable_height: variable_height,
                 ) {
                     export part { group, group_label, group_separator, option, option_label }
                 }

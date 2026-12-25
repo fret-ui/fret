@@ -37,7 +37,9 @@ export {
     LogRow,
 } from "./log_console_rows.fret"
 
-/// For fixed-height streams the host publishes filtered, collapsed entries with stable IDs.
+/// For fixed-height streams (`wrap_rows: false`) the host publishes filtered, collapsed entries
+/// with stable IDs and `VirtualRowSize::Fixed`. When `wrap_rows: true`, supply
+/// `VirtualRowSize::Estimated` so multi-line messages and details measure intrinsically.
 /// The details slot can supply a host selection outside the current window.
 export component LogConsole(
     info_label: String = t("fret-ui-studio-info"),
@@ -82,6 +84,7 @@ export component LogConsole(
     inout details_open: Bool = false,
     adapter: VirtualAdapter<LogEntry>? = null,
     virtual_rows: VirtualAdapter<VirtualLogEntry>? = null,
+    wrap_rows: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
@@ -325,7 +328,13 @@ export component LogConsole(
                                             entry: entry,
                                             selected: selected == entry.id,
                                             w: 100%,
-                                            overflow: .clip,
+                                            h: wrap_rows ? clamp(
+                                                max(stream_height($env.pointer_coarse), 1.4rem),
+                                                .fit,
+                                                .unbounded,
+                                            ) : max(stream_height($env.pointer_coarse), 1.4rem),
+                                            align_y: wrap_rows ? .start : .center,
+                                            overflow: wrap_rows ? .visible : .clip,
                                         ) {
                                             on select => {
                                                 emit self::select(entry.id)
@@ -348,7 +357,7 @@ export component LogConsole(
                                             }
                                             LogRow(
                                                 entry: entry,
-                                                single_line: true,
+                                                single_line: !wrap_rows,
                                                 selectable: selected == entry.id,
                                                 icon_name: entry_meta.icon_name,
                                                 w: 1fr,
@@ -377,7 +386,13 @@ export component LogConsole(
                                             entry: entry,
                                             selected: selected == entry.id,
                                             w: 100%,
-                                            overflow: .clip,
+                                            h: wrap_rows ? clamp(
+                                                max(stream_height($env.pointer_coarse), 1.4rem),
+                                                .fit,
+                                                .unbounded,
+                                            ) : max(stream_height($env.pointer_coarse), 1.4rem),
+                                            align_y: wrap_rows ? .start : .center,
+                                            overflow: wrap_rows ? .visible : .clip,
                                         ) {
                                             on select => {
                                                 emit self::select(entry.id)
@@ -397,7 +412,7 @@ export component LogConsole(
                                             }
                                             LogRow(
                                                 entry: entry,
-                                                single_line: true,
+                                                single_line: !wrap_rows,
                                                 selectable: selected == entry.id,
                                                 icon_name: null,
                                                 w: 1fr,

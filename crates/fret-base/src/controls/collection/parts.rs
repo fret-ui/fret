@@ -623,7 +623,7 @@ impl BaseRuntime {
             && content.is_some_and(|content| self.floating.opening(tree, content).is_some())
         {
             collection.open.set_presented(true);
-            collection.reveal_after_layout = true;
+            collection.request_active_reveal();
         }
         let trigger = collection
             .parts
@@ -732,7 +732,7 @@ impl BaseRuntime {
             defer_announcement,
         );
         if collection.registered_palette() {
-            collection.fit_command_window(collection.reveal_after_layout);
+            collection.fit_command_window(collection.has_pending_reveal());
             collection.sync_command_slots(tree);
             collection.index_rows();
         }

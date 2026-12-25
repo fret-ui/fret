@@ -79,7 +79,7 @@ import {
     Accordion, ActionBar, AppTokens, Button, CardFrame, Collapsible, CommandGroup, CommandOption,
     CommandSeparator, ConfirmDialog, DataGrid, Drawer, FieldGroup, Frame, FramePanel, ListRow,
     PageHeader, PasswordInput, RadioGroup, SettingsRow, Sheet, Slider, Submenu, TextArea,
-    ToggleGroup, Toolbar, Tooltip, TooltipProvider, light,
+    ToggleGroup, Toolbar, Tooltip, TooltipProvider, VirtualList, light,
 } from "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
 
@@ -158,6 +158,7 @@ export component CoreExtras() {
             CommandOption(item: { id: 1u64, label: "Export PNG" })
         }
         CommandSeparator()
+        VirtualList::<String>(adapter: null, label: "Dynamic virtual rows", empty: true, h: 96dp)
     }
 }
 

@@ -2492,59 +2492,88 @@ impl UiTree {
 
     pub(crate) fn retire_subtrees(&mut self, roots: &[NodeId], recycle: bool) {
         let mut pending: SmallVec<[_; 8]> = SmallVec::from_slice(roots);
-        let mut reset = FxHashSet::default();
-        let mut dependents = FxHashMap::<_, SmallVec<[_; 2]>>::default();
-        for entry in &self.layers.open {
-            let layer = entry.layer;
-            let opener_bound = !Self::layer_survives_opener_removal(entry);
-            for node in [
-                opener_bound.then_some(layer.anchor).flatten(),
-                opener_bound.then(|| layer.placement_anchor()).flatten(),
-                self.geometric_anchor(layer.root),
-                self.scope_layer_parent(layer.root),
-                opener_bound
-                    .then(|| {
-                        self.stored_layer_opener(entry.layer.root)
-                            .map(|opener| opener.node)
-                    })
-                    .flatten(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                dependents.entry(node).or_default().push(layer.root);
+        let mut small_reset: SmallVec<[NodeId; 16]> = SmallVec::new();
+        let mut large_reset: Option<FxHashSet<NodeId>> = None;
+        let has_open_layers = !self.layers.open.is_empty();
+        let mut dependents = if has_open_layers {
+            let mut map = FxHashMap::<NodeId, SmallVec<[NodeId; 2]>>::default();
+            for entry in &self.layers.open {
+                let layer = entry.layer;
+                let opener_bound = !Self::layer_survives_opener_removal(entry);
+                for node in [
+                    opener_bound.then_some(layer.anchor).flatten(),
+                    opener_bound.then(|| layer.placement_anchor()).flatten(),
+                    self.geometric_anchor(layer.root),
+                    self.scope_layer_parent(layer.root),
+                    opener_bound
+                        .then(|| {
+                            self.stored_layer_opener(entry.layer.root)
+                                .map(|opener| opener.node)
+                        })
+                        .flatten(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    map.entry(node).or_default().push(layer.root);
+                }
             }
-        }
+            Some(map)
+        } else {
+            None
+        };
         while let Some(id) = pending.pop() {
-            if reset.insert(id) {
+            let inserted = if let Some(set) = &mut large_reset {
+                set.insert(id)
+            } else if small_reset.contains(&id) {
+                false
+            } else if small_reset.len() < 16 {
+                small_reset.push(id);
+                true
+            } else {
+                let mut set = FxHashSet::default();
+                set.extend(small_reset.drain(..));
+                set.insert(id);
+                large_reset = Some(set);
+                true
+            };
+            if inserted {
                 pending.extend_from_slice(self.children(id));
-                if let Some(layers) = dependents.remove(&id) {
+                if let Some(layers) = dependents.as_mut().and_then(|map| map.remove(&id)) {
                     pending.extend(layers);
                 }
             }
         }
+        let is_reset = |id: NodeId| -> bool {
+            match &large_reset {
+                Some(set) => set.contains(&id),
+                None => small_reset.contains(&id),
+            }
+        };
         // Detach retired openers/anchors from surviving unanchored modals so no dangling IDs remain.
-        let mut detach_openers = SmallVec::<[NodeId; 2]>::new();
-        for entry in &mut self.layers.open {
-            if reset.contains(&entry.layer.root) || !Self::layer_survives_opener_removal(entry) {
-                continue;
+        if has_open_layers {
+            let mut detach_openers = SmallVec::<[NodeId; 2]>::new();
+            for entry in &mut self.layers.open {
+                if is_reset(entry.layer.root) || !Self::layer_survives_opener_removal(entry) {
+                    continue;
+                }
+                if entry.layer.anchor.is_some_and(&is_reset) {
+                    entry.layer.anchor = None;
+                }
+                detach_openers.push(entry.layer.root);
             }
-            if entry.layer.anchor.is_some_and(|node| reset.contains(&node)) {
-                entry.layer.anchor = None;
-            }
-            detach_openers.push(entry.layer.root);
-        }
-        for root in detach_openers {
-            if self
-                .stored_layer_opener(root)
-                .is_some_and(|opener| reset.contains(&opener.node))
-            {
-                self.scope_tree.clear_presentation_opener(root);
+            for root in detach_openers {
+                if self
+                    .stored_layer_opener(root)
+                    .is_some_and(|opener| is_reset(opener.node))
+                {
+                    self.scope_tree.clear_presentation_opener(root);
+                }
             }
         }
         let focused: SmallVec<[_; 1]> = self
             .focused_seats()
-            .filter(|(_, id)| reset.contains(id))
+            .filter(|&(_, id)| is_reset(id))
             .map(|(seat, id)| {
                 (
                     seat,
@@ -2554,23 +2583,40 @@ impl UiTree {
                 )
             })
             .collect();
-        for &id in &reset {
-            let _ = self.cancel_text_editing(id);
-            if recycle {
-                self.cancel_path_edits(id);
-                self.retire_active_descendant(id);
-                self.reset_scroll(id);
+        if let Some(set) = &large_reset {
+            for &id in set {
+                let _ = self.cancel_text_editing(id);
+                if recycle {
+                    self.cancel_path_edits(id);
+                    self.retire_active_descendant(id);
+                    self.reset_scroll(id);
+                }
+            }
+        } else {
+            for &id in &small_reset {
+                let _ = self.cancel_text_editing(id);
+                if recycle {
+                    self.cancel_path_edits(id);
+                    self.retire_active_descendant(id);
+                    self.reset_scroll(id);
+                }
             }
         }
-        if recycle {
-            self.cancel_transfers_over(&reset);
+        if recycle && self.has_active_transfers() {
+            if let Some(set) = &large_reset {
+                self.cancel_transfers_over(set);
+            } else {
+                let set: FxHashSet<NodeId> = small_reset.iter().copied().collect();
+                self.cancel_transfers_over(&set);
+            }
         }
-        let recoveries = self.close_layers_where(LayerClose::Cancel, |_, id| reset.contains(&id));
+        let recoveries = if has_open_layers {
+            self.close_layers_where(LayerClose::Cancel, |_, id| is_reset(id))
+        } else {
+            SmallVec::new()
+        };
         for &(seat, _, _) in &focused {
-            if self
-                .focused_for_seat(seat)
-                .is_some_and(|id| reset.contains(&id))
-            {
+            if self.focused_for_seat(seat).is_some_and(&is_reset) {
                 self.clear_focus_for_seat(seat);
             }
         }
@@ -2580,20 +2626,27 @@ impl UiTree {
             }
             self.retire_node_input(root);
         }
-        if recycle {
-            self.retire_recycled_output(&reset);
+        if recycle && self.has_input_output() {
+            if let Some(set) = &large_reset {
+                self.retire_recycled_output(set);
+            } else {
+                let set: FxHashSet<NodeId> = small_reset.iter().copied().collect();
+                self.retire_recycled_output(&set);
+            }
         }
-        self.restore_layer_focus(recoveries, |_, id| !reset.contains(&id));
+        if !recoveries.is_empty() {
+            self.restore_layer_focus(recoveries, |_, id| !is_reset(id));
+        }
         for (seat, id, surface) in focused {
             if self.focused_for_seat(seat).is_some() {
                 continue;
             }
             let unavailable = successors(Some(id), |&id| self.parent(id))
-                .take_while(|id| reset.contains(id))
+                .take_while(|&id| is_reset(id))
                 .last()
                 .unwrap_or(id);
             self.restore_focus(surface, seat, id, unavailable, |tree, node| {
-                reset.contains(&node) || tree.is_within(node, unavailable)
+                is_reset(node) || tree.is_within(node, unavailable)
             });
         }
     }

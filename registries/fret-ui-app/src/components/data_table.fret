@@ -102,15 +102,17 @@ component TableViewport(
     }
 }
 
-component TableCells(row: DataTableRow) {
+component TableCells(row: DataTableRow, wrap_cells: Bool = false) {
     for cell in row.cells key cell.id {
         text(
             cell.label,
             w: 1fr,
             skin: TableCellSkin,
+            pad_y: wrap_cells ? $AppTokens.space.xs : 0dp,
             item_key: cell.id,
             role: .cell,
-            truncate: true,
+            truncate: !wrap_cells,
+            overflow_wrap: wrap_cells ? .anywhere : .normal,
             selectable: false,
         ) as export part cell: Skin<Paint, Typography>
     }
@@ -120,6 +122,7 @@ component TableRow(
     row: DataTableRow,
     selected: RowKey?,
     row_height: Int,
+    variable_row_height: Bool = false,
     ...root: Props<Layout, Paint, Typography>,
 ) {
     event select(RowKey)
@@ -127,7 +130,7 @@ component TableRow(
         w: 100%,
         h: clamp(table_row_extent(row_height), .fit, .unbounded),
         skin: TableRowSkin,
-        align_y: .center,
+        align_y: variable_row_height ? .start : .center,
         ...root,
         item_key: row.id,
         role: .row,
@@ -141,7 +144,7 @@ component TableRow(
         on click => emit self::select(row.id)
         when selected == row.id { selected: true }
         slot cell(row: row) {
-            TableCells(row: row) {
+            TableCells(row: row, wrap_cells: variable_row_height) {
                 export part cell = cell
             }
         }
@@ -178,6 +181,7 @@ export component DataTable(
     label: String = t("fret-ui-app-data-table"),
     variant: DataTableVariant = .Default,
     row_height: Int = 30,
+    variable_row_height: Bool = false,
     viewport_height: Int = 96,
     scroll_axis: ScrollOrientation = .Both,
     columns: List<DataTableColumn>? = null,
@@ -364,12 +368,16 @@ export component DataTable(
                                 capacity: 128,
                                 overscan: 4,
                             ) {
-                                TableRow(row: row, selected: selected, row_height: height)
-                                    as export part row = row {
+                                TableRow(
+                                    row: row,
+                                    selected: selected,
+                                    row_height: height,
+                                    variable_row_height: variable_row_height,
+                                ) as export part row = row {
                                     on select(id) => emit self::select(id)
                                     fill cell(row: row, relay: true) {
                                         slot cell(row: row) {
-                                            TableCells(row: row) {
+                                            TableCells(row: row, wrap_cells: variable_row_height) {
                                                 export part cell = cell
                                             }
                                         }
@@ -379,12 +387,16 @@ export component DataTable(
                         }
                     } else if let samples = rows {
                         for row in samples key row.id {
-                            TableRow(row: row, selected: selected, row_height: row_height)
-                                as export part row = row {
+                            TableRow(
+                                row: row,
+                                selected: selected,
+                                row_height: row_height,
+                                variable_row_height: variable_row_height,
+                            ) as export part row = row {
                                 on select(id) => emit self::select(id)
                                 fill cell(row: row, relay: true) {
                                     slot cell(row: row) {
-                                        TableCells(row: row) {
+                                        TableCells(row: row, wrap_cells: variable_row_height) {
                                             export part cell = cell
                                         }
                                     }

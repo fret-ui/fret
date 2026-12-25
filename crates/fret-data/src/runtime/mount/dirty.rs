@@ -2430,7 +2430,8 @@ impl Invalidation {
             || !inputs.pseudo.is_empty()
                 && tree.has_pending_selector_changes(|node| inputs.pseudo.contains(node))
             || inputs.layout
-                && mount.has_pending_container_feedback(tree, tree.interaction_root(mount.root))
+                && mount
+                    .has_pending_container_query_feedback(tree, tree.interaction_root(mount.root))
     }
 
     pub(super) fn pending_controls(

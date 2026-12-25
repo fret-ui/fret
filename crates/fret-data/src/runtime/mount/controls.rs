@@ -53,12 +53,23 @@ const LIVE: u32 = 1 << 31;
 pub(crate) struct StructureChanges {
     // Each entry carries the baseline and latest state across publications until drain.
     parents: BTreeMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
-    orders: BTreeMap<NodeId, (Vec<NodeId>, Vec<NodeId>)>,
+    // Active slice is `orders[..active_orders]`; tail slots retain inner Vec capacity (`0 B` steady state).
+    orders: Vec<(NodeId, Vec<NodeId>, Vec<NodeId>)>,
+    active_orders: usize,
 }
 
 impl StructureChanges {
     pub(super) fn is_empty(&self) -> bool {
-        self.parents.is_empty() && self.orders.is_empty()
+        self.parents.is_empty() && self.active_orders == 0
+    }
+
+    pub(super) fn clear_preserving_capacity(&mut self) {
+        self.parents.clear();
+        for (_, original, current) in &mut self.orders[..self.active_orders] {
+            original.clear();
+            current.clear();
+        }
+        self.active_orders = 0;
     }
 
     pub(super) fn record_parent(
@@ -79,15 +90,24 @@ impl StructureChanges {
         current: impl Iterator<Item = NodeId> + Clone,
     ) {
         if !original.clone().eq(current.clone()) {
-            match self.orders.entry(parent) {
-                std::collections::btree_map::Entry::Occupied(mut order) => {
-                    let latest = &mut order.get_mut().1;
-                    latest.clear();
-                    latest.extend(current);
-                }
-                std::collections::btree_map::Entry::Vacant(order) => {
-                    order.insert((original.collect(), current.collect()));
-                }
+            if let Some((_, _, latest)) = self.orders[..self.active_orders]
+                .iter_mut()
+                .find(|(existing, _, _)| *existing == parent)
+            {
+                latest.clear();
+                latest.extend(current);
+            } else if self.active_orders < self.orders.len() {
+                let slot = &mut self.orders[self.active_orders];
+                slot.0 = parent;
+                slot.1.clear();
+                slot.1.extend(original);
+                slot.2.clear();
+                slot.2.extend(current);
+                self.active_orders += 1;
+            } else {
+                self.orders
+                    .push((parent, original.collect(), current.collect()));
+                self.active_orders += 1;
             }
         }
     }
@@ -96,14 +116,18 @@ impl StructureChanges {
         for (child, (original, current)) in next.parents {
             self.parents.entry(child).or_insert((original, current)).1 = current;
         }
-        for (parent, (original, current)) in next.orders {
-            match self.orders.entry(parent) {
-                std::collections::btree_map::Entry::Occupied(mut order) => {
-                    order.get_mut().1 = current;
-                }
-                std::collections::btree_map::Entry::Vacant(order) => {
-                    order.insert((original, current));
-                }
+        for (parent, original, current) in next.orders.into_iter().take(next.active_orders) {
+            if let Some((_, _, latest)) = self.orders[..self.active_orders]
+                .iter_mut()
+                .find(|(existing, _, _)| *existing == parent)
+            {
+                *latest = current;
+            } else if self.active_orders < self.orders.len() {
+                self.orders[self.active_orders] = (parent, original, current);
+                self.active_orders += 1;
+            } else {
+                self.orders.push((parent, original, current));
+                self.active_orders += 1;
             }
         }
     }
@@ -115,7 +139,15 @@ impl StructureChanges {
             .is_some_and(|&(_, current)| current.is_none())
         {
             self.parents.remove(&child);
-            self.orders.remove(&child);
+            if let Some(pos) = self.orders[..self.active_orders]
+                .iter()
+                .position(|(parent, _, _)| *parent == child)
+            {
+                self.active_orders -= 1;
+                self.orders.swap(pos, self.active_orders);
+                self.orders[self.active_orders].1.clear();
+                self.orders[self.active_orders].2.clear();
+            }
         }
     }
 
@@ -124,7 +156,11 @@ impl StructureChanges {
         is_present: impl Fn(NodeId) -> bool,
         is_spawned: impl Fn(NodeId) -> bool,
     ) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
-        let Self { parents, orders } = std::mem::take(self);
+        let Self {
+            parents,
+            orders,
+            active_orders,
+        } = std::mem::take(self);
         let is_present = |parent| {
             is_present(parent)
                 && parents
@@ -144,7 +180,8 @@ impl StructureChanges {
         }
         let reordered = orders
             .into_iter()
-            .filter_map(|(parent, (original, current))| {
+            .take(active_orders)
+            .filter_map(|(parent, original, current)| {
                 if !is_present(parent)
                     || original == current
                     || original.len().min(current.len()) < 2
@@ -387,6 +424,14 @@ impl MountedBundle {
 
     pub(crate) fn take_structure_changes(&mut self) -> StructureChanges {
         std::mem::take(&mut self.control_changes.structure)
+    }
+
+    pub(crate) fn has_structure_changes(&self) -> bool {
+        !self.control_changes.structure.is_empty()
+    }
+
+    pub(crate) fn clear_structure_changes(&mut self) {
+        self.control_changes.structure.clear_preserving_capacity();
     }
 
     pub(super) fn record_virtual_reorder(

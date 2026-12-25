@@ -89,7 +89,9 @@ impl Collection {
         self.focus
             .retain_cursors(|key| self.indices.contains_key(key));
         self.filter_options();
-        self.reveal_after_layout = true;
+        if (self.popup() && self.open.presented) || self.focus_seat.is_some() {
+            self.request_active_reveal();
+        }
         previous
     }
 
@@ -1153,6 +1155,7 @@ impl BaseRuntime {
                 .selected_index(tree, &control.value_state.accepted)
                 .or_else(|| collection.initial_active(tree));
         }
+        self.track_collection_reveal(id);
         self.project(tree, id);
         true
     }

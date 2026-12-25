@@ -215,13 +215,15 @@ component ColumnPicker(
     }
 }
 
-component StudioTableCells(item: StudioDataTableRow) {
+component StudioTableCells(item: StudioDataTableRow, wrap_cells: Bool = false) {
     for cell in item.cells key cell.id {
         text(
             cell.label,
             w: cell.width,
             skin: TableCellSkin(numeric: cell.numeric),
-            truncate: true,
+            pad_y: wrap_cells ? $StudioTokens.space.xs : 0dp,
+            truncate: !wrap_cells,
+            overflow_wrap: wrap_cells ? .anywhere : .normal,
             selectable: false,
             a11y_role: .cell,
         ) as export part cell: Skin<Paint, Typography>
@@ -233,12 +235,13 @@ component StudioDataTableRowView(
     row_height: Length,
     label: String,
     selected: RowKey?,
+    wrap_cells: Bool = false,
 ) {
     event select(RowKey)
     row(
         w: 1fr,
         h: clamp(row_height, .fit, .unbounded),
-        align_y: .center,
+        align_y: wrap_cells ? .start : .center,
         key: item.id,
         a11y_label: len(item.cells) > 0 ? item.cells[0].label : label,
         focusable: true,
@@ -287,6 +290,7 @@ export component DataTable(
     loading: Bool = false,
     loading_label: String = t("fret-ui-studio-loading-entries"),
     adapter: VirtualAdapter<StudioDataTableRow>? = null,
+    wrap_cells: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event remove_filter(id: RowKey)
@@ -529,11 +533,12 @@ export component DataTable(
                                     row_height: height,
                                     label: label,
                                     selected: selected,
+                                    wrap_cells: wrap_cells,
                                 ) as export part row = row {
                                     on select(id) => emit self::select(id)
                                     fill cell(row: row, relay: true) {
                                         slot cell(row: row) {
-                                            StudioTableCells(item: row) {
+                                            StudioTableCells(item: row, wrap_cells: wrap_cells) {
                                                 export part cell = cell
                                             }
                                         }
@@ -563,11 +568,15 @@ export component DataTable(
                                         row_height: row_height,
                                         label: label,
                                         selected: selected,
+                                        wrap_cells: wrap_cells,
                                     ) as export part row = row {
                                         on select(id) => emit self::select(id)
                                         fill cell(row: row, relay: true) {
                                             slot cell(row: row) {
-                                                StudioTableCells(item: row) {
+                                                StudioTableCells(
+                                                    item: row,
+                                                    wrap_cells: wrap_cells,
+                                                ) {
                                                     export part cell = cell
                                                 }
                                             }

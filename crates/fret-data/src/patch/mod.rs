@@ -50,6 +50,7 @@ pub fn valid_input_role(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+pub use crate::runtime::VirtualViewportSummary;
 pub(crate) use reconcile::{MountChanges, MountWorkspace};
 #[cfg(feature = "source")]
 pub use reconcile::{mount_blueprint, mount_blueprint_with_tags};
@@ -63,7 +64,10 @@ pub use virtual_adapter::{
     VirtualRowLease, VirtualRowSize,
 };
 
-pub(crate) use virtual_adapter::window::{AdmittedWindow, VirtualAdmission, WindowBudget};
+pub(crate) use virtual_adapter::extent_index::{DEFAULT_MEASURED_CAPACITY, MeasuredExtentIndex};
+pub(crate) use virtual_adapter::window::{
+    AdmissionScratch, AdmittedWindow, VirtualAdmission, WindowBudget,
+};
 pub use virtual_adapter::window::{
     VirtualAxis, VirtualAxisSize, VirtualAxisWindow, VirtualCell, VirtualItemKey, VirtualKeyOracle,
     VirtualReadingAnchor, VirtualRegion, VirtualRevision, VirtualWindowItem, VirtualWindowSnapshot,

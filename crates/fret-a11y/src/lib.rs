@@ -458,6 +458,63 @@ impl Accessibility {
         self.virtual_windows.clear(container);
     }
 
+    /// Starts a host accessibility publish cycle before `HostApp::publish_virtual_viewports`.
+    #[doc(hidden)]
+    pub fn begin_virtual_viewport_publish(&mut self) {
+        self.virtual_windows.begin_publish_cycle();
+    }
+
+    /// Starts an automatic `@virtual` viewport sweep without clearing host-managed flags.
+    #[doc(hidden)]
+    pub fn begin_auto_virtual_viewport_pass(&mut self) {
+        self.virtual_windows.begin_auto_pass();
+    }
+
+    /// Reports whether the host explicitly published or cleared `container` in this cycle.
+    #[doc(hidden)]
+    pub fn is_host_managed_virtual_viewport(&self, container: NodeId) -> bool {
+        self.virtual_windows.is_host_managed(container)
+    }
+
+    /// Returns `true` when `container` already has a live auto-published viewport matching `stamp`,
+    /// recording it as seen for this pass with zero allocations.
+    #[doc(hidden)]
+    pub fn touch_auto_virtual_viewport_stamp(
+        &mut self,
+        container: NodeId,
+        stamp: [u64; 6],
+    ) -> bool {
+        self.virtual_windows.auto_stamp_matches(container, stamp)
+    }
+
+    /// Stages an auto-published `@virtual` viewport bound to `(provider_identity, stamp)` with
+    /// optional extra pinned/sticky realized rows outside `visible`.
+    #[doc(hidden)]
+    pub fn set_auto_virtual_viewport(
+        &mut self,
+        tree: &UiTree,
+        provider_identity: u64,
+        stamp: [u64; 6],
+        viewport: VirtualViewport<'_>,
+        extra_pinned: &[(usize, VirtualItem)],
+        item_at: impl FnMut(usize) -> Option<VirtualItem>,
+    ) {
+        self.virtual_windows.set_auto(
+            tree,
+            provider_identity,
+            stamp,
+            viewport,
+            extra_pinned,
+            item_at,
+        );
+    }
+
+    /// Clears any previously auto-published `@virtual` containers that were not observed in this pass.
+    #[doc(hidden)]
+    pub fn finish_auto_virtual_viewport_pass(&mut self) {
+        self.virtual_windows.finish_auto_pass();
+    }
+
     /// Returns the ID currently published for a retained node in this projection.
     pub fn published_id(&self, node: NodeId) -> Option<AccessId> {
         self.cursor.as_ref()?;

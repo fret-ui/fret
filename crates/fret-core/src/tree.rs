@@ -779,6 +779,7 @@ tree_columns! {
         keyed_nodes: FxHashMap<SmolStr, SmallVec<[NodeId; 1]>>,
         child_order_scratch: FxHashSet<NodeId>,
         frame_scratch: crate::runtime::FrameScratchBytes,
+        frame_generation: u64,
         prepared_frame_epoch: Option<u64>,
         active_frame_epoch: Option<u64>,
         pub(crate) theme_scopes: theme_scope::ThemeScopes,

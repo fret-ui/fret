@@ -1242,6 +1242,9 @@ impl BaseRuntime {
         for &id in &self.indicators {
             sync_indicator(&mut self.controls, &mut self.timed, tree, id);
         }
+        if !self.defer_collection_reveals {
+            let _ = self.sync_collection_reveals_on_layout(tree, true);
+        }
     }
 
     pub(crate) fn sync_control_hover_after_layout(&mut self, tree: &mut UiTree) {

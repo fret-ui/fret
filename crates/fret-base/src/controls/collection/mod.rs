@@ -57,7 +57,7 @@ pub(super) use selection::{
 use selection::{OptionChoice, OptionItem, OptionsTopology, is_row_key, key_text, without_key};
 pub(in crate::runtime) use tag_labels::{LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels};
 pub use virtual_item::{CachedEligibility, VirtualFocusAnchor};
-use virtual_window::Row;
+use virtual_window::{DeferredReveal, Row};
 
 pub(crate) const OPTION: PartId = PartId("option");
 pub(crate) const GROUP: PartId = PartId("group");
@@ -594,7 +594,7 @@ pub struct Collection {
         Option<crate::controls::props::LayoutOverride<Option<fret_core::layout::AxisSizing>>>,
     placement_inset: f32,
     placement_gap: f32,
-    reveal_after_layout: bool,
+    pending_reveal: Option<DeferredReveal>,
     execution_frame: Option<u64>,
     open_request: Option<CollectionOpenRequest>,
     open_port: Option<ValuePort>,
@@ -692,7 +692,7 @@ impl Collection {
             applied_height: None,
             placement_inset: 0.0,
             placement_gap: 4.0,
-            reveal_after_layout: false,
+            pending_reveal: None,
             execution_frame: None,
             open_request: None,
             open_port: None,

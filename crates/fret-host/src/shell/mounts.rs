@@ -50,6 +50,58 @@ impl HostedSurface {
         self.live_mount.as_ref()
     }
 
+    /// Publishes every active `@virtual` viewport owned by this surface's mounted live blueprint
+    /// or bundle directly into the accessibility bridge, including estimated/measured stub bounds.
+    /// Clears previously auto-published containers that exited `@virtual`.
+    pub fn publish_mounted_virtual_viewports(&self, bridge: &mut crate::a11y::Accessibility) {
+        bridge.begin_auto_virtual_viewport_pass();
+        self.publish_mounted_virtual_viewports_inner(bridge);
+        bridge.finish_auto_virtual_viewport_pass();
+    }
+
+    /// Publishes every active `@virtual` viewport owned by this surface's mounted live blueprint
+    /// or bundle inside an active host accessibility pass started by
+    /// `Accessibility::begin_virtual_viewport_publish`, respecting host-claimed containers.
+    pub fn publish_mounted_virtual_viewports_in_pass(
+        &self,
+        bridge: &mut crate::a11y::Accessibility,
+    ) {
+        self.publish_mounted_virtual_viewports_inner(bridge);
+    }
+
+    pub(super) fn publish_mounted_virtual_viewports_inner(
+        &self,
+        bridge: &mut crate::a11y::Accessibility,
+    ) {
+        if let Some(mount) = &self.live_mount {
+            mount.visit_virtual_viewports(&self.tree, |summary| {
+                publish_virtual_viewport_summary(&self.tree, &summary, bridge);
+            });
+        }
+    }
+
+    /// Publishes every active `@virtual` viewport from a source/compiled blueprint mount into `bridge`.
+    pub fn publish_blueprint_virtual_viewports(
+        &self,
+        mount: &MountedBlueprint,
+        bridge: &mut crate::a11y::Accessibility,
+    ) {
+        mount.visit_virtual_viewports(&self.tree, |summary| {
+            publish_virtual_viewport_summary(&self.tree, &summary, bridge);
+        });
+    }
+
+    /// Publishes every active `@virtual` viewport from a direct `.fretb` bundle mount into `bridge`.
+    pub fn publish_bundle_virtual_viewports(
+        &self,
+        mount: &MountedBundle,
+        bridge: &mut crate::a11y::Accessibility,
+    ) {
+        mount.visit_virtual_viewports(&self.tree, |summary| {
+            publish_virtual_viewport_summary(&self.tree, &summary, bridge);
+        });
+    }
+
     /// Borrows the builder-owned source mount and its surface for atomic route publication.
     pub fn source_parts_mut(
         &mut self,
@@ -60,6 +112,19 @@ impl HostedSurface {
         &mut MountedBlueprint,
     )> {
         let mount = self.live_mount.as_mut()?.mounts_mut().0?;
+        Some((&mut self.tree, &mut self.store, &mut self.controls, mount))
+    }
+
+    /// Borrows the builder-owned bundle mount and its surface for atomic route publication.
+    pub fn bundle_parts_mut(
+        &mut self,
+    ) -> Option<(
+        &mut UiTree,
+        &mut DataStore,
+        &mut BaseRuntime,
+        &mut MountedBundle,
+    )> {
+        let mount = self.live_mount.as_mut()?.mounts_mut().1?;
         Some((&mut self.tree, &mut self.store, &mut self.controls, mount))
     }
 
@@ -303,4 +368,147 @@ pub(super) fn flush_surface_mounts(
         app.after_source_flush(surface, runtime, source)?;
     }
     Ok(())
+}
+
+fn format_virtual_key(key: &fret_data::ValueKey) -> Box<str> {
+    match key {
+        fret_data::ValueKey::Str(text) => format!("s:{text}").into(),
+        fret_data::ValueKey::U64(id) => format!("u:{id}").into(),
+        fret_data::ValueKey::I64(id) => format!("i:{id}").into(),
+        other => format!("o:{other:?}").into(),
+    }
+}
+
+fn mix_u64(mut state: u64, value: u64) -> u64 {
+    state ^= value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    state.rotate_left(27).wrapping_mul(0x94d0_49bb_1331_11eb)
+}
+
+fn hash_str(text: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in text.as_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn node_is_within(tree: &UiTree, mut node: fret_core::NodeId, ancestor: fret_core::NodeId) -> bool {
+    loop {
+        if node == ancestor {
+            return true;
+        }
+        let Some(parent) = tree.parent(node) else {
+            return false;
+        };
+        node = parent;
+    }
+}
+
+fn publish_virtual_viewport_summary(
+    tree: &UiTree,
+    summary: &fret_data::runtime::VirtualViewportSummary<'_>,
+    bridge: &mut crate::a11y::Accessibility,
+) {
+    // Skip 1D row-only auto-publish for 2D cell grids so all realized columns remain exposed.
+    if summary.is_two_dimensional() {
+        return;
+    }
+    let container = summary.container();
+    // Respect host-managed custom virtual viewports without overwrite churn.
+    if bridge.is_host_managed_virtual_viewport(container) {
+        return;
+    }
+    let provider_identity = mix_u64(hash_str(summary.adapter()), summary.provider_generation());
+    let focused_node = tree.focused();
+    let mut focused_row: Option<(usize, fret_core::NodeId)> = None;
+    let mut rows_hash = 0x517c_c1b7_2722_0a95_u64;
+    summary.visit_mounted_rows(|index, _, row_node| {
+        let occ = tree.occupant_id(row_node).map_or(0, |id| id.epoch.get());
+        rows_hash = mix_u64(rows_hash, index as u64);
+        rows_hash = mix_u64(rows_hash, occ);
+        rows_hash = mix_u64(rows_hash, tree.semantics_id(row_node));
+        if focused_row.is_none()
+            && let Some(focus) = focused_node
+            && node_is_within(tree, focus, row_node)
+        {
+            focused_row = Some((index, row_node));
+        }
+    });
+    let mut children_hash = 0x2545_f491_4f6c_dd1d_u64;
+    for &child in tree.children(container) {
+        let occ = tree.occupant_id(child).map_or(0, |id| id.epoch.get());
+        children_hash = mix_u64(children_hash, occ);
+        children_hash = mix_u64(children_hash, tree.semantics_id(child));
+    }
+    let visible = summary.visible();
+    let owner_occ = tree.occupant_id(container).map_or(0, |id| id.epoch.get());
+    let focus_hash = focused_row.map_or(0, |(idx, node)| {
+        mix_u64(idx as u64 + 1, tree.semantics_id(node))
+    });
+    let stamp = [
+        provider_identity,
+        summary.snapshot_revision(),
+        summary.geometry_version(),
+        mix_u64(owner_occ, tree.semantics_id(container)),
+        mix_u64(rows_hash, children_hash),
+        mix_u64(
+            mix_u64(summary.total_count() as u64, visible.start as u64),
+            mix_u64(visible.end as u64, focus_hash),
+        ),
+    ];
+    if bridge.touch_auto_virtual_viewport_stamp(container, stamp) {
+        return;
+    }
+
+    // Build virtual row membership in O(rows) and fixed children in O(children).
+    let mut virtual_rows = std::collections::HashSet::with_capacity(summary.mounted_row_count());
+    let mut focused_item: Option<(usize, crate::a11y::VirtualItem)> = None;
+    let mut extra_pinned: Vec<(usize, crate::a11y::VirtualItem)> = Vec::new();
+    summary.visit_mounted_rows(|index, key, row_node| {
+        virtual_rows.insert(row_node);
+        let is_focused =
+            focused_row.is_some_and(|(f_idx, f_node)| f_idx == index && f_node == row_node);
+        if is_focused {
+            let mut item = crate::a11y::VirtualItem::new(format_virtual_key(key), Some(row_node));
+            if let Some([x0, y0, x1, y1]) = summary.item_bounds_f64(index) {
+                item = item.with_estimated_bounds_f64(x0, y0, x1, y1);
+            }
+            focused_item = Some((index, item));
+        } else if !visible.contains(&index) && summary.is_pinned_or_sticky(index) {
+            let mut item = crate::a11y::VirtualItem::new(format_virtual_key(key), Some(row_node));
+            if let Some([x0, y0, x1, y1]) = summary.item_bounds_f64(index) {
+                item = item.with_estimated_bounds_f64(x0, y0, x1, y1);
+            }
+            extra_pinned.push((index, item));
+        }
+    });
+    let mut fixed = Vec::new();
+    for &child in tree.children(container) {
+        if !virtual_rows.contains(&child) {
+            fixed.push(child);
+        }
+    }
+    bridge.set_auto_virtual_viewport(
+        tree,
+        provider_identity,
+        stamp,
+        crate::a11y::VirtualViewport {
+            container,
+            total_count: summary.total_count(),
+            visible,
+            fixed_nodes: &fixed,
+            a11y_focused_item: focused_item,
+        },
+        &extra_pinned,
+        |index| {
+            let key = summary.row_key(index)?;
+            let mut item =
+                crate::a11y::VirtualItem::new(format_virtual_key(&key), summary.row_node(index));
+            if let Some([x0, y0, x1, y1]) = summary.item_bounds_f64(index) {
+                item = item.with_estimated_bounds_f64(x0, y0, x1, y1);
+            }
+            Some(item)
+        },
+    );
 }

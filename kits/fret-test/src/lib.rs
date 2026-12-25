@@ -953,7 +953,7 @@ impl FretTester {
     fn pump_frame(
         &mut self,
         dt: Duration,
-        receive: Option<&mut MountReceiver<'_>>,
+        mut receive: Option<&mut MountReceiver<'_>>,
     ) -> Result<Frame, TestError> {
         self.invalidate_capture();
         self.anomaly_text.sync_fonts(&mut self.text);
@@ -978,6 +978,7 @@ impl FretTester {
         input.force_extract = self.force_extract;
         let surface = self.explicit_environment.then_some(self.environment);
         let (mut runtime, mounted, pending) = self.surface_runtime();
+        runtime.frame.tree.admit_anim_frame_requests(input.root);
         runtime.set_frame_metrics(input);
         if let Some(surface) = surface {
             runtime.set_frame_environment(FrameEnvironment {
@@ -987,11 +988,16 @@ impl FretTester {
             });
         }
         runtime.advance(dt);
-        let batch = Self::publish_runtime(&mut runtime, mounted, pending, receive)?;
-        let result = runtime.finish(input, |input, tree, text| {
-            input.layout(tree, text);
-            None
-        });
+        let batch = Self::publish_runtime(&mut runtime, mounted, pending, receive.as_deref_mut())?;
+        let result = runtime.finish_with_layout_feedback(
+            input,
+            (mounted, pending, receive),
+            |_, input, tree, text| input.layout(tree, text),
+            |(mounted, pending, receive), runtime| -> Result<(), BlueprintError> {
+                Self::flush_feedback_runtime(runtime, mounted, pending, receive.as_deref_mut())
+            },
+            |_, _| Ok(None),
+        );
         self.collect_batch(batch);
         let result = result?;
         let _ = self.base.take_delta();
@@ -1067,6 +1073,31 @@ impl FretTester {
             );
         }
         Ok(batch)
+    }
+
+    fn flush_feedback_runtime(
+        runtime: &mut UiSurfaceRuntime<'_>,
+        mounted: &mut Option<MountedBlueprint>,
+        pending: &mut Option<MountDelta>,
+        receive: Option<&mut MountReceiver<'_>>,
+    ) -> Result<(), BlueprintError> {
+        let Some(pending) = pending else {
+            return runtime.flush_with_mount_deltas(mounted.iter_mut(), |_, _, _, _| {});
+        };
+        runtime.flush_with_mount_deltas(mounted.iter_mut(), |_, _, _, delta| {
+            merge_mount_delta(pending, delta);
+        })?;
+        if let (Some(receive), Some(mount)) = (receive, mounted.as_ref())
+            && *pending != MountDelta::default()
+        {
+            receive(
+                runtime.frame.tree,
+                runtime.frame.store,
+                mount,
+                &std::mem::take(pending),
+            );
+        }
+        Ok(())
     }
 
     /// Advances at 60 Hz for up to ten seconds of virtual time.

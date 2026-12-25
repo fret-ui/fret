@@ -169,9 +169,11 @@ fn install_window(
     pinned: Option<usize>,
 ) {
     let first = visible.start;
-    let item = |index: usize| VirtualItem {
-        key: index.to_string().into(),
-        node: index.checked_sub(first).and_then(|i| slots.get(i)).copied(),
+    let item = |index: usize| {
+        VirtualItem::new(
+            index.to_string(),
+            index.checked_sub(first).and_then(|i| slots.get(i)).copied(),
+        )
     };
     bridge.set_virtual_viewport(
         tree,
@@ -677,19 +679,13 @@ fn a_large_reported_viewport_never_queries_or_publishes_more_than_500_stubs() {
                         fixed_nodes: &[],
                         a11y_focused_item: Some((
                             pinned,
-                            VirtualItem {
-                                key: pinned.to_string().into(),
-                                node: None,
-                            },
+                            VirtualItem::new(pinned.to_string(), None),
                         )),
                     },
                     |index| {
                         lookups += 1;
                         assert!(lookups <= 500);
-                        Some(VirtualItem {
-                            key: index.to_string().into(),
-                            node: None,
-                        })
+                        Some(VirtualItem::new(index.to_string(), None))
                     },
                 );
                 assert_eq!(lookups, 499);

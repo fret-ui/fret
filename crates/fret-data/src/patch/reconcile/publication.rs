@@ -533,9 +533,15 @@ impl DataStore {
                 }
                 // External destruction revokes authority independently of admission.
                 for mount in mounts {
+                    if !batch.layout_feedback {
+                        mount.reset_virtual_feedback_budget();
+                    }
                     mount.retire_if_lost(tree, self);
                 }
                 for mount in bundles {
+                    if !batch.layout_feedback {
+                        mount.reset_virtual_feedback_budget();
+                    }
                     mount
                         .retire_if_root_lost(tree, self)
                         .map_err(binary::bundle_issue)?;

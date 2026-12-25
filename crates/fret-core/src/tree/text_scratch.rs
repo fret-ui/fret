@@ -83,9 +83,16 @@ impl UiTree {
     /// Call once per frame when driving bindings manually. Mount publications in
     /// an active host frame share its preparation, including scratch and diagnostics.
     pub fn begin_frame(&mut self) {
+        self.frame_generation = self.frame_generation.wrapping_add(1);
         self.frame_scratch.reset_frame();
         self.reclaim_exit_snapshots();
         self.check_mod_frame_quotas();
+    }
+
+    /// Monotonic counter incremented once per logical frame preparation (`begin_frame`).
+    #[doc(hidden)]
+    pub fn frame_generation(&self) -> u64 {
+        self.frame_generation
     }
 
     /// Prepares scratch, exits and Mod quotas once for the given logical frame.

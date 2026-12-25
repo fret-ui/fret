@@ -74,11 +74,9 @@ impl ReloadImpact {
 
         let structure = update.and_then(PreparedBundleUpdate::structure);
         let recycled: FxHashSet<_> = match update {
-            Some(PreparedBundleUpdate::Window(window)) => window
-                .plan
-                .recycled
-                .iter()
-                .flat_map(|row| row.nodes.iter().map(|&(index, _)| index))
+            Some(PreparedBundleUpdate::Window(_)) => mount
+                .prepared_virtual_recycled_nodes()
+                .into_iter()
                 .collect(),
             _ => FxHashSet::default(),
         };

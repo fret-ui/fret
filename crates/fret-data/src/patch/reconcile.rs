@@ -212,6 +212,12 @@ impl MountedBlueprint {
             .is_some_and(|mount| mount.has_pending_container_feedback(tree, surface))
     }
 
+    pub(crate) fn reset_virtual_feedback_budget(&mut self) {
+        if let Some(mount) = &mut self.mounted_bundle {
+            mount.reset_virtual_feedback_budget();
+        }
+    }
+
     /// Reports whether the mounted entry currently subscribes to a data path.
     pub fn reads_path(&self, path: PathId) -> bool {
         self.mounted_bundle
@@ -982,6 +988,17 @@ impl MountedBlueprint {
         self.mounted_bundle
             .as_ref()?
             .virtual_viewport_snapshot(viewport)
+    }
+
+    /// Visits every live `@virtual` viewport in this mount without allocating.
+    pub fn visit_virtual_viewports(
+        &self,
+        tree: &UiTree,
+        visit: impl FnMut(crate::runtime::VirtualViewportSummary<'_>),
+    ) {
+        if let Some(bundle) = &self.mounted_bundle {
+            bundle.visit_virtual_viewports(tree, visit);
+        }
     }
 
     /// Captures the logical occupant of an authored virtual row before a deferred operation.

@@ -17,9 +17,88 @@ pub(super) struct Row {
     pub(super) label: Option<NodeId>,
     pub(super) shortcut: Option<NodeId>,
     pub(super) reason: Option<NodeId>,
+    pub(super) bound_layout: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DeferredReveal {
+    pub(super) surface: Option<NodeId>,
+    pub(super) seat: Option<SeatId>,
+    pub(super) key: Option<RowKey>,
+    pub(super) occupant: Option<OccupantId>,
+    pub(super) deferred_surface_layout: Option<u64>,
+    pub(super) wait_for_settled_feedback: bool,
 }
 
 impl Collection {
+    pub(super) fn has_pending_reveal(&self) -> bool {
+        self.pending_reveal.is_some()
+    }
+
+    pub(super) fn request_active_reveal(&mut self) {
+        self.pending_reveal = Some(DeferredReveal {
+            surface: None,
+            seat: None,
+            key: None,
+            occupant: None,
+            deferred_surface_layout: None,
+            wait_for_settled_feedback: self.external || self.authored_virtual,
+        });
+    }
+
+    pub(super) fn clear_pending_reveal(&mut self) {
+        self.pending_reveal = None;
+    }
+
+    pub(super) fn reveal_surface(&self, tree: &UiTree, content: NodeId) -> Option<NodeId> {
+        if self.popup() && !self.embedded && tree.layer_open_generation(content).is_some() {
+            tree.layer_surface(content)
+        } else {
+            Some(tree.interaction_root(content))
+        }
+    }
+
+    pub(super) fn row_layout_pending(&self, tree: &UiTree, content: NodeId, node: NodeId) -> bool {
+        if tree.bounds(node).is_none()
+            || tree.local_bounds(node).is_none()
+            || tree.bounds(content).is_none()
+        {
+            return true;
+        }
+        let surface_layout = tree.surface_layout_revision(content);
+        if let Some(index) = self.active
+            && let Some(row) = self.mounted.get(&index)
+            && row.node == node
+            && row.bound_layout == Some(surface_layout)
+        {
+            return true;
+        }
+        // Check ancestors from target row up to owning viewport/content container.
+        let mut cursor = Some(node);
+        while let Some(current) = cursor {
+            if tree.node_layout_pending(current) {
+                return true;
+            }
+            if current == content {
+                break;
+            }
+            cursor = tree.parent(current);
+        }
+        // Check descendants of the row root (catches reused slots whose inner text grew).
+        let mut stack: SmallVec<[NodeId; 16]> = SmallVec::new();
+        stack.extend_from_slice(tree.children(node));
+        let mut visited = 0usize;
+        while let Some(child) = stack.pop() {
+            if tree.node_layout_pending(child) {
+                return true;
+            }
+            visited += 1;
+            if visited < 256 {
+                stack.extend_from_slice(tree.children(child));
+            }
+        }
+        false
+    }
     /// Logical item index to reveal in a caller-owned virtual window.
     /// The request is consumed when the window binds that item to a live row.
     pub fn pending_focus_index(&self, tree: &UiTree) -> Option<usize> {
@@ -281,21 +360,220 @@ impl BaseRuntime {
         }
     }
 
+    pub(super) fn track_collection_reveal(&mut self, id: ControlId) {
+        if self
+            .collection(id)
+            .is_some_and(Collection::has_pending_reveal)
+        {
+            self.pending_collection_reveals.insert(id);
+        } else {
+            self.pending_collection_reveals.remove(&id);
+        }
+    }
+
     pub(in crate::runtime) fn schedule_collection_reveal(
         &mut self,
         tree: &mut UiTree,
         id: ControlId,
     ) {
-        let Some(collection) = self.collection_mut(id) else {
-            return;
+        let mounts_settled = !self.defer_collection_reveals;
+        let _ = self.try_consume_collection_reveal(tree, id, mounts_settled);
+    }
+
+    fn try_consume_collection_reveal(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        mounts_settled: bool,
+    ) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            self.pending_collection_reveals.remove(&id);
+            return false;
         };
-        if std::mem::take(&mut collection.reveal_after_layout)
-            && collection.open.presented
-            && let Some(content) = collection.content
-            && let Some(node) = collection.active_node(tree)
-        {
-            tree.reveal_after_layout(content, node);
+        let Behavior::Collection(collection) = &control.behavior else {
+            self.pending_collection_reveals.remove(&id);
+            return false;
+        };
+        let Some(reveal) = collection.pending_reveal.as_ref() else {
+            self.pending_collection_reveals.remove(&id);
+            return false;
+        };
+        if collection.popup() && !collection.open.presented {
+            if !collection.open.requested_open {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
+            } else {
+                self.pending_collection_reveals.insert(id);
+            }
+            return false;
         }
+        // Validate keyed reveal target against current highlight, focus seat, and occupant.
+        if let Some(req_key) = &reveal.key
+            && collection.highlighted_row_key() != Some(req_key)
+        {
+            if let Some(collection) = self.collection_mut(id) {
+                collection.clear_pending_reveal();
+            }
+            self.pending_collection_reveals.remove(&id);
+            return false;
+        }
+        if let Some(seat) = reveal.seat
+            && !collection.popup()
+        {
+            let owner = collection.editor_owner(control);
+            let still_focused = collection.focus_seat == Some(seat)
+                && owner.is_some_and(|owner| {
+                    tree.focused_for_seat(seat)
+                        .is_some_and(|focus| focus == owner || within(tree, focus, owner))
+                });
+            if !still_focused {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
+                return false;
+            }
+        }
+        let Some(content) = collection.content else {
+            if !collection.popup() || !collection.open.requested_open {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
+            } else {
+                self.pending_collection_reveals.insert(id);
+            }
+            return false;
+        };
+        let Some(node) = collection.active_node(tree) else {
+            if !collection.external && (!collection.popup() || !collection.open.requested_open) {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
+            } else {
+                self.pending_collection_reveals.insert(id);
+            }
+            return false;
+        };
+        if let Some(expected_occupant) = reveal.occupant
+            && expected_occupant.is_live_in(tree)
+            && tree.occupant_id(node) != Some(expected_occupant)
+        {
+            if let Some(collection) = self.collection_mut(id) {
+                collection.clear_pending_reveal();
+            }
+            self.pending_collection_reveals.remove(&id);
+            return false;
+        }
+        let target_surface = collection.reveal_surface(tree, content);
+        if let Some(expected_surface) = reveal.surface
+            && target_surface != Some(expected_surface)
+        {
+            if target_surface.is_none() {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
+            } else {
+                self.pending_collection_reveals.insert(id);
+            }
+            return false;
+        }
+        let surface_layout = tree.surface_layout_revision(content);
+        let layout_advanced = reveal
+            .deferred_surface_layout
+            .is_none_or(|rev| rev != surface_layout);
+        let row_pending = collection.row_layout_pending(tree, content, node);
+        let is_popup_layer = tree.layer_open_generation(content).is_some();
+        let wait_feedback = reveal.wait_for_settled_feedback
+            || collection.authored_virtual
+            || (collection.external && row_pending);
+
+        if wait_feedback && (!mounts_settled || !layout_advanced || row_pending) {
+            self.pending_collection_reveals.insert(id);
+            return false;
+        }
+        if is_popup_layer && tree.bounds(node).is_none() {
+            if !wait_feedback {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
+                tree.reveal_after_layout(content, node);
+            } else {
+                self.pending_collection_reveals.insert(id);
+            }
+            return false;
+        }
+        if !layout_advanced
+            || row_pending
+            || tree.bounds(node).is_none()
+            || tree.bounds(content).is_none()
+        {
+            self.pending_collection_reveals.insert(id);
+            return false;
+        }
+        let target_surface = target_surface.unwrap_or_else(|| tree.interaction_root(content));
+        if let Some(collection) = self.collection_mut(id) {
+            collection.clear_pending_reveal();
+        }
+        self.pending_collection_reveals.remove(&id);
+        let before = tree.scroll_revision();
+        let _ = tree.scroll_into_view(target_surface, node);
+        tree.scroll_revision() != before
+    }
+
+    pub(crate) fn has_pending_collection_reveal(&self, tree: &UiTree) -> bool {
+        self.pending_collection_reveals.iter().any(|&id| {
+            let Some(control) = self.controls.get(id) else {
+                return false;
+            };
+            let Behavior::Collection(collection) = &control.behavior else {
+                return false;
+            };
+            let Some(reveal) = &collection.pending_reveal else {
+                return false;
+            };
+            if collection.popup() && !collection.open.presented {
+                return false;
+            }
+            let Some(content) = collection.content else {
+                return false;
+            };
+            let Some(node) = collection.active_node(tree) else {
+                return false;
+            };
+            let surface_layout = tree.surface_layout_revision(content);
+            let layout_advanced = reveal
+                .deferred_surface_layout
+                .is_none_or(|rev| rev != surface_layout);
+            layout_advanced
+                && !collection.row_layout_pending(tree, content, node)
+                && tree.bounds(node).is_some()
+                && tree.bounds(content).is_some()
+        })
+    }
+
+    pub(crate) fn sync_collection_reveals_on_layout(
+        &mut self,
+        tree: &mut UiTree,
+        mounts_settled: bool,
+    ) -> bool {
+        if self.pending_collection_reveals.is_empty() {
+            return false;
+        }
+        let mut revealed = false;
+        let ids: SmallVec<[ControlId; 8]> =
+            self.pending_collection_reveals.iter().copied().collect();
+        for id in ids {
+            if self.try_consume_collection_reveal(tree, id, mounts_settled) {
+                revealed = true;
+            }
+        }
+        revealed
     }
 
     pub(super) fn highlight(
@@ -361,12 +639,57 @@ impl BaseRuntime {
             && let Some(collection) = self.collection(id)
             && let Some(node) = collection.active_node(tree)
         {
-            if let Some(content) = collection.content
-                && (collection.reveal_after_layout || tree.has_pending_layer_reveal(content))
+            let content = collection.content;
+            let target_surface = content
+                .and_then(|content| collection.reveal_surface(tree, content))
+                .unwrap_or(surface);
+            let is_popup_layer =
+                content.is_some_and(|content| tree.layer_open_generation(content).is_some());
+            let row_pending = content.map_or(tree.bounds(node).is_none(), |content| {
+                collection.row_layout_pending(tree, content, node)
+            });
+            let wait_for_feedback =
+                collection.authored_virtual || (collection.external && row_pending);
+            let layout_incomplete = row_pending
+                || tree.bounds(node).is_none()
+                || content.is_some_and(|content| tree.bounds(content).is_none());
+            let needs_deferred = wait_for_feedback
+                || layout_incomplete
+                || (is_popup_layer
+                    && (collection.has_pending_reveal()
+                        || content.is_some_and(|content| tree.has_pending_layer_reveal(content))));
+            if !needs_deferred {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
+                let _ = tree.scroll_into_view(target_surface, node);
+            } else if let Some(content) = content
+                && is_popup_layer
+                && !wait_for_feedback
             {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.clear_pending_reveal();
+                }
+                self.pending_collection_reveals.remove(&id);
                 tree.reveal_after_layout(content, node);
             } else {
-                let _ = tree.scroll_into_view(surface, node);
+                let key = collection.items.get(index).map(|item| item.key.clone());
+                let occupant = tree.occupant_id(node);
+                let deferred_surface_layout =
+                    content.map(|content| tree.surface_layout_revision(content));
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.pending_reveal = Some(DeferredReveal {
+                        surface: Some(target_surface),
+                        seat: Some(seat),
+                        key,
+                        occupant,
+                        deferred_surface_layout,
+                        wait_for_settled_feedback: wait_for_feedback
+                            || (is_popup_layer && collection.external),
+                    });
+                }
+                self.pending_collection_reveals.insert(id);
             }
         }
     }
@@ -376,6 +699,13 @@ impl Collection {
     pub(super) fn leave_focus(&mut self, tree: &UiTree, owner: NodeId, seat: SeatId) {
         self.focus.cancel(seat);
         self.focus.remove_cursor(seat);
+        if self
+            .pending_reveal
+            .as_ref()
+            .is_some_and(|reveal| reveal.seat == Some(seat))
+        {
+            self.pending_reveal = None;
+        }
         if self.focus_seat == Some(seat) {
             self.focus_seat = tree.focused_seats().find_map(|(other, focus)| {
                 (other != seat && within(tree, focus, owner)).then_some(other)
@@ -395,6 +725,7 @@ impl Collection {
         self.focus.clear_cursors();
         self.focus_seat = None;
         self.explicit_highlight = false;
+        self.pending_reveal = None;
         self.typeahead.clear();
     }
 }
@@ -595,7 +926,13 @@ impl BaseRuntime {
             .collection(id)
             .and_then(|collection| collection.editor_owner(&self.controls[id]));
         let collection = self.collection_mut(id).expect("attached collection");
+        let surface_layout = tree.surface_layout_revision(content);
         let previous = std::mem::take(&mut collection.rows);
+        let prev_by_node: FxHashMap<NodeId, Row> = previous
+            .iter()
+            .copied()
+            .map(|row| (row.node, row))
+            .collect();
         collection.rows.reserve(window.len());
         for (key, index, _) in window {
             if let Some(mount) = pool.row_mount(&key) {
@@ -608,10 +945,20 @@ impl BaseRuntime {
                         index,
                     );
                 }
+                let occupant = tree.occupant_id(node);
+                let prior = prev_by_node.get(&node);
+                let changed_binding =
+                    prior.is_none_or(|prev| prev.occupant != occupant || prev.index != index);
+                let bound_layout = if changed_binding {
+                    Some(surface_layout)
+                } else {
+                    prior.and_then(|prev| prev.bound_layout)
+                };
                 collection.rows.push(Row {
                     node,
-                    occupant: tree.occupant_id(node),
+                    occupant,
                     index,
+                    bound_layout,
                     ..Default::default()
                 });
             }
@@ -683,5 +1030,7 @@ impl BaseRuntime {
                 );
             }
         }
+        let mounts_settled = !self.defer_collection_reveals;
+        let _ = self.try_consume_collection_reveal(tree, id, mounts_settled);
     }
 }

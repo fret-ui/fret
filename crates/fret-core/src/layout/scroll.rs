@@ -1697,6 +1697,23 @@ impl UiTree {
         )
     }
 
+    /// Reports whether a non-wheel scroll write lease (such as active drag/thumb/touch)
+    /// currently owns `axis` on `id`.
+    #[doc(hidden)]
+    pub fn has_non_wheel_scroll_lease(&self, id: NodeId, axis: usize) -> bool {
+        axis < 2
+            && self.wheel_glide_target(id, axis).is_none()
+            && self.scroll_write_lease(id, axis as u8).is_some()
+    }
+
+    /// Returns the active wheel-glide target offset on `axis`, if any.
+    #[doc(hidden)]
+    pub fn wheel_glide_target_f64(&self, id: NodeId, axis: usize) -> Option<f64> {
+        (axis < 2)
+            .then(|| self.wheel_glide_target(id, axis))
+            .flatten()
+    }
+
     fn wheel_glide_target(&self, id: NodeId, axis: usize) -> Option<f64> {
         let motion = self.scroll_motion.tracks.get(&id)?.axes[axis];
         let target = motion.mode.wheel_target()?;

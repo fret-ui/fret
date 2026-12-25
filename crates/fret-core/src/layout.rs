@@ -1537,6 +1537,8 @@ pub(crate) struct LayoutState {
     default_surface: SurfaceLayout,
     surfaces: SparseSecondaryMap<NodeId, SurfaceLayout>,
     surface_geometry: SparseSecondaryMap<NodeId, u64>,
+    surface_layout: SparseSecondaryMap<NodeId, u64>,
+    surface_layout_epoch: u64,
     root_sizing: SparseSecondaryMap<NodeId, RootSizing>,
     reveal_natural_boxes: SparseSecondaryMap<NodeId, RevealBox>,
     reveal_start_extents: SparseSecondaryMap<NodeId, [Option<f32>; 2]>,
@@ -1722,6 +1724,7 @@ impl LayoutState {
         release_column(record, "layout.pending", self.pending);
         release_column(record, "layout.surfaces", self.surfaces);
         release_column(record, "layout.surface_geometry", self.surface_geometry);
+        release_column(record, "layout.surface_layout", self.surface_layout);
         release_column(record, "layout.root_sizing", self.root_sizing);
         release_column(
             record,
@@ -1879,6 +1882,7 @@ impl LayoutState {
     pub(crate) fn retire_surface(&mut self, root: NodeId) -> bool {
         self.placement_work.remove(&root);
         self.surface_geometry.remove(root);
+        self.surface_layout.remove(root);
         self.surfaces.remove(root).is_some()
     }
 
@@ -3480,6 +3484,7 @@ fn layout_surface(
         }
         if solved {
             tree.record_layout_pass();
+            tree.record_surface_layout(scope);
         }
         tree.settle_shared_element_arrivals(|tree, id| {
             scope.includes(&tree.layout.nodes, &tree.layers, id)
@@ -3623,6 +3628,7 @@ fn layout_surface(
         tree.invalidate_pointer_geometry();
     }
     tree.publish_settled_layout(external);
+    tree.record_surface_layout(scope);
     tree.publish_resizes(scope);
     tree.reconcile_active_pointer_hover();
     if solved {
@@ -3681,6 +3687,9 @@ fn layout_placements(
             solved = true;
             let surface = tree.layers.surface(root).unwrap_or(root);
             tree.publish_settled_layout(tree.placement_input_is_external(surface));
+            let rev = tree.layout.settled_revision;
+            tree.layout.surface_layout.insert(root, rev);
+            tree.layout.surface_layout.insert(surface, rev);
         }
         Some(metrics_changed)
     });

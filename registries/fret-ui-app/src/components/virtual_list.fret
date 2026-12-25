@@ -1,0 +1,88 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { ScrollBounce, ScrollOrientation } from "./scroll_area.fret"
+
+component VirtualListScrollHost(...root: Props<Layout, Paint, Typography, Motion, A11y>) wraps headless::ScrollArea {
+    stack(
+        key: "virtual_list",
+        w: 100%,
+        h: 240dp,
+        ...root,
+        visibility: "scrolling",
+        min_thumb_length: 18,
+    ) @scroll_scope {
+        slot viewport(handle: &viewport, part: viewport)
+        frame(key: "virtual_list_focus", size: 100%, hit: .none, a11y: .decorative)
+            @visual_from(&viewport, .focus_visible) {
+            when .focus_visible {
+                outline: { width: 2dp, offset: -2dp, color: $AppTokens.border.focus }
+            }
+        }
+    }
+}
+
+export component VirtualList<T>(
+    adapter: VirtualAdapter<T>?,
+    label: String = t("fret-ui-app-scroll-area"),
+    orientation: ScrollOrientation = .Vertical,
+    estimated_extent: Length = 2.5rem,
+    empty: Bool = false,
+    loading: Bool = false,
+    empty_label: String = t("fret-ui-app-no-options"),
+    loading_label: String = t("fret-ui-app-loading"),
+    overscroll: String = "contain",
+    scroll_bounce: ScrollBounce? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    VirtualListScrollHost(...root) {
+        fill viewport {
+            scroll_view(
+                key: "virtual_list_viewport",
+                w: 100%,
+                h: 100%,
+                axis: orientation == .Horizontal ? .x : .y,
+                overscroll: overscroll == "contain" ? .contain : .propagate,
+                scroll_bounce: scroll_bounce,
+                a11y_label: label,
+            ) as export part viewport: Skin<Layout, Paint> {
+                if loading {
+                    slot loading {
+                        text(
+                            loading_label,
+                            w: 100%,
+                            pad: $AppTokens.space.md,
+                            color: $AppTokens.text.secondary,
+                            role: .status,
+                            a11y_live: .polite,
+                            selectable: false,
+                        ) as export part loading: Skin<Paint, Typography>
+                    }
+                } else if empty || adapter == null {
+                    slot empty {
+                        text(
+                            empty_label,
+                            w: 100%,
+                            pad: $AppTokens.space.md,
+                            color: $AppTokens.text.muted,
+                            role: .status,
+                            selectable: false,
+                        ) as export part empty_state: Skin<Paint, Typography>
+                    }
+                } else if let window = adapter {
+                    for item, index in @virtual(
+                        window,
+                        extent: estimated_extent,
+                        capacity: 64,
+                        overscan: 4,
+                    ) {
+                        col(w: orientation == .Horizontal ? .fit : 100%, h: .fit)
+                            as export part item: Skin<Layout, Paint> {
+                            slot item(item: item, index: index)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

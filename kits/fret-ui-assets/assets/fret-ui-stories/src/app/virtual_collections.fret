@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Windowed option lists", "symbols": ["Combobox", "Autocomplete", "Select", "CommandPalette"], "viewport": [480, 420]}
+// fret-story {"schema": 1, "title": "Windowed option lists", "symbols": ["Combobox", "Autocomplete", "Select", "CommandPalette", "VirtualList"], "viewport": [480, 420]}
 @fret(1)
 @story("app.virtual_collections")
 
@@ -78,6 +78,17 @@ export component Story() {
             on select(key) => {
                 set command = key
                 set palette_open = false
+            }
+        }
+        app::VirtualList::<app::ChoiceItem>(
+            adapter: use_window ? select_adapter : null,
+            label: "Dynamic virtual rows",
+            empty: !use_window,
+            empty_label: "Attach adapter to stream rows",
+            h: 120dp,
+        ) {
+            fill item(item: item, index: _index) {
+                text(item.label, selectable: false)
             }
         }
         if let selected = command {

@@ -336,6 +336,7 @@ component CommandPalettePanel(
     show_close: Bool,
     results_height: Int,
     virtualized: Bool,
+    variable_height: Bool,
     adapter: VirtualAdapter<CommandItem>?,
 ) {
     event select(RowKey)
@@ -410,8 +411,12 @@ component CommandPalettePanel(
         overscroll: .contain,
         focusable: false,
     ) as export part results: Skin<Paint> {
-        when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-        when 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
+        when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+        when !virtualized && 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
+        when virtualized { h: results_limit }
+        when virtualized && 100vh < results_limit + 8rem {
+            h: max(command_row_extent, 100vh - 8rem)
+        }
         text(
             loading_label,
             pad_x: $AppTokens.space.sm,
@@ -448,8 +453,12 @@ component CommandPalettePanel(
                     CommandOption(
                         item: item,
                         modal: modal,
-                        compact_secondary: true,
-                        h: command_row_extent,
+                        compact_secondary: !variable_height,
+                        h: variable_height ? clamp(
+                            modal ? 44dp : $AppDensityTokens.control.row_height,
+                            .fit,
+                            .unbounded,
+                        ) : command_row_extent,
                     ) as export part option = option {
                         export part { option_label, shortcut, disabled_reason }
                         on select(key) => emit self::select(key)
@@ -472,6 +481,7 @@ export component CommandPalette(
     groups: List<CommandGroupSection>? = null,
     pages: List<String> = [],
     virtualized: Bool = false,
+    variable_height: Bool = false,
     adapter: VirtualAdapter<CommandItem>? = null,
     inout open: Bool = false,
     presentation: DialogPresentation = .Modal,
@@ -565,6 +575,7 @@ export component CommandPalette(
                 show_close: show_close,
                 results_height: results_height,
                 virtualized: virtualized,
+                variable_height: variable_height,
                 adapter: adapter,
             ) {
                 export part {

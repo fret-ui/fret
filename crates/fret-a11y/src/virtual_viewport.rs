@@ -16,16 +16,54 @@ const MAX_ITEMS: usize = 500;
 const OVERSCAN: usize = 12;
 
 /// An item supplied by the collection owner at a position in the current order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct VirtualItem {
     /// Stable business key within the collection. It must distinguish different items.
     pub key: Box<str>,
     /// Current retained semantic row, a descendant of the container, if mounted.
     pub node: Option<NodeId>,
+    /// Optional estimated or measured logical bounds in the container's content coordinates.
+    pub estimated_bounds: Option<fret_render::Rect>,
+    estimated_bounds_f64: Option<[f64; 4]>,
+}
+
+impl VirtualItem {
+    /// Creates a virtual item with its stable key and optional retained semantic node.
+    pub fn new(key: impl Into<Box<str>>, node: Option<NodeId>) -> Self {
+        Self {
+            key: key.into(),
+            node,
+            estimated_bounds: None,
+            estimated_bounds_f64: None,
+        }
+    }
+
+    /// Attaches estimated or measured logical bounds for unrealized stub projection.
+    #[must_use]
+    pub fn with_estimated_bounds(mut self, bounds: fret_render::Rect) -> Self {
+        self.estimated_bounds = Some(bounds);
+        self.estimated_bounds_f64 = None;
+        self
+    }
+
+    /// Attaches full-precision `[x0, y0, x1, y1]` logical bounds in container content coordinates,
+    /// avoiding `f32` precision collapse at large scroll offsets.
+    #[must_use]
+    pub fn with_estimated_bounds_f64(mut self, x0: f64, y0: f64, x1: f64, y1: f64) -> Self {
+        self.estimated_bounds_f64 = Some([x0, y0, x1, y1]);
+        self.estimated_bounds = Some(fret_render::Rect::new(
+            x0 as f32,
+            y0 as f32,
+            (x1 - x0) as f32,
+            (y1 - y0) as f32,
+        ));
+        self
+    }
 }
 
 /// The collection owner's committed viewport. Indices are zero-based.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VirtualViewport<'a> {
     /// Retained collection node that owns the logical rows.
     pub container: NodeId,
@@ -77,12 +115,53 @@ pub(super) struct WindowItem {
     pub(super) index: usize,
     pub(super) id: AccessId,
     pub(super) binding: Option<Binding>,
+    pub(super) estimated_bounds: Option<[u64; 4]>,
     pub(super) pinned: bool,
     pub(super) overscan: bool,
     pub(super) revoked: bool,
 }
 
+fn encode_bounds(
+    rect: Option<fret_render::Rect>,
+    bounds_f64: Option<[f64; 4]>,
+) -> Option<[u64; 4]> {
+    let [x0, y0, x1, y1] = if let Some(bounds) = bounds_f64 {
+        bounds
+    } else {
+        let rect = rect?;
+        let x0 = f64::from(rect.x);
+        let y0 = f64::from(rect.y);
+        let w = f64::from(rect.width);
+        let h = f64::from(rect.height);
+        if !w.is_finite() || !h.is_finite() || w < 0.0 || h < 0.0 {
+            return None;
+        }
+        [x0, y0, x0 + w, y0 + h]
+    };
+    if !x0.is_finite()
+        || !y0.is_finite()
+        || !x1.is_finite()
+        || !y1.is_finite()
+        || x1 < x0
+        || y1 < y0
+    {
+        return None;
+    }
+    let norm = |value: f64| if value == 0.0 { 0.0_f64 } else { value }.to_bits();
+    Some([norm(x0), norm(y0), norm(x1), norm(y1)])
+}
+
 impl WindowItem {
+    pub(super) fn estimated_bounds_f64(&self) -> Option<[f64; 4]> {
+        let [x0, y0, x1, y1] = self.estimated_bounds?;
+        Some([
+            f64::from_bits(x0),
+            f64::from_bits(y0),
+            f64::from_bits(x1),
+            f64::from_bits(y1),
+        ])
+    }
+
     pub(super) fn stub(&self, owner: Role, count: usize, available: bool) -> Node {
         let mut node = Node::new(match owner {
             role if super::table_like(role) => Role::Row,
@@ -91,6 +170,9 @@ impl WindowItem {
             _ => Role::ListItem,
         });
         self.place(&mut node, count);
+        if let Some([x0, y0, x1, y1]) = self.estimated_bounds_f64() {
+            node.set_bounds(accesskit::Rect::new(x0, y0, x1, y1));
+        }
         // Keep the placeholder discoverable beyond the clip while it awaits a retained row.
         node.set_label(format!("Row {}", self.index + 1));
         node.set_live(accesskit::Live::Off);
@@ -117,6 +199,7 @@ impl WindowItem {
 pub(super) struct Window {
     owner: Binding,
     opening: Option<u64>,
+    provider_identity: Option<u64>,
     pub(super) total_count: usize,
     items: Vec<WindowItem>,
     keys: HashMap<Box<str>, usize>,
@@ -131,6 +214,7 @@ impl Window {
         Self {
             owner,
             opening: None,
+            provider_identity: None,
             total_count: 0,
             items: Vec::new(),
             keys: HashMap::new(),
@@ -141,11 +225,14 @@ impl Window {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stage(
         &mut self,
         tree: &UiTree,
         owner: Binding,
+        provider_identity: Option<u64>,
         input: VirtualViewport<'_>,
+        extra_pinned: &[(usize, VirtualItem)],
         mut item_at: impl FnMut(usize) -> Option<VirtualItem>,
         previous: Option<&Self>,
         branch_scratch: &mut Vec<Vec<NodeId>>,
@@ -159,23 +246,42 @@ impl Window {
         } = input;
         self.owner = owner;
         self.opening = opening(tree, container);
+        self.provider_identity = provider_identity;
         self.total_count = total_count;
         self.items.clear();
         self.keys.clear();
         self.slots.clear();
         self.fixed_nodes.clear();
         self.fixed_nodes.extend_from_slice(fixed_nodes);
-        let previous = previous.filter(|old| old.owner == owner && old.opening == self.opening);
+        let previous = previous.filter(|old| {
+            old.owner == owner
+                && old.opening == self.opening
+                && old.provider_identity == self.provider_identity
+        });
         let public = is_public(tree, container);
         let pin = a11y_focused_item.filter(|(index, _)| public && *index < total_count);
         let visible = visible.start.min(total_count)..visible.end.min(total_count);
         let visible_budget =
             visible.start..visible.end.min(visible.start.saturating_add(MAX_ITEMS));
-        let budget = MAX_ITEMS
-            - usize::from(
-                pin.as_ref()
-                    .is_some_and(|(index, _)| !visible_budget.contains(index)),
-            );
+        let pin_index = pin.as_ref().map(|(index, _)| *index);
+        let extra_outside_count = if public {
+            extra_pinned
+                .iter()
+                .filter(|(index, _)| {
+                    *index < total_count
+                        && Some(*index) != pin_index
+                        && !visible_budget.contains(index)
+                })
+                .count()
+        } else {
+            0
+        };
+        let reserved = usize::from(
+            pin.as_ref()
+                .is_some_and(|(index, _)| !visible_budget.contains(index)),
+        )
+        .saturating_add(extra_outside_count);
+        let budget = MAX_ITEMS.saturating_sub(reserved);
         let before = OVERSCAN.min(budget.saturating_sub(visible.len()));
         let start = visible.start.saturating_sub(before);
         let end = visible
@@ -188,15 +294,21 @@ impl Window {
         } else {
             start..end
         };
-        // Give the focus pin precedence if the provider supplies it twice.
-        let pin_index = pin.as_ref().map(|(index, _)| *index);
-        let window = band
-            .filter(|&index| Some(index) != pin_index)
-            .filter_map(|index| Some((index, item_at(index)?, false)));
-        for (index, item, pinned) in pin
+        // Give the focus pin precedence, then sticky/pinned realized rows, then the visible band.
+        let extra_iter = extra_pinned
+            .iter()
+            .filter(|(index, _)| public && *index < total_count && Some(*index) != pin_index)
+            .map(|(index, item)| (*index, item.clone(), false, false));
+        let band_iter = band
+            .filter(|&index| {
+                Some(index) != pin_index && !extra_pinned.iter().any(|(extra, _)| *extra == index)
+            })
+            .filter_map(|index| Some((index, item_at(index)?, false, !visible.contains(&index))));
+        for (index, item, pinned, overscan) in pin
             .into_iter()
-            .map(|(i, item)| (i, item, true))
-            .chain(window)
+            .map(|(i, item)| (i, item, true, !visible.contains(&i)))
+            .chain(extra_iter)
+            .chain(band_iter)
         {
             let Entry::Vacant(key) = self.keys.entry(item.key) else {
                 continue;
@@ -233,16 +345,38 @@ impl Window {
                 index,
                 id,
                 binding,
+                estimated_bounds: encode_bounds(item.estimated_bounds, item.estimated_bounds_f64),
                 pinned,
-                overscan: !visible.contains(&index),
+                overscan,
                 revoked: false,
             });
+        }
+        // Keep items in ascending logical index order and update lookup indices when reordered.
+        if !self.items.is_sorted_by_key(|item| item.index) {
+            let mut perm: Vec<usize> = (0..self.items.len()).collect();
+            perm.sort_by_key(|&old_idx| self.items[old_idx].index);
+            let mut inv = vec![0usize; perm.len()];
+            for (new_idx, &old_idx) in perm.iter().enumerate() {
+                inv[old_idx] = new_idx;
+            }
+            let mut sorted = Vec::with_capacity(self.items.len());
+            let mut old_items: Vec<Option<WindowItem>> = self.items.drain(..).map(Some).collect();
+            for old_idx in perm {
+                sorted.push(old_items[old_idx].take().unwrap());
+            }
+            self.items = sorted;
+            for idx in self.keys.values_mut() {
+                *idx = inv[*idx];
+            }
+            for idx in self.slots.values_mut() {
+                *idx = inv[*idx];
+            }
         }
         self.rebuild_branches(tree, branch_scratch);
     }
 
     pub(super) fn items(&self) -> impl Iterator<Item = &WindowItem> {
-        ordered_items(&self.items)
+        self.items.iter()
     }
 
     pub(super) fn slot(&self, node: NodeId) -> Option<&WindowItem> {
@@ -277,7 +411,8 @@ impl Window {
             .entry(container)
             .or_insert_with(|| scratch.pop().unwrap_or_default());
         let admitted = self.fixed_nodes.iter().copied().chain(
-            ordered_items(&self.items)
+            self.items
+                .iter()
                 .filter_map(|item| (!item.revoked).then_some(item.binding?.occupant.node)),
         );
         for node in admitted.filter(|&node| within(tree, node, container)) {
@@ -310,7 +445,10 @@ impl Window {
     }
 
     fn mark_changes(&self, previous: &Self, dirty: &mut HashSet<NodeId>) {
-        if self.owner != previous.owner || self.opening != previous.opening {
+        if self.owner != previous.owner
+            || self.opening != previous.opening
+            || self.provider_identity != previous.provider_identity
+        {
             previous.mark_dirty(dirty);
             self.mark_dirty(dirty);
             return;
@@ -345,17 +483,6 @@ impl Window {
     }
 }
 
-fn ordered_items(items: &[WindowItem]) -> impl Iterator<Item = &WindowItem> {
-    // Admission places the pin first and visits the remainder in index order.
-    let (pin, band) = items
-        .split_first()
-        .filter(|(item, _)| item.pinned)
-        .map_or((None, items), |(pin, band)| (Some(pin), band));
-    let index = pin.map_or(0, |pin| band.partition_point(|item| item.index < pin.index));
-    let (before, after) = band.split_at(index);
-    before.iter().chain(pin).chain(after)
-}
-
 fn within(tree: &UiTree, node: NodeId, container: NodeId) -> bool {
     ancestors(tree, node).any(|node| node == container)
 }
@@ -383,6 +510,11 @@ pub struct VirtualWindows {
     dirty: HashSet<NodeId>,
     scratch: Option<Window>,
     branch_scratch: Vec<Vec<NodeId>>,
+    auto_published: HashSet<NodeId>,
+    auto_stamps: HashMap<NodeId, [u64; 6]>,
+    host_touched: HashSet<NodeId>,
+    auto_seen: HashSet<NodeId>,
+    stale_auto_scratch: Vec<NodeId>,
 }
 
 impl VirtualWindows {
@@ -394,13 +526,96 @@ impl VirtualWindows {
         item_at: impl FnMut(usize) -> Option<VirtualItem>,
     ) {
         let container = input.container;
+        self.host_touched.insert(container);
+        self.auto_published.remove(&container);
+        self.auto_stamps.remove(&container);
+        self.set_inner(tree, None, input, &[], item_at);
+    }
+
+    /// Stages an automatically published `@virtual` viewport bound to `provider_identity`
+    /// with optional extra pinned/sticky realized items outside `visible`.
+    pub(crate) fn set_auto(
+        &mut self,
+        tree: &UiTree,
+        provider_identity: u64,
+        stamp: [u64; 6],
+        input: VirtualViewport<'_>,
+        extra_pinned: &[(usize, VirtualItem)],
+        item_at: impl FnMut(usize) -> Option<VirtualItem>,
+    ) {
+        let container = input.container;
+        self.auto_seen.insert(container);
+        self.auto_published.insert(container);
+        self.auto_stamps.insert(container, stamp);
+        self.set_inner(tree, Some(provider_identity), input, extra_pinned, item_at);
+    }
+
+    pub(crate) fn begin_publish_cycle(&mut self) {
+        self.host_touched.clear();
+        self.auto_seen.clear();
+    }
+
+    pub(crate) fn begin_auto_pass(&mut self) {
+        self.auto_seen.clear();
+    }
+
+    pub(crate) fn is_host_managed(&self, container: NodeId) -> bool {
+        self.host_touched.contains(&container)
+    }
+
+    pub(crate) fn auto_stamp_matches(&mut self, container: NodeId, stamp: [u64; 6]) -> bool {
+        if self.windows.contains_key(&container) && self.auto_stamps.get(&container) == Some(&stamp)
+        {
+            self.auto_seen.insert(container);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn finish_auto_pass(&mut self) {
+        self.stale_auto_scratch.clear();
+        for &container in &self.auto_published {
+            if !self.auto_seen.contains(&container) && !self.host_touched.contains(&container) {
+                self.stale_auto_scratch.push(container);
+            }
+        }
+        for i in 0..self.stale_auto_scratch.len() {
+            let container = self.stale_auto_scratch[i];
+            self.auto_published.remove(&container);
+            self.auto_stamps.remove(&container);
+            if let Some(old) = self.windows.remove(&container) {
+                old.mark_dirty(&mut self.dirty);
+            }
+        }
+        self.stale_auto_scratch.clear();
+    }
+
+    fn set_inner(
+        &mut self,
+        tree: &UiTree,
+        provider_identity: Option<u64>,
+        input: VirtualViewport<'_>,
+        extra_pinned: &[(usize, VirtualItem)],
+        item_at: impl FnMut(usize) -> Option<VirtualItem>,
+    ) {
+        let container = input.container;
         let Some(owner) = Binding::new(tree, container) else {
             self.clear(container);
             return;
         };
         let old = self.windows.get(&container);
         let mut next = self.scratch.take().unwrap_or_else(|| Window::new(owner));
-        next.stage(tree, owner, input, item_at, old, &mut self.branch_scratch);
+        next.stage(
+            tree,
+            owner,
+            provider_identity,
+            input,
+            extra_pinned,
+            item_at,
+            old,
+            &mut self.branch_scratch,
+        );
         let mut scratch = if old == Some(&next) {
             Some(next)
         } else {
@@ -419,6 +634,9 @@ impl VirtualWindows {
 
     /// Restores ordinary retained children for this collection.
     pub fn clear(&mut self, container: NodeId) {
+        self.host_touched.insert(container);
+        self.auto_published.remove(&container);
+        self.auto_stamps.remove(&container);
         if let Some(old) = self.windows.remove(&container) {
             old.mark_dirty(&mut self.dirty);
         }

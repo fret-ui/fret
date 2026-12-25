@@ -226,7 +226,7 @@ impl Collection {
     fn apply_query(&mut self, tree: &UiTree, query: SmolStr) {
         self.commit_query(query);
         self.querying = true;
-        self.reveal_after_layout = true;
+        self.request_active_reveal();
         self.explicit_highlight = false;
         self.result_offset = 0;
         self.wheel_remainder = 0.0;
@@ -423,6 +423,7 @@ impl BaseRuntime {
         }
         collection.editor_edited = true;
         collection.apply_query(tree, text);
+        self.track_collection_reveal(id);
         true
     }
 

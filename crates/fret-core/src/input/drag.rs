@@ -1495,6 +1495,10 @@ impl UiTree {
         Some(transfer)
     }
 
+    pub(crate) fn has_active_transfers(&self) -> bool {
+        self.input.arena.transfers().next().is_some()
+    }
+
     pub(crate) fn cancel_transfers_over(&mut self, reset: &rustc_hash::FxHashSet<NodeId>) {
         self.cancel_transfers_where(|_, transfer| {
             transfer

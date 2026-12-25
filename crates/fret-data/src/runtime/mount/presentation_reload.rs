@@ -573,6 +573,7 @@ impl MountedBundle {
             cursors,
             materials,
             virtual_adapters,
+            virtual_measured_capacity,
             profile,
             sandbox,
             namespace,
@@ -622,6 +623,7 @@ impl MountedBundle {
                     _ => false,
                 }
             })
+            && self.virtual_measured_capacity == virtual_measured_capacity
             && self.profile == profile
             && self.environment == environment
             && self.input_roles == input_roles

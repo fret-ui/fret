@@ -709,3 +709,175 @@ fn app_virtual_collection_sources_have_no_diagnostics() {
         "{STORY}: {diagnostics:#?}"
     );
 }
+
+#[test]
+fn virtual_list_is_keyboard_focusable_and_scrolls_with_arrows_and_page_down() {
+    let source = r#"@fret(1)
+import { AppTokens, VirtualList, light } from "@fret_ui/app"
+
+extern readonly rows: VirtualAdapter<String>? = "app.virtual_list"
+
+export component Scene() {
+    col(w: 320dp, h: 240dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        VirtualList::<String>(
+            key: "feed",
+            label: "Activity Feed",
+            adapter: rows,
+            h: 160dp,
+            estimated_extent: 2.5rem,
+        ) {
+            fill item(item: item) {
+                text(item, w: 100%, pad: 8dp, selectable: false)
+            }
+        }
+    }
+}
+"#;
+    let module = crate::package_fixtures::compile(source, CONTROL_TAGS);
+    let rows: Vec<_> = (0..40usize)
+        .map(|i| {
+            (
+                ValueKey::U64(i as u64),
+                UiValue::from(format!("Feed entry #{i}")),
+            )
+        })
+        .collect();
+    let snap =
+        VirtualAdapterSnapshot::new(1, 1, rows, 0..10, VirtualRowSize::Estimated(40.0)).unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("app.virtual_list", snap).unwrap();
+
+    let mut ui = FretTester::mount_compiled(
+        module,
+        "Scene",
+        (320.0, 240.0),
+        DataStore::new(),
+        MountOptions {
+            track_changes: true,
+            virtual_adapters: Some(adapters),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.pump_until_settled().unwrap();
+
+    // Tab must reach the VirtualList viewport when it overflows.
+    let tab = KeyStroke::logical(KeyCode::Tab, Default::default());
+    ui.dispatch(InputEvent::KeyDown {
+        stroke: tab.clone(),
+        repeat: false,
+    });
+    ui.dispatch(InputEvent::KeyUp { stroke: tab });
+    ui.pump_until_settled().unwrap();
+
+    let viewport = ui
+        .tree
+        .find_by_key(ui.root(), "virtual_list_viewport")
+        .expect("virtual_list_viewport");
+    assert_eq!(
+        ui.tree.focused(),
+        Some(viewport),
+        "Tab must reach overflowing plain-text VirtualList viewport"
+    );
+    assert!(
+        ui.tree
+            .pseudo_state(viewport)
+            .contains(fret_core::PseudoState::FOCUS_VISIBLE),
+        "keyboard Tab into VirtualList must activate focus-visible ring"
+    );
+
+    let y0 = ui.tree.scroll_offset(viewport)[1];
+    for key in [KeyCode::Arrow(NavDirection::Down), KeyCode::PageDown] {
+        let stroke = KeyStroke::logical(key, Default::default());
+        ui.dispatch(InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        });
+        ui.dispatch(InputEvent::KeyUp { stroke });
+        ui.pump_until_settled().unwrap();
+    }
+    let y1 = ui.tree.scroll_offset(viewport)[1];
+    assert!(
+        y1 > y0,
+        "ArrowDown + PageDown must scroll focused VirtualList viewport ({y0} -> {y1})"
+    );
+}
+
+#[test]
+fn select_rich_adapter_fixed_mode_reserves_safe_two_line_extent_without_overlap() {
+    let source = r#"@fret(1)
+import { AppTokens, ChoiceGroupItem, Select, light } from "@fret_ui/app"
+
+extern readonly rich_options: VirtualAdapter<ChoiceGroupItem>? = "app.select_rich"
+
+export component Scene() {
+    state selected: RowKey? = 1u64
+    state open: Bool? = true
+    col(w: 360dp, h: 320dp, pad: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        Select::<RowKey>(
+            key: "region",
+            label: "Region",
+            value <=> selected,
+            open <=> open,
+            virtualized: true,
+            variable_height: false,
+            rich_adapter: rich_options,
+            max_popup_height: 240,
+        )
+    }
+}
+"#;
+    let module = crate::package_fixtures::compile(source, CONTROL_TAGS);
+    let rows: Vec<_> = (0..12usize)
+        .map(|i| {
+            (
+                ValueKey::U64((i + 1) as u64),
+                record([
+                    ("id", UiValue::U64((i + 1) as u64)),
+                    ("label", format!("Cluster {i}").into()),
+                    ("disabled", false.into()),
+                    ("icon", UiValue::Null),
+                    (
+                        "description",
+                        format!("Secondary region summary {i}").into(),
+                    ),
+                ]),
+            )
+        })
+        .collect();
+    let snap = VirtualAdapterSnapshot::new(1, 1, rows, 0..6, VirtualRowSize::Fixed(56.0)).unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("app.select_rich", snap).unwrap();
+
+    let mut ui = FretTester::mount_compiled(
+        module,
+        "Scene",
+        (360.0, 320.0),
+        DataStore::new(),
+        MountOptions {
+            track_changes: true,
+            virtual_adapters: Some(adapters),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.pump_until_settled().unwrap();
+
+    let mut options: Vec<_> = crate::package_fixtures::parts(&ui, "option")
+        .filter_map(|node| ui.tree.bounds(node).map(|b| (node, b)))
+        .collect();
+    options.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    assert!(options.len() >= 2, "expected rich options rendered");
+    // Fixed-mode rich rows must be tall enough for label + secondary description (>= 50dp at 1x).
+    assert!(
+        options[0].1.height >= 50.0,
+        "expected safe 2-line rich row extent in fixed mode, got {:?}",
+        options[0].1
+    );
+    assert!(
+        options[0].1.y + options[0].1.height <= options[1].1.y + 0.5,
+        "rich options must not overlap: {:?} vs {:?}",
+        options[0].1,
+        options[1].1
+    );
+}

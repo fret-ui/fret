@@ -301,12 +301,15 @@ export(package) component OutlinerPoolRow(
     row_key: String = "",
     compact: Bool = false,
     drop_zone: String = "",
+    variable_row_height: Bool = false,
 ) {
+    let min_row_height = outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse)
     row &item(
         w: 1fr,
-        h: outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse),
-        overflow: .clip,
-        align_y: .center,
+        h: variable_row_height ? clamp(min_row_height, .fit, .unbounded) : min_row_height,
+        overflow: variable_row_height ? .visible : .clip,
+        align_y: variable_row_height ? .start : .center,
+        pad_y: variable_row_height ? $StudioTokens.space.xs : 0dp,
         skin: OutlinerRowSkin(compact: compact),
         key: "row",
         item_key: row_key,
@@ -332,7 +335,7 @@ export(package) component OutlinerPoolRow(
         spacer(compact ? 0dp : $StudioTokens.space.sm)
         frame(
             w: studio_target($env.pointer_coarse, compact ? 16dp : 20dp),
-            h: 1fr,
+            h: variable_row_height ? min_row_height : 1fr,
             hit: .passthrough,
         ) {
             row &trigger(
@@ -369,10 +372,12 @@ export(package) component OutlinerPoolRow(
                     label_suffix == "" ? label : label_stem,
                     key: "label",
                     w: flex_fit(0),
-                    truncate: true,
-                    max_lines: 1,
+                    truncate: !variable_row_height,
+                    overflow_wrap: variable_row_height ? .anywhere : .normal,
                     selectable: false,
-                ) as export part label: Skin<Paint, Typography>
+                ) as export part label: Skin<Paint, Typography> {
+                    when !variable_row_height { max_lines: 1 }
+                }
                 text(label_suffix, w: .fit, max_lines: 1, selectable: false)
             }
             text_input(

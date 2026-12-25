@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use fret_core::{NodeId, PathId, PseudoState, UiTree};
 use fret_loader::{
@@ -6,10 +7,221 @@ use fret_loader::{
     OP_LOAD_PARAM, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS,
     OP_LOAD_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC,
 };
+use fret_render::Rect;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
-use super::{BundleError, DataStore, MountedBundle, UiValue, WriteTarget, ports, rom, style};
+use super::{
+    BundleError, DataStore, MountedBundle, Retained, UiValue, WriteTarget, build::VirtualWindow,
+    ports, rom, style,
+};
+use crate::{
+    ValueKey,
+    patch::{VirtualAdapterSnapshot, VirtualAxis, VirtualItemKey},
+};
+
+/// Zero-allocation read-only projection of one active `@virtual` viewport.
+pub struct VirtualViewportSummary<'a> {
+    container: NodeId,
+    adapter: &'a str,
+    window: &'a VirtualWindow,
+    snapshot: &'a VirtualAdapterSnapshot,
+    nodes: &'a [Retained],
+    tree: &'a UiTree,
+    viewport_size: [f32; 2],
+    row_axis: Option<usize>,
+}
+
+impl std::fmt::Debug for VirtualViewportSummary<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtualViewportSummary")
+            .field("container", &self.container)
+            .field("adapter", &self.adapter)
+            .field("total_count", &self.total_count())
+            .field("visible", &self.visible())
+            .field("mounted_row_count", &self.mounted_row_count())
+            .finish()
+    }
+}
+
+impl<'a> VirtualViewportSummary<'a> {
+    /// Returns the retained scroll container node owning this `@virtual` window.
+    pub fn container(&self) -> NodeId {
+        self.container
+    }
+
+    /// Returns the adapter extern name backing this `@virtual` window.
+    pub fn adapter(&self) -> &'a str {
+        self.adapter
+    }
+
+    /// Returns the provider generation pinned by the active snapshot.
+    pub fn provider_generation(&self) -> u64 {
+        self.snapshot.generation()
+    }
+
+    /// Returns the snapshot revision currently projected onto this viewport.
+    pub fn snapshot_revision(&self) -> u64 {
+        self.snapshot.revision()
+    }
+
+    /// Returns a monotonic version that advances whenever this viewport's projected geometry,
+    /// measurements, or adapter revision changes.
+    pub fn geometry_version(&self) -> u64 {
+        self.window.geometry.geometry_version()
+    }
+
+    /// Reports whether this `@virtual` window projects a two-dimensional cell grid.
+    pub fn is_two_dimensional(&self) -> bool {
+        self.window.budget.columns.is_some()
+    }
+
+    /// Reports whether this viewport resolves horizontal inline coordinates in RTL direction.
+    pub fn is_rtl(&self) -> bool {
+        self.window.geometry.is_rtl()
+    }
+
+    /// Returns the primary row scroll axis (`Some(0)` horizontal, `Some(1)` vertical).
+    pub fn row_axis(&self) -> Option<usize> {
+        self.row_axis
+    }
+
+    /// Returns the total logical item count in the adapter snapshot.
+    pub fn total_count(&self) -> usize {
+        self.snapshot.row_count()
+    }
+
+    /// Returns the committed visible row index range.
+    pub fn visible(&self) -> Range<usize> {
+        self.snapshot.visible()
+    }
+
+    /// Reports whether logical row `index` belongs to a frozen, sticky, or pinned band.
+    pub fn is_pinned_or_sticky(&self, index: usize) -> bool {
+        index < self.window.budget.frozen_rows
+            || self
+                .snapshot
+                .as_window()
+                .and_then(|window| window.axis(VirtualAxis::Row))
+                .is_some_and(|axis| {
+                    axis.sticky.binary_search(&index).is_ok()
+                        || axis.pinned.binary_search(&index).is_ok()
+                })
+    }
+
+    /// Returns the number of currently mounted rows in this window.
+    pub fn mounted_row_count(&self) -> usize {
+        self.window.rows.len()
+    }
+
+    /// Visits each live, public mounted row root without allocating.
+    pub fn visit_mounted_rows(&self, mut visit: impl FnMut(usize, &ValueKey, NodeId)) {
+        for row in &self.window.rows {
+            if let Some(root) = self.row_root_node(row) {
+                let key = match &row.occupant.key {
+                    VirtualItemKey::Row(key) | VirtualItemKey::Cell { row: key, .. } => key,
+                };
+                visit(row.occupant.row, key, root);
+            }
+        }
+    }
+
+    /// Returns the retained row root node for logical index `index` if currently mounted.
+    pub fn row_node(&self, index: usize) -> Option<NodeId> {
+        if self.is_two_dimensional() {
+            return None;
+        }
+        let slot = self
+            .window
+            .rows
+            .binary_search_by_key(&index, |row| row.occupant.row)
+            .ok()?;
+        self.row_root_node(&self.window.rows[slot])
+    }
+
+    /// Reports whether `node` is a mounted row root managed by this `@virtual` window.
+    pub fn is_virtual_row_node(&self, node: NodeId) -> bool {
+        self.window
+            .rows
+            .iter()
+            .any(|row| self.row_root_node(row) == Some(node))
+    }
+
+    /// Returns the stable logical key at `index`, using mounted rows before querying the snapshot.
+    pub fn row_key(&self, index: usize) -> Option<ValueKey> {
+        if index >= self.total_count() {
+            return None;
+        }
+        if !self.is_two_dimensional()
+            && let Ok(slot) = self
+                .window
+                .rows
+                .binary_search_by_key(&index, |row| row.occupant.row)
+        {
+            return Some(match &self.window.rows[slot].occupant.key {
+                VirtualItemKey::Row(key) | VirtualItemKey::Cell { row: key, .. } => key.clone(),
+            });
+        }
+        if let Some(key) = self.snapshot.key_at(index) {
+            return Some(key.clone());
+        }
+        self.snapshot
+            .as_window()?
+            .key_at(VirtualAxis::Row, index)
+            .ok()
+            .flatten()
+    }
+
+    /// Returns estimated or measured logical bounds `[x0, y0, x1, y1]` for logical index `index`
+    /// in container content coordinates using full `f64` precision (avoiding `f32` loss at huge
+    /// scroll offsets and honoring horizontal RTL mirroring).
+    pub fn item_bounds_f64(&self, index: usize) -> Option<[f64; 4]> {
+        if index >= self.total_count() {
+            return None;
+        }
+        let start =
+            self.window
+                .geometry
+                .offset_for_inspection(self.snapshot, VirtualAxis::Row, index)?;
+        let extent = f64::from(self.window.geometry.size_for_inspection(
+            self.snapshot,
+            VirtualAxis::Row,
+            index,
+        )?);
+        match self.row_axis {
+            Some(1) => Some([0.0, start, f64::from(self.viewport_size[0]), start + extent]),
+            Some(0) if self.is_rtl() => {
+                let right = f64::from(self.viewport_size[0]) - start;
+                let left = right - extent;
+                Some([left, 0.0, right, f64::from(self.viewport_size[1])])
+            }
+            Some(0) => Some([start, 0.0, start + extent, f64::from(self.viewport_size[1])]),
+            _ => None,
+        }
+    }
+
+    /// Returns estimated or measured logical bounds for logical index `index` in container
+    /// content coordinates, suitable for unrealized accessibility stubs.
+    pub fn item_rect(&self, index: usize) -> Option<Rect> {
+        let [x0, y0, x1, y1] = self.item_bounds_f64(index)?;
+        Some(Rect::new(
+            x0 as f32,
+            y0 as f32,
+            (x1 - x0) as f32,
+            (y1 - y0) as f32,
+        ))
+    }
+
+    fn row_root_node(&self, row: &super::build::VirtualRow) -> Option<NodeId> {
+        self.nodes[row.nodes.clone()].iter().find_map(|retained| {
+            (retained.parent == self.window.parent
+                && !retained.exiting
+                && !retained.secret
+                && self.tree.parent(retained.node) == Some(self.container))
+            .then_some(retained.node)
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StyleOrigin {
@@ -370,6 +582,53 @@ impl MountedBundle {
             return None;
         }
         self.virtual_adapters.get(adapter)
+    }
+
+    /// Visits every live `@virtual` viewport in this mount without allocating.
+    pub fn visit_virtual_viewports(
+        &self,
+        tree: &UiTree,
+        mut visit: impl FnMut(VirtualViewportSummary<'_>),
+    ) {
+        if self.root == NodeId::default()
+            || self.tree != tree.id()
+            || self.virtual_windows.is_empty()
+        {
+            return;
+        }
+        for (adapter, windows) in &self.virtual_windows {
+            let Some(snapshot) = self.virtual_adapters.get(adapter) else {
+                continue;
+            };
+            for window in windows {
+                let Some(parent_index) = window.parent else {
+                    continue;
+                };
+                let container = self.nodes[parent_index].node;
+                if tree.kind(container).is_none() || self.nodes[parent_index].exiting {
+                    continue;
+                }
+                let viewport_size = tree
+                    .scroll_viewport_rect(container)
+                    .or_else(|| tree.local_bounds(container))
+                    .map_or([0.0; 2], |rect| [rect.width, rect.height]);
+                let mapping = window.scroll_axes(&self.nodes, tree);
+                let row_axis = mapping
+                    .mapping_axes()
+                    .iter()
+                    .position(|axis| *axis == Some(crate::patch::VirtualAxis::Row));
+                visit(VirtualViewportSummary {
+                    container,
+                    adapter: adapter.as_str(),
+                    window,
+                    snapshot,
+                    nodes: &self.nodes,
+                    tree,
+                    viewport_size,
+                    row_axis,
+                });
+            }
+        }
     }
 
     pub(crate) fn authored_row_key(&self, store: &DataStore, node: NodeId) -> Option<u64> {

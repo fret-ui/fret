@@ -571,6 +571,8 @@ pub struct BaseRuntime {
     menus: menus::MenuRuntime,
     pub(crate) defer_typewriter_wakes: bool,
     pub(crate) deferred_typewriter_wakes: SmallVec<[NodeId; 2]>,
+    pub(crate) defer_collection_reveals: bool,
+    pending_collection_reveals: FxHashSet<ControlId>,
     picked_transfers: FxHashSet<ControlId>,
     armed_captures: FxHashMap<(NodeId, SeatId), ControlId>,
     captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
@@ -2427,6 +2429,7 @@ impl BaseRuntime {
         {
             tree.set_cue(target.node, trigger, None);
         }
+        self.pending_collection_reveals.remove(&id);
         let control = self.controls.remove(id).expect("attached control");
         if self.controls.is_empty() {
             self.numbers.clear();

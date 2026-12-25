@@ -675,7 +675,7 @@ impl Controller {
             | (EdgeOverlay, "swipe" | "handle_only" | "should_scale_background")
             | (ToastViewport, "expanded" | "default_expanded" | "swipe_motion")
             | (Listbox, "click_replaces")
-            | (TreeView, "activate_on_click" | "swipe_toggle")
+            | (TreeView, "activate_on_click" | "swipe_toggle" | "variable_row_height")
             | (Rating, "allow_half" | "allow_clear")
             | (
                 Carousel,

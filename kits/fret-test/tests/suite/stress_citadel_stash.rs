@@ -412,10 +412,10 @@ impl CombatLog {
         let reads = Cell::new(0);
         let item = |index: usize| {
             reads.set(reads.get() + 1);
-            Some(VirtualItem {
-                key: self.keys[index].as_str().into(),
-                node: self.slots.get(&self.keys[index]),
-            })
+            Some(VirtualItem::new(
+                self.keys[index].as_str(),
+                self.slots.get(&self.keys[index]),
+            ))
         };
         bridge.set_virtual_viewport(
             tree,

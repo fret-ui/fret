@@ -1968,3 +1968,241 @@ listbox &collection(key: "collection", multiple: true, value <=> selection) {
         ))
     );
 }
+
+#[test]
+fn collection_keyboard_reveal_shows_full_tall_variable_height_row() {
+    let mut fixture = Fixture::new(
+        r#"listbox(key: "collection", w: 240px, h: 100px) {
+            scroll_view(key: "scroller", w: 240px, h: 100px, axis: .y) as export part content
+        }"#,
+    );
+    let id = fixture.id();
+    assert!(
+        fixture.runtime.set_collection_items_by_key(
+            &mut fixture.tree,
+            id,
+            (0..6usize)
+                .map(|i| CollectionItem::new_typed(
+                    RowKey::from(format!("opt-{i}")),
+                    format!("Option {i}")
+                ))
+                .collect(),
+        )
+    );
+    let module = parse_blueprint(
+        r#"@fret(1)
+export component Row() {
+    state label: String = ""
+    state tall: Bool = false
+    row(w: 100%, h: tall ? 88px : 28px) {
+        text(label)
+    }
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let mut pool = VirtualRowPool::new(module, "Row", 6, ["label", "tall"]);
+    let values: Vec<[UiValue; 2]> = (0..6usize)
+        .map(|i| [UiValue::from(format!("Option {i}")), UiValue::Bool(i == 3)])
+        .collect();
+    // Initially mount rows 0..3; navigating down to index 3 binds the tall 88px row.
+    assert!(
+        fixture
+            .runtime
+            .reconcile_collection_window_by_key(
+                &mut fixture.tree,
+                &mut fixture.store,
+                id,
+                &mut pool,
+                (0..3).map(|i| (i, &values[i][..])),
+            )
+            .unwrap()
+    );
+    fixture.layout();
+    fixture.focus("collection");
+    for _ in 0..3 {
+        fixture.key(KeyCode::Arrow(NavDirection::Down));
+    }
+    assert_eq!(
+        fixture.collection().pending_reveal_key(&fixture.tree),
+        Some("opt-3")
+    );
+    // Reconcile the window to materialize the tall 88px row (index 3) and settle layout.
+    assert!(
+        fixture
+            .runtime
+            .reconcile_collection_window_by_key(
+                &mut fixture.tree,
+                &mut fixture.store,
+                id,
+                &mut pool,
+                (0..6).map(|i| (i, &values[i][..])),
+            )
+            .unwrap()
+    );
+    assert_eq!(fixture.collection().highlighted_key(), Some("opt-3"));
+    // Single UiSurfaceRuntime::step settles row 3's 88px layout and runs deferred reveal scroll.
+    let mut text = TextLayoutCache::new();
+    let mut paint_cache = fret_core::paint::PaintCache::default();
+    let mut draw_list = fret_render::DrawList::default();
+    let root = fixture.mount.root();
+    let frame = fret_data::frame::SurfaceFrame {
+        tree: &mut fixture.tree,
+        store: &mut fixture.store,
+        text: &mut text,
+        paint_cache: &mut paint_cache,
+        draw_list: &mut draw_list,
+    };
+    let step = fret_base::UiSurfaceRuntime::new(frame, &mut fixture.runtime)
+        .step(
+            fret_data::frame::SurfaceFrameInput::new(
+                root,
+                ViewportMetrics::new([400.0, 300.0]),
+                1.0,
+                0.0,
+            ),
+            [&mut fixture.mount],
+        )
+        .unwrap();
+    assert_eq!(step.wake, fret_core::WakeDemand::Parked);
+
+    let scroller = fixture.node("scroller");
+    let row3_mount = pool.row_mount(&RowKey::from("opt-3")).unwrap();
+    let row3_node = fixture.tree.children(row3_mount.root())[0];
+    let viewport = fixture.tree.visual_bounds(scroller).unwrap();
+    let row3_rect = fixture.tree.visual_bounds(row3_node).unwrap();
+    assert_eq!(row3_rect.height, 88.0);
+    assert!(
+        row3_rect.y >= viewport.y - 0.5
+            && row3_rect.y + row3_rect.height <= viewport.y + viewport.height + 0.5,
+        "tall variable-height row 3 clipped outside viewport: row={row3_rect:?} root_bounds={:?} viewport={viewport:?} scroll_offset={:?} scroll_limit={:?} scroll_axes={:?}",
+        fixture.tree.bounds(row3_mount.root()),
+        fixture.tree.scroll_offset(scroller),
+        fixture.tree.scroll_limit(scroller),
+        fixture.tree.scroll_axes(scroller),
+    );
+}
+
+#[test]
+fn collection_reused_slot_content_growth_reveals_full_bottom_and_standalone_sync_layout_works() {
+    let mut fixture = Fixture::new(
+        r#"listbox(key: "collection", w: 240px, h: 100px) {
+            scroll_view(key: "scroller", w: 240px, h: 100px, axis: .y) as export part content
+        }"#,
+    );
+    let id = fixture.id();
+    assert!(
+        fixture.runtime.set_collection_items_by_key(
+            &mut fixture.tree,
+            id,
+            (0..8usize)
+                .map(|i| CollectionItem::new_typed(
+                    RowKey::from(format!("opt-{i}")),
+                    format!("Option {i}")
+                ))
+                .collect(),
+        )
+    );
+    let module = parse_blueprint(
+        r#"@fret(1)
+export component Row() {
+    state label: String = ""
+    state tall: Bool = false
+    row(w: 100%, h: tall ? 84px : 28px) {
+        text(label)
+    }
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    // Pool capacity 4 forces slot reuse when sliding from 0..4 to 2..6.
+    let mut pool = VirtualRowPool::new(module, "Row", 4, ["label", "tall"]);
+    let values: Vec<[UiValue; 2]> = (0..8usize)
+        .map(|i| [UiValue::from(format!("Option {i}")), UiValue::Bool(i == 4)])
+        .collect();
+    assert!(
+        fixture
+            .runtime
+            .reconcile_collection_window_by_key(
+                &mut fixture.tree,
+                &mut fixture.store,
+                id,
+                &mut pool,
+                (0..4).map(|i| (i, &values[i][..])),
+            )
+            .unwrap()
+    );
+    fixture.layout();
+    fixture.focus("collection");
+
+    // Navigate down to opt-4 (offscreen); slot 0 is reused for opt-4 whose content grows 28px -> 84px!
+    for _ in 0..4 {
+        fixture.key(KeyCode::Arrow(NavDirection::Down));
+    }
+    assert_eq!(
+        fixture.collection().pending_reveal_key(&fixture.tree),
+        Some("opt-4")
+    );
+    assert!(
+        fixture
+            .runtime
+            .reconcile_collection_window_by_key(
+                &mut fixture.tree,
+                &mut fixture.store,
+                id,
+                &mut pool,
+                (2..6).map(|i| (i, &values[i][..])),
+            )
+            .unwrap()
+    );
+
+    // P2-10: Standalone BaseRuntime::sync_layout (without UiSurfaceRuntime::step) settles deferred reveal!
+    fixture.layout();
+    fixture.runtime.sync_layout(&mut fixture.tree);
+    fixture.layout();
+
+    let scroller = fixture.node("scroller");
+    let row4_mount = pool.row_mount(&RowKey::from("opt-4")).unwrap();
+    let row4_rect = fixture.tree.visual_bounds(row4_mount.root()).unwrap();
+    let viewport = fixture.tree.visual_bounds(scroller).unwrap();
+    assert_eq!(row4_rect.height, 84.0);
+    assert!(
+        row4_rect.y >= viewport.y - 0.5
+            && row4_rect.y + row4_rect.height <= viewport.y + viewport.height + 0.5,
+        "reused slot opt-4 (84px) must be fully revealed inside viewport: row={row4_rect:?} viewport={viewport:?}"
+    );
+
+    // P2-9: Unfocused inline replace_items must NOT arm reveal_after_layout or snap back user scroll!
+    fixture
+        .tree
+        .clear_focus_for_seat(fret_core::SeatId::PRIMARY);
+    let manual_scroll = 12.0_f32;
+    assert!(
+        fixture
+            .tree
+            .set_scroll_offset(scroller, [0.0, manual_scroll])
+    );
+    assert!(
+        fixture.runtime.set_collection_items_by_key(
+            &mut fixture.tree,
+            id,
+            (0..8usize)
+                .map(|i| CollectionItem::new_typed(
+                    RowKey::from(format!("opt-{i}")),
+                    format!("Updated {i}")
+                ))
+                .collect(),
+        )
+    );
+    fixture.layout();
+    fixture.runtime.sync_layout(&mut fixture.tree);
+    assert_eq!(
+        fixture.tree.scroll_offset(scroller)[1],
+        manual_scroll,
+        "unfocused inline replace_items must not snap back user scroll"
+    );
+}

@@ -766,8 +766,11 @@ impl MountedBundle {
         extents
     }
 
-    #[doc(hidden)]
-    pub fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
+    pub(super) fn has_pending_container_query_feedback(
+        &self,
+        tree: &UiTree,
+        surface: NodeId,
+    ) -> bool {
         self.root != NodeId::default()
             && self.tree == tree.id()
             && self.queries.layout_revision != tree.settled_layout_revision()
@@ -778,6 +781,12 @@ impl MountedBundle {
                         || std::iter::successors(Some(host), |&node| tree.parent(node))
                             .any(|node| node == surface))
             })
+    }
+
+    #[doc(hidden)]
+    pub fn has_pending_container_feedback(&self, tree: &UiTree, surface: NodeId) -> bool {
+        self.has_pending_container_query_feedback(tree, surface)
+            || self.has_pending_virtual_feedback(tree, surface)
     }
 
     pub(super) fn install_queries(

@@ -44,16 +44,18 @@ export(package) fn choice_item<T>(option: SelectOption<T>) -> ChoiceItem = {
     disabled: option.disabled,
 }
 
-// Virtual adapters use the single-line ChoiceItem payload and a fixed row extent.
+// Virtual adapters use single-line ChoiceItem rows by default and 2-line rich rows when rich_adapter is set.
 export(package) fn choice_row_extent() -> Length = max(
     $AppDensityTokens.control.row_height,
     1.4rem + 8dp,
 )
 
+export(package) fn choice_rich_row_extent() -> Length = max(choice_row_extent(), 2.275rem + 16dp)
+
 export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -> Length = min(
     480dp,
-    // Group rows can fit a second single-line baseline and a 2dp gap.
-    max(grouped ? max(choice_row_extent(), 2.275rem + 12dp) : choice_row_extent(), height),
+    // Group and rich rows fit a second single-line baseline plus row padding and gap.
+    max(grouped ? choice_rich_row_extent() : choice_row_extent(), height),
 )
 
 // Trigger chrome mirrors shadcn/ui v4: keyboard focus-visible halo without a sticky ring on pointer click.
@@ -213,6 +215,7 @@ export component SelectContent(
     label: String = t("fret-ui-app-option"),
     max_height: Length = 220dp,
     grouped: Bool = false,
+    virtualized: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
@@ -234,7 +237,8 @@ export component SelectContent(
             focusable: false,
             a11y_label: label,
         ) {
-            when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+            when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+            when virtualized { h: results_limit }
             slot
         }
     }
@@ -303,12 +307,13 @@ export component SelectItem<K>(
     disabled: Bool = false,
     icon: AssetRef<Icon>? = null,
     description: String? = null,
+    variable_height: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     row &option(
         w: 100%,
         skin: OptionSkin,
-        align_y: .center,
+        align_y: variable_height ? .start : .center,
         ...root,
         item_key: value,
         disabled: disabled,
@@ -330,8 +335,14 @@ export component SelectItem<K>(
                 gap: $AppTokens.space.xs,
                 pad_y: description != null && description != "" ? 2dp : 0dp,
             ) {
-                text(label, w: 100%, truncate: true, selectable: false, a11y: .decorative)
-                    as export part option_label: Skin<Paint, Typography>
+                text(
+                    label,
+                    w: 100%,
+                    truncate: !variable_height,
+                    overflow_wrap: variable_height ? .anywhere : .normal,
+                    selectable: false,
+                    a11y: .decorative,
+                ) as export part option_label: Skin<Paint, Typography>
                 slot description {
                     if let detail = description {
                         if detail != "" {
@@ -341,7 +352,9 @@ export component SelectItem<K>(
                                 w: 100%,
                                 font_size: $AppTokens.font.size_xs,
                                 color: $AppTokens.text.secondary,
-                                truncate: true,
+                                truncate: !variable_height,
+                                overflow_wrap: variable_height ? .anywhere : .normal,
+                                max_lines: variable_height ? 3 : 1,
                                 selectable: false,
                                 a11y: .decorative,
                             ) @visual_from(&option, .disabled) {
@@ -372,6 +385,7 @@ export(package) component ChoiceRow<K>(
     disabled: Bool = false,
     icon: AssetRef<Icon>? = null,
     description: String? = null,
+    variable_height: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     SelectItem::<K>(
@@ -380,6 +394,7 @@ export(package) component ChoiceRow<K>(
         disabled: disabled,
         icon: icon,
         description: description,
+        variable_height: variable_height,
         ...root,
     ) as export part option = option {
         export part option_label = option_label
@@ -391,16 +406,49 @@ export(package) component ChoiceRows(
     groups: List<ChoiceGroupSection>,
     virtualized: Bool,
     adapter: VirtualAdapter<ChoiceItem>?,
+    rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
+    variable_height: Bool = false,
     pad_x: Length = $AppTokens.space.sm,
 ) {
     if virtualized {
-        if let window = adapter {
+        if let rich_window = rich_adapter {
+            for item in @virtual(
+                rich_window,
+                extent: choice_rich_row_extent(),
+                capacity: 64,
+                overscan: 4,
+            ) {
+                ChoiceRow(
+                    key_value: item.id,
+                    label: item.label,
+                    disabled: item.disabled,
+                    icon: item.icon,
+                    description: item.description,
+                    variable_height: variable_height,
+                    h: variable_height ? clamp(
+                        $AppDensityTokens.control.row_height,
+                        .fit,
+                        .unbounded,
+                    ) : choice_rich_row_extent(),
+                    overflow: variable_height ? .visible : .clip,
+                    pad_x: pad_x,
+                ) as export part option = option {
+                    export part option_label = option_label
+                }
+            }
+        } else if let window = adapter {
             for item in @virtual(window, extent: choice_row_extent(), capacity: 64, overscan: 4) {
                 ChoiceRow(
                     key_value: item.id,
                     label: item.label,
                     disabled: item.disabled,
-                    h: choice_row_extent(),
+                    variable_height: variable_height,
+                    h: variable_height ? clamp(
+                        $AppDensityTokens.control.row_height,
+                        .fit,
+                        .unbounded,
+                    ) : choice_row_extent(),
+                    overflow: variable_height ? .visible : .clip,
                     pad_x: pad_x,
                 ) as export part option = option {
                     export part option_label = option_label
@@ -444,6 +492,8 @@ component SelectControl<K>(
     items: List<String>,
     virtualized: Bool,
     adapter: VirtualAdapter<ChoiceItem>?,
+    rich_adapter: VirtualAdapter<ChoiceGroupItem>?,
+    variable_height: Bool,
     placeholder: String,
     disabled: Bool,
     read_only: Bool,
@@ -455,7 +505,7 @@ component SelectControl<K>(
 ) wraps headless::Select {
     event dismiss()
     let option_pad_x = $AppTokens.space.sm
-    let grouped = len(groups) > 0 && !virtualized
+    let grouped = (len(groups) > 0 && !virtualized) || (virtualized && rich_adapter != null)
     col(
         key: "select",
         w: 100%,
@@ -496,14 +546,20 @@ component SelectControl<K>(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        SelectContent(label: label, max_height: max_popup_height * 1dp, grouped: grouped)
-            as export part content = content {
+        SelectContent(
+            label: label,
+            max_height: max_popup_height * 1dp,
+            grouped: grouped,
+            virtualized: virtualized,
+        ) as export part content = content {
             on dismiss => emit self::dismiss()
             ChoiceRows(
                 items: options,
                 groups: groups,
                 virtualized: virtualized,
                 adapter: adapter,
+                rich_adapter: rich_adapter,
+                variable_height: variable_height,
                 pad_x: option_pad_x,
             ) {
                 export part { group, group_label, group_separator, option, option_label }
@@ -531,6 +587,8 @@ export component Select<K>(
     items: List<String> = [],
     virtualized: Bool = false,
     adapter: VirtualAdapter<ChoiceItem>? = null,
+    rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
+    variable_height: Bool = false,
     placeholder: String = t("fret-ui-app-choose-option"),
     description: String = "",
     error: String = "",
@@ -568,6 +626,8 @@ export component Select<K>(
                 items: items,
                 virtualized: virtualized,
                 adapter: adapter,
+                rich_adapter: rich_adapter,
+                variable_height: variable_height,
                 placeholder: placeholder,
                 disabled: disabled,
                 read_only: read_only,

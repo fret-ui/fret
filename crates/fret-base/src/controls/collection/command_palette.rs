@@ -77,7 +77,7 @@ impl Collection {
                 .enumerate()
                 .map(|(index, result)| (result.action, index)),
         );
-        self.reveal_after_layout = true;
+        self.request_active_reveal();
         self.active = previous
             .and_then(|action| self.command_indices.get(&action).copied())
             .filter(|&index| self.enabled_live(tree, index))
@@ -178,6 +178,7 @@ impl BaseRuntime {
                 }
             }
             if should_project {
+                self.track_collection_reveal(id);
                 self.project(tree, id);
             }
         }
@@ -221,6 +222,7 @@ impl BaseRuntime {
             return false;
         };
         collection.refresh_commands(tree);
+        self.track_collection_reveal(id);
         self.project(tree, id);
         true
     }

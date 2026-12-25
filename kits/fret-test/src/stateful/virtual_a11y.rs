@@ -129,10 +129,7 @@ impl VirtualRows {
                         },
                         |index| {
                             reads += 1;
-                            Some(VirtualItem {
-                                key: index.to_string().into(),
-                                node: self.slots.get(&index),
-                            })
+                            Some(VirtualItem::new(index.to_string(), self.slots.get(&index)))
                         },
                     );
                     assert!(reads <= self.visible.len() + 24);

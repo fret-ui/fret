@@ -797,6 +797,39 @@ fn scroll_ancestor(node: &SyntaxNode) -> Option<ast::Node> {
         })
 }
 
+fn is_virtual_list_contract(source: Source<'_>, component: &ast::Component) -> bool {
+    let pkg_name = source
+        .program
+        .modules
+        .get(source.module)
+        .and_then(|module| source.program.packages.get(module.package))
+        .map(|pkg| pkg.manifest.name.as_str());
+    if pkg_name == Some("@fret_ui/app")
+        && crate::typecheck::decl_name(component.syntax()) == "VirtualList"
+    {
+        return true;
+    }
+    let Some(body) = component.body() else {
+        return false;
+    };
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ForNode::cast)
+        .any(|for_node| {
+            for_node
+                .source()
+                .and_then(|src| src.virtualization())
+                .is_some()
+                && for_node.body().is_some_and(|loop_body| {
+                    loop_body
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::Slot::cast)
+                        .any(|slot| super::slot_name(slot.syntax()) == "item")
+                })
+        })
+}
+
 fn fixed_extent(value: &Expr, accepts_number: bool) -> bool {
     literal(value).is_some_and(|token| {
         token.kind() == K::NumCandidate
@@ -1360,6 +1393,55 @@ impl Lints<'_, '_> {
                 "use a text-scale-aware tree row height",
             );
         }
+        if let Some((callee_source, callee)) = super::component_call(self.source, node)
+            && is_virtual_list_contract(callee_source, &callee)
+        {
+            let horizontal = inline_property(node, &["orientation"])
+                .as_ref()
+                .and_then(dot)
+                .as_deref()
+                == Some("Horizontal")
+                || (inline_property(node, &["orientation"]).is_none()
+                    && callee.body().is_some_and(|body| {
+                        body.syntax()
+                            .descendants()
+                            .filter_map(ast::Node::cast)
+                            .any(|n| {
+                                n.name().map(name).as_deref() == Some("scroll_view")
+                                    && matches!(
+                                        inline_property(&n, &["axis"])
+                                            .as_ref()
+                                            .and_then(dot)
+                                            .as_deref(),
+                                        Some("x" | "row")
+                                    )
+                            })
+                    }));
+            if !horizontal
+                && let Some(value) = inline_property(node, &["estimated_extent"])
+                    .filter(|value| fixed_extent(value, false))
+            {
+                self.emit(
+                    "fixed_virtual_row_extent",
+                    value.syntax(),
+                    "use a text-scale-aware virtual row extent",
+                );
+            }
+            if !horizontal && let Some(body) = node.body() {
+                for child in body.syntax().children() {
+                    let Some(slot) = ast::FillSlot::cast(child) else {
+                        continue;
+                    };
+                    if key(slot.name()).as_deref() != Some("item") {
+                        continue;
+                    }
+                    let Some(fill_body) = ast::child::<ast::Body>(slot.syntax()) else {
+                        continue;
+                    };
+                    self.check_virtual_list_item_nodes(fill_body.syntax());
+                }
+            }
+        }
         if tag.as_deref() == Some("scroll_view")
             && scroll_ancestor(node.syntax()).is_some()
             && inline_property(node, &["overscroll"]).is_none()
@@ -1547,6 +1629,53 @@ impl Lints<'_, '_> {
                 );
                 let site = skin.as_ref().map_or(node.syntax(), AstNode::syntax);
                 self.check_desynced_bg_color(site, skin_stack, inline_stack, skin.is_some());
+            }
+        }
+    }
+
+    fn check_virtual_list_item_nodes(&mut self, body: &SyntaxNode) {
+        if let Some(if_node) = ast::IfNode::cast(body.clone()) {
+            if let Some(then_body) = if_node.then_body() {
+                self.check_virtual_list_item_nodes(then_body.syntax());
+            }
+            if let Some(else_branch) = if_node.else_branch() {
+                if let Some(nested) = else_branch.if_node() {
+                    self.check_virtual_list_item_nodes(nested.syntax());
+                } else if let Some(else_body) = else_branch.body() {
+                    self.check_virtual_list_item_nodes(else_body.syntax());
+                }
+            }
+            return;
+        }
+        if let Some(match_node) = ast::MatchNode::cast(body.clone()) {
+            for arm in match_node.arms() {
+                if let Some(arm_body) = arm.body() {
+                    self.check_virtual_list_item_nodes(arm_body.syntax());
+                }
+            }
+            return;
+        }
+        for child in body.children() {
+            if matches!(child.kind(), K::IfNode | K::MatchNode) {
+                self.check_virtual_list_item_nodes(&child);
+            } else if let Some(item_child) = ast::Node::cast(child) {
+                if super::decorative(&item_child)
+                    || matches!(
+                        item_child.name().map(name).as_deref(),
+                        Some("spacer" | "divider")
+                    )
+                {
+                    continue;
+                }
+                if let Some(value) =
+                    inline_property(&item_child, &["h"]).filter(|value| fixed_extent(value, false))
+                {
+                    self.emit(
+                        "fixed_virtual_row_extent",
+                        value.syntax(),
+                        "avoid locking row height to a fixed literal inside VirtualList; use .fit or clamp(..., .fit, .unbounded)",
+                    );
+                }
             }
         }
     }

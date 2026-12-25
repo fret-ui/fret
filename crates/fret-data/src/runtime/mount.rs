@@ -15,6 +15,7 @@ mod overlay;
 mod paint;
 mod pools;
 mod portal_binding;
+pub use inspection::VirtualViewportSummary;
 pub use portal_binding::AnchorPlacementOverrides;
 mod ports;
 mod presentation_reload;
@@ -131,6 +132,10 @@ pub struct BundleMountOptions<'a> {
     pub materials: &'a [BundleMaterialBinding],
     /// Host snapshots for declared `@virtual` adapters, indexed by extern name.
     pub virtual_adapters: Option<&'a VirtualAdapters>,
+    /// Maximum cached dynamic-height row measurements per `@virtual` window (`None` = 4096).
+    /// Active mounted/visible rows are never evicted while live; offscreen rows are evicted
+    /// farthest-first whenever the total cached count exceeds this cap (`0` = no offscreen cache).
+    pub virtual_measured_capacity: Option<usize>,
     /// Host resource and signature policy for Mods attached to this App.
     pub profile: MountProfile,
     /// Capability and resource policy for a restricted App mount.
@@ -237,6 +242,16 @@ impl<'a> BundleMountOptions<'a> {
     #[must_use]
     pub fn with_virtual_adapters(mut self, adapters: &'a VirtualAdapters) -> Self {
         self.virtual_adapters = Some(adapters);
+        self
+    }
+
+    /// Configures the per-window dynamic measurement cache capacity for `@virtual` loops.
+    /// Active mounted/visible rows are always retained while live; offscreen measurements are
+    /// evicted farthest-first once total cached entries exceed `capacity` (`0` disables offscreen
+    /// retention; default is `4096`).
+    #[must_use]
+    pub fn with_virtual_measured_capacity(mut self, capacity: usize) -> Self {
+        self.virtual_measured_capacity = Some(capacity);
         self
     }
 }
@@ -1215,6 +1230,8 @@ pub struct MountedBundle {
     structure_direction: fret_core::Direction,
     row_projection: Option<row_pool::RowProjection>,
     virtual_adapters: VirtualAdapters,
+    virtual_update_scratch: std::sync::Mutex<reload::VirtualUpdateScratch>,
+    virtual_measured_capacity: Option<usize>,
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
     virtual_revisions: BTreeMap<SmolStr, Option<VirtualRevision>>,
     virtual_windows: BTreeMap<SmolStr, SmallVec<[build::VirtualWindow; 1]>>,
@@ -1666,6 +1683,7 @@ impl FretBundle {
             cursors,
             materials: _,
             virtual_adapters,
+            virtual_measured_capacity,
             profile,
             sandbox: _,
             namespace,
@@ -1725,6 +1743,8 @@ impl FretBundle {
             structure_direction: tree.root_direction(),
             row_projection: None,
             virtual_adapters: virtual_adapters.cloned().unwrap_or_default(),
+            virtual_update_scratch: std::sync::Mutex::new(reload::VirtualUpdateScratch::default()),
+            virtual_measured_capacity,
             virtual_revisions: virtual_sources
                 .values()
                 .map(|source| {
@@ -2645,7 +2665,13 @@ impl MountedBundle {
             self.admit_sandbox_surface(tree, store, surface, environment)?;
         }
         self.environment = environment;
-        tree.begin_mount_frame(None);
+        if !tree.is_applying_layout_feedback() {
+            let before = tree.frame_generation();
+            tree.begin_mount_frame(None);
+            if tree.frame_generation() != before {
+                self.reset_virtual_feedback_budget();
+            }
+        }
         self.flush_admitted(tree, store, prepared.map(|prepared| *prepared))?;
         self.publish_sandbox_surface(store, tree, surface);
         self.presence_changes.clear();
@@ -2709,6 +2735,7 @@ impl MountedBundle {
                 None
             };
             self.environment = environment;
+            self.reset_virtual_feedback_budget();
             tree.begin_mount_frame(None);
             self.flush_admitted(tree, store, prepared)?;
             self.publish_sandbox_surface(store, tree, surface);

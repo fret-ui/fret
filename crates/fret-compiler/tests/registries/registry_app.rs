@@ -88,6 +88,7 @@ const MODULES: &[&str] = &[
     "components/toggle.fret",
     "components/toolbar.fret",
     "components/tooltip.fret",
+    "components/virtual_list.fret",
     "core.fret",
     "gallery.fret",
     "index.fret",
@@ -540,6 +541,9 @@ export component RegistryApp(contrast: Bool = false) {
                 Toast(open: open, presentation: .Floating, show_dismiss: true)
                 UndoToast(remaining: 0.6)
                 ScrollArea(h: 200dp) { text("Scrollable content", selectable: true) }
+                VirtualList::<ChoiceItem>(adapter: choice_window, label: "Dynamic virtual rows", h: 160dp) {
+                    fill item(item: item, index: index) { text(item.label, selectable: false) }
+                }
                 AppSidebar(items: [{ id: 1, label: "Settings", icon: $Icons.settings }], h: 240dp) {
                     ResizablePanelGroup(panels: [{ id: "editor", label: "Editor" }, { id: "preview", label: "Preview" }]) {
                         fill panel(panel: panel) { text(panel.label, selectable: false) }
@@ -637,7 +641,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 72);
+    assert_eq!(MODULES.len(), 73);
     assert_eq!(
         modules,
         MODULES
