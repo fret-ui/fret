@@ -29,7 +29,7 @@ See also: [Plan Index](./plans/README.md) |
 
 ---
 
-## 1. Master Execution Sequence (Dependency-Ordered, Plans 73–88)
+## 1. Master Execution Sequence (Dependency-Ordered, Plans 73–90)
 
 | Plan | Track Type | Component / Subsystem Scope | Primary Source Benchmark | Status | Key Deliverables & Leverage |
 | --- | --- | --- | --- | --- | --- |
@@ -49,6 +49,8 @@ See also: [Plan Index](./plans/README.md) |
 | **Plan 86** | **Cross-Registry** | `@fret_ui/studio` (Waves S1–S2) & `@fret_ui/game` (Waves G1–G2) | Blender 4.x / Figma / Zed / AAA 120 Hz HUD | **[ ] Planned** | Full DCC workbench & 120 Hz HUD compound primitive rollout inheriting Plans 79–85 out of the box |
 | **Plan 87** | **Pre-v0.1.0 Collapse** | **Fearless Thin-Facade Collapse & Legacy Cut** | First-principles pre-release hygiene | **[ ] Planned** | Delete duplicate monolithic internals (`ModalDialog`, `DialogPanel`, `DialogActions`, `SelectControl`, `EdgePanel`, `TooltipPopup`, legacy discrete `Carousel`), rebuild every ergonomic facade as a 10–30 line thin wrapper over compound primitives, unify defaults & authoritative `v0.1.0` GPU goldens |
 | **Plan 88** | **v0.1.0 Flagship Showcase** | **Flagship Gallery Redesign (Native Desktop + GitHub Pages Live WASM)** | `shadcn/ui` v4 (`/examples`, `/create`, `/themes`) + Linear / Zed | **[ ] Planned** | 100% dogfooded `@fret(1)` Gallery shared across `fret-host --example gallery` and GitHub Pages (`site/demos/playground` live WASM): Bento application-wall Overview, collapsible `AppSidebar*` + `⌘K` navigation across Overview / App / Studio / Game, live zero-remount Theme/Radius/Density/RTL/Scale Customizer popover, and per-component Preview / syntax-highlighted `@fret(1)` Code / live Perf HUD (`DrawCalls`, `0 B` alloc, `WakeDemand::Parked`) |
+| **Plan 89** | **Editor Kit Core** | `kits/fret-editor` Core Engine (Rope + Multi-Cursor `SelectionSet` + Virtualized Line Viewport) & `fret-core` UI Input Craft | `Winc` (`winc-core` pragmatic Rope/Selection/History architecture, conceptual only — GPL-3.0) + `CodeMirror 6` | **[ ] Planned** | Replace flat `String` in `kits/fret-editor` with LF/CR/CRLF-strict Rope wired to Plan 85 `ChangeDesc`/`ChangeSet` + grouped selection-restoring Undo/Redo, multi-cursor `SelectionSet` (`goal_x`, overlap merge, `Ctrl/Cmd+D`, `Alt+Click`, multi-line clipboard distribution), visible-line virtualized shaping/painting reusing Plan 79 + Plan 85 (`0 B` steady-state 100k–1M line scroll), plus lean `fret-core` UI input polish (TSF/macOS IME alignment, smooth optional caret, `before_input` filter) |
+| **Plan 90** | **Editor Kit Ergonomics** | `kits/fret-editor` Lean 3-Stage DisplayMap (`Fold` / `Inlay` / `SoftWrap`) + Find/Replace/Snippets + `@fret_ui/studio` `CodeEditor*` | `Zed` (conceptual `DisplayMap`, trimmed to 3 lean stages) + `Winc` (`folding`/`gaps`/`snippet`) + `CodeMirror 6` | **[ ] Planned** | 3-stage `FoldMap` + `InlayMap` (seamless caret/click skipping over Plan 85 inlay chips) + incremental per-line `SoftWrapMap`, auto-closing brackets + bracket match, smart indent/comment, `RangeSet`-backed Find & Replace + basic tab-stop snippets, host-pluggable `SyntaxProvider`/completion/hover/diagnostic ports composing `@fret_ui/app` `Popover*`/`Tooltip*`/`Command*` primitives, and `@fret_ui/studio` `CodeEditor*` compound suite (strictly excluding IDE-specific Git/PTY/SSH/LSP daemons) |
 
 ---
 
@@ -122,3 +124,25 @@ fearless pre-release collapse:
      tooltips, continuous physics tracks, `popLayout` exit reflow) onto a single visual truth.
    - Re-verify all `shadcn/ui` v4 / Studio / Game visual checklists on RTX 4090, refresh
      authoritative `v0.1.0` goldens once, and freeze the unified Mod `export part` ABI.
+
+---
+
+## 6. Text Input & Composable Code Editor Kit Strategy (`Plans 89–90`)
+
+Fret preserves a strict boundary between **built-in UI text inputs** (`crates/fret-core/src/text/`)
+and the **hostless code/script/log editor kit** (`kits/fret-editor`):
+
+1. **Keep `crates/fret-core/src/text/` lean and zeroize-safe**: Preserve `EditBuffer` (`Inline` +
+   `Arc<ScrubbedHeap>`), `Secret<String>` scrubbing, and small WASM footprint. Never move Rope,
+   multi-cursor, folding, or syntax highlighting into `fret-core`; limit core investment to native
+   IME/CJK precision, smooth optional caret motion, and `before_input` filters.
+2. **Build composable high-ROI editor foundations in `kits/fret-editor` (Plans 89–90)**: Compose
+   Plan 79 virtualization + Plan 85 `ChangeDesc`/`RangeSet<Decoration>`/GPU squiggles/inlays with
+   LF/CR/CRLF-strict Rope storage, multi-cursor `SelectionSet`, a lean 3-stage `DisplayMap`
+   (`FoldMap` -> `InlayMap` -> `SoftWrapMap`), Find & Replace, basic snippets, and zero-opinion host
+   provider seams (`SyntaxProvider`, completion/hover/diagnostic overlays rendered via `@fret_ui/app`
+   compound `Popover*`/`Tooltip*`/`Command*`).
+3. **Explicit IDE non-goals**: Never bundle Git engines, PTY terminals, SSH remotes, LSP process
+   managers, or CRDT multiplayer trees into Fret crates/kits — hosts compose those externally.
+   *(Architectural inspiration from GPL-3.0 editors such as Zed and Winc is strictly read-only
+   conceptual study; zero code is copied.)*
