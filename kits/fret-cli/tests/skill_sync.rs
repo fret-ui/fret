@@ -493,7 +493,7 @@ fn skill_list_and_export_match_the_portable_sources() {
         rows,
         json!([
             {"name":"fret-authoring", "file_count":5},
-            {"name":"fret-component-craft", "file_count":2}
+            {"name":"fret-component-craft", "file_count":3}
         ])
     );
     let args = ["skill", "export", "--all", "--out", "installed"];

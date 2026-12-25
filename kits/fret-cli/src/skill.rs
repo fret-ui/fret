@@ -47,6 +47,10 @@ const SKILLS: &[Skill] = &[
         name: "fret-component-craft",
         files: &[
             (
+                "references/compound-design-traps.md",
+                include_str!("../skills/fret-component-craft/references/compound-design-traps.md"),
+            ),
+            (
                 "references/craft-checklist.md",
                 include_str!("../skills/fret-component-craft/references/craft-checklist.md"),
             ),
