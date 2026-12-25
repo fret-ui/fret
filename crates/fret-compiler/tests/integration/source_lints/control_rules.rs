@@ -366,6 +366,38 @@ export component App() wraps headless::Checkbox {
         rule,
         1,
     );
+    // Menu's `menu_sub_trigger` projects `.open` and `.invalid`, but NOT `.checked`.
+    assert_lint_count(
+        r#"
+skin SubOpen {
+    when .open { bg: #eee }
+    when .invalid { bg: #fee }
+}
+export component App() wraps headless::Menu {
+    col {
+        row &sub(skin: SubOpen) as export part menu_sub_trigger {
+            text("More") @visual_from(&sub, .open) { when .open { color: #111 } }
+        }
+        col as export part content
+    }
+}
+"#,
+        rule,
+        0,
+    );
+    assert_lint_count(
+        r#"
+skin Checked { when .checked { bg: #fff } }
+export component App() wraps headless::Menu {
+    col {
+        row(skin: Checked) as export part menu_sub_trigger
+        col as export part content
+    }
+}
+"#,
+        rule,
+        1,
+    );
     assert_lint_count(
         r#"
 skin Scrubbing { when .dragging { bg: #fff } }

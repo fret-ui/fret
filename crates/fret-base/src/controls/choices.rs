@@ -449,6 +449,7 @@ struct Hold {
     action: Option<(NodeId, fret_data::patch::EventRoute)>,
     binding_version: u64,
     delegate: Option<WrappedDelegateStamp>,
+    delegated_menu: Option<crate::runtime::menus::WrappedMenuCredential>,
     focused: bool,
     input: HoldInput,
     duration: Duration,
@@ -648,11 +649,19 @@ impl Hold {
         self.seat_stamp.seat
     }
 
-    fn can_resume(self, tree: &UiTree, surface: NodeId, seat: SeatId, target: NodeId) -> bool {
+    fn can_resume(
+        self,
+        tree: &UiTree,
+        surface: NodeId,
+        seat: SeatId,
+        target: NodeId,
+        delegated_menu: Option<crate::runtime::menus::WrappedMenuCredential>,
+    ) -> bool {
         self.decaying
             && self.surface == surface
             && self.target == target
             && self.seat_stamp == tree.seat_stamp(seat)
+            && self.delegated_menu == delegated_menu
     }
 
     fn has_pointer_capture(self, tree: &UiTree) -> bool {
@@ -681,7 +690,13 @@ impl Hold {
                 .is_some_and(|capture| capture.target == pressed.node && capture.button == button)
     }
 
-    fn live(self, tree: &UiTree, control: &ControlState) -> bool {
+    fn live(
+        self,
+        tree: &UiTree,
+        control: &ControlState,
+        delegated_menu: Option<crate::runtime::menus::WrappedMenuCredential>,
+        menu_action_ok: bool,
+    ) -> bool {
         let Behavior::Choices(choices) = &control.behavior else {
             return false;
         };
@@ -689,6 +704,8 @@ impl Hold {
             && tree.is_seat_stamp_live(self.seat_stamp)
             && self.generation == control.generation
             && self.binding_version == choices.press_binding.version
+            && self.delegated_menu == delegated_menu
+            && (self.delegated_menu.is_none() || menu_action_ok)
             && self.duration == choices.hold_duration
             && self.identity == tree.semantics_id(self.target)
             && control.part(TRIGGER) == Some(self.target)
@@ -1654,6 +1671,13 @@ fn emit_press(
     })
 }
 
+pub(in crate::runtime) fn node_allows_edit(tree: &UiTree, surface: NodeId, node: NodeId) -> bool {
+    let read_only = fret_core::semantics::SemanticsFlags::READ_ONLY;
+    !tree.semantic_flags(surface).contains(read_only)
+        && std::iter::successors(Some(node), |&current| tree.parent(current))
+            .all(|current| !tree.semantic_flags(current).contains(read_only))
+}
+
 impl BaseRuntime {
     #[expect(
         clippy::too_many_arguments,
@@ -1713,6 +1737,92 @@ impl BaseRuntime {
             },
             ChangeReason::TriggerToggle,
         )
+    }
+
+    pub(super) fn wrapped_button_trigger_eligible(
+        &self,
+        tree: &UiTree,
+        surface: NodeId,
+        id: ControlId,
+        target: NodeId,
+        seat: SeatId,
+    ) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let Behavior::Choices(choices) = &control.behavior else {
+            return false;
+        };
+        choices.kind == ControlKind::Button
+            && !choices.loading
+            && button_trigger(control) == target
+            && tree.can_interact_for_seat(surface, seat, target, Interaction::Activate)
+            && node_allows_edit(tree, surface, target)
+    }
+
+    pub(super) fn activate_wrapped_button_press(
+        &mut self,
+        tree: &mut UiTree,
+        surface: NodeId,
+        id: ControlId,
+        target: NodeId,
+        seat: SeatId,
+        source: ChangeSource,
+    ) -> Option<EditKey> {
+        if !self.wrapped_button_trigger_eligible(tree, surface, id, target, seat) {
+            return None;
+        }
+        let control = self.controls.get(id)?;
+        emit_press(tree, control, id, target, surface, seat, source)
+    }
+
+    fn hold_is_live(&self, tree: &UiTree, id: ControlId, hold: Hold) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let delegated_menu = self.wrapped_menu_credential(tree, hold.target);
+        let menu_action_ok =
+            delegated_menu.is_some() && self.has_wrapped_menu_trigger_action(tree, hold.target);
+        hold.live(tree, control, delegated_menu, menu_action_ok)
+            && self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate
+            && (hold.action.is_some()
+                || self.has_wrapped_layer_action(tree, hold.target)
+                || self.has_wrapped_disclosure_action(tree, hold.target)
+                || self.has_wrapped_toggle_item_action(tree, hold.target)
+                || menu_action_ok)
+    }
+
+    pub(in crate::runtime) fn cancel_space_press_on_node(
+        &mut self,
+        tree: &mut UiTree,
+        target: NodeId,
+    ) {
+        self.space_presses.0.retain(|press| {
+            if press.lease.owner().node == target {
+                press.cancel(tree);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(in crate::runtime) fn cancel_hold_on_node(&mut self, tree: &mut UiTree, target: NodeId) {
+        let Some(id) = self
+            .control(target)
+            .or_else(|| self.part_owner(target).map(|owner| owner.control))
+            .filter(|&id| {
+                matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Choices(choices)
+                        if choices.kind == ControlKind::HoldButton && choices.hold.is_some()
+                )
+            })
+        else {
+            return;
+        };
+        self.end_hold(tree, id);
+        self.project_synced_control(tree, id);
     }
 
     fn commit_choice(
@@ -1948,7 +2058,7 @@ impl BaseRuntime {
             };
             choices
                 .hold
-                .is_some_and(|hold| !self.hold_live(tree, control, hold))
+                .is_some_and(|hold| !self.hold_is_live(tree, id, hold))
         });
         if hold_expired {
             self.end_hold(tree, id);
@@ -2335,15 +2445,6 @@ impl BaseRuntime {
         None
     }
 
-    fn hold_live(&self, tree: &UiTree, control: &ControlState, hold: Hold) -> bool {
-        hold.live(tree, control)
-            && self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate
-            && (hold.action.is_some()
-                || self.has_wrapped_layer_action(tree, hold.target)
-                || self.has_wrapped_disclosure_action(tree, hold.target)
-                || self.has_wrapped_toggle_item_action(tree, hold.target))
-    }
-
     pub(in crate::runtime) fn cancel_delegated_gestures_for_target(
         &mut self,
         tree: &mut UiTree,
@@ -2521,14 +2622,12 @@ impl BaseRuntime {
                 };
                 choices
                     .hold
-                    .is_some_and(|hold| !self.hold_live(tree, control, hold))
+                    .is_some_and(|hold| !self.hold_is_live(tree, id, hold))
             })
             .collect();
         for id in cancelled {
             self.end_hold(tree, id);
-            if let (Some(projector), Some(control)) = (&self.projector, self.controls.get(id)) {
-                control.behavior.project(projector, tree, control);
-            }
+            self.project_synced_control(tree, id);
         }
     }
 
@@ -2758,7 +2857,7 @@ impl BaseRuntime {
                 let explicit = !outside_mount
                     && hold.is_some_and(|hold| hold.cancelled_by(tree, event, context));
                 consumed_cancel |= explicit;
-                explicit || hold.is_some_and(|hold| !self.hold_live(tree, control, hold))
+                explicit || hold.is_some_and(|hold| !self.hold_is_live(tree, id, hold))
             })
             .collect();
         for &id in &decaying {
@@ -3031,15 +3130,24 @@ impl BaseRuntime {
             }
             ControlKind::HoldButton
                 if choices.hold.is_none_or(|hold| {
-                    hold.can_resume(tree, surface, seat, target)
-                        && self.wrapped_delegate_stamp(tree, target) == hold.delegate
+                    hold.can_resume(
+                        tree,
+                        surface,
+                        seat,
+                        target,
+                        self.wrapped_menu_credential(tree, target),
+                    ) && self.wrapped_delegate_stamp(tree, target) == hold.delegate
                 }) =>
             {
                 let action = press_target(control, target);
+                let delegated_menu = self.wrapped_menu_credential(tree, target);
+                let has_menu_action =
+                    delegated_menu.is_some() && self.has_wrapped_menu_trigger_action(tree, target);
                 if action.is_none()
                     && !self.has_wrapped_layer_action(tree, target)
                     && !self.has_wrapped_disclosure_action(tree, target)
                     && !self.has_wrapped_toggle_item_action(tree, target)
+                    && !has_menu_action
                 {
                     return;
                 }
@@ -3050,7 +3158,8 @@ impl BaseRuntime {
                 let resumed = choices
                     .hold
                     .filter(|hold| {
-                        hold.can_resume(tree, surface, seat, target) && hold.delegate == delegate
+                        hold.can_resume(tree, surface, seat, target, delegated_menu)
+                            && hold.delegate == delegate
                     })
                     .map_or(Duration::ZERO, |hold| hold.elapsed);
                 let seat_stamp = tree.seat_stamp(seat);
@@ -3079,6 +3188,7 @@ impl BaseRuntime {
                     action,
                     binding_version: choices.press_binding.version,
                     delegate,
+                    delegated_menu,
                     focused,
                     input: HoldInput::Pointer {
                         contact: (sequence.key.device, pointer),
@@ -3272,6 +3382,7 @@ impl BaseRuntime {
             return false;
         };
         let delegate = self.wrapped_delegate_stamp(tree, target);
+        let delegated_menu = self.wrapped_menu_credential(tree, target);
         let control = &self.controls[id];
         let Behavior::Choices(choices) = &control.behavior else {
             return false;
@@ -3279,7 +3390,8 @@ impl BaseRuntime {
         let resumed_elapsed = choices
             .hold
             .filter(|hold| {
-                hold.can_resume(tree, surface, seat, target) && hold.delegate == delegate
+                hold.can_resume(tree, surface, seat, target, delegated_menu)
+                    && hold.delegate == delegate
             })
             .map(|hold| hold.elapsed);
         if choices.kind != ControlKind::HoldButton
@@ -3293,10 +3405,13 @@ impl BaseRuntime {
             return false;
         }
         let action = press_target(control, target);
+        let has_menu_action =
+            delegated_menu.is_some() && self.has_wrapped_menu_trigger_action(tree, target);
         if action.is_none()
             && !self.has_wrapped_layer_action(tree, target)
             && !self.has_wrapped_disclosure_action(tree, target)
             && !self.has_wrapped_toggle_item_action(tree, target)
+            && !has_menu_action
         {
             return false;
         }
@@ -3314,6 +3429,7 @@ impl BaseRuntime {
             action,
             binding_version: choices.press_binding.version,
             delegate,
+            delegated_menu,
             focused: tree.focused_for_seat(seat) == Some(target),
             input: key,
             duration: choices.hold_duration,
@@ -3340,6 +3456,9 @@ impl BaseRuntime {
         source: ChangeSource,
     ) -> (bool, Option<EditKey>) {
         let delegate = self.wrapped_delegate_stamp(tree, target);
+        let delegated_menu = self.wrapped_menu_credential(tree, target);
+        let has_menu_action =
+            delegated_menu.is_some() && self.has_wrapped_menu_trigger_action(tree, target);
         let control = &self.controls[id];
         let Behavior::Choices(choices) = &control.behavior else {
             return (false, None);
@@ -3355,6 +3474,7 @@ impl BaseRuntime {
             && !self.has_wrapped_layer_action(tree, target)
             && !self.has_wrapped_disclosure_action(tree, target)
             && !self.has_wrapped_toggle_item_action(tree, target)
+            && !has_menu_action
         {
             return (true, None);
         }
@@ -3365,9 +3485,11 @@ impl BaseRuntime {
         }
         let mut resumed_elapsed = Duration::ZERO;
         if let Some(hold) = choices.hold {
-            if hold.can_resume(tree, surface, seat, target) && hold.delegate == delegate {
+            if hold.can_resume(tree, surface, seat, target, delegated_menu)
+                && hold.delegate == delegate
+            {
                 resumed_elapsed = hold.elapsed;
-            } else if self.hold_live(tree, control, hold) {
+            } else if self.hold_is_live(tree, id, hold) {
                 if !matches!(hold.input, HoldInput::Confirm)
                     || hold.seat() != seat
                     || hold.source != source
@@ -3376,6 +3498,7 @@ impl BaseRuntime {
                 {
                     return (true, None);
                 }
+                let control = &self.controls[id];
                 let emitted = emit_press(tree, control, id, target, surface, seat, source);
                 self.end_hold(tree, id);
                 self.project(tree, id);
@@ -3385,12 +3508,23 @@ impl BaseRuntime {
                     seat,
                     source,
                 };
-                let (_, activated) = self.activate_wrapped_layer_part_detailed(tree, store, origin);
+                let (layer_handled, activated) =
+                    self.activate_wrapped_layer_part_detailed(tree, store, origin);
                 let wrapped = activated.or_else(|| {
-                    (self.wrapped_delegate_stamp(tree, target) == hold.delegate).then(|| {
-                        self.activate_wrapped_disclosure_trigger(tree, store, origin)
-                            .or_else(|| self.activate_wrapped_toggle_item(tree, store, origin))
-                    })?
+                    if layer_handled {
+                        return None;
+                    }
+                    let menu_edit = hold
+                        .delegated_menu
+                        .is_some()
+                        .then(|| self.activate_wrapped_menu_trigger(tree, store, origin))
+                        .flatten();
+                    menu_edit.or_else(|| {
+                        (self.wrapped_delegate_stamp(tree, target) == hold.delegate).then(|| {
+                            self.activate_wrapped_disclosure_trigger(tree, store, origin)
+                                .or_else(|| self.activate_wrapped_toggle_item(tree, store, origin))
+                        })?
+                    })
                 });
                 return (true, wrapped.or(emitted));
             } else {
@@ -3417,6 +3551,7 @@ impl BaseRuntime {
             action,
             binding_version: choices.press_binding.version,
             delegate,
+            delegated_menu,
             focused: true,
             input: HoldInput::Confirm,
             duration: choices.hold_duration,
@@ -3507,45 +3642,88 @@ impl BaseRuntime {
         {
             let _ = tree.advance_gestures(now);
         }
-        if !self.hold_live(tree, &self.controls[id], hold) {
+        let was_holding = self.hold_progress_projected(tree, id);
+        if !self.hold_is_live(tree, id, hold) {
             self.end_hold(tree, id);
+            self.project(tree, id);
+            return;
+        }
+        let claimed = tree.gesture_arena().candidate_state(gesture, candidate)
+            == Some(CandidateState::Claimed);
+        hold.elapsed = if claimed {
+            hold.duration
         } else {
-            let claimed = tree.gesture_arena().candidate_state(gesture, candidate)
-                == Some(CandidateState::Claimed);
-            hold.elapsed = if claimed {
-                hold.duration
-            } else {
-                let sampled =
-                    resumed.saturating_add(Duration::from_nanos(now.saturating_sub(started_ns)));
-                sampled.min(hold.duration.saturating_sub(Duration::from_nanos(1)))
+            let sampled =
+                resumed.saturating_add(Duration::from_nanos(now.saturating_sub(started_ns)));
+            sampled.min(hold.duration.saturating_sub(Duration::from_nanos(1)))
+        };
+        if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
+            choices.hold = Some(hold);
+        }
+        if claimed {
+            emit_press(
+                tree,
+                &self.controls[id],
+                id,
+                hold.target,
+                hold.surface,
+                hold.seat(),
+                hold.source,
+            );
+            let origin = EditOrigin {
+                target: hold.target,
+                surface: hold.surface,
+                seat: hold.seat(),
+                source: hold.source,
             };
-            if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
-                choices.hold = Some(hold);
-            }
-            if claimed {
-                emit_press(
-                    tree,
-                    &self.controls[id],
-                    id,
-                    hold.target,
-                    hold.surface,
-                    hold.seat(),
-                    hold.source,
-                );
-                let origin = EditOrigin {
-                    target: hold.target,
-                    surface: hold.surface,
-                    seat: hold.seat(),
-                    source: hold.source,
-                };
-                let _ = self.activate_wrapped_layer_part_detailed(tree, store, origin);
+            let (layer_handled, _) = self.activate_wrapped_layer_part_detailed(tree, store, origin);
+            if !layer_handled {
+                if hold.delegated_menu.is_some() {
+                    let _ = self.activate_wrapped_menu_trigger(tree, store, origin);
+                }
                 if self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate {
                     let _ = self.activate_wrapped_disclosure_trigger(tree, store, origin);
                     let _ = self.activate_wrapped_toggle_item(tree, store, origin);
                 }
             }
+            self.project(tree, id);
+        } else if was_holding {
+            self.project_hold_progress(tree, id);
+        } else {
+            self.project(tree, id);
         }
-        self.project(tree, id);
+    }
+
+    fn hold_progress_projected(&self, tree: &UiTree, id: ControlId) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let trigger = control.part(TRIGGER).unwrap_or(control.root);
+        tree.state_attr(control.root, "data-state") == Some("holding")
+            && tree.state_attr(trigger, "data-state") == Some("holding")
+    }
+
+    fn project_hold_progress(&self, tree: &mut UiTree, id: ControlId) {
+        let Some(control) = self.controls.get(id) else {
+            return;
+        };
+        let Behavior::Choices(choices) = &control.behavior else {
+            return;
+        };
+        let (progress, _) = choices.hold_sample();
+        if let Some(projector) = &self.projector {
+            let value = smol_str::format_smolstr!("{progress}");
+            let channel = projector.channel();
+            tree.set_state_attr(control.root, channel, "data-progress", Some(value.as_str()));
+            if let Some(trigger) = control.part(TRIGGER)
+                && trigger != control.root
+            {
+                tree.set_state_attr(trigger, channel, "data-progress", Some(value.as_str()));
+            }
+        }
+        if let Some(fill) = control.part(HOLD_FILL) {
+            BaseRuntime::project_hold_fill(tree, fill, progress as f32);
+        }
     }
 
     pub(super) fn advance_choices(
@@ -3564,9 +3742,9 @@ impl BaseRuntime {
             return;
         };
         let decay_rate = choices.decay_rate;
-        let live = self.hold_live(tree, control, hold);
+        let was_holding = self.hold_progress_projected(tree, id);
         if hold.decaying {
-            if !live || decay_rate <= 0.0 {
+            if !self.hold_is_live(tree, id, hold) || decay_rate <= 0.0 {
                 self.end_hold(tree, id);
                 self.project(tree, id);
                 return;
@@ -3574,18 +3752,26 @@ impl BaseRuntime {
             hold.decay(elapsed.min(Duration::from_millis(50)), decay_rate);
             if hold.elapsed.is_zero() {
                 self.end_hold(tree, id);
-            } else if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
-                choices.hold = Some(hold);
+                self.project(tree, id);
+            } else {
+                if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
+                    choices.hold = Some(hold);
+                }
+                if was_holding {
+                    self.project_hold_progress(tree, id);
+                } else {
+                    self.project(tree, id);
+                }
             }
-            self.project(tree, id);
             return;
         }
-        if matches!(hold.input, HoldInput::Pointer { .. }) && live {
+        if matches!(hold.input, HoldInput::Pointer { .. }) && self.hold_is_live(tree, id, hold) {
             self.advance_pointer_hold(tree, store, id, hold, elapsed);
             return;
         }
-        if !live {
+        if !self.hold_is_live(tree, id, hold) {
             self.end_hold(tree, id);
+            self.project(tree, id);
         } else if hold.elapsed < hold.duration {
             hold.elapsed = hold
                 .elapsed
@@ -3594,32 +3780,42 @@ impl BaseRuntime {
             if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
                 choices.hold = Some(hold);
             }
-            if hold.elapsed == hold.duration && !matches!(hold.input, HoldInput::Confirm) {
-                emit_press(
-                    tree,
-                    &self.controls[id],
-                    id,
-                    hold.target,
-                    hold.surface,
-                    hold.seat(),
-                    hold.source,
-                );
-                let origin = EditOrigin {
-                    target: hold.target,
-                    surface: hold.surface,
-                    seat: hold.seat(),
-                    source: hold.source,
-                };
-                let _ = self.activate_wrapped_layer_part_detailed(tree, store, origin);
-                if self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate {
-                    let _ = self.activate_wrapped_disclosure_trigger(tree, store, origin);
-                    let _ = self.activate_wrapped_toggle_item(tree, store, origin);
+            if hold.elapsed == hold.duration {
+                if !matches!(hold.input, HoldInput::Confirm) {
+                    emit_press(
+                        tree,
+                        &self.controls[id],
+                        id,
+                        hold.target,
+                        hold.surface,
+                        hold.seat(),
+                        hold.source,
+                    );
+                    let origin = EditOrigin {
+                        target: hold.target,
+                        surface: hold.surface,
+                        seat: hold.seat(),
+                        source: hold.source,
+                    };
+                    let (layer_handled, _) =
+                        self.activate_wrapped_layer_part_detailed(tree, store, origin);
+                    if !layer_handled {
+                        if hold.delegated_menu.is_some() {
+                            let _ = self.activate_wrapped_menu_trigger(tree, store, origin);
+                        }
+                        if self.wrapped_delegate_stamp(tree, hold.target) == hold.delegate {
+                            let _ = self.activate_wrapped_disclosure_trigger(tree, store, origin);
+                            let _ = self.activate_wrapped_toggle_item(tree, store, origin);
+                        }
+                    }
                 }
+                self.project(tree, id);
+            } else if was_holding {
+                self.project_hold_progress(tree, id);
+            } else {
+                self.project(tree, id);
             }
-        } else {
-            return;
         }
-        self.project(tree, id);
     }
 }
 

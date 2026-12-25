@@ -384,6 +384,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
                 (960.0, 760.0),
             ),
             ("@fret_ui/stories/app/compound_choices.fret", (920.0, 460.0)),
+            ("@fret_ui/stories/app/compound_menus.fret", (920.0, 520.0)),
             (
                 "@fret_ui/stories/app/compound_overlays.fret",
                 (920.0, 480.0),
@@ -447,7 +448,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, Empty, FieldError, HoldButton, HoverCardArrow, IconButton, InputGroupButton, NumberField, PaginationLink, PinInput, PopoverArrow, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, light } from "@fret_ui/app"
+import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSubContent, ContextMenuSubTrigger, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSubContent, DropdownMenuSubTrigger, Empty, FieldError, HoldButton, HoverCardArrow, IconButton, InputGroupButton, NumberField, PaginationLink, PinInput, PopoverArrow, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -504,6 +505,41 @@ export component Story() {
             PopoverArrow &popover_arrow()
             TooltipArrow &tooltip_arrow()
             HoverCardArrow &hover_card_arrow()
+            DropdownMenuArrow &dropdown_menu_arrow()
+        }
+        col(w: 100%, gap: 8px) {
+            DropdownMenuContent &dm_content() {
+                DropdownMenuLabel &dm_label(label: "Account")
+                DropdownMenuGroup &dm_group() {
+                    DropdownMenuItem &dm_item(label: "Profile") {
+                        DropdownMenuShortcut &dm_shortcut(chord: "Ctrl+P")
+                    }
+                }
+                DropdownMenuSeparator &dm_sep()
+                DropdownMenuRadioGroup &dm_radio_group(value: "top") {
+                    DropdownMenuRadioItem &dm_radio_item(value: "top", label: "Top")
+                }
+                DropdownMenuSubTrigger &dm_sub_trigger(label: "Invite")
+                DropdownMenuSubContent &dm_sub_content() {
+                    DropdownMenuItem(label: "Email")
+                }
+            }
+            ContextMenuContent &cm_content() {
+                ContextMenuLabel &cm_label(label: "Actions")
+                ContextMenuGroup &cm_group() {
+                    ContextMenuItem &cm_item(label: "Back") {
+                        ContextMenuShortcut &cm_shortcut(chord: "Ctrl+[")
+                    }
+                }
+                ContextMenuSeparator &cm_sep()
+                ContextMenuRadioGroup &cm_radio_group(value: "a") {
+                    ContextMenuRadioItem &cm_radio_item(value: "a", label: "Option A")
+                }
+                ContextMenuSubTrigger &cm_sub_trigger(label: "More")
+                ContextMenuSubContent &cm_sub_content() {
+                    ContextMenuItem(label: "Tools")
+                }
+            }
         }
     }
 }
@@ -618,6 +654,62 @@ export component Story() {
         ("components/select.fret", "ChoiceRow", "select"),
         ("components/select.fret", "ChoiceRows", "select"),
         ("components/slider.fret", "RangeSlider", "range"),
+        ("components/menu.fret", "DropdownMenuContent", "dm_content"),
+        ("components/menu.fret", "DropdownMenuGroup", "dm_group"),
+        ("components/menu.fret", "DropdownMenuLabel", "dm_label"),
+        ("components/menu.fret", "DropdownMenuItem", "dm_item"),
+        (
+            "components/menu.fret",
+            "DropdownMenuRadioGroup",
+            "dm_radio_group",
+        ),
+        (
+            "components/menu.fret",
+            "DropdownMenuRadioItem",
+            "dm_radio_item",
+        ),
+        ("components/menu.fret", "DropdownMenuSeparator", "dm_sep"),
+        (
+            "components/menu.fret",
+            "DropdownMenuShortcut",
+            "dm_shortcut",
+        ),
+        (
+            "components/menu.fret",
+            "DropdownMenuSubTrigger",
+            "dm_sub_trigger",
+        ),
+        (
+            "components/menu.fret",
+            "DropdownMenuSubContent",
+            "dm_sub_content",
+        ),
+        ("components/menu.fret", "ContextMenuContent", "cm_content"),
+        ("components/menu.fret", "ContextMenuGroup", "cm_group"),
+        ("components/menu.fret", "ContextMenuLabel", "cm_label"),
+        ("components/menu.fret", "ContextMenuItem", "cm_item"),
+        (
+            "components/menu.fret",
+            "ContextMenuRadioGroup",
+            "cm_radio_group",
+        ),
+        (
+            "components/menu.fret",
+            "ContextMenuRadioItem",
+            "cm_radio_item",
+        ),
+        ("components/menu.fret", "ContextMenuSeparator", "cm_sep"),
+        ("components/menu.fret", "ContextMenuShortcut", "cm_shortcut"),
+        (
+            "components/menu.fret",
+            "ContextMenuSubTrigger",
+            "cm_sub_trigger",
+        ),
+        (
+            "components/menu.fret",
+            "ContextMenuSubContent",
+            "cm_sub_content",
+        ),
     ] {
         let root = mount
             .named_node(handle)
@@ -639,6 +731,11 @@ export component Story() {
             "components/tooltip.fret",
             "HoverCardArrow",
             "hover_card_arrow",
+        ),
+        (
+            "components/menu.fret",
+            "DropdownMenuArrow",
+            "dropdown_menu_arrow",
         ),
     ] {
         let root = mount

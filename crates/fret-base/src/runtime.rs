@@ -1509,9 +1509,28 @@ impl BaseRuntime {
                     .filter(|&id| self.control_owned_by(id, instance)),
             );
         }
+        for &node in &delta.spawned {
+            if let Some(menu_id) = self
+                .mount_control(instance, node)
+                .filter(|&id| matches!(self.controls[id].behavior, Behavior::Menus(_)))
+            {
+                let _ = self.sync_menu_node_key(tree, store, mount, menu_id, node);
+            }
+            if let Some(menu_id) = self
+                .enclosing_menu_trigger(tree, node)
+                .filter(|&id| self.control_owned_by(id, instance))
+            {
+                let _ = self.sync_menu_node_key(tree, store, mount, menu_id, node);
+            }
+        }
         for &node in &delta.props_changed {
             if let Some(id) = self.mount_control(instance, node) {
                 affected.push(id);
+                if matches!(self.controls[id].behavior, Behavior::Menus(_))
+                    && self.sync_menu_node_key(tree, store, mount, id, node)
+                {
+                    self.bump_menu_trigger_binding(tree, id, node);
+                }
             }
             // An editor or wrapper inside an input part can change the Field's chosen target.
             affected.extend(
@@ -1535,6 +1554,11 @@ impl BaseRuntime {
                 .filter(|owner| self.control_owned_by(owner.control, instance))
             {
                 affected.push(owner.control);
+                if owner.part == PartId("menu_radio_group")
+                    && matches!(self.controls[owner.control].behavior, Behavior::Menus(_))
+                {
+                    self.collect_menu_radio_group_members(tree, instance, node, &mut affected);
+                }
                 if self.sync_part_key(tree, store, mount, node, owner) {
                     let cancel_wrapper = (owner.part == registry::TRIGGER
                         && matches!(
@@ -1548,9 +1572,23 @@ impl BaseRuntime {
                             ));
                     if cancel_wrapper {
                         self.cancel_delegated_gestures_for_wrapper(tree, owner.control, node);
+                    } else if matches!(self.controls[owner.control].behavior, Behavior::Menus(_))
+                        && (owner.part == registry::TRIGGER
+                            || owner.part == PartId("menu_sub_trigger"))
+                    {
+                        self.bump_menu_trigger_binding(tree, owner.control, node);
                     }
                     parts_dirty.insert(owner.control);
                 }
+            }
+            if let Some(menu_id) = self
+                .enclosing_menu_trigger(tree, node)
+                .filter(|&id| self.control_owned_by(id, instance))
+                && !delta.spawned.contains(&node)
+                && self.sync_menu_wrapped_key(tree, store, mount, menu_id, node)
+            {
+                self.bump_menu_trigger_binding(tree, menu_id, node);
+                affected.push(menu_id);
             }
         }
         for &node in &delta.sessions_reset {
@@ -1678,11 +1716,35 @@ impl BaseRuntime {
             .dirty_parents
             .iter()
             .chain(&delta.spawned)
+            .chain(&delta.reordered)
             .chain(&delta.parts_changed)
             .chain(&delta.props_changed)
             .chain(&delta.sessions_reset)
         {
             if let Some(id) = self.enclosing_menu_trigger(tree, node)
+                && self.control_owned_by(id, instance)
+            {
+                affected.push(id);
+            }
+        }
+        for &node in delta
+            .dirty_parents
+            .iter()
+            .chain(&delta.spawned)
+            .chain(&delta.reordered)
+        {
+            let owner = self
+                .control(node)
+                .filter(|&id| {
+                    matches!(
+                        self.controls[id].spec.kind,
+                        crate::ControlKind::Menu
+                            | crate::ControlKind::ContextMenu
+                            | crate::ControlKind::MenuBar
+                    )
+                })
+                .or_else(|| self.enclosing_menu(tree, node));
+            if let Some(id) = owner
                 && self.control_owned_by(id, instance)
             {
                 affected.push(id);
@@ -2514,6 +2576,34 @@ impl BaseRuntime {
             }
             return true;
         }
+        if let Behavior::Menus(menu) = &mut control.behavior {
+            let row_key = value
+                .as_ref()
+                .and_then(RowKey::from_value)
+                .or_else(|| tree.key(node).map(RowKey::from));
+            let row_changed = menu.part_keys.get(&node) != row_key.as_ref();
+            if row_changed {
+                if let Some(key) = row_key {
+                    menu.part_keys.insert(node, key);
+                } else {
+                    menu.part_keys.remove(&node);
+                }
+            }
+            let keys = &mut control.keys;
+            let str_key = value
+                .as_ref()
+                .and_then(|value| value.as_str().map(SmolStr::new))
+                .or_else(|| tree.key(node).map(SmolStr::new));
+            let str_changed = keys.get(&node) != str_key.as_ref();
+            if str_changed {
+                if let Some(key) = str_key {
+                    keys.insert(node, key);
+                } else {
+                    keys.remove(&node);
+                }
+            }
+            return row_changed || str_changed;
+        }
         let keys = &mut control.keys;
         let key = value
             .as_ref()
@@ -2528,6 +2618,54 @@ impl BaseRuntime {
             keys.remove(&node);
         }
         true
+    }
+
+    fn sync_menu_node_key(
+        &mut self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: ControlMount<'_>,
+        menu_id: ControlId,
+        node: NodeId,
+    ) -> bool {
+        let value = mount
+            .active_prop(store, node, "item-key")
+            .or_else(|| mount.active_prop(store, node, "key"));
+        let row_key = value
+            .as_ref()
+            .and_then(RowKey::from_value)
+            .or_else(|| tree.key(node).map(RowKey::from));
+        let Behavior::Menus(menu) = &mut self.controls[menu_id].behavior else {
+            return false;
+        };
+        if menu.part_keys.get(&node) == row_key.as_ref() {
+            return false;
+        }
+        if let Some(key) = row_key {
+            menu.part_keys.insert(node, key);
+        } else {
+            menu.part_keys.remove(&node);
+        }
+        true
+    }
+
+    fn sync_menu_wrapped_key(
+        &mut self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: ControlMount<'_>,
+        menu_id: ControlId,
+        node: NodeId,
+    ) -> bool {
+        let is_trigger_target = self.menu_trigger(menu_id) == Some(node)
+            || self
+                .control(node)
+                .and_then(|child| self.controls[child].part(registry::TRIGGER))
+                .is_some_and(|trigger| self.menu_trigger(menu_id) == Some(trigger));
+        if !is_trigger_target {
+            return false;
+        }
+        self.sync_menu_node_key(tree, store, mount, menu_id, node)
     }
 
     fn project(&mut self, tree: &mut UiTree, id: ControlId) {

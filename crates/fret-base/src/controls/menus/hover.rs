@@ -37,7 +37,7 @@ impl BaseRuntime {
         if let InputEvent::PointerMove { point, .. } = *event
             && let Some(contact) = contact
             && let Some(press) = self.menus.menu_bar_presses.get_mut(&(surface, contact))
-            && press.holds_capture(tree)
+            && press.holds_capture(tree, &self.controls)
         {
             press.armed |= press.moved(point);
         }
@@ -96,7 +96,7 @@ impl BaseRuntime {
                             || hover.parent.is_none()
                                 && tree
                                     .pointer_hit_in_for_device(surface, device, hover.contact.1)
-                                    .and_then(|hit| self.target(tree, hit))
+                                    .and_then(|hit| self.menu_target(tree, hit))
                                     != Some((id, hover.target))
                     }
                     _ => false,
@@ -311,11 +311,14 @@ impl BaseRuntime {
         tree: &UiTree,
         hit: NodeId,
     ) -> Option<(ControlId, NodeId)> {
-        let (id, target) = self.target(tree, hit)?;
+        let (id, mut target) = self.menu_target(tree, hit)?;
         let control = self.controls.get(id)?;
         let Behavior::Menus(menu) = &control.behavior else {
             return None;
         };
+        if menu.checkable() || menu.kind == ControlKind::MenuItem {
+            target = control.root;
+        }
         let entry = if menu.popup() && self.menu_trigger(id) != Some(target)
             || menu.kind == ControlKind::MenuBar
             || control
@@ -327,8 +330,9 @@ impl BaseRuntime {
         } else {
             self.enclosing_menu(tree, control.root)?
         };
-        (self.open_menu_content(tree, entry).is_some() && self.menu_items(entry).contains(&target))
-            .then_some((entry, target))
+        (self.open_menu_content(tree, entry).is_some()
+            && self.menu_contains_item(tree, entry, target))
+        .then_some((entry, target))
     }
 
     fn update_menu_hover(
@@ -397,21 +401,25 @@ impl BaseRuntime {
     }
 
     fn sync_menu_branch_hovers(&mut self, tree: &mut UiTree, surface: NodeId) {
-        let panels: SmallVec<[_; 4]> = tree
-            .surface_layers(surface)
-            .filter(|layer| {
-                layer.kind == LayerKind::Menu
-                    && layer.parent_layer.is_some()
-                    && !tree.pseudo_state(layer.root).contains(P::EXITING)
-            })
-            .filter_map(|layer| {
-                self.part_owner(layer.root)
-                    .map(|owner| (owner.control, layer.root))
-            })
-            .collect();
-        for (id, panel) in panels {
+        let mut panels = std::mem::take(&mut self.menus.branch_hover_scratch);
+        panels.clear();
+        panels.extend(
+            tree.surface_layers(surface)
+                .filter(|layer| {
+                    layer.kind == LayerKind::Menu
+                        && layer.parent_layer.is_some()
+                        && !tree.pseudo_state(layer.root).contains(P::EXITING)
+                })
+                .filter_map(|layer| {
+                    self.part_owner(layer.root)
+                        .map(|owner| (owner.control, layer.root))
+                }),
+        );
+        for &(id, panel) in &panels {
             self.sync_submenu_hover(tree, id, surface, panel);
         }
+        panels.clear();
+        self.menus.branch_hover_scratch = panels;
     }
 
     pub(super) fn sync_submenu_hover(
@@ -494,9 +502,7 @@ impl BaseRuntime {
             && self.enclosing_menu(tree, self.controls[id].root) == Some(parent)
             && tree.layer_surface(panel) == Some(surface)
             && menu_scope_eligible(tree, target, panel)
-            && !tree
-                .semantic_flags(target)
-                .contains(fret_core::semantics::SemanticsFlags::DISABLED))
+            && self.menu_trigger_enabled(tree, id, target))
         .then_some(id)
     }
 
@@ -769,7 +775,9 @@ impl BaseRuntime {
             .menus
             .menu_bar_presses
             .get(&(surface, contact))
-            .is_some_and(|press| press.bar.is_some() && !press.armed && press.holds_capture(tree))
+            .is_some_and(|press| {
+                press.bar.is_some() && !press.armed && press.holds_capture(tree, &self.controls)
+            })
         {
             return None;
         }
@@ -786,7 +794,7 @@ impl BaseRuntime {
     ) -> Option<(ControlId, MenuTarget)> {
         let previous = self.part_owner(active)?.control;
         let (device, pointer) = contact;
-        let (next, trigger) = self.target(tree, hit)?;
+        let (next, trigger) = self.menu_target(tree, hit)?;
         if previous == next
             || self.menu_trigger(next) != Some(trigger)
             || !tree.eligibility(trigger).is_focus_eligible()
@@ -798,7 +806,7 @@ impl BaseRuntime {
         }
         let scope = if let Some(bar) = self.enclosing_menu(tree, self.controls[next].root)
             && self.controls[bar].spec.kind == ControlKind::MenuBar
-            && self.menu_items(bar).contains(&trigger)
+            && self.menu_contains_item(tree, bar, trigger)
             && self.enclosing_menu(tree, self.controls[previous].root) == Some(bar)
         {
             MenuSwitchScope::Bar(bar)
@@ -945,7 +953,16 @@ impl MenuPointerFocus {
 
 pub(super) fn menu_scope_eligible(tree: &UiTree, target: NodeId, scope: NodeId) -> bool {
     for node in std::iter::successors(Some(target), |&node| tree.parent(node)) {
-        if !tree.eligibility(node).is_focus_eligible() {
+        let eligible = if node != target && node != scope && is_display_contents(tree, node) {
+            tree.eligibility(node).is_painted()
+                && !tree.pseudo_state(node).contains(P::EXITING)
+                && !tree
+                    .semantic_flags(node)
+                    .contains(fret_core::semantics::SemanticsFlags::HIDDEN)
+        } else {
+            tree.eligibility(node).is_focus_eligible()
+        };
+        if !eligible {
             return false;
         }
         if node == scope {

@@ -378,9 +378,14 @@ impl BaseRuntime {
         if !self.controls[id].can_write(store) || !self.menu_trigger_enabled(tree, id, target) {
             return false;
         }
+        let anchor_target = if is_display_contents(tree, target) {
+            self.resolve_menu_layout_anchor(tree, target, self.menu_trigger(id), None)
+        } else {
+            target
+        };
         let Some(placement_point) = point
             .filter(|point| point.iter().all(|value| value.is_finite()))
-            .or_else(|| tree.resolve_context_anchor(surface, target))
+            .or_else(|| tree.resolve_context_anchor(surface, anchor_target))
         else {
             return false;
         };
@@ -486,7 +491,7 @@ impl BaseRuntime {
         self.project(tree, id);
         let presented = self.open_menu_content(tree, id).is_some();
         if presented {
-            focus.apply(tree, surface, seat, &self.menu_items(id));
+            focus.apply(tree, surface, seat, &self.menu_items(tree, id));
         }
         presented
     }

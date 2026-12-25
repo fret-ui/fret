@@ -8,6 +8,7 @@ mod bundle_reload;
 mod carousel_embla;
 mod choices_form;
 mod combobox_multi;
+mod compound_menus;
 mod compound_overlays;
 mod compound_popovers;
 mod compound_wave_d;

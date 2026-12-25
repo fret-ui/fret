@@ -16,6 +16,8 @@ mod app_shell;
 mod compound_carousel;
 #[path = "gpu_goldens/compound_choices.rs"]
 mod compound_choices;
+#[path = "gpu_goldens/compound_menus.rs"]
+mod compound_menus;
 #[path = "gpu_goldens/compound_overlays.rs"]
 mod compound_overlays;
 #[path = "gpu_goldens/compound_popovers.rs"]

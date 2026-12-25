@@ -2,13 +2,25 @@ use fret_core::behaviors::OpeningId;
 
 use crate::{
     DismissAttempt,
-    runtime::layers::{DismissIntent, can_delegate_dismiss, dismiss_allowed},
+    runtime::layers::{DismissIntent, dismiss_allowed, has_deliverable_dismiss},
 };
 
 use super::*;
 
 fn can_close_menu(control: &ControlState, store: &DataStore) -> bool {
     dismiss_allowed(control, store) && (!control.port.writable() || control.can_write(store))
+}
+
+fn can_delegate_menu_dismiss(
+    control: &ControlState,
+    store: &DataStore,
+    tree: &UiTree,
+    content: NodeId,
+) -> bool {
+    !control.port.writable()
+        && dismiss_allowed(control, store)
+        && (has_deliverable_dismiss(tree, store, content)
+            || (control.root != content && has_deliverable_dismiss(tree, store, control.root)))
 }
 
 impl BaseRuntime {
@@ -130,9 +142,13 @@ impl BaseRuntime {
         }
         let mut outermost = None;
         for (index, &step) in close.steps.iter().enumerate() {
-            if !can_delegate_dismiss(&self.controls[step.id], store, tree, step.root) {
+            if !can_delegate_menu_dismiss(&self.controls[step.id], store, tree, step.root) {
                 continue;
             }
+            let control_root = self.controls[step.id].root;
+            let content_delivers = has_deliverable_dismiss(tree, store, step.root);
+            let root_delivers =
+                control_root != step.root && has_deliverable_dismiss(tree, store, control_root);
             let origin = EditOrigin {
                 target: step.root,
                 ..origin
@@ -143,9 +159,35 @@ impl BaseRuntime {
                 intent.reject(tree);
                 return MenuCloseResult::Handled;
             };
-            let Some(dismissal) = delegate.delegate(tree, store, step.writer_generation) else {
-                intent.reject(tree);
-                return MenuCloseResult::Handled;
+            let dismissal = if content_delivers {
+                let Some(dismissal) = delegate.delegate(tree, store, step.writer_generation) else {
+                    intent.reject(tree);
+                    return MenuCloseResult::Handled;
+                };
+                if root_delivers {
+                    let _ = tree.trigger_for_seat(
+                        control_root,
+                        &EventKind::Dismiss,
+                        delegate.source,
+                        delegate.seat,
+                    );
+                }
+                dismissal
+            } else {
+                let deliver = delegate.is_current(tree, step.writer_generation) && root_delivers;
+                delegate.reject(tree);
+                if !(deliver
+                    && tree.trigger_for_seat(
+                        control_root,
+                        &EventKind::Dismiss,
+                        delegate.source,
+                        delegate.seat,
+                    ))
+                {
+                    intent.reject(tree);
+                    return MenuCloseResult::Handled;
+                }
+                delegate.dismissal.delivered()
             };
             if let Behavior::Menus(menu) = &mut self.controls[step.id].behavior {
                 menu.delegated_dismissal = Some(dismissal);
@@ -343,7 +385,7 @@ impl BaseRuntime {
                                 && press.menu == previous.id
                                 && press.lease.seat() == close.seat
                                 && press.armed
-                                && press.holds_capture(tree)
+                                && press.holds_capture(tree, &self.controls)
                         })
                     {
                         handoff = self
@@ -373,11 +415,37 @@ impl BaseRuntime {
             }
             if let Some(attempt) = close.dismiss.and_then(DismissIntent::attempt)
                 && tree.resolve_managed_dismiss_attempt(attempt, true)
-                && close.reason == ChangeReason::OutsidePress
-                && let Some(root) = close.steps.last().filter(|step| step.root != attempt.root)
             {
-                let _ =
-                    tree.trigger_for_seat(root.root, &EventKind::Dismiss, close.source, close.seat);
+                if close.reason == ChangeReason::OutsidePress {
+                    for step in close.steps.iter().filter(|step| step.root != attempt.root) {
+                        let _ = tree.trigger_for_seat(
+                            step.root,
+                            &EventKind::Dismiss,
+                            close.source,
+                            close.seat,
+                        );
+                    }
+                }
+                for step in &close.steps {
+                    if !close.delegated.is_empty() && self.closed_menu_presentation(tree, *step) {
+                        continue;
+                    }
+                    let control_root = self.controls[step.id].root;
+                    if control_root != step.root
+                        && (step.root == attempt.root
+                            || matches!(
+                                close.reason,
+                                ChangeReason::OutsidePress | ChangeReason::Blur
+                            ))
+                    {
+                        let _ = tree.trigger_for_seat(
+                            control_root,
+                            &EventKind::Dismiss,
+                            close.source,
+                            close.seat,
+                        );
+                    }
+                }
             }
             if let Some(step) = close.steps.last().copied() {
                 if instant {
@@ -402,6 +470,8 @@ impl BaseRuntime {
                             press.menu = id;
                             press.trigger = target.trigger;
                             press.identity = target.trigger_identity;
+                            press.binding_version =
+                                self.menu_trigger_binding_version(id).unwrap_or_default();
                             press.panel = None;
                             self.menus
                                 .menu_bar_presses

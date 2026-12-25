@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 34] = [
+const STORIES: [Story; 35] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -148,6 +148,45 @@ const STORIES: [Story; 34] = [
             "ComboboxCreateItem",
         ],
         viewport: [920, 460],
+        fixture: None,
+    },
+    Story {
+        path: "app/compound_menus.fret",
+        id: "app.compound-menus",
+        alias: "AppCompoundMenus",
+        title: "Compound dropdown and context menus",
+        symbols: &[
+            "DropdownMenuRoot",
+            "DropdownMenuTrigger",
+            "DropdownMenuContent",
+            "DropdownMenuGroup",
+            "DropdownMenuLabel",
+            "DropdownMenuItem",
+            "DropdownMenuCheckboxItem",
+            "DropdownMenuRadioGroup",
+            "DropdownMenuRadioItem",
+            "DropdownMenuSeparator",
+            "DropdownMenuShortcut",
+            "DropdownMenuSub",
+            "DropdownMenuSubTrigger",
+            "DropdownMenuSubContent",
+            "DropdownMenuArrow",
+            "ContextMenuRoot",
+            "ContextMenuTrigger",
+            "ContextMenuContent",
+            "ContextMenuGroup",
+            "ContextMenuLabel",
+            "ContextMenuItem",
+            "ContextMenuCheckboxItem",
+            "ContextMenuRadioGroup",
+            "ContextMenuRadioItem",
+            "ContextMenuSeparator",
+            "ContextMenuShortcut",
+            "ContextMenuSub",
+            "ContextMenuSubTrigger",
+            "ContextMenuSubContent",
+        ],
+        viewport: [920, 520],
         fixture: None,
     },
     Story {
@@ -1081,7 +1120,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 41);
+    assert_eq!(sources.len(), 42);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

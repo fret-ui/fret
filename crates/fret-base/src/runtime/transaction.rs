@@ -1394,10 +1394,18 @@ impl BaseRuntime {
 
     fn controlled_port(&mut self, id: ControlId) -> Option<PortTransaction<'_>> {
         let control = self.controls.get_mut(id)?;
+        let property = if matches!(
+            &control.behavior,
+            Behavior::Menus(menu) if menu.uses_default_value_port
+        ) {
+            Some("default-value")
+        } else {
+            control.spec.value_port().map(|port| port.name)
+        };
         Some(PortTransaction {
             id,
             root: control.root,
-            property: control.spec.value_port().map(|port| port.name),
+            property,
             control: &mut control.value_state,
         })
     }
@@ -1431,10 +1439,29 @@ impl BaseRuntime {
         if unbound_field && !editor_changed {
             return;
         }
+        let mut effective_spec = spec;
+        let mut uses_default_value_port = false;
         let next = if unbound_field {
             ValuePort::Local(LocalSlotId(id))
         } else {
-            ValuePort::resolve_live_mount(tree, store, mount, root, id, spec)
+            let resolved = ValuePort::resolve_live_mount(tree, store, mount, root, id, spec);
+            if matches!(resolved, ValuePort::Local(_))
+                && control.spec.kind == ControlKind::MenuItemRadio
+                && matches!(&control.behavior, Behavior::Menus(menu) if menu.host_owned_group)
+                && mount
+                    .active_prop(store, root, "default-value")
+                    .is_some_and(|value| value.as_bool().is_some())
+            {
+                effective_spec = ControlPortSpec {
+                    name: "default-value",
+                    default_prop: None,
+                    ..spec
+                };
+                uses_default_value_port = true;
+                ValuePort::resolve_live_mount(tree, store, mount, root, id, effective_spec)
+            } else {
+                resolved
+            }
         };
         let initial = !control.initialized;
         let port_changed = control.port != next;
@@ -1512,14 +1539,23 @@ impl BaseRuntime {
             self.clear_rating_hover(id);
         }
         let control = &mut self.controls[id];
+        if let Behavior::Menus(menu) = &mut control.behavior {
+            menu.uses_default_value_port = uses_default_value_port;
+        }
         let privacy_changed = control.secret != secret;
         let value = if unbound_field || secret {
             Some(UiValue::Null)
+        } else if uses_default_value_port
+            && let Some(selected) = self.menu_radio_group_selected(tree, store, mount, id)
+        {
+            Some(UiValue::Bool(selected))
         } else {
+            let control = &self.controls[id];
             let fallback = (binding_changed || !control.value_state.local_edited)
                 .then(|| control.behavior.default_value());
-            authored_read(&next, mount, store, root, spec, fallback)
+            authored_read(&next, mount, store, root, effective_spec, fallback)
         };
+        let control = &mut self.controls[id];
         control
             .value_state
             .rebind(next, binding_changed, secret, policy);

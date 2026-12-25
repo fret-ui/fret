@@ -84,6 +84,61 @@ impl MenuRuntime {
 }
 
 impl BaseRuntime {
+    pub(in crate::runtime) fn collect_menu_radio_group_members(
+        &self,
+        tree: &UiTree,
+        instance: fret_data::InstanceId,
+        group_node: NodeId,
+        affected: &mut Vec<ControlId>,
+    ) {
+        visit_subtree(tree, group_node, |node| {
+            if tree.layers().is_layer_root(node) {
+                return false;
+            }
+            if let Some(id) = self.mount_control(instance, node) {
+                match self.controls[id].spec.kind {
+                    ControlKind::MenuItemRadio => {
+                        affected.push(id);
+                        return false;
+                    }
+                    ControlKind::Menu | ControlKind::ContextMenu => return false,
+                    _ => {}
+                }
+            }
+            true
+        });
+    }
+
+    pub(in crate::runtime) fn menu_radio_group_selected(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: crate::runtime::ControlMount<'_>,
+        id: ControlId,
+    ) -> Option<bool> {
+        let control = self.controls.get(id)?;
+        let enclosing = self.enclosing_menu(tree, control.root)?;
+        let enclosing_root = self.controls[enclosing].root;
+        let group_node = std::iter::successors(tree.parent(control.root), |&node| {
+            (node != enclosing_root)
+                .then(|| tree.parent(node))
+                .flatten()
+        })
+        .find(|&node| {
+            self.part_owner(node)
+                .is_some_and(|part| part.control == enclosing && part.part == MENU_RADIO_GROUP)
+        })?;
+        let group_key = mount
+            .active_prop(store, group_node, "item-key")
+            .as_ref()
+            .and_then(crate::RowKey::from_value)?;
+        let item_key = mount
+            .active_prop(store, control.root, "item-key")
+            .as_ref()
+            .and_then(crate::RowKey::from_value);
+        Some(item_key.as_ref() == Some(&group_key))
+    }
+
     pub(in crate::runtime) fn sync_menu_radio(
         &mut self,
         tree: &mut UiTree,
@@ -96,14 +151,17 @@ impl BaseRuntime {
             return;
         };
         if menu.popup() {
-            let handler = control.part(CONTENT).and_then(|content| {
+            let deliverable = |node: NodeId| {
                 store
-                    .has_deliverable_event(tree, content, &EventKind::Dismiss)
-                    .then(|| tree.authored_handler(content, &EventKind::Dismiss))
+                    .has_deliverable_event(tree, node, &EventKind::Dismiss)
+                    .then(|| tree.authored_handler(node, &EventKind::Dismiss))
                     .flatten()
-            });
+            };
+            let handler = control.part(CONTENT).and_then(deliverable);
+            let root_handler = deliverable(control.root);
             if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
                 menu.dismiss_handler = handler;
+                menu.root_dismiss_handler = root_handler;
             }
             return;
         }
@@ -118,12 +176,32 @@ impl BaseRuntime {
             return;
         }
         let checked = control.accepted == UiValue::Bool(true);
-        let group = RadioGroupId {
-            scope: self
-                .enclosing_menu(tree, control.root)
-                .map(|owner| self.controls[owner].root)
+        let enclosing = self.enclosing_menu(tree, control.root);
+        let enclosing_root = enclosing.map(|owner| self.controls[owner].root);
+        let scope = if menu.group.is_empty() {
+            enclosing
+                .and_then(|owner| {
+                    std::iter::successors(tree.parent(control.root), |&node| {
+                        (Some(node) != enclosing_root)
+                            .then(|| tree.parent(node))
+                            .flatten()
+                    })
+                    .find(|&node| {
+                        self.part_owner(node).is_some_and(|part| {
+                            part.control == owner && part.part == MENU_RADIO_GROUP
+                        })
+                    })
+                })
+                .or(enclosing_root)
                 .or_else(|| tree.parent(control.root))
-                .unwrap_or(control.root),
+                .unwrap_or(control.root)
+        } else {
+            enclosing_root
+                .or_else(|| tree.parent(control.root))
+                .unwrap_or(control.root)
+        };
+        let group = RadioGroupId {
+            scope,
             name: menu.group.clone(),
         };
         let joined = menu.radio_group.as_ref() != Some(&group);

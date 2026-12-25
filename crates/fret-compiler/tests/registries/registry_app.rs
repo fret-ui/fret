@@ -478,8 +478,49 @@ export component RegistryApp(contrast: Bool = false) {
                     on select(key) => set selected = key
                     on check_request(request) => set enabled = request.checked
                 }
+                DropdownMenuRoot(open <=> open) {
+                    DropdownMenuTrigger(label: "Open menu")
+                    DropdownMenuContent() {
+                        fill arrow { DropdownMenuArrow() }
+                        DropdownMenuLabel(label: "Account")
+                        DropdownMenuGroup() {
+                            DropdownMenuItem(label: "Profile") { DropdownMenuShortcut(chord: "Ctrl+P") }
+                            DropdownMenuCheckboxItem(label: "Status", checked <=> enabled)
+                        }
+                        DropdownMenuSeparator()
+                        DropdownMenuRadioGroup(value: "top") {
+                            DropdownMenuRadioItem(value: "top", label: "Top")
+                        }
+                        DropdownMenuSub() {
+                            DropdownMenuSubTrigger(label: "Invite")
+                            DropdownMenuSubContent() {
+                                DropdownMenuItem(label: "Email")
+                            }
+                        }
+                    }
+                }
                 Submenu(item: menu_items[0], selected: selected)
                 ContextMenu(items: menu_items) { fill { text("Context target", selectable: false) } }
+                ContextMenuRoot(open <=> open) {
+                    ContextMenuTrigger(attached: true) { text("Right click", selectable: false) }
+                    ContextMenuContent() {
+                        ContextMenuLabel(label: "Actions")
+                        ContextMenuGroup() {
+                            ContextMenuItem(label: "Back") { ContextMenuShortcut(chord: "Ctrl+[") }
+                            ContextMenuCheckboxItem(label: "Bookmarks", checked <=> enabled)
+                        }
+                        ContextMenuSeparator()
+                        ContextMenuRadioGroup(value: "a") {
+                            ContextMenuRadioItem(value: "a", label: "Option A")
+                        }
+                        ContextMenuSub() {
+                            ContextMenuSubTrigger(label: "More")
+                            ContextMenuSubContent() {
+                                ContextMenuItem(label: "Tools")
+                            }
+                        }
+                    }
+                }
                 CommandPalette()
                 CommandPalette(query <=> text_value, open <=> open, show_trigger: false, items: [{ id: 1, label: "Open settings" }])
                 CommandPalette(query <=> text_value, open <=> open, virtualized: true, adapter: command_window)

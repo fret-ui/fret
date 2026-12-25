@@ -1,0 +1,196 @@
+// fret-story {"schema": 1, "title": "Compound dropdown and context menus", "symbols": ["DropdownMenuRoot", "DropdownMenuTrigger", "DropdownMenuContent", "DropdownMenuGroup", "DropdownMenuLabel", "DropdownMenuItem", "DropdownMenuCheckboxItem", "DropdownMenuRadioGroup", "DropdownMenuRadioItem", "DropdownMenuSeparator", "DropdownMenuShortcut", "DropdownMenuSub", "DropdownMenuSubTrigger", "DropdownMenuSubContent", "DropdownMenuArrow", "ContextMenuRoot", "ContextMenuTrigger", "ContextMenuContent", "ContextMenuGroup", "ContextMenuLabel", "ContextMenuItem", "ContextMenuCheckboxItem", "ContextMenuRadioGroup", "ContextMenuRadioItem", "ContextMenuSeparator", "ContextMenuShortcut", "ContextMenuSub", "ContextMenuSubTrigger", "ContextMenuSubContent"], "viewport": [920, 520]}
+@fret(1)
+@story("app.compound-menus")
+
+import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+export component Story() {
+    state dropdown_open: Bool = false
+    state context_open: Bool = false
+    state show_status_bar: Bool = true
+    state show_activity_bar: Bool = false
+    state panel_position: String = "bottom"
+    state show_bookmarks: Bool = true
+    state person_filter: String = "pedro"
+    state last_action: String = "Ready"
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 20dp,
+        gap: 16dp,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+            app::Card(
+                title: "Compound Dropdown Menu",
+                description: "Attached Button trigger with groups, shortcuts, checkboxes, radio group, nested submenu, and destructive action.",
+                show_footer: false,
+            ) {
+                row(w: 100%, gap: 12dp, align_y: .center) {
+                    app::DropdownMenuRoot(open <=> dropdown_open, side: .Bottom, align: .Start) {
+                        app::DropdownMenuTrigger(attached: true) {
+                            app::Button(label: "Open menu", variant: .Outline)
+                        }
+                        app::DropdownMenuContent() {
+                            fill arrow {
+                                app::DropdownMenuArrow()
+                            }
+                            app::DropdownMenuLabel(label: "My Account")
+                            app::DropdownMenuGroup() {
+                                app::DropdownMenuItem(label: "Profile", icon: $Icons.edit) {
+                                    on select => set last_action = "Profile"
+                                    app::DropdownMenuShortcut(chord: "Shift+Ctrl+P")
+                                }
+                                app::DropdownMenuItem(label: "Billing", shortcut: "Ctrl+B") {
+                                    on select => set last_action = "Billing"
+                                }
+                                app::DropdownMenuItem(
+                                    label: "Settings",
+                                    icon: $Icons.settings,
+                                    shortcut: "Ctrl+S",
+                                ) {
+                                    on select => set last_action = "Settings"
+                                }
+                            }
+                            app::DropdownMenuSeparator()
+                            app::DropdownMenuLabel(label: "Appearance", inset: true)
+                            app::DropdownMenuCheckboxItem(
+                                label: "Status Bar",
+                                checked <=> show_status_bar,
+                            )
+                            app::DropdownMenuCheckboxItem(
+                                label: "Activity Bar",
+                                checked <=> show_activity_bar,
+                                disabled: true,
+                            )
+                            app::DropdownMenuSeparator()
+                            app::DropdownMenuLabel(label: "Panel Position", inset: true)
+                            app::DropdownMenuRadioGroup(value: panel_position) {
+                                app::DropdownMenuRadioItem(value: "top", label: "Top") {
+                                    on select => set panel_position = "top"
+                                }
+                                app::DropdownMenuRadioItem(value: "bottom", label: "Bottom") {
+                                    on select => set panel_position = "bottom"
+                                }
+                                app::DropdownMenuRadioItem(value: "right", label: "Right") {
+                                    on select => set panel_position = "right"
+                                }
+                            }
+                            app::DropdownMenuSeparator()
+                            app::DropdownMenuSub() {
+                                app::DropdownMenuSubTrigger(label: "Invite users", inset: true)
+                                app::DropdownMenuSubContent() {
+                                    app::DropdownMenuItem(label: "Email") {
+                                        on select => set last_action = "Invite via Email"
+                                    }
+                                    app::DropdownMenuItem(label: "Message") {
+                                        on select => set last_action = "Invite via Message"
+                                    }
+                                    app::DropdownMenuSeparator()
+                                    app::DropdownMenuItem(label: "More...") {
+                                        on select => set last_action = "Invite more"
+                                    }
+                                }
+                            }
+                            app::DropdownMenuSeparator()
+                            app::DropdownMenuItem(
+                                label: "Log out",
+                                variant: .Destructive,
+                                shortcut: "Shift+Ctrl+Q",
+                            ) {
+                                on select => set last_action = "Log out"
+                            }
+                        }
+                    }
+                    text(
+                        last_action,
+                        color: $app::AppTokens.text.muted,
+                        font_size: $app::AppTokens.font.size_xs,
+                        selectable: false,
+                    )
+                }
+            }
+            app::Card(
+                title: "Compound Context Menu",
+                description: "Right-click or Shift+F10 over the surface to open a context menu with submenu, checkbox, and radio selection.",
+                show_footer: false,
+            ) {
+                app::ContextMenuRoot(open <=> context_open) {
+                    app::ContextMenuTrigger(attached: true) {
+                        col(
+                            w: 100%,
+                            h: 160dp,
+                            align_x: .center,
+                            align_y: .center,
+                            radius: $app::AppTokens.radius.md,
+                            border: {
+                                width: 1px,
+                                style: .dashed,
+                                color: $app::AppTokens.border.default,
+                            },
+                            bg: $app::AppTokens.surface.elevated,
+                        ) {
+                            text(
+                                "Right click here",
+                                color: $app::AppTokens.text.secondary,
+                                selectable: false,
+                            )
+                        }
+                    }
+                    app::ContextMenuContent() {
+                        app::ContextMenuGroup() {
+                            app::ContextMenuItem(label: "Back", inset: true) {
+                                on select => set last_action = "Back"
+                                app::ContextMenuShortcut(chord: "Ctrl+[")
+                            }
+                            app::ContextMenuItem(label: "Forward", inset: true, disabled: true) {
+                                app::ContextMenuShortcut(chord: "Ctrl+]")
+                            }
+                            app::ContextMenuItem(label: "Reload", inset: true, shortcut: "Ctrl+R") {
+                                on select => set last_action = "Reload"
+                            }
+                        }
+                        app::ContextMenuSub() {
+                            app::ContextMenuSubTrigger(label: "More Tools", inset: true)
+                            app::ContextMenuSubContent() {
+                                app::ContextMenuItem(label: "Save Page...", shortcut: "Ctrl+S") {
+                                    on select => set last_action = "Save Page"
+                                }
+                                app::ContextMenuItem(label: "Create Shortcut...") {
+                                    on select => set last_action = "Create Shortcut"
+                                }
+                                app::ContextMenuSeparator()
+                                app::ContextMenuItem(label: "Developer Tools") {
+                                    on select => set last_action = "Developer Tools"
+                                }
+                            }
+                        }
+                        app::ContextMenuSeparator()
+                        app::ContextMenuCheckboxItem(
+                            label: "Show Bookmarks",
+                            checked <=> show_bookmarks,
+                        )
+                        app::ContextMenuSeparator()
+                        app::ContextMenuLabel(label: "People", inset: true)
+                        app::ContextMenuRadioGroup(value: person_filter) {
+                            app::ContextMenuRadioItem(value: "pedro", label: "Pedro Duarte") {
+                                on select => set person_filter = "pedro"
+                            }
+                            app::ContextMenuRadioItem(value: "colm", label: "Colm Tuite") {
+                                on select => set person_filter = "colm"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

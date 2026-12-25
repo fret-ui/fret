@@ -47,6 +47,7 @@ use context_menu::{ContextHold, ContextInvocation};
 use dismissal::{MenuAfter, MenuClose, MenuCloseResult, MenuSelection, MenuSwitch, MenuTab};
 use hover::{MenuHover, MenuLeave, MenuPointerFocusTable, menu_scope_eligible};
 use input::{MenuSearch, release_allows_target};
+pub(in crate::runtime) use menu::WrappedMenuCredential;
 use menu::{MenuInitialFocus, MenuIntent, MenuLayer, MenuOpening, PendingMenuOpenPayload};
 use menu_bar::{MenuBarPress, MenuKeyEntry, MenuSwitchScope, MenuTarget};
 use radial_menu::{RadialAim, RadialPointer, RadialTriggerPress};
@@ -66,6 +67,8 @@ pub(super) struct MenuRuntime {
     delegated_menu_closes: Vec<MenuSwitch>,
     context_switches: Vec<context_menu::ContextSwitch>,
     menu_radio_groups: FxHashMap<RadioGroupId, RadioGroup>,
+    open_menu_scratch: Vec<(ControlId, NodeId, fret_core::behaviors::Layer)>,
+    branch_hover_scratch: Vec<(ControlId, NodeId)>,
 }
 
 impl MenuRuntime {
@@ -202,16 +205,23 @@ const RADIAL_VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::String);
 const ENTRY: PartId = PartId("entry");
 const ARROW: PartId = PartId("arrow");
 const INDICATOR: PartId = PartId("indicator");
+const MENU_SUB_TRIGGER: PartId = PartId("menu_sub_trigger");
+const MENU_RADIO_GROUP: PartId = PartId("menu_radio_group");
 const CHECK_PARTS: [ControlPartSpec; 1] = [ControlPartSpec::new(INDICATOR.0, Count::ZeroOrOne)];
 const MENU_PARTS: [ControlPartSpec; 2] = [
     ControlPartSpec::new(ITEM.0, Count::ZeroOrMore),
     ControlPartSpec::new(ENTRY.0, Count::ZeroOrMore),
 ];
-const POPUP_PARTS: [ControlPartSpec; 5] = [
+const POPUP_PARTS: [ControlPartSpec; 7] = [
     ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne),
+    ControlPartSpec::new(MENU_SUB_TRIGGER.0, Count::ZeroOrOne),
     ControlPartSpec::new(CONTENT.0, Count::One),
     MENU_PARTS[0],
     MENU_PARTS[1],
+    ControlPartSpec {
+        placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
+        ..ControlPartSpec::new(MENU_RADIO_GROUP.0, Count::ZeroOrMore)
+    },
     ControlPartSpec {
         placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
         ..ControlPartSpec::new(ARROW.0, Count::ZeroOrOne)
@@ -288,6 +298,12 @@ pub(crate) const MENU: ControlSpec = ControlSpec {
             P::OPEN.union(P::INVALID),
             OPEN_STATE,
         ),
+        project(
+            Some(MENU_SUB_TRIGGER),
+            R::MenuItem,
+            P::OPEN.union(P::INVALID),
+            OPEN_STATE,
+        ),
         project(Some(CONTENT), R::Menu, P::empty(), PANEL_STATE),
         project(Some(ITEM), R::MenuItem, P::empty(), ITEM_STATE),
     ],
@@ -328,12 +344,20 @@ pub(crate) const CONTEXT_MENU: ControlSpec = ControlSpec {
     ..MENU
 };
 const COMPOSITE_TRIGGER: ControlSpec = ControlSpec {
-    projections: &[project(
-        Some(TRIGGER),
-        R::MenuItem,
-        P::OPEN.union(P::INVALID),
-        OPEN_STATE,
-    )],
+    projections: &[
+        project(
+            Some(TRIGGER),
+            R::MenuItem,
+            P::OPEN.union(P::INVALID),
+            OPEN_STATE,
+        ),
+        project(
+            Some(MENU_SUB_TRIGGER),
+            R::MenuItem,
+            P::OPEN.union(P::INVALID),
+            OPEN_STATE,
+        ),
+    ],
     ..MENU
 };
 pub(crate) const MENU_BAR: ControlSpec = ControlSpec {
@@ -461,6 +485,7 @@ pub(crate) struct Menus {
     detached: bool,
     layer: Option<NodeId>,
     dismiss_handler: Option<u64>,
+    root_dismiss_handler: Option<u64>,
     completion: Option<(EditKey, MenuClose)>,
     delegated_close: Option<Box<MenuClose>>,
     delegated_dismissal: Option<crate::overlay::PendingDismiss>,
@@ -480,6 +505,11 @@ pub(crate) struct Menus {
     parent: Option<ControlId>,
     children: SmallVec<[ControlId; 4]>,
     trigger: Option<OccupantId>,
+    trigger_wrapper: Option<OccupantId>,
+    retained_anchor: Option<OccupantId>,
+    pub(in crate::runtime) trigger_binding_version: u64,
+    pub(in crate::runtime) part_keys: FxHashMap<NodeId, crate::RowKey>,
+    projected_items: SmallVec<[OccupantId; 8]>,
     pending_open: PendingIntentSlot<PendingMenuOpenPayload>,
     context_anchor: Option<Option<NodeId>>,
     context_anchor_source: Option<crate::AnchorSource>,
@@ -488,7 +518,8 @@ pub(crate) struct Menus {
     focus_order: SmallVec<[NodeId; 12]>,
     composite_trigger: bool,
     group: SmolStr,
-    host_owned_group: bool,
+    pub(in crate::runtime) host_owned_group: bool,
+    pub(in crate::runtime) uses_default_value_port: bool,
     radio_group: Option<RadioGroupId>,
     radio_checked: bool,
     radio_selected: bool,
@@ -509,6 +540,7 @@ impl Menus {
             detached: false,
             layer: None,
             dismiss_handler: None,
+            root_dismiss_handler: None,
             completion: None,
             delegated_close: None,
             delegated_dismissal: None,
@@ -528,6 +560,11 @@ impl Menus {
             parent: None,
             children: SmallVec::new(),
             trigger: None,
+            trigger_wrapper: None,
+            retained_anchor: None,
+            trigger_binding_version: 0,
+            part_keys: FxHashMap::default(),
+            projected_items: SmallVec::new(),
             pending_open: PendingIntentSlot::default(),
             context_anchor: None,
             context_anchor_source: None,
@@ -537,6 +574,7 @@ impl Menus {
             composite_trigger: false,
             group: SmolStr::default(),
             host_owned_group: false,
+            uses_default_value_port: false,
             radio_group: None,
             radio_checked: false,
             radio_selected: false,
@@ -615,6 +653,84 @@ impl Menus {
             matches!(value, UiValue::Str(_) | UiValue::Null)
         }
     }
+}
+
+pub(super) enum SubtreeVisit<T> {
+    Found(T),
+    Descend,
+    SkipChildren,
+}
+
+pub(super) fn find_in_subtree<T>(
+    tree: &UiTree,
+    root: NodeId,
+    mut visit: impl FnMut(NodeId) -> SubtreeVisit<T>,
+) -> Option<T> {
+    if tree.children(root).is_empty() {
+        return None;
+    }
+    let mut stack: SmallVec<[(NodeId, usize); 16]> = SmallVec::new();
+    stack.push((root, 0));
+    while let Some((parent, index)) = stack.last_mut() {
+        let children = tree.children(*parent);
+        let Some(&node) = children.get(*index) else {
+            stack.pop();
+            continue;
+        };
+        *index += 1;
+        match visit(node) {
+            SubtreeVisit::Found(value) => return Some(value),
+            SubtreeVisit::Descend => {
+                if !tree.children(node).is_empty() {
+                    stack.push((node, 0));
+                }
+            }
+            SubtreeVisit::SkipChildren => {}
+        }
+    }
+    None
+}
+
+pub(super) fn visit_subtree(tree: &UiTree, root: NodeId, mut visit: impl FnMut(NodeId) -> bool) {
+    let _ = find_in_subtree(tree, root, |node| {
+        if visit(node) {
+            SubtreeVisit::<()>::Descend
+        } else {
+            SubtreeVisit::<()>::SkipChildren
+        }
+    });
+}
+
+pub(super) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
+    matches!(
+        tree.effective_layout_display(node),
+        Some(fret_core::layout::Display::Contents)
+    )
+}
+
+pub(super) fn is_laid_out_node(tree: &UiTree, node: NodeId) -> bool {
+    matches!(
+        tree.effective_layout_display(node),
+        Some(display)
+            if !matches!(
+                display,
+                fret_core::layout::Display::Contents | fret_core::layout::Display::None
+            )
+    )
+}
+
+pub(super) fn menu_trigger_part(control: &ControlState) -> Option<(PartId, NodeId)> {
+    if control.spec.kind == ControlKind::Menu
+        && let Some(node) = control.part(MENU_SUB_TRIGGER)
+    {
+        Some((MENU_SUB_TRIGGER, node))
+    } else {
+        control.part(TRIGGER).map(|node| (TRIGGER, node))
+    }
+}
+
+pub(super) fn is_menu_trigger_part(kind: ControlKind, part: PartId) -> bool {
+    part == TRIGGER || (kind == ControlKind::Menu && part == MENU_SUB_TRIGGER)
 }
 
 #[cfg(test)]

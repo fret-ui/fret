@@ -1956,6 +1956,30 @@ impl BaseRuntime {
                         ..Default::default()
                     };
                 }
+                (SemanticsActions::ACTIVATE, ControlKind::Menu)
+                    if self.menu_trigger(id) == Some(owner)
+                        && self
+                            .owned_menu_trigger_part(tree, id)
+                            .is_some_and(|(_, wrapper)| wrapper == owner)
+                        && tree.can_interact_for_seat(
+                            surface,
+                            seat,
+                            owner,
+                            Interaction::Activate,
+                        ) =>
+                {
+                    let source = ChangeSource::Programmatic;
+                    let click = tree.with_input_origin(surface, seat, |tree| {
+                        tree.trigger_for_seat(owner, &EventKind::Click, source, seat)
+                    });
+                    let edit_key =
+                        self.activate_menus(tree, store, surface, id, owner, seat, source, false);
+                    return SemanticDispatch {
+                        handled: click || edit_key.is_some(),
+                        edit_key,
+                        consumed_activate: true,
+                    };
+                }
                 (
                     SemanticsActions::ACTIVATE,
                     ControlKind::MenuItemCheckbox | ControlKind::MenuItemRadio,
@@ -2226,12 +2250,24 @@ impl BaseRuntime {
     }
 
     pub(super) fn target(&self, tree: &UiTree, node: NodeId) -> Option<(ControlId, NodeId)> {
-        std::iter::successors(Some(node), |&node| tree.parent(node)).find_map(|node| {
-            self.wrapped_menu_trigger_owner(tree, node)
-                .or_else(|| self.control(node))
-                .or_else(|| self.part_owner(node).map(|owner| owner.control))
-                .map(|id| (id, node))
-        })
+        for current in std::iter::successors(Some(node), |&node| tree.parent(node)) {
+            if let Some(owner) = self.wrapped_menu_trigger_owner(tree, current) {
+                return Some((owner, current));
+            }
+            if let Some(id) = self
+                .control(current)
+                .or_else(|| self.part_owner(current).map(|owner| owner.control))
+            {
+                let trigger = self.controls[id]
+                    .part(crate::registry::TRIGGER)
+                    .unwrap_or(self.controls[id].root);
+                if trigger != current && self.wrapped_menu_trigger_owner(tree, trigger).is_some() {
+                    continue;
+                }
+                return Some((id, current));
+            }
+        }
+        None
     }
 
     pub(super) fn can_replace_rejected_draft(&self, id: ControlId, seat: SeatId) -> bool {

@@ -49,6 +49,10 @@ fn app_bidirectional_exported_catalog_is_complete() {
             (920.0, 460.0),
         ),
         (
+            "@fret_ui/stories/src/app/compound_menus.fret",
+            (920.0, 520.0),
+        ),
+        (
             "@fret_ui/stories/src/app/compound_overlays.fret",
             (920.0, 480.0),
         ),

@@ -122,7 +122,7 @@ impl BaseRuntime {
             if current_bar == Some(bar) {
                 return Some(menu_key_response(tree, context, stroke.modifiers));
             }
-            if let Some(target) = self.menu_items(bar).into_iter().find(|&node| {
+            if let Some(target) = self.menu_items(tree, bar).into_iter().find(|&node| {
                 self.menu_trigger_owner(tree, node)
                     .is_none_or(|id| self.menu_trigger_enabled(tree, id, node))
                     && tree.can_interact_for_seat(surface, seat, node, Interaction::Focus)
@@ -143,7 +143,7 @@ impl BaseRuntime {
     }
 
     pub(super) fn sync_menu_bar_focus(&mut self, tree: &mut UiTree, bar: ControlId) {
-        let items = self.menu_items(bar);
+        let items = self.menu_items(tree, bar);
         let control = &mut self.controls[bar];
         if let Behavior::Menus(menu) = &mut control.behavior
             && menu.focus_order != items
@@ -175,7 +175,9 @@ impl BaseRuntime {
         contact: PointerContact,
     ) -> Option<ControlId> {
         let press = self.menus.menu_bar_presses.get(&(surface, contact))?;
-        press.bar.filter(|_| press.holds_capture(tree))
+        press
+            .bar
+            .filter(|_| press.holds_capture(tree, &self.controls))
     }
 
     pub(super) fn capture_menu_panel(
@@ -198,7 +200,7 @@ impl BaseRuntime {
                 if root != surface || press.bar != bar || bar.is_none() && press.menu != id {
                     return true;
                 }
-                if !press.is_current(tree) {
+                if !press.is_current(tree, &self.controls) {
                     press.lease.release(tree);
                     return false;
                 }
@@ -220,8 +222,9 @@ impl BaseRuntime {
     }
 
     pub(super) fn reconcile_menu_bar_presses(&mut self, tree: &mut UiTree) {
+        let controls = &self.controls;
         self.menus.menu_bar_presses.retain(|_, press| {
-            if press.holds_capture(tree) {
+            if press.holds_capture(tree, controls) {
                 return true;
             }
             press.lease.release(tree);
@@ -232,12 +235,13 @@ impl BaseRuntime {
     pub(super) fn route_menu_bar_press(&mut self, input: &mut RoutedInput<'_>) -> Option<bool> {
         let route = input.pointer_route();
         if !matches!(input.event, InputEvent::PointerUp { .. }) {
+            let controls = &self.controls;
             self.menus.menu_bar_presses.retain(|_, press| {
                 let left = matches!(input.event, InputEvent::PointerLeave { .. })
                     && press.lease.matches_input(route);
                 let cancelled = !press.lease.is_stale_termination(input.tree, route)
                     && press.lease.matches_cancel(route);
-                if !left && !cancelled && press.holds_capture(input.tree) {
+                if !left && !cancelled && press.holds_capture(input.tree, controls) {
                     true
                 } else {
                     press.lease.release(input.tree);
@@ -284,6 +288,34 @@ impl BaseRuntime {
                 {
                     return None;
                 }
+                let wrapped_button = self
+                    .owned_menu_trigger_part(input.tree, id)
+                    .map(|(_, node)| node)
+                    .is_some_and(|wrapper| {
+                        wrapper != trigger && is_display_contents(input.tree, wrapper)
+                    })
+                    .then(|| {
+                        self.control(trigger)
+                            .or_else(|| self.part_owner(trigger).map(|owner| owner.control))
+                            .filter(|&btn| self.controls[btn].spec.kind == ControlKind::Button)
+                    })
+                    .flatten();
+                if let Some(btn) = wrapped_button
+                    && !self.wrapped_button_trigger_eligible(
+                        input.tree,
+                        input.surface,
+                        btn,
+                        trigger,
+                        input.seat,
+                    )
+                {
+                    return None;
+                }
+                let standalone_trigger = self
+                    .owned_menu_trigger_part(input.tree, id)
+                    .is_some_and(|(_, wrapper)| wrapper == trigger);
+                let opening = self.open_menu_content(input.tree, id).is_none();
+                let binding_version = self.menu_trigger_binding_version(id).unwrap_or_default();
                 let mut lease = PointerLease::new_pointer_with_button(
                     input.tree,
                     input.pointer_route(),
@@ -300,12 +332,26 @@ impl BaseRuntime {
                         menu: id,
                         trigger,
                         identity: input.tree.semantics_id(trigger),
+                        binding_version,
                         lease,
                         panel: None,
                         origin: point,
                         armed: false,
                     },
                 );
+                if standalone_trigger && opening {
+                    let source = input.source();
+                    input
+                        .tree
+                        .with_input_origin(input.surface, input.seat, |tree| {
+                            let _ = tree.trigger_for_seat(
+                                trigger,
+                                &EventKind::Click,
+                                source,
+                                input.seat,
+                            );
+                        });
+                }
                 self.activate_menus(
                     input.tree,
                     input.store,
@@ -334,7 +380,7 @@ impl BaseRuntime {
                 }
                 let press = self.menus.menu_bar_presses.remove(&gesture)?;
                 let armed = press.armed || press.moved(point);
-                if press.is_current(input.tree)
+                if press.is_current(input.tree, &self.controls)
                     && press.lease.accepts_release(
                         input.pointer_route(),
                         input.capture_before,
@@ -464,11 +510,11 @@ impl BaseRuntime {
         } = switch;
         let valid = match scope {
             MenuSwitchScope::Bar(bar) => {
-                self.controls.contains_key(bar) && self.menu_items(bar).contains(&trigger)
+                self.controls.contains_key(bar) && self.menu_contains_item(tree, bar, trigger)
             }
             MenuSwitchScope::Branch(parent) => {
                 self.valid_menu_parent(tree, surface, parent)
-                    && self.menu_items(parent.id).contains(&trigger)
+                    && self.menu_contains_item(tree, parent.id, trigger)
             }
             MenuSwitchScope::Group { previous, next } => {
                 self.same_menu_group(tree, previous, next)
@@ -525,6 +571,7 @@ pub(in crate::runtime) struct MenuBarPress {
     pub(super) menu: ControlId,
     pub(super) trigger: NodeId,
     pub(super) identity: u64,
+    pub(super) binding_version: u64,
     pub(super) lease: PointerLease,
     pub(super) panel: Option<(ControlId, fret_core::behaviors::OpeningId)>,
     origin: [f32; 2],
@@ -532,12 +579,29 @@ pub(in crate::runtime) struct MenuBarPress {
 }
 
 impl MenuBarPress {
-    fn is_current(&self, tree: &UiTree) -> bool {
-        tree.semantics_id(self.trigger) == self.identity && self.lease.is_pointer_live(tree)
+    fn is_current(
+        &self,
+        tree: &UiTree,
+        controls: &slotmap::SlotMap<ControlId, ControlState>,
+    ) -> bool {
+        let Some(control) = controls.get(self.menu) else {
+            return false;
+        };
+        let Behavior::Menus(menu) = &control.behavior else {
+            return false;
+        };
+        tree.semantics_id(self.trigger) == self.identity
+            && self.lease.is_pointer_live(tree)
+            && menu.trigger.map(|target| target.node) == Some(self.trigger)
+            && menu.trigger_binding_version == self.binding_version
     }
 
-    pub(super) fn holds_capture(&self, tree: &UiTree) -> bool {
-        self.is_current(tree) && self.lease.has_capture(tree)
+    pub(super) fn holds_capture(
+        &self,
+        tree: &UiTree,
+        controls: &slotmap::SlotMap<ControlId, ControlState>,
+    ) -> bool {
+        self.is_current(tree, controls) && self.lease.has_capture(tree)
     }
 
     pub(super) fn moved(&self, point: [f32; 2]) -> bool {

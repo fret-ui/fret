@@ -5,17 +5,39 @@ import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comf
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, ValidatedAppControl, FocusSkin } from "./button.fret"
+import {
+    AppTextSkin,
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonSkin,
+    ButtonVariant,
+    FocusSkin,
+    ValidatedAppControl,
+    button_extent,
+    button_height_limit,
+} from "./button.fret"
 
-import { Kbd } from "./kbd.fret"
+import { Kbd, ShortcutBinding, ShortcutPlatform } from "./kbd.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
+
+import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
 
 import { PopupArrow, PopupPanelSkin } from "./popup_chrome.fret"
 
 context submenu_arrows: Bool = false
 
 context submenu_corridors: Bool = true
+
+context menu_open_state: Bool = false
+
+context menu_show_arrow: Bool = false
+
+context menu_safe_corridor: Bool = true
+
+context menu_radio_group: String = ""
+
+context menu_radio_host_owned: Bool = false
 
 export enum MenuItemKind { Action, Checkbox, Radio, Submenu, Separator, Label }
 
@@ -676,5 +698,1034 @@ export component ContextMenu(
                 }
             }
         }
+    }
+}
+
+skin CompoundMenuPanelSkin {
+    ...PopupPanelSkin(menu: true)
+    w: clamp(0dp, 224dp, max(0dp, 100vw - 16dp))
+    h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp)))
+    pad: 0dp
+}
+
+skin CompoundMenuEntrySkin(coarse: Bool, validates: Bool = false) {
+    ...MenuEntrySkin(coarse: coarse, validates: validates)
+    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.xs
+}
+
+component CompoundMenuContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    col(key: "menu_content", skin: CompoundMenuPanelSkin, a11y_label: label, ...root)
+        as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        MenuViewport() {
+            slot
+        }
+        slot arrow {
+            if show_arrow ?? inherited_show_arrow {
+                PopupArrow() as export part arrow = arrow
+            }
+        }
+    }
+}
+
+component CompoundMenuGroup(label: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    col(w: 100%, h: .fit, gap: 0dp, role: .group, a11y_label: label != "" ? label : null, ...root)
+        as export part menu_group: Skin<Paint> {
+        slot
+    }
+}
+
+component CompoundMenuLabel(
+    label: String = "",
+    inset: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        label,
+        w: 100%,
+        pad_start: inset ? ($AppDensityTokens.control.pad_x + 16dp + $AppTokens.space.sm) : $AppDensityTokens.control.pad_x,
+        pad_end: $AppDensityTokens.control.pad_x,
+        pad_y: $AppDensityTokens.control.pad_y,
+        font_size: $AppTokens.font.size_sm,
+        font_weight: 500,
+        color: $AppTokens.text.muted,
+        selectable: false,
+        ...root,
+    ) as export part heading: Skin<Paint, Typography>
+}
+
+component CompoundMenuItem(
+    label: String = "",
+    item_key: RowKey? = null,
+    icon: AssetRef<Icon>? = null,
+    shortcut: String? = null,
+    variant: MenuItemVariant = .Default,
+    inset: Bool = false,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::MenuItem {
+    event select()
+    let has_icon = icon != null
+    row &entry(
+        skin: CompoundMenuEntrySkin(coarse: $env.pointer_coarse, validates: false),
+        align_y: .center,
+        pad_start: (inset && !has_icon) ? (
+            $AppDensityTokens.control.pad_x + 16dp + $AppTokens.space.sm
+        ) : $AppDensityTokens.control.pad_x,
+        pad_end: $AppDensityTokens.control.pad_x,
+        item_key: item_key,
+        a11y_label: label != "" ? label : null,
+        aria_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        hit: .opaque,
+        ...root,
+    ) as export part entry: Skin<Paint, Typography> {
+        on select => emit self::select()
+        when variant == .Destructive && (.hover || .focused || .focus_visible) && !.pressed && !.disabled {
+            bg: $AppTokens.status.danger_tint
+        }
+        when variant == .Destructive && .pressed && !.disabled {
+            bg: mix_color($AppTokens.status.danger_tint, $AppTokens.status.danger_solid, 0.08)
+        }
+        if let glyph = icon {
+            Icon(
+                glyph: glyph,
+                size: 16dp,
+                color: variant == .Destructive ? $AppTokens.status.danger_ink : $AppTokens.text.secondary,
+                a11y: .decorative,
+                hit: .none,
+            ) as export part icon: Skin<Paint> @visual_from(&entry, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
+        row(w: 1fr, gap: $AppTokens.space.sm, align_y: .center, hit: .none) {
+            if label != "" {
+                text(
+                    label,
+                    w: 1fr,
+                    truncate: true,
+                    color: variant == .Destructive ? $AppTokens.status.danger_ink : $AppTokens.text.primary,
+                    selectable: false,
+                ) as export part label: Skin<Paint, Typography> @visual_from(&entry, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
+            }
+            slot
+        }
+        slot shortcut {
+            if let chord = shortcut {
+                Kbd(
+                    chord: chord,
+                    color: disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                    a11y: .decorative,
+                ) as export part shortcut = label
+            }
+        }
+    }
+}
+
+component CompoundMenuCheckboxBody(
+    label: String = "",
+    shortcut: String? = null,
+    disabled: Bool = false,
+) {
+    row(w: 1fr, gap: $AppTokens.space.sm, align_y: .center, hit: .none) {
+        if label != "" {
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                color: disabled ? $AppTokens.text.disabled : $AppTokens.text.primary,
+                selectable: false,
+            ) as export part label: Skin<Paint, Typography>
+        }
+        slot
+    }
+    slot shortcut {
+        if let chord = shortcut {
+            Kbd(
+                chord: chord,
+                color: disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                a11y: .decorative,
+            ) as export part shortcut = label
+        }
+    }
+}
+
+component CompoundMenuRadioGroup<K>(
+    group: String = "",
+    value: K? = null,
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(
+        w: 100%,
+        h: .fit,
+        gap: 0dp,
+        role: .group,
+        item_key: value,
+        a11y_label: label != "" ? label : null,
+        ...root,
+    ) as export part menu_radio_group: Skin<Paint> {
+        provide menu_radio_group: group
+        provide menu_radio_host_owned: value != null
+        slot
+    }
+}
+
+component CompoundMenuRadioItem<K>(
+    label: String = "",
+    value: K? = null,
+    default_checked: Bool = false,
+    inout checked: Bool,
+    item_key: K? = null,
+    group: String? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::MenuItemRadio {
+    event change(Bool)
+    event select()
+    consume menu_radio_group as inherited_group
+    consume menu_radio_host_owned as inherited_host_owned
+    row &entry(
+        skin: CompoundMenuEntrySkin(coarse: $env.pointer_coarse, validates: false),
+        align_y: .center,
+        value <=>? checked,
+        default_value: default_checked,
+        item_key: value ?? item_key,
+        a11y_label: label != "" ? label : null,
+        aria_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        group: group ?? inherited_group,
+        host_owned_group: inherited_host_owned,
+        hit: .opaque,
+        ...root,
+    ) as export part entry: Skin<Paint, Typography> {
+        on change(value: next) => {
+            emit self::change(next == true)
+            if inherited_host_owned && next == true {
+                emit self::select()
+            }
+        }
+        on click => {
+            if !inherited_host_owned {
+                emit self::select()
+            }
+        }
+        frame(w: 16dp, h: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
+            as export part indicator: Skin<Paint>
+            @visual_from(&entry, .checked) {
+            when .checked { opacity: 1.0 }
+            frame(
+                w: 8dp,
+                h: 8dp,
+                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                anchor: .center,
+                bg: $AppTokens.accent.selection_mark,
+                a11y: .decorative,
+            ) @visual_from(&entry, .disabled) {
+                when .disabled { bg: $AppTokens.text.disabled }
+            }
+        }
+        CompoundMenuCheckboxBody(label: label, shortcut: shortcut, disabled: disabled) {
+            export part { label = label, shortcut = shortcut }
+            fill => slot
+            fill shortcut => slot shortcut
+        }
+    }
+}
+
+component CompoundMenuSeparator(...root: Props<Layout, Paint, A11y>) {
+    frame(
+        w: 100%,
+        h: 1px,
+        margin_y: $AppTokens.space.xs,
+        bg: $AppTokens.border.subtle,
+        role: .separator,
+        ...root,
+    ) as export part separator: Skin<Paint>
+}
+
+component CompoundMenuShortcut(
+    label: String = "",
+    chord: String? = null,
+    binding: ShortcutBinding? = null,
+    platform: ShortcutPlatform? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    Kbd(
+        label: label,
+        chord: chord,
+        binding: binding,
+        platform: platform,
+        a11y: .decorative,
+        ...root,
+    ) as export part shortcut = label
+}
+
+skin CompoundMenuSubTriggerSkin(coarse: Bool) {
+    ...CompoundMenuEntrySkin(coarse: coarse, validates: false)
+    when .open && !.pressed && !.disabled {
+        bg: mix_color($AppTokens.surface.elevated, $AppTokens.accent.primary, 0.08)
+        when !.focus_visible { border_color: $AppTokens.border.strong }
+        when .high_contrast {
+            bg: $AppTokens.accent.selection_subtle
+            when !.focus_visible { border_color: $AppTokens.accent.selection }
+        }
+    }
+}
+
+skin DropdownMenuTriggerSkin(variant: ButtonVariant = .Outline) {
+    ...ButtonSkin(variant: variant)
+    when .open && !.pressed && !.disabled {
+        when variant == .Solid {
+            bg: $AppTokens.accent.active
+            border_color: $AppTokens.accent.active
+            when .high_contrast { border_color: $AppTokens.border.focus }
+        }
+        when variant == .Destructive || variant == .DestructiveSolid {
+            bg: $AppTokens.status.danger_solid_selected
+            border_color: $AppTokens.status.danger_solid_selected
+            when .high_contrast { border_color: $AppTokens.border.focus }
+        }
+        when variant == .Outline || variant == .Secondary || variant == .Ghost {
+            bg: $AppTokens.accent.subtle
+            when .high_contrast { border_color: $AppTokens.border.strong }
+        }
+    }
+}
+
+component CompoundMenuSubTrigger(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    inset: Bool = false,
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let has_icon = icon != null
+    row &trigger(
+        w: 100%,
+        skin: CompoundMenuSubTriggerSkin(coarse: $env.pointer_coarse),
+        display: attached ? .contents : .auto,
+        align_y: .center,
+        pad_start: attached ? 0dp : (
+            (inset && !has_icon) ? ($AppDensityTokens.control.pad_x + 16dp + $AppTokens.space.sm) : $AppDensityTokens.control.pad_x
+        ),
+        pad_end: attached ? 0dp : $AppDensityTokens.control.pad_x,
+        a11y_label: attached ? null : (label != "" ? label : null),
+        disabled: disabled,
+        hit: attached ? .passthrough : .opaque,
+        ...root,
+    ) as export part menu_sub_trigger: Skin<Paint, Typography> {
+        if !attached && icon != null {
+            if let glyph = icon {
+                Icon(
+                    glyph: glyph,
+                    size: 16dp,
+                    color: $AppTokens.text.secondary,
+                    a11y: .decorative,
+                    hit: .none,
+                ) as export part icon: Skin<Paint> @visual_from(&trigger, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
+            }
+        }
+        row(
+            w: 1fr,
+            gap: $AppTokens.space.sm,
+            align_y: .center,
+            display: attached ? .contents : .auto,
+            hit: attached ? .passthrough : .none,
+        ) {
+            if !attached && label != "" {
+                text(
+                    label,
+                    w: 1fr,
+                    truncate: true,
+                    color: $AppTokens.text.primary,
+                    selectable: false,
+                    hit: .none,
+                ) as export part label: Skin<Paint, Typography> @visual_from(&trigger, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
+            }
+            slot
+        }
+        if !attached {
+            icon(
+                $Icons.chevron_right,
+                size: 16dp,
+                color: $AppTokens.text.muted,
+                mirror_rtl: true,
+                a11y: .decorative,
+                hit: .none,
+            ) @visual_from(&trigger, .open, .disabled) {
+                when .open && !.disabled { color: $AppTokens.accent.selection_mark }
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
+    }
+}
+
+export component DropdownMenuRoot(
+    default_open: Bool = false,
+    inout open: Bool,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Start,
+    placement_gap: Int? = null,
+    placement_margin: Int = 4,
+    menu_group: String? = null,
+    close_on_select: Bool? = null,
+    show_arrow: Bool = false,
+    safe_corridor: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event select()
+    event dismiss()
+    col &menu(
+        key: "dropdown_menu",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: placement_gap != null ? 1dp * (placement_gap ?? 0) : (
+            show_arrow ? null : 4dp
+        ),
+        placement_margin: 1dp * placement_margin,
+        menu_group: menu_group,
+        close_on_select: close_on_select,
+        safe_corridor: safe_corridor,
+    ) as export part root: Skin<Paint> {
+        provide menu_open_state: &menu.open
+        provide menu_show_arrow: show_arrow
+        provide menu_safe_corridor: safe_corridor ?? true
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select => emit self::select()
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+/// Emits `open()` when `attached` is `false`; when `attached: true`, handle `on activate` on the wrapped control.
+export component DropdownMenuTrigger(
+    label: String = t("fret-ui-app-menu-open"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    show_chevron: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open()
+    consume menu_open_state as is_open
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row &trigger(
+        key: "dropdown_menu_trigger",
+        skin: [
+            attached ? null : DropdownMenuTriggerSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached && !is_open {
+                emit self::open()
+            }
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+                if show_chevron && size != .Icon {
+                    Icon(
+                        glyph: $Icons.chevron_down,
+                        size: 16dp,
+                        color: variant == .Solid ? $AppTokens.text.on_accent : (
+                            variant == .Destructive || variant == .DestructiveSolid
+                        ) ? $AppTokens.status.danger_on_solid : $AppTokens.text.muted,
+                        a11y: .decorative,
+                        hit: .none,
+                    ) @visual_from(&trigger, .disabled) {
+                        when .disabled && (
+                            variant == .Outline || variant == .Secondary || variant == .Ghost
+                        ) { color: $AppTokens.text.disabled }
+                        when .disabled && .high_contrast { color: $AppTokens.text.primary }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DropdownMenuContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    CompoundMenuContent(show_arrow: show_arrow, label: label, ...root)
+        as export part content = content {
+        export part { arrow = arrow }
+        on dismiss => emit self::dismiss()
+        fill => slot
+        fill arrow => slot arrow
+    }
+}
+
+export component DropdownMenuGroup(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuGroup(label: label, ...root) as export part menu_group = menu_group {
+        fill => slot
+    }
+}
+
+export component DropdownMenuLabel(
+    label: String = "",
+    inset: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuLabel(label: label, inset: inset, ...root) as export part heading = heading
+}
+
+export component DropdownMenuItem(
+    label: String = "",
+    item_key: RowKey? = null,
+    icon: AssetRef<Icon>? = null,
+    shortcut: String? = null,
+    variant: MenuItemVariant = .Default,
+    inset: Bool = false,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event select()
+    CompoundMenuItem(
+        label: label,
+        item_key: item_key,
+        icon: icon,
+        shortcut: shortcut,
+        variant: variant,
+        inset: inset,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { label, icon, shortcut }
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component DropdownMenuCheckboxItem(
+    label: String = "",
+    default_checked: Bool = false,
+    inout checked: Bool,
+    item_key: RowKey? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::MenuItemCheckbox {
+    event change(Bool)
+    event select()
+    row &entry(
+        skin: CompoundMenuEntrySkin(coarse: $env.pointer_coarse, validates: false),
+        align_y: .center,
+        value <=>? checked,
+        default_value: default_checked,
+        item_key: item_key,
+        a11y_label: label != "" ? label : null,
+        aria_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        hit: .opaque,
+        ...root,
+    ) as export part entry: Skin<Paint, Typography> {
+        on change(value: next) => emit self::change(next == true)
+        on click => emit self::select()
+        icon(
+            $Icons.check,
+            size: 16dp,
+            color: $AppTokens.accent.selection_mark,
+            opacity: 0.0,
+            a11y: .decorative,
+            hit: .none,
+        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
+            when .checked { opacity: 1.0 }
+            when .disabled { color: $AppTokens.text.disabled }
+        }
+        CompoundMenuCheckboxBody(label: label, shortcut: shortcut, disabled: disabled) {
+            export part { label = label, shortcut = shortcut }
+            fill => slot
+            fill shortcut => slot shortcut
+        }
+    }
+}
+
+export component DropdownMenuRadioGroup<K>(
+    group: String = "",
+    value: K? = null,
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuRadioGroup::<K>(group: group, value: value, label: label, ...root)
+        as export part menu_radio_group = menu_radio_group {
+        fill => slot
+    }
+}
+
+export component DropdownMenuRadioItem<K>(
+    label: String = "",
+    value: K? = null,
+    default_checked: Bool = false,
+    inout checked: Bool,
+    item_key: K? = null,
+    group: String? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event change(Bool)
+    event select()
+    CompoundMenuRadioItem::<K>(
+        label: label,
+        value: value,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        group: group,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component DropdownMenuSeparator(...root: Props<Layout, Paint, A11y>) {
+    CompoundMenuSeparator(...root) as export part separator = separator
+}
+
+export component DropdownMenuShortcut(
+    label: String = "",
+    chord: String? = null,
+    binding: ShortcutBinding? = null,
+    platform: ShortcutPlatform? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    CompoundMenuShortcut(label: label, chord: chord, binding: binding, platform: platform, ...root)
+        as export part shortcut = shortcut
+}
+
+export component DropdownMenuSub(
+    default_open: Bool = false,
+    inout open: Bool,
+    disabled: Bool = false,
+    safe_corridor: Bool? = null,
+    show_arrow: Bool? = null,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event select()
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    consume menu_safe_corridor as inherited_corridor
+    let resolved_corridor = safe_corridor ?? inherited_corridor
+    col(
+        w: 100%,
+        h: .fit,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        safe_corridor: resolved_corridor,
+    ) as export part entry: Skin<Paint, Typography> {
+        provide menu_show_arrow: show_arrow ?? inherited_show_arrow
+        provide menu_safe_corridor: resolved_corridor
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select => emit self::select()
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+export component DropdownMenuSubTrigger(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    inset: Bool = false,
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    CompoundMenuSubTrigger(
+        label: label,
+        icon: icon,
+        inset: inset,
+        disabled: disabled,
+        attached: attached,
+        ...root,
+    ) as export part menu_sub_trigger = menu_sub_trigger {
+        export part { icon, label }
+        fill => slot
+    }
+}
+
+export component DropdownMenuSubContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    CompoundMenuContent(show_arrow: show_arrow, label: label, ...root)
+        as export part content = content {
+        export part { arrow = arrow }
+        on dismiss => emit self::dismiss()
+        fill => slot
+        fill arrow => slot arrow
+    }
+}
+
+export component DropdownMenuArrow() {
+    PopupArrow() as export part arrow = arrow
+}
+
+export component ContextMenuRoot(
+    default_open: Bool = false,
+    inout open: Bool,
+    placement_point: (Number, Number)? = null,
+    menu_group: String? = null,
+    close_on_select: Bool? = null,
+    show_arrow: Bool = false,
+    safe_corridor: Bool? = null,
+    label: String = t("fret-ui-app-context-menu"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::ContextMenu {
+    event open_change(Bool)
+    event select()
+    event dismiss()
+    col &context_menu(
+        key: "context_menu",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        placement_point: placement_point,
+        menu_group: menu_group,
+        close_on_select: close_on_select,
+        safe_corridor: safe_corridor,
+        a11y_label: label,
+    ) as export part root: Skin<Paint> {
+        provide menu_open_state: &context_menu.open
+        provide menu_show_arrow: show_arrow
+        provide menu_safe_corridor: safe_corridor ?? true
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select => emit self::select()
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+export component ContextMenuTrigger(
+    label: String = t("fret-ui-app-context-menu"),
+    attached: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    row(
+        key: "context_menu_trigger",
+        skin: ValidatedAppControl(coarse: $env.pointer_coarse),
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        disabled: disabled,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+export component ContextMenuContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    CompoundMenuContent(show_arrow: show_arrow, label: label, ...root)
+        as export part content = content {
+        export part { arrow = arrow }
+        on dismiss => emit self::dismiss()
+        fill => slot
+        fill arrow => slot arrow
+    }
+}
+
+export component ContextMenuGroup(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuGroup(label: label, ...root) as export part menu_group = menu_group {
+        fill => slot
+    }
+}
+
+export component ContextMenuLabel(
+    label: String = "",
+    inset: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuLabel(label: label, inset: inset, ...root) as export part heading = heading
+}
+
+export component ContextMenuItem(
+    label: String = "",
+    item_key: RowKey? = null,
+    icon: AssetRef<Icon>? = null,
+    shortcut: String? = null,
+    variant: MenuItemVariant = .Default,
+    inset: Bool = false,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event select()
+    CompoundMenuItem(
+        label: label,
+        item_key: item_key,
+        icon: icon,
+        shortcut: shortcut,
+        variant: variant,
+        inset: inset,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { label, icon, shortcut }
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component ContextMenuCheckboxItem(
+    label: String = "",
+    default_checked: Bool = false,
+    inout checked: Bool,
+    item_key: RowKey? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::MenuItemCheckbox {
+    event change(Bool)
+    event select()
+    row &entry(
+        skin: CompoundMenuEntrySkin(coarse: $env.pointer_coarse, validates: false),
+        align_y: .center,
+        value <=>? checked,
+        default_value: default_checked,
+        item_key: item_key,
+        a11y_label: label != "" ? label : null,
+        aria_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        hit: .opaque,
+        ...root,
+    ) as export part entry: Skin<Paint, Typography> {
+        on change(value: next) => emit self::change(next == true)
+        on click => emit self::select()
+        icon(
+            $Icons.check,
+            size: 16dp,
+            color: $AppTokens.accent.selection_mark,
+            opacity: 0.0,
+            a11y: .decorative,
+            hit: .none,
+        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
+            when .checked { opacity: 1.0 }
+            when .disabled { color: $AppTokens.text.disabled }
+        }
+        CompoundMenuCheckboxBody(label: label, shortcut: shortcut, disabled: disabled) {
+            export part { label = label, shortcut = shortcut }
+            fill => slot
+            fill shortcut => slot shortcut
+        }
+    }
+}
+
+export component ContextMenuRadioGroup<K>(
+    group: String = "",
+    value: K? = null,
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuRadioGroup::<K>(group: group, value: value, label: label, ...root)
+        as export part menu_radio_group = menu_radio_group {
+        fill => slot
+    }
+}
+
+export component ContextMenuRadioItem<K>(
+    label: String = "",
+    value: K? = null,
+    default_checked: Bool = false,
+    inout checked: Bool,
+    item_key: K? = null,
+    group: String? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event change(Bool)
+    event select()
+    CompoundMenuRadioItem::<K>(
+        label: label,
+        value: value,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        group: group,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component ContextMenuSeparator(...root: Props<Layout, Paint, A11y>) {
+    CompoundMenuSeparator(...root) as export part separator = separator
+}
+
+export component ContextMenuShortcut(
+    label: String = "",
+    chord: String? = null,
+    binding: ShortcutBinding? = null,
+    platform: ShortcutPlatform? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    CompoundMenuShortcut(label: label, chord: chord, binding: binding, platform: platform, ...root)
+        as export part shortcut = shortcut
+}
+
+export component ContextMenuSub(
+    default_open: Bool = false,
+    inout open: Bool,
+    disabled: Bool = false,
+    safe_corridor: Bool? = null,
+    show_arrow: Bool? = null,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event select()
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    consume menu_safe_corridor as inherited_corridor
+    let resolved_corridor = safe_corridor ?? inherited_corridor
+    col(
+        w: 100%,
+        h: .fit,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        safe_corridor: resolved_corridor,
+    ) as export part entry: Skin<Paint, Typography> {
+        provide menu_show_arrow: show_arrow ?? inherited_show_arrow
+        provide menu_safe_corridor: resolved_corridor
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select => emit self::select()
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+export component ContextMenuSubTrigger(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    inset: Bool = false,
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    CompoundMenuSubTrigger(
+        label: label,
+        icon: icon,
+        inset: inset,
+        disabled: disabled,
+        attached: attached,
+        ...root,
+    ) as export part menu_sub_trigger = menu_sub_trigger {
+        export part { icon, label }
+        fill => slot
+    }
+}
+
+export component ContextMenuSubContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    CompoundMenuContent(show_arrow: show_arrow, label: label, ...root)
+        as export part content = content {
+        export part { arrow = arrow }
+        on dismiss => emit self::dismiss()
+        fill => slot
+        fill arrow => slot arrow
     }
 }

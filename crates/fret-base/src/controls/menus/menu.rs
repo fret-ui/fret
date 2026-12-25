@@ -11,6 +11,13 @@ use crate::{
     runtime::LifecycleRetire,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime) struct WrappedMenuCredential {
+    pub(in crate::runtime) menu: ControlId,
+    pub(in crate::runtime) wrapper: OccupantId,
+    pub(in crate::runtime) binding_version: u64,
+}
+
 #[derive(Debug)]
 pub(super) struct MenuOpening {
     pub(super) surface: NodeId,
@@ -139,40 +146,234 @@ impl BaseRuntime {
         node: NodeId,
     ) -> Option<ControlId> {
         std::iter::successors(Some(node), |&node| tree.parent(node))
-            .filter_map(|node| self.part_owner(node))
-            .find(|owner| {
-                owner.part == TRIGGER && self.controls[owner.control].spec.kind == ControlKind::Menu
+            .filter_map(|node| self.part_owner(node).map(|owner| (node, owner)))
+            .find(|&(node, owner)| {
+                let kind = self.controls[owner.control].spec.kind;
+                matches!(kind, ControlKind::Menu | ControlKind::ContextMenu)
+                    && is_menu_trigger_part(kind, owner.part)
+                    && self
+                        .owned_menu_trigger_part(tree, owner.control)
+                        .is_some_and(|(_, trigger)| trigger == node)
             })
-            .map(|owner| owner.control)
+            .map(|(_, owner)| owner.control)
     }
 
-    fn resolve_menu_trigger(&self, tree: &UiTree, control: &ControlState) -> Option<OccupantId> {
-        let wrapper = control.part(TRIGGER)?;
+    pub(super) fn is_hold_button_node(&self, node: NodeId) -> bool {
+        self.control(node)
+            .or_else(|| self.part_owner(node).map(|owner| owner.control))
+            .is_some_and(|id| self.controls[id].spec.kind == ControlKind::HoldButton)
+    }
+
+    fn is_top_level_menu_part(
+        &self,
+        tree: &UiTree,
+        id: ControlId,
+        scope: NodeId,
+        node: NodeId,
+        exclude_content: Option<NodeId>,
+        exclude_items: bool,
+    ) -> bool {
+        if tree.kind(node).is_none() || node == scope || self.control(node).is_some() {
+            return false;
+        }
+        let mut cursor = tree.parent(node);
+        while let Some(ancestor) = cursor {
+            if ancestor == scope {
+                return true;
+            }
+            if tree.layers().is_layer_root(ancestor)
+                || self.control(ancestor).is_some()
+                || exclude_content == Some(ancestor)
+                || (exclude_items
+                    && self.part_owner(ancestor).is_some_and(|owner| {
+                        owner.control == id && matches!(owner.part, ITEM | ENTRY)
+                    }))
+            {
+                return false;
+            }
+            cursor = tree.parent(ancestor);
+        }
+        false
+    }
+
+    pub(in crate::runtime) fn owned_menu_trigger_part(
+        &self,
+        tree: &UiTree,
+        id: ControlId,
+    ) -> Option<(PartId, NodeId)> {
+        let control = self.controls.get(id)?;
+        let kind = control.spec.kind;
+        if !matches!(kind, ControlKind::Menu | ControlKind::ContextMenu) {
+            return None;
+        }
+        let content = control.part(CONTENT);
+        let find_part = |part: PartId| {
+            control
+                .parts
+                .iter()
+                .find(|binding| {
+                    binding.owner.part == part
+                        && self.is_top_level_menu_part(
+                            tree,
+                            id,
+                            control.root,
+                            binding.node,
+                            content,
+                            false,
+                        )
+                })
+                .map(|binding| (part, binding.node))
+        };
+        if kind == ControlKind::Menu {
+            find_part(MENU_SUB_TRIGGER).or_else(|| find_part(TRIGGER))
+        } else {
+            find_part(TRIGGER)
+        }
+    }
+
+    pub(super) fn owns_menu_item_part(&self, tree: &UiTree, id: ControlId, node: NodeId) -> bool {
+        let Some(scope) = self.menu_item_scope(id) else {
+            return false;
+        };
+        self.part_owner(node)
+            .is_some_and(|owner| owner.control == id && matches!(owner.part, ITEM | ENTRY))
+            && self.is_top_level_menu_part(tree, id, scope, node, None, true)
+    }
+
+    pub(super) fn owns_radial_item_part(&self, tree: &UiTree, id: ControlId, node: NodeId) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        control.spec.kind == ControlKind::RadialMenu
+            && self
+                .part_owner(node)
+                .is_some_and(|owner| owner.control == id && owner.part == ITEM)
+            && self.is_top_level_menu_part(tree, id, control.root, node, None, true)
+    }
+
+    fn resolve_menu_trigger(&self, tree: &UiTree, id: ControlId) -> Option<OccupantId> {
+        let control = self.controls.get(id)?;
+        let (_, wrapper) = self.owned_menu_trigger_part(tree, id)?;
+        let transparent = is_display_contents(tree, wrapper);
         if control.spec.kind == ControlKind::Menu {
-            let mut pending: SmallVec<[NodeId; 8]> =
-                tree.children(wrapper).iter().rev().copied().collect();
-            while let Some(node) = pending.pop() {
+            let wrapped = find_in_subtree(tree, wrapper, |node| {
                 if tree.layers().is_layer_root(node) || !tree.is_available(node) {
-                    continue;
+                    return SubtreeVisit::SkipChildren;
                 }
-                if let Some(id) = self.control(node) {
-                    let child = &self.controls[id];
-                    if child.spec.kind == ControlKind::Button {
-                        return tree.occupant_id(child.part(TRIGGER).unwrap_or(node));
+                if let Some(child_id) = self.control(node) {
+                    let child = &self.controls[child_id];
+                    if matches!(
+                        child.spec.kind,
+                        ControlKind::Button | ControlKind::HoldButton
+                    ) {
+                        let target = child.part(TRIGGER).unwrap_or(node);
+                        let valid_target = tree.is_available(target)
+                            && !tree.pseudo_state(target).contains(P::EXITING)
+                            && is_laid_out_node(tree, target)
+                            && crate::runtime::within(tree, target, wrapper)
+                            && !std::iter::successors(Some(target), |&current| {
+                                (current != wrapper).then(|| tree.parent(current)).flatten()
+                            })
+                            .any(|current| tree.layers().is_layer_root(current));
+                        if valid_target && let Some(occupant) = tree.occupant_id(target) {
+                            return SubtreeVisit::Found(occupant);
+                        }
                     }
-                    continue;
+                    return SubtreeVisit::SkipChildren;
                 }
                 if tree
                     .authored_semantics(node)
                     .is_some_and(|semantics| semantics.role == R::Button)
+                    && is_laid_out_node(tree, node)
+                    && !tree.pseudo_state(node).contains(P::EXITING)
                     && let Some(trigger) = tree.occupant_id(node)
                 {
-                    return Some(trigger);
+                    return SubtreeVisit::Found(trigger);
                 }
-                pending.extend(tree.children(node).iter().rev().copied());
+                if transparent
+                    && is_laid_out_node(tree, node)
+                    && !tree.pseudo_state(node).contains(P::EXITING)
+                    && tree.style(node).is_some_and(|style| {
+                        style.focus_mode != FocusMode::None || style.tab_index.is_some()
+                    })
+                    && tree.eligibility(node).is_focus_eligible()
+                    && let Some(trigger) = tree.occupant_id(node)
+                {
+                    return SubtreeVisit::Found(trigger);
+                }
+                SubtreeVisit::Descend
+            });
+            if wrapped.is_some() {
+                return wrapped;
             }
+            if transparent {
+                return None;
+            }
+        } else if control.spec.kind == ControlKind::ContextMenu && transparent {
+            return find_in_subtree(tree, wrapper, |node| {
+                if tree.layers().is_layer_root(node) || !tree.is_available(node) {
+                    return SubtreeVisit::SkipChildren;
+                }
+                if is_laid_out_node(tree, node)
+                    && let Some(occupant) = tree.occupant_id(node)
+                {
+                    return SubtreeVisit::Found(occupant);
+                }
+                SubtreeVisit::Descend
+            });
         }
         tree.occupant_id(wrapper)
+    }
+
+    pub(super) fn resolve_menu_layout_anchor(
+        &self,
+        tree: &UiTree,
+        wrapper: NodeId,
+        trigger: Option<NodeId>,
+        retained: Option<OccupantId>,
+    ) -> NodeId {
+        if !is_display_contents(tree, wrapper) {
+            return trigger.unwrap_or(wrapper);
+        }
+        if let Some(node) = trigger
+            && node != wrapper
+            && is_laid_out_node(tree, node)
+        {
+            return node;
+        }
+        if let Some(live) = find_in_subtree(tree, wrapper, |node| {
+            if tree.layers().is_layer_root(node) || !tree.is_available(node) {
+                return SubtreeVisit::SkipChildren;
+            }
+            if is_laid_out_node(tree, node) {
+                return SubtreeVisit::Found(node);
+            }
+            SubtreeVisit::Descend
+        }) {
+            return live;
+        }
+        if let Some(prev) = retained
+            && prev.is_live_in(tree)
+            && prev.node != wrapper
+            && crate::runtime::within(tree, prev.node, wrapper)
+            && !is_display_contents(tree, prev.node)
+            && !std::iter::successors(Some(prev.node), |&node| {
+                (node != wrapper).then(|| tree.parent(node)).flatten()
+            })
+            .any(|node| tree.layers().is_layer_root(node))
+        {
+            return prev.node;
+        }
+        find_in_subtree(tree, wrapper, |node| {
+            if tree.layers().is_layer_root(node) {
+                return SubtreeVisit::SkipChildren;
+            }
+            if !is_display_contents(tree, node) {
+                return SubtreeVisit::Found(node);
+            }
+            SubtreeVisit::Descend
+        })
+        .unwrap_or(wrapper)
     }
 
     pub(in crate::runtime) fn menu_trigger(&self, id: ControlId) -> Option<NodeId> {
@@ -180,12 +381,50 @@ impl BaseRuntime {
         let Behavior::Menus(menu) = &control.behavior else {
             return None;
         };
-        menu.trigger
-            .map(|target| target.node)
-            .or_else(|| control.part(TRIGGER))
+        if menu.trigger_wrapper.is_some() {
+            menu.trigger.map(|target| target.node)
+        } else {
+            menu.trigger
+                .map(|target| target.node)
+                .or_else(|| menu_trigger_part(control).map(|(_, node)| node))
+        }
     }
 
-    pub(in crate::runtime) fn wrapped_menu_trigger_owner(
+    pub(in crate::runtime) fn wrapped_menu_credential(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<WrappedMenuCredential> {
+        let id = self.wrapped_menu_trigger_control(tree, node)?;
+        let control = &self.controls[id];
+        if control.spec.kind != ControlKind::Menu {
+            return None;
+        }
+        let Behavior::Menus(menu) = &control.behavior else {
+            return None;
+        };
+        let wrapper = menu
+            .trigger_wrapper
+            .filter(|wrapper| wrapper.is_live_in(tree))
+            .or_else(|| {
+                self.owned_menu_trigger_part(tree, id)
+                    .and_then(|(_, wrapper)| tree.occupant_id(wrapper))
+            })?;
+        Some(WrappedMenuCredential {
+            menu: id,
+            wrapper,
+            binding_version: menu.trigger_binding_version,
+        })
+    }
+
+    pub(super) fn menu_trigger_binding_version(&self, id: ControlId) -> Option<u64> {
+        let Behavior::Menus(menu) = &self.controls.get(id)?.behavior else {
+            return None;
+        };
+        Some(menu.trigger_binding_version)
+    }
+
+    pub(super) fn wrapped_menu_trigger_control(
         &self,
         tree: &UiTree,
         node: NodeId,
@@ -199,15 +438,125 @@ impl BaseRuntime {
             .map(|_| id)
     }
 
+    pub(in crate::runtime) fn wrapped_menu_trigger_owner(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<ControlId> {
+        let id = self.wrapped_menu_trigger_control(tree, node)?;
+        (self.controls[id].spec.kind == ControlKind::Menu && !self.is_hold_button_node(node))
+            .then_some(id)
+    }
+
+    pub(super) fn menu_target(&self, tree: &UiTree, node: NodeId) -> Option<(ControlId, NodeId)> {
+        for current in std::iter::successors(Some(node), |&node| tree.parent(node)) {
+            if let Some(menu) = self
+                .wrapped_menu_trigger_control(tree, current)
+                .filter(|&id| self.controls[id].spec.kind == ControlKind::Menu)
+            {
+                return Some((menu, current));
+            }
+            if let Some(id) = self
+                .control(current)
+                .or_else(|| self.part_owner(current).map(|owner| owner.control))
+            {
+                if matches!(self.controls[id].behavior, Behavior::Menus(_)) {
+                    return Some((id, current));
+                }
+                let trigger = self.controls[id]
+                    .part(TRIGGER)
+                    .unwrap_or(self.controls[id].root);
+                if trigger != current
+                    && self
+                        .wrapped_menu_trigger_control(tree, trigger)
+                        .is_some_and(|menu| self.controls[menu].spec.kind == ControlKind::Menu)
+                {
+                    continue;
+                }
+                return Some((id, current));
+            }
+        }
+        None
+    }
+
     pub(super) fn menu_trigger_owner(&self, tree: &UiTree, node: NodeId) -> Option<ControlId> {
-        self.wrapped_menu_trigger_owner(tree, node).or_else(|| {
+        self.wrapped_menu_trigger_control(tree, node).or_else(|| {
             let owner = self.part_owner(node)?;
-            (owner.part == TRIGGER && self.menu_trigger(owner.control) == Some(node))
-                .then_some(owner.control)
+            (self
+                .owned_menu_trigger_part(tree, owner.control)
+                .is_some_and(|(_, trigger)| trigger == node)
+                && self.menu_trigger(owner.control) == Some(node))
+            .then_some(owner.control)
         })
     }
 
+    pub(in crate::runtime) fn cancel_menu_trigger_credentials(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        target: NodeId,
+    ) {
+        tree.cancel_control_space_press(target);
+        self.cancel_space_press_on_node(tree, target);
+        self.menus.menu_bar_presses.retain(|_, press| {
+            if press.menu == id || press.trigger == target {
+                press.lease.release(tree);
+                false
+            } else {
+                true
+            }
+        });
+        self.cancel_hold_on_node(tree, target);
+    }
+
+    pub(in crate::runtime) fn bump_menu_trigger_binding(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        wrapper: NodeId,
+    ) {
+        if let Some(control) = self.controls.get_mut(id)
+            && let Behavior::Menus(menu) = &mut control.behavior
+        {
+            menu.trigger_binding_version = menu.trigger_binding_version.wrapping_add(1);
+        }
+        self.cancel_menu_trigger_credentials(tree, id, wrapper);
+        if let Some(target) = self.menu_trigger(id)
+            && target != wrapper
+        {
+            self.cancel_menu_trigger_credentials(tree, id, target);
+        }
+    }
+
+    fn revoke_retired_menu_node(&mut self, tree: &mut UiTree, old: OccupantId) {
+        if !old.is_live_in(tree) {
+            return;
+        }
+        if let Some(owner) = self
+            .control(old.node)
+            .or_else(|| self.part_owner(old.node).map(|owner| owner.control))
+            .filter(|&owner| {
+                !matches!(self.controls[owner].behavior, Behavior::Menus(_))
+                    || self.controls[owner].root == old.node
+            })
+        {
+            self.project_synced_control(tree, owner);
+        } else if let Some(projector) = &self.projector {
+            projector.clear(tree, old.node);
+            tree.set_control_suppress_default_click(old.node, false);
+            self.project_decorator_anchor(tree, old.node);
+        } else {
+            tree.set_control_semantics(old.node, None);
+            tree.set_control_suppress_default_click(old.node, false);
+            tree.set_control_activation(old.node, false);
+            tree.set_control_keys(old.node, ControlKeys::empty());
+            tree.set_control_focus_mode(old.node, None);
+            self.project_decorator_anchor(tree, old.node);
+        }
+    }
+
     fn clear_wrapped_menu_trigger(&mut self, tree: &mut UiTree, id: ControlId, old: OccupantId) {
+        self.cancel_menu_trigger_credentials(tree, id, old.node);
         if self.menus.wrapped_menu_triggers.get(&old.node) != Some(&id) {
             return;
         }
@@ -222,11 +571,23 @@ impl BaseRuntime {
             self.project_synced_control(tree, owner);
         } else if let Some(projector) = &self.projector {
             projector.clear(tree, old.node);
+            tree.set_control_suppress_default_click(old.node, false);
+            self.project_decorator_anchor(tree, old.node);
+        } else {
+            tree.set_control_semantics(old.node, None);
+            tree.set_control_suppress_default_click(old.node, false);
+            tree.set_control_activation(old.node, false);
+            tree.set_control_keys(old.node, ControlKeys::empty());
+            tree.set_control_focus_mode(old.node, None);
             self.project_decorator_anchor(tree, old.node);
         }
     }
 
-    pub(super) fn enclosing_menu(&self, tree: &UiTree, node: NodeId) -> Option<ControlId> {
+    pub(in crate::runtime) fn enclosing_menu(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<ControlId> {
         std::iter::successors(tree.parent(node), |&node| tree.parent(node)).find_map(|node| {
             let id = self.control(node)?;
             matches!(
@@ -237,26 +598,87 @@ impl BaseRuntime {
         })
     }
 
-    pub(super) fn menu_items(&self, id: ControlId) -> SmallVec<[NodeId; 12]> {
-        self.controls[id]
-            .parts
-            .iter()
-            .filter(|part| matches!(part.owner.part, ITEM | ENTRY))
-            .filter_map(|part| {
-                let node = part.node;
-                let Some(child) = self.control(node) else {
-                    return Some(node);
-                };
-                if matches!(
-                    self.controls[child].spec.kind,
-                    ControlKind::Menu | ControlKind::ContextMenu
-                ) {
-                    self.menu_trigger(child)
-                } else {
-                    Some(node)
+    fn menu_item_scope(&self, id: ControlId) -> Option<NodeId> {
+        let control = self.controls.get(id)?;
+        match control.spec.kind {
+            ControlKind::Menu | ControlKind::ContextMenu => control.part(CONTENT),
+            ControlKind::MenuBar => Some(control.root),
+            _ => None,
+        }
+    }
+
+    pub(super) fn menu_items(&self, tree: &UiTree, id: ControlId) -> SmallVec<[NodeId; 12]> {
+        let mut items = SmallVec::new();
+        let Some(scope) = self.menu_item_scope(id) else {
+            return items;
+        };
+        visit_subtree(tree, scope, |node| {
+            if tree.layers().is_layer_root(node) {
+                return false;
+            }
+            if let Some(child) = self.control(node) {
+                match self.controls[child].spec.kind {
+                    ControlKind::MenuItem
+                    | ControlKind::MenuItemCheckbox
+                    | ControlKind::MenuItemRadio => items.push(node),
+                    ControlKind::Menu | ControlKind::ContextMenu => {
+                        if let Some(trigger) = self.menu_trigger(child) {
+                            items.push(trigger);
+                        }
+                    }
+                    _ => {}
                 }
-            })
-            .collect()
+                return false;
+            }
+            if self
+                .part_owner(node)
+                .is_some_and(|owner| owner.control == id && matches!(owner.part, ITEM | ENTRY))
+            {
+                items.push(node);
+                return false;
+            }
+            true
+        });
+        items
+    }
+
+    pub(super) fn menu_contains_item(&self, tree: &UiTree, id: ControlId, target: NodeId) -> bool {
+        let Some(scope) = self.menu_item_scope(id) else {
+            return false;
+        };
+        find_in_subtree(tree, scope, |node| {
+            if tree.layers().is_layer_root(node) {
+                return SubtreeVisit::SkipChildren;
+            }
+            if let Some(child) = self.control(node) {
+                let matched = match self.controls[child].spec.kind {
+                    ControlKind::MenuItem
+                    | ControlKind::MenuItemCheckbox
+                    | ControlKind::MenuItemRadio => node == target,
+                    ControlKind::Menu | ControlKind::ContextMenu => {
+                        self.menu_trigger(child) == Some(target)
+                    }
+                    _ => false,
+                };
+                return if matched {
+                    SubtreeVisit::Found(())
+                } else {
+                    SubtreeVisit::SkipChildren
+                };
+            }
+            if self
+                .part_owner(node)
+                .is_some_and(|owner| owner.control == id && matches!(owner.part, ITEM | ENTRY))
+            {
+                return if node == target {
+                    SubtreeVisit::Found(())
+                } else {
+                    SubtreeVisit::SkipChildren
+                };
+            }
+            SubtreeVisit::Descend
+        })
+        .is_some()
     }
 
     pub(in crate::runtime) fn sync_menus(&mut self, tree: &mut UiTree, id: ControlId) {
@@ -268,22 +690,20 @@ impl BaseRuntime {
         tree: &mut UiTree,
         published_mount: Option<InstanceId>,
     ) {
-        let menus: SmallVec<[_; 4]> = self
-            .anchored_overlays
-            .iter()
-            .filter_map(|&id| {
-                if published_mount.is_some_and(|instance| !self.control_owned_by(id, instance)) {
-                    return None;
-                }
-                let panel = self.open_menu_content(tree, id)?;
-                let surface = tree.layer_surface(panel)?;
-                let layer = tree
-                    .surface_layers(surface)
-                    .find(|layer| layer.root == panel)?;
-                Some((id, surface, layer))
-            })
-            .collect();
-        for (id, surface, layer) in menus {
+        let mut menus = std::mem::take(&mut self.menus.open_menu_scratch);
+        menus.clear();
+        menus.extend(self.anchored_overlays.iter().filter_map(|&id| {
+            if published_mount.is_some_and(|instance| !self.control_owned_by(id, instance)) {
+                return None;
+            }
+            let panel = self.open_menu_content(tree, id)?;
+            let surface = tree.layer_surface(panel)?;
+            let layer = tree
+                .surface_layers(surface)
+                .find(|layer| layer.root == panel)?;
+            Some((id, surface, layer))
+        }));
+        for &(id, surface, layer) in &menus {
             let control = &self.controls[id];
             let direction = invoker_direction(tree, control.root, layer.anchor);
             if matches!(&control.behavior, Behavior::Menus(menu)
@@ -295,6 +715,8 @@ impl BaseRuntime {
                 self.sync_submenu_hover(tree, id, surface, layer.root);
             }
         }
+        menus.clear();
+        self.menus.open_menu_scratch = menus;
     }
 
     fn sync_menu(&mut self, tree: &mut UiTree, id: ControlId) {
@@ -307,9 +729,11 @@ impl BaseRuntime {
         }
         let root = control.root;
         let content = control.part(CONTENT);
-        let next_trigger = self.resolve_menu_trigger(tree, control);
+        let trigger_wrapper = self.owned_menu_trigger_part(tree, id).map(|(_, node)| node);
+        let next_wrapper = trigger_wrapper.and_then(|node| tree.occupant_id(node));
+        let next_trigger = self.resolve_menu_trigger(tree, id);
         let trigger = next_trigger.map(|target| target.node);
-        let wrapped = trigger.filter(|&node| control.part(TRIGGER) != Some(node));
+        let wrapped = trigger.filter(|&node| trigger_wrapper != Some(node));
         let owner = self.enclosing_menu(tree, root);
         if self.anchored_overlays.contains(&id) && self.detached_menu(tree, id) {
             let close = if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
@@ -346,6 +770,7 @@ impl BaseRuntime {
         let should_open = !menu.detached && !sibling_busy && (menu.closing || accepted_open);
         let previous_parent = menu.parent;
         let previous_trigger = menu.trigger;
+        let previous_wrapper = menu.trigger_wrapper;
         let trigger_changed = menu.kind == ControlKind::Menu
             && menu.open.presented
             && previous_trigger != next_trigger;
@@ -367,13 +792,36 @@ impl BaseRuntime {
             {
                 parent.children.push(id);
             }
+            if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
+                menu.trigger_binding_version = menu.trigger_binding_version.wrapping_add(1);
+            }
+            if let Some(previous) = previous_trigger {
+                self.cancel_menu_trigger_credentials(tree, id, previous.node);
+            }
         }
         if retiring {
             self.reset_menu_descendants(tree, id, accepted_close);
         }
+        if previous_wrapper != next_wrapper {
+            if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
+                menu.trigger_binding_version = menu.trigger_binding_version.wrapping_add(1);
+            }
+            if let Some(previous) = previous_wrapper {
+                self.cancel_menu_trigger_credentials(tree, id, previous.node);
+                if Some(previous) != next_trigger && Some(previous) != previous_trigger {
+                    self.revoke_retired_menu_node(tree, previous);
+                }
+            }
+        }
         if previous_trigger != next_trigger {
+            if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
+                menu.trigger_binding_version = menu.trigger_binding_version.wrapping_add(1);
+            }
             if let Some(previous) = previous_trigger {
                 self.clear_wrapped_menu_trigger(tree, id, previous);
+                if Some(previous) != next_wrapper && previous_wrapper == Some(previous) {
+                    self.revoke_retired_menu_node(tree, previous);
+                }
             }
             if let Some(node) = wrapped {
                 self.menus.wrapped_menu_triggers.insert(node, id);
@@ -384,7 +832,6 @@ impl BaseRuntime {
             return;
         };
         let opening = menu.opening.as_ref();
-        let items = self.menu_items(id);
         let parent = owner.and_then(|owner| self.controls[owner].part(CONTENT));
         let from_bar =
             owner.is_some_and(|owner| self.controls[owner].spec.kind == ControlKind::MenuBar);
@@ -393,11 +840,31 @@ impl BaseRuntime {
             .context_anchor
             .flatten()
             .filter(|&anchor| tree.kind(anchor).is_some());
+        let resolved_trigger_anchor = trigger_wrapper.map(|wrapper| {
+            self.resolve_menu_layout_anchor(tree, wrapper, trigger, menu.retained_anchor)
+        });
+        let next_retained_anchor = resolved_trigger_anchor
+            .filter(|&node| trigger_wrapper != Some(node))
+            .and_then(|node| tree.occupant_id(node));
         let anchor = if menu.kind == ControlKind::Menu {
-            trigger
+            resolved_trigger_anchor.or(trigger)
         } else {
             authored_anchor
-                .or_else(|| opening.map(|entry| entry.target))
+                .or_else(|| {
+                    opening.map(|entry| {
+                        if is_display_contents(tree, entry.target) {
+                            self.resolve_menu_layout_anchor(
+                                tree,
+                                entry.target,
+                                trigger,
+                                menu.retained_anchor,
+                            )
+                        } else {
+                            entry.target
+                        }
+                    })
+                })
+                .or(resolved_trigger_anchor)
                 .or(trigger)
         };
         let context = opening
@@ -437,13 +904,15 @@ impl BaseRuntime {
         );
         let seat = opening_seat.seat();
         let focus = opening.map_or(MenuInitialFocus::FirstEnabled, |entry| entry.focus);
-        let has_dismiss = content.is_some_and(|node| {
+        let has_node_dismiss = |node: NodeId, handler: Option<u64>| {
             tree.authored_handler(node, &EventKind::Dismiss)
                 .map_or_else(
                     || tree.has_node_event(node, &EventKind::Dismiss),
-                    |handler| menu.dismiss_handler == Some(handler),
+                    |authored| handler == Some(authored),
                 )
-        });
+        };
+        let has_dismiss = content.is_some_and(|node| has_node_dismiss(node, menu.dismiss_handler))
+            || has_node_dismiss(root, menu.root_dismiss_handler);
         let dismissible = !control.secret && (control.writable() || has_dismiss);
         let arrow = control.part(ARROW);
         let occlude = parent.map_or(dismissible, |parent| {
@@ -473,7 +942,7 @@ impl BaseRuntime {
                     && press.menu == id
                     && press.panel.is_none()
                     && root == surface
-                    && press.holds_capture(tree))
+                    && press.holds_capture(tree, &self.controls))
                 .then_some(contact)
             })
             .collect();
@@ -483,6 +952,8 @@ impl BaseRuntime {
         };
         menu.parent = owner;
         menu.trigger = next_trigger;
+        menu.trigger_wrapper = next_wrapper;
+        menu.retained_anchor = next_retained_anchor;
         if !accepted_open {
             menu.detached = false;
         } else if sibling_busy {
@@ -516,6 +987,7 @@ impl BaseRuntime {
             }
             self.timed.remove(&id);
         }
+        let mut apply_focus = false;
         if let Some(content) = content {
             let was_open = tree.layer_surface(content).is_some()
                 && !tree.pseudo_state(content).contains(P::EXITING);
@@ -606,13 +1078,16 @@ impl BaseRuntime {
                                         .resolve(placement, direction == LayoutDirection::Rtl);
                                     // Submenu triggers sit inside the parent panel's inset.
                                     let arrow_gap = if parent.is_some() { 12.0 } else { 8.0 };
-                                    if arrow.is_some() && placement.gap == 0.0 {
+                                    if arrow.is_some()
+                                        && placement.gap < arrow_gap
+                                        && menu.anchor_props.gap() != Some(0.0)
+                                    {
                                         placement.gap = arrow_gap;
                                     } else if arrow.is_none()
                                         && layer.arrow.is_some()
                                         && placement.gap == arrow_gap
                                     {
-                                        placement.gap = 0.0;
+                                        placement.gap = menu.anchor_props.gap().unwrap_or(0.0);
                                     }
                                     placement
                                 });
@@ -625,9 +1100,7 @@ impl BaseRuntime {
                     let had_presentation = menu.open.presented;
                     let presented = self.floating.present(tree, request).is_ok();
                     menu.open.set_presented(presented);
-                    if presented && (!was_open || !had_presentation) && occlude {
-                        focus.apply(tree, surface, seat, &items);
-                    }
+                    apply_focus = presented && (!was_open || !had_presentation) && occlude;
                 } else {
                     menu.open.retire();
                 }
@@ -635,6 +1108,10 @@ impl BaseRuntime {
         }
         let presented = menu.open.presented;
         menu.direction = direction;
+        if apply_focus {
+            let items = self.menu_items(tree, id);
+            focus.apply(tree, surface, seat, &items);
+        }
         if presented
             && parent.is_some()
             && let Some(content) = content
@@ -673,68 +1150,104 @@ impl BaseRuntime {
         if let Some(close) = delegated_close {
             self.menus.delegated_menu_closes.push(MenuSwitch(close));
         }
-        if let Some(projector) = &self.projector {
-            let control = &self.controls[id];
-            let Behavior::Menus(menu) = &control.behavior else {
-                return;
+        if self.projector.is_some() {
+            let (is_bar, is_radial, previous_projected) = {
+                let control = &self.controls[id];
+                let Behavior::Menus(menu) = &control.behavior else {
+                    return;
+                };
+                (
+                    menu.kind == ControlKind::MenuBar,
+                    menu.kind == ControlKind::RadialMenu,
+                    menu.projected_items.clone(),
+                )
             };
-            let is_bar = menu.kind == ControlKind::MenuBar;
-            let is_radial = menu.kind == ControlKind::RadialMenu;
-            for part in control
-                .parts
-                .iter()
-                .filter(|part| matches!(part.owner.part, ITEM | ENTRY))
-            {
-                let node = part.node;
-                if let Some(nested) = self.control(node) {
-                    if is_bar {
-                        if let Some(entry) = self.menu_trigger(nested) {
-                            activation(tree, entry, FocusMode::All, BAR_KEYS | Typeahead::KEYS);
-                        } else if matches!(
+            if is_bar {
+                for node in self.menu_items(tree, id) {
+                    if self.menu_trigger_owner(tree, node).is_some() {
+                        activation(tree, node, FocusMode::All, BAR_KEYS | Typeahead::KEYS);
+                    } else if let Some(nested) = self.control(node)
+                        && matches!(
                             self.controls[nested].spec.kind,
                             ControlKind::MenuItem
                                 | ControlKind::MenuItemCheckbox
                                 | ControlKind::MenuItemRadio
-                        ) {
-                            activation(tree, node, FocusMode::All, MENU_KEYS);
-                        }
+                        )
+                    {
+                        activation(tree, node, FocusMode::All, MENU_KEYS);
                     }
-                    continue;
                 }
-                let selected = is_radial
-                    && menu.aims.iter().any(|aim| {
-                        menu.radial_target(tree, control, aim.surface, aim.seat_stamp.seat)
-                            == Some(node)
-                    });
-                let mut projection = Projection {
-                    state: Some(if selected { "highlighted" } else { "idle" }),
-                    ..Default::default()
-                };
-                projection.pseudo.set(P::SELECTED, selected && is_radial);
-                projection.semantics.focus_when_disabled = !is_radial;
-                if !tree.pseudo_state(node).contains(P::DISABLED)
-                    && !tree.semantic_flags(node).contains(F::DISABLED)
-                {
-                    projection.semantics.actions = A::ACTIVATE;
-                }
-                let focus = if is_radial {
-                    FocusMode::None
-                } else if is_bar {
-                    FocusMode::All
-                } else {
-                    FocusMode::Click
-                };
-                activation(
-                    tree,
-                    node,
-                    focus,
-                    if is_bar || from_bar {
-                        BAR_KEYS.union(MENU_KEYS)
+            }
+            let mut next_projected: SmallVec<[OccupantId; 8]> = SmallVec::new();
+            let owned_nodes: SmallVec<[NodeId; 12]> = self.controls[id]
+                .parts
+                .iter()
+                .filter(|part| matches!(part.owner.part, ITEM | ENTRY))
+                .map(|part| part.node)
+                .filter(|&node| {
+                    if is_radial {
+                        self.owns_radial_item_part(tree, id, node)
                     } else {
-                        MENU_KEYS
-                    },
+                        self.owns_menu_item_part(tree, id, node)
+                    }
+                })
+                .collect();
+            if let Some(projector) = &self.projector {
+                let control = &self.controls[id];
+                let Behavior::Menus(menu) = &control.behavior else {
+                    return;
+                };
+                for node in owned_nodes {
+                    if let Some(occupant) = tree.occupant_id(node) {
+                        next_projected.push(occupant);
+                    }
+                    let selected = is_radial
+                        && menu.aims.iter().any(|aim| {
+                            menu.radial_target(tree, control, aim.surface, aim.seat_stamp.seat)
+                                == Some(node)
+                        });
+                    let mut projection = Projection {
+                        state: Some(if selected { "highlighted" } else { "idle" }),
+                        ..Default::default()
+                    };
+                    projection.pseudo.set(P::SELECTED, selected && is_radial);
+                    projection.semantics.focus_when_disabled = !is_radial;
+                    if !tree.pseudo_state(node).contains(P::DISABLED)
+                        && !tree.semantic_flags(node).contains(F::DISABLED)
+                    {
+                        projection.semantics.actions = A::ACTIVATE;
+                    }
+                    let focus = if is_radial {
+                        FocusMode::None
+                    } else if is_bar {
+                        FocusMode::All
+                    } else {
+                        FocusMode::Click
+                    };
+                    activation(
+                        tree,
+                        node,
+                        focus,
+                        if is_bar || from_bar {
+                            BAR_KEYS.union(MENU_KEYS)
+                        } else {
+                            MENU_KEYS
+                        },
+                    );
+                    projector.project(tree, control.spec, node, Some(ITEM), projection);
+                }
+            }
+            if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
+                menu.projected_items = next_projected;
+            }
+            for old in previous_projected {
+                let still_owned = matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Menus(menu) if menu.projected_items.contains(&old)
                 );
-                projector.project(tree, control.spec, node, Some(ITEM), projection);
+                if !still_owned {
+                    self.revoke_retired_menu_node(tree, old);
+                }
             }
         }
     }
@@ -882,6 +1395,8 @@ impl BaseRuntime {
         };
         let parent = menu.parent;
         let trigger = menu.trigger;
+        let trigger_wrapper = menu.trigger_wrapper;
+        let projected_items = menu.projected_items.clone();
         let reset = mode == LifecycleRetire::SessionReset;
         // An exit can outlive its invoking menu's interactive session. Keep tracking
         // its content so a later replacement or unmount can still terminate it.
@@ -897,11 +1412,19 @@ impl BaseRuntime {
         if let Some(trigger) = trigger {
             self.clear_wrapped_menu_trigger(tree, id, trigger);
         }
+        if let Some(wrapper) = trigger_wrapper {
+            self.cancel_menu_trigger_credentials(tree, id, wrapper.node);
+        }
+        for item in projected_items {
+            self.revoke_retired_menu_node(tree, item);
+        }
         self.unlink_menu_child(parent, id);
         let root = self.controls[id].root;
         let Behavior::Menus(menu) = &mut self.controls[id].behavior else {
             return;
         };
+        menu.projected_items.clear();
+        menu.trigger_wrapper = None;
         if let Some(layer) = menu.layer.filter(|&layer| Some(layer) != retained_exit) {
             self.floating.unregister(tree, layer);
         }
@@ -1170,12 +1693,16 @@ impl BaseRuntime {
     ) -> bool {
         let control = &self.controls[id];
         !self.menu_trigger_loading(target)
-            && [Some(control.root), control.part(TRIGGER), Some(target)]
-                .into_iter()
-                .flatten()
-                .all(|node| {
-                    tree.kind(node).is_some() && !tree.semantic_flags(node).contains(F::DISABLED)
-                })
+            && [
+                Some(control.root),
+                self.owned_menu_trigger_part(tree, id).map(|(_, node)| node),
+                Some(target),
+            ]
+            .into_iter()
+            .flatten()
+            .all(|node| {
+                tree.kind(node).is_some() && !tree.semantic_flags(node).contains(F::DISABLED)
+            })
     }
 
     pub(super) fn menu_trigger_loading(&self, target: NodeId) -> bool {

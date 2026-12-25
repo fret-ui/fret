@@ -78,6 +78,10 @@ impl AnchorProps {
         }
     }
 
+    pub(crate) fn gap(&self) -> Option<f32> {
+        self.gap
+    }
+
     pub(crate) fn resolve(
         self,
         mut placement: fret_core::behaviors::Placement,
