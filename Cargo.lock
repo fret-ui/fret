@@ -2066,9 +2066,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jellyflow"
-version = "0.19.1"
+version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8551d5f0b682ef889d42f993c42ede3bd1fd83ae8e3d5683119ffb556b9d5803"
+checksum = "c87ffb89a8d97d4ab80bfabf0d4b3c2d00b5d0ad73a2795d719670ad72340285"
 dependencies = [
  "rustc-hash 2.1.5",
  "serde",

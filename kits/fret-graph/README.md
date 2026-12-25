@@ -78,8 +78,6 @@ Use Jellyflow IDs for edits. Supply `with_node_title` for accessible names and
 ## Allocation bounds
 
 Reuse the bridge, slots and draw list. The retained layout test covers 100 warm frames
-including port measurements and projection reads. On the tested Windows toolchain,
-forcing 500 visible nodes and 1,000 edges through Jellyflow 0.19's `begin_frame_into`
-allocates once for visible-node ordering. The overview regression compares the bridge
-against the same unwrapped engine. Cached updates, finishing, hit publication and
-painting allocate nothing in that scene. The 200-node forced rebuild also stays at zero.
+including port measurements and projection reads. Forcing 200 or 500 visible nodes and
+up to 1,000 edges through Jellyflow 0.19.2's `begin_frame_into`, finishing, hit
+publication, cached updates, and painting all allocate nothing on warmed scenes.

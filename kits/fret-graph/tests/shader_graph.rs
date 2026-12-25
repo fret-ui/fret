@@ -157,8 +157,8 @@ fn check_overview(count: usize) {
     for _ in 0..5 {
         record();
     }
-    // Compare the same document against an unwrapped engine. Jellyflow 0.19's
-    // stable visible-node sort can spill scratch to the heap for large scenes.
+    // Compare the same document against an unwrapped engine. Jellyflow 0.19.2+
+    // eliminates the large-scene sort spill, so both 200- and 500-node rebuilds stay zero-alloc.
     let mut direct = engine();
     direct.hide_minimap_override();
     direct.set_viewport(ViewportTransform::new(CanvasPoint::default(), 0.2).unwrap());
@@ -185,8 +185,7 @@ fn check_overview(count: usize) {
     }
     for _ in 0..4 {
         let (begin, finish, publish) = baseline(s.bridge.store());
-        assert_eq!((finish, publish), (0, 0));
-        assert!(begin <= u64::from(count == 500), "begin: {begin}");
+        assert_eq!((begin, finish, publish), (0, 0, 0));
         let (_, idle) = measure_allocations(|| {
             s.frame();
         });
@@ -198,7 +197,7 @@ fn check_overview(count: usize) {
             draw.clear();
             s.bridge.record_sandwich(&mut draw, |_, _, _| {});
         });
-        assert_eq!((idle, update, paint), (0, begin, 0));
+        assert_eq!((idle, update, paint), (0, 0, 0));
     }
     assert!(draw.commands().len() > count * 3);
 }
