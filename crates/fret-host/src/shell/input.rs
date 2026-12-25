@@ -332,6 +332,8 @@ impl HostedSurface {
                 | PointerUp { .. }
                 | PointerMove { .. }
                 | Wheel { .. }
+                | Pinch { .. }
+                | Rotate { .. }
                 | ExternalFileHover { .. }
                 | ExternalFileDrop { .. }
                 | KeyDown { .. }

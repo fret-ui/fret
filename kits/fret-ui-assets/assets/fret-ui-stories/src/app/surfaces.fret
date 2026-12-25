@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "App surfaces and feedback", "symbols": ["Breadcrumb", "Avatar", "Tag", "StatusIcon", "Kbd", "Carousel", "FileDropzone", "Progress", "SparkBar", "CapacityMeter", "MetricTile", "ComparisonRow", "Skeleton", "ScrollArea", "Empty"], "viewport": [720, 760]}
+// fret-story {"schema": 1, "title": "App surfaces and feedback", "symbols": ["Breadcrumb", "Avatar", "Tag", "StatusIcon", "Kbd", "KbdSequence", "Carousel", "FileDropzone", "Progress", "SparkBar", "CapacityMeter", "MetricTile", "ComparisonRow", "Skeleton", "ScrollArea", "Empty"], "viewport": [720, 760]}
 @fret(1)
 @story("app.surfaces")
 
@@ -23,6 +23,7 @@ export component Story() {
             app::Tag(label: "Draft")
             app::StatusIcon(tone: .Success)
             app::Kbd(label: "Shift")
+            app::KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")
         }
         app::Carousel(
             page <=> page,

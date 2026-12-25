@@ -592,6 +592,8 @@ struct ScrollSession {
     last_input: f64,
     point: Option<[f32; 2]>,
     direction: Option<(usize, bool)>,
+    axis_accum: [f32; 2],
+    axis_lock: Option<crate::input::LockedAxis>,
 }
 
 impl ScrollSession {
@@ -609,6 +611,8 @@ impl ScrollSession {
             last_input: now,
             point: None,
             direction: None,
+            axis_accum: [0.0; 2],
+            axis_lock: None,
         }
     }
 
@@ -651,6 +655,8 @@ impl ScrollSession {
         self.lock = WheelLock::SwallowingUntilEnded(target);
         self.origin = None;
         self.boundary = None;
+        self.axis_accum = [0.0; 2];
+        self.axis_lock = None;
     }
 }
 
@@ -1962,20 +1968,47 @@ impl UiTree {
         path: &[NodeId],
         delta: [f32; 2],
     ) -> bool {
-        let dominant = usize::from(delta[1].abs() > delta[0].abs());
+        let owner = self.wheel_owner(root, pointer);
+        let trackpad_config = crate::input::AxisLockConfig::trackpad_scroll();
+        let mut accum = delta;
+        let mut locked_axis = None;
+        if let Some(session) = self.scroll_motion.sessions.get_mut(&owner) {
+            if matches!(session.lock, WheelLock::Unlocked) {
+                session.axis_accum[0] += if delta[0].is_finite() { delta[0] } else { 0.0 };
+                session.axis_accum[1] += if delta[1].is_finite() { delta[1] } else { 0.0 };
+                accum = session.axis_accum;
+                if session.axis_lock.is_none() {
+                    session.axis_lock =
+                        crate::input::select_locked_axis(session.axis_accum, trackpad_config);
+                }
+                locked_axis = session.axis_lock;
+            }
+        } else {
+            locked_axis = crate::input::select_locked_axis(delta, trackpad_config);
+        }
+        let dominant = match locked_axis {
+            Some(crate::input::LockedAxis::Horizontal) => 0,
+            Some(crate::input::LockedAxis::Vertical) => 1,
+            None => usize::from(accum[1].abs() > accum[0].abs()),
+        };
         let order = [dominant, 1 - dominant];
         let mut fallback = [None; 2];
         let mut targets = [None; 2];
+        let mut scrollable_axes = [None; 2];
         for (index, &hit) in path.iter().enumerate() {
             let id = self.wheel_scroll_target(hit);
             let mut decisions = [None; 2];
             if self.valid_smooth_wheel_target(root, self.event_seat(), id) {
                 let style = self.styles.flags[id];
+                let axes = style.scroll_axes();
                 let steps = self.scroll_steps(id, delta, None);
                 let limit = self.scroll_limit(id);
                 let offset = self.scroll_offset_f64(id);
                 for axis in order {
-                    if !style.scroll_axes()[axis] || targets[axis].is_some() || delta[axis] == 0.0 {
+                    if axes[axis] && scrollable_axes[axis].is_none() {
+                        scrollable_axes[axis] = Some(id);
+                    }
+                    if !axes[axis] || targets[axis].is_some() || delta[axis] == 0.0 {
                         continue;
                     }
                     if steps[axis].contains || steps[axis].offset != offset[axis] {
@@ -1996,11 +2029,34 @@ impl UiTree {
             if TRACE && self.styles.flags[id].scrolls() {
                 self.trace_scroll_candidate(hit, id, decisions);
             }
-            if targets[dominant].is_some() || self.has_node_event(hit, &EventKind::Wheel) {
+            if targets[dominant].is_some()
+                && (targets[1 - dominant].is_some()
+                    || delta[1 - dominant] == 0.0 && scrollable_axes[1 - dominant].is_some())
+                || self.has_node_event(hit, &EventKind::Wheel)
+            {
                 break;
             }
         }
-        let axis = if self.scroll_motion.sample.is_some()
+        let competing_nested_axes = matches!(
+            targets,
+            [Some((_, horizontal_id)), Some((_, vertical_id))] if horizontal_id != vertical_id
+        );
+        if competing_nested_axes
+            && locked_axis.is_none()
+            && accum[0].abs().max(accum[1].abs()) <= trackpad_config.deadzone_px
+        {
+            // Hold off locking while diagonal micro-motion is still inside the 2 dp deadzone.
+            self.refresh_smooth_wheel(root, pointer);
+            return true;
+        }
+        let axis = if let Some(locked) = locked_axis {
+            let preferred = usize::from(locked == crate::input::LockedAxis::Vertical);
+            if targets[preferred].is_some() || fallback[preferred].is_some() {
+                preferred
+            } else {
+                1 - preferred
+            }
+        } else if self.scroll_motion.sample.is_some()
             && let [Some((horizontal, _)), Some((vertical, _))] = targets
             && horizontal != vertical
         {
@@ -2025,9 +2081,18 @@ impl UiTree {
         let Some(target) = self.occupant_id(id) else {
             return false;
         };
-        let owner = self.wheel_owner(root, pointer);
-        self.wheel_session(owner, WheelSequence::Implied).lock = WheelLock::Target(target, axis);
-        self.chain_smooth_wheel::<TRACE>(root, pointer, id, delta, false);
+        let target_axes = self.styles.flags[id].scroll_axes();
+        let has_competing_orthogonal = target_axes[0] != target_axes[1]
+            && scrollable_axes[1 - axis].is_some_and(|other| other != id);
+        let effective_lock = locked_axis.filter(|&locked| {
+            (competing_nested_axes || has_competing_orthogonal)
+                && usize::from(locked == crate::input::LockedAxis::Vertical) == axis
+        });
+        let session = self.wheel_session(owner, WheelSequence::Implied);
+        session.lock = WheelLock::Target(target, axis);
+        session.axis_lock = effective_lock;
+        let applied_delta = crate::input::restrict_to_locked_axis(delta, effective_lock);
+        self.chain_smooth_wheel::<TRACE>(root, pointer, id, applied_delta, false);
         true
     }
 
@@ -2040,13 +2105,19 @@ impl UiTree {
         latched: bool,
     ) {
         self.refresh_smooth_wheel(root, pointer);
+        let owner = self.wheel_owner(root, pointer);
+        let locked_axis = self.scroll_motion.sessions.get(&owner).and_then(|session| {
+            let axes = self.styles.flags[id].scroll_axes();
+            (axes[0] != axes[1]).then_some(session.axis_lock).flatten()
+        });
+        let delta = crate::input::restrict_to_locked_axis(delta, locked_axis);
         let delta = if self.scroll_motion.sample.is_none() {
             let axes = self.styles.flags[id].scroll_axes();
             std::array::from_fn(|axis| if axes[axis] { delta[axis] } else { 0.0 })
         } else {
             delta
         };
-        self.chain_scroll::<TRACE>(self.wheel_owner(root, pointer), id, delta, None, latched);
+        self.chain_scroll::<TRACE>(owner, id, delta, None, latched);
     }
 
     fn chain_scroll<const TRACE: bool>(
@@ -2321,13 +2392,19 @@ impl UiTree {
             .zip(delta)
             .any(|(enabled, step)| enabled && step != 0.0)
         {
-            self.scroll_motion.sessions.get_mut(&owner)?.lock = WheelLock::Unlocked;
+            let session = self.scroll_motion.sessions.get_mut(&owner)?;
+            session.lock = WheelLock::Unlocked;
+            session.axis_accum = [0.0; 2];
+            session.axis_lock = None;
             self.stop_scroll_owner(owner);
             return None;
         }
         let limit = self.scroll_limit(id);
         if !(0..2).any(|axis| axes[axis] && delta[axis] != 0.0 && limit[axis] != 0.0) {
-            self.scroll_motion.sessions.get_mut(&owner)?.lock = WheelLock::Unlocked;
+            let session = self.scroll_motion.sessions.get_mut(&owner)?;
+            session.lock = WheelLock::Unlocked;
+            session.axis_accum = [0.0; 2];
+            session.axis_lock = None;
             self.stop_scroll_owner(owner);
             return Some(WheelRoute::Exhausted(id));
         }

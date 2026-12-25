@@ -374,6 +374,7 @@ impl Driver<()> {
         };
 
         native_dock_scroll_cancel_uses_injected_time(events, proxy);
+        native_dock_gesture_replacement_and_modal_fence_cancel_old_pane(events, proxy);
 
         #[derive(Default)]
         struct App {
@@ -1794,4 +1795,677 @@ impl Driver<()> {
             assert!(!driver.session.pointer_lock.held_in(id));
         }
     }
+}
+
+#[test]
+fn dock_gestures_lock_pinch_stream_to_originating_pane_and_retire_on_cancel() {
+    use super::dock_router::{DockGestureKind, DockGestures, ScrollReceiver};
+    use dockspace::ItemId;
+    use fret_dockspace::{PaneCapture, PanePlacement};
+    use fret_render::Rect;
+
+    let mut gestures = DockGestures::default();
+    let contact = (InputDeviceId(7), PointerId::Mouse);
+    let rect = Rect::new(0.0, 0.0, 400.0, 400.0);
+    let pane_a = PaneCapture {
+        placement: PanePlacement {
+            surface: dockspace::SurfaceId::try_new(1).unwrap(),
+            item: ItemId::try_new(1).unwrap(),
+            layout_bounds: rect,
+            clip: rect,
+        },
+        local: [120.0, 80.0],
+    };
+
+    // Started has no prior owner; remembering locks the stream to Pane A.
+    assert!(
+        gestures
+            .sample(contact, DockGestureKind::Pinch, ScrollPhase::Started)
+            .is_none()
+    );
+    gestures.remember(
+        contact,
+        DockGestureKind::Pinch,
+        ScrollPhase::Started,
+        ScrollReceiver::Pane(pane_a),
+    );
+    // Moved resolves to Pane A even while cursor moves elsewhere.
+    assert!(matches!(
+        gestures.sample(contact, DockGestureKind::Pinch, ScrollPhase::Moved),
+        Some(ScrollReceiver::Pane(capture)) if capture.placement.item == pane_a.placement.item
+    ));
+    // Retiring Pane A marks the stream blocked and returns it for cancellation dispatch.
+    let retired = gestures.retire(|receiver| {
+        matches!(receiver, ScrollReceiver::Pane(capture) if capture.placement.item == pane_a.placement.item)
+    });
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].device, contact.0);
+    assert_eq!(retired[0].kind, DockGestureKind::Pinch);
+    assert!(matches!(
+        gestures.sample(contact, DockGestureKind::Pinch, ScrollPhase::Moved),
+        Some(ScrollReceiver::Blocked)
+    ));
+    // Ended removes the retired entry completely.
+    assert!(matches!(
+        gestures.sample(contact, DockGestureKind::Pinch, ScrollPhase::Ended),
+        Some(ScrollReceiver::Blocked)
+    ));
+    assert!(gestures.sequences.is_empty());
+}
+
+#[test]
+fn prepare_input_layout_flushes_on_pinch_and_rotate_events() {
+    use crate::SurfaceId;
+    use crate::session::{HostApp, HostedSurface, SurfaceFrameInput};
+    use fret_core::layout::{Length, ViewportMetrics};
+    use fret_core::{NodeKind, NodeStyle};
+
+    struct NoopApp;
+    impl HostApp for NoopApp {}
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(320.0);
+            style.height = Length::Px(200.0);
+        }),
+    );
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let mut text = fret_core::text::TextLayoutCache::new();
+    let mut app = NoopApp;
+    assert_eq!(ui.tree.bounds(root).map(|r| r.width), Some(0.0));
+
+    let frame = SurfaceFrameInput::new(root, ViewportMetrics::new([320.0, 200.0]), 1.0, 0.0);
+    ui.prepare_input_layout(
+        SurfaceId::ROOT,
+        &InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: [160.0, 100.0],
+            delta: 0.1,
+            phase: ScrollPhase::Started,
+        },
+        frame,
+        &mut text,
+        &mut app,
+    )
+    .unwrap();
+    assert_eq!(ui.tree.bounds(root).map(|r| r.width), Some(320.0));
+
+    ui.tree
+        .node_mut(root)
+        .unwrap()
+        .edit_style(|style| style.width = Length::Px(280.0))
+        .unwrap();
+    ui.prepare_input_layout(
+        SurfaceId::ROOT,
+        &InputEvent::Rotate {
+            pointer: PointerId::Mouse,
+            position: [140.0, 100.0],
+            delta: 5.0,
+            phase: ScrollPhase::Moved,
+        },
+        frame,
+        &mut text,
+        &mut app,
+    )
+    .unwrap();
+    assert_eq!(ui.tree.bounds(root).map(|r| r.width), Some(280.0));
+}
+
+#[test]
+fn fractional_line_delta_enters_unphased_precision_stream_and_preserves_ctrl_wheel() {
+    use std::time::Duration;
+
+    use crate::session::input::{NativeInput, ScrollMotion, TrackpadHandoff};
+    use fret_core::input::ScrollSessionState;
+
+    let coordinates = SurfaceCoordinates::new([800, 400], 1.0, 1.0);
+    let mapping = coordinates.mapping();
+
+    // 1. Fractional LineDelta with Unknown or Wheel source and no Ctrl -> TrackpadScroll (PrecisionPan).
+    for source in [ScrollSource::Unknown, ScrollSource::Wheel] {
+        let decoded = wheel_phase(
+            MouseScrollDelta::LineDelta(0.0, 0.25),
+            TouchPhase::Moved,
+            source,
+            mapping,
+            Modifiers::default(),
+        );
+        assert!(
+            matches!(
+                decoded,
+                Some(Mouse::TrackpadScroll([0.0, -6.0], _, ScrollPhase::Moved))
+            ),
+            "source={source:?}: expected TrackpadScroll for fractional LineDelta, got {decoded:?}"
+        );
+    }
+
+    // 2. Ctrl + fractional LineDelta keeps Mouse::Wheel for synthetic pinch zoom!
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        wheel_phase(
+            MouseScrollDelta::LineDelta(0.0, 0.25),
+            TouchPhase::Moved,
+            ScrollSource::Unknown,
+            mapping,
+            ctrl,
+        ),
+        Some(Mouse::Wheel([0.0, -6.0], m)) if m.ctrl
+    ));
+
+    // 3. TrackpadHandoff maintains Started -> Moved -> idle expiry -> fresh Started on UnphasedPrecision.
+    let mut native = NativeInput::default();
+    let mut trackpad = TrackpadHandoff::default();
+    let key = (InputDeviceId(5), PointerId::Mouse);
+    let t0 = Instant::now();
+    let phase1 = wheel_phase(
+        MouseScrollDelta::LineDelta(0.0, 0.25),
+        TouchPhase::Moved,
+        ScrollSource::Unknown,
+        mapping,
+        Modifiers::default(),
+    )
+    .unwrap();
+    let s1 = trackpad
+        .sample(
+            &mut native,
+            key,
+            phase1,
+            [100.0, 100.0],
+            Some(SurfaceId::ROOT),
+            t0,
+            ScrollMotion::UnphasedPrecision,
+            |_| false,
+        )
+        .unwrap();
+    assert_eq!(s1.sample.phase, ScrollPhase::Started);
+    assert_eq!(s1.state, Some(ScrollSessionState::Direct));
+
+    let s2 = trackpad
+        .sample(
+            &mut native,
+            key,
+            phase1,
+            [100.0, 100.0],
+            Some(SurfaceId::ROOT),
+            t0 + Duration::from_millis(16),
+            ScrollMotion::UnphasedPrecision,
+            |_| false,
+        )
+        .unwrap();
+    assert_eq!(s2.sample.phase, ScrollPhase::Moved);
+    assert_eq!(
+        s2.sample.source, s1.sample.source,
+        "continuous fractional precision scroll must share sequence id"
+    );
+
+    // After >= 120 ms idle, expire_unphased releases the stream and a new scroll gets a fresh Started sequence.
+    assert!(
+        trackpad
+            .expire_unphased(t0 + Duration::from_millis(80))
+            .is_empty()
+    );
+    let expired = trackpad.expire_unphased(t0 + Duration::from_millis(150));
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].0, s1.sample.source);
+
+    let s3 = trackpad
+        .sample(
+            &mut native,
+            key,
+            phase1,
+            [100.0, 100.0],
+            Some(SurfaceId::ROOT),
+            t0 + Duration::from_millis(160),
+            ScrollMotion::UnphasedPrecision,
+            |_| false,
+        )
+        .unwrap();
+    assert_eq!(s3.sample.phase, ScrollPhase::Started);
+    assert_ne!(s3.sample.source, s1.sample.source);
+}
+
+#[cfg(feature = "backend-cpu")]
+fn native_dock_gesture_replacement_and_modal_fence_cancel_old_pane(
+    events: &dyn ActiveEventLoop,
+    proxy: &crate::session::HostEventProxy,
+) {
+    use crate::session::{HostApp, HostBackend, HostConfig, HostSession, HostedSurface};
+    use dockspace::{Axis, DockLayout, DockNode};
+    use fret_core::{
+        ActionId, EventKind, NodeKind, NodeStyle,
+        behaviors::{KeepLifecycle, Layer, LayerKind, OpenPresentation},
+        layout::{LayoutPass, Length, ViewportMetrics},
+    };
+
+    #[derive(Default)]
+    struct PinchLog {
+        events: Vec<(SurfaceId, String)>,
+    }
+
+    impl HostApp for PinchLog {
+        fn intercept_input(
+            &mut self,
+            surface: SurfaceId,
+            _ui: &mut HostedSurface,
+            event: &InputEvent,
+        ) -> bool {
+            let tag = match *event {
+                InputEvent::Pinch { phase, .. } => format!("pinch:{phase:?}"),
+                InputEvent::Rotate { phase, .. } => format!("rotate:{phase:?}"),
+                InputEvent::PointerDown { .. } => "down".into(),
+                InputEvent::Wheel { .. } => "wheel".into(),
+                _ => return false,
+            };
+            self.events.push((surface, tag));
+            false
+        }
+    }
+
+    let make_pane = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.0);
+                s.height = Length::Percent(100.0);
+            }),
+        );
+        tree.set_event_actions(root, &[(EventKind::Pinch, ActionId(1))]);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])));
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+
+    const PANE_A: SurfaceId = SurfaceId::ROOT;
+    const PANE_B: SurfaceId = SurfaceId(2);
+    let item_a = ItemId::try_new(PANE_A.0).unwrap();
+    let item_b = ItemId::try_new(PANE_B.0).unwrap();
+    let mut session = HostSession::new_with_fonts(
+        HostConfig {
+            backend: HostBackend::Cpu,
+            ..HostConfig::new("Dock gesture cancel", 400, 200)
+        },
+        make_pane(),
+        crate::FontPolicy::BundledOnly,
+    );
+    assert!(session.add_tab(PANE_B, make_pane(), KeepLifecycle::Keep));
+    session
+        .set_dockspace(DockLayout::single(
+            DockNode::split(
+                Axis::Horizontal,
+                [(DockNode::pane(item_a), 0.5), (DockNode::pane(item_b), 0.5)],
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    let mut driver = Driver::open_native_test_window(session, PinchLog::default(), events, proxy);
+    driver.native_test_event(events, HostWindowId::PRIMARY, WindowEvent::RedrawRequested);
+    let pane_center = |driver: &Driver<PinchLog>, item: ItemId| {
+        let p = driver
+            .session
+            .dock
+            .as_ref()
+            .unwrap()
+            .presented
+            .as_ref()
+            .unwrap()
+            .surface
+            .placement(item)
+            .unwrap()
+            .clip;
+        [p.x + p.width * 0.5, p.y + p.height * 0.5]
+    };
+    let pane_a_center = pane_center(&driver, item_a);
+    let pane_b_center = pane_center(&driver, item_b);
+    let device = InputDeviceId(3);
+    let stamp = InputStamp::Pointer(device, None);
+
+    // 1. Start Pinch on A, drop terminal, start new Pinch on B -> A gets Cancelled BEFORE B gets Started.
+    driver.dispatch_native_sample(
+        events,
+        HostWindowId::PRIMARY,
+        InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: pane_a_center,
+            delta: 0.1,
+            phase: ScrollPhase::Started,
+        }
+        .into(),
+        stamp,
+    );
+    driver.dispatch_native_sample(
+        events,
+        HostWindowId::PRIMARY,
+        InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: pane_b_center,
+            delta: 0.1,
+            phase: ScrollPhase::Started,
+        }
+        .into(),
+        stamp,
+    );
+    assert_eq!(
+        driver.app.events,
+        vec![
+            (PANE_A, "pinch:Started".into()),
+            (PANE_A, "pinch:Cancelled".into()),
+            (PANE_B, "pinch:Started".into()),
+        ],
+        "replacing active gesture with new Started must cancel old pane first"
+    );
+    driver.app.events.clear();
+
+    // 2. Open modal on A blocking B, then send Moved BEFORE wait() runs -> B gets Cancelled ONCE,
+    // subsequent Moved stays blocked, and Ended cleans up.
+    {
+        let ui_a = driver.session.surface_mut(PANE_A).unwrap();
+        let modal = ui_a.tree.spawn(NodeKind::Box, NodeStyle::default());
+        ui_a.tree
+            .open_presentation(OpenPresentation::surface(
+                ui_a.root,
+                Layer::new(modal, LayerKind::Modal),
+            ))
+            .unwrap();
+    }
+    for (phase, delta) in [
+        (ScrollPhase::Moved, 0.2),
+        (ScrollPhase::Moved, 0.2),
+        (ScrollPhase::Ended, 0.0),
+    ] {
+        driver.dispatch_native_sample(
+            events,
+            HostWindowId::PRIMARY,
+            InputEvent::Pinch {
+                pointer: PointerId::Mouse,
+                position: pane_b_center,
+                delta,
+                phase,
+            }
+            .into(),
+            stamp,
+        );
+    }
+    assert_eq!(
+        driver.app.events,
+        vec![(PANE_B, "pinch:Cancelled".into())],
+        "modal fence before Moved must cancel blocked pane exactly once and swallow tail"
+    );
+
+    // 3. Part B (P2-18): Active Pinch on overlay must lock ONLY Pinch over transparent region,
+    // NOT hijack interleaved Rotate, PointerDown, or Wheel on the same device!
+    const DOC: SurfaceId = SurfaceId::ROOT;
+    const OVERLAY: SurfaceId = SurfaceId(9);
+    let make_overlay = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.0);
+                s.height = Length::Percent(100.0);
+                s.pointer_filter = fret_core::PointerFilter::IgnoreSelf;
+            }),
+        );
+        let _panel = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(100.0);
+                    s.height = Length::Percent(100.0);
+                }),
+            )
+            .unwrap();
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let mut overlay_session = HostSession::new_with_fonts(
+        HostConfig {
+            backend: HostBackend::Cpu,
+            ..HostConfig::new("Dock overlay gesture scope", 320, 200)
+        },
+        make_pane(),
+        crate::FontPolicy::BundledOnly,
+    );
+    assert!(overlay_session.add_tab(OVERLAY, make_overlay(), KeepLifecycle::Keep));
+    overlay_session
+        .set_dockspace(DockLayout::single(DockNode::pane(
+            ItemId::try_new(DOC.0).unwrap(),
+        )))
+        .unwrap();
+    overlay_session
+        .set_window_chrome_slots(crate::WindowChromeSlots::default().with_overlay(OVERLAY))
+        .unwrap();
+    let mut overlay_driver =
+        Driver::open_native_test_window(overlay_session, PinchLog::default(), events, proxy);
+    overlay_driver.native_test_event(events, HostWindowId::PRIMARY, WindowEvent::RedrawRequested);
+    let over_panel = [40.0, 100.0];
+    let over_transparent = [240.0, 100.0];
+    for event in [
+        InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: over_panel,
+            delta: 0.1,
+            phase: ScrollPhase::Started,
+        },
+        InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: over_transparent,
+            delta: 0.2,
+            phase: ScrollPhase::Moved,
+        },
+        InputEvent::Rotate {
+            pointer: PointerId::Mouse,
+            position: over_transparent,
+            delta: 10.0,
+            phase: ScrollPhase::Started,
+        },
+        InputEvent::PointerDown {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            point: over_transparent,
+        },
+        InputEvent::Wheel {
+            id: PointerId::Mouse,
+            point: over_transparent,
+            delta: [0.0, 24.0],
+            modifiers: Modifiers::default(),
+        },
+    ] {
+        overlay_driver.dispatch_native_sample(events, HostWindowId::PRIMARY, event.into(), stamp);
+    }
+    assert_eq!(
+        overlay_driver.app.events,
+        vec![
+            (OVERLAY, "pinch:Started".into()),
+            (OVERLAY, "pinch:Moved".into()),
+            (DOC, "rotate:Started".into()),
+            (DOC, "down".into()),
+            (DOC, "wheel".into()),
+        ],
+        "active Pinch on overlay must only lock Pinch, not hijack Rotate/click/Wheel over transparent region"
+    );
+}
+
+#[test]
+fn dock_gesture_replacement_and_modal_fence_cancel_old_pane_and_overlay_lock_is_scoped() {
+    use super::dock_router::{DockGestureKind, ScrollReceiver};
+    use crate::session::{HostSession, HostedSurface};
+    use dockspace::{Axis, DockLayout, DockNode};
+    use fret_core::{
+        NodeKind, NodeStyle, PointerFilter,
+        behaviors::KeepLifecycle,
+        layout::{LayoutPass, Length, ViewportMetrics},
+    };
+    use fret_dockspace::PaneCapture;
+
+    let make_pane = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.0);
+                s.height = Length::Percent(100.0);
+            }),
+        );
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+
+    // Part A (P2-17): DockGestures::take_active extracts prior active pane for cancellation before replacement.
+    const PANE_A: SurfaceId = SurfaceId::ROOT;
+    const PANE_B: SurfaceId = SurfaceId(2);
+    let item_a = ItemId::try_new(PANE_A.0).unwrap();
+    let item_b = ItemId::try_new(PANE_B.0).unwrap();
+    let mut session = HostSession::new_with_fonts(
+        Default::default(),
+        make_pane(),
+        crate::FontPolicy::BundledOnly,
+    );
+    assert!(session.add_tab(PANE_B, make_pane(), KeepLifecycle::Keep));
+    session
+        .set_dockspace(DockLayout::single(
+            DockNode::split(
+                Axis::Horizontal,
+                [(DockNode::pane(item_a), 0.5), (DockNode::pane(item_b), 0.5)],
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    let mut driver = Driver::new(session, ());
+    let mapping = SurfaceCoordinates::new([400, 200], 1.0, 1.0).mapping();
+    let dock = driver.session.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare(&(), &mut driver.session.text, mapping.logical_size(), 1.0)
+        .unwrap();
+    dock.present_for_test(frame, mapping).unwrap();
+    let presented = dock.presented.as_ref().unwrap();
+    let placement_a = presented.surface.placement(item_a).unwrap();
+    let placement_b = presented.surface.placement(item_b).unwrap();
+
+    let contact = (InputDeviceId(3), PointerId::Mouse);
+    dock.gestures.remember(
+        contact,
+        DockGestureKind::Pinch,
+        ScrollPhase::Started,
+        ScrollReceiver::Pane(PaneCapture {
+            placement: placement_a,
+            local: [50.0, 50.0],
+        }),
+    );
+    let replaced = dock
+        .gestures
+        .take_active(contact, DockGestureKind::Pinch)
+        .expect("active pane stream must be extracted for cancellation before Started replacement");
+    assert!(matches!(
+        replaced.receiver,
+        ScrollReceiver::Pane(capture) if capture.placement.item == item_a
+    ));
+    assert!(
+        dock.gestures
+            .take_active(contact, DockGestureKind::Pinch)
+            .is_none()
+    );
+    dock.gestures.remember(
+        contact,
+        DockGestureKind::Pinch,
+        ScrollPhase::Started,
+        ScrollReceiver::Pane(PaneCapture {
+            placement: placement_b,
+            local: [50.0, 50.0],
+        }),
+    );
+    let retired = dock
+        .gestures
+        .retire(|r| matches!(r, ScrollReceiver::Pane(capture) if capture.placement.item == item_b));
+    assert_eq!(retired.len(), 1);
+    assert!(
+        dock.gestures
+            .take_active(contact, DockGestureKind::Pinch)
+            .is_none(),
+        "already-Blocked stream must not emit a duplicate cancel receipt"
+    );
+    assert!(matches!(
+        dock.gestures
+            .sample(contact, DockGestureKind::Pinch, ScrollPhase::Ended),
+        Some(ScrollReceiver::Blocked)
+    ));
+    assert!(dock.gestures.sequences.is_empty());
+
+    // Part B (P2-18): Active Pinch on overlay must NOT make overlay_hit_allowed claim unrelated
+    // pointer/wheel/rotate events over the transparent overlay region!
+    const DOC: SurfaceId = SurfaceId::ROOT;
+    const OVERLAY: SurfaceId = SurfaceId(9);
+    let make_overlay = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Percent(100.0);
+                s.height = Length::Percent(100.0);
+                s.pointer_filter = PointerFilter::IgnoreSelf;
+            }),
+        );
+        let _panel = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(100.0);
+                    s.height = Length::Percent(100.0);
+                }),
+            )
+            .unwrap();
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let mut host = HostSession::new_with_fonts(
+        Default::default(),
+        make_pane(),
+        crate::FontPolicy::BundledOnly,
+    );
+    assert!(host.add_tab(OVERLAY, make_overlay(), KeepLifecycle::Keep));
+    host.set_dockspace(DockLayout::single(DockNode::pane(
+        ItemId::try_new(DOC.0).unwrap(),
+    )))
+    .unwrap();
+    host.set_window_chrome_slots(crate::WindowChromeSlots::default().with_overlay(OVERLAY))
+        .unwrap();
+    let mapping = SurfaceCoordinates::new([320, 200], 1.0, 1.0).mapping();
+    let overlay_placement = {
+        let dock = host.dock.as_mut().unwrap();
+        let frame = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
+        dock.presented.as_ref().unwrap().surface.overlay.unwrap()
+    };
+    for id in [DOC, OVERLAY] {
+        host.surface_mut(id)
+            .unwrap()
+            .tree
+            .layout(LayoutPass::new(ViewportMetrics::new([320.0, 200.0])));
+    }
+    host.dock.as_mut().unwrap().gestures.remember(
+        contact,
+        DockGestureKind::Pinch,
+        ScrollPhase::Started,
+        ScrollReceiver::Pane(PaneCapture {
+            placement: overlay_placement,
+            local: [40.0, 100.0],
+        }),
+    );
+    let dock = host.dock.as_ref().unwrap();
+    assert_eq!(
+        dock.primary_surface_hit(&host.surfaces, contact, [40.0, 100.0], |_| true)
+            .map(|(s, _)| s),
+        Some(OVERLAY)
+    );
+    assert_eq!(
+        dock.primary_surface_hit(&host.surfaces, contact, [240.0, 100.0], |_| true)
+            .map(|(s, _)| s),
+        Some(DOC),
+        "active Pinch on overlay must not widen overlay_hit_allowed over transparent region"
+    );
 }

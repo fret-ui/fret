@@ -54,6 +54,7 @@ mod plan39_rich_inline;
 mod plan40_curved_world;
 mod plan40_navigation;
 mod plan40_shared_flip;
+mod plan83_chords_gestures;
 mod plan_02b_input;
 mod pointer_dispatch;
 mod pointer_lease;

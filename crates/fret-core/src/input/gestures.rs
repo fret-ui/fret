@@ -594,19 +594,22 @@ impl UiTree {
     /// Revokes candidates blocked by current interaction policy, or cancels all sequences
     /// on an unavailable surface. Returns the number of sequences affected.
     pub fn cancel_blocked_gestures(&mut self, surface: NodeId) -> usize {
+        let pinch_cancelled = self.cancel_blocked_pinch_sessions(surface);
         if !self.is_available(surface) {
-            return self.cancel_sequences_where(|_, _, sequence| sequence.surface == surface);
+            return pinch_cancelled
+                + self.cancel_sequences_where(|_, _, sequence| sequence.surface == surface);
         }
-        self.revoke_gestures_where(|tree, sequence, owner, foreign| {
-            sequence.surface == surface
-                && !foreign
-                && !tree.can_interact_for_seat(
-                    surface,
-                    sequence.seat,
-                    owner.node,
-                    Interaction::Pointer,
-                )
-        })
+        pinch_cancelled
+            + self.revoke_gestures_where(|tree, sequence, owner, foreign| {
+                sequence.surface == surface
+                    && !foreign
+                    && !tree.can_interact_for_seat(
+                        surface,
+                        sequence.seat,
+                        owner.node,
+                        Interaction::Pointer,
+                    )
+            })
     }
 
     pub(super) fn cancel_gesture(&mut self, id: GestureId) -> GestureEvents {
@@ -1345,4 +1348,414 @@ impl UiTree {
 
 fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// `@use-gesture` `PINCH_WHEEL_RATIO`: pixels of `Ctrl+Wheel` vertical travel per e-fold zoom.
+pub const PINCH_WHEEL_RATIO: f64 = 100.0;
+
+/// `@use-gesture` `SCALE_ANGLE_RATIO_INTENT_DEG`: scale-to-degree disambiguation ratio.
+pub const PINCH_SCALE_ANGLE_RATIO_DEG: f64 = 30.0;
+
+/// Maximum per-event log-magnification clamp (`e^4 ~= 54.6x`, `e^-4 ~= 0.0183x`).
+const MAX_PINCH_LOG_DELTA: f64 = 4.0;
+
+/// Locked dominant motion axis after crossing deadzone and directional cone checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LockedAxis {
+    /// Motion locked along the horizontal (X) axis.
+    Horizontal,
+    /// Motion locked along the vertical (Y) axis.
+    Vertical,
+}
+
+/// Configuration for `@use-gesture`-parity axis locking.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AxisLockConfig {
+    /// Minimum displacement along the winning axis before locking (logical px).
+    /// `@use-gesture` defaults: `mouse: 0.0`, `touch: 0.0`, `pen: 8.0`.
+    pub deadzone_px: f32,
+    /// Maximum `cross / dominant` tangent ratio to admit a lock.
+    /// `1.0` = 45 degrees (`|dx| > |dy|`); `0.57735` = 30 degrees tight trackpad lock.
+    pub max_cross_ratio: f32,
+}
+
+impl Default for AxisLockConfig {
+    fn default() -> Self {
+        Self {
+            deadzone_px: 0.0,
+            max_cross_ratio: 1.0,
+        }
+    }
+}
+
+impl AxisLockConfig {
+    /// Per-pointer default matching `@use-gesture`'s `DEFAULT_DRAG_AXIS_THRESHOLD`.
+    pub fn for_pointer(pointer: PointerId) -> Self {
+        Self {
+            deadzone_px: match pointer {
+                PointerId::Pen(_) => 8.0,
+                PointerId::Mouse | PointerId::Touch(_) | PointerId::Ray(_) => 0.0,
+            },
+            max_cross_ratio: 1.0,
+        }
+    }
+
+    /// Tighter 30-degree cone with a 2.0 dp deadzone for two-finger trackpad scroll disambiguation.
+    pub const fn trackpad_scroll() -> Self {
+        Self {
+            deadzone_px: 2.0,
+            max_cross_ratio: 0.577_350_26, // tan(30 deg)
+        }
+    }
+}
+
+/// Selects a locked axis once movement exceeds `deadzone_px` within the directional cone.
+pub fn select_locked_axis(delta: [f32; 2], config: AxisLockConfig) -> Option<LockedAxis> {
+    if !delta[0].is_finite() || !delta[1].is_finite() {
+        return None;
+    }
+    let deadzone = if config.deadzone_px.is_finite() {
+        config.deadzone_px.max(0.0)
+    } else {
+        0.0
+    };
+    let ratio = if config.max_cross_ratio.is_finite() {
+        config.max_cross_ratio.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let abs_x = delta[0].abs();
+    let abs_y = delta[1].abs();
+    if abs_x > abs_y && abs_x > deadzone && abs_y <= abs_x * ratio {
+        Some(LockedAxis::Horizontal)
+    } else if abs_y > abs_x && abs_y > deadzone && abs_x <= abs_y * ratio {
+        Some(LockedAxis::Vertical)
+    } else {
+        None
+    }
+}
+
+/// Projects a 2D delta onto `locked`, zeroing the orthogonal channel.
+pub const fn restrict_to_locked_axis(delta: [f32; 2], locked: Option<LockedAxis>) -> [f32; 2] {
+    match locked {
+        Some(LockedAxis::Horizontal) => [delta[0], 0.0],
+        Some(LockedAxis::Vertical) => [0.0, delta[1]],
+        None => delta,
+    }
+}
+
+/// Converts an incremental trackpad pinch delta into a strictly positive, exact-inverse
+/// multiplicative scale factor: `f(d) * f(-d) == 1.0` and `f(d) = 1 + d + O(d^2)`.
+#[inline]
+pub fn pinch_magnification_factor(delta: f64) -> f64 {
+    if !delta.is_finite() {
+        return 1.0;
+    }
+    delta.clamp(-MAX_PINCH_LOG_DELTA, MAX_PINCH_LOG_DELTA).exp()
+}
+
+/// Converts a `Ctrl+Wheel` vertical logical-pixel delta (positive = scroll down / zoom out)
+/// into a strictly positive exponential magnification factor.
+#[inline]
+pub fn wheel_pinch_magnification_factor(wheel_delta_y: f64, ratio: f64) -> f64 {
+    if !wheel_delta_y.is_finite() || !ratio.is_finite() || ratio <= 0.0 {
+        return 1.0;
+    }
+    (-wheel_delta_y / ratio)
+        .clamp(-MAX_PINCH_LOG_DELTA, MAX_PINCH_LOG_DELTA)
+        .exp()
+}
+
+/// Computes cursor-anchored pan/zoom update preserving the world point directly under `origin`.
+/// Returns `(new_translation, new_scale)`.
+pub fn cursor_anchored_zoom(
+    origin: [f64; 2],
+    translation: [f64; 2],
+    old_scale: f64,
+    factor: f64,
+    min_scale: f64,
+    max_scale: f64,
+) -> ([f64; 2], f64) {
+    if !(old_scale.is_finite()
+        && old_scale > 0.0
+        && factor.is_finite()
+        && factor > 0.0
+        && min_scale.is_finite()
+        && max_scale.is_finite()
+        && min_scale > 0.0
+        && min_scale <= max_scale
+        && origin.into_iter().all(f64::is_finite)
+        && translation.into_iter().all(f64::is_finite))
+    {
+        return (translation, old_scale);
+    }
+    let new_scale = (old_scale * factor).clamp(min_scale, max_scale);
+    let ratio = new_scale / old_scale;
+    let new_translation = [
+        origin[0] - (origin[0] - translation[0]) * ratio,
+        origin[1] - (origin[1] - translation[1]) * ratio,
+    ];
+    (new_translation, new_scale)
+}
+
+/// Dominant intent when disambiguating simultaneous pinch scaling vs two-finger rotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinchAxis {
+    /// Scale gesture dominates.
+    Scale,
+    /// Rotation gesture dominates.
+    Angle,
+}
+
+/// Disambiguates simultaneous pinch scale vs two-finger rotation (`@use-gesture` `PinchEngine`).
+pub fn select_pinch_axis(scale_movement: f64, angle_deg_movement: f64) -> Option<PinchAxis> {
+    if !scale_movement.is_finite() || !angle_deg_movement.is_finite() {
+        return None;
+    }
+    let diff = scale_movement.abs() * PINCH_SCALE_ANGLE_RATIO_DEG - angle_deg_movement.abs();
+    if diff > 0.0 {
+        Some(PinchAxis::Scale)
+    } else if diff < 0.0 {
+        Some(PinchAxis::Angle)
+    } else {
+        None
+    }
+}
+
+/// Unwraps `[-180, 180]` touch-pair angles continuously across the `+/-180` degree branch cut.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct PinchAngleUnwrapper {
+    prev_raw_deg: Option<f64>,
+    unwrapped_deg: f64,
+}
+
+impl PinchAngleUnwrapper {
+    /// Samples a wrapped angle in degrees and returns the continuous unwrapped angle in degrees.
+    /// Adjacent samples unwrap by the shortest signed angular difference in `[-180, 180]` (an exact
+    /// 180° step preserves the sign of `raw_deg - prev_raw_deg`). Non-finite inputs are a no-op.
+    pub fn sample(&mut self, raw_deg: f64) -> f64 {
+        if !raw_deg.is_finite() {
+            return self.unwrapped_deg;
+        }
+        let Some(prev) = self.prev_raw_deg else {
+            self.prev_raw_deg = Some(raw_deg);
+            self.unwrapped_deg = raw_deg;
+            return self.unwrapped_deg;
+        };
+        let mut delta = (raw_deg.rem_euclid(360.0) - prev.rem_euclid(360.0)).rem_euclid(360.0);
+        if delta > 180.0 {
+            delta -= 360.0;
+        } else if delta == 180.0 && raw_deg < prev {
+            delta = -180.0;
+        }
+        self.prev_raw_deg = Some(raw_deg);
+        self.unwrapped_deg += delta;
+        self.unwrapped_deg
+    }
+
+    /// Resets accumulated turns and previous angle state for a new gesture sequence.
+    pub fn reset(&mut self) {
+        self.prev_raw_deg = None;
+        self.unwrapped_deg = 0.0;
+    }
+}
+
+/// Source unit for platform wheel deltas (`@use-gesture` wheel normalization).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WheelDeltaUnit {
+    /// Already in logical pixels (trackpad or precision wheel).
+    Pixel,
+    /// Discrete mouse wheel notches (`LineDelta`, e.g., Windows `WM_MOUSEWHEEL`).
+    Line,
+    /// Page-scroll detents (`deltaMode == 2`).
+    Page,
+}
+
+/// Semantic classification of a normalized wheel/trackpad stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrollInputKind {
+    /// Discrete mouse wheel detents (suitable for spring-glided scrolling or stepped zoom).
+    DiscreteNotch,
+    /// Continuous 1:1 trackpad or high-resolution precision wheel pan.
+    PrecisionPan,
+    /// `Ctrl+Wheel` / `Ctrl+TrackpadScroll` synthetic pinch-zoom stream.
+    SyntheticPinch,
+}
+
+/// Configuration for cross-platform wheel normalization and inertia tracking.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WheelNormalizationConfig {
+    /// Logical pixels per line notch (`40.0` web/`@use-gesture`, `24.0` compact desktop).
+    pub line_height_px: f32,
+    /// Logical pixels per page detent (`800.0` `@use-gesture`).
+    pub page_height_px: f32,
+    /// Idle gap (seconds) after which an unphased wheel stream ends (`0.12 s`).
+    pub idle_timeout_s: f32,
+    /// Guard window (seconds) before final event to prevent zero-velocity tail artifacts (`0.032 s`).
+    pub before_last_kinematics_delay_s: f32,
+}
+
+impl Default for WheelNormalizationConfig {
+    fn default() -> Self {
+        Self {
+            line_height_px: 40.0,
+            page_height_px: 800.0,
+            idle_timeout_s: 0.12,
+            before_last_kinematics_delay_s: 0.032,
+        }
+    }
+}
+
+impl WheelNormalizationConfig {
+    /// Compact desktop preset matching Fret's 24 dp per wheel-line convention.
+    pub const fn desktop() -> Self {
+        Self {
+            line_height_px: 24.0,
+            page_height_px: 800.0,
+            idle_timeout_s: 0.12,
+            before_last_kinematics_delay_s: 0.032,
+        }
+    }
+}
+
+/// Converts a platform wheel delta into logical pixels according to `unit` and `config`.
+pub fn normalize_wheel_delta(
+    delta: [f32; 2],
+    unit: WheelDeltaUnit,
+    config: WheelNormalizationConfig,
+) -> [f32; 2] {
+    let scale = match unit {
+        WheelDeltaUnit::Pixel => 1.0,
+        WheelDeltaUnit::Line => {
+            if config.line_height_px.is_finite() {
+                config.line_height_px.max(0.0)
+            } else {
+                0.0
+            }
+        }
+        WheelDeltaUnit::Page => {
+            if config.page_height_px.is_finite() {
+                config.page_height_px.max(0.0)
+            } else {
+                0.0
+            }
+        }
+    };
+    delta.map(|d| if d.is_finite() { d * scale } else { 0.0 })
+}
+
+/// Classifies a wheel/trackpad sample into discrete notches, precision pan, or synthetic pinch.
+pub fn classify_wheel_input(
+    delta: [f32; 2],
+    unit: WheelDeltaUnit,
+    phased: bool,
+    modifiers: Modifiers,
+) -> ScrollInputKind {
+    if modifiers.ctrl && !modifiers.alt && !modifiers.meta {
+        return ScrollInputKind::SyntheticPinch;
+    }
+    let fractional_line = unit == WheelDeltaUnit::Line
+        && ((delta[0].is_finite() && delta[0].fract() != 0.0)
+            || (delta[1].is_finite() && delta[1].fract() != 0.0));
+    if phased || unit == WheelDeltaUnit::Pixel || fractional_line {
+        ScrollInputKind::PrecisionPan
+    } else {
+        ScrollInputKind::DiscreteNotch
+    }
+}
+
+/// Zero-allocation inline classifier for phased vs synthetic inertial trackpad wheel tails.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct WheelInertiaTracker {
+    last_time_s: f64,
+    last_delta: [f32; 2],
+    velocity: [f32; 2],
+    decay_streak: u8,
+    active: bool,
+}
+
+impl WheelInertiaTracker {
+    /// Records a logical-pixel wheel sample and returns `(velocity_px_per_s, likely_momentum_tail)`.
+    pub fn record(
+        &mut self,
+        delta: [f32; 2],
+        time_s: f64,
+        phase: Option<ScrollPhase>,
+        config: WheelNormalizationConfig,
+    ) -> ([f32; 2], bool) {
+        let delta = delta.map(|d| if d.is_finite() { d } else { 0.0 });
+        if !time_s.is_finite() {
+            return (self.velocity, false);
+        }
+        let dt = (time_s - self.last_time_s).max(0.0);
+        let idle_timeout = if config.idle_timeout_s.is_finite() {
+            f64::from(config.idle_timeout_s.max(0.0))
+        } else {
+            0.12
+        };
+        let guard_delay = if config.before_last_kinematics_delay_s.is_finite() {
+            f64::from(config.before_last_kinematics_delay_s.max(0.0))
+        } else {
+            0.032
+        };
+        if matches!(phase, Some(ScrollPhase::Cancelled)) {
+            self.active = false;
+            self.decay_streak = 0;
+            self.velocity = [0.0; 2];
+            self.last_delta = [0.0; 2];
+            self.last_time_s = time_s;
+            return (self.velocity, false);
+        }
+        if matches!(phase, Some(ScrollPhase::Ended)) {
+            let was_active = self.active;
+            self.active = false;
+            self.decay_streak = 0;
+            if !was_active || dt > idle_timeout || dt > guard_delay {
+                self.velocity = [0.0; 2];
+            }
+            self.last_delta = [0.0; 2];
+            self.last_time_s = time_s;
+            return (self.velocity, false);
+        }
+        if matches!(phase, Some(ScrollPhase::Started)) || !self.active || dt > idle_timeout {
+            self.active = true;
+            self.decay_streak = 0;
+            self.velocity = [0.0; 2];
+            self.last_delta = delta;
+            self.last_time_s = time_s;
+            return (self.velocity, false);
+        }
+        let same_sign =
+            (delta[0] * self.last_delta[0] >= 0.0) && (delta[1] * self.last_delta[1] >= 0.0);
+        let prev_mag = self.last_delta[0].hypot(self.last_delta[1]);
+        let curr_mag = delta[0].hypot(delta[1]);
+        if same_sign && curr_mag > 0.0 && curr_mag < prev_mag * 0.98 {
+            self.decay_streak = self.decay_streak.saturating_add(1);
+        } else {
+            self.decay_streak = 0;
+        }
+        if dt > 1e-4 {
+            let dt_clamped = dt.clamp(0.004, 0.08) as f32;
+            const ALPHA: f32 = 0.72;
+            for axis in 0..2 {
+                let raw = (delta[axis] / dt_clamped).clamp(-2400.0, 2400.0);
+                self.velocity[axis] = self.velocity[axis] * (1.0 - ALPHA) + raw * ALPHA;
+            }
+        }
+        self.last_delta = delta;
+        self.last_time_s = time_s;
+        (self.velocity, self.decay_streak >= 3)
+    }
+
+    /// Returns the most recently estimated logical-pixel velocity in px/s.
+    pub const fn velocity(self) -> [f32; 2] {
+        self.velocity
+    }
+
+    /// Resets the tracker to idle with zero velocity.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 }

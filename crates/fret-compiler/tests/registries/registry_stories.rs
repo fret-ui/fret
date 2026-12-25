@@ -531,6 +531,7 @@ const STORIES: [Story; 35] = [
             "Tag",
             "StatusIcon",
             "Kbd",
+            "KbdSequence",
             "Carousel",
             "FileDropzone",
             "Progress",

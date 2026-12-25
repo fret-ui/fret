@@ -89,9 +89,31 @@ pub(super) fn scroll_phase(phase: TouchPhase) -> ScrollPhase {
     }
 }
 
-pub(super) fn wheel_is_phased(delta: MouseScrollDelta, source: ScrollSource) -> bool {
+pub(super) fn wheel_is_fractional_precision(
+    delta: MouseScrollDelta,
+    source: ScrollSource,
+    modifiers: Modifiers,
+) -> bool {
+    let MouseScrollDelta::LineDelta(x, y) = delta else {
+        return false;
+    };
+    !matches!(source, ScrollSource::Finger | ScrollSource::Momentum)
+        && fret_core::input::classify_wheel_input(
+            [x, y],
+            fret_core::input::WheelDeltaUnit::Line,
+            false,
+            modifiers,
+        ) == fret_core::input::ScrollInputKind::PrecisionPan
+}
+
+pub(super) fn wheel_is_phased(
+    delta: MouseScrollDelta,
+    source: ScrollSource,
+    modifiers: Modifiers,
+) -> bool {
     matches!(source, ScrollSource::Finger | ScrollSource::Momentum)
         || source != ScrollSource::Wheel && matches!(delta, MouseScrollDelta::PixelDelta(_))
+        || wheel_is_fractional_precision(delta, source, modifiers)
 }
 
 pub(in crate::session::driver) fn wheel_phase(
@@ -101,11 +123,21 @@ pub(in crate::session::driver) fn wheel_phase(
     mapping: fret_render::SurfaceMapping,
     modifiers: Modifiers,
 ) -> Option<Mouse> {
-    let phased = wheel_is_phased(delta, source);
+    let phased = wheel_is_phased(delta, source, modifiers);
+    let config = fret_core::input::WheelNormalizationConfig::desktop();
     let delta = match delta {
-        MouseScrollDelta::LineDelta(x, y) => [-x * 24.0, -y * 24.0],
+        MouseScrollDelta::LineDelta(x, y) => fret_core::input::normalize_wheel_delta(
+            [-x, -y],
+            fret_core::input::WheelDeltaUnit::Line,
+            config,
+        ),
         MouseScrollDelta::PixelDelta(pos) => {
-            [-pos.x, -pos.y].map(|delta| (delta / f64::from(mapping.scale())) as f32)
+            let logical = [-pos.x, -pos.y].map(|delta| (delta / f64::from(mapping.scale())) as f32);
+            fret_core::input::normalize_wheel_delta(
+                logical,
+                fret_core::input::WheelDeltaUnit::Pixel,
+                config,
+            )
         }
         _ => return None,
     };
@@ -240,11 +272,9 @@ impl<A: HostApp> Driver<A> {
         let cursor = self.session.drag.native.cursor(id, device).position;
         let modifiers = input_modifiers(window.modifiers);
         let mapping = window.input_mapping();
+        let fractional_precision = wheel_is_fractional_precision(delta, source, modifiers);
         #[cfg(target_os = "windows")]
-        let fractional = matches!(delta, MouseScrollDelta::LineDelta(x, y)
-            if (x.fract() != 0.0 || y.fract() != 0.0) && !modifiers.ctrl);
-        #[cfg(target_os = "windows")]
-        if !fractional {
+        if !fractional_precision {
             window.fractional_wheel.clear(device_id);
         }
         let Some(phase) = wheel_phase(delta, phase, source, mapping, modifiers) else {
@@ -261,9 +291,9 @@ impl<A: HostApp> Driver<A> {
             }
         };
         #[cfg(target_os = "windows")]
-        if fractional
+        if fractional_precision
             && let Some(point) = point
-            && let Mouse::Wheel(delta, _) = phase
+            && let Mouse::Wheel(delta, _) | Mouse::TrackpadScroll(delta, _, _) = phase
             && self.swallow_fractional_wheel(id, device_id, delta, point)
         {
             return;
@@ -286,7 +316,10 @@ impl<A: HostApp> Driver<A> {
         let motion = match source {
             ScrollSource::Momentum => ScrollMotion::Momentum,
             ScrollSource::Finger if cfg!(target_os = "macos") => ScrollMotion::FingerWithMomentum,
-            ScrollSource::Unknown if cfg!(target_os = "macos") => ScrollMotion::InferMomentum,
+            ScrollSource::Unknown if cfg!(target_os = "macos") && !fractional_precision => {
+                ScrollMotion::InferMomentum
+            }
+            _ if fractional_precision => ScrollMotion::UnphasedPrecision,
             _ => ScrollMotion::Direct,
         };
         self.route_scroll(event_loop, id, device, (phase, motion), point, now);
@@ -304,9 +337,27 @@ impl<A: HostApp> Driver<A> {
         let Some(gesture) = touchpad_gesture(event) else {
             return;
         };
-        let point = match window.cursor {
+        let raw_device = match *event {
+            WindowEvent::PinchGesture { device_id, .. }
+            | WindowEvent::RotationGesture { device_id, .. }
+            | WindowEvent::DoubleTapGesture { device_id } => platform_device(device_id),
+            _ => return,
+        };
+        let device = self.session.drag.native.device(raw_device);
+        let cursor = self
+            .session
+            .drag
+            .native
+            .cursor(id, device)
+            .position
+            .or(window.cursor);
+        let mapping = window.input_mapping();
+        let point = match cursor {
+            Some(cursor) if id == HostWindowId::PRIMARY && self.session.dock.is_some() => {
+                Some(mapping.logical_point([cursor.x as f32, cursor.y as f32]))
+            }
             Some(cursor) => window.point(cursor),
-            None => Some(window.input_mapping().logical_size().map(|axis| axis * 0.5)),
+            None => Some(mapping.logical_size().map(|axis| axis * 0.5)),
         };
         // A terminal gesture can still end its sequence after leaving the content area.
         let point = point.or_else(|| {
@@ -318,7 +369,12 @@ impl<A: HostApp> Driver<A> {
             .then_some([f32::NAN; 2])
         });
         if let Some(point) = point {
-            self.dispatch(event_loop, id, gesture.at(PointerId::Mouse, point));
+            self.dispatch_native_sample(
+                event_loop,
+                id,
+                gesture.at(PointerId::Mouse, point).into(),
+                super::InputStamp::Pointer(device, None),
+            );
         }
     }
 

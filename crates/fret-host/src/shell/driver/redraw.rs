@@ -3316,12 +3316,24 @@ impl<A: HostApp> Driver<A> {
             .filter(|_| !self.session.exiting && !self.session.rendering.gpu_suspended);
         #[cfg(not(feature = "backend-wgpu"))]
         let gpu_retry = None;
-        let dock_scroll = self.session.dock.as_ref().and_then(|dock| {
-            self.session
-                .drag
-                .native
-                .instant_at(dock.scroll.deadline_ns()?)
-        });
+        let dock_scroll = self
+            .session
+            .dock
+            .as_ref()
+            .and_then(|dock| {
+                self.session
+                    .drag
+                    .native
+                    .instant_at(dock.scroll.deadline_ns()?)
+            })
+            .into_iter()
+            .chain(
+                self.session
+                    .windows
+                    .values()
+                    .filter_map(|window| window.trackpad.next_unphased_deadline()),
+            )
+            .min();
         let dock_timer = self.session.dock.as_ref().and_then(|dock| {
             dock.dock
                 .next_timer_deadline()

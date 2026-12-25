@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     ActiveInputDevice, InputRoutePolicy, NodeId, OccupantId, PseudoState, RoutingVerdict, SeatId,
-    UiTree,
+    SeatStamp, UiTree,
     behaviors::{DismissReason, FocusCause, Interaction, Layer},
     layout::{logical_axis::drag_sign, scroll::WheelRoute},
     semantics::Orientation,
@@ -24,6 +24,17 @@ use crate::{
 };
 
 pub(super) use PointerPress as OutsidePress;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PinchSession {
+    pub(super) surface: NodeId,
+    pub(super) device: InputDeviceId,
+    pub(super) pointer: PointerId,
+    pub(super) seat: SeatStamp,
+    /// `Some(occupant)` while actively locked; `None` is a retired/blocked tombstone that
+    /// swallows remaining `Moved`/`Ended`/`Cancelled` samples until termination or a new `Started`.
+    pub(super) target: Option<OccupantId>,
+}
 
 /// Ownership and edit policy for a pointer capture request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1272,6 +1283,20 @@ impl UiTree {
         mount: NodeId,
         seat: SeatId,
     ) -> bool {
+        let mut pinch_cancelled = false;
+        let mut sessions = std::mem::take(&mut self.input.pinch_sessions);
+        for session in &mut sessions {
+            if session.surface == surface
+                && session.seat.seat == seat
+                && session
+                    .target
+                    .is_some_and(|target| self.mount_scope(target.node) == Some(mount))
+            {
+                session.target = None;
+                pinch_cancelled = true;
+            }
+        }
+        self.input.pinch_sessions = sessions;
         let mut presses = std::mem::take(&mut self.input.outside_presses);
         presses.retain(|press| {
             press.surface != surface
@@ -1284,38 +1309,269 @@ impl UiTree {
                 }
         });
         self.input.outside_presses = presses;
-        self.cancel_captures(
-            |tree, capture| {
-                capture.surface == surface
-                    && capture.seat.seat == seat
-                    && tree.mount_scope(capture.spec.target) == Some(mount)
-            },
-            ChangeReason::Escape,
-        ) | self.cancel_transfers_where(|tree, transfer| {
-            transfer.root == surface
-                && transfer.session.seat() == seat
-                && transfer.session.origin().tree == tree.id()
-                && tree.mount_scope(transfer.session.source()) == Some(mount)
-        })
+        pinch_cancelled
+            | self.cancel_captures(
+                |tree, capture| {
+                    capture.surface == surface
+                        && capture.seat.seat == seat
+                        && tree.mount_scope(capture.spec.target) == Some(mount)
+                },
+                ChangeReason::Escape,
+            )
+            | self.cancel_transfers_where(|tree, transfer| {
+                transfer.root == surface
+                    && transfer.session.seat() == seat
+                    && transfer.session.origin().tree == tree.id()
+                    && tree.mount_scope(transfer.session.source()) == Some(mount)
+            })
+    }
+
+    /// Returns the retained node currently locked to an active pinch gesture on `(surface, device, pointer)`.
+    pub fn active_pinch_target(
+        &self,
+        surface: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+    ) -> Option<NodeId> {
+        let session = self.input.pinch_sessions.iter().find(|session| {
+            session.surface == surface && session.device == device && session.pointer == pointer
+        })?;
+        let target = session.target?;
+        (target.is_live_in(self)
+            && self.is_seat_stamp_live(session.seat)
+            && self.pointer_device_seat(device) == session.seat.seat
+            && self.can_interact_for_seat(
+                surface,
+                session.seat.seat,
+                target.node,
+                Interaction::Pointer,
+            ))
+        .then_some(target.node)
+    }
+
+    /// Cancels all active pinch target locks owned by `surface`, keeping retired tombstones
+    /// until each stream terminates or restarts so tail samples never re-hit another widget.
+    pub fn cancel_pinch_sessions(&mut self, surface: NodeId) -> bool {
+        let mut cancelled = false;
+        for session in &mut self.input.pinch_sessions {
+            if session.surface == surface && session.target.take().is_some() {
+                cancelled = true;
+            }
+        }
+        cancelled
+    }
+
+    pub(super) fn retire_pinch_sessions_in(&mut self, root: NodeId) {
+        let mut sessions = std::mem::take(&mut self.input.pinch_sessions);
+        sessions.retain_mut(|session| {
+            if session.surface == root {
+                return false;
+            }
+            if let Some(target) = session.target
+                && (target.node == root || self.is_within(target.node, root))
+            {
+                session.target = None;
+            }
+            true
+        });
+        self.input.pinch_sessions = sessions;
+    }
+
+    pub(super) fn cancel_blocked_pinch_sessions(&mut self, surface: NodeId) -> usize {
+        let mut cancelled = 0;
+        let mut sessions = std::mem::take(&mut self.input.pinch_sessions);
+        for session in &mut sessions {
+            if session.surface != surface {
+                continue;
+            }
+            let Some(target) = session.target else {
+                continue;
+            };
+            let live = target.is_live_in(self)
+                && self.is_seat_stamp_live(session.seat)
+                && self.pointer_device_seat(session.device) == session.seat.seat
+                && self.can_interact_for_seat(
+                    surface,
+                    session.seat.seat,
+                    target.node,
+                    Interaction::Pointer,
+                );
+            if !live {
+                session.target = None;
+                cancelled += 1;
+            }
+        }
+        self.input.pinch_sessions = sessions;
+        cancelled
+    }
+
+    fn record_pinch_session(
+        &mut self,
+        surface: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+        seat: SeatId,
+        target: NodeId,
+    ) {
+        let Some(occupant) = self.occupant_id(target) else {
+            return;
+        };
+        let seat_stamp = self.seat_stamp(seat);
+        if let Some(existing) = self.input.pinch_sessions.iter_mut().find(|session| {
+            session.surface == surface && session.device == device && session.pointer == pointer
+        }) {
+            existing.seat = seat_stamp;
+            existing.target = Some(occupant);
+        } else {
+            self.input.pinch_sessions.push(PinchSession {
+                surface,
+                device,
+                pointer,
+                seat: seat_stamp,
+                target: Some(occupant),
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn route_locked_pinch<const TRACE: bool>(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        device: InputDeviceId,
+        id: PointerId,
+        pinch_phase: ScrollPhase,
+        event: PointerInput<'_>,
+        path: &mut InputPath,
+        hit_filter: Option<&super::HitFilter<'_>>,
+    ) -> Option<InputResponse> {
+        if pinch_phase == ScrollPhase::Started {
+            self.input.pinch_sessions.retain(|session| {
+                !(session.surface == root && session.device == device && session.pointer == id)
+            });
+            return None;
+        }
+        let index = self.input.pinch_sessions.iter().position(|session| {
+            session.surface == root && session.device == device && session.pointer == id
+        })?;
+        let terminal = matches!(pinch_phase, ScrollPhase::Ended | ScrollPhase::Cancelled);
+        let session = self.input.pinch_sessions[index];
+        let Some(occupant) = session.target else {
+            if terminal {
+                self.input.pinch_sessions.swap_remove(index);
+            }
+            if TRACE {
+                self.trace_decision(RoutingReason::Ineligible, None, None);
+            }
+            return Some(
+                InputResponse::routed(None, true).with_verdict(RoutingVerdict::CleanupOnly),
+            );
+        };
+        let target = occupant.node;
+        if !occupant.is_live_in(self)
+            || !self.is_seat_stamp_live(session.seat)
+            || session.seat.seat != seat
+            || self.pointer_device_seat(device) != seat
+            || !self.can_interact_for_seat(root, seat, target, Interaction::Pointer)
+        {
+            if terminal {
+                self.input.pinch_sessions.swap_remove(index);
+            } else {
+                self.input.pinch_sessions[index].target = None;
+            }
+            if TRACE {
+                self.trace_decision(RoutingReason::Ineligible, Some(target), None);
+            }
+            return Some(
+                InputResponse::routed(None, true).with_verdict(RoutingVerdict::CleanupOnly),
+            );
+        }
+        let policy = self.input_route_policy_for_seat(root, seat, target);
+        if !policy.allows_ui() {
+            if terminal {
+                self.input.pinch_sessions.swap_remove(index);
+            } else {
+                self.input.pinch_sessions[index].target = None;
+            }
+            return Some(self.pass_engine_pointer(root, device, event));
+        }
+        if TRACE {
+            let _ = self.dispatch_hit::<TRACE>(root, event.point, hit_filter);
+            self.trace_gesture_owner(target);
+        }
+        self.route(root, target, path);
+        let mut response = InputResponse::routed(Some(target), false).with_route_policy(policy);
+        if let Some(stop) = path
+            .iter()
+            .position(|&node| self.styles.flags[node].stops_passive_pointer())
+        {
+            if TRACE {
+                self.trace_decision(RoutingReason::PointerFilter, Some(path[stop]), None);
+            }
+            path.truncate(stop + 1);
+            response.consumed = true;
+        }
+        if self.disabled_in(path).is_some() {
+            if terminal {
+                self.input.pinch_sessions.swap_remove(index);
+            } else {
+                self.input.pinch_sessions[index].target = None;
+            }
+            return Some(
+                InputResponse::routed(None, true).with_verdict(RoutingVerdict::CleanupOnly),
+            );
+        }
+        if terminal {
+            self.input.pinch_sessions.swap_remove(index);
+        }
+        let source = id.source();
+        if let Some(intercepted) = self.capture_route(path, CaptureIntercept::POINTER, source) {
+            if TRACE {
+                self.trace_decision(RoutingReason::Capture, Some(intercepted), Some(intercepted));
+            }
+            return Some(
+                InputResponse::routed(Some(intercepted), true)
+                    .with_verdict(RoutingVerdict::Capture),
+            );
+        }
+        self.stop_pointer_bubble(path);
+        response.consumed |= self.bubble::<TRACE>(path, &EventKind::Pinch, source, event.pen);
+        if !response.consumed {
+            response.verdict = RoutingVerdict::ControlDefault;
+        }
+        Some(response)
     }
 
     pub(super) fn cancel_seat_pointers(&mut self, root: NodeId, seat: SeatId) -> bool {
+        let mut pinch_cancelled = false;
+        for session in &mut self.input.pinch_sessions {
+            if session.surface == root
+                && session.seat.seat == seat
+                && session.target.take().is_some()
+            {
+                pinch_cancelled = true;
+            }
+        }
         let mut presses = std::mem::take(&mut self.input.outside_presses);
         presses.retain(|press| {
             press.surface != root || self.pointer_device_seat(press.device) != seat
         });
         self.input.outside_presses = presses;
-        self.cancel_captures(
-            |_, capture| capture.surface == root && capture.seat.seat == seat,
-            ChangeReason::Escape,
-        ) | self.cancel_transfers_where(|_, transfer| {
-            transfer.root == root && transfer.session.seat() == seat
-        }) | (self.cancel_sequences_where(|_, _, sequence| {
-            sequence.surface == root && sequence.seat == seat
-        }) != 0)
+        pinch_cancelled
+            | self.cancel_captures(
+                |_, capture| capture.surface == root && capture.seat.seat == seat,
+                ChangeReason::Escape,
+            )
+            | self.cancel_transfers_where(|_, transfer| {
+                transfer.root == root && transfer.session.seat() == seat
+            })
+            | (self.cancel_sequences_where(|_, _, sequence| {
+                sequence.surface == root && sequence.seat == seat
+            }) != 0)
     }
 
     pub(crate) fn clear_pointers(&mut self, root: NodeId, escape: bool) -> bool {
+        let pinch_cancelled = self.cancel_pinch_sessions(root);
         self.input
             .outside_presses
             .retain(|press| press.surface != root);
@@ -1324,7 +1580,8 @@ impl UiTree {
         } else {
             ChangeReason::Programmatic
         };
-        let mut released = self.cancel_captures(|_, capture| capture.surface == root, reason)
+        let mut released = pinch_cancelled
+            | self.cancel_captures(|_, capture| capture.surface == root, reason)
             | self.cancel_transfers_where(|_, transfer| transfer.root == root);
         released |= self.cancel_sequences_where(|_, _, sequence| sequence.surface == root) != 0;
         if !escape {
@@ -1360,6 +1617,7 @@ impl UiTree {
         });
     }
     pub(crate) fn remove_subtree_input(&mut self, root: NodeId) {
+        self.retire_pinch_sessions_in(root);
         self.remove_transfer_preview(root);
         if !self.input.arena.strict_taps.is_empty() {
             let mut removed: smallvec::SmallVec<[NodeId; 16]> = smallvec::smallvec![root];
@@ -1375,6 +1633,11 @@ impl UiTree {
     }
 
     pub(super) fn retire_seat_pointers(&mut self, seat: SeatId) {
+        for session in &mut self.input.pinch_sessions {
+            if session.seat.seat == seat {
+                session.target = None;
+            }
+        }
         let captures: smallvec::SmallVec<[(InputDeviceId, PointerId, PointerButton); 4]> = self
             .captures()
             .filter(|capture| capture.seat.seat == seat)
@@ -1924,6 +2187,20 @@ impl UiTree {
                 }
             };
             return InputResponse::routed(Some(target), consumed).with_route_policy(policy);
+        }
+        if let PointerPhase::Pinch(_, pinch_phase) = phase
+            && let Some(response) = self.route_locked_pinch::<TRACE>(
+                root,
+                seat,
+                device,
+                id,
+                pinch_phase,
+                event,
+                path,
+                filters.hit,
+            )
+        {
+            return response;
         }
         let source = id.source();
         let (mut hit, mut shield) =
@@ -2536,6 +2813,10 @@ impl UiTree {
             Wheel(..) | TrackpadScroll(..) => {
                 self.route_wheel::<TRACE>(root, event, path, wheel.unwrap_or_default())
             }
+            Pinch(_, ScrollPhase::Started) => {
+                self.record_pinch_session(root, device, id, seat, target);
+                self.bubble::<TRACE>(path, &phase.event(), source, pen)
+            }
             Down(PointerButton::Secondary) => {
                 let menu = path.iter().copied().find(|&node| {
                     self.trigger_routed_context_menu(node, target, source, Some(point), pen)
@@ -3116,6 +3397,11 @@ impl UiTree {
         self.input
             .outside_presses
             .retain(|press| press.device != device);
+        for session in &mut self.input.pinch_sessions {
+            if session.device == device {
+                session.target = None;
+            }
+        }
         self.retire_device_scroll(device);
         self.input.buttons.retain_mut(|press| {
             if press.device != device {

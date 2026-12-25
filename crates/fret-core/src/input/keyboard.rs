@@ -432,7 +432,7 @@ impl UiTree {
         keyboard: super::InputDeviceId,
     ) -> (RoutingVerdict, InputResponse) {
         use InputEvent::*;
-        use KeyCode::{Arrow, Enter, Escape, Modifier, Space, Tab};
+        use KeyCode::{Arrow, Enter, Escape, Space, Tab};
         use RoutingVerdict::*;
         let seat = self.event_seat();
         let event = match event {
@@ -855,10 +855,21 @@ impl UiTree {
                     )
                     || self.navigate_input(root, seat, direction, editing.is_some())
             }
-            KeyDown { stroke, repeat } if stroke.key != Modifier => {
+            KeyDown { stroke, repeat } if !stroke.key.is_modifier() => {
+                if self.input.keymap.has_pending_chords()
+                    && let Some(verdict) = path.first().copied().and_then(|source| {
+                        self.dispatch_pending_keymap::<TRACE>(
+                            root, target, source, &stroke, repeat, hit_filter,
+                        )
+                    })
+                {
+                    self.input.keymap_claimed = true;
+                    return (verdict, InputResponse::routed(target, true));
+                }
                 if let Some(id) = selectable
                     && let Some(response) = self.clipboard_key(root, id, &stroke, repeat)
                 {
+                    self.cancel_key_chord_for_mount(root, seat, None);
                     return (ControlDefault, response);
                 }
                 let owns_text_key = selectable.filter(|&id| {
@@ -928,7 +939,9 @@ impl UiTree {
                     return (ControlDefault, InputResponse::routed(target, true));
                 }
                 if let Some(verdict) = path.first().copied().and_then(|source| {
-                    self.dispatch_keymap::<TRACE>(root, target, source, &stroke, repeat, hit_filter)
+                    self.dispatch_fresh_keymap::<TRACE>(
+                        root, target, source, &stroke, repeat, hit_filter,
+                    )
                 }) {
                     self.input.keymap_claimed = true;
                     return (verdict, InputResponse::routed(target, true));

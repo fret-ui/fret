@@ -2549,3 +2549,99 @@ fn collapsing_a_scrolled_group_clamps_the_header_and_sheet_together() {
         Some(24.)
     );
 }
+
+#[test]
+fn pinch_zooms_exponentially_at_cursor_and_trackpad_cancelled_is_ignored() {
+    let mut e = Editor::new(false);
+    let before = *e.s.viewport();
+    let cursor = point(120., 50.);
+
+    // Positive pinch zooms in around cursor.
+    let zoomed = e.event(InputEvent::Pinch {
+        pointer: PointerId::Mouse,
+        position: cursor,
+        delta: 0.35,
+        phase: fret_core::ScrollPhase::Moved,
+    });
+    assert!(zoomed.consumed && zoomed.viewport_changed && zoomed.zoom_changed);
+    assert!(e.s.viewport().time_spanned < before.time_spanned);
+    assert!((e.s.viewport().tick_to_x_f64(Tick(120).into()) - 120.).abs() < 1e-4);
+
+    // Equal negative pinch restores exact span (exponential inverse symmetry).
+    let restored = e.event(InputEvent::Pinch {
+        pointer: PointerId::Mouse,
+        position: cursor,
+        delta: -0.35,
+        phase: fret_core::ScrollPhase::Ended,
+    });
+    assert!(restored.consumed && restored.zoom_changed);
+    assert!((e.s.viewport().time_spanned - before.time_spanned).abs() < 1e-5);
+    assert!((e.s.viewport().time_min.to_f64() - before.time_min.to_f64()).abs() < 1e-5);
+
+    // Cancelled pinch and cancelled trackpad scroll must not mutate viewport.
+    let snapshot = *e.s.viewport();
+    let cancel_pinch = e.event(InputEvent::Pinch {
+        pointer: PointerId::Mouse,
+        position: cursor,
+        delta: 0.5,
+        phase: fret_core::ScrollPhase::Cancelled,
+    });
+    assert!(!cancel_pinch.viewport_changed);
+    assert_eq!(e.s.viewport(), &snapshot);
+
+    let cancel_scroll = e.event(InputEvent::TrackpadScroll {
+        id: PointerId::Mouse,
+        point: cursor,
+        delta: [24., 48.],
+        modifiers: Modifiers::default(),
+        phase: fret_core::ScrollPhase::Cancelled,
+    });
+    assert!(!cancel_scroll.viewport_changed);
+    assert_eq!(e.s.viewport(), &snapshot);
+
+    // Extreme negative pinch spike stays positive and finite.
+    let spike = e.event(InputEvent::Pinch {
+        pointer: PointerId::Mouse,
+        position: cursor,
+        delta: -5.0,
+        phase: fret_core::ScrollPhase::Moved,
+    });
+    assert!(spike.consumed && e.s.viewport().time_spanned.is_finite());
+    assert!(e.s.viewport().time_spanned > 0.0);
+}
+
+#[test]
+fn pinch_during_active_keyframe_drag_is_ignored_without_aborting_edit_commit() {
+    let mut e = Editor::new(false);
+    let before_vp = *e.s.viewport();
+    assert_eq!(e.times(), [Tick(100), Tick(200)]);
+
+    // Start dragging keyframe at x=100, y=40.
+    let pressed = e.down(100., 40.);
+    assert!(pressed.capture_requested);
+    let moved1 = e.event(motion(120., 40.));
+    assert!(moved1.consumed);
+
+    // Send Pinch mid-drag (both inside and outside pane): MUST NOT error, blur, or release capture!
+    for pos in [point(120., 40.), point(900., 900.)] {
+        let pinched = e.event(InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: pos,
+            delta: 0.35,
+            phase: fret_core::ScrollPhase::Moved,
+        });
+        assert!(pinched.consumed);
+        assert!(!pinched.capture_released);
+        assert!(!pinched.viewport_changed);
+        assert_eq!(e.s.viewport(), &before_vp);
+    }
+
+    // Continue dragging and commit normally!
+    let moved2 = e.event(motion(140., 40.));
+    assert!(moved2.consumed);
+    let released = e.up(140., 40.);
+    assert!(released.capture_released);
+    assert!(released.document_changed);
+    assert!(released.committed.is_some());
+    assert_eq!(e.times(), [Tick(140), Tick(200)]);
+}

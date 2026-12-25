@@ -45,13 +45,20 @@ pub use drag::{
 };
 pub use edge_scroll::{DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED, edge_scroll_velocity};
 pub use gamepad::{AxisSettings, GamepadAxis, GamepadRepeatSettings};
-pub use gestures::GestureCollector;
+pub use gestures::{
+    AxisLockConfig, GestureCollector, LockedAxis, PINCH_SCALE_ANGLE_RATIO_DEG, PINCH_WHEEL_RATIO,
+    PinchAngleUnwrapper, PinchAxis, ScrollInputKind, WheelDeltaUnit, WheelInertiaTracker,
+    WheelNormalizationConfig, classify_wheel_input, cursor_anchored_zoom, normalize_wheel_delta,
+    pinch_magnification_factor, restrict_to_locked_axis, select_locked_axis, select_pinch_axis,
+    wheel_pinch_magnification_factor,
+};
 pub use hit::{AlphaHitMask, AlphaMaskHitFilter, HitFilter};
 pub use hover::CursorResolver;
 pub use keymap::{
-    KeyBinding, KeyChord, KeyRoutePolicy, Keymap, KeymapBindingToken, KeymapOwnerId,
-    PendingKeyChord, ShortcutCatalog, ShortcutConflict, ShortcutEntry, ShortcutOwner,
-    ShortcutStroke, WhenCompileError, WhenExpr, WhenExprId, WhenOperand,
+    ChordFeedback, ChordMissPolicy, ChordPolicy, DetailedShortcutConflict, KeyBinding, KeyChord,
+    KeyRoutePolicy, Keymap, KeymapBindingToken, KeymapOwnerId, PendingKeyChord, ShortcutCatalog,
+    ShortcutConflict, ShortcutConflictKind, ShortcutEntry, ShortcutOwner, ShortcutStroke,
+    WhenCompileError, WhenExpr, WhenExprId, WhenOperand,
 };
 pub use keys::{KeyCode, PhysicalKey, ShortcutPlatform};
 pub use lease::{KeyPressLease, PointerLease, PointerRoute, SlopDragLease};
@@ -1751,6 +1758,7 @@ records! {
     #[derive(Default)]
     pub(crate) struct InputState {
         captures: SmallVec<[edits::RetainedCapture; 4]>, hovers: SmallVec<[(HoverKey, InputPath); 4]>, hover_path: InputPath,
+        pinch_sessions: SmallVec<[pointer::PinchSession; 2]>,
         pointer_positions: SmallVec<[PointerPosition; 4]>, hover_dirty: bool, hover_reconcile_defer_depth: u32,
         deferred_hover_hits: SmallVec<[hover::DeferredHoverHit; 4]>, deferred_file_hover: Option<files::DeferredFileHover>,
         gesture_slop: GestureSlop,
@@ -2554,7 +2562,7 @@ impl UiTree {
         self.input.pointer_seats.retain(|_, owner| *owner != seat);
         self.scope_tree.forget_seat(seat);
         self.forget_gamepad_axes(seat);
-        self.cancel_key_chords_for_seat(seat);
+        self.retire_keymap_seat(seat);
         self.clear_space_press_where(|_, _, press_seat, _| press_seat.seat == seat);
         self.retire_focus_seat(seat);
         self.retire_seat_layers(seat);

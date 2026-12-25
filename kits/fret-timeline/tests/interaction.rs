@@ -2262,3 +2262,207 @@ fn explicit_authoring_commands_keep_their_whole_timeline_scope() {
         assert_eq!(tx.changes()[0].track(), EVENTS);
     }
 }
+
+#[test]
+fn viewport_gesture_handles_exponential_pinch_trackpad_pan_and_ctrl_wheel() {
+    use fret_core::{InputEvent, Modifiers, PointerId, ScrollPhase};
+
+    let mut timeline = TimelineController::new(snapshot().0);
+    let bounds = Rect::new(0.0, 0.0, 600.0, 300.0);
+    let cursor = [240.0_f32, 120.0];
+
+    // 1. Exponential cursor-anchored time-axis pinch + exact inverse symmetry.
+    let before_time = timeline.time_axis().screen_to_time(f64::from(cursor[0]));
+    let before_px_per_sec = timeline.time_axis().pixels_per_second();
+    assert!(timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: cursor,
+            delta: 0.4,
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    let zoomed_time = timeline.time_axis().screen_to_time(f64::from(cursor[0]));
+    assert!(
+        (zoomed_time - before_time).abs() < 1e-6,
+        "focal time drifted under pinch: {before_time} -> {zoomed_time}"
+    );
+    assert!(timeline.time_axis().pixels_per_second() > before_px_per_sec);
+
+    // Opposite delta returns exactly to original scale.
+    assert!(timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: cursor,
+            delta: -0.4,
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    assert!(
+        (timeline.time_axis().pixels_per_second() - before_px_per_sec).abs() < 1e-6,
+        "exponential pinch failed inverse symmetry"
+    );
+
+    // Cancelled pinch is ignored cleanly.
+    assert!(!timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: cursor,
+            delta: 0.5,
+            phase: ScrollPhase::Cancelled,
+        },
+    ));
+
+    // 2. CurveEditor Shift+Pinch zooms value axis instead of time axis.
+    let time_before_curve = timeline.time_axis().pixels_per_second();
+    let value_span = |axis: &fret_timeline::ValueAxisTransform| {
+        (axis.screen_to_value(bounds, f64::from(bounds.y))
+            - axis.screen_to_value(bounds, f64::from(bounds.y + bounds.height)))
+        .abs()
+    };
+    let value_before = value_span(timeline.value_axis());
+    assert!(timeline.handle_viewport_gesture_with_modifiers(
+        TimelinePane::CurveEditor,
+        bounds,
+        &InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: cursor,
+            delta: 0.3,
+            phase: ScrollPhase::Moved,
+        },
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    ));
+    assert_eq!(timeline.time_axis().pixels_per_second(), time_before_curve);
+    assert!(value_span(timeline.value_axis()) < value_before);
+
+    // 3. TrackpadScroll 2D pan moves time axis and track scroll.
+    let start_before = timeline.time_axis().screen_to_time(f64::from(bounds.x));
+    assert!(timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::TrackpadScroll {
+            id: PointerId::Mouse,
+            point: cursor,
+            delta: [40.0, 24.0],
+            modifiers: Modifiers::default(),
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    assert!(timeline.time_axis().screen_to_time(f64::from(bounds.x)) > start_before);
+
+    // 4. Ctrl+Wheel and Ctrl+TrackpadScroll act as synthetic pinch zoom.
+    let pps_before_wheel = timeline.time_axis().pixels_per_second();
+    assert!(timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::Wheel {
+            id: PointerId::Mouse,
+            point: cursor,
+            delta: [0.0, -50.0],
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        },
+    ));
+    assert!(timeline.time_axis().pixels_per_second() > pps_before_wheel);
+
+    // 5. Ctrl+TrackpadScroll also acts as synthetic pinch zoom.
+    let pps_before_tp_ctrl = timeline.time_axis().pixels_per_second();
+    assert!(timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::TrackpadScroll {
+            id: PointerId::Mouse,
+            point: cursor,
+            delta: [0.0, -40.0],
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    assert!(timeline.time_axis().pixels_per_second() > pps_before_tp_ctrl);
+
+    // 6. Zero-delta and clamped-boundary no-ops MUST return false (P2-19).
+    assert!(!timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: cursor,
+            delta: 0.0,
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    assert!(!timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::TrackpadScroll {
+            id: PointerId::Mouse,
+            point: cursor,
+            delta: [0.0, 0.0],
+            modifiers: Modifiers::default(),
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    // Scroll already at 0.0 boundary: scrolling further negative returns false!
+    timeline.set_scroll_offset(0.0);
+    assert!(!timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::TrackpadScroll {
+            id: PointerId::Mouse,
+            point: cursor,
+            delta: [0.0, -24.0],
+            modifiers: Modifiers::default(),
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    // Clamp zoom to maximum, then zooming further in MUST return false!
+    for _ in 0..32 {
+        let _ = timeline.handle_viewport_gesture(
+            TimelinePane::DopeSheet,
+            bounds,
+            &InputEvent::Pinch {
+                pointer: PointerId::Mouse,
+                position: cursor,
+                delta: 2.0,
+                phase: ScrollPhase::Moved,
+            },
+        );
+    }
+    assert!(!timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::Pinch {
+            pointer: PointerId::Mouse,
+            position: cursor,
+            delta: 1.0,
+            phase: ScrollPhase::Moved,
+        },
+    ));
+    assert!(!timeline.handle_viewport_gesture(
+        TimelinePane::DopeSheet,
+        bounds,
+        &InputEvent::Wheel {
+            id: PointerId::Mouse,
+            point: cursor,
+            delta: [0.0, -50.0],
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        },
+    ));
+}

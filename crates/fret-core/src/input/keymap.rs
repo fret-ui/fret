@@ -15,7 +15,7 @@ use super::commands::InvocationArgs;
 use super::{
     ActionId, ChangeSource, CommandAvailability, CommandContext, CommandRegistry, CommandRoute,
     ContextDomain, ContextTag, HitFilter, InputContext, InputPath, KeyStroke, RoutingReason,
-    SeatId, ShortcutPlatform,
+    SeatId, SeatStamp, ShortcutPlatform,
 };
 use crate::{
     NodeId, RoutingVerdict, UiTree, UiValue,
@@ -25,11 +25,76 @@ use crate::{
 
 mod catalog;
 mod when;
-pub use catalog::{ShortcutCatalog, ShortcutConflict, ShortcutEntry, ShortcutOwner};
+pub use catalog::{
+    DetailedShortcutConflict, ShortcutCatalog, ShortcutConflict, ShortcutConflictKind,
+    ShortcutEntry, ShortcutOwner,
+};
 use when::CompiledWhen;
 pub use when::{WhenCompileError, WhenExpr, WhenExprId, WhenOperand};
 
-const CHORD_TIMEOUT: Duration = Duration::from_secs(1);
+const DEFAULT_CHORD_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How the chord router handles an unmatched non-modifier second stroke while a prefix is armed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChordMissPolicy {
+    /// VS Code `KeybindingService` behavior: consume the unmatched stroke, cancel the armed
+    /// prefix, and publish [`ChordFeedback::Unbound`] without leaking into text or controls.
+    #[default]
+    ConsumeAndReport,
+    /// If the armed prefix also matches a shorter fallback command, fire that fallback command
+    /// immediately and consume the unmatched second stroke; otherwise behave like
+    /// [`Self::ConsumeAndReport`].
+    FlushFallbackThenConsume,
+    /// `tinykeys`-compatible behavior: cancel the armed prefix and replay the unmatched stroke
+    /// through standalone shortcut and normal key routing.
+    Replay,
+}
+
+/// Configurable timeouts and miss handling for multi-stroke shortcut chords.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChordPolicy {
+    /// How long a pure chord prefix waits for its next stroke before expiring.
+    pub prefix_timeout: Duration,
+    /// How long an ambiguous prefix with a shorter fallback command waits before firing the fallback.
+    pub fallback_timeout: Duration,
+    /// Behavior when a non-modifier second stroke does not match any candidate extending the prefix.
+    pub miss_policy: ChordMissPolicy,
+}
+
+impl Default for ChordPolicy {
+    fn default() -> Self {
+        Self {
+            prefix_timeout: DEFAULT_CHORD_TIMEOUT,
+            fallback_timeout: DEFAULT_CHORD_TIMEOUT,
+            miss_policy: ChordMissPolicy::ConsumeAndReport,
+        }
+    }
+}
+
+/// Read-only status projection for the active or most recently terminated chord on `(surface, seat)`.
+#[derive(Debug, Clone, Copy)]
+pub enum ChordFeedback<'a> {
+    /// A chord prefix is currently armed and waiting for the next stroke or fallback timeout.
+    Pending {
+        /// Strokes already entered with modifiers resolved.
+        prefix_strokes: &'a [KeyStroke],
+        /// Number of live bindings that can extend this prefix.
+        candidate_count: usize,
+        /// Next expiration deadline in monotonic nanoseconds when a host clock is active.
+        deadline_ns: Option<u64>,
+    },
+    /// A non-modifier second stroke did not match any binding extending the armed prefix.
+    Unbound {
+        /// Prefix strokes entered before the miss.
+        prefix: &'a [KeyStroke],
+        /// The unmatched second stroke that was consumed.
+        second: &'a KeyStroke,
+    },
+    /// An armed prefix was cancelled by Escape, blur, focus loss, or route retirement.
+    Cancelled,
+}
 
 impl KeyStroke {
     /// Tests this binding against a host stroke using the keymap's directional matching
@@ -173,17 +238,47 @@ impl BindingId {
 }
 
 #[derive(Debug)]
+struct PendingFallback {
+    matched: ShortcutMatch,
+    source: ChangeSource,
+}
+
+#[derive(Debug)]
 struct PendingChord {
-    context: Box<CommandContext>,
+    context: CommandContext,
     _timer: Option<crate::behaviors::MountTimer>,
     strokes: SmallVec<[KeyStroke; 3]>,
-    fallback: Option<ShortcutMatch>,
+    fallback: Option<PendingFallback>,
     // Absolute with a host clock, remaining time for caller-driven animation steps.
     deadline: Duration,
     candidates: ChordCandidates,
 }
 
-type ChordCandidates = SmallVec<[BindingId; 2]>;
+type ChordCandidates = SmallVec<[BindingId; 4]>;
+
+fn stroke_change_source(stroke: &KeyStroke) -> ChangeSource {
+    if stroke.key.is_gamepad() {
+        ChangeSource::Gamepad
+    } else {
+        ChangeSource::Keyboard
+    }
+}
+
+#[derive(Debug)]
+struct SeatChordFeedback {
+    surface: NodeId,
+    seat: SeatStamp,
+    state: StoredChordFeedback,
+}
+
+#[derive(Debug)]
+enum StoredChordFeedback {
+    Unbound {
+        prefix: SmallVec<[KeyStroke; 3]>,
+        second: KeyStroke,
+    },
+    Cancelled,
+}
 
 /// A prefix waiting for another stroke or for its shorter command to time out.
 #[derive(Debug, Clone, Copy)]
@@ -205,7 +300,14 @@ pub struct PendingKeyChord<'a> {
 impl PendingKeyChord<'_> {
     /// Formats the entered strokes for platform-specific shortcut prompts.
     pub fn label(self, platform: ShortcutPlatform) -> String {
-        super::keys::shortcut_label(self.strokes.iter().cloned(), platform)
+        let mut out = String::new();
+        self.write_label(&mut out, platform);
+        out
+    }
+
+    /// Appends the formatted strokes to `out` without allocating when `out` has capacity.
+    pub fn write_label(self, out: &mut String, platform: ShortcutPlatform) {
+        super::keys::write_shortcut_label_refs(out, self.strokes.iter(), platform);
     }
 }
 
@@ -217,7 +319,11 @@ pub struct Keymap {
     when_exprs: FxHashMap<WhenExprId, (CompiledWhen, Arc<WhenExpr>)>,
     contexts: SparseSecondaryMap<NodeId, KeyContext>,
     hover_mounts: usize,
-    pending: Vec<PendingChord>,
+    policy: ChordPolicy,
+    pending: SmallVec<[PendingChord; 1]>,
+    candidate_pool: SmallVec<[ChordCandidates; 2]>,
+    feedback: SmallVec<[SeatChordFeedback; 2]>,
+    chord_revision: u64,
     pub(super) last_routing_verdict: Option<(NodeId, SeatId, RoutingVerdict)>,
     host_time: Option<Duration>,
 }
@@ -294,6 +400,81 @@ fn same_owner(left: Option<&Weak<()>>, right: Option<&Weak<()>>) -> bool {
 }
 
 impl Keymap {
+    /// Returns the active timeout and miss policy for multi-stroke chords.
+    pub fn chord_policy(&self) -> ChordPolicy {
+        self.policy
+    }
+
+    /// Updates the timeout and miss policy for subsequent multi-stroke chords.
+    pub fn set_chord_policy(&mut self, policy: ChordPolicy) {
+        self.policy = policy;
+    }
+
+    pub(super) fn has_pending_chords(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    fn bump_chord_revision(&mut self) {
+        self.chord_revision = self.chord_revision.wrapping_add(1);
+    }
+
+    fn take_candidates(&mut self) -> ChordCandidates {
+        self.candidate_pool
+            .pop()
+            .map(|mut buf| {
+                buf.clear();
+                buf
+            })
+            .unwrap_or_default()
+    }
+
+    fn recycle_candidates(&mut self, mut candidates: ChordCandidates) {
+        if candidates.spilled() && self.candidate_pool.len() < 4 {
+            candidates.clear();
+            self.candidate_pool.push(candidates);
+        }
+    }
+
+    fn set_seat_feedback(&mut self, surface: NodeId, seat: SeatStamp, state: StoredChordFeedback) {
+        if let Some(entry) = self
+            .feedback
+            .iter_mut()
+            .find(|entry| entry.surface == surface && entry.seat.seat == seat.seat)
+        {
+            entry.seat = seat;
+            entry.state = state;
+        } else {
+            self.feedback.push(SeatChordFeedback {
+                surface,
+                seat,
+                state,
+            });
+        }
+        self.bump_chord_revision();
+    }
+
+    fn clear_seat_feedback(&mut self, surface: NodeId, seat: SeatId) -> bool {
+        if let Some(index) = self
+            .feedback
+            .iter()
+            .position(|entry| entry.surface == surface && entry.seat.seat == seat)
+        {
+            self.feedback.swap_remove(index);
+            self.bump_chord_revision();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn chord_timeout(&self, has_fallback: bool) -> Duration {
+        if has_fallback {
+            self.policy.fallback_timeout
+        } else {
+            self.policy.prefix_timeout
+        }
+    }
+
     /// Compiles a bounded predicate owned by this keymap. IDs from other keymaps fail closed.
     pub fn compile_when(&mut self, expr: &WhenExpr) -> Result<WhenExprId, WhenCompileError> {
         let compiled = CompiledWhen::compile(expr)?;
@@ -344,7 +525,10 @@ impl Keymap {
             owner,
             token,
         });
-        self.pending.clear();
+        if !self.pending.is_empty() {
+            self.pending.clear();
+            self.bump_chord_revision();
+        }
         token
     }
 
@@ -363,9 +547,10 @@ impl Keymap {
         let before = bindings.len();
         bindings.retain(|host| !remove(host));
         let removed = before - bindings.len();
-        if removed != 0 {
+        if removed != 0 && !self.pending.is_empty() {
             // Pending host candidates and their fallbacks use insertion positions.
             self.pending.clear();
+            self.bump_chord_revision();
         }
         removed
     }
@@ -373,7 +558,10 @@ impl Keymap {
     /// Clears host bindings. Mounts own the lifetime of their installed bindings.
     pub fn clear(&mut self) {
         self.commands.host_bindings.clear();
-        self.pending.clear();
+        if !self.pending.is_empty() {
+            self.pending.clear();
+            self.bump_chord_revision();
+        }
     }
 
     fn has_hover_bindings(&self) -> bool {
@@ -679,6 +867,96 @@ impl UiTree {
         Some((&context.tag, KeyContextId(node, context.revision)))
     }
 
+    /// Returns the active chord timeout and miss policy for this tree.
+    pub fn chord_policy(&self) -> ChordPolicy {
+        self.input.keymap.chord_policy()
+    }
+
+    /// Updates the chord timeout and miss policy without cancelling unrelated bindings.
+    pub fn set_chord_policy(&mut self, policy: ChordPolicy) {
+        self.input.keymap.set_chord_policy(policy);
+    }
+
+    /// Monotonic revision incremented whenever pending chord state or chord feedback changes.
+    /// Hosts can compare this integer in `O(1)` (`0 B`) to skip redundant status-bar projections.
+    /// Note: external `Weak` mount-owner drops are reflected once `resolve_keymap_deadlines` (or
+    /// any keymap mutation / input dispatch) prunes dead candidates.
+    pub fn pending_chord_revision(&self) -> u64 {
+        self.input.keymap.chord_revision
+    }
+
+    /// Returns the active prefix or most recent unbound/cancelled feedback for `(surface, seat)`.
+    pub fn pending_chord_feedback(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+    ) -> Option<ChordFeedback<'_>> {
+        let map = &self.input.keymap;
+        if let Some(pending) = map.pending.iter().find(|pending| {
+            pending.context.surface == surface
+                && pending.context.seat == seat
+                && self.pending_chord_is_live(pending)
+        }) {
+            let candidate_count = pending
+                .candidates
+                .iter()
+                .filter(|&&id| self.pending_binding(id, pending).is_some())
+                .count();
+            let deadline_ns = map
+                .host_time
+                .map(|_| u64::try_from(pending.deadline.as_nanos()).unwrap_or(u64::MAX));
+            return Some(ChordFeedback::Pending {
+                prefix_strokes: &pending.strokes,
+                candidate_count,
+                deadline_ns,
+            });
+        }
+        let stamp = self.seat_stamp(seat);
+        let feedback = map
+            .feedback
+            .iter()
+            .find(|entry| entry.surface == surface && entry.seat == stamp)?;
+        Some(match &feedback.state {
+            StoredChordFeedback::Unbound { prefix, second } => {
+                ChordFeedback::Unbound { prefix, second }
+            }
+            StoredChordFeedback::Cancelled => ChordFeedback::Cancelled,
+        })
+    }
+
+    /// Formats the current chord status for `(surface, seat)` into `out` with zero allocations
+    /// once `out` has capacity. Returns `true` when status text was written (`Pending` or `Unbound`).
+    pub fn write_chord_status(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+        platform: ShortcutPlatform,
+        out: &mut String,
+    ) -> bool {
+        out.clear();
+        match self.pending_chord_feedback(surface, seat) {
+            Some(ChordFeedback::Pending { prefix_strokes, .. }) => {
+                super::keys::write_shortcut_label_refs(out, prefix_strokes.iter(), platform);
+                out.push_str(" ...");
+                true
+            }
+            Some(ChordFeedback::Unbound { prefix, second }) => {
+                out.push('(');
+                super::keys::write_shortcut_label_refs(out, prefix.iter(), platform);
+                out.push_str(", ");
+                super::keys::write_shortcut_label_refs(out, std::iter::once(second), platform);
+                out.push_str(") is not a command");
+                true
+            }
+            Some(ChordFeedback::Cancelled) | None => false,
+        }
+    }
+
+    /// Clears any retained unbound or cancelled chord feedback for `(surface, seat)`.
+    pub fn clear_chord_feedback(&mut self, surface: NodeId, seat: SeatId) -> bool {
+        self.input.keymap.clear_seat_feedback(surface, seat)
+    }
+
     /// The earliest live prefix in input order.
     pub fn pending_key_chord(&self) -> Option<PendingKeyChord<'_>> {
         self.pending_key_chords().next()
@@ -699,7 +977,7 @@ impl UiTree {
                 fallback_action: pending
                     .fallback
                     .as_ref()
-                    .and_then(|matched| self.pending_binding(matched.id, pending))
+                    .and_then(|fallback| self.pending_binding(fallback.matched.id, pending))
                     .map(|binding| binding.spec.action),
                 remaining_seconds: pending.deadline.saturating_sub(keymap.now()).as_secs_f32(),
             })
@@ -725,8 +1003,16 @@ impl UiTree {
         });
     }
 
-    pub(crate) fn cancel_key_chords_for_seat(&mut self, seat: SeatId) {
+    pub(crate) fn retire_keymap_seat(&mut self, seat: SeatId) {
         self.discard_key_chords(|_, pending| pending.context.seat == seat);
+        let before = self.input.keymap.feedback.len();
+        self.input
+            .keymap
+            .feedback
+            .retain(|entry| entry.seat.seat != seat);
+        if self.input.keymap.feedback.len() != before {
+            self.input.keymap.bump_chord_revision();
+        }
     }
 
     pub(super) fn cancel_key_chord_for_mount(
@@ -746,17 +1032,77 @@ impl UiTree {
         &mut self,
         matches: impl Fn(&Self, &CommandContext) -> bool,
     ) -> bool {
-        let mut live = false;
+        let mut cancelled_seats: SmallVec<[(NodeId, SeatId); 2]> = SmallVec::new();
         self.retain_key_chords(|tree, pending| {
             let remove = matches(tree, &pending.context);
-            live |= remove && tree.pending_chord_is_live(pending);
+            if remove && tree.pending_chord_is_live(pending) {
+                let key = (pending.context.surface, pending.context.seat);
+                if !cancelled_seats.contains(&key) {
+                    cancelled_seats.push(key);
+                }
+            }
             !remove
         });
-        live
+        for &(surface, seat) in &cancelled_seats {
+            let stamp = self.seat_stamp(seat);
+            self.input
+                .keymap
+                .set_seat_feedback(surface, stamp, StoredChordFeedback::Cancelled);
+        }
+        !cancelled_seats.is_empty()
     }
 
     pub(super) fn prune_key_chord(&mut self) -> bool {
-        self.retain_key_chords(Self::pending_chord_is_live)
+        let mut changed = false;
+        for index in (0..self.input.keymap.pending.len()).rev() {
+            let context_live = {
+                let context = &self.input.keymap.pending[index].context;
+                self.shortcuts_accept_input(context.surface, context.seat)
+                    && self.can_restore_command_target(context.surface, context.target, &[])
+                    && context.is_valid_in(self)
+            };
+            if !context_live {
+                let removed = self.remove_pending_chord(index);
+                self.request_anim_frame(removed.context.surface);
+                changed = true;
+                continue;
+            }
+            let len = self.input.keymap.pending[index].candidates.len();
+            let mut write = 0;
+            for read in 0..len {
+                let id = self.input.keymap.pending[index].candidates[read];
+                if self
+                    .pending_binding(id, &self.input.keymap.pending[index])
+                    .is_some()
+                {
+                    self.input.keymap.pending[index].candidates[write] = id;
+                    write += 1;
+                }
+            }
+            let candidates_shrunk = write < len;
+            self.input.keymap.pending[index].candidates.truncate(write);
+            let fallback_dropped = self.input.keymap.pending[index]
+                .fallback
+                .as_ref()
+                .is_some_and(|fallback| {
+                    self.pending_binding(fallback.matched.id, &self.input.keymap.pending[index])
+                        .is_none()
+                });
+            if fallback_dropped {
+                self.input.keymap.pending[index].fallback = None;
+            }
+            if self.input.keymap.pending[index].candidates.is_empty()
+                && self.input.keymap.pending[index].fallback.is_none()
+            {
+                let removed = self.remove_pending_chord(index);
+                self.request_anim_frame(removed.context.surface);
+                changed = true;
+            } else if candidates_shrunk || fallback_dropped {
+                self.input.keymap.bump_chord_revision();
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub(crate) fn cancel_key_chord_in_route(&mut self, node: NodeId) {
@@ -770,11 +1116,19 @@ impl UiTree {
         self.retain_key_chords(|tree, pending| !remove(tree, pending));
     }
 
+    fn remove_pending_chord(&mut self, index: usize) -> PendingChord {
+        let mut removed = self.input.keymap.pending.remove(index);
+        let candidates = std::mem::take(&mut removed.candidates);
+        self.input.keymap.recycle_candidates(candidates);
+        self.input.keymap.bump_chord_revision();
+        removed
+    }
+
     fn retain_key_chords(&mut self, mut retain: impl FnMut(&Self, &PendingChord) -> bool) -> bool {
         let mut changed = false;
         for index in (0..self.input.keymap.pending.len()).rev() {
             if !retain(self, &self.input.keymap.pending[index]) {
-                let removed = self.input.keymap.pending.remove(index);
+                let removed = self.remove_pending_chord(index);
                 self.request_anim_frame(removed.context.surface);
                 changed = true;
             }
@@ -789,6 +1143,14 @@ impl UiTree {
         self.scope_tree.unregister(node, ScopeKind::KeyContext);
         self.cancel_key_chord_in_route(node);
         self.prune_key_chord();
+        let before = self.input.keymap.feedback.len();
+        self.input
+            .keymap
+            .feedback
+            .retain(|entry| entry.surface != node);
+        if self.input.keymap.feedback.len() != before {
+            self.input.keymap.bump_chord_revision();
+        }
     }
 
     fn keymap_route(&self, context: &CommandContext) -> impl Iterator<Item = NodeId> {
@@ -1060,17 +1422,23 @@ impl UiTree {
         self.binding_invocation(binding, context)
     }
 
-    fn probe_keymap(
+    fn probe_keymap_into(
         &self,
         context: &CommandContext,
         previous: Option<&PendingChord>,
         stroke: &KeyStroke,
         repeat: bool,
         editing: bool,
+        longer: ChordCandidates,
     ) -> ShortcutProbe {
         let platform = self.shortcut_platform();
         let prefix_len = previous.map_or(0, |pending| pending.strokes.len());
-        let mut probe = ShortcutProbe::default();
+        let mut probe = ShortcutProbe {
+            longer,
+            complete: None,
+            blocked_prefix: None,
+        };
+        probe.longer.clear();
         let mut complete_score = None;
         let mut blocked_score = None;
         for candidate in self.key_candidates(self.shortcut_source(), context, false, editing) {
@@ -1106,6 +1474,25 @@ impl UiTree {
             }
         }
         probe
+    }
+
+    fn probe_keymap_matches(
+        &self,
+        context: &CommandContext,
+        stroke: &KeyStroke,
+        editing: bool,
+    ) -> bool {
+        let platform = self.shortcut_platform();
+        for candidate in self.key_candidates(self.shortcut_source(), context, false, editing) {
+            if candidate.chord.0.is_empty() || !candidate.chord.0[0].matches(platform, stroke) {
+                continue;
+            }
+            let (availability, _) = self.probe_binding(candidate.binding, context);
+            if availability != CommandAvailability::Hidden {
+                return true;
+            }
+        }
+        false
     }
 
     /// Checks whether a nonrepeating key should reach the keymap before a controller default.
@@ -1146,10 +1533,7 @@ impl UiTree {
         .chain(std::iter::once_with(|| {
             self.command_context_for_route(surface, seat, focus, target, CommandRoute::Focus)
         }))
-        .any(|context| {
-            self.probe_keymap(&context, None, stroke, false, editing)
-                .matched()
-        })
+        .any(|context| self.probe_keymap_matches(&context, stroke, editing))
     }
 
     fn shortcut_hover_context(
@@ -1171,7 +1555,7 @@ impl UiTree {
         })
     }
 
-    pub(super) fn dispatch_keymap<const TRACE: bool>(
+    pub(super) fn dispatch_pending_keymap<const TRACE: bool>(
         &mut self,
         surface: NodeId,
         focus: Option<NodeId>,
@@ -1180,6 +1564,205 @@ impl UiTree {
         repeat: bool,
         hit_filter: Option<&HitFilter<'_>>,
     ) -> Option<RoutingVerdict> {
+        if stroke.key.is_modifier() || self.input.keymap.pending.is_empty() {
+            return None;
+        }
+        let seat = self.event_seat();
+        if !self.shortcuts_accept_input(surface, seat) {
+            self.cancel_key_chord_for_mount(surface, seat, None);
+            return None;
+        }
+        let hover_compatible =
+            !stroke.key.is_gamepad() && self.command_pointer_position(surface, seat).is_some();
+        if !hover_compatible {
+            self.discard_key_chords(|_, pending| {
+                pending.context.surface == surface
+                    && pending.context.seat == seat
+                    && pending.context.route() == CommandRoute::Hover
+            });
+        }
+        let map = &self.input.keymap;
+        if map.pending.is_empty() || map.commands.host_bindings.is_empty() && map.mounts.is_empty()
+        {
+            return None;
+        }
+        let editing = self.shortcut_is_editing(surface, seat);
+        let hover =
+            self.shortcut_hover_context(map, surface, seat, focus, hit_filter, hover_compatible);
+        // Resolve the current domain before selecting a prefix, then continue that prefix
+        // against its first-stroke snapshot even if the focus or pointer moved within the domain.
+        let index_for = |context: &CommandContext, hover_only: bool| {
+            self.input.keymap.pending.iter().position(|pending| {
+                pending.context.surface == surface
+                    && pending.context.seat == seat
+                    && pending.context.domain() == context.domain()
+                    && (!hover_only || pending.context.route() == CommandRoute::Hover)
+            })
+        };
+        let index = hover
+            .as_ref()
+            .and_then(|context| index_for(context, true))
+            .or_else(|| {
+                let context = self.command_context_for_route(
+                    surface,
+                    seat,
+                    focus,
+                    target,
+                    CommandRoute::Focus,
+                );
+                index_for(&context, false)
+            })?;
+
+        let pending = &self.input.keymap.pending[index];
+        let target = (pending.context.target(), pending.context.route());
+        if !self.pending_chord_is_live(pending) {
+            let _ = self.remove_pending_chord(index);
+            self.request_anim_frame(surface);
+            self.input.shortcut_availability = Some(CommandAvailability::Disabled { reason: None });
+            return Some(self.trace_keymap_route::<TRACE>(
+                surface,
+                target,
+                RoutingVerdict::Command,
+            ));
+        }
+        if repeat {
+            let matched = pending
+                .strokes
+                .last()
+                .is_some_and(|last| last.matches(stroke));
+            return matched.then(|| {
+                self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::ChordPrefix)
+            });
+        }
+        let scratch = self.input.keymap.take_candidates();
+        let probe = {
+            let pending = &self.input.keymap.pending[index];
+            self.probe_keymap_into(
+                &pending.context,
+                Some(pending),
+                stroke,
+                false,
+                editing,
+                scratch,
+            )
+        };
+        if !probe.longer.is_empty() {
+            let live_prev_fallback = self.input.keymap.pending[index]
+                .fallback
+                .as_ref()
+                .is_some_and(|fallback| {
+                    self.pending_binding(fallback.matched.id, &self.input.keymap.pending[index])
+                        .is_some()
+                });
+            let next_fallback = if let Some(matched) = probe.complete {
+                Some(PendingFallback {
+                    matched,
+                    source: stroke_change_source(stroke),
+                })
+            } else if live_prev_fallback {
+                self.input.keymap.pending[index].fallback.take()
+            } else {
+                None
+            };
+            let has_fallback = next_fallback.is_some();
+            let next_deadline = self
+                .input
+                .keymap
+                .now()
+                .saturating_add(self.input.keymap.chord_timeout(has_fallback));
+            let old_candidates = {
+                let pending = &mut self.input.keymap.pending[index];
+                pending.strokes.push(stroke.clone());
+                pending.fallback = next_fallback;
+                pending.deadline = next_deadline;
+                std::mem::replace(&mut pending.candidates, probe.longer)
+            };
+            self.input.keymap.recycle_candidates(old_candidates);
+            self.input.keymap.bump_chord_revision();
+            self.request_anim_frame(surface);
+            return Some(self.trace_keymap_route::<TRACE>(
+                surface,
+                target,
+                RoutingVerdict::ChordPrefix,
+            ));
+        }
+        let ShortcutProbe {
+            longer,
+            complete,
+            blocked_prefix,
+        } = probe;
+        self.input.keymap.recycle_candidates(longer);
+        let pending = self.remove_pending_chord(index);
+        self.request_anim_frame(surface);
+        if complete.is_some() || blocked_prefix.is_some() {
+            self.input.keymap.clear_seat_feedback(surface, seat);
+            let verdict = self.finish_shortcut(
+                complete,
+                blocked_prefix,
+                &pending.context,
+                stroke_change_source(stroke),
+            );
+            return Some(self.trace_keymap_route::<TRACE>(surface, target, verdict));
+        }
+        let stamp = self.seat_stamp(seat);
+        match self.input.keymap.policy.miss_policy {
+            ChordMissPolicy::ConsumeAndReport => {
+                self.input.keymap.set_seat_feedback(
+                    surface,
+                    stamp,
+                    StoredChordFeedback::Unbound {
+                        prefix: pending.strokes,
+                        second: stroke.clone(),
+                    },
+                );
+                self.input.shortcut_availability =
+                    Some(CommandAvailability::Disabled { reason: None });
+                Some(self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::Command))
+            }
+            ChordMissPolicy::FlushFallbackThenConsume => {
+                if let Some(fallback) = pending.fallback.as_ref().filter(|fallback| {
+                    self.pending_binding(fallback.matched.id, &pending)
+                        .is_some()
+                }) {
+                    self.input.keymap.clear_seat_feedback(surface, seat);
+                    self.input.shortcut_availability = Some(self.fire_shortcut(
+                        &fallback.matched,
+                        &pending.context,
+                        fallback.source,
+                    ));
+                } else {
+                    self.input.keymap.set_seat_feedback(
+                        surface,
+                        stamp,
+                        StoredChordFeedback::Unbound {
+                            prefix: pending.strokes,
+                            second: stroke.clone(),
+                        },
+                    );
+                    self.input.shortcut_availability =
+                        Some(CommandAvailability::Disabled { reason: None });
+                }
+                Some(self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::Command))
+            }
+            ChordMissPolicy::Replay => {
+                self.input.keymap.clear_seat_feedback(surface, seat);
+                None
+            }
+        }
+    }
+
+    pub(super) fn dispatch_fresh_keymap<const TRACE: bool>(
+        &mut self,
+        surface: NodeId,
+        focus: Option<NodeId>,
+        target: NodeId,
+        stroke: &KeyStroke,
+        repeat: bool,
+        hit_filter: Option<&HitFilter<'_>>,
+    ) -> Option<RoutingVerdict> {
+        if stroke.key.is_modifier() {
+            return None;
+        }
         let seat = self.event_seat();
         if !self.shortcuts_accept_input(surface, seat) {
             self.cancel_key_chord_for_mount(surface, seat, None);
@@ -1201,93 +1784,24 @@ impl UiTree {
         let editing = self.shortcut_is_editing(surface, seat);
         let hover =
             self.shortcut_hover_context(map, surface, seat, focus, hit_filter, hover_compatible);
-        // Resolve the current domain before selecting a prefix, then continue that prefix
-        // against its first-stroke snapshot even if the focus or pointer moved within the domain.
-        let mut focus_context = None;
-        if !map.pending.is_empty() {
-            let index_for = |context: &CommandContext, hover_only: bool| {
-                self.input.keymap.pending.iter().position(|pending| {
-                    pending.context.surface == surface
-                        && pending.context.seat == seat
-                        && pending.context.domain() == context.domain()
-                        && (!hover_only || pending.context.route() == CommandRoute::Hover)
-                })
-            };
-            let index = hover
-                .as_ref()
-                .and_then(|context| index_for(context, true))
-                .or_else(|| {
-                    let context = focus_context.insert(self.command_context_for_route(
-                        surface,
-                        seat,
-                        focus,
-                        target,
-                        CommandRoute::Focus,
-                    ));
-                    index_for(context, false)
-                });
-            if let Some(index) = index {
-                let pending = &self.input.keymap.pending[index];
-                let target = (pending.context.target(), pending.context.route());
-                if !self.pending_chord_is_live(pending) {
-                    self.input.keymap.pending.remove(index);
-                    self.request_anim_frame(surface);
-                    self.input.shortcut_availability =
-                        Some(CommandAvailability::Disabled { reason: None });
-                    return Some(self.trace_keymap_route::<TRACE>(
-                        surface,
-                        target,
-                        RoutingVerdict::Command,
-                    ));
-                }
-                if repeat {
-                    let matched = pending
-                        .strokes
-                        .last()
-                        .is_some_and(|last| last.matches(stroke));
-                    return matched.then(|| {
-                        self.trace_keymap_route::<TRACE>(
-                            surface,
-                            target,
-                            RoutingVerdict::ChordPrefix,
-                        )
-                    });
-                }
-                let mut pending = self.input.keymap.pending.remove(index);
-                self.request_anim_frame(surface);
-                let probe =
-                    self.probe_keymap(&pending.context, Some(&pending), stroke, false, editing);
-                if !probe.longer.is_empty() {
-                    pending.strokes.push(stroke.clone());
-                    pending.fallback = probe.complete.or(pending.fallback);
-                    pending.candidates = probe.longer;
-                    pending.deadline = self.input.keymap.now().saturating_add(CHORD_TIMEOUT);
-                    self.input.keymap.pending.insert(index, pending);
-                    return Some(self.trace_keymap_route::<TRACE>(
-                        surface,
-                        target,
-                        RoutingVerdict::ChordPrefix,
-                    ));
-                }
-                if probe.matched() {
-                    let verdict = self.finish_shortcut(probe, &pending.context, stroke);
-                    return Some(self.trace_keymap_route::<TRACE>(surface, target, verdict));
-                }
-            }
-        }
         if let Some(context) = hover {
-            let probe = self.probe_keymap(&context, None, stroke, repeat, editing);
+            let scratch = self.input.keymap.take_candidates();
+            let probe = self.probe_keymap_into(&context, None, stroke, repeat, editing, scratch);
             if probe.matched() {
                 return Some(self.claim_shortcut::<TRACE>(probe, context, stroke));
             }
+            self.input.keymap.recycle_candidates(probe.longer);
         }
-        let context = focus_context.unwrap_or_else(|| {
-            self.command_context_for_route(surface, seat, focus, target, CommandRoute::Focus)
-        });
-        let probe = self.probe_keymap(&context, None, stroke, repeat, editing);
-        probe
-            .matched()
-            .then(|| self.claim_shortcut::<TRACE>(probe, context, stroke))
+        let context =
+            self.command_context_for_route(surface, seat, focus, target, CommandRoute::Focus);
+        let scratch = self.input.keymap.take_candidates();
+        let probe = self.probe_keymap_into(&context, None, stroke, repeat, editing, scratch);
+        if probe.matched() {
+            Some(self.claim_shortcut::<TRACE>(probe, context, stroke))
+        } else {
+            self.input.keymap.recycle_candidates(probe.longer);
+            None
+        }
     }
 
     fn trace_keymap_route<const TRACE: bool>(
@@ -1321,42 +1835,56 @@ impl UiTree {
         stroke: &KeyStroke,
     ) -> RoutingVerdict {
         let surface = context.surface;
+        let seat = context.seat;
         let target = (context.target(), context.route());
-        if probe.longer.is_empty() {
-            let verdict = self.finish_shortcut(probe, &context, stroke);
+        let source = stroke_change_source(stroke);
+        let ShortcutProbe {
+            longer,
+            complete,
+            blocked_prefix,
+        } = probe;
+        if longer.is_empty() {
+            self.input.keymap.recycle_candidates(longer);
+            self.input.keymap.clear_seat_feedback(surface, seat);
+            let verdict = self.finish_shortcut(complete, blocked_prefix, &context, source);
             return self.trace_keymap_route::<TRACE>(surface, target, verdict);
         }
         let Ok(timer) = self.reserve_mount_timer(context.target) else {
-            let verdict = self.finish_shortcut(probe, &context, stroke);
+            self.input.keymap.recycle_candidates(longer);
+            self.input.keymap.clear_seat_feedback(surface, seat);
+            let verdict = self.finish_shortcut(complete, blocked_prefix, &context, source);
             return self.trace_keymap_route::<TRACE>(surface, target, verdict);
         };
         self.discard_key_chords(|_, pending| {
             pending.context.seat == context.seat && pending.context.domain() == context.domain()
         });
-        self.request_anim_frame(context.surface);
+        self.input.keymap.clear_seat_feedback(surface, seat);
+        let timeout = self.input.keymap.chord_timeout(complete.is_some());
+        let deadline = self.input.keymap.now().saturating_add(timeout);
         self.input.keymap.pending.push(PendingChord {
-            context: Box::new(context),
+            context,
             _timer: timer,
             strokes: smallvec![stroke.clone()],
-            fallback: probe.complete,
-            deadline: self.input.keymap.now().saturating_add(CHORD_TIMEOUT),
-            candidates: probe.longer,
+            fallback: complete.map(|matched| PendingFallback { matched, source }),
+            deadline,
+            candidates: longer,
         });
+        self.input.keymap.bump_chord_revision();
+        self.request_anim_frame(surface);
         self.trace_keymap_route::<TRACE>(surface, target, RoutingVerdict::ChordPrefix)
     }
 
     fn finish_shortcut(
         &mut self,
-        probe: ShortcutProbe,
+        complete: Option<ShortcutMatch>,
+        blocked_prefix: Option<CommandAvailability>,
         context: &CommandContext,
-        stroke: &KeyStroke,
+        source: ChangeSource,
     ) -> RoutingVerdict {
-        self.input.shortcut_availability = Some(if let Some(matched) = probe.complete {
-            self.fire_shortcut(&matched, context, stroke)
+        self.input.shortcut_availability = Some(if let Some(matched) = complete {
+            self.fire_shortcut(&matched, context, source)
         } else {
-            probe
-                .blocked_prefix
-                .unwrap_or(CommandAvailability::Disabled { reason: None })
+            blocked_prefix.unwrap_or(CommandAvailability::Disabled { reason: None })
         });
         RoutingVerdict::Command
     }
@@ -1381,7 +1909,12 @@ impl UiTree {
                 .candidates
                 .iter()
                 .copied()
-                .chain(pending.fallback.as_ref().map(|matched| matched.id))
+                .chain(
+                    pending
+                        .fallback
+                        .as_ref()
+                        .map(|fallback| fallback.matched.id),
+                )
                 .any(|id| self.pending_binding(id, pending).is_some())
     }
 
@@ -1389,7 +1922,7 @@ impl UiTree {
         &mut self,
         matched: &ShortcutMatch,
         context: &CommandContext,
-        stroke: &KeyStroke,
+        source: ChangeSource,
     ) -> CommandAvailability {
         if matched.availability != CommandAvailability::Enabled {
             return matched.availability.clone();
@@ -1408,11 +1941,6 @@ impl UiTree {
         };
         let action = binding.spec.action;
         let args = matched.args.as_ref();
-        let source = if stroke.key.is_gamepad() {
-            ChangeSource::Gamepad
-        } else {
-            ChangeSource::Keyboard
-        };
         if binding.registered {
             return self.execute_shortcut_command(
                 action,
@@ -1457,8 +1985,12 @@ impl UiTree {
     fn sample_keymap_clock(&mut self, elapsed: Duration) {
         let map = &mut self.input.keymap;
         if map.host_time.is_none() {
+            let had_pending = !map.pending.is_empty();
             for pending in &mut map.pending {
                 pending.deadline = elapsed.saturating_add(pending.deadline);
+            }
+            if had_pending {
+                map.bump_chord_revision();
             }
         }
         map.host_time = Some(map.now().max(elapsed));
@@ -1520,16 +2052,15 @@ impl UiTree {
             .iter()
             .position(|pending| pending.deadline <= now)
         {
-            let pending = self.input.keymap.pending.remove(index);
+            let pending = self.remove_pending_chord(index);
             if self.pending_chord_is_live(&pending)
-                && let Some(matched) = pending
-                    .fallback
-                    .as_ref()
-                    .filter(|matched| self.pending_binding(matched.id, &pending).is_some())
-                && let Some(stroke) = pending.strokes.last()
+                && let Some(fallback) = pending.fallback.as_ref().filter(|fallback| {
+                    self.pending_binding(fallback.matched.id, &pending)
+                        .is_some()
+                })
             {
                 self.input.shortcut_availability =
-                    Some(self.fire_shortcut(matched, &pending.context, stroke));
+                    Some(self.fire_shortcut(&fallback.matched, &pending.context, fallback.source));
             }
             self.request_anim_frame(pending.context.surface);
             changed = true;

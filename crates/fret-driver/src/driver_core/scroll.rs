@@ -52,6 +52,10 @@ enum TrackpadState {
     #[default]
     Idle,
     Fingers(Option<WheelDirection>),
+    UnphasedActive {
+        at: Instant,
+        point: [f32; 2],
+    },
     Ended(EndedWheel),
     FingerEnded(Instant),
     AwaitingDirection(EndedWheel),
@@ -63,6 +67,7 @@ enum TrackpadState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollMotion {
     Direct,
+    UnphasedPrecision,
     InferMomentum,
     FingerWithMomentum,
     Momentum,
@@ -176,6 +181,43 @@ impl TrackpadHandoff {
         }
     }
 
+    pub fn next_unphased_deadline(&self) -> Option<Instant> {
+        self.streams
+            .values()
+            .filter_map(|stream| match stream.state {
+                TrackpadState::UnphasedActive { at, .. } if stream.sequence.is_some() => {
+                    Some(at + MOMENTUM_HANDOFF_WINDOW)
+                }
+                _ => None,
+            })
+            .min()
+    }
+
+    pub fn expire_unphased(&mut self, now: Instant) -> Vec<(ScrollSourceId, [f32; 2])> {
+        let mut expired = Vec::new();
+        self.streams.retain(|&(device, pointer), stream| {
+            let TrackpadState::UnphasedActive { at, point } = stream.state else {
+                return true;
+            };
+            if now.saturating_duration_since(at) >= MOMENTUM_HANDOFF_WINDOW {
+                if let Some(sequence) = stream.sequence {
+                    expired.push((
+                        ScrollSourceId {
+                            device,
+                            pointer,
+                            sequence,
+                        },
+                        point,
+                    ));
+                }
+                false
+            } else {
+                true
+            }
+        });
+        expired
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn sample(
         &mut self,
@@ -191,60 +233,102 @@ impl TrackpadHandoff {
         let key = (device, pointer);
         let (sequence, phase, delta, modifiers, state) = match phase {
             Mouse::Wheel(delta, modifiers) => {
+                if self.streams.get(&key).is_some_and(|stream| {
+                    matches!(stream.state, TrackpadState::UnphasedActive { .. })
+                }) {
+                    self.streams.remove(&key);
+                }
                 (input.sequence(), ScrollPhase::Moved, delta, modifiers, None)
             }
             Mouse::TrackpadScroll(delta, modifiers, phase) => {
                 let stream = self.streams.entry(key).or_default();
-                let phase = if motion == ScrollMotion::Momentum {
-                    stream.momentum_phase(phase, now)?
-                } else if motion == ScrollMotion::FingerWithMomentum
-                    && !matches!(stream.state, TrackpadState::RetiredTail(_))
-                {
-                    stream.state = if phase == ScrollPhase::Ended && stream.sequence.is_some() {
-                        TrackpadState::FingerEnded(now)
-                    } else {
-                        TrackpadState::Idle
-                    };
-                    phase
-                } else if motion == ScrollMotion::InferMomentum
-                    || matches!(stream.state, TrackpadState::RetiredTail(_))
-                {
-                    let outcome = stream.phase(phase, delta, point, surface, now, retired_overlay);
-                    if outcome.swallow {
-                        if stream.sequence.is_none() {
-                            self.streams.remove(&key);
+                if motion == ScrollMotion::UnphasedPrecision {
+                    let phase = if let TrackpadState::RetiredTail(last) = stream.state {
+                        if now.saturating_duration_since(last) >= MOMENTUM_HANDOFF_WINDOW {
+                            stream.state = TrackpadState::UnphasedActive { at: now, point };
+                            stream.interrupted = false;
+                            ScrollPhase::Started
+                        } else {
+                            stream.state = TrackpadState::RetiredTail(now);
+                            return None;
                         }
-                        return None;
-                    }
-                    outcome.phase
-                } else {
-                    phase
-                };
-                let sequence = match (phase, stream.sequence) {
-                    (ScrollPhase::Started, _) | (ScrollPhase::Moved, None) => input.sequence(),
-                    (_, Some(sequence)) => sequence,
-                    _ => return None,
-                };
-                let phase = if phase == ScrollPhase::Moved && stream.sequence.is_none() {
-                    ScrollPhase::Started
-                } else {
-                    phase
-                };
-                let state = match stream.state {
-                    TrackpadState::Ended(_)
-                    | TrackpadState::AwaitingDirection(_)
-                    | TrackpadState::FingerEnded(_) => ScrollSessionState::AwaitMomentum,
-                    TrackpadState::Momentum => ScrollSessionState::NativeMomentum,
-                    _ => ScrollSessionState::Direct,
-                };
-                if matches!(phase, ScrollPhase::Started | ScrollPhase::Moved)
-                    || state == ScrollSessionState::AwaitMomentum
-                {
+                    } else if let TrackpadState::UnphasedActive { at, .. } = stream.state
+                        && stream.sequence.is_some()
+                        && now.saturating_duration_since(at) < MOMENTUM_HANDOFF_WINDOW
+                        && !stream.interrupted
+                    {
+                        stream.state = TrackpadState::UnphasedActive { at: now, point };
+                        ScrollPhase::Moved
+                    } else {
+                        stream.state = TrackpadState::UnphasedActive { at: now, point };
+                        stream.interrupted = false;
+                        ScrollPhase::Started
+                    };
+                    let sequence = match (phase, stream.sequence) {
+                        (ScrollPhase::Started, _) | (_, None) => input.sequence(),
+                        (_, Some(sequence)) => sequence,
+                    };
                     stream.sequence = Some(sequence);
+                    (
+                        sequence,
+                        phase,
+                        delta,
+                        modifiers,
+                        Some(ScrollSessionState::Direct),
+                    )
                 } else {
-                    self.streams.remove(&key);
+                    let phase = if motion == ScrollMotion::Momentum {
+                        stream.momentum_phase(phase, now)?
+                    } else if motion == ScrollMotion::FingerWithMomentum
+                        && !matches!(stream.state, TrackpadState::RetiredTail(_))
+                    {
+                        stream.state = if phase == ScrollPhase::Ended && stream.sequence.is_some() {
+                            TrackpadState::FingerEnded(now)
+                        } else {
+                            TrackpadState::Idle
+                        };
+                        phase
+                    } else if motion == ScrollMotion::InferMomentum
+                        || matches!(stream.state, TrackpadState::RetiredTail(_))
+                    {
+                        let outcome =
+                            stream.phase(phase, delta, point, surface, now, retired_overlay);
+                        if outcome.swallow {
+                            if stream.sequence.is_none() {
+                                self.streams.remove(&key);
+                            }
+                            return None;
+                        }
+                        outcome.phase
+                    } else {
+                        phase
+                    };
+                    let sequence = match (phase, stream.sequence) {
+                        (ScrollPhase::Started, _) | (ScrollPhase::Moved, None) => input.sequence(),
+                        (_, Some(sequence)) => sequence,
+                        _ => return None,
+                    };
+                    let phase = if phase == ScrollPhase::Moved && stream.sequence.is_none() {
+                        ScrollPhase::Started
+                    } else {
+                        phase
+                    };
+                    let state = match stream.state {
+                        TrackpadState::Ended(_)
+                        | TrackpadState::AwaitingDirection(_)
+                        | TrackpadState::FingerEnded(_) => ScrollSessionState::AwaitMomentum,
+                        TrackpadState::Momentum => ScrollSessionState::NativeMomentum,
+                        _ => ScrollSessionState::Direct,
+                    };
+                    if matches!(phase, ScrollPhase::Started | ScrollPhase::Moved)
+                        || state == ScrollSessionState::AwaitMomentum
+                    {
+                        stream.sequence = Some(sequence);
+                    } else {
+                        self.streams.remove(&key);
+                    }
+                    (sequence, phase, delta, modifiers, Some(state))
                 }
-                (sequence, phase, delta, modifiers, Some(state))
             }
             _ => return None,
         };
@@ -463,9 +547,10 @@ impl TrackpadStream {
                 }
             }
             (ScrollPhase::Started, _)
-            | (ScrollPhase::Moved, Ended(_) | FingerEnded(_) | AwaitingDirection(_) | Restart) => {
-                self.begin_fingers(direction)
-            }
+            | (
+                ScrollPhase::Moved,
+                Ended(_) | FingerEnded(_) | AwaitingDirection(_) | Restart | UnphasedActive { .. },
+            ) => self.begin_fingers(direction),
             (ScrollPhase::Moved, Idle | Fingers(_)) => {
                 if direction.is_some() {
                     self.state = Fingers(direction);

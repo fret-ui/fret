@@ -2,7 +2,10 @@
 
 use std::ops::{Range, RangeInclusive};
 
-use fret_core::{InputDeviceId, KeyCode, PointerButton, PointerId};
+use fret_core::{
+    InputDeviceId, KeyCode, PointerButton, PointerId, ScrollPhase, behaviors::rubber_band,
+    input::pinch_magnification_factor,
+};
 use fret_render::Rect;
 
 use super::geometry::{Wide, offset, rect_axis, sub};
@@ -459,6 +462,158 @@ struct PanCapture {
     center: [f64; 2],
 }
 
+/// Physics tuning for inertial trackpad panning, glided discrete-wheel zoom, and pinch rubber-banding.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportPhysicsConfig {
+    /// Log-zoom gain per logical pixel of discrete wheel travel (default `0.01`).
+    pub wheel_zoom_sensitivity: f64,
+    /// Log-zoom multiplier applied to trackpad pinch deltas (default `1.0`).
+    pub pinch_sensitivity: f64,
+    /// Critically damped spring frequency (rad/s) for discrete wheel zoom glide (default `24.0`).
+    pub wheel_glide_response: f64,
+    /// Critically damped spring frequency (rad/s) for out-of-bounds pinch zoom rebound (default `22.0`).
+    pub zoom_rebound_response: f64,
+    /// Exponential velocity decay rate (1/s) for inertial trackpad pan coasting (default `7.5`).
+    pub pan_decay: f64,
+    /// Stop threshold in logical pixels per second below which inertial pan parks (default `8.0`).
+    pub pan_stop_speed: f64,
+    /// Maximum rubber-band overshoot in log-zoom space past `[min_zoom, max_zoom]` (default `0.35`).
+    /// Set to `0.0` for hard clamping during pinch gestures.
+    pub zoom_rubber_band: f64,
+    /// When `true`, animated wheel glides, zoom rebounds, and inertial coasting settle immediately.
+    pub reduced_motion: bool,
+}
+
+impl Default for ViewportPhysicsConfig {
+    fn default() -> Self {
+        Self {
+            wheel_zoom_sensitivity: 0.01,
+            pinch_sensitivity: 1.0,
+            wheel_glide_response: 24.0,
+            zoom_rebound_response: 22.0,
+            pan_decay: 7.5,
+            pan_stop_speed: 8.0,
+            zoom_rubber_band: 0.35,
+            reduced_motion: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct VelocitySample {
+    delta: [f64; 2],
+    time_ns: u64,
+}
+
+/// Zero-allocation inline 8-sample ring buffer for extracting inertial pan velocity.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VelocityTracker {
+    samples: [VelocitySample; 8],
+    head: usize,
+    len: usize,
+}
+
+impl VelocityTracker {
+    const WINDOW_NS: u64 = 100_000_000;
+    const MAX_SPEED: f64 = 4800.0;
+
+    /// Records a logical-pixel displacement sample at monotonic `time_ns`.
+    /// Duplicate timestamps coalesce into the latest slot; out-of-order timestamps reset the window.
+    pub fn record(&mut self, delta: [f64; 2], time_ns: u64) {
+        if !delta[0].is_finite() || !delta[1].is_finite() {
+            return;
+        }
+        if self.len > 0 {
+            let last_idx = (self.head + self.samples.len() - 1) % self.samples.len();
+            let last = &mut self.samples[last_idx];
+            if time_ns < last.time_ns {
+                self.reset();
+            } else if time_ns == last.time_ns {
+                last.delta[0] += delta[0];
+                last.delta[1] += delta[1];
+                return;
+            }
+        }
+        self.samples[self.head] = VelocitySample { delta, time_ns };
+        self.head = (self.head + 1) % self.samples.len();
+        self.len = (self.len + 1).min(self.samples.len());
+    }
+
+    /// Estimates logical-pixel velocity (px/s) over recent displacement intervals whose endpoints
+    /// both fall inside the 100 ms window ending at `now_ns`.
+    pub fn velocity(&self, now_ns: u64) -> [f64; 2] {
+        if self.len < 2 {
+            return [0.0; 2];
+        }
+        let newest_idx = (self.head + self.samples.len() - 1) % self.samples.len();
+        let newest = self.samples[newest_idx];
+        if now_ns < newest.time_ns || now_ns - newest.time_ns > Self::WINDOW_NS {
+            return [0.0; 2];
+        }
+        let mut in_window = 0usize;
+        let mut oldest_ns = newest.time_ns;
+        for offset in 0..self.len {
+            let idx = (self.head + self.samples.len() - 1 - offset) % self.samples.len();
+            let sample = self.samples[idx];
+            if now_ns - sample.time_ns > Self::WINDOW_NS {
+                break;
+            }
+            oldest_ns = sample.time_ns;
+            in_window += 1;
+        }
+        let span_ns = newest.time_ns.saturating_sub(oldest_ns);
+        if in_window < 2 || span_ns < 100_000 {
+            return [0.0; 2];
+        }
+        // Accumulate only intervals `[t_{i-1}, t_i]` whose both endpoints lie inside the window
+        // (excluding the oldest in-window sample's delta, which occurred before `oldest_ns`).
+        let mut total = [0.0_f64; 2];
+        for offset in 0..(in_window - 1) {
+            let idx = (self.head + self.samples.len() - 1 - offset) % self.samples.len();
+            let sample = self.samples[idx];
+            total[0] += sample.delta[0];
+            total[1] += sample.delta[1];
+        }
+        let span_s = span_ns as f64 / 1e9;
+        [
+            (total[0] / span_s).clamp(-Self::MAX_SPEED, Self::MAX_SPEED),
+            (total[1] / span_s).clamp(-Self::MAX_SPEED, Self::MAX_SPEED),
+        ]
+    }
+
+    /// Clears all recorded samples.
+    pub fn reset(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PinchSessionState {
+    start_center: [f64; 2],
+    start_zoom: f64,
+    anchor_data: [f64; 2],
+    cursor: [f64; 2],
+    unclamped_log_zoom: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ZoomMotion {
+    Glide {
+        anchor_cursor: [f64; 2],
+        anchor_data: [f64; 2],
+        target_log_zoom: f64,
+        velocity: f64,
+    },
+    Rebound {
+        anchor_cursor: [f64; 2],
+        anchor_data: [f64; 2],
+        target_log_zoom: f64,
+        velocity: f64,
+    },
+}
+
 /// Uniform zoom in logical pixels per data unit, with positive Y down in both spaces.
 #[derive(Debug)]
 pub struct ViewPanner {
@@ -469,6 +624,11 @@ pub struct ViewPanner {
     max_zoom: f64,
     pan_bounds: Option<Rect>,
     capture: Option<PanCapture>,
+    physics: ViewportPhysicsConfig,
+    velocity_tracker: VelocityTracker,
+    pan_velocity: [f64; 2],
+    pinch: Option<PinchSessionState>,
+    zoom_motion: Option<ZoomMotion>,
 }
 
 impl ViewPanner {
@@ -493,8 +653,37 @@ impl ViewPanner {
             max_zoom,
             pan_bounds: None,
             capture: None,
+            physics: ViewportPhysicsConfig::default(),
+            velocity_tracker: VelocityTracker::default(),
+            pan_velocity: [0.0; 2],
+            pinch: None,
+            zoom_motion: None,
         };
         view.valid_center(view.center, view.zoom).then_some(view)
+    }
+
+    /// Returns the active viewport physics configuration.
+    pub fn physics(&self) -> ViewportPhysicsConfig {
+        self.physics
+    }
+
+    /// Updates the viewport physics configuration. When `reduced_motion` is enabled, any
+    /// in-flight wheel glide, zoom rebound, or inertial pan settles immediately.
+    pub fn set_physics(&mut self, config: ViewportPhysicsConfig) {
+        self.physics = config;
+        if config.reduced_motion {
+            self.settle_immediately();
+        }
+    }
+
+    /// Reports whether inertial pan coasting, wheel zoom glide, or pinch zoom rebound is active.
+    pub fn is_animating(&self) -> bool {
+        self.zoom_motion.is_some() || self.pan_velocity[0] != 0.0 || self.pan_velocity[1] != 0.0
+    }
+
+    /// Reports whether a cursor-anchored pinch session is currently active.
+    pub fn is_pinching(&self) -> bool {
+        self.pinch.is_some()
     }
 
     /// Current factor from data units to logical pixels.
@@ -535,7 +724,16 @@ impl ViewPanner {
 
     /// Sets the center and zoom subject to current pan bounds and zoom limits.
     pub fn set_view(&mut self, center: [f64; 2], zoom: f64) -> bool {
-        self.capture.is_none() && zoom.is_finite() && zoom > 0.0 && self.apply_view(center, zoom)
+        if self.capture.is_some() || !zoom.is_finite() || zoom <= 0.0 {
+            return false;
+        }
+        if self.apply_view(center, zoom) {
+            self.pan_velocity = [0.0; 2];
+            self.zoom_motion = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// Converts a point in logical pixels to the viewport's data coordinates.
@@ -616,6 +814,7 @@ impl ViewPanner {
         {
             return false;
         }
+        self.interrupt_motion(true, true);
         self.capture = Some(PanCapture {
             contact: (device, pointer),
             button,
@@ -750,12 +949,454 @@ impl ViewPanner {
 
     /// Takes a wheel delta in logical pixels, positive for zooming in.
     pub fn zoom_wheel(&mut self, cursor: [f64; 2], delta: f64) -> bool {
-        delta.is_finite() && self.zoom_at(cursor, (delta * 0.01).clamp(-700.0, 700.0).exp())
+        let gain = if self.physics.wheel_zoom_sensitivity.is_finite()
+            && self.physics.wheel_zoom_sensitivity > 0.0
+        {
+            self.physics.wheel_zoom_sensitivity
+        } else {
+            0.01
+        };
+        delta.is_finite() && self.zoom_at(cursor, (delta * gain).clamp(-700.0, 700.0).exp())
     }
 
-    /// Takes the incremental magnification from a routed pinch event.
+    /// Takes the incremental magnification from a routed pinch event using exact-inverse
+    /// exponential scaling (`exp(delta)`), avoiding negative scales and asymmetric drift.
     pub fn zoom_pinch(&mut self, cursor: [f64; 2], magnification: f64) -> bool {
-        self.zoom_at(cursor, 1.0 + magnification)
+        if !magnification.is_finite() {
+            return false;
+        }
+        let sensitivity =
+            if self.physics.pinch_sensitivity.is_finite() && self.physics.pinch_sensitivity > 0.0 {
+                self.physics.pinch_sensitivity
+            } else {
+                1.0
+            };
+        self.zoom_at(
+            cursor,
+            pinch_magnification_factor(magnification * sensitivity),
+        )
+    }
+
+    /// Starts a cursor-anchored trackpad pinch session, capturing the focal world point under
+    /// `cursor` so simultaneous zoom and focal drift keep the anchor invariant.
+    pub fn begin_pinch(&mut self, cursor: [f64; 2]) -> bool {
+        if self.capture.is_some() || !self.contains(cursor) {
+            return false;
+        }
+        self.interrupt_motion(true, false);
+        self.pinch = Some(PinchSessionState {
+            start_center: self.center,
+            start_zoom: self.zoom,
+            anchor_data: self.screen_to_data(cursor),
+            cursor,
+            unclamped_log_zoom: self.zoom.ln(),
+        });
+        true
+    }
+
+    /// Advances an active pinch session with updated `cursor` and incremental magnification
+    /// `delta`, applying optional rubber-band resistance past `[min_zoom, max_zoom]`.
+    pub fn update_pinch(&mut self, cursor: [f64; 2], delta: f64) -> bool {
+        let Some(mut pinch) = self.pinch else {
+            return false;
+        };
+        if !cursor.into_iter().all(f64::is_finite) || !delta.is_finite() {
+            return false;
+        }
+        let sensitivity =
+            if self.physics.pinch_sensitivity.is_finite() && self.physics.pinch_sensitivity > 0.0 {
+                self.physics.pinch_sensitivity
+            } else {
+                1.0
+            };
+        pinch.cursor = cursor;
+        pinch.unclamped_log_zoom += (delta * sensitivity).clamp(-4.0, 4.0);
+        let min_log = self.min_zoom.ln();
+        let max_log = self.max_zoom.ln();
+        let rb_limit = if self.physics.reduced_motion
+            || !self.physics.zoom_rubber_band.is_finite()
+            || self.physics.zoom_rubber_band <= 0.0
+        {
+            0.0
+        } else {
+            self.physics.zoom_rubber_band.min(1.5)
+        };
+        let effective_log = if rb_limit == 0.0 {
+            pinch.unclamped_log_zoom.clamp(min_log, max_log)
+        } else if pinch.unclamped_log_zoom > max_log {
+            let over = (pinch.unclamped_log_zoom - max_log) as f32;
+            max_log + f64::from(rubber_band(over, rb_limit as f32, 0.55))
+        } else if pinch.unclamped_log_zoom < min_log {
+            let under = (min_log - pinch.unclamped_log_zoom) as f32;
+            min_log - f64::from(rubber_band(under, rb_limit as f32, 0.55))
+        } else {
+            pinch.unclamped_log_zoom
+        };
+        let zoom = effective_log.exp();
+        let pane_center = rect_center(self.pane);
+        let center = std::array::from_fn(|axis| {
+            pinch.anchor_data[axis] - (cursor[axis] - pane_center[axis]) / zoom
+        });
+        if !self.apply_view_with_zoom(center, zoom, false) {
+            return false;
+        }
+        self.pinch = Some(pinch);
+        true
+    }
+
+    /// Ends an active pinch session, launching a critically damped rebound if zoom overshot
+    /// `[min_zoom, max_zoom]` (or snapping immediately when `reduced_motion` is enabled).
+    pub fn end_pinch(&mut self) -> bool {
+        let Some(pinch) = self.pinch.take() else {
+            return false;
+        };
+        if self.zoom >= self.min_zoom && self.zoom <= self.max_zoom {
+            return true;
+        }
+        let clamped = self.zoom.clamp(self.min_zoom, self.max_zoom);
+        if self.physics.reduced_motion {
+            let pane_center = rect_center(self.pane);
+            let center = std::array::from_fn(|axis| {
+                pinch.anchor_data[axis] - (pinch.cursor[axis] - pane_center[axis]) / clamped
+            });
+            self.apply_view(center, clamped);
+            self.zoom_motion = None;
+        } else {
+            self.zoom_motion = Some(ZoomMotion::Rebound {
+                anchor_cursor: pinch.cursor,
+                anchor_data: pinch.anchor_data,
+                target_log_zoom: clamped.ln(),
+                velocity: 0.0,
+            });
+        }
+        true
+    }
+
+    /// Cancels an active pinch session and restores the pre-pinch center and zoom.
+    pub fn cancel_pinch(&mut self) -> bool {
+        let Some(pinch) = self.pinch.take() else {
+            return false;
+        };
+        self.zoom_motion = None;
+        self.apply_view(pinch.start_center, pinch.start_zoom)
+    }
+
+    /// Applies 1:1 zero-lag trackpad scrolling displacement (`delta` in logical pixels,
+    /// positive moving toward +X/+Y content) and launches inertial coasting on `Ended`.
+    pub fn pan_trackpad(&mut self, delta: [f64; 2], phase: ScrollPhase, time_ns: u64) -> bool {
+        if self.capture.is_some() || !delta.into_iter().all(f64::is_finite) {
+            return false;
+        }
+        match phase {
+            ScrollPhase::Started => {
+                self.interrupt_motion(true, false);
+                self.velocity_tracker.record(delta, time_ns);
+                self.pan_by_logical(delta)
+            }
+            ScrollPhase::Moved => {
+                self.pan_velocity = [0.0; 2];
+                if self.zoom_motion.is_some() {
+                    self.settle_or_cancel_zoom_motion();
+                }
+                self.velocity_tracker.record(delta, time_ns);
+                self.pan_by_logical(delta)
+            }
+            ScrollPhase::Ended => {
+                if self.zoom_motion.is_some() {
+                    self.settle_or_cancel_zoom_motion();
+                }
+                let moved = if delta != [0.0; 2] {
+                    self.velocity_tracker.record(delta, time_ns);
+                    self.pan_by_logical(delta)
+                } else {
+                    true
+                };
+                if !self.physics.reduced_motion {
+                    let v = self.velocity_tracker.velocity(time_ns);
+                    let stop = if self.physics.pan_stop_speed.is_finite() {
+                        self.physics.pan_stop_speed.max(0.0)
+                    } else {
+                        8.0
+                    };
+                    if v[0].hypot(v[1]) > stop {
+                        self.pan_velocity = v;
+                    }
+                }
+                self.velocity_tracker.reset();
+                moved
+            }
+            ScrollPhase::Cancelled => {
+                self.velocity_tracker.reset();
+                self.pan_velocity = [0.0; 2];
+                true
+            }
+        }
+    }
+
+    /// Queues a smoothly glided cursor-anchored zoom for discrete mouse wheel notches,
+    /// or snaps instantaneously when `reduced_motion` is enabled.
+    pub fn zoom_wheel_glided(&mut self, cursor: [f64; 2], delta: f64) -> bool {
+        if self.capture.is_some() || !self.contains(cursor) || !delta.is_finite() {
+            return false;
+        }
+        self.pan_velocity = [0.0; 2];
+        self.velocity_tracker.reset();
+        self.pinch = None;
+        if self.zoom < self.min_zoom || self.zoom > self.max_zoom {
+            self.settle_out_of_bounds_zoom();
+        }
+        if self.physics.reduced_motion {
+            self.zoom_motion = None;
+            return self.zoom_wheel(cursor, delta);
+        }
+        let gain = if self.physics.wheel_zoom_sensitivity.is_finite()
+            && self.physics.wheel_zoom_sensitivity > 0.0
+        {
+            self.physics.wheel_zoom_sensitivity
+        } else {
+            0.01
+        };
+        let base_log = match self.zoom_motion {
+            Some(ZoomMotion::Glide {
+                target_log_zoom, ..
+            }) => target_log_zoom,
+            _ => self.zoom.ln(),
+        };
+        let prev_velocity = match self.zoom_motion {
+            Some(ZoomMotion::Glide { velocity, .. }) => velocity,
+            _ => 0.0,
+        };
+        let next_log = (base_log + (delta * gain).clamp(-4.0, 4.0))
+            .clamp(self.min_zoom.ln(), self.max_zoom.ln());
+        if (next_log - self.zoom.ln()).abs() < 1e-6 && prev_velocity.abs() < 1e-4 {
+            self.zoom_motion = None;
+            return true;
+        }
+        self.zoom_motion = Some(ZoomMotion::Glide {
+            anchor_cursor: cursor,
+            anchor_data: self.screen_to_data(cursor),
+            target_log_zoom: next_log,
+            velocity: prev_velocity,
+        });
+        true
+    }
+
+    /// Advances inertial trackpad pan coasting, discrete wheel zoom glide, and pinch zoom
+    /// rebound by `dt_secs` with zero heap allocations. Returns `true` while motion remains
+    /// active and `false` once settled (`WakeDemand::Parked`).
+    pub fn tick(&mut self, dt_secs: f64) -> bool {
+        if !dt_secs.is_finite() || dt_secs <= 0.0 {
+            return self.is_animating();
+        }
+        if self.physics.reduced_motion {
+            self.settle_immediately();
+            return false;
+        }
+        if self.pan_velocity != [0.0; 2] {
+            let decay = if self.physics.pan_decay.is_finite() && self.physics.pan_decay > 0.0 {
+                self.physics.pan_decay
+            } else {
+                7.5
+            };
+            let stop = if self.physics.pan_stop_speed.is_finite() {
+                self.physics.pan_stop_speed.max(0.0)
+            } else {
+                8.0
+            };
+            let factor = (-decay * dt_secs).exp();
+            let scale = (1.0 - factor) / decay;
+            let disp = [self.pan_velocity[0] * scale, self.pan_velocity[1] * scale];
+            let before = self.center;
+            if !self.pan_by_logical(disp) {
+                self.pan_velocity = [0.0; 2];
+            } else {
+                let mut next_v = [self.pan_velocity[0] * factor, self.pan_velocity[1] * factor];
+                for axis in 0..2 {
+                    if disp[axis] != 0.0 && (self.center[axis] - before[axis]).abs() < 1e-12 {
+                        next_v[axis] = 0.0;
+                    }
+                }
+                if next_v[0].hypot(next_v[1]) < stop {
+                    self.pan_velocity = [0.0; 2];
+                } else {
+                    self.pan_velocity = next_v;
+                }
+            }
+        }
+        if let Some(motion) = self.zoom_motion {
+            let (omega, anchor_cursor, anchor_data, target_log_zoom, velocity, is_rebound) =
+                match motion {
+                    ZoomMotion::Glide {
+                        anchor_cursor,
+                        anchor_data,
+                        target_log_zoom,
+                        velocity,
+                    } => (
+                        self.physics.wheel_glide_response,
+                        anchor_cursor,
+                        anchor_data,
+                        target_log_zoom,
+                        velocity,
+                        false,
+                    ),
+                    ZoomMotion::Rebound {
+                        anchor_cursor,
+                        anchor_data,
+                        target_log_zoom,
+                        velocity,
+                    } => (
+                        self.physics.zoom_rebound_response,
+                        anchor_cursor,
+                        anchor_data,
+                        target_log_zoom,
+                        velocity,
+                        true,
+                    ),
+                };
+            let omega = if omega.is_finite() && omega > 0.0 {
+                omega
+            } else {
+                24.0
+            };
+            let x0 = self.zoom.ln() - target_log_zoom;
+            let (x_next, v_next) = critical_spring_step(omega, x0, velocity, dt_secs);
+            let pane_center = rect_center(self.pane);
+            if !x_next.is_finite()
+                || !v_next.is_finite()
+                || (x_next.abs() < 1e-4 && v_next.abs() < 1e-3)
+            {
+                let target_zoom = target_log_zoom.exp().clamp(self.min_zoom, self.max_zoom);
+                let center = std::array::from_fn(|axis| {
+                    anchor_data[axis] - (anchor_cursor[axis] - pane_center[axis]) / target_zoom
+                });
+                let _ = self.apply_view(center, target_zoom);
+                self.zoom_motion = None;
+            } else {
+                let next_zoom = (target_log_zoom + x_next).exp();
+                let center = std::array::from_fn(|axis| {
+                    anchor_data[axis] - (anchor_cursor[axis] - pane_center[axis]) / next_zoom
+                });
+                if self.apply_view_with_zoom(center, next_zoom, !is_rebound) {
+                    self.zoom_motion = Some(if is_rebound {
+                        ZoomMotion::Rebound {
+                            anchor_cursor,
+                            anchor_data,
+                            target_log_zoom,
+                            velocity: v_next,
+                        }
+                    } else {
+                        ZoomMotion::Glide {
+                            anchor_cursor,
+                            anchor_data,
+                            target_log_zoom,
+                            velocity: v_next,
+                        }
+                    });
+                } else {
+                    // View precision or bounds rejected the intermediate step: try snapping to the
+                    // target once, otherwise keep the last valid view and stop animating so tick()
+                    // always converges to Parked.
+                    let target_zoom = target_log_zoom.exp().clamp(self.min_zoom, self.max_zoom);
+                    let target_center = std::array::from_fn(|axis| {
+                        anchor_data[axis] - (anchor_cursor[axis] - pane_center[axis]) / target_zoom
+                    });
+                    let _ = self.apply_view(target_center, target_zoom);
+                    self.zoom_motion = None;
+                }
+            }
+        }
+        self.is_animating()
+    }
+
+    /// Centralized viewport motion interruption: stops inertial pan coasting, settles any
+    /// out-of-bounds rubber-band zoom around its anchor, cancels stale glide targets, and
+    /// optionally terminates an active pinch session.
+    fn interrupt_motion(&mut self, cancel_zoom: bool, clear_pinch: bool) {
+        self.pan_velocity = [0.0; 2];
+        self.velocity_tracker.reset();
+        if cancel_zoom {
+            self.settle_or_cancel_zoom_motion();
+        }
+        if clear_pinch {
+            self.pinch = None;
+        }
+        if self.zoom < self.min_zoom || self.zoom > self.max_zoom {
+            self.settle_out_of_bounds_zoom();
+        }
+    }
+
+    fn settle_or_cancel_zoom_motion(&mut self) {
+        if matches!(self.zoom_motion, Some(ZoomMotion::Rebound { .. }))
+            || self.zoom < self.min_zoom
+            || self.zoom > self.max_zoom
+        {
+            self.settle_out_of_bounds_zoom();
+        } else {
+            self.zoom_motion = None;
+        }
+    }
+
+    fn settle_out_of_bounds_zoom(&mut self) {
+        let clamped = self.zoom.clamp(self.min_zoom, self.max_zoom);
+        let (anchor_cursor, anchor_data) = match self.zoom_motion.take() {
+            Some(
+                ZoomMotion::Rebound {
+                    anchor_cursor,
+                    anchor_data,
+                    ..
+                }
+                | ZoomMotion::Glide {
+                    anchor_cursor,
+                    anchor_data,
+                    ..
+                },
+            ) => (anchor_cursor, anchor_data),
+            None => match self.pinch {
+                Some(pinch) => (pinch.cursor, pinch.anchor_data),
+                None => (rect_center(self.pane), self.center),
+            },
+        };
+        if self.zoom < self.min_zoom || self.zoom > self.max_zoom {
+            let pane_center = rect_center(self.pane);
+            let center = std::array::from_fn(|axis| {
+                anchor_data[axis] - (anchor_cursor[axis] - pane_center[axis]) / clamped
+            });
+            let _ = self.apply_view(center, clamped);
+        }
+    }
+
+    fn settle_immediately(&mut self) {
+        self.pan_velocity = [0.0; 2];
+        self.velocity_tracker.reset();
+        if let Some(motion) = self.zoom_motion.take() {
+            let (anchor_cursor, anchor_data, target_log_zoom) = match motion {
+                ZoomMotion::Glide {
+                    anchor_cursor,
+                    anchor_data,
+                    target_log_zoom,
+                    ..
+                }
+                | ZoomMotion::Rebound {
+                    anchor_cursor,
+                    anchor_data,
+                    target_log_zoom,
+                    ..
+                } => (anchor_cursor, anchor_data, target_log_zoom),
+            };
+            let target_zoom = target_log_zoom.exp().clamp(self.min_zoom, self.max_zoom);
+            let pane_center = rect_center(self.pane);
+            let center = std::array::from_fn(|axis| {
+                anchor_data[axis] - (anchor_cursor[axis] - pane_center[axis]) / target_zoom
+            });
+            let _ = self.apply_view(center, target_zoom);
+        } else if self.zoom < self.min_zoom || self.zoom > self.max_zoom {
+            self.settle_out_of_bounds_zoom();
+        }
+    }
+
+    fn pan_by_logical(&mut self, delta: [f64; 2]) -> bool {
+        let center = std::array::from_fn(|axis| self.center[axis] + delta[axis] / self.zoom);
+        self.apply_view_with_zoom(center, self.zoom, self.pinch.is_none())
     }
 
     /// Fits nonempty bounds in the pane with padding per edge. A point centers at the current
@@ -914,9 +1555,17 @@ impl ViewPanner {
         })
     }
 
-    fn apply_view(&mut self, mut center: [f64; 2], zoom: f64) -> bool {
-        let zoom = zoom.clamp(self.min_zoom, self.max_zoom);
-        if !center.into_iter().all(f64::is_finite) {
+    fn apply_view(&mut self, center: [f64; 2], zoom: f64) -> bool {
+        self.apply_view_with_zoom(center, zoom, true)
+    }
+
+    fn apply_view_with_zoom(&mut self, mut center: [f64; 2], zoom: f64, clamp_zoom: bool) -> bool {
+        let zoom = if clamp_zoom {
+            zoom.clamp(self.min_zoom, self.max_zoom)
+        } else {
+            zoom
+        };
+        if !zoom.is_finite() || zoom <= 0.0 || !center.into_iter().all(f64::is_finite) {
             return false;
         }
         if let Some(bounds) = self.pan_bounds {
@@ -930,6 +1579,15 @@ impl ViewPanner {
         self.zoom = zoom;
         true
     }
+}
+
+fn critical_spring_step(omega: f64, x0: f64, v0: f64, dt: f64) -> (f64, f64) {
+    let decay = (-omega * dt).exp();
+    let c1 = x0;
+    let c2 = v0 + omega * x0;
+    let x = (c1 + c2 * dt) * decay;
+    let v = (c2 - omega * (c1 + c2 * dt)) * decay;
+    (x, v)
 }
 
 fn minimap_projection(point: Wide, data: Rect, minimap: Rect, inverse: bool) -> Option<Wide> {

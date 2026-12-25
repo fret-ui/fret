@@ -77,8 +77,8 @@ fn app_bidirectional_exported_catalog_is_complete() {
     let extra_source = r#"@fret(1)
 import {
     Accordion, ActionBar, AppTokens, Button, CardFrame, Collapsible, CommandGroup, CommandOption,
-    CommandSeparator, ConfirmDialog, DataGrid, Drawer, FieldGroup, Frame, FramePanel, ListRow,
-    PageHeader, PasswordInput, RadioGroup, SettingsRow, Sheet, Slider, Submenu, TextArea,
+    CommandSeparator, ConfirmDialog, DataGrid, Drawer, FieldGroup, Frame, FramePanel, KbdSequence,
+    ListRow, PageHeader, PasswordInput, RadioGroup, SettingsRow, Sheet, Slider, Submenu, TextArea,
     ToggleGroup, Toolbar, Tooltip, TooltipProvider, VirtualList, light,
 } from "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
@@ -159,6 +159,7 @@ export component CoreExtras() {
         }
         CommandSeparator()
         VirtualList::<String>(adapter: null, label: "Dynamic virtual rows", empty: true, h: 96dp)
+        KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")
     }
 }
 
@@ -190,6 +191,7 @@ export component GalleryEntry() {
         "ToggleGroup",
         "Toolbar",
         "TooltipProvider",
+        "KbdSequence",
         "Gallery",
     ]);
 }

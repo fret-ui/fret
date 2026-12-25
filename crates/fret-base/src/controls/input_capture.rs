@@ -3,11 +3,13 @@
 //! Arms on activation, intercepts the next key chord, mouse button, or gamepad input before
 //! normal UI/menu routing can consume or leak it, and cancels cleanly on Escape/Cancel/blur.
 
+use std::time::Duration;
+
 use crate::controls::props::{TypedProps, value_props};
 use fret_core::{
     ChangeReason, ChangeSource, FocusMode, InputDeviceId, InputEvent, InputResponse,
     InputRoutePolicy, InputRoutingVerdict, KeyStroke, NodeId, OccupantId, PointerId,
-    PseudoState as P, SeatId, SeatStamp, UiTree,
+    PseudoState as P, SeatId, SeatStamp, UiTree, WakeReason,
     behaviors::Interaction,
     input::{
         ControlKeys, GamepadAxis, InputContext, KeyCode, NavDirection, PhysicalKey,
@@ -55,6 +57,8 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         value_props(VALUE)[0],
         value_props(VALUE)[1],
         PropSpec::new("allow-modifiers", PropType::Bool),
+        PropSpec::new("max-strokes", PropType::Scalar),
+        PropSpec::new("chord-timeout-ms", PropType::Scalar),
     ],
     projections: &[
         project(None, R::Group, P::empty(), OUTPUTS),
@@ -262,17 +266,33 @@ impl ArmedCapture {
     }
 }
 
+const DEFAULT_CHORD_TIMEOUT_MS: u64 = 1500;
+const MIN_CHORD_TIMEOUT_MS: u64 = 100;
+const MAX_CHORD_TIMEOUT_MS: u64 = 30_000;
+
+#[derive(Debug)]
+struct PendingChordStroke {
+    prefix: SmolStr,
+    deadline: Duration,
+}
+
 #[derive(Debug)]
 pub(crate) struct InputCapture {
     allow_modifiers: bool,
+    max_strokes: u8,
+    chord_timeout_ms: u64,
     armed: Option<ArmedCapture>,
+    pending_chord: Option<PendingChordStroke>,
 }
 
 impl Default for InputCapture {
     fn default() -> Self {
         Self {
             allow_modifiers: true,
+            max_strokes: 1,
+            chord_timeout_ms: DEFAULT_CHORD_TIMEOUT_MS,
             armed: None,
+            pending_chord: None,
         }
     }
 }
@@ -280,6 +300,19 @@ impl Default for InputCapture {
 impl InputCapture {
     pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         self.allow_modifiers = prop.bool("allow-modifiers", true);
+        let max_strokes = prop.f64("max-strokes", 1.0);
+        self.max_strokes = if max_strokes.is_finite() {
+            (max_strokes.round() as i64).clamp(1, 2) as u8
+        } else {
+            1
+        };
+        let timeout_ms = prop.f64("chord-timeout-ms", DEFAULT_CHORD_TIMEOUT_MS as f64);
+        self.chord_timeout_ms = if timeout_ms.is_finite() {
+            (timeout_ms.round() as i64)
+                .clamp(MIN_CHORD_TIMEOUT_MS as i64, MAX_CHORD_TIMEOUT_MS as i64) as u64
+        } else {
+            DEFAULT_CHORD_TIMEOUT_MS
+        };
     }
 
     pub(crate) fn default_value(&self) -> UiValue {
@@ -294,6 +327,19 @@ impl InputCapture {
         self.armed.is_some()
     }
 
+    pub(crate) fn pending_prefix(&self) -> Option<&str> {
+        self.pending_chord
+            .as_ref()
+            .map(|pending| pending.prefix.as_str())
+    }
+
+    pub(crate) fn rebase_deadlines(&mut self, old: Duration, now: Duration) -> Option<Duration> {
+        let pending = self.pending_chord.as_mut()?;
+        let remaining = pending.deadline.saturating_sub(old);
+        pending.deadline = now.saturating_add(remaining);
+        Some(pending.deadline)
+    }
+
     pub(crate) fn project(
         &self,
         projector: &ControlProjector,
@@ -301,7 +347,13 @@ impl InputCapture {
         control: &ControlState,
     ) {
         let capturing = self.armed.is_some();
-        let state = if capturing { "capturing" } else { "idle" };
+        let state = if capturing && self.pending_chord.is_some() {
+            "capturing-chord"
+        } else if capturing {
+            "capturing"
+        } else {
+            "idle"
+        };
         let mut proj = Projection {
             active: capturing,
             state: Some(state),
@@ -400,30 +452,50 @@ impl InputCapture {
         }
         let key = (surface, seat);
         let id = *runtime.armed_captures.get(&key)?;
-        let Some((allow_modifiers, target, root, writable, armed)) =
-            runtime.controls.get(id).and_then(|control| {
-                let Behavior::InputCapture(capture) = &control.behavior else {
-                    return None;
-                };
-                let armed = capture.armed?;
-                if armed.key() != key {
-                    return None;
-                }
-                let target = control.part(TRIGGER).unwrap_or(control.root);
-                Some((
-                    capture.allow_modifiers,
-                    target,
-                    control.root,
-                    control.writable(),
-                    armed,
-                ))
-            })
+        let Some((
+            allow_modifiers,
+            max_strokes,
+            chord_timeout_ms,
+            pending_deadline,
+            target,
+            root,
+            writable,
+            armed,
+        )) = runtime.controls.get(id).and_then(|control| {
+            let Behavior::InputCapture(capture) = &control.behavior else {
+                return None;
+            };
+            let armed = capture.armed?;
+            if armed.key() != key {
+                return None;
+            }
+            let target = control.part(TRIGGER).unwrap_or(control.root);
+            Some((
+                capture.allow_modifiers,
+                capture.max_strokes,
+                capture.chord_timeout_ms,
+                capture
+                    .pending_chord
+                    .as_ref()
+                    .map(|pending| pending.deadline),
+                target,
+                control.root,
+                control.writable(),
+                armed,
+            ))
+        })
         else {
             runtime.armed_captures.remove(&key);
             return None;
         };
+        let has_pending_chord = pending_deadline.is_some();
 
         if !writable || !armed.is_live(tree, target, root) {
+            Self::disarm_and_cancel(runtime, tree, id, target, ChangeSource::Programmatic);
+            return None;
+        }
+
+        if pending_deadline.is_some_and(|deadline| runtime.timed.now(tree) >= deadline) {
             Self::disarm_and_cancel(runtime, tree, id, target, ChangeSource::Programmatic);
             return None;
         }
@@ -464,15 +536,70 @@ impl InputCapture {
                 repeat: false,
             } => {
                 let chord = format_key_chord(stroke, allow_modifiers);
-                Self::commit_binding(
-                    runtime,
-                    tree,
-                    store,
-                    id,
-                    target,
-                    chord,
-                    ChangeSource::Keyboard,
-                );
+                if max_strokes >= 2 && !has_pending_chord {
+                    let deadline = runtime
+                        .timed
+                        .now(tree)
+                        .saturating_add(Duration::from_millis(chord_timeout_ms));
+                    if runtime.timed.schedule_deadline(
+                        tree,
+                        id,
+                        target,
+                        WakeReason::ShortcutChord,
+                        deadline,
+                    ) {
+                        if let Some(Behavior::InputCapture(capture)) =
+                            runtime.controls.get_mut(id).map(|c| &mut c.behavior)
+                        {
+                            capture.pending_chord = Some(PendingChordStroke {
+                                prefix: chord,
+                                deadline,
+                            });
+                        }
+                        runtime.project(tree, id);
+                    } else {
+                        Self::disarm_and_cancel(
+                            runtime,
+                            tree,
+                            id,
+                            target,
+                            ChangeSource::Programmatic,
+                        );
+                    }
+                } else if has_pending_chord {
+                    let first = runtime
+                        .controls
+                        .get_mut(id)
+                        .and_then(|control| match &mut control.behavior {
+                            Behavior::InputCapture(capture) => {
+                                capture.pending_chord.take().map(|pending| pending.prefix)
+                            }
+                            _ => None,
+                        });
+                    let combined = match first {
+                        Some(prefix) => smol_str::format_smolstr!("{prefix} {chord}"),
+                        None => chord,
+                    };
+                    Self::commit_binding(
+                        runtime,
+                        tree,
+                        store,
+                        id,
+                        target,
+                        combined,
+                        ChangeSource::Keyboard,
+                    );
+                } else {
+                    Self::commit_binding(
+                        runtime,
+                        tree,
+                        store,
+                        id,
+                        target,
+                        chord,
+                        ChangeSource::Keyboard,
+                    );
+                }
                 true
             }
             InputEvent::KeyDown { repeat: true, .. } | InputEvent::KeyUp { .. } => {
@@ -575,6 +702,8 @@ impl InputCapture {
         let Behavior::InputCapture(capture) = &mut runtime.controls.get_mut(id)?.behavior else {
             return None;
         };
+        capture.pending_chord = None;
+        runtime.timed.remove(&id);
         let armed = capture.armed.take()?;
         if runtime.armed_captures.get(&armed.key()) == Some(&id) {
             runtime.armed_captures.remove(&armed.key());
@@ -685,6 +814,8 @@ impl InputCapture {
         let Behavior::InputCapture(capture) = &mut control.behavior else {
             return false;
         };
+        capture.pending_chord = None;
+        runtime.timed.remove(&id);
         capture.armed = Some(ArmedCapture {
             surface,
             seat_stamp: tree.seat_stamp(seat),
@@ -773,13 +904,22 @@ impl InputCapture {
         runtime.captured_presses.retain(|press| {
             tree.is_seat_stamp_live(press.seat) && tree.window_has_focus(press.surface)
         });
+        let now = runtime.timed.now(tree);
         let retired: SmallVec<[_; 4]> = runtime
             .armed_captures
             .values()
             .filter_map(|&id| {
                 let (target, armed) = Self::armed_state(runtime, id)?;
                 let control = &runtime.controls[id];
-                (!control.writable() || !armed.is_live(tree, target, control.root))
+                let expired = matches!(
+                    &control.behavior,
+                    Behavior::InputCapture(capture)
+                        if capture
+                            .pending_chord
+                            .as_ref()
+                            .is_some_and(|pending| now >= pending.deadline)
+                );
+                (expired || !control.writable() || !armed.is_live(tree, target, control.root))
                     .then_some((id, target))
             })
             .collect();
@@ -897,6 +1037,15 @@ impl BaseRuntime {
             self.controls.get(id).map(|c| &c.behavior),
             Some(Behavior::InputCapture(capture)) if capture.is_armed()
         )
+    }
+
+    /// Returns the recorded first stroke when an armed multi-stroke `input_capture` is waiting
+    /// for its second stroke.
+    pub fn input_capture_pending_prefix(&self, id: ControlId) -> Option<&str> {
+        match self.controls.get(id).map(|c| &c.behavior) {
+            Some(Behavior::InputCapture(capture)) => capture.pending_prefix(),
+            _ => None,
+        }
     }
 }
 

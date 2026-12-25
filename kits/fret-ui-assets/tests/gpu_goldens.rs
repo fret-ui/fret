@@ -59,6 +59,8 @@ mod pixel_goldens;
 mod plan79_virtual_dynamic;
 #[path = "gpu_goldens/plan80_motion_tactile.rs"]
 mod plan80_motion_tactile;
+#[path = "gpu_goldens/plan83_chords_kbd.rs"]
+mod plan83_chords_kbd;
 #[path = "gpu_goldens/registries.rs"]
 mod registry_goldens;
 #[path = "gpu_goldens/rendering_primitives.rs"]

@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use fret_core::input::{InputDeviceId, ScrollPhase};
 use fret_core::{
-    FrameStage, InputEvent, InputResponse, InputSample, OccupantId, PointerId, SeatStamp,
+    FrameStage, InputEvent, InputResponse, InputSample, Modifiers, OccupantId, PointerId, SeatStamp,
 };
 use fret_driver::native::ImeFocusStamp;
 use winit::dpi::PhysicalPosition;
@@ -16,6 +16,7 @@ use super::{
     decode::{scroll_phase, wheel_is_phased},
 };
 use crate::session::input::{NativePress, PhysicalPress};
+use crate::session::key::input_modifiers;
 use crate::session::window::{
     ContactPhase, MouseSample, PointerCaptureFallback, TouchSample, live_window, platform_device,
 };
@@ -94,7 +95,7 @@ pub(super) fn modal_cleanup(event: &mut InputEvent) -> bool {
     }
 }
 
-fn window_cleanup(event: &mut WindowEvent) -> bool {
+fn window_cleanup(event: &mut WindowEvent, modifiers: Modifiers) -> bool {
     use TouchPhase::{Cancelled, Ended};
     match event {
         WindowEvent::MouseWheel {
@@ -102,7 +103,7 @@ fn window_cleanup(event: &mut WindowEvent) -> bool {
             phase,
             source,
             ..
-        } if wheel_is_phased(*delta, *source) => {
+        } if wheel_is_phased(*delta, *source, modifiers) => {
             let zero = match delta {
                 MouseScrollDelta::LineDelta(..) => MouseScrollDelta::LineDelta(0.0, 0.0),
                 _ => MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 0.0)),
@@ -260,7 +261,10 @@ impl<A: HostApp> Driver<A> {
             } else {
                 self.session.modal_blocks_window(id)
             };
-            if blocked && !window_cleanup(event) {
+            let modifiers = live_window(&mut self.session.windows, id)
+                .map(|window| input_modifiers(window.modifiers))
+                .unwrap_or_default();
+            if blocked && !window_cleanup(event, modifiers) {
                 if matches!(event, WindowEvent::Ime(_)) {
                     let host = &mut self.session;
                     if let Some(window) = live_window(&mut host.windows, id) {
@@ -276,7 +280,7 @@ impl<A: HostApp> Driver<A> {
                     phase,
                     source,
                 } = event
-                    && wheel_is_phased(*delta, *source)
+                    && wheel_is_phased(*delta, *source, modifiers)
                 {
                     self.retire_blocked_scrolls(event_loop, now);
                     let host = &mut self.session;

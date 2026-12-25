@@ -376,6 +376,116 @@ impl<A: HostApp> Driver<A> {
             };
         }
 
+        if let Some((gesture_kind, gesture_phase)) = match phase {
+            Mouse::Pinch(_, gesture_phase) => Some((DockGestureKind::Pinch, gesture_phase)),
+            Mouse::Rotate(_, gesture_phase) => Some((DockGestureKind::Rotate, gesture_phase)),
+            _ => None,
+        } {
+            let now_instant = Instant::now();
+            // Retire modal-blocked gestures before sampling so the previous pane receives a
+            // Cancelled receipt instead of being silently overwritten with Blocked.
+            self.retire_blocked_scrolls(event_loop, now_instant);
+            if gesture_phase == ScrollPhase::Started
+                && let Some(replaced) = self
+                    .session
+                    .dock
+                    .as_mut()
+                    .and_then(|dock| dock.gestures.take_active(contact, gesture_kind))
+            {
+                self.retire_dock_gesture_streams(event_loop, vec![replaced], now_instant);
+            }
+            let dock = self.session.dock.as_mut()?;
+            let existing = dock.gestures.sample(contact, gesture_kind, gesture_phase);
+            let frame = dock.presented.as_ref()?;
+            let mut route = match existing {
+                Some(ScrollReceiver::Pane(capture)) => {
+                    let item = capture.placement.item;
+                    let placement = frame.surface.placement(item)?;
+                    let local = position.map_or(capture.local, |_| placement.captured_point(point));
+                    PointerRoute::Pane {
+                        item,
+                        local,
+                        raise_floating: None,
+                    }
+                }
+                Some(ScrollReceiver::Dock | ScrollReceiver::Blocked) => PointerRoute::Blocked,
+                None => {
+                    if let Some(route) = overlay_route {
+                        route
+                    } else if clearance != PointerClearance::Unobstructed {
+                        PointerRoute::Blocked
+                    } else if let Some(pos) = position {
+                        match frame.surface.hit_test(pos) {
+                            Some(SurfaceHit::Pane {
+                                placement,
+                                local,
+                                background_floating,
+                            }) => PointerRoute::Pane {
+                                item: placement.item,
+                                local,
+                                raise_floating: background_floating,
+                            },
+                            _ => PointerRoute::Blocked,
+                        }
+                    } else {
+                        PointerRoute::Blocked
+                    }
+                }
+            };
+            if matches!(route, PointerRoute::Pane { item, .. } if !dock.is_primary_item(item)) {
+                route = PointerRoute::Blocked;
+            }
+            if chrome_blocked {
+                route = match route {
+                    PointerRoute::Pane { item, .. }
+                        if !scope.blocks(Some(dock.surface(item)))
+                            || matches!(
+                                gesture_phase,
+                                ScrollPhase::Ended | ScrollPhase::Cancelled
+                            ) =>
+                    {
+                        route
+                    }
+                    _ => PointerRoute::Blocked,
+                };
+            }
+            let newly_blocked_pane = matches!(route, PointerRoute::Blocked)
+                .then_some(existing)
+                .flatten()
+                .filter(|receiver| matches!(receiver, ScrollReceiver::Pane(_)));
+            let receiver = match route {
+                PointerRoute::Pane { item, local, .. } => {
+                    frame.surface.placement(item).map_or_else(
+                        || existing.unwrap_or(ScrollReceiver::Blocked),
+                        |placement| ScrollReceiver::Pane(PaneCapture { placement, local }),
+                    )
+                }
+                PointerRoute::Dock => ScrollReceiver::Dock,
+                PointerRoute::Blocked => ScrollReceiver::Blocked,
+            };
+            dock.gestures
+                .remember(contact, gesture_kind, gesture_phase, receiver);
+            if let Some(old_receiver) = newly_blocked_pane {
+                self.retire_dock_gesture_streams(
+                    event_loop,
+                    vec![DockGestureStream {
+                        device: contact.0,
+                        pointer: contact.1,
+                        kind: gesture_kind,
+                        receiver: old_receiver,
+                    }],
+                    now_instant,
+                );
+            }
+            return match route {
+                PointerRoute::Pane { item, local, .. } => {
+                    let surface = self.session.dock.as_ref()?.surface(item);
+                    Some((surface, phase.at(source, local)))
+                }
+                PointerRoute::Dock | PointerRoute::Blocked => None,
+            };
+        }
+
         if matches!(phase, Mouse::Up(PointerButton::Middle)) && dock.middle_press == Some(contact) {
             let Some((point, frame)) = position
                 .filter(|_| !chrome_blocked)

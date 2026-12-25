@@ -403,7 +403,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
         let standalone = (
             package_fixtures::fixture(
                 r#"@fret(1)
-import { DateField, RadioGroup, ScrollArea, Tooltip, TooltipProvider, VirtualList, light } from "@fret_ui/app"
+import { DateField, KbdSequence, RadioGroup, ScrollArea, Tooltip, TooltipProvider, VirtualList, light } from "@fret_ui/app"
 
 export component Story() {
     state selected: RowKey? = 1u64
@@ -425,6 +425,7 @@ export component Story() {
             Tooltip(trigger_label: "Draft help", message: "Save an editable draft", show_arrow: true)
             Tooltip(trigger_label: "Final help", message: "Export a final copy", show_arrow: true)
         }
+        KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")
     }
 }
 "#,

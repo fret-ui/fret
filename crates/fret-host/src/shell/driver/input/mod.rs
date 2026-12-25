@@ -11,7 +11,7 @@ mod windows_ime;
 pub(super) use decode::{PendingRawRelease, RawReleaseWait};
 #[cfg(test)]
 pub(super) use decode::{native_touch_input, wheel_phase};
-pub(in crate::session) use dock_router::DockScroll;
+pub(in crate::session) use dock_router::{DockGestures, DockScroll};
 pub(in crate::session) use file_drop::FileDropTarget;
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) use surface_dispatch::{apply_input_lock, failed_lock_acquisition};

@@ -466,6 +466,16 @@ fn route(
     if s.capture.is_some() && matches!(event, InputEvent::PointerDown { .. }) {
         return blur(s);
     }
+    // Incompatible pinch zoom during an active keyframe/clip/marker edit capture must be
+    // ignored cleanly rather than invoking `set_viewport` -> `DopesheetError::Captured` -> blur.
+    if (s.capture.is_some() || s.view().has_active_mutation())
+        && matches!(event, InputEvent::Pinch { .. })
+    {
+        return Ok(InputOutcome {
+            consumed: true,
+            ..Default::default()
+        });
+    }
     let mut point = match *event {
         InputEvent::WindowFocus(false)
         | InputEvent::PointerCancel { .. }
@@ -478,6 +488,7 @@ fn route(
         | InputEvent::PointerMove { point, .. }
         | InputEvent::Wheel { point, .. }
         | InputEvent::TrackpadScroll { point, .. } => point,
+        InputEvent::Pinch { position, .. } => position,
         _ => return Ok(InputOutcome::default()),
     };
     let mut layout = PaneLayout {
@@ -590,12 +601,45 @@ fn route(
                 modifiers,
             })
         }
-        InputEvent::Wheel {
-            delta,
-            modifiers: extra,
-            ..
+        InputEvent::Pinch { delta, phase, .. } => {
+            if phase == fret_core::ScrollPhase::Cancelled {
+                return Ok(InputOutcome::default());
+            }
+            if !delta.is_finite() {
+                return blur(s);
+            }
+            let factor = fret_core::input::pinch_magnification_factor(delta);
+            let mut viewport = *s.viewport();
+            let width = f64::from(viewport.canvas_px.0).max(1.0);
+            let frac = (f64::from(pointer_px.0) / width).clamp(0.0, 1.0);
+            let next_spanned = (viewport.time_spanned / factor).clamp(1.0, 1.0e12);
+            if (next_spanned - viewport.time_spanned).abs()
+                <= f64::EPSILON * viewport.time_spanned.max(1.0)
+            {
+                return Ok(InputOutcome {
+                    consumed: true,
+                    ..Default::default()
+                });
+            }
+            let shift_ticks = frac * (viewport.time_spanned - next_spanned);
+            let shift = dopesheet::TickReal::try_from_f64(shift_ticks)?;
+            viewport.time_spanned = next_spanned;
+            viewport.time_min = viewport
+                .time_min
+                .checked_add(shift)
+                .ok_or(dopesheet::CoreError::ArithmeticOverflow)?;
+            s.set_viewport(viewport)?;
+            let mut outcome = InputOutcome {
+                consumed: true,
+                needs_redraw: true,
+                needs_tick: s.needs_tick(),
+                ..Default::default()
+            };
+            outcome.changes.viewport_changed = true;
+            outcome.changes.zoom_changed = true;
+            Ok(outcome)
         }
-        | InputEvent::TrackpadScroll {
+        InputEvent::Wheel {
             delta,
             modifiers: extra,
             ..
@@ -604,13 +648,29 @@ fn route(
                 return blur(s);
             }
             modifiers = keys(m, extra);
-            if matches!(event, InputEvent::Wheel { .. })
-                && !modifiers.shift
-                && !modifiers.alt
-                && delta[0] == 0.0
-            {
+            if !modifiers.shift && !modifiers.alt && delta[0] == 0.0 {
                 modifiers.ctrl = true;
             }
+            s.dispatch(TimelineInput::Wheel {
+                delta_x: delta[0],
+                delta_y: delta[1],
+                pointer_px,
+                modifiers,
+            })
+        }
+        InputEvent::TrackpadScroll {
+            delta,
+            modifiers: extra,
+            phase,
+            ..
+        } => {
+            if phase == fret_core::ScrollPhase::Cancelled {
+                return Ok(InputOutcome::default());
+            }
+            if !delta.into_iter().all(f32::is_finite) {
+                return blur(s);
+            }
+            modifiers = keys(m, extra);
             s.dispatch(TimelineInput::Wheel {
                 delta_x: delta[0],
                 delta_y: delta[1],

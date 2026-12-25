@@ -21,6 +21,102 @@ pub(in crate::session::driver) enum ScrollReceiver {
     Blocked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::session::driver) enum DockGestureKind {
+    Pinch,
+    Rotate,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::session::driver) struct DockGestureStream {
+    pub(in crate::session::driver) device: InputDeviceId,
+    pub(in crate::session::driver) pointer: fret_core::PointerId,
+    pub(in crate::session::driver) kind: DockGestureKind,
+    pub(in crate::session::driver) receiver: ScrollReceiver,
+}
+
+type GestureKey = (InputDeviceId, fret_core::PointerId, DockGestureKind);
+
+#[derive(Default)]
+pub(in crate::session) struct DockGestures {
+    pub(in crate::session::driver) sequences: HashMap<GestureKey, DockGestureStream>,
+}
+
+impl DockGestures {
+    pub(in super::super) fn retire(
+        &mut self,
+        mut matches: impl FnMut(ScrollReceiver) -> bool,
+    ) -> Vec<DockGestureStream> {
+        let mut retired = Vec::new();
+        for stream in self.sequences.values_mut() {
+            if !matches!(stream.receiver, ScrollReceiver::Blocked) && matches(stream.receiver) {
+                retired.push(*stream);
+                stream.receiver = ScrollReceiver::Blocked;
+            }
+        }
+        retired
+    }
+
+    pub(in super::super) fn take_active(
+        &mut self,
+        contact: (InputDeviceId, fret_core::PointerId),
+        kind: DockGestureKind,
+    ) -> Option<DockGestureStream> {
+        let key = (contact.0, contact.1, kind);
+        if self
+            .sequences
+            .get(&key)
+            .is_some_and(|stream| !matches!(stream.receiver, ScrollReceiver::Blocked))
+        {
+            self.sequences.remove(&key)
+        } else {
+            None
+        }
+    }
+
+    pub(in super::super) fn sample(
+        &mut self,
+        contact: (InputDeviceId, fret_core::PointerId),
+        kind: DockGestureKind,
+        phase: ScrollPhase,
+    ) -> Option<ScrollReceiver> {
+        let key = (contact.0, contact.1, kind);
+        match phase {
+            ScrollPhase::Started => {
+                self.sequences.remove(&key);
+                None
+            }
+            ScrollPhase::Moved => self.sequences.get(&key).map(|stream| stream.receiver),
+            ScrollPhase::Ended | ScrollPhase::Cancelled => {
+                self.sequences.remove(&key).map(|stream| stream.receiver)
+            }
+        }
+    }
+
+    pub(in super::super) fn remember(
+        &mut self,
+        contact: (InputDeviceId, fret_core::PointerId),
+        kind: DockGestureKind,
+        phase: ScrollPhase,
+        receiver: ScrollReceiver,
+    ) {
+        let key = (contact.0, contact.1, kind);
+        if matches!(phase, ScrollPhase::Started | ScrollPhase::Moved) {
+            self.sequences.insert(
+                key,
+                DockGestureStream {
+                    device: contact.0,
+                    pointer: contact.1,
+                    kind,
+                    receiver,
+                },
+            );
+        } else {
+            self.sequences.remove(&key);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::session::driver) struct DockScrollStream {
     pub(in crate::session::driver) source: ScrollSourceId,

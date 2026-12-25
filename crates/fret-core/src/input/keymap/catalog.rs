@@ -327,6 +327,46 @@ impl ShortcutEntry {
     }
 }
 
+/// Classification of a detected shortcut conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShortcutConflictKind {
+    /// Two declarations claim the exact same resolved sequence in overlapping scopes.
+    ExactDuplicate,
+    /// One declaration's resolved sequence is a strict prefix of another declaration in
+    /// overlapping scopes, introducing chord disambiguation latency or ambiguity.
+    PrefixShadow,
+    /// A declaration collides with or shadows a built-in Core text or navigation shortcut.
+    BuiltinShadow,
+}
+
+/// A classified conflict between two catalog declarations.
+#[derive(Debug, Clone, Copy)]
+pub struct DetailedShortcutConflict<'a> {
+    first: &'a ShortcutEntry,
+    second: &'a ShortcutEntry,
+    kind: ShortcutConflictKind,
+    shared_prefix: &'a [KeyStroke],
+}
+
+impl<'a> DetailedShortcutConflict<'a> {
+    /// Earlier catalog entry, independent of dispatch priority.
+    pub fn first(&self) -> &'a ShortcutEntry {
+        self.first
+    }
+    /// Later catalog entry.
+    pub fn second(&self) -> &'a ShortcutEntry {
+        self.second
+    }
+    /// Conflict classification distinguishing duplicates, prefix shadows, and built-in shadows.
+    pub fn kind(&self) -> ShortcutConflictKind {
+        self.kind
+    }
+    /// Shared resolved prefix common to both declarations.
+    pub fn shared_prefix(&self) -> &'a [KeyStroke] {
+        self.shared_prefix
+    }
+}
+
 /// Two declarations that may claim the same complete, platform-resolved sequence.
 #[derive(Debug, Clone, Copy)]
 pub struct ShortcutConflict<'a> {
@@ -362,6 +402,7 @@ pub struct ShortcutCatalog {
     platform: ShortcutPlatform,
     entries: Vec<ShortcutEntry>,
     sequences: FxHashMap<Vec<Modifiers>, Vec<ResolvedSequence>>,
+    prefix_buckets: FxHashMap<Modifiers, Vec<ResolvedSequence>>,
     mount_routes: FxHashMap<NodeId, Vec<NodeId>>,
     exclusive_tags: Vec<Vec<ContextTag>>,
 }
@@ -373,6 +414,7 @@ impl ShortcutCatalog {
             platform,
             entries: Vec::new(),
             sequences: FxHashMap::default(),
+            prefix_buckets: FxHashMap::default(),
             mount_routes: FxHashMap::default(),
             exclusive_tags: Vec::new(),
         };
@@ -531,6 +573,85 @@ impl ShortcutCatalog {
             .collect()
     }
 
+    /// Detailed conflicts in declaration order, including exact duplicates, multi-key prefix
+    /// shadows (such as `Ctrl+K` vs `Ctrl+K Ctrl+S`), and built-in Core shortcut shadows.
+    ///
+    /// Without an explicit keyboard layout map, layout-dependent physical key positions are
+    /// matched conservatively against logical character keys so non-US layouts (such as AZERTY
+    /// HID `0x04` producing `q`) are not missed. Call [`Self::conflicts_detailed_with_layout`]
+    /// when the active host keyboard layout is known.
+    pub fn conflicts_detailed(&self) -> Vec<DetailedShortcutConflict<'_>> {
+        self.conflicts_detailed_inner(None)
+    }
+
+    /// Detailed conflicts evaluated against an explicit keyboard layout mapping from logical
+    /// characters to their physical USB HID key positions.
+    pub fn conflicts_detailed_with_layout(
+        &self,
+        physical_for_char: impl Fn(char) -> Option<PhysicalKey>,
+    ) -> Vec<DetailedShortcutConflict<'_>> {
+        self.conflicts_detailed_inner(Some(&physical_for_char))
+    }
+
+    fn conflicts_detailed_inner(
+        &self,
+        layout: Option<&dyn Fn(char) -> Option<PhysicalKey>>,
+    ) -> Vec<DetailedShortcutConflict<'_>> {
+        let is_builtin = |owner: ShortcutOwner| {
+            matches!(
+                owner,
+                ShortcutOwner::BuiltinText | ShortcutOwner::BuiltinNavigation
+            )
+        };
+        let mut pairs = Vec::new();
+        for bucket in self.prefix_buckets.values() {
+            for (position, later) in bucket.iter().enumerate() {
+                for earlier in &bucket[..position] {
+                    let shared_len = earlier.strokes.len().min(later.strokes.len());
+                    if shared_len == 0 {
+                        continue;
+                    }
+                    let overlaps_prefix = earlier.strokes[..shared_len]
+                        .iter()
+                        .zip(&later.strokes[..shared_len])
+                        .all(|(a, b)| strokes_overlap_for_layout(a, b, layout));
+                    if !overlaps_prefix
+                        || !self.entries[earlier.entry].overlaps(&self.entries[later.entry], self)
+                    {
+                        continue;
+                    }
+                    let kind = if is_builtin(self.entries[earlier.entry].owner)
+                        || is_builtin(self.entries[later.entry].owner)
+                    {
+                        ShortcutConflictKind::BuiltinShadow
+                    } else if earlier.strokes.len() == later.strokes.len() {
+                        ShortcutConflictKind::ExactDuplicate
+                    } else {
+                        ShortcutConflictKind::PrefixShadow
+                    };
+                    let shared_prefix = if earlier.strokes.len() <= later.strokes.len() {
+                        earlier.strokes.as_ref()
+                    } else {
+                        later.strokes.as_ref()
+                    };
+                    pairs.push((later.entry, earlier.entry, kind, shared_prefix));
+                }
+            }
+        }
+        pairs.sort_unstable_by_key(|&(later, earlier, _, _)| (later, earlier));
+        pairs
+            .into_iter()
+            .map(
+                |(later, earlier, kind, shared_prefix)| DetailedShortcutConflict {
+                    first: &self.entries[earlier],
+                    second: &self.entries[later],
+                    kind,
+                    shared_prefix,
+                },
+            )
+            .collect()
+    }
+
     fn insert(&mut self, entry: ShortcutEntry) {
         if let Some(chord) = entry.chord() {
             let strokes: Box<[_]> = chord
@@ -550,11 +671,21 @@ impl ShortcutCatalog {
                     key
                 })
                 .collect();
+            let entry_index = self.entries.len();
+            if let Some(first) = strokes.first() {
+                self.prefix_buckets
+                    .entry(first.modifiers)
+                    .or_default()
+                    .push(ResolvedSequence {
+                        entry: entry_index,
+                        strokes: strokes.clone(),
+                    });
+            }
             self.sequences
                 .entry(strokes.iter().map(|stroke| stroke.modifiers).collect())
                 .or_default()
                 .push(ResolvedSequence {
-                    entry: self.entries.len(),
+                    entry: entry_index,
                     strokes,
                 });
         }
@@ -749,6 +880,9 @@ impl ShortcutCatalog {
 // The bucket already fixes the held modifiers and chord length. Dispatch matching
 // is directional (dead keys and keypad aliases), so try either stroke as the event.
 fn strokes_overlap(left: &KeyStroke, right: &KeyStroke) -> bool {
+    if left.modifiers.without_locks() != right.modifiers.without_locks() {
+        return false;
+    }
     if left.matches(right) || right.matches(left) {
         return true;
     }
@@ -764,6 +898,60 @@ fn strokes_overlap(left: &KeyStroke, right: &KeyStroke) -> bool {
         _ => return false,
     };
     PhysicalKey::from_ascii(ascii) == Some(physical)
+}
+
+fn is_layout_character_physical(key: PhysicalKey) -> bool {
+    matches!(key.0, 0x04..=0x27 | 0x2d..=0x38 | 0x64 | 0x87..=0x8b)
+}
+
+fn strokes_overlap_for_layout(
+    left: &KeyStroke,
+    right: &KeyStroke,
+    layout: Option<&dyn Fn(char) -> Option<PhysicalKey>>,
+) -> bool {
+    if left.modifiers.without_locks() != right.modifiers.without_locks() {
+        return false;
+    }
+    if left.matches(right) || right.matches(left) {
+        return true;
+    }
+    let (physical, logical) = match (left.physical_key, right.physical_key) {
+        (Some(position), None) => (position, &right.key),
+        (None, Some(position)) => (position, &left.key),
+        _ => return false,
+    };
+    match logical {
+        KeyCode::Space => physical == PhysicalKey(0x2c),
+        KeyCode::Character(text) => {
+            if let Some(map) = layout {
+                let mut chars = text.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => {
+                        map(ch) == Some(physical)
+                            || ch
+                                .to_lowercase()
+                                .next()
+                                .is_some_and(|lower| map(lower) == Some(physical))
+                    }
+                    _ => false,
+                }
+            } else {
+                is_layout_character_physical(physical)
+            }
+        }
+        KeyCode::Dead(Some(ch)) => {
+            if let Some(map) = layout {
+                map(*ch) == Some(physical)
+                    || ch
+                        .to_lowercase()
+                        .next()
+                        .is_some_and(|lower| map(lower) == Some(physical))
+            } else {
+                is_layout_character_physical(physical)
+            }
+        }
+        _ => false,
+    }
 }
 
 const LESS: u8 = 1;
@@ -1200,7 +1388,15 @@ fn theory_consistent(atoms: &[SatAtom<'_>], assignment: &[Option<bool>]) -> bool
                     pair_masks.push((left, right, mask));
                 }
             }
-            SatAtom::Defined(_) | SatAtom::Opaque(_) => {}
+            SatAtom::Defined(_) => {
+                // Under runtime 3-valued semantics (when.rs), `Defined(k)` yields `Some(true)`
+                // when `k` is found and `None` (Unknown, propagating through all operators) when
+                // missing or masked. It can never evaluate to `Some(false)` in a satisfied formula.
+                if !truth {
+                    return false;
+                }
+            }
+            SatAtom::Opaque(_) => {}
         }
     }
     let mut pinned: Vec<(&crate::ContextKey, &crate::UiValue)> = Vec::new();

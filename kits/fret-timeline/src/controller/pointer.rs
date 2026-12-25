@@ -1,10 +1,14 @@
 use fret_core::{
-    InputEvent, NodeId, PointerButton, SeatId, TransactionId, UiTree,
+    InputEvent, Modifiers, NodeId, PointerButton, ScrollPhase, SeatId, TransactionId, UiTree,
     behaviors::SelectionOp,
-    input::{PointerCapture, PointerLease, PointerRoute},
+    input::{
+        PINCH_WHEEL_RATIO, PointerCapture, PointerLease, PointerRoute, pinch_magnification_factor,
+        wheel_pinch_magnification_factor,
+    },
 };
+use fret_render::Rect;
 
-use crate::{TimelineCancel, TimelineError, TimelineSelectId};
+use crate::{TimelineCancel, TimelineError, TimelinePane, TimelineSelectId};
 
 use super::{Gesture, TimelineController, transport::TransportDrag};
 
@@ -171,5 +175,160 @@ impl TimelineController {
         let PointerGesture { id, lease, .. } = self.pointer.take()?;
         lease.release(tree);
         self.cancel(id)
+    }
+
+    /// Routes viewport-level pinch, trackpad scroll, and `Ctrl+Wheel` synthetic pinch gestures
+    /// to the active timeline pane. Returns `true` when the viewport transform changed.
+    pub fn handle_viewport_gesture(
+        &mut self,
+        pane: TimelinePane,
+        bounds: Rect,
+        event: &InputEvent,
+    ) -> bool {
+        self.handle_viewport_gesture_with_modifiers(pane, bounds, event, Modifiers::default())
+    }
+
+    /// Routes viewport-level pinch, trackpad scroll, and `Ctrl+Wheel` synthetic pinch gestures
+    /// using additional host modifier state (for example Shift/Alt vertical zoom on `CurveEditor`).
+    pub fn handle_viewport_gesture_with_modifiers(
+        &mut self,
+        pane: TimelinePane,
+        bounds: Rect,
+        event: &InputEvent,
+        host_modifiers: Modifiers,
+    ) -> bool {
+        let in_bounds = |p: [f32; 2]| {
+            p[0].is_finite()
+                && p[1].is_finite()
+                && p[0] >= bounds.x
+                && p[0] <= bounds.x + bounds.width
+                && p[1] >= bounds.y
+                && p[1] <= bounds.y + bounds.height
+        };
+        let before_time = self.time_axis;
+        let before_value = self.value_axis;
+        let before_scroll = self.scroll;
+        let changed = |this: &Self| {
+            this.time_axis != before_time
+                || this.value_axis != before_value
+                || this.scroll != before_scroll
+        };
+        match *event {
+            InputEvent::Pinch {
+                position,
+                delta,
+                phase,
+                ..
+            } => {
+                if phase == ScrollPhase::Cancelled
+                    || !delta.is_finite()
+                    || delta == 0.0
+                    || !in_bounds(position)
+                {
+                    return false;
+                }
+                let factor = pinch_magnification_factor(delta);
+                if pane == TimelinePane::CurveEditor && (host_modifiers.shift || host_modifiers.alt)
+                {
+                    let _ = self
+                        .value_axis
+                        .zoom_at(bounds, f64::from(position[1]), factor);
+                } else {
+                    let _ = self.time_axis.zoom_at(f64::from(position[0]), factor);
+                }
+                changed(self)
+            }
+            InputEvent::TrackpadScroll {
+                point,
+                delta,
+                modifiers,
+                phase,
+                ..
+            } => {
+                if phase == ScrollPhase::Cancelled
+                    || !delta.into_iter().all(f32::is_finite)
+                    || !in_bounds(point)
+                {
+                    return false;
+                }
+                let ctrl = modifiers.ctrl || host_modifiers.ctrl;
+                let shift_or_alt =
+                    modifiers.shift || modifiers.alt || host_modifiers.shift || host_modifiers.alt;
+                self.apply_scroll_viewport_gesture(
+                    pane,
+                    bounds,
+                    point,
+                    delta,
+                    ctrl,
+                    shift_or_alt,
+                    false,
+                );
+                changed(self)
+            }
+            InputEvent::Wheel {
+                point,
+                delta,
+                modifiers,
+                ..
+            } => {
+                if !delta.into_iter().all(f32::is_finite) || !in_bounds(point) {
+                    return false;
+                }
+                let ctrl = modifiers.ctrl || host_modifiers.ctrl;
+                let shift = modifiers.shift || host_modifiers.shift;
+                let alt = modifiers.alt || host_modifiers.alt;
+                self.apply_scroll_viewport_gesture(
+                    pane,
+                    bounds,
+                    point,
+                    delta,
+                    ctrl,
+                    shift || alt,
+                    shift,
+                );
+                changed(self)
+            }
+            _ => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_scroll_viewport_gesture(
+        &mut self,
+        pane: TimelinePane,
+        bounds: Rect,
+        point: [f32; 2],
+        delta: [f32; 2],
+        ctrl: bool,
+        shift_or_alt: bool,
+        shift_horizontal_pan: bool,
+    ) {
+        if ctrl {
+            if delta[1] == 0.0 {
+                return;
+            }
+            let factor = wheel_pinch_magnification_factor(f64::from(delta[1]), PINCH_WHEEL_RATIO);
+            if pane == TimelinePane::CurveEditor && shift_or_alt {
+                let _ = self.value_axis.zoom_at(bounds, f64::from(point[1]), factor);
+            } else {
+                let _ = self.time_axis.zoom_at(f64::from(point[0]), factor);
+            }
+        } else if shift_horizontal_pan && delta[0] == 0.0 && delta[1] != 0.0 {
+            let _ = self.time_axis.pan_by(-f64::from(delta[1]));
+        } else {
+            if delta[0] != 0.0 {
+                let _ = self.time_axis.pan_by(-f64::from(delta[0]));
+            }
+            if delta[1] != 0.0 {
+                match pane {
+                    TimelinePane::CurveEditor => {
+                        let _ = self.value_axis.pan_by(-f64::from(delta[1]));
+                    }
+                    TimelinePane::DopeSheet => {
+                        let _ = self.set_scroll_offset(self.scroll + f64::from(delta[1]));
+                    }
+                }
+            }
+        }
     }
 }

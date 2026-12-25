@@ -481,13 +481,14 @@ fn phase_aware_scroll_and_pinch_rearm_one_shots_and_park() {
             ))
             .consumed
     );
-    assert_eq!(fixture.bridge.engine().viewport().zoom, 1.25);
+    let expected_pinch = fret_core::input::pinch_magnification_factor(0.25) as f32;
+    assert_eq!(fixture.bridge.engine().viewport().zoom, expected_pinch);
     fixture.send(mouse(
         PointerPhase::Pinch(0.8, ScrollPhase::Cancelled),
         anchor,
     ));
     fixture.frame();
-    assert_eq!(fixture.bridge.engine().viewport().zoom, 1.25);
+    assert_eq!(fixture.bridge.engine().viewport().zoom, expected_pinch);
     let pinch = fixture.bridge.wake_demand().deadline_ns().unwrap();
     assert!(pinch > second);
     assert_eq!(settled(fixture.serve(pinch)), 1);
@@ -1048,7 +1049,13 @@ fn pinch_respects_listener_capture_and_consumed_terminal_samples() {
         f.send(pinch(phase));
         f.ui.tree.set_event_actions(f.pane, &[]);
         f.send(pinch(ScrollPhase::Ended));
-        assert_eq!(f.bridge.engine().viewport().zoom, before * 1.25);
+        let expected_factor = fret_core::input::pinch_magnification_factor(0.25) as f32;
+        assert!(
+            (f.bridge.engine().viewport().zoom - before * expected_factor).abs() < 1e-5,
+            "expected {} got {}",
+            before * expected_factor,
+            f.bridge.engine().viewport().zoom
+        );
     }
 }
 
@@ -1194,5 +1201,42 @@ fn undo_reports_skipped_history_after_remote_deletion() {
             }
         )),
         "{effects:?}"
+    );
+}
+
+#[test]
+fn pinch_magnification_is_exponential_symmetric_and_spike_safe() {
+    let mut f = Fixture::new(instant());
+    let anchor = f.node_center();
+    let initial_zoom = f.bridge.engine().viewport().zoom;
+
+    // Positive pinch followed by negative pinch restores initial zoom symmetrically.
+    f.send(mouse(
+        PointerPhase::Pinch(0.35, ScrollPhase::Started),
+        anchor,
+    ));
+    let zoomed = f.bridge.engine().viewport().zoom;
+    assert!(zoomed > initial_zoom);
+    f.send(mouse(
+        PointerPhase::Pinch(-0.35, ScrollPhase::Moved),
+        anchor,
+    ));
+    f.send(mouse(PointerPhase::Pinch(0.0, ScrollPhase::Ended), anchor));
+    let restored = f.bridge.engine().viewport().zoom;
+    assert!(
+        (restored - initial_zoom).abs() < 1e-3,
+        "expected symmetric zoom restore: {initial_zoom} -> {zoomed} -> {restored}"
+    );
+
+    // Extreme negative spike (-5.0) must never produce non-positive factor or NaN zoom.
+    f.send(mouse(
+        PointerPhase::Pinch(-5.0, ScrollPhase::Started),
+        anchor,
+    ));
+    f.send(mouse(PointerPhase::Pinch(0.0, ScrollPhase::Ended), anchor));
+    let after_spike = f.bridge.engine().viewport().zoom;
+    assert!(
+        after_spike.is_finite() && after_spike > 0.0,
+        "{after_spike}"
     );
 }

@@ -213,6 +213,7 @@ export component RegistryApp(contrast: Bool = false) {
                     }
                     Tag(label: "Preview")
                     Kbd(label: "Ctrl+S")
+                    KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")
                     Skeleton(h: 24dp)
                     Separator(label: "Controls")
                 }

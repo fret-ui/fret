@@ -14,8 +14,8 @@ mod redraw;
 pub(super) use redraw::RedrawActions;
 
 pub(super) use drag::MouseDrag;
-pub(super) use input::DockScroll;
 pub(super) use input::FileDropTarget;
+pub(super) use input::{DockGestures, DockScroll};
 
 use std::{collections::BTreeMap, time::Instant};
 

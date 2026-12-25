@@ -31,7 +31,7 @@ pub use gradient::{
 pub use painter::{CanvasCmd, CanvasTriangle, Painter2D, Stroke};
 pub use panner::{
     AxisTick, AxisTicks, AxisTransform, GridAxis, GridLine, GridTick, MAX_GRID_LINES, SnapGrid,
-    ViewGrid, ViewPanner,
+    VelocityTracker, ViewGrid, ViewPanner, ViewportPhysicsConfig,
 };
 pub use path::{
     FlattenedEdge, PathBuilder, PathHit, PathSample, VectorPath, flatten_arc, flatten_cubic,

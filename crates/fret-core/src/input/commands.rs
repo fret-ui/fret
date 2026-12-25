@@ -314,6 +314,7 @@ pub struct CommandRegistry {
     fallbacks: Vec<InstalledFallback>,
     fallback_revision: u64,
     context_validator: Option<Arc<ContextValidator>>,
+    cached_context: Option<Arc<CommandContext>>,
 }
 
 impl fmt::Debug for CommandRegistry {
@@ -887,6 +888,15 @@ impl UiTree {
                     FocusCause::Restored,
                 );
             }
+            let ctx = context.clone().without_layer_opening();
+            let shared_ctx = match &tree.input.keymap.commands.cached_context {
+                Some(cached) if **cached == ctx => Arc::clone(cached),
+                _ => {
+                    let arc = Arc::new(ctx);
+                    tree.input.keymap.commands.cached_context = Some(Arc::clone(&arc));
+                    arc
+                }
+            };
             tree.input.actions.push(UiAction::Trigger {
                 source: context.target,
                 action,
@@ -896,7 +906,7 @@ impl UiTree {
                 surface,
                 tx,
                 point: None,
-                command_context: Some(Arc::new(context.clone().without_layer_opening())),
+                command_context: Some(shared_ctx),
             });
         });
         CommandAvailability::Enabled

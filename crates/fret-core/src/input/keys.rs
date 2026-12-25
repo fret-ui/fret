@@ -514,56 +514,73 @@ pub(super) fn write_shortcut_label(
     strokes: impl IntoIterator<Item = KeyStroke>,
     platform: ShortcutPlatform,
 ) {
-    for stroke in strokes {
-        if !text.is_empty() {
+    for (index, stroke) in strokes.into_iter().enumerate() {
+        if index > 0 {
             text.push(' ');
         }
-        let m = stroke.modifiers;
-        for (active, mac, other) in [
-            (m.ctrl, "⌃", "Ctrl+"),
-            (m.alt, "⌥", "Alt+"),
-            (m.shift, "⇧", "Shift+"),
-            (m.meta, "⌘", "Meta+"),
-        ] {
-            if active {
-                text.push_str(if platform == ShortcutPlatform::MacOs {
-                    mac
-                } else {
-                    other
-                });
-            }
+        write_shortcut_stroke(text, &stroke, platform);
+    }
+}
+
+pub(super) fn write_shortcut_label_refs<'a>(
+    text: &mut String,
+    strokes: impl IntoIterator<Item = &'a KeyStroke>,
+    platform: ShortcutPlatform,
+) {
+    for (index, stroke) in strokes.into_iter().enumerate() {
+        if index > 0 {
+            text.push(' ');
         }
-        match &stroke.key {
-            KeyCode::Character(key) => text.extend(key.chars().flat_map(char::to_uppercase)),
-            KeyCode::Function(n) => {
-                let _ = write!(text, "F{n}");
-            }
-            KeyCode::Dead(Some(key)) => text.push(*key),
-            KeyCode::Unidentified if stroke.physical_key.is_some() => {
-                let PhysicalKey(usage) = stroke.physical_key.unwrap_or(PhysicalKey(0));
-                match usage {
-                    0x04..=0x1d => text.push(char::from(b'A' + (usage - 0x04) as u8)),
-                    0x1e..=0x26 => text.push(char::from(b'1' + (usage - 0x1e) as u8)),
-                    0x27 => text.push('0'),
-                    _ => {
-                        let _ = write!(text, "HID {usage:#04x}");
-                    }
+        write_shortcut_stroke(text, stroke, platform);
+    }
+}
+
+fn write_shortcut_stroke(text: &mut String, stroke: &KeyStroke, platform: ShortcutPlatform) {
+    let m = stroke.modifiers;
+    for (active, mac, other) in [
+        (m.ctrl, "⌃", "Ctrl+"),
+        (m.alt, "⌥", "Alt+"),
+        (m.shift, "⇧", "Shift+"),
+        (m.meta, "⌘", "Meta+"),
+    ] {
+        if active {
+            text.push_str(if platform == ShortcutPlatform::MacOs {
+                mac
+            } else {
+                other
+            });
+        }
+    }
+    match &stroke.key {
+        KeyCode::Character(key) => text.extend(key.chars().flat_map(char::to_uppercase)),
+        KeyCode::Function(n) => {
+            let _ = write!(text, "F{n}");
+        }
+        KeyCode::Dead(Some(key)) => text.push(*key),
+        KeyCode::Unidentified if stroke.physical_key.is_some() => {
+            let PhysicalKey(usage) = stroke.physical_key.unwrap_or(PhysicalKey(0));
+            match usage {
+                0x04..=0x1d => text.push(char::from(b'A' + (usage - 0x04) as u8)),
+                0x1e..=0x26 => text.push(char::from(b'1' + (usage - 0x1e) as u8)),
+                0x27 => text.push('0'),
+                _ => {
+                    let _ = write!(text, "HID {usage:#04x}");
                 }
             }
-            key => text.push_str(match key {
-                KeyCode::Arrow(NavDirection::Up) => "↑",
-                KeyCode::Arrow(NavDirection::Down) => "↓",
-                KeyCode::Arrow(NavDirection::Left) => "←",
-                KeyCode::Arrow(NavDirection::Right) => "→",
-                KeyCode::Arrow(NavDirection::UpLeft) => "↖",
-                KeyCode::Arrow(NavDirection::UpRight) => "↗",
-                KeyCode::Arrow(NavDirection::DownLeft) => "↙",
-                KeyCode::Arrow(NavDirection::DownRight) => "↘",
-                KeyCode::Escape => "Esc",
-                KeyCode::ContextMenu => "Menu",
-                KeyCode::Dead(None) => "Dead key",
-                _ => key.name().unwrap_or("Unknown key"),
-            }),
         }
+        key => text.push_str(match key {
+            KeyCode::Arrow(NavDirection::Up) => "↑",
+            KeyCode::Arrow(NavDirection::Down) => "↓",
+            KeyCode::Arrow(NavDirection::Left) => "←",
+            KeyCode::Arrow(NavDirection::Right) => "→",
+            KeyCode::Arrow(NavDirection::UpLeft) => "↖",
+            KeyCode::Arrow(NavDirection::UpRight) => "↗",
+            KeyCode::Arrow(NavDirection::DownLeft) => "↙",
+            KeyCode::Arrow(NavDirection::DownRight) => "↘",
+            KeyCode::Escape => "Esc",
+            KeyCode::ContextMenu => "Menu",
+            KeyCode::Dead(None) => "Dead key",
+            _ => key.name().unwrap_or("Unknown key"),
+        }),
     }
 }

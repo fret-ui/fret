@@ -297,7 +297,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 let factor = if phase == ScrollPhase::Cancelled || !admitted {
                     1.0
                 } else {
-                    (1.0 + delta) as f32
+                    fret_core::input::pinch_magnification_factor(delta) as f32
                 };
                 CanvasInput::Pinch(
                     PinchSample::new(local(position), factor, size)

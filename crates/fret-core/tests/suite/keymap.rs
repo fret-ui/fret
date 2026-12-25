@@ -666,6 +666,9 @@ fn longer_chords_win_and_timeout_uses_the_last_complete_prefix() {
 #[test]
 fn mismatched_stroke_runs_the_normal_key_route_once() {
     let (mut tree, surface, node) = setup();
+    let mut policy = fret_core::ChordPolicy::default();
+    policy.miss_policy = fret_core::ChordMissPolicy::Replay;
+    tree.set_chord_policy(policy);
     let [short, long, standalone, ordinary] = [ActionId(1), ActionId(2), ActionId(3), ActionId(4)];
     commands(&mut tree, &[short, long, standalone]);
     tree.set_event_actions(node, &[(EventKind::KeyDown, ordinary)]);

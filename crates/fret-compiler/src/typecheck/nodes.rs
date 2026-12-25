@@ -700,6 +700,7 @@ impl Controller {
             )
             | (Rating | DragNumber | Meter | ScrollBar | SplitPane, "value" | "default_value")
             | (Rating, "count")
+            | (InputCapture, "max_strokes" | "chord_timeout_ms")
             | (HoldButton, "hold_ms" | "decay_rate")
             | (Slider, "large_step" | "min_steps_between_values")
             | (DragNumber, "drag_speed" | "soft_min" | "soft_max" | "snap_step")

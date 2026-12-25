@@ -1,4 +1,6 @@
 @fret(1)
+import { Kbd } from "@fret_ui/app/core"
+
 import { NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
@@ -37,8 +39,12 @@ export component StatusBar(
     frame: Number? = null,
     fps: Number? = null,
     tone: StatusTone = .Neutral,
+    pending_chord: String? = null,
+    chord_feedback: String? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    let has_pending_chord = (pending_chord ?? "") != ""
+    let has_chord_feedback = (chord_feedback ?? "") != ""
     row &status_bar(w: 100%, skin: StatusBarSkin(tone: tone), align_y: .center, ...root)
         as export part status: Skin<Paint, Typography> {
         if let name = icon_name {
@@ -82,6 +88,27 @@ export component StatusBar(
                 truncate: true,
                 selectable: true,
             ) as export part metric: Skin<Paint, Typography>
+        }
+        if has_pending_chord || has_chord_feedback {
+            row(
+                w: .fit,
+                align_y: .center,
+                gap: $StudioTokens.space.sm,
+                a11y_role: .status,
+                a11y_live: .polite,
+            ) as export part chord_status: Skin<Paint, Typography> {
+                if has_pending_chord {
+                    Kbd(chord: pending_chord, active: true, h: 18dp, pad_y: 0dp)
+                }
+                if has_chord_feedback {
+                    text(
+                        chord_feedback ?? "",
+                        color: has_pending_chord ? $StudioTokens.accent.text : $StudioTokens.status.warning,
+                        truncate: true,
+                        selectable: true,
+                    ) as export part chord_feedback: Skin<Paint, Typography>
+                }
+            }
         }
         slot trailing
     }

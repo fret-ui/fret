@@ -33,9 +33,10 @@ mod scroll_dispatch;
 pub(super) use pointer::TitlebarRoute;
 pub(super) use pointer::dock_pointer_position;
 use pointer::dock_sample;
+pub(in crate::session) use scroll::DockGestures;
 pub(in crate::session) use scroll::DockScroll;
-pub(in crate::session::driver) use scroll::DockScrollStream;
 pub(super) use scroll::ScrollReceiver;
+pub(in crate::session::driver) use scroll::{DockGestureKind, DockGestureStream, DockScrollStream};
 
 impl DockContainer {
     pub(in crate::session::driver) fn overlay_hit_allowed(

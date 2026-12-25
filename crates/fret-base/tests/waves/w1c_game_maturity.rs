@@ -2337,3 +2337,581 @@ export component Main() {
         }
     }
 }
+
+#[test]
+fn input_capture_records_two_key_chords_ignores_locks_and_cancels_on_escape_or_timeout() {
+    let source = r#"@fret(1)
+extern bind_key: String = "settings.chord"
+action cancelled()
+export component Main() {
+    input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
+        on cancel => emit cancelled()
+        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let bind_path = store.path("settings.chord");
+    assert!(store.set(bind_path, "Ctrl+Key(A)".into()));
+    let (mut tree, mut store, mut mounted, mut runtime) = mount_base_with_store(source, store);
+    let root = mounted.root();
+    let cap_id = control_id(&tree, &runtime, root, "cap");
+    let trig = tree.find_by_key(root, "cap_trig").unwrap();
+    assert!(tree.set_focus_for_seat(root, SeatId::PRIMARY, trig));
+
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+
+    // 1. Arm -> first stroke -> CapsLock/NumLock ignored -> second stroke commits two-key chord.
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::Confirm {
+            device: ActiveInputDevice::Keyboard,
+            seat: SeatId::PRIMARY,
+        },
+    );
+    assert!(runtime.input_capture_is_armed(cap_id));
+    assert_eq!(runtime.input_capture_pending_prefix(cap_id), None);
+
+    runtime.sample_timer_time(&tree, 1_000_000_000);
+    let first = send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("k".into()), ctrl),
+            repeat: false,
+        },
+    );
+    assert!(first.consumed);
+    assert!(runtime.input_capture_is_armed(cap_id));
+    assert_eq!(
+        runtime.input_capture_pending_prefix(cap_id),
+        Some("Ctrl+Key(K)")
+    );
+    assert_eq!(tree.state_attr(trig, "data-state"), Some("capturing-chord"));
+
+    // CapsLock and NumLock between strokes must not consume the second stroke slot.
+    for lock in [KeyCode::CapsLock, KeyCode::NumLock] {
+        let resp = send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(lock, Modifiers::default()),
+                repeat: false,
+            },
+        );
+        assert!(resp.consumed);
+        assert!(runtime.input_capture_is_armed(cap_id));
+        assert_eq!(
+            runtime.input_capture_pending_prefix(cap_id),
+            Some("Ctrl+Key(K)")
+        );
+    }
+
+    let second = send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("s".into()), ctrl),
+            repeat: false,
+        },
+    );
+    assert!(second.consumed);
+    assert!(!runtime.input_capture_is_armed(cap_id));
+    assert_eq!(runtime.input_capture_pending_prefix(cap_id), None);
+    let actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mounted])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            UiAction::SetPath {
+                path,
+                mode: fret_core::EditMode::Absolute(UiValue::Str(text)),
+                ..
+            } if *path == bind_path && &**text == "Ctrl+Key(K) Ctrl+Key(S)"
+        )),
+        "expected combined two-key chord SetPath, got {actions:?}"
+    );
+
+    // 2. Arm -> first stroke -> Escape cancels without committing.
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::Confirm {
+            device: ActiveInputDevice::Keyboard,
+            seat: SeatId::PRIMARY,
+        },
+    );
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("k".into()), ctrl),
+            repeat: false,
+        },
+    );
+    assert!(runtime.input_capture_is_armed(cap_id));
+    let esc = send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+            repeat: false,
+        },
+    );
+    assert!(esc.consumed && esc.cancel_claimed);
+    assert!(!runtime.input_capture_is_armed(cap_id));
+    assert_eq!(runtime.input_capture_pending_prefix(cap_id), None);
+    let actions: Vec<_> = store
+        .publish_frame(&mut tree, [&mut mounted])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { action, .. } if store.action_interner().resolve(*action) == Some("cancelled")
+        )),
+        "expected cancel action on Escape, got {actions:?}"
+    );
+
+    // 3. Arm -> first stroke -> timeout (800ms) cancels and returns WakeDemand::Parked.
+    runtime.sample_timer_time(&tree, 2_000_000_000);
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::Confirm {
+            device: ActiveInputDevice::Keyboard,
+            seat: SeatId::PRIMARY,
+        },
+    );
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("k".into()), ctrl),
+            repeat: false,
+        },
+    );
+    assert!(runtime.input_capture_is_armed(cap_id));
+    let wake = runtime.surface_timer_wake_demand(&tree, root, 2_000_000_000);
+    assert!(
+        matches!(wake.demand, fret_core::WakeDemand::OneShotDeadline { .. }),
+        "expected OneShotDeadline while waiting for second chord stroke: {wake:?}"
+    );
+    runtime.advance_with_timer_clock(
+        &mut tree,
+        &mut store,
+        fret_core::FrameClockSample {
+            frame_epoch: 1,
+            monotonic_ns: 2_850_000_000,
+            dt_seconds: 0.016,
+        },
+    );
+    assert!(!runtime.input_capture_is_armed(cap_id));
+    assert_eq!(runtime.input_capture_pending_prefix(cap_id), None);
+    assert_eq!(
+        runtime
+            .surface_timer_wake_demand(&tree, root, 2_850_000_000)
+            .demand,
+        fret_core::WakeDemand::Parked
+    );
+}
+
+#[test]
+fn input_capture_expires_stale_chord_on_pre_dispatch_without_frame_advance() {
+    let source = r#"@fret(1)
+extern bind_key: String = "settings.chord"
+action cancelled()
+action normal_key()
+export component Main() {
+    input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
+        on cancel => emit cancelled()
+        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger {
+            on key_down => emit normal_key()
+        }
+    }
+}
+"#;
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    for (label, arrival_ns) in [
+        ("exact_deadline", 1_800_000_000_u64),
+        ("post_deadline", 1_900_000_000_u64),
+    ] {
+        let mut store = DataStore::new();
+        let bind_path = store.path("settings.chord");
+        assert!(store.set(bind_path, "Initial".into()));
+        let (mut tree, mut store, mut mounted, mut runtime) = mount_base_with_store(source, store);
+        let root = mounted.root();
+        let cap_id = control_id(&tree, &runtime, root, "cap");
+        let trig = tree.find_by_key(root, "cap_trig").unwrap();
+        assert!(tree.set_focus_for_seat(root, SeatId::PRIMARY, trig));
+
+        runtime.sample_timer_time(&tree, 1_000_000_000);
+        send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::Confirm {
+                device: ActiveInputDevice::Keyboard,
+                seat: SeatId::PRIMARY,
+            },
+        );
+        send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Character("k".into()), ctrl),
+                repeat: false,
+            },
+        );
+        assert!(runtime.input_capture_is_armed(cap_id));
+        assert_eq!(tree.state_attr(trig, "data-state"), Some("capturing-chord"));
+
+        // Sample time at or past deadline WITHOUT calling advance_with_timer_clock!
+        runtime.sample_timer_time(&tree, arrival_ns);
+        let late = send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Character("s".into()), ctrl),
+                repeat: false,
+            },
+        );
+        assert!(
+            late.consumed,
+            "{label}: normal route on trigger should receive the late key"
+        );
+        assert!(
+            !runtime.input_capture_is_armed(cap_id),
+            "{label}: stale capture must disarm on late stroke"
+        );
+        assert_eq!(runtime.input_capture_pending_prefix(cap_id), None);
+        assert_eq!(tree.state_attr(trig, "data-state"), Some("idle"));
+        assert_eq!(
+            runtime
+                .surface_timer_wake_demand(&tree, root, arrival_ns)
+                .demand,
+            fret_core::WakeDemand::Parked
+        );
+        let actions: Vec<_> = store
+            .publish_frame(&mut tree, [&mut mounted])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(
+            !actions.iter().any(
+                |action| matches!(action, UiAction::SetPath { path, .. } if *path == bind_path)
+            ),
+            "{label}: late second stroke must NOT commit chord: {actions:?}"
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                UiAction::Trigger { action, .. } if store.action_interner().resolve(*action) == Some("cancelled")
+            )),
+            "{label}: stale capture must emit cancel"
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                UiAction::Trigger { action, .. } if store.action_interner().resolve(*action) == Some("normal_key")
+            )),
+            "{label}: late event must route normally to trigger's on key_down"
+        );
+    }
+}
+
+#[test]
+fn input_capture_aborts_cleanly_when_mount_timer_budget_is_zero_or_exhausted() {
+    use fret_core::{NodeKind, NodeStyle};
+    use fret_data::{
+        ActionPermission, BlueprintDraft, MountId, SandboxPolicy, patch::EnvironmentScope,
+    };
+
+    let source = r#"@fret(1)
+extern bind_key: String = "settings.chord"
+action cancelled()
+export component Main() {
+    input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
+        on cancel => emit cancelled()
+        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger
+    }
+}
+"#;
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+
+    for (label, max_timers, exhaust_with_external_timer) in [
+        ("zero_budget", 0usize, false),
+        ("exhausted_budget", 1usize, true),
+    ] {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut store = DataStore::new();
+        let ns = MountId("mod.restricted".into());
+        let mut policy = SandboxPolicy::for_mount(ns.clone());
+        policy.limits.max_timers = max_timers;
+        policy
+            .allow_read("settings.chord")
+            .allow_write("settings.chord");
+        policy.allow_action(ns.qualify("cancelled"), ActionPermission::default());
+        let mut mounted = BlueprintDraft::new(parse_blueprint(source).unwrap())
+            .mount_with_tags(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions {
+                    namespace: Some(ns.clone()),
+                    track_changes: true,
+                    environment: EnvironmentScope::Shared(surface),
+                    ..Default::default()
+                },
+                &policy,
+                CONTROL_TAGS,
+            )
+            .unwrap();
+        tree.append_child(surface, mounted.root()).unwrap();
+        let mut runtime = BaseRuntime::default();
+        runtime.attach(&mut tree, &mut store, &mounted).unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([800.0, 600.0])));
+
+        let cap_node = tree.find_by_key(mounted.root(), "cap").unwrap();
+        let trig = tree.find_by_key(mounted.root(), "cap_trig").unwrap();
+        let cap_id = runtime.control(cap_node).unwrap();
+        assert!(tree.set_focus_for_seat(surface, SeatId::PRIMARY, trig));
+
+        let _held_timer = exhaust_with_external_timer.then(|| {
+            tree.reserve_mount_timer(trig)
+                .expect("should reserve 1/1 timer")
+        });
+
+        runtime.sample_timer_time(&tree, 1_000_000_000);
+        send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            surface,
+            InputEvent::Confirm {
+                device: ActiveInputDevice::Keyboard,
+                seat: SeatId::PRIMARY,
+            },
+        );
+        assert!(runtime.input_capture_is_armed(cap_id));
+
+        let first = send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            surface,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Character("k".into()), ctrl),
+                repeat: false,
+            },
+        );
+        assert!(first.consumed);
+        assert!(
+            !runtime.input_capture_is_armed(cap_id),
+            "{label}: failed timer reservation must abort capture instead of wedging in capturing-chord"
+        );
+        assert_eq!(runtime.input_capture_pending_prefix(cap_id), None);
+        assert_eq!(tree.state_attr(trig, "data-state"), Some("idle"));
+        assert_eq!(
+            runtime
+                .surface_timer_wake_demand(&tree, surface, 1_000_000_000)
+                .demand,
+            fret_core::WakeDemand::Parked
+        );
+        let actions: Vec<_> = store
+            .publish_frame(&mut tree, [&mut mounted])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                UiAction::Trigger { action, .. } if store.action_interner().resolve(*action) == Some(ns.qualify("cancelled").as_str())
+            )),
+            "{label}: expected cancel action when timer budget is exhausted: {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn input_capture_rearm_releases_pending_timer_and_clock_rebase_fixes_wake_deadline() {
+    use fret_core::semantics::{SemanticActionRequest, SemanticsActions};
+
+    let source = r#"@fret(1)
+extern bind_key: String = "settings.chord"
+export component Main() {
+    input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
+        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger
+    }
+}
+"#;
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+
+    // Part A: Re-arming via Confirm or semantic ACTIVATE while pending_chord is active
+    // must clear pending_chord, release the ShortcutChord timer, and park wake demand.
+    let (mut tree, mut store, mounted, mut runtime) = mount_base(source);
+    let root = mounted.root();
+    let cap_id = control_id(&tree, &runtime, root, "cap");
+    let trig = tree.find_by_key(root, "cap_trig").unwrap();
+    assert!(tree.set_focus_for_seat(root, SeatId::PRIMARY, trig));
+
+    runtime.sample_timer_time(&tree, 1_000_000_000);
+    for use_semantic in [false, true] {
+        send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::Confirm {
+                device: ActiveInputDevice::Keyboard,
+                seat: SeatId::PRIMARY,
+            },
+        );
+        send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Character("k".into()), ctrl),
+                repeat: false,
+            },
+        );
+        assert_eq!(
+            runtime.input_capture_pending_prefix(cap_id),
+            Some("Ctrl+Key(K)")
+        );
+        assert!(matches!(
+            runtime
+                .surface_timer_wake_demand(&tree, root, 1_000_000_000)
+                .demand,
+            fret_core::WakeDemand::OneShotDeadline { .. }
+        ));
+
+        if use_semantic {
+            let request = SemanticActionRequest::new(&tree, trig, SemanticsActions::ACTIVATE, None);
+            let result = runtime.dispatch_semantic_detailed(
+                &mut tree,
+                &mut store,
+                root,
+                SeatId::PRIMARY,
+                request,
+            );
+            assert!(result.handled);
+        } else {
+            send(
+                &mut runtime,
+                &mut tree,
+                &mut store,
+                root,
+                InputEvent::Confirm {
+                    device: ActiveInputDevice::Keyboard,
+                    seat: SeatId::PRIMARY,
+                },
+            );
+        }
+        assert!(runtime.input_capture_is_armed(cap_id));
+        assert_eq!(runtime.input_capture_pending_prefix(cap_id), None);
+        assert_eq!(tree.state_attr(trig, "data-state"), Some("capturing"));
+        assert_eq!(
+            runtime
+                .surface_timer_wake_demand(&tree, root, 1_000_000_000)
+                .demand,
+            fret_core::WakeDemand::Parked,
+            "use_semantic={use_semantic}: re-arming must release old ShortcutChord timer"
+        );
+        // Cleanly cancel before next loop iteration.
+        send(
+            &mut runtime,
+            &mut tree,
+            &mut store,
+            root,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+                repeat: false,
+            },
+        );
+    }
+
+    // Part B: Clock rebase from elapsed mode to injected clock fixes wake deadline across queries.
+    let (mut tree, mut store, mounted, mut runtime) = mount_base(source);
+    let root = mounted.root();
+    let trig = tree.find_by_key(root, "cap_trig").unwrap();
+    assert!(tree.set_focus_for_seat(root, SeatId::PRIMARY, trig));
+
+    // Arm and record first stroke in ELAPSED mode (no sample_timer_time called yet).
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::Confirm {
+            device: ActiveInputDevice::Keyboard,
+            seat: SeatId::PRIMARY,
+        },
+    );
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("k".into()), ctrl),
+            repeat: false,
+        },
+    );
+    // Switch to injected host monotonic clock at t = 5s -> deadline must be fixed at 5.8s!
+    runtime.sample_timer_time(&tree, 5_000_000_000);
+    for query_ns in [5_000_000_000_u64, 5_200_000_000, 5_500_000_000] {
+        assert_eq!(
+            runtime
+                .surface_timer_wake_demand(&tree, root, query_ns)
+                .demand,
+            fret_core::WakeDemand::OneShotDeadline {
+                deadline_ns: 5_800_000_000,
+            },
+            "rebased wake deadline must stay fixed at 5.8s when queried at {query_ns}"
+        );
+    }
+}
