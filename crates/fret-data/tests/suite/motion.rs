@@ -1089,3 +1089,89 @@ export component Main() {
         assert!(!tree.animation_running(node));
     }
 }
+
+#[test]
+fn poplayout_two_layer_keyed_loop_reflows_siblings_on_frame_zero_and_parks() {
+    use fret_core::WakeDemand;
+
+    let source = r#"@fret(1)
+extern items: List<String> = "items"
+keyframes card_exit {
+    from { opacity: 1.0 }
+    to { opacity: 0.0 }
+}
+export component Main() {
+    col &list(w: 240px, gap: 8px) {
+        for item in items key item {
+            frame(w: 240px, h: 40px)
+                @flip(duration: 200ms, curve: .spring(180ms, 1.0)) {
+                row(w: 240px, h: 40px, bg: #3B82F6)
+                    @animation(frames: card_exit, duration: 180ms, track: "exit", curve: .ease_out, phase: .exit) {
+                    text(item)
+                }
+            }
+        }
+    }
+}
+"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("items");
+    assert!(store.set(
+        path,
+        UiValue::List(vec!["a".into(), "b".into(), "c".into()].into()),
+    ));
+    let mut mounted = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[path]),
+        )
+        .unwrap();
+    let root = mounted.root();
+    layout(&mut tree, [320.0, 320.0]);
+    let list = mounted.named_node("list").unwrap();
+    let [item_a, item_b, item_c]: [NodeId; 3] = tree.children(list).try_into().unwrap();
+    assert!((tree.bounds(item_a).unwrap().y - 0.0).abs() < 0.01);
+    assert!((tree.bounds(item_b).unwrap().y - 48.0).abs() < 0.01);
+    assert!((tree.bounds(item_c).unwrap().y - 96.0).abs() < 0.01);
+
+    // Remove middle item "b" -> Frame 0 must detach "b" into popLayout exit snapshot
+    // AND immediately activate @flip on surviving "c" starting from y=96 toward y=48!
+    assert!(store.set(path, UiValue::List(vec!["a".into(), "c".into()].into())));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    layout(&mut tree, [320.0, 320.0]);
+
+    assert!(tree.is_exiting_snapshot(item_b));
+    assert!((tree.bounds(item_c).unwrap().y - 48.0).abs() < 0.01);
+    assert!(
+        tree.flip_state(item_c).is_some(),
+        "surviving sibling C must start @flip on Frame 0"
+    );
+    let c_frame0 = tree.paint_bounds(item_c).unwrap();
+    assert!(
+        (c_frame0.y - 96.0).abs() < 0.1,
+        "surviving sibling C must begin gliding from pre-removal y=96, got {}",
+        c_frame0.y
+    );
+
+    // Advance mid-flight: C glides smoothly between 96 and 48 while B fades out.
+    assert!(tree.tick_animations(0.048));
+    let c_mid = tree.paint_bounds(item_c).unwrap();
+    assert!(
+        c_mid.y > 48.0 && c_mid.y < 96.0,
+        "expected mid-flight glide between 48 and 96, got {}",
+        c_mid.y
+    );
+
+    // Settle completely -> exiting B reclaimed, C rests at y=48, tree parks cleanly.
+    for _ in 0..50 {
+        let _ = tree.tick_animations(0.016);
+        mounted.flush(&mut tree, &mut store).unwrap();
+    }
+    layout(&mut tree, [320.0, 320.0]);
+    assert_eq!(tree.children(list).len(), 2);
+    assert!((tree.paint_bounds(item_c).unwrap().y - 48.0).abs() < 0.05);
+    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+}

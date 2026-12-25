@@ -201,6 +201,11 @@ impl Layers {
                 ControlKind::Popover => PlacementSize::FIT_AVAILABLE_MAIN,
                 _ => layer.placement_size,
             };
+            layer.entrance_slide_px = match self.kind {
+                ControlKind::Popover | ControlKind::HoverCard => 4.0,
+                ControlKind::Tooltip => 3.0,
+                _ => 0.0,
+            };
             layer.hide_when_detached =
                 !self.modal() && !self.at_edge() && placement_anchor.is_some();
             layer.dismiss_on_escape = self.dismiss_escape;
@@ -869,6 +874,14 @@ impl BaseRuntime {
                 .payload
                 .dismissal
                 .settle(tree, surface, generation, accept);
+            if layers
+                .hover
+                .pending_instant_close_key
+                .is_some_and(|pending_key| pending.matches_key(&pending_key))
+            {
+                layers.hover.pending_instant_close_key = None;
+                layers.hover.instant_close = committed;
+            }
             if committed && let Some(attempt) = pending.payload.dismissal.attempt {
                 self.menus.popup_dismissed(attempt);
             }
@@ -886,13 +899,25 @@ impl BaseRuntime {
             }
         }
         if !requested && let Some(dismissal) = layers.close_readback.take() {
+            let delegated_instant =
+                std::mem::take(&mut layers.hover.pending_delegated_instant_close);
             if dismissal.settle(tree, surface, generation, true) {
+                if delegated_instant {
+                    layers.hover.instant_close = true;
+                }
                 if let Some(attempt) = dismissal.attempt {
                     self.menus.popup_dismissed(attempt);
                 }
             } else if live {
                 layers.guarded_revision = Some(revision);
+                layers.hover.instant_close = false;
             }
+        }
+        if requested
+            && (layers.hover.interested()
+                || (layers.pending_close.is_none() && layers.close_readback.is_none()))
+        {
+            layers.hover.clear_instant_close();
         }
         if layers.guarded_revision != Some(revision) {
             layers.guarded_revision = None;
@@ -1114,6 +1139,13 @@ impl BaseRuntime {
                 }
             }
         } else {
+            if live
+                && !requested
+                && layers.hover.instant_close
+                && let Some(projector) = &self.projector
+            {
+                projector.set_state_attr(tree, content, "data-instant", Some("group"));
+            }
             let exiting = live && !requested && self.floating.retire(tree, content);
             if !exiting {
                 self.floating.park(tree, content);
@@ -1140,6 +1172,9 @@ impl BaseRuntime {
         layers.sync_snap_viewport_clip(tree, content, scroll_viewport_part, presented);
         if !layers.requested_open && key.is_none() {
             layers.hover.warm_open = false;
+        }
+        if !presented {
+            layers.hover.clear_instant_close();
         }
         if was_presented && !presented && layers.hover_kind() {
             if !requested && (layers.kind == ControlKind::Tooltip || layers.close_delay.is_zero()) {

@@ -115,6 +115,44 @@ impl CurveTrack {
                                 3.0 * (f64::from(target[i]) - f64::from(from[i])).abs() / end;
                             f64::from(velocity[i]).clamp(-limit, limit) as f32
                         })
+                    } else if easing.monotone() {
+                        // Compute provably safe derivative bounds `[c_min, c_max]` so
+                        // `easing'(t) + c * (1 - t)(1 - 3t) >= 0` across all `t in [0, 1]`.
+                        // When a monotonic Bezier cannot carry same-direction velocity safely
+                        // (e.g. `CubicBezier(1.0, 1.0, 0.9, 1.0)` where `c_max == 0`), fall back
+                        // to a bounded monotone cubic Hermite (`Curve::Linear`, `m0 in [0, 3]`)
+                        // which is algebraically non-decreasing with zero overshoot.
+                        let s0 = f64::from(easing.slope_at(0.0));
+                        let (c_min, c_max) = monotone_carry_bounds(easing);
+                        let needs_hermite_fallback = (0..4).any(|i| {
+                            let span = f64::from(target[i]) - f64::from(from[i]);
+                            let vel = f64::from(velocity[i]);
+                            if span == 0.0 || vel * span < 0.0 {
+                                return false;
+                            }
+                            let desired_c = (vel * end / span) - s0;
+                            (desired_c > 1e-6 && c_max <= 1e-4) || desired_c < c_min - 1e-6
+                        });
+                        let (eff_s0, eff_min, eff_max) = if needs_hermite_fallback {
+                            easing = Curve::Linear;
+                            (1.0, -1.0, 3.0)
+                        } else {
+                            (s0, c_min, c_max)
+                        };
+                        std::array::from_fn(|i| {
+                            let span = f64::from(target[i]) - f64::from(from[i]);
+                            let vel = f64::from(velocity[i]);
+                            if span == 0.0 {
+                                0.0
+                            } else if vel * span >= 0.0 {
+                                let min_slope = (eff_s0 + eff_min).max(0.0);
+                                let max_slope = (eff_s0 + eff_max).max(min_slope);
+                                let m0 = (vel * end / span).clamp(min_slope, max_slope);
+                                (m0 * span / end) as f32
+                            } else {
+                                velocity[i]
+                            }
+                        })
                     } else {
                         velocity
                     }
@@ -305,6 +343,83 @@ impl CurveTrack {
     }
 }
 
+fn cubic_value_f64(u: f64, a: f64, b: f64) -> f64 {
+    let v = 1.0 - u;
+    3.0 * v * u * (v * a + u * b) + u * u * u
+}
+
+fn cubic_deriv_f64(u: f64, a: f64, b: f64) -> f64 {
+    let v = 1.0 - u;
+    3.0 * (v * v * a + 2.0 * v * u * (b - a) + u * u * (1.0 - b))
+}
+
+/// Computes `(c_min, c_max)` with `c_min <= 0 <= c_max` such that
+/// `easing'(t) + c * (1 - t)(1 - 3t) >= 0` across all `t in [0, 1]`.
+/// That guarantees both strict monotonicity (`f'(t) >= 0`) and zero overshoot (`f(t) <= 1`).
+fn monotone_carry_bounds(easing: Curve) -> (f64, f64) {
+    match easing {
+        // For Linear: f'(t) = 1 + c * (1 - t)(1 - 3t). Minimum of (1 - t)(1 - 3t) on [0, 1]
+        // is -1/3 at t = 2/3, so c in [-1, 3] (normalized slope m0 in [0, 4]) is algebraically
+        // non-decreasing with zero overshoot: at c = 3, f'(t) = (3t - 2)^2 >= 0.
+        Curve::Linear => (-1.0, 3.0),
+        Curve::CubicBezier(x1, y1, x2, y2) => {
+            let [x1, x2] = [f64::from(x1).clamp(0.0, 1.0), f64::from(x2).clamp(0.0, 1.0)];
+            let [y1, y2] = [f64::from(y1).clamp(0.0, 1.0), f64::from(y2).clamp(0.0, 1.0)];
+            // Analytic limit as `u -> 1^-` (`t -> 1^-`):
+            // For `y2 == 1.0, x2 < 1.0`, `e'(t) ~ [2(1 - y1) / (3(1 - x2)^2)] * (1 - t)`
+            // while `|(1 - t)(1 - 3t)| ~ 2(1 - t)`, yielding `(1 - y1) / (3(1 - x2)^2)`.
+            let mut c_max = if x2 < 1.0 && y2 >= 1.0 {
+                (1.0 - y1).max(0.0) / (3.0 * (1.0 - x2).powi(2))
+            } else if x2 >= 1.0 && y2 >= 1.0 && x1 >= 1.0 && y1 < 1.0 {
+                0.0
+            } else {
+                f64::INFINITY
+            };
+            let s0 = f64::from(easing.slope_at(0.0));
+            let mut c_min = if s0.is_finite() { -s0 } else { 0.0 };
+
+            let mut probe = |u: f64| {
+                let t = cubic_value_f64(u, x1, x2);
+                let dx = cubic_deriv_f64(u, x1, x2);
+                let dy = cubic_deriv_f64(u, y1, y2);
+                let slope = if dx <= 1e-12 {
+                    if dy > 0.0 { f64::INFINITY } else { 0.0 }
+                } else {
+                    (dy / dx).max(0.0)
+                };
+                let b_prime = (1.0 - t) * (1.0 - 3.0 * t);
+                if b_prime < -1e-12 {
+                    c_max = c_max.min(slope / (-b_prime));
+                } else if b_prime > 1e-12 {
+                    c_min = c_min.max(-slope / b_prime);
+                }
+            };
+
+            for u in [
+                1e-4, 5e-4, 1e-3, 5e-3, 1e-2, 2e-2, 0.98, 0.99, 0.995, 0.999, 0.9995, 0.9999,
+            ] {
+                probe(u);
+            }
+            for step in 1..64 {
+                probe(f64::from(step) / 64.0);
+            }
+
+            let safe_max = if c_max.is_finite() {
+                (c_max * 0.95).max(0.0)
+            } else {
+                0.0
+            };
+            let safe_min = if c_min.is_finite() {
+                (c_min * 0.95).min(0.0)
+            } else {
+                0.0
+            };
+            (safe_min, safe_max)
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
 fn proportional_tween(
     duration: f32,
     from: Sample,
@@ -453,5 +568,65 @@ mod tests {
         assert_eq!(again.end, 0.875);
         assert!(!reverse.advance(0.125));
         assert_eq!(reverse.sample().position, [0.0; 4]);
+    }
+
+    #[test]
+    fn monotone_carry_is_strictly_monotone_without_overshoot_across_valid_beziers_and_tails() {
+        let curves = [
+            Curve::CubicBezier(1.0, 1.0, 0.9, 1.0),
+            Curve::CubicBezier(0.0, 0.0, 0.58, 1.0),
+            Curve::CubicBezier(0.1, 1.0, 0.9, 1.0),
+            Curve::CubicBezier(0.42, 0.0, 0.58, 1.0),
+            Curve::CubicBezier(0.32, 0.72, 0.0, 1.0),
+            Curve::Linear,
+        ];
+        let duration = 0.25_f32;
+        for curve in curves {
+            let spec = TransitionSpec { duration, curve };
+            for (from, target) in [(0.0_f32, 1000.0_f32), (1000.0_f32, 0.0_f32)] {
+                let sign = (target - from).signum();
+                let lo = from.min(target);
+                let hi = from.max(target);
+                for speed in [0.0_f32, 500.0, 4000.0, 20_000.0] {
+                    let vel = [sign * speed; 4];
+                    let track = CurveTrack::segment(
+                        MotionProperty::TranslateX,
+                        spec,
+                        [from; 4],
+                        [target; 4],
+                        Some(vel),
+                    )
+                    .expect("valid curve segment");
+                    let mut times: Vec<f64> = (0..=400)
+                        .map(|i| f64::from(duration) * (i as f64 / 400.0))
+                        .collect();
+                    for tail in [0.95, 0.96, 0.97, 0.98, 0.99, 0.995, 0.999, 0.9999, 1.0] {
+                        times.push(f64::from(duration) * tail);
+                    }
+                    times.sort_by(|a, b| a.total_cmp(b));
+                    let mut prev = from;
+                    for t in times {
+                        let sample = track.sample_at(Duration::from_secs_f64(t));
+                        let pos = sample.position[0];
+                        assert!(
+                            pos >= lo - 1e-3 && pos <= hi + 1e-3,
+                            "curve={curve:?} from={from} target={target} speed={speed} t={t}: out of bounds pos={pos}"
+                        );
+                        if sign > 0.0 {
+                            assert!(
+                                pos + 1e-3 >= prev,
+                                "curve={curve:?} ascending non-monotone at t={t}: prev={prev} pos={pos} speed={speed}"
+                            );
+                        } else {
+                            assert!(
+                                pos <= prev + 1e-3,
+                                "curve={curve:?} descending non-monotone at t={t}: prev={prev} pos={pos} speed={speed}"
+                            );
+                        }
+                        prev = pos;
+                    }
+                }
+            }
+        }
     }
 }

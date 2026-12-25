@@ -375,6 +375,18 @@ impl ControlProjector {
         }
     }
 
+    pub(crate) fn set_state_attr(
+        &self,
+        tree: &mut UiTree,
+        node: NodeId,
+        key: &str,
+        value: Option<&str>,
+    ) {
+        if self.tree == tree.id() {
+            tree.set_state_attr(node, self.channel, key, value);
+        }
+    }
+
     pub(crate) fn project_description(
         &self,
         tree: &mut UiTree,

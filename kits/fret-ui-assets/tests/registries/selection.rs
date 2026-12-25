@@ -494,6 +494,7 @@ fn combobox_filters_once_and_keyboard_selects_the_first_enabled_match() {
         true,
     )
     .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
     ui.pump(Duration::from_millis(120)).unwrap();
     assert_eq!(ui.tree.focused(), Some(search));
 
@@ -654,6 +655,7 @@ fn combobox_filters_once_and_keyboard_selects_the_first_enabled_match() {
         true,
     )
     .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
     ui.pump(Duration::from_millis(120)).unwrap();
     let [popup_input, viewport] = *ui.tree.children(popup) else {
         panic!("combobox content must contain its search input and results viewport");

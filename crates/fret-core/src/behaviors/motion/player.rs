@@ -400,4 +400,113 @@ impl AnimationPlayer {
     pub(super) fn empty(&self) -> bool {
         self.timelines.is_empty() && self.exits.is_empty() && self.manual.is_empty()
     }
+
+    pub(super) fn layer_slide_factor(&self) -> Option<f32> {
+        let sample_range = |timeline: &Timeline| -> Option<f32> {
+            let (at, _) = timeline.sampled?;
+            let eased = timeline
+                .animation
+                .curve
+                .sample_with_duration(at, timeline.animation.duration)
+                .clamp(0.0, 1.0);
+            let [from, to] = timeline.slide_range;
+            Some(from + (to - from) * eased)
+        };
+        // Follow compose() priority: active forward exits > active Entrance timelines
+        // > active reversing exits > pending deferred Entrance awaiting placement.
+        // Ordinary, Restart, and infinite looping timelines never drive the layer slide.
+        for exit in self.exits.iter().rev() {
+            if !exit.settled
+                && exit.rate >= 0.0
+                && !exit.repeats_forever()
+                && let Some(factor) = sample_range(exit)
+            {
+                return Some(factor);
+            }
+        }
+        for slot in self.timelines.iter().rev() {
+            if matches!(slot.registration, AnimationRegistration::Entrance(_))
+                && let Some(timeline) = slot.playing()
+                && !timeline.settled
+                && !timeline.repeats_forever()
+                && let Some(factor) = sample_range(timeline)
+            {
+                return Some(factor);
+            }
+        }
+        for exit in self.exits.iter().rev() {
+            if !exit.settled
+                && exit.rate < 0.0
+                && !exit.repeats_forever()
+                && let Some(factor) = sample_range(exit)
+            {
+                return Some(factor);
+            }
+        }
+        for slot in self.timelines.iter().rev() {
+            if let AnimationRegistration::Entrance(entrance) = &slot.registration
+                && entrance.pending_origin.is_some()
+            {
+                if let Some(from) = entrance.slide_from {
+                    return Some(from);
+                }
+                if !entrance.resume
+                    && matches!(
+                        entrance.animation.fill,
+                        AnimationFill::Backwards | AnimationFill::Both
+                    )
+                {
+                    return Some(1.0);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl UiTree {
+    pub(crate) fn has_active_layer_slides(&self) -> bool {
+        !self.motion.reduced
+            && self.layers.len() > 0
+            && self.layers.paint_order().any(|layer| {
+                let slide = self.layers.entrance_slide_px(layer.root);
+                slide > 0.0
+                    && slide.is_finite()
+                    && self.layer_entrance_slide_offset(layer.root) != [0.0; 2]
+            })
+    }
+
+    /// Returns the paint-only directional micro-slide offset along a placed layer's
+    /// collision-resolved `data-side` during active entrance or exit animations.
+    pub(crate) fn layer_entrance_slide_offset(&self, id: NodeId) -> [f32; 2] {
+        if self.motion.reduced || !self.layers.contains(id) {
+            return [0.0; 2];
+        }
+        let slide_px = self.layers.entrance_slide_px(id);
+        if !(slide_px > 0.0 && slide_px.is_finite()) {
+            return [0.0; 2];
+        }
+        if self.state_attr(id, "data-instant").is_some() {
+            return [0.0; 2];
+        }
+        let Some(side) = self.layers.placed_side(id) else {
+            return [0.0; 2];
+        };
+        let Some(factor) = self
+            .motion
+            .nodes
+            .get(&id)
+            .and_then(|node| node.player.as_deref())
+            .and_then(AnimationPlayer::layer_slide_factor)
+        else {
+            return [0.0; 2];
+        };
+        let dist = slide_px * factor;
+        match side {
+            crate::behaviors::PlacementSide::Above => [0.0, dist],
+            crate::behaviors::PlacementSide::Below => [0.0, -dist],
+            crate::behaviors::PlacementSide::Left => [dist, 0.0],
+            crate::behaviors::PlacementSide::Right => [-dist, 0.0],
+        }
+    }
 }

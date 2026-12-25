@@ -1,10 +1,13 @@
 use rustc_hash::FxHashSet;
 use slotmap::SparseSecondaryMap;
 
-use fret_render::{BlendMode, ClipBox, Rect};
+use fret_render::{Affine2d, BlendMode, ClipBox, Rect};
 
 use crate::runtime::{ExitSnapshotId, ExitingSnapshotQueue};
-use crate::{NodeId, NodeKind, OccupantId, PseudoState, UiTree, spatial::TransformSpace};
+use crate::{
+    FlipMode, NodeId, NodeKind, OccupantId, PseudoState, UiTree,
+    spatial::{FlipProjection, TransformSpace},
+};
 
 type PortalPaintSpace = ((TransformSpace, Option<ClipBox>), Rect);
 
@@ -35,11 +38,45 @@ struct FrozenLayer {
     portal_space: Option<PortalPaintSpace>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FrozenExitFlip {
+    offset: [f32; 2],
+    size: [f32; 2],
+    mode: FlipMode,
+}
+
+impl FrozenExitFlip {
+    fn project(self, layout: Rect) -> FlipProjection {
+        FlipProjection {
+            bounds: Rect::new(
+                layout.x + self.offset[0],
+                layout.y + self.offset[1],
+                self.size[0],
+                self.size[1],
+            ),
+            mode: self.mode,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PopLayoutAnchor {
+    /// Scroll-compensated surface origin captured immediately before flow detachment.
+    pre_surface_origin: [f32; 2],
+    /// Owning layout surface so sibling surfaces never consume this anchor.
+    surface: NodeId,
+    /// True once the owning surface's full post-detachment layout + scroll-anchor restore settles.
+    compensated: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct ExitSnapshots {
     queue: Option<ExitingSnapshotQueue<OccupantId>>,
     tickets: SparseSecondaryMap<NodeId, ExitSnapshotId>,
     roots: SparseSecondaryMap<NodeId, Option<Rect>>,
+    pop_anchors: SparseSecondaryMap<NodeId, PopLayoutAnchor>,
+    frozen_flips: SparseSecondaryMap<NodeId, FrozenExitFlip>,
+    ancestor_flips: SparseSecondaryMap<NodeId, Affine2d>,
     layers: SparseSecondaryMap<NodeId, FrozenLayer>,
     walk: Vec<(NodeId, usize)>,
     revoked_routes: FxHashSet<NodeId>,
@@ -265,9 +302,212 @@ impl UiTree {
         std::iter::successors(Some(node), |&node| self.parent(node)).any(|node| node == root)
     }
 
+    pub(crate) fn has_frozen_exit_transforms(&self) -> bool {
+        !self.exit_snapshots.frozen_flips.is_empty()
+            || !self.exit_snapshots.ancestor_flips.is_empty()
+    }
+
+    pub(crate) fn frozen_exit_flip(&self, id: NodeId, layout: Rect) -> Option<FlipProjection> {
+        (layout.width > 0.0 && layout.height > 0.0)
+            .then(|| self.exit_snapshots.frozen_flips.get(id).copied())?
+            .map(|frozen| frozen.project(layout))
+    }
+
+    pub(crate) fn exit_snapshot_ancestor_flip(&self, id: NodeId) -> Option<Affine2d> {
+        self.exit_snapshots.ancestor_flips.get(id).copied()
+    }
+
+    fn exit_surface_root(&self, mut id: NodeId) -> NodeId {
+        let mut remaining = self.len().saturating_add(self.layers.len());
+        while remaining > 0 {
+            remaining -= 1;
+            if let Some(surface) = self.layers.surface(id)
+                && surface != id
+            {
+                id = surface;
+                continue;
+            }
+            if let Some(parent) = self.parent(id) {
+                id = parent;
+                continue;
+            }
+            break;
+        }
+        id
+    }
+
+    /// Detaches an outgoing controller panel from layout flow on frame 0 (`popLayout`)
+    /// while pinning its visual exit snapshot at its live pre-exit surface origin.
+    pub fn begin_pop_layout_exit(&mut self, owner: OccupantId) -> Option<PanelExit> {
+        if !owner.is_live_in(self) || self.is_exiting_snapshot(owner.node) {
+            return None;
+        }
+        let surface = self.exit_surface_root(owner.node);
+        let pre_surface_origin = self
+            .last_exit_bounds(owner.node)
+            .and_then(|bounds| self.measure_exit_surface_origin(owner.node, bounds));
+        let ticket = self.set_panel_presence(owner, PanelPresence::ExitPaint)?;
+        if let Some(pre_surface_origin) = pre_surface_origin {
+            self.exit_snapshots.pop_anchors.insert(
+                owner.node,
+                PopLayoutAnchor {
+                    pre_surface_origin,
+                    surface,
+                    compensated: false,
+                },
+            );
+        }
+        Some(ticket)
+    }
+
+    /// Starts a keyed-loop `popLayout` branch exit atomically: freezes `root` at its
+    /// live FLIP-shifted bounds and detaches it from Taffy layout before starting inner
+    /// `participants` exit timelines so surviving siblings reflow on frame 0.
+    #[doc(hidden)]
+    pub fn begin_pop_layout_branch_exit(
+        &mut self,
+        root: NodeId,
+        participants: &[NodeId],
+        held: bool,
+    ) -> bool {
+        if self.kind(root).is_none() {
+            return false;
+        }
+        let has_root_participant = participants.contains(&root);
+        if has_root_participant {
+            let mut running = held;
+            running |= self.start_branch_exit(root);
+            for &node in participants.iter().rev() {
+                if node != root {
+                    running |= self.start_branch_exit(node);
+                }
+            }
+            if running && !self.pseudo_state(root).contains(PseudoState::EXITING) {
+                self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, true);
+            }
+            return running;
+        }
+        let can_run = held
+            || participants
+                .iter()
+                .any(|&node| self.can_start_exit_motion(node));
+        if !can_run {
+            return false;
+        }
+        let was_exiting = self.pseudo_state(root).contains(PseudoState::EXITING);
+        if !was_exiting {
+            self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, true);
+        }
+        let mut running = held;
+        for &node in participants.iter().rev() {
+            running |= self.start_branch_exit(node);
+        }
+        if !running && !was_exiting {
+            self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, false);
+        }
+        running
+    }
+
+    /// Post-layout compensation for `popLayout` exit snapshots: shifts pinned exit boxes
+    /// whenever ancestor scroll clamping or scroll-anchor restore moved the visual surface origin.
+    /// Scoped to `scope_surface` (`None` matches all surfaces). Only marks `compensated = true`
+    /// when `finalize` is set after scroll-anchor restore completes.
+    pub(crate) fn compensate_pop_layout_exits(
+        &mut self,
+        scope_surface: Option<NodeId>,
+        finalize: bool,
+    ) {
+        if self.exit_snapshots.pop_anchors.is_empty() {
+            return;
+        }
+        let mut shifted = false;
+        let mut updates = smallvec::SmallVec::<[(NodeId, [f32; 2]); 4]>::new();
+        for (root, anchor) in &self.exit_snapshots.pop_anchors {
+            if anchor.compensated || scope_surface.is_some_and(|surface| anchor.surface != surface)
+            {
+                continue;
+            }
+            let Some(Some(bounds)) = self.exit_snapshots.roots.get(root) else {
+                updates.push((root, [0.0; 2]));
+                continue;
+            };
+            let Some(post) = self.measure_exit_surface_origin(root, *bounds) else {
+                updates.push((root, [0.0; 2]));
+                continue;
+            };
+            let delta = [
+                anchor.pre_surface_origin[0] - post[0],
+                anchor.pre_surface_origin[1] - post[1],
+            ];
+            updates.push((root, delta));
+        }
+        for (root, [dx, dy]) in updates {
+            if finalize && let Some(anchor) = self.exit_snapshots.pop_anchors.get_mut(root) {
+                anchor.compensated = true;
+            }
+            if dx.is_finite()
+                && dy.is_finite()
+                && (dx.abs() > 1e-4 || dy.abs() > 1e-4)
+                && let Some(Some(rect)) = self.exit_snapshots.roots.get_mut(root)
+            {
+                *rect = rect.translated([dx, dy]);
+                if let Some(affine) = self.exit_snapshots.ancestor_flips.get_mut(root) {
+                    *affine = Affine2d::translation([dx, dy])
+                        .compose(*affine)
+                        .compose(Affine2d::translation([-dx, -dy]));
+                }
+                self.mark_subtree_paint(root);
+                shifted = true;
+            }
+        }
+        if shifted {
+            self.invalidate_affines();
+        }
+    }
+
+    fn measure_exit_surface_origin(&self, root: NodeId, bounds: Rect) -> Option<[f32; 2]> {
+        let mut origin = [bounds.x, bounds.y];
+        for ancestor in self.ancestors(root).skip(1) {
+            let scroll = self.visual_scroll_offset(ancestor);
+            origin[0] -= scroll[0];
+            origin[1] -= scroll[1];
+            if self.layers.is_layer_root(ancestor) {
+                break;
+            }
+        }
+        origin.into_iter().all(f32::is_finite).then_some(origin)
+    }
+
     pub(crate) fn freeze_exit_presentation(&mut self, root: NodeId) {
+        if self
+            .parent(root)
+            .is_some_and(|parent| self.is_exiting_snapshot(parent))
+        {
+            return;
+        }
         self.capture_exiting_shared_elements(root);
         let bounds = self.last_exit_bounds(root);
+        let surface = self.exit_surface_root(root);
+        // Freeze active ancestor and subtree FLIP visual transforms before retiring live tracks
+        // so exiting snapshots hold their exact live frame-0 projection (translation & scale).
+        if let Some(ancestor_flip) = self.ancestor_flip_affine(root) {
+            self.exit_snapshots
+                .ancestor_flips
+                .insert(root, ancestor_flip);
+        }
+        if self.motion.flips.running() {
+            self.walk_exit_presentation(root, |tree, node| {
+                if let Some(node_bounds) = tree.bounds(node)
+                    && let Some((offset, size, mode)) =
+                        tree.motion.flips.frozen_snapshot(node, node_bounds)
+                {
+                    tree.exit_snapshots
+                        .frozen_flips
+                        .insert(node, FrozenExitFlip { offset, size, mode });
+                }
+            });
+        }
+        self.retire_subtree_flips(&[root]);
         self.freeze_paint_for_exit(root);
         // Capture the portal projection before withdrawing the opener's eligibility.
         for layer in self.layers.paint_order() {
@@ -293,6 +533,19 @@ impl UiTree {
             );
         }
         self.exit_snapshots.roots.insert(root, bounds);
+        if !self.layers.is_layer_root(root)
+            && let Some(bounds) = bounds
+            && let Some(pre_surface_origin) = self.measure_exit_surface_origin(root, bounds)
+        {
+            self.exit_snapshots.pop_anchors.insert(
+                root,
+                PopLayoutAnchor {
+                    pre_surface_origin,
+                    surface,
+                    compensated: false,
+                },
+            );
+        }
         self.scroll_changes.topology_changed();
         let mut revoked = (self.has_explicit_exit_snapshot(root) && self.has_input_output())
             .then(|| std::mem::take(&mut self.exit_snapshots.revoked_routes));
@@ -319,12 +572,15 @@ impl UiTree {
             revoked.clear();
             self.exit_snapshots.revoked_routes = revoked;
         }
+        self.invalidate_paint_order();
         self.invalidate_affines();
     }
 
     pub(crate) fn thaw_exit_presentation(&mut self, root: NodeId) {
         self.retire_explicit_exit_ticket(root);
         self.revoke_exiting_shared_elements(root);
+        self.exit_snapshots.pop_anchors.remove(root);
+        self.exit_snapshots.ancestor_flips.remove(root);
         if self.exit_snapshots.roots.remove(root).is_none() {
             return;
         }
@@ -334,6 +590,7 @@ impl UiTree {
             if tree.is_exiting_snapshot(node) {
                 return;
             }
+            tree.exit_snapshots.frozen_flips.remove(node);
             tree.exit_snapshots.layers.remove(node);
             tree.thaw_typography_for_exit(node);
             tree.restore_exiting_snapshot_to_layout(node);
@@ -347,6 +604,7 @@ impl UiTree {
         });
         self.rotate_semantic_ids(root);
         self.refresh_theme_subtree_if_used(root);
+        self.invalidate_paint_order();
         self.invalidate_affines();
     }
 
@@ -377,9 +635,15 @@ impl UiTree {
     }
 
     pub(super) fn forget_exit_presentation(&mut self, root: NodeId) {
-        self.exit_snapshots.roots.remove(root);
+        let removed = self.exit_snapshots.roots.remove(root).is_some();
+        self.exit_snapshots.pop_anchors.remove(root);
+        self.exit_snapshots.frozen_flips.remove(root);
+        self.exit_snapshots.ancestor_flips.remove(root);
         self.forget_frozen_layer(root);
         self.retire_explicit_exit_ticket(root);
+        if removed {
+            self.invalidate_paint_order();
+        }
     }
 
     pub(crate) fn retire_explicit_exit_ticket(&mut self, root: NodeId) {

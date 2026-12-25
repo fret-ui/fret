@@ -116,6 +116,9 @@ records! {
         pub backdrop_radius: f32,
         /// Solid backing color painted behind the scaled modal backdrop (`Color::TRANSPARENT` = none).
         pub backdrop_fill: Color,
+        /// Paint-only directional micro-slide distance (logical px) applied along the
+        /// collision-resolved `data-side` during entrance/exit timelines. `0.0` disables it.
+        pub entrance_slide_px: f32,
         /// Allows Escape to dismiss this layer when its category accepts it.
         pub dismiss_on_escape: bool,
         /// Allows a press outside the layer to dismiss it, subject to its outside-press policy.
@@ -332,6 +335,7 @@ impl Layer {
             backdrop_offset: [0.0, 0.0],
             backdrop_radius: 0.0,
             backdrop_fill: Color::TRANSPARENT,
+            entrance_slide_px: 0.0,
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
             dismiss_on_blur: false,
@@ -498,6 +502,11 @@ impl LayerStack {
             self.open.get_mut(index)
         };
         pub(crate) fn layer(&self, root: NodeId) -> Option<Layer> = self.entry(root).map(|entry| entry.layer);
+        pub(crate) fn entrance_slide_px(&self, root: NodeId) -> f32 = self.entry(root).map_or(0.0, |entry| entry.layer.entrance_slide_px);
+        pub(crate) fn placed_side(&self, root: NodeId) -> Option<super::PlacementSide> = match self.entry(root)?.placement {
+            PlacementStatus::Placed(placed) => Some(placed.side),
+            _ => None,
+        };
         pub(crate) fn menu_group(&self, root: NodeId) -> Option<NodeId> = {
             let entry = self.entry(root)?;
             (entry.layer.kind == LayerKind::Menu).then_some(entry.menu_group)
@@ -898,6 +907,7 @@ impl UiTree {
         }
         self.layers_changed(root);
         self.on_lifecycle_transition(Transition::SubtreeSuspended(root));
+        self.park_layer_animation(root);
         Ok(())
     }
 

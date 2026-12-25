@@ -1065,3 +1065,79 @@ fn tooltip_truncation_detects_line_limits_and_default_closed_tooltips_skip_probi
     scene.advance(30);
     assert!(scene.tree.layers().contains(scene.node("help")));
 }
+
+#[test]
+fn programmatic_toast_dismiss_vacates_stack_depth_and_reflows_on_frame_zero() {
+    let source = TOASTS
+        .replace(
+            "export component Main() {",
+            r#"
+keyframes dismiss_card {
+    from { opacity: 0.8 }
+    to { opacity: 0 }
+}
+skin DismissCard {
+    @animation(frames: dismiss_card, track: "dismiss", duration: 100ms, curve: .linear, phase: .exit)
+}
+export component Main() {"#,
+        )
+        .replace(
+            "col(w: 140px, gap: 16px, hit: .passthrough)",
+            "grid(w: 140px, cols: [1fr], gap_y: 16px, hit: .passthrough)",
+        )
+        .replace(
+            r#"key: "a", h: 30px"#,
+            r#"key: "a", skin: DismissCard, w: 100%, h: 30px, opacity: 0.8, grid_row: 3"#,
+        )
+        .replace(
+            r#"key: "b", h: 40px"#,
+            r#"key: "b", skin: DismissCard, w: 100%, h: 40px, opacity: 0.8, grid_row: 2"#,
+        )
+        .replace(
+            r#"key: "c", h: 30px"#,
+            r#"key: "c", skin: DismissCard, w: 100%, h: 30px, opacity: 0.8, grid_row: 1"#,
+        );
+    let mut scene = Scene::new(&source, &[]);
+    let (deck, [a_id, _, _, _]) = toasts(&mut scene, None);
+    scene.frame(0);
+    let a = scene.node("a");
+    let b = scene.node("b");
+    let old_b = scene.bounds("b");
+    assert_eq!(scene.tree.state_attr(b, "data-stack-depth"), Some("1"));
+
+    // Non-deferred (programmatic) dismiss: exiting card `a` keeps its exit animation
+    // detached in popLayout while surviving card `b` immediately vacates depth 1 -> 0
+    // and reflows on Frame 0!
+    assert!(scene.base.dismiss_toast(&mut scene.tree, deck, a_id));
+    scene.frame(0);
+    assert!(scene.tree.pseudo_state(a).contains(PseudoState::EXITING));
+    assert!(scene.tree.is_exiting_snapshot(a));
+    assert_eq!(
+        scene.tree.state_attr(b, "data-stack-depth"),
+        Some("0"),
+        "non-deferred exit must immediately vacate stack_depth for surviving card `b`"
+    );
+    assert_ne!(
+        scene.bounds("b").y,
+        old_b.y,
+        "surviving card `b` must reflow into vacated row on Frame 0 while `a` exits"
+    );
+
+    // Let exit finish and settle cleanly to WakeDemand::Parked.
+    for _ in 0..10 {
+        scene.frame(20);
+    }
+    assert!(!scene.tree.pseudo_state(a).contains(PseudoState::EXITING));
+    let now_ns = scene.tree.frame_monotonic_ns();
+    assert_eq!(
+        scene.tree.surface_wake_demand(scene.root(), now_ns).demand,
+        WakeDemand::Parked
+    );
+    assert_eq!(
+        scene
+            .base
+            .surface_timer_wake_demand(&scene.tree, scene.root(), now_ns)
+            .demand,
+        WakeDemand::Parked
+    );
+}

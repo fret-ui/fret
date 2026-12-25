@@ -370,6 +370,7 @@ impl BaseRuntime {
                 return LayerDismiss::Rejected;
             };
             if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
+                layers.hover.pending_delegated_instant_close = false;
                 layers.close_readback = Some(dismissal);
                 tree.clear_floating_hover(dismissal.opening);
                 if !layers.close_delay.is_zero() {

@@ -29,7 +29,11 @@ pub use marker::{AnimationMarker, MarkerEvent};
 pub use material::MaterialParam;
 pub use property::MotionProperty;
 use property::{mix, scalar, valid_duration};
-pub use spring::{DragSpring, DragSpring2D, DragSpringConfig, SpringState, rubber_band};
+pub use spring::{
+    DragSpring, DragSpring2D, DragSpringConfig, IOS_RUBBER_BAND_CONSTANT, SpringSpec, SpringState,
+    USE_GESTURE_RUBBER_BAND_CONSTANT, bounce_to_damping_ratio, overdamped_freq_scale, rubber_band,
+    rubber_band_2d, rubber_band_if_out_of_bounds, rubber_band_inverse,
+};
 pub(crate) use state::MotionState;
 use state::{AnimationPlayer, AnimationSlot, Sample};
 pub use timeline::{Animation, AnimationDirection, AnimationFill, AnimationIterations};

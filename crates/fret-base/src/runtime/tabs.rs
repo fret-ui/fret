@@ -1221,6 +1221,7 @@ impl BaseRuntime {
             return;
         }
         self.sync_range_layout(tree);
+        self.sync_disclosure_layout(tree);
         self.sync_toast_grid_layout(tree);
         self.sync_choice_credentials(tree);
         self.reconcile_number_step_holds(tree);

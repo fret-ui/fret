@@ -247,29 +247,47 @@ pub struct FlipState {
 pub struct PaintFlip {
     target: Option<Rect>,
     track: Option<CurveTrack>,
+    spec: Option<TransitionSpec>,
 }
 
 impl PaintFlip {
     /// Explicit timing retargets from the live sample, including deadline changes.
-    /// Without it, translations follow immediately and size changes rebase a running tween.
+    /// Without it, translations follow immediately and size changes rebase a running tween or spring.
     pub fn update(&mut self, target: Rect, spec: Option<TransitionSpec>) {
         let Some(previous) = self.target.replace(target) else {
             return;
         };
         let resized = previous.width != target.width || previous.height != target.height;
-        let timing = spec.or_else(|| self.track.filter(|_| resized)?.remaining_tween());
+        let timing = spec.or_else(|| {
+            let track = self.track.filter(|_| resized)?;
+            track.remaining_tween().or_else(|| {
+                self.spec
+                    .filter(|saved| matches!(saved.curve, Curve::Spring { .. }))
+            })
+        });
         if let Some(spec) = timing
             && (previous != target || self.running())
         {
             let from = self.sample(previous);
+            let from_sample = rect_sample(from);
+            let target_sample = rect_sample(target);
+            let incoming = self.track.map(|track| {
+                let vel = track.sample().velocity;
+                if matches!(spec.curve, Curve::Spring { damping, .. } if damping >= 1.0) {
+                    shared_spring_velocity(spec, from_sample, target_sample, vel)
+                } else {
+                    vel
+                }
+            });
+            self.spec = Some(spec);
             self.track = (valid_duration(spec.duration) && positive_bounds(target))
                 .then(|| {
                     CurveTrack::segment(
                         MotionProperty::TranslateX,
                         spec,
-                        rect_sample(from),
-                        rect_sample(target),
-                        self.track.map(|track| track.sample().velocity),
+                        from_sample,
+                        target_sample,
+                        incoming,
                     )
                 })
                 .flatten();
@@ -288,6 +306,7 @@ impl PaintFlip {
     /// Completes the flight at the current target.
     pub fn settle(&mut self) {
         self.track = None;
+        self.spec = None;
     }
 
     /// Returns whether a flight still needs time samples.
@@ -379,6 +398,18 @@ impl LayoutTransitions {
         !self.tracks.is_empty()
     }
 
+    pub(crate) fn has_specs(&self) -> bool {
+        !self.specs.is_empty()
+    }
+
+    pub(crate) fn spec_count(&self) -> usize {
+        self.specs.len()
+    }
+
+    pub(crate) fn spec_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.specs.keys().copied()
+    }
+
     pub(crate) fn contains(&self, id: NodeId) -> bool {
         self.tracks.contains_key(&id)
     }
@@ -390,6 +421,20 @@ impl LayoutTransitions {
     pub(crate) fn projection(&self, id: NodeId, bounds: Rect) -> Option<FlipProjection> {
         let flip = self.live_projection(id, bounds)?;
         Some(flip.project(bounds, flip.track.sample().position))
+    }
+
+    pub(crate) fn frozen_snapshot(
+        &self,
+        id: NodeId,
+        bounds: Rect,
+    ) -> Option<([f32; 2], [f32; 2], FlipMode)> {
+        let flip = self.live_projection(id, bounds)?;
+        let [x, y, width, height] = flip.track.sample().position;
+        let [rest_x, rest_y, _, _] = flip.track.target();
+        let offset = [x - rest_x, y - rest_y];
+        let size = [width.max(0.0), height.max(0.0)];
+        (offset.into_iter().chain(size).all(f32::is_finite) && size[0] > 0.0 && size[1] > 0.0)
+            .then_some((offset, size, flip.mode))
     }
 
     pub(crate) fn endpoints(&self, id: NodeId, bounds: Rect) -> Option<[FlipProjection; 2]> {
@@ -1222,7 +1267,13 @@ impl UiTree {
         self.motion.flips.changed_scratch = retired;
     }
 
-    pub(crate) fn layout_transition_changed(&mut self, id: NodeId, previous: Rect, bounds: Rect) {
+    pub(crate) fn layout_transition_changed(
+        &mut self,
+        id: NodeId,
+        previous: Rect,
+        bounds: Rect,
+        parent_surface_delta: [f32; 2],
+    ) {
         let Some(&(spec, mode)) = self.motion.flips.specs.get(&id) else {
             return;
         };
@@ -1238,6 +1289,19 @@ impl UiTree {
             self.retire_flip_occupant(id);
             return;
         }
+        let delta = [
+            if parent_surface_delta[0].is_finite() {
+                parent_surface_delta[0]
+            } else {
+                0.0
+            },
+            if parent_surface_delta[1].is_finite() {
+                parent_surface_delta[1]
+            } else {
+                0.0
+            },
+        ];
+        let effective_previous = previous.translated([-delta[0], -delta[1]]);
         let prior = self
             .motion
             .flips
@@ -1245,10 +1309,39 @@ impl UiTree {
             .get(&id)
             .filter(|flip| flip.occupant == occupant)
             .map(|flip| flip.track);
-        let from = prior.map_or(rect_sample(previous), |track| track.sample().position);
+        if prior.is_none()
+            && (effective_previous.x - bounds.x).abs() <= 1e-4
+            && (effective_previous.y - bounds.y).abs() <= 1e-4
+            && (effective_previous.width - bounds.width).abs() <= 1e-4
+            && (effective_previous.height - bounds.height).abs() <= 1e-4
+        {
+            return;
+        }
+        let from = match prior {
+            Some(track) => {
+                let mut pos = track.sample().position;
+                pos[0] -= delta[0];
+                pos[1] -= delta[1];
+                pos
+            }
+            None => rect_sample(effective_previous),
+        };
         let target = rect_sample(bounds);
         let track = if from.into_iter().chain(target).all(f32::is_finite) {
-            CurveTrack::new(spec, from, target, prior, Epsilon::PIXELS)
+            if let Some(prev) = prior
+                && matches!(spec.curve, Curve::Spring { damping, .. } if damping >= 1.0)
+            {
+                let velocity = shared_spring_velocity(spec, from, target, prev.sample().velocity);
+                CurveTrack::segment(
+                    MotionProperty::TranslateX,
+                    spec,
+                    from,
+                    target,
+                    Some(velocity),
+                )
+            } else {
+                CurveTrack::new(spec, from, target, prior, Epsilon::PIXELS)
+            }
         } else {
             None
         };

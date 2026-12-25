@@ -3,6 +3,8 @@ import { motion_instant, AppTokens } from "../themes/light.fret"
 
 export enum OverlayElevation { Popup, Modal }
 
+export enum MotionTier { Snappy, Smooth, Bouncy }
+
 export(package) context inverted_surface: Bool = false
 
 // Layer controls use scrim_blur, while CommandPalette calls it backdrop_blur.
@@ -82,13 +84,13 @@ export skin OverlayDescriptionSkin {
 }
 
 export(package) keyframes popup_enter {
-    from { opacity: 0.0; scale: 0.95 }
+    from { opacity: 0.0; scale: 0.96 }
     to { opacity: 1.0; scale: 1.0 }
 }
 
 export(package) keyframes popup_exit {
     from { opacity: 1.0; scale: 1.0 }
-    to { opacity: 0.0; scale: 0.95 }
+    to { opacity: 0.0; scale: 0.96 }
 }
 
 export(package) keyframes modal_enter {
@@ -101,13 +103,13 @@ export(package) keyframes modal_exit {
     to { opacity: 0.0; scale: 0.95 }
 }
 
-// Collision-adjusted anchors can flip. Keep the entrance centered until the resolved side is available.
+// Anchored layers apply directional micro-slide along their collision-resolved data-side in core.
 export skin PopupMotionSkin(menu: Bool = false, combo: Bool = false, tooltip: Bool = false) {
     @animation(
         frames: popup_enter,
         duration: tooltip ? $AppTokens.motion.tooltip_enter : combo ? $AppTokens.motion.combobox_enter : menu ? $AppTokens.motion.menu_enter : $AppTokens.motion.popup_enter,
         track: "popup.enter",
-        curve: .cubic_bezier(0.25, 0.1, 0.25, 1.0),
+        curve: .cubic_bezier(0.22, 1.0, 0.36, 1.0),
         phase: .enter,
     )
     @animation(
@@ -134,4 +136,148 @@ export skin ModalMotionSkin {
         curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
         phase: .exit,
     )
+}
+
+export skin SpringTransformMotionSkin(tier: MotionTier = .Smooth) {
+    when tier == .Snappy {
+        @transition(
+            prop: .x,
+            duration: $AppTokens.motion.slide,
+            curve: .spring(
+                $AppTokens.motion.spring_snappy_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+        )
+        @transition(
+            prop: .y,
+            duration: $AppTokens.motion.slide,
+            curve: .spring(
+                $AppTokens.motion.spring_snappy_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+        )
+        @transition(
+            prop: .scale_x,
+            duration: $AppTokens.motion.slide,
+            curve: .spring(
+                $AppTokens.motion.spring_snappy_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+        )
+        @transition(
+            prop: .scale_y,
+            duration: $AppTokens.motion.slide,
+            curve: .spring(
+                $AppTokens.motion.spring_snappy_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+        )
+    }
+    when tier == .Smooth {
+        @transition(
+            prop: .x,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_smooth_response,
+                $AppTokens.motion.spring_smooth_damping,
+            ),
+        )
+        @transition(
+            prop: .y,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_smooth_response,
+                $AppTokens.motion.spring_smooth_damping,
+            ),
+        )
+        @transition(
+            prop: .scale_x,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_smooth_response,
+                $AppTokens.motion.spring_smooth_damping,
+            ),
+        )
+        @transition(
+            prop: .scale_y,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_smooth_response,
+                $AppTokens.motion.spring_smooth_damping,
+            ),
+        )
+    }
+    when tier == .Bouncy {
+        @transition(
+            prop: .x,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_bouncy_response,
+                $AppTokens.motion.spring_bouncy_damping,
+            ),
+        )
+        @transition(
+            prop: .y,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_bouncy_response,
+                $AppTokens.motion.spring_bouncy_damping,
+            ),
+        )
+        @transition(
+            prop: .scale_x,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_bouncy_response,
+                $AppTokens.motion.spring_bouncy_damping,
+            ),
+        )
+        @transition(
+            prop: .scale_y,
+            duration: $AppTokens.motion.slow,
+            curve: .spring(
+                $AppTokens.motion.spring_bouncy_response,
+                $AppTokens.motion.spring_bouncy_damping,
+            ),
+        )
+    }
+}
+
+/// Tactile press detent: instant engagement on pointer-down (0ms), crisp spring rebound on release.
+export skin TactilePressMotionSkin(subtle: Bool = true) {
+    when !.high_contrast && !.reduced_motion {
+        @transition(
+            prop: .scale_x,
+            duration: $AppTokens.motion.normal,
+            curve: .spring(
+                $AppTokens.motion.press_release_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+        )
+        @transition(
+            prop: .scale_y,
+            duration: $AppTokens.motion.normal,
+            curve: .spring(
+                $AppTokens.motion.press_release_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+        )
+        @transition(
+            prop: .y,
+            duration: $AppTokens.motion.normal,
+            curve: .spring(
+                $AppTokens.motion.press_release_response,
+                $AppTokens.motion.spring_snappy_damping,
+            ),
+        )
+        when .pressed && !.disabled {
+            transform: {
+                y: subtle ? 1px : 1.5px,
+                scale: subtle ? $AppTokens.motion.press_scale : 0.96,
+            }
+            @transition(prop: .scale_x, duration: motion_instant, curve: .linear)
+            @transition(prop: .scale_y, duration: motion_instant, curve: .linear)
+            @transition(prop: .y, duration: motion_instant, curve: .linear)
+        }
+    }
 }

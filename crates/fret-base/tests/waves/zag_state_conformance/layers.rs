@@ -665,6 +665,143 @@ fn tooltip_peer_close_veto_blocks_handoff_without_scheduling_a_retry() {
 }
 
 #[test]
+fn controlled_tooltip_handoff_commits_instant_close_only_on_accept_and_rolls_back_on_reject() {
+    use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty};
+    use std::sync::Arc;
+
+    let fade_out = Arc::new(Animation {
+        duration: 0.12,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+
+    // 1) Controlled reject: A stays open with NO leaked `data-instant="group"`, and a later
+    // normal close runs A's full exit animation instead of snapping instantaneously!
+    let mut rejected_scene = Scene::new(CONTROLLED_TOOLTIP_GROUP, &[("shown", false.into())]);
+    let first = rejected_scene.node("tip-a");
+    rejected_scene
+        .tree
+        .set_exit_animation(first, Some(fade_out.clone()));
+    motion(&mut rejected_scene, 0, "a");
+    rejected_scene.advance_to(20);
+    let open = hover_receipt(&mut rejected_scene, true);
+    accept_hover(&mut rejected_scene, open, true);
+    assert!(rejected_scene.tree.layer_open_generation(first).is_some());
+
+    // Hover B -> handoff proposes closing A -> while pending (unaccepted), A must NOT have data-instant!
+    motion(&mut rejected_scene, 30, "b");
+    assert_eq!(
+        rejected_scene.tree.state_attr(first, "data-instant"),
+        None,
+        "unaccepted controlled handoff close must not pre-stamp data-instant=group"
+    );
+    let close = hover_receipt(&mut rejected_scene, false);
+    assert!(rejected_scene.base.acknowledge_write(
+        &mut rejected_scene.tree,
+        &mut rejected_scene.store,
+        close,
+        WriteOutcome::Rejected(WriteRejection {
+            code: "busy".into(),
+            message: "Keep open".into(),
+        }),
+    ));
+    rejected_scene.flush();
+    assert_eq!(rejected_scene.tree.state_attr(first, "data-instant"), None);
+
+    // Later normal host close (shown = false) MUST play the 120ms exit animation (NOT instant 0ms!).
+    let shown = rejected_scene.store.path("shown");
+    assert!(rejected_scene.store.set(shown, false.into()));
+    rejected_scene.flush();
+    assert!(
+        rejected_scene
+            .tree
+            .pseudo_state(first)
+            .contains(PseudoState::EXITING)
+            && rejected_scene.tree.animation_running(first),
+        "later normal close after rejected handoff must run normal exit animation"
+    );
+    assert_eq!(rejected_scene.tree.state_attr(first, "data-instant"), None);
+
+    // 2) Controlled accept (delayed 1 frame): accepting the handoff close commits instant_close
+    // and snaps A's exit animation in 0ms!
+    let mut accepted_scene = Scene::new(CONTROLLED_TOOLTIP_GROUP, &[("shown", false.into())]);
+    let first_a = accepted_scene.node("tip-a");
+    let second_b = accepted_scene.node("tip-b");
+    accepted_scene
+        .tree
+        .set_exit_animation(first_a, Some(fade_out.clone()));
+    motion(&mut accepted_scene, 0, "a");
+    accepted_scene.advance_to(20);
+    let open_a = hover_receipt(&mut accepted_scene, true);
+    accept_hover(&mut accepted_scene, open_a, true);
+    motion(&mut accepted_scene, 30, "b");
+    assert_eq!(
+        accepted_scene.tree.state_attr(first_a, "data-instant"),
+        None
+    );
+    let close_a = hover_receipt(&mut accepted_scene, false);
+    accepted_scene.advance_to(50);
+    accept_hover(&mut accepted_scene, close_a, false);
+    assert!(
+        accepted_scene.tree.layer_open_generation(first_a).is_none()
+            && !accepted_scene.tree.animation_running(first_a),
+        "accepted controlled handoff must snap exit animation in 0ms"
+    );
+    accepted_scene.advance_to(70);
+    assert!(
+        accepted_scene
+            .tree
+            .layer_open_generation(second_b)
+            .is_some()
+    );
+
+    // 3) Delegated dismiss (`on dismiss`): keeping A open and later closing normally runs normal exit!
+    let delegated = r#"@fret(1)
+extern shown: Bool
+action got_dismiss() = "got_dismiss"
+export component Main() {
+    col {
+        tooltip(delay_ms: 20, close_delay: 100, warm_group: "help", open: shown) {
+            button(key: "a", w: 80px, h: 25px) as export part trigger
+            text("A", key: "tip-a", w: 30px, h: 18px) as export part content {
+                on dismiss => emit got_dismiss()
+            }
+        }
+        tooltip(delay_ms: 20, warm_group: "help") {
+            button(key: "b", w: 80px, h: 25px) as export part trigger
+            text("B", key: "tip-b", w: 30px, h: 18px) as export part content
+        }
+    }
+}"#;
+    let mut del_scene = Scene::new(delegated, &[("shown", true.into())]);
+    let del_a = del_scene.node("tip-a");
+    del_scene.tree.set_exit_animation(del_a, Some(fade_out));
+    motion(&mut del_scene, 0, "a");
+    del_scene.advance_to(30);
+    motion(&mut del_scene, 40, "b");
+    assert_eq!(del_scene.tree.state_attr(del_a, "data-instant"), None);
+    // Pointer returns to A (host ignored delegated close), clearing any pending delegated instant flag.
+    motion(&mut del_scene, 60, "a");
+    let shown_del = del_scene.store.path("shown");
+    assert!(del_scene.store.set(shown_del, false.into()));
+    del_scene.flush();
+    assert!(
+        del_scene
+            .tree
+            .pseudo_state(del_a)
+            .contains(PseudoState::EXITING)
+            && del_scene.tree.animation_running(del_a),
+        "normal close after ignored delegated handoff must run normal exit animation"
+    );
+}
+
+#[test]
 fn custom_trigger_relations_follow_the_focusable_slot_child_and_retire() {
     use fret_core::behaviors::PlacementTarget;
 

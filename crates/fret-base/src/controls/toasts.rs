@@ -362,11 +362,15 @@ impl SwipeTranslation {
 const SWIPE_SAMPLE_WINDOW: Duration = Duration::from_millis(100);
 const STACK_FADE_SECONDS: f32 = 0.12;
 
-fn toast_swipe_spring() -> DragSpring {
+fn toast_swipe_spring_config() -> DragSpringConfig {
     let mut config = DragSpringConfig::default();
     config.response = 0.32;
     config.velocity_smoothing = 1.0;
-    DragSpring::new(0.0, config)
+    config
+}
+
+fn toast_swipe_spring() -> DragSpring {
+    DragSpring::new(0.0, toast_swipe_spring_config())
 }
 
 fn swipe_axis(direction: SwipeDirection) -> MotionProperty {
@@ -385,11 +389,12 @@ struct SwipeSettle {
 
 impl SwipeSettle {
     fn from_release(release: SwipeRelease, target: f32) -> Self {
-        let mut spring = toast_swipe_spring();
-        let sample_seconds = 0.008;
-        spring.track(release.velocity() * sample_seconds, sample_seconds);
-        spring.track(release.offset(), 0.0);
-        spring.release(target);
+        let spring = DragSpring::from_motion(
+            release.offset(),
+            release.velocity(),
+            target,
+            toast_swipe_spring_config(),
+        );
         Self {
             owner: release.lease.owner(),
             direction: release.direction,
@@ -724,6 +729,7 @@ impl Deck {
         let held: SmallVec<[_; 3]> = self
             .retained
             .iter()
+            .filter(|slot| slot.deferred.is_some())
             .filter_map(|slot| {
                 self.grid_rows
                     .iter()
@@ -1165,7 +1171,7 @@ impl Deck {
                 if exit_hold {
                     tree.set_exit_transition(node, true);
                 }
-                let exit = tree.set_panel_presence(owner, PanelPresence::ExitPaint);
+                let exit = tree.begin_pop_layout_exit(owner);
                 if exit.is_some() || deferred.is_some() {
                     let translation = self
                         .swipe_translation
@@ -1226,6 +1232,7 @@ impl Deck {
         let mut held_depths: SmallVec<[_; 3]> = self
             .retained
             .iter()
+            .filter(|slot| slot.deferred.is_some())
             .filter_map(|slot| slot.stack_depth)
             .collect();
         held_depths.sort_unstable();
@@ -1429,7 +1436,10 @@ impl Deck {
             stack.front = None;
             return;
         };
-        let reserved = self.retained.iter().any(|slot| slot.bounds.is_some());
+        let reserved = self
+            .retained
+            .iter()
+            .any(|slot| slot.deferred.is_some() && slot.bounds.is_some());
         if !reserved || stack.front.is_none() {
             stack.front = Some(first);
         }
@@ -1465,7 +1475,11 @@ impl Deck {
         } else {
             front.y
         };
-        let mut held = self.retained.iter().peekable();
+        let mut held = self
+            .retained
+            .iter()
+            .filter(|slot| slot.deferred.is_some())
+            .peekable();
         let snap = tree.reduced_motion() || std::mem::take(&mut stack.snap);
         for slot in &self.slots {
             let Some(bounds) = tree

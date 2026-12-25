@@ -1159,3 +1159,994 @@ fn continuously_visible_sibling_cannot_take_a_deeper_arrivals_snapshot() {
     assert_rect(tree.paint_bounds(c).unwrap(), rect(10.0));
     assert_rect(tree.paint_bounds(b).unwrap(), rect(100.0));
 }
+
+#[test]
+fn poplayout_mid_flight_exit_freezes_live_flip_bounds_retires_track_and_paints_behind_siblings() {
+    use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty, SpringSpec};
+    use fret_core::paint::{PaintCache, extract_draw_list};
+    use fret_core::text::TextLayoutCache;
+    use fret_render::{Color, DrawCmd, DrawList};
+
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let col_style = NodeStyle::default().with(|s| {
+        s.display = Display::Flex;
+        s.flex_direction = fret_core::layout::FlexDirection::Column;
+        s.width = Length::Px(200.0);
+        s.gap = Length::Px(10.0);
+    });
+    let list = tree.spawn_child(root, NodeKind::Box, col_style).unwrap();
+    let colors = [
+        Color::from_srgb8(220, 40, 40, 255),
+        Color::from_srgb8(40, 180, 60, 255),
+        Color::from_srgb8(40, 100, 220, 255),
+    ];
+    let flip_spec = SpringSpec::from_visual_duration_bounce(0.20, 0.0).to_transition(0.20);
+    let fade_out = std::sync::Arc::new(Animation {
+        duration: 0.25,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+    let mut items = Vec::new();
+    let mut cards = Vec::new();
+    for color in colors {
+        let wrapper = tree
+            .spawn_child(
+                list,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(200.0);
+                    s.height = Length::Px(40.0);
+                }),
+            )
+            .unwrap();
+        let card = tree
+            .spawn_child(
+                wrapper,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(200.0);
+                    s.height = Length::Px(40.0);
+                    s.background = color;
+                }),
+            )
+            .unwrap();
+        tree.set_layout_transition(wrapper, Some(flip_spec));
+        tree.set_exit_animation(card, Some(fade_out.clone()));
+        items.push(wrapper);
+        cards.push(card);
+    }
+    tree.layout(pass());
+    assert_rect(
+        tree.bounds(items[0]).unwrap(),
+        Rect::new(0.0, 0.0, 200.0, 40.0),
+    );
+    assert_rect(
+        tree.bounds(items[1]).unwrap(),
+        Rect::new(0.0, 50.0, 200.0, 40.0),
+    );
+    assert_rect(
+        tree.bounds(items[2]).unwrap(),
+        Rect::new(0.0, 100.0, 200.0, 40.0),
+    );
+
+    // Pop item 0 -> item 1 and item 2 start FLIP on Frame 0!
+    assert!(tree.begin_pop_layout_branch_exit(items[0], &[cards[0]], false));
+    tree.layout(pass());
+    assert!(tree.is_exiting_snapshot(items[0]));
+    assert!(tree.flip_state(items[1]).is_some());
+    assert!(tree.flip_state(items[2]).is_some());
+
+    // Advance 32ms so item 1 is mid-flight between y=50 and y=0.
+    assert!(tree.tick_animations(0.032));
+    let live_item1 = tree.paint_bounds(items[1]).unwrap();
+    assert!(
+        live_item1.y > 5.0 && live_item1.y < 45.0,
+        "item 1 must be mid-flight, got {:?}",
+        live_item1
+    );
+
+    // Pop item 1 mid-flight -> must freeze at live_item1 (0px teleport!) and retire its FLIP!
+    assert!(tree.begin_pop_layout_branch_exit(items[1], &[cards[1]], false));
+    assert!(
+        tree.flip_state(items[1]).is_none(),
+        "exiting item FLIP must be retired"
+    );
+    let frozen_paint = tree.paint_bounds(items[1]).unwrap();
+    let frozen_visual = tree.visual_bounds(items[1]).unwrap();
+    assert!(
+        (frozen_paint.y - live_item1.y).abs() < 0.05
+            && (frozen_visual.y - live_item1.y).abs() < 0.05,
+        "mid-flight exit must freeze at live FLIP y={} instead of resting box (paint={}, visual={})",
+        live_item1.y,
+        frozen_paint.y,
+        frozen_visual.y
+    );
+
+    // Reorder children tail-last like fret-data reload does, then layout & verify paint order!
+    tree.reorder_children(list, &[items[2], items[0], items[1]])
+        .unwrap();
+    tree.layout(pass());
+    let mut text_cache = TextLayoutCache::new();
+    let mut paint_cache = PaintCache::default();
+    let mut draw_list = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut text_cache,
+        &mut paint_cache,
+        1.0,
+        &mut draw_list,
+    );
+    let fills: Vec<Color> = draw_list
+        .commands()
+        .iter()
+        .filter_map(|cmd| match *cmd {
+            DrawCmd::SdfQuad { fill, .. } => Some(fill),
+            _ => None,
+        })
+        .collect();
+    let pos_c = fills.iter().position(|&c| c == colors[2]).unwrap();
+    let pos_b = fills.iter().position(|&c| c == colors[1]).unwrap();
+    assert!(
+        pos_b < pos_c,
+        "exiting item 1 must paint behind surviving item 2 (fills={fills:?})"
+    );
+
+    // Warm one frame, then prove 0 B steady-state allocations during active FLIP + exit ticks!
+    let _ = tree.tick_animations(0.016);
+    tree.layout(pass());
+    let stats = measure(|| {
+        for _ in 0..4 {
+            let _ = tree.tick_animations(0.016);
+            tree.layout(pass());
+        }
+    });
+    assert_eq!(
+        stats.count_total, 0,
+        "active popLayout + FLIP ticks allocated: {stats:?}"
+    );
+
+    // Settle completely -> WakeDemand::Parked!
+    for _ in 0..60 {
+        let _ = tree.tick_animations(0.016);
+    }
+    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+}
+
+#[test]
+fn bottom_anchored_parent_shrink_suppresses_false_flip_and_flips_on_bottom_dismiss() {
+    use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty, SpringSpec};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.display = Display::Flex;
+            s.flex_direction = fret_core::layout::FlexDirection::Column;
+            s.justify_content = fret_core::layout::JustifyContent::END;
+            s.width = Length::Px(320.0);
+            s.height = Length::Px(400.0);
+        }),
+    );
+    let queue = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.display = Display::Flex;
+                s.flex_direction = fret_core::layout::FlexDirection::Column;
+                s.width = Length::Px(300.0);
+                s.gap = Length::Px(10.0);
+            }),
+        )
+        .unwrap();
+    let flip_spec = SpringSpec::from_visual_duration_bounce(0.22, 0.0).to_transition(0.22);
+    let fade_out = std::sync::Arc::new(Animation {
+        duration: 0.2,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+    let mut items = Vec::new();
+    let mut cards = Vec::new();
+    for _ in 0..3 {
+        let w = tree
+            .spawn_child(
+                queue,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(300.0);
+                    s.height = Length::Px(50.0);
+                }),
+            )
+            .unwrap();
+        let c = tree
+            .spawn_child(
+                w,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(300.0);
+                    s.height = Length::Px(50.0);
+                }),
+            )
+            .unwrap();
+        tree.set_layout_transition(w, Some(flip_spec));
+        tree.set_exit_animation(c, Some(fade_out.clone()));
+        items.push(w);
+        cards.push(c);
+    }
+    let vp = || LayoutPass::new(ViewportMetrics::new([320.0, 400.0]));
+    tree.layout(vp());
+    let t1_surface_before = tree.bounds(items[1]).unwrap();
+    let t2_surface_before = tree.bounds(items[2]).unwrap();
+    assert!((t1_surface_before.y - 290.0).abs() < 0.01);
+    assert!((t2_surface_before.y - 350.0).abs() < 0.01);
+
+    // Dismiss TOP item 0 -> parent shrinks downward by +60px, so T1 and T2 stay at the
+    // exact same screen coordinates -> ZERO false reverse FLIP!
+    assert!(tree.begin_pop_layout_branch_exit(items[0], &[cards[0]], false));
+    tree.layout(vp());
+    assert_eq!(tree.bounds(items[1]).unwrap(), t1_surface_before);
+    assert_eq!(tree.bounds(items[2]).unwrap(), t2_surface_before);
+    assert!(
+        tree.flip_state(items[1]).is_none(),
+        "top dismiss in bottom-anchored column must not trigger false reverse FLIP on T1"
+    );
+    assert!(
+        tree.flip_state(items[2]).is_none(),
+        "top dismiss in bottom-anchored column must not trigger false reverse FLIP on T2"
+    );
+
+    // Dismiss BOTTOM item 2 -> parent shrinks downward by +60px, T1's screen y moves DOWN
+    // from 290 -> 350 -> T1 MUST start a downward FLIP from 290 to 350 on Frame 0!
+    assert!(tree.begin_pop_layout_branch_exit(items[2], &[cards[2]], false));
+    tree.layout(vp());
+    assert!((tree.bounds(items[1]).unwrap().y - 350.0).abs() < 0.01);
+    assert!(
+        tree.flip_state(items[1]).is_some(),
+        "bottom dismiss in bottom-anchored column must FLIP surviving T1 downward on Frame 0"
+    );
+    let painted_t1 = tree.paint_bounds(items[1]).unwrap();
+    assert!(
+        (painted_t1.y - 290.0).abs() < 0.05,
+        "T1 FLIP must start at its pre-dismiss screen y=290, got {}",
+        painted_t1.y
+    );
+}
+
+#[test]
+fn monotone_timed_flip_retarget_never_overshoots_target() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let node = box_at(&mut tree, root, Rect::new(0.0, 20.0, 40.0, 40.0));
+    let ease_out = TransitionSpec {
+        duration: 0.25,
+        curve: Curve::CubicBezier(0.0, 0.0, 0.58, 1.0),
+    };
+    tree.set_layout_transition(node, Some(ease_out));
+    tree.layout(pass());
+
+    // Start fast move 0 -> 200, tick 40ms (high positive velocity), then retarget same direction
+    // to a nearby target just ahead (current + 8px).
+    place(&mut tree, node, Rect::new(200.0, 20.0, 40.0, 40.0));
+    tree.layout(pass());
+    assert!(tree.tick_animations(0.04));
+    let mid_x = tree.paint_bounds(node).unwrap().x;
+    let close_target = mid_x + 8.0;
+    place(&mut tree, node, Rect::new(close_target, 20.0, 40.0, 40.0));
+    tree.layout(pass());
+
+    for _ in 0..80 {
+        let _ = tree.tick_animations(0.004);
+        let x = tree.paint_bounds(node).unwrap().x;
+        assert!(
+            x <= close_target + 0.05,
+            "monotone ease_out retarget overshot target {close_target}: x={x}"
+        );
+    }
+    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+}
+
+#[test]
+fn flip_pre_pass_stays_zero_alloc_with_140_flip_nodes_and_active_reveal() {
+    use fret_core::{
+        UiValue,
+        behaviors::{Layer, LayerKind, OpenPresentation, Placement},
+        layout::Overflow,
+    };
+
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    // Place the 0-child reveal leaf as a positioned overlay on the SAME surface so
+    // Taffy runs its zero-alloc leaf solver while Fret executes `publish_layout` and
+    // `flip_pre_pass` against all 140 registered `@flip` specs on `root`.
+    let reveal = box_at(&mut tree, root, Rect::new(0.0, 0.0, 300.0, 100.0));
+    let mut layer = Layer::new(reveal, LayerKind::Popover);
+    layer.anchor = Some(root);
+    layer.placement = Some(Placement::default());
+    tree.open_presentation(OpenPresentation::surface(root, layer))
+        .unwrap();
+
+    let mut flip_nodes = Vec::with_capacity(140);
+    for i in 0..140 {
+        let host = box_at(
+            &mut tree,
+            root,
+            Rect::new(0.0, 120.0 + (i as f32) * 14.0, 320.0, 12.0),
+        );
+        tree.node_mut(host)
+            .unwrap()
+            .edit_style(|style| {
+                style.overflow_x = Overflow::Clip;
+                style.overflow_y = Overflow::Clip;
+            })
+            .unwrap();
+        let item = box_at(&mut tree, host, Rect::new(0.0, 0.0, 300.0, 10.0));
+        tree.set_layout_transition(item, Some(PILL_SPRING));
+        flip_nodes.push(item);
+    }
+    let vp = || LayoutPass::new(ViewportMetrics::new([400.0, 2200.0]));
+    tree.layout(vp());
+
+    // 1) Warm two frames where all 140 @flip nodes + reveal change layout,
+    // then prove 0 B allocations when reveal animates continuously on a surface with
+    // 140 registered @flip nodes (verifying flip_pre_pass does not shrink below 140
+    // or reallocate on steady-state frames)!
+    for step in 0..2 {
+        let factor = 0.25 + f64::from(step) * 0.1;
+        assert!(
+            tree.node_mut(reveal)
+                .unwrap()
+                .apply_property("reveal-height", &UiValue::F64(factor))
+        );
+        for &item in &flip_nodes {
+            place(
+                &mut tree,
+                item,
+                Rect::new((step as f32) * 2.0, 0.0, 300.0, 10.0),
+            );
+        }
+        tree.layout(vp());
+        let _ = tree.tick_animations(0.016);
+    }
+
+    let stationary_stats = measure(|| {
+        for step in 0..10 {
+            let factor = 0.4 + f64::from(step) * 0.05;
+            assert!(
+                tree.node_mut(reveal)
+                    .unwrap()
+                    .apply_property("reveal-height", &UiValue::F64(factor))
+            );
+            tree.layout(vp());
+            let _ = tree.tick_animations(0.016);
+        }
+    });
+    assert_eq!(
+        stationary_stats.count_total, 0,
+        "continuous reveal with 140 stationary @flip nodes must allocate 0 B: {stationary_stats:?}"
+    );
+
+    // 2) Trigger all 140 @flip nodes simultaneously on a single pass and verify the
+    // warmed flip_pre_pass capacity handles >= 140 tracks cleanly without shrinking away.
+    for &item in &flip_nodes {
+        place(&mut tree, item, Rect::new(8.0, 0.0, 300.0, 10.0));
+    }
+    tree.layout(vp());
+    let _ = tree.tick_animations(0.016);
+    let active_after_bulk = measure(|| {
+        for _ in 0..6 {
+            let _ = tree.tick_animations(0.016);
+        }
+    });
+    assert_eq!(
+        active_after_bulk.count_total, 0,
+        "ticking 140 active @flip tracks must allocate 0 B: {active_after_bulk:?}"
+    );
+}
+
+#[test]
+fn pop_layout_anchor_compensates_after_scroll_anchor_restore_and_respects_surface_scope() {
+    use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty};
+    use std::sync::Arc;
+
+    let fade = Arc::new(Animation {
+        duration: 0.25,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+
+    let mut tree = UiTree::new();
+    // Surface A: scrollable list with non-zero scroll offset + scroll anchoring.
+    let surface_a = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(200.0);
+            s.height = Length::Px(100.0);
+            s.overflow_y = Overflow::Scroll;
+            s.display = Display::Flex;
+            s.flex_direction = fret_core::layout::FlexDirection::Column;
+        }),
+    );
+    let mut rows = Vec::new();
+    for _ in 0..6 {
+        let row = tree
+            .spawn_child(
+                surface_a,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(200.0);
+                    s.height = Length::Px(50.0);
+                    s.flex_shrink = 0.0;
+                }),
+            )
+            .unwrap();
+        tree.set_exit_animation(row, Some(fade.clone()));
+        rows.push(row);
+    }
+    // Surface B: independent surface in the same UiTree.
+    let surface_b = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(100.0);
+            s.height = Length::Px(100.0);
+        }),
+    );
+    let vp_a = || {
+        LayoutPass::new(ViewportMetrics::new([200.0, 100.0]))
+            .for_surface(UiSurface::Offscreen {
+                width: 200.0,
+                height: 100.0,
+                scale_factor: 1.0,
+            })
+            .for_root(surface_a, RootSizing::Surface)
+    };
+    let vp_b = || {
+        LayoutPass::new(ViewportMetrics::new([100.0, 100.0]))
+            .for_surface(UiSurface::Offscreen {
+                width: 100.0,
+                height: 100.0,
+                scale_factor: 1.0,
+            })
+            .for_root(surface_b, RootSizing::Surface)
+    };
+    tree.layout(vp_a());
+    tree.layout(vp_b());
+
+    // Scroll Surface A down by 100px so rows[2] (y=100..150) is at screen y=0..50
+    // and rows[3] (y=150..200) is at screen y=50..100.
+    let _ = tree.set_scroll_offset(surface_a, [0.0, 100.0]);
+    let pre_exit_screen_y = tree.paint_bounds(rows[3]).unwrap().y;
+    assert!(
+        (pre_exit_screen_y - 50.0).abs() < 0.1,
+        "got {pre_exit_screen_y}"
+    );
+
+    // Detach visible rows[3] into popLayout exit AND remove above-viewport rows[0]
+    // so restore_scroll_anchors will adjust scroll offset from 100 -> 50 AFTER publish_layout!
+    assert!(tree.begin_pop_layout_branch_exit(rows[3], &[rows[3]], false));
+    assert!(tree.remove_subtree(rows[0]));
+
+    // Lay out Surface B FIRST — it MUST NOT consume Surface A's PopLayoutAnchor!
+    tree.layout(vp_b());
+
+    // Now lay out Surface A — restore_scroll_anchors shifts scroll 100 -> 50,
+    // and Surface A's final compensation must pin rows[3] at its exact pre-exit screen y=50!
+    tree.layout(vp_a());
+    let post_scroll = tree.scroll_offset(surface_a);
+    assert!(
+        (post_scroll[1] - 50.0).abs() < 0.5,
+        "expected scroll anchor restore to shift scroll from 100 -> 50, got {post_scroll:?}"
+    );
+    let post_exit_screen_y = tree.paint_bounds(rows[3]).unwrap().y;
+    assert!(
+        (post_exit_screen_y - pre_exit_screen_y).abs() < 0.2,
+        "exiting popLayout snapshot jumped across scroll-anchor restore / dual-surface layout: pre={pre_exit_screen_y}, post={post_exit_screen_y}"
+    );
+}
+
+#[test]
+fn exit_snapshot_freezes_active_ancestor_scale_and_descendant_flips_and_thaws_cleanly() {
+    use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty};
+    use std::sync::Arc;
+
+    let fade = Arc::new(Animation {
+        duration: 0.3,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+
+    // 1) Active ancestor FLIP (translate): parent moves 0 -> 100, currently at x=40;
+    // child at local x=10 (live screen x=50) exits -> stays pinned at x=50 throughout!
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let parent = box_at(&mut tree, root, Rect::new(0.0, 0.0, 120.0, 60.0));
+    let child = box_at(&mut tree, parent, Rect::new(10.0, 10.0, 40.0, 30.0));
+    let inner = box_at(&mut tree, child, Rect::new(0.0, 0.0, 20.0, 15.0));
+    tree.set_layout_transition(parent, Some(LINEAR));
+    tree.set_layout_transition(inner, Some(LINEAR));
+    tree.set_exit_animation(child, Some(fade.clone()));
+    tree.layout(pass());
+
+    // Start parent FLIP 0 -> 100 AND inner descendant FLIP 0 -> 20 simultaneously.
+    place(&mut tree, parent, Rect::new(100.0, 0.0, 120.0, 60.0));
+    place(&mut tree, inner, Rect::new(20.0, 0.0, 20.0, 15.0));
+    tree.layout(pass());
+    assert!(tree.tick_animations(0.4));
+    let live_child = tree.paint_bounds(child).unwrap();
+    let live_inner = tree.paint_bounds(inner).unwrap();
+    assert!((live_child.x - 50.0).abs() < 0.2, "got {live_child:?}");
+    assert!((live_inner.x - 58.0).abs() < 0.2, "got {live_inner:?}");
+
+    // Exit child mid-flight -> Frame 0 must hold BOTH child (50) AND inner (58) with 0px jump!
+    assert!(tree.start_exit(child));
+    assert!(
+        tree.flip_state(inner).is_none(),
+        "inner FLIP retired on exit"
+    );
+    let exit_child_0 = tree.paint_bounds(child).unwrap();
+    let exit_inner_0 = tree.paint_bounds(inner).unwrap();
+    assert!(
+        (exit_child_0.x - live_child.x).abs() < 0.1,
+        "child jumped: {live_child:?} -> {exit_child_0:?}"
+    );
+    assert!(
+        (exit_inner_0.x - live_inner.x).abs() < 0.1,
+        "inner jumped: {live_inner:?} -> {exit_inner_0:?}"
+    );
+
+    // Advance parent FLIP to x=80 and then all the way to settled x=100 -> child & inner stay pinned!
+    assert!(tree.tick_animations(0.2));
+    let exit_child_mid = tree.paint_bounds(child).unwrap();
+    let exit_inner_mid = tree.paint_bounds(inner).unwrap();
+    assert!((exit_child_mid.x - live_child.x).abs() < 0.1);
+    assert!((exit_inner_mid.x - live_inner.x).abs() < 0.1);
+
+    // Mid-exit thaw clears frozen flips & ancestor compensation cleanly.
+    tree.cancel_exit(child);
+    tree.layout(pass());
+    assert!(!tree.is_exiting_snapshot(child));
+    for _ in 0..40 {
+        let _ = tree.tick_animations(0.05);
+    }
+    assert!((tree.paint_bounds(child).unwrap().x - 110.0).abs() < 0.1);
+    assert!((tree.paint_bounds(inner).unwrap().x - 130.0).abs() < 0.1);
+
+    // 2) FlipMode::Scale on exiting root preserves scaled child bounds on Frame 0!
+    let mut scale_tree = UiTree::new();
+    let sroot = surface(&mut scale_tree);
+    let card = box_at(&mut scale_tree, sroot, Rect::new(0.0, 0.0, 100.0, 50.0));
+    let badge = box_at(&mut scale_tree, card, Rect::new(10.0, 10.0, 40.0, 20.0));
+    scale_tree.set_layout_transition_with_mode(card, Some(LINEAR), FlipMode::Scale);
+    scale_tree.set_exit_animation(card, Some(fade));
+    scale_tree.layout(pass());
+
+    place(&mut scale_tree, card, Rect::new(0.0, 0.0, 200.0, 100.0));
+    scale_tree.layout(pass());
+    assert!(scale_tree.tick_animations(0.5)); // live scale = 0.75 (width 150 / 200)
+    let live_card = scale_tree.paint_bounds(card).unwrap();
+    let live_badge = scale_tree.paint_bounds(badge).unwrap();
+    assert!((live_card.width - 150.0).abs() < 0.2, "got {live_card:?}");
+    assert!((live_badge.width - 30.0).abs() < 0.2, "got {live_badge:?}");
+
+    assert!(scale_tree.start_exit(card));
+    let exit_card = scale_tree.paint_bounds(card).unwrap();
+    let exit_badge = scale_tree.paint_bounds(badge).unwrap();
+    assert!((exit_card.width - live_card.width).abs() < 0.1);
+    assert!((exit_badge.width - live_badge.width).abs() < 0.1);
+}
+
+#[test]
+fn stationary_flip_ancestor_does_not_suppress_moving_intermediate_container_flip() {
+    use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty, SpringSpec};
+    use std::sync::Arc;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.display = Display::Flex;
+            s.flex_direction = fret_core::layout::FlexDirection::Column;
+            s.justify_content = fret_core::layout::JustifyContent::END;
+            s.width = Length::Px(320.0);
+            s.height = Length::Px(400.0);
+        }),
+    );
+    // Stationary outer ancestor WITH @flip spec!
+    let outer_flip_card = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.display = Display::Flex;
+                s.flex_direction = fret_core::layout::FlexDirection::Column;
+                s.justify_content = fret_core::layout::JustifyContent::END;
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(300.0);
+            }),
+        )
+        .unwrap();
+    let flip_spec = SpringSpec::from_visual_duration_bounce(0.22, 0.0).to_transition(0.22);
+    tree.set_layout_transition(outer_flip_card, Some(flip_spec));
+
+    // Non-FLIP intermediate bottom-aligned queue inside the stationary @flip ancestor.
+    let queue = tree
+        .spawn_child(
+            outer_flip_card,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.display = Display::Flex;
+                s.flex_direction = fret_core::layout::FlexDirection::Column;
+                s.width = Length::Px(300.0);
+                s.gap = Length::Px(10.0);
+            }),
+        )
+        .unwrap();
+    let fade = Arc::new(Animation {
+        duration: 0.2,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+    let mut items = Vec::new();
+    for _ in 0..2 {
+        let item = tree
+            .spawn_child(
+                queue,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(300.0);
+                    s.height = Length::Px(50.0);
+                }),
+            )
+            .unwrap();
+        tree.set_layout_transition(item, Some(flip_spec));
+        tree.set_exit_animation(item, Some(fade.clone()));
+        items.push(item);
+    }
+    let vp = || LayoutPass::new(ViewportMetrics::new([320.0, 400.0]));
+    tree.layout(vp());
+    let top_before = tree.bounds(items[0]).unwrap();
+    assert!(tree.flip_state(outer_flip_card).is_none());
+
+    // Pop bottom item[1]: queue shrinks & shifts down +60px while outer_flip_card stays stationary.
+    // Surviving item[0] MUST start a downward FLIP from top_before.y on Frame 0!
+    assert!(tree.begin_pop_layout_branch_exit(items[1], &[items[1]], false));
+    tree.layout(vp());
+    assert!(tree.flip_state(outer_flip_card).is_none());
+    assert!(
+        tree.flip_state(items[0]).is_some(),
+        "stationary @flip ancestor must NOT suppress intermediate container FLIP on surviving child"
+    );
+    let painted_0 = tree.paint_bounds(items[0]).unwrap();
+    assert!((painted_0.y - top_before.y).abs() < 0.1);
+}
+
+#[test]
+fn layer_entrance_slide_is_paint_only_continuous_on_reversal_and_ignores_ordinary_or_loop_tracks() {
+    use fret_core::{
+        ChangeSource, SeatId,
+        behaviors::{
+            Animation, AnimationFill, AnimationIterations, KeyframeTrack, Layer, LayerKind,
+            MotionProperty, OpenPresentation, Placement, PlacementAlign, PlacementSide,
+        },
+    };
+    use std::sync::Arc;
+
+    let enter_anim = Animation {
+        duration: 0.2,
+        fill: AnimationFill::Both,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 0.0.into()), (1.0, 1.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    };
+    let exit_anim = Arc::new(Animation {
+        duration: 0.2,
+        fill: AnimationFill::Both,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+
+    // 1) Paint-only check across all 4 PlacementSides: Paint shifts by 4px while Border & Hit stay unshifted!
+    let expected_deltas = [
+        (PlacementSide::Above, [0.0_f32, 4.0]),
+        (PlacementSide::Below, [0.0, -4.0]),
+        (PlacementSide::Left, [4.0, 0.0]),
+        (PlacementSide::Right, [-4.0, 0.0]),
+    ];
+    for (side, [dx, dy]) in expected_deltas {
+        let mut tree = UiTree::new();
+        let root = surface(&mut tree);
+        let anchor = box_at(&mut tree, root, Rect::new(160.0, 120.0, 60.0, 40.0));
+        let panel = box_at(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
+        let mut layer = Layer::new(panel, LayerKind::Popover);
+        layer.anchor = Some(anchor);
+        layer.placement = Some(Placement {
+            side,
+            align: PlacementAlign::Center,
+            ..Placement::default()
+        });
+        layer.entrance_slide_px = 4.0;
+        tree.defer_animation_track(
+            panel,
+            Some("enter"),
+            enter_anim.clone(),
+            ChangeSource::Programmatic,
+            SeatId::PRIMARY,
+        );
+        tree.set_exit_animation(panel, Some(exit_anim.clone()));
+        assert!(
+            tree.open_presentation(OpenPresentation::surface(root, layer))
+                .is_ok()
+        );
+        tree.layout(pass());
+        tree.start_deferred_animation(panel);
+
+        let visual = tree.visual_bounds(panel).unwrap();
+        let paint = tree.paint_bounds(panel).unwrap();
+        assert!(
+            ((paint.x - visual.x) - dx).abs() < 0.05 && ((paint.y - visual.y) - dy).abs() < 0.05,
+            "side={side:?}: expected paint-vs-visual delta=({dx},{dy}), got ({},{})",
+            paint.x - visual.x,
+            paint.y - visual.y
+        );
+        // Probe 1px inside the unshifted visual edge opposite the slide direction:
+        // hit test MUST hit the unshifted resting visual box (no slide leak into hit-testing!).
+        let probe = [
+            if dx < 0.0 {
+                visual.x + visual.width - 1.0
+            } else {
+                visual.x + 1.0
+            },
+            if dy < 0.0 {
+                visual.y + visual.height - 1.0
+            } else {
+                visual.y + 1.0
+            },
+        ];
+        assert_eq!(tree.hit_test(root, probe), Some(panel));
+    }
+
+    // 2) Continuous offset on close mid-entrance AND reopen mid-exit (0-dt continuity) +
+    // Ordinary, Restart, and Infinite animations must NEVER drive entrance slide!
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let anchor = box_at(&mut tree, root, Rect::new(160.0, 60.0, 60.0, 30.0));
+    let panel = box_at(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
+    let mut layer = Layer::new(panel, LayerKind::Popover);
+    layer.anchor = Some(anchor);
+    layer.placement = Some(Placement {
+        side: PlacementSide::Below,
+        align: PlacementAlign::Center,
+        ..Placement::default()
+    });
+    layer.entrance_slide_px = 4.0;
+    tree.defer_animation_track(
+        panel,
+        Some("enter"),
+        enter_anim.clone(),
+        ChangeSource::Programmatic,
+        SeatId::PRIMARY,
+    );
+    tree.set_exit_animation(panel, Some(exit_anim));
+    let opening = tree
+        .open_presentation(OpenPresentation::surface(root, layer))
+        .unwrap();
+    tree.layout(pass());
+    tree.start_deferred_animation(panel);
+
+    let rest_y = tree.visual_bounds(panel).unwrap().y;
+    assert!(tree.tick_animations(0.1)); // 50% into entrance -> offset = -2.0px
+    let before_close_y = tree.paint_bounds(panel).unwrap().y;
+    assert!(((before_close_y - rest_y) - (-2.0)).abs() < 0.1);
+
+    // Rapid close mid-entrance -> zero-dt continuity!
+    assert!(tree.retire_presentation(opening));
+    let after_close_y = tree.paint_bounds(panel).unwrap().y;
+    assert!(
+        (after_close_y - before_close_y).abs() < 0.05,
+        "close mid-entrance jumped slide offset: before={before_close_y}, after={after_close_y}"
+    );
+
+    // Advance 50% into exit, then rapid reopen (cancel_exit -> reverse_exit) -> zero-dt continuity!
+    assert!(tree.tick_animations(0.1));
+    let before_reopen_y = tree.paint_bounds(panel).unwrap().y;
+    tree.cancel_exit(panel);
+    tree.layout(pass());
+    let after_reopen_y = tree.paint_bounds(panel).unwrap().y;
+    assert!(
+        (after_reopen_y - before_reopen_y).abs() < 0.05,
+        "reopen mid-exit jumped slide offset: before={before_reopen_y}, after={after_reopen_y}"
+    );
+    // Re-settle entrance cleanly to rest_y.
+    tree.start_deferred_animation(panel);
+    let after_start_reopen_y = tree.paint_bounds(panel).unwrap().y;
+    assert!(
+        (after_start_reopen_y - before_reopen_y).abs() < 0.05,
+        "start_deferred_animation after reopen jumped slide offset: before={before_reopen_y}, after={after_start_reopen_y}"
+    );
+    for _ in 0..30 {
+        let _ = tree.tick_animations(0.02);
+    }
+    assert!((tree.paint_bounds(panel).unwrap().y - rest_y).abs() < 1e-4);
+
+    // Post-entrance Restart & Infinite emphasis animations must NOT move paint_bounds!
+    let loop_anim = Animation {
+        duration: 0.2,
+        iterations: AnimationIterations::Infinite,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 0.5.into()), (1.0, 1.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    };
+    tree.restart_animation_track(
+        panel,
+        Some("pulse"),
+        enter_anim,
+        ChangeSource::Programmatic,
+        SeatId::PRIMARY,
+        false,
+    );
+    tree.set_animation_track_for_seat(
+        panel,
+        Some("loop"),
+        Some(loop_anim),
+        ChangeSource::Programmatic,
+        SeatId::PRIMARY,
+    );
+    for _ in 0..5 {
+        let _ = tree.tick_animations(0.03);
+        let y = tree.paint_bounds(panel).unwrap().y;
+        assert!(
+            (y - rest_y).abs() < 1e-4,
+            "Restart/Infinite animation must not drive layer entrance slide: rest={rest_y}, y={y}"
+        );
+    }
+}
+
+#[test]
+fn park_layer_cancels_started_timeline_preserving_origin_and_replays_cleanly() {
+    use fret_core::{
+        ChangeSource, SeatId,
+        behaviors::{Animation, KeyframeTrack, Layer, LayerKind, MotionProperty, OpenPresentation},
+    };
+
+    const START: ActionId = ActionId(91);
+    const CANCEL: ActionId = ActionId(92);
+    const END: ActionId = ActionId(93);
+
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let panel = box_at(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
+    tree.set_event_actions(
+        panel,
+        &[
+            (EventKind::AnimationStart, START),
+            (EventKind::AnimationCancel, CANCEL),
+            (EventKind::AnimationEnd, END),
+        ],
+    );
+
+    let seat = SeatId(7);
+    let anim = Animation {
+        duration: 0.2,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 0.0.into()), (1.0, 1.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    };
+
+    let trigger_info = |tree: &mut UiTree| -> Vec<(ActionId, ChangeSource, SeatId)> {
+        tree.drain_actions()
+            .filter_map(|action| match action {
+                UiAction::Trigger {
+                    action,
+                    source_kind,
+                    seat,
+                    ..
+                } => Some((action, source_kind, seat)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Start a finite animation before first park -> emits AnimationStart with Mouse/seat(7).
+    tree.set_animation_track_for_seat(panel, Some("enter"), Some(anim), ChangeSource::Mouse, seat);
+    assert_eq!(
+        trigger_info(&mut tree),
+        vec![(START, ChangeSource::Mouse, seat)]
+    );
+
+    // First park cancels the already-started timeline via Timeline::cancel and preserves origin!
+    assert!(tree.park_layer(panel).is_ok());
+    assert_eq!(
+        trigger_info(&mut tree),
+        vec![(CANCEL, ChangeSource::Mouse, seat)]
+    );
+
+    // First open + settled placement starts cleanly once with the preserved Mouse/seat(7) origin!
+    assert!(
+        tree.open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(panel, LayerKind::Popover),
+        ))
+        .is_ok()
+    );
+    tree.layout(pass());
+    tree.start_deferred_animation(panel);
+    assert_eq!(
+        trigger_info(&mut tree),
+        vec![(START, ChangeSource::Mouse, seat)]
+    );
+
+    // Finish first open -> AnimationEnd.
+    let _ = tree.tick_animations(0.25);
+    assert_eq!(
+        trigger_info(&mut tree),
+        vec![(END, ChangeSource::Mouse, seat)]
+    );
+
+    // Close + repeat open -> replays cleanly once!
+    assert!(tree.close_layer(panel));
+    let _ = trigger_info(&mut tree);
+    assert!(
+        tree.open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(panel, LayerKind::Popover),
+        ))
+        .is_ok()
+    );
+    tree.layout(pass());
+    tree.start_deferred_animation(panel);
+    let repeat = trigger_info(&mut tree);
+    assert_eq!(repeat.len(), 1);
+    assert_eq!(repeat[0].0, START);
+}

@@ -100,7 +100,10 @@ export component Accordion<T>(
                                 @transition(
                                     prop: .rotate,
                                     duration: $AppTokens.motion.disclosure,
-                                    curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
+                                    curve: .spring(
+                                        $AppTokens.motion.spring_disclosure_response,
+                                        $AppTokens.motion.spring_disclosure_damping,
+                                    ),
                                 ) {
                                 when .open { rotate: 180deg }
                                 when .disabled { color: $AppTokens.text.disabled }
@@ -170,7 +173,10 @@ export component Collapsible(
                     @transition(
                         prop: .rotate,
                         duration: $AppTokens.motion.disclosure,
-                        curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
+                        curve: .spring(
+                            $AppTokens.motion.spring_disclosure_response,
+                            $AppTokens.motion.spring_disclosure_damping,
+                        ),
                     ) {
                     when .open { rotate: 180deg }
                     when .disabled { color: $AppTokens.text.disabled }
@@ -288,7 +294,10 @@ export component AccordionTrigger(
                     @transition(
                         prop: .rotate,
                         duration: $AppTokens.motion.disclosure,
-                        curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
+                        curve: .spring(
+                            $AppTokens.motion.spring_disclosure_response,
+                            $AppTokens.motion.spring_disclosure_damping,
+                        ),
                     ) {
                     when .open { rotate: 180deg }
                     when .disabled { color: $AppTokens.text.disabled }
@@ -381,7 +390,10 @@ export component CollapsibleTrigger(
                 @transition(
                     prop: .rotate,
                     duration: $AppTokens.motion.disclosure,
-                    curve: .cubic_bezier(0.4, 0.0, 0.2, 1.0),
+                    curve: .spring(
+                        $AppTokens.motion.spring_disclosure_response,
+                        $AppTokens.motion.spring_disclosure_damping,
+                    ),
                 ) {
                 when .open { rotate: 180deg }
                 when .disabled { color: $AppTokens.text.disabled }

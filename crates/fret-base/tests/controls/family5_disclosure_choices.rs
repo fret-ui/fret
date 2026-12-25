@@ -1332,20 +1332,178 @@ export component Main() {
     assert!((height(&ui) - 100.0).abs() < 0.01);
     ui.tick(50);
     ui.layout();
-    assert!((height(&ui) - 12.5).abs() < 1.0);
     let closing_height = height(&ui);
+    assert!(
+        closing_height > 0.0 && closing_height < 100.0,
+        "expected mid-close spring height in (0, 100), got {closing_height}"
+    );
     ui.set("open", true.into());
     assert_eq!(height(&ui), closing_height);
     ui.set("extra", true.into());
-    ui.tick(25);
+    ui.tick(80);
     ui.layout();
-    assert!(height(&ui) > 150.0 && height(&ui) < 180.0);
-    ui.tick(24);
-    ui.layout();
-    assert!((height(&ui) - 180.0).abs() < 1.0);
-    ui.tick(1);
-    ui.layout();
+    let mid_reopen = height(&ui);
+    assert!(
+        mid_reopen > closing_height && mid_reopen < 180.0,
+        "expected mid-reopen height in ({closing_height}, 180), got {mid_reopen}"
+    );
+    for _ in 0..20 {
+        ui.tick(16);
+        ui.layout();
+    }
     assert_eq!(height(&ui), 180.0);
+}
+
+#[test]
+fn disclosure_pixel_spring_keeps_velocity_continuous_across_growth_shrink_and_interrupts() {
+    let mut ui = Ui::new(
+        r#"
+@fret(1)
+extern open: Bool
+extern tall: Bool
+extern tiny: Bool
+export component Main() {
+    collapsible(open: open, reveal_duration: 160) {
+        row(w: 120px, h: 24px) as export part trigger
+        col &panel(key: "panel", w: 120px) as export part content {
+            row(h: 40px)
+            if !tiny {
+                row(h: 60px)
+            }
+            if tall {
+                row(h: 80px)
+            }
+        }
+    }
+}
+"#,
+    );
+    let panel = ui.node("panel");
+    let height = |ui: &Ui| ui.tree.bounds(panel).unwrap().height;
+
+    // Start settled open at 100px (`tall=false, tiny=false`).
+    ui.set("open", true.into());
+    ui.set("tall", false.into());
+    ui.set("tiny", false.into());
+    for _ in 0..30 {
+        ui.tick(16);
+        ui.layout();
+    }
+    assert!((height(&ui) - 100.0).abs() < 0.01);
+
+    // 1) Close to ~50px, then simultaneously reopen AND grow natural height 100 -> 180.
+    // Finite-difference visible pixel velocity must stay C^1-smooth with ZERO kink across 50px!
+    ui.set("open", false.into());
+    for _ in 0..18 {
+        ui.tick(4);
+        ui.layout();
+        if height(&ui) <= 55.0 {
+            break;
+        }
+    }
+    let anchor_h = height(&ui);
+    assert!(anchor_h > 30.0 && anchor_h < 70.0, "got {anchor_h}");
+    ui.tick(2);
+    ui.layout();
+    let h_before = height(&ui);
+    let vel_before = (h_before - anchor_h) / 0.002;
+    assert!(
+        vel_before < -50.0,
+        "expected closing speed, got {vel_before}"
+    );
+
+    ui.set("open", true.into());
+    let h_after_open = height(&ui);
+    ui.set("tall", true.into());
+    let h_after_tall = height(&ui);
+    assert!(
+        (h_after_tall - h_before).abs() < 0.01,
+        "C^0 jump on reopen + grow: h_before={h_before}, h_after_open={h_after_open}, h_after_tall={h_after_tall}"
+    );
+
+    // Probe 2ms steps across the turnaround and crossing `anchor_h` upward -> second difference
+    // (velocity-step delta) must stay smoothly bounded (a piecewise 2.6x slope jump would spike
+    // `dv` by > 800 px/s in a single 2ms step!).
+    let mut prev_h = h_before;
+    let mut prev_v = vel_before;
+    let mut prev_dv: Option<f32> = None;
+    let mut crossed_anchor_upward = false;
+    for _ in 0..90 {
+        ui.tick(2);
+        ui.layout();
+        let h = height(&ui);
+        let v = (h - prev_h) / 0.002;
+        let dv = v - prev_v;
+        if prev_h <= anchor_h && h > anchor_h && v > 0.0 {
+            crossed_anchor_upward = true;
+            if let Some(last_dv) = prev_dv {
+                assert!(
+                    (dv - last_dv).abs() < 80.0,
+                    "C^1 velocity kink crossing anchor_h={anchor_h}: prev_v={prev_v:.1}, v={v:.1}, prev_dv={last_dv:.1}, dv={dv:.1}"
+                );
+            }
+        }
+        assert!(
+            dv.abs() < 450.0,
+            "excessive velocity discontinuity during reopen+grow: prev_v={prev_v:.1}, v={v:.1} at h={h:.2}"
+        );
+        prev_dv = Some(dv);
+        prev_h = h;
+        prev_v = v;
+    }
+    assert!(
+        crossed_anchor_upward,
+        "must cross anchor height smoothly upward"
+    );
+
+    // 2) Mid-open natural height SHRINKS 180 -> 40 (below current visible height!) -> C^0 & C^1 continuous!
+    let h_pre_shrink = height(&ui);
+    assert!(
+        h_pre_shrink > 80.0,
+        "expected visible height > 80 before shrink, got {h_pre_shrink}"
+    );
+    ui.tick(2);
+    ui.layout();
+    let h_s0 = height(&ui);
+    let v_s0 = (h_s0 - h_pre_shrink) / 0.002;
+    ui.set("tall", false.into());
+    ui.set("tiny", true.into());
+    assert!(
+        (height(&ui) - h_s0).abs() < 0.01,
+        "C^0 jump on mid-flight shrink"
+    );
+    ui.tick(2);
+    ui.layout();
+    let h_s1 = height(&ui);
+    let v_s1 = (h_s1 - h_s0) / 0.002;
+    assert!(
+        (v_s1 - v_s0).abs() < 400.0,
+        "C^1 discontinuity on mid-flight shrink: v_s0={v_s0:.1}, v_s1={v_s1:.1}"
+    );
+
+    // 3) Repeated rapid interrupts while natural height changes -> zero jump, settles cleanly!
+    ui.set("open", false.into());
+    ui.tick(12);
+    ui.layout();
+    let h_i1 = height(&ui);
+    ui.set("open", true.into());
+    ui.set("tiny", false.into());
+    assert!((height(&ui) - h_i1).abs() < 0.01);
+    ui.tick(12);
+    ui.layout();
+    let h_i2 = height(&ui);
+    ui.set("open", false.into());
+    assert!((height(&ui) - h_i2).abs() < 0.01);
+    ui.set("open", true.into());
+    for _ in 0..40 {
+        ui.tick(16);
+        ui.layout();
+    }
+    assert!(
+        (height(&ui) - 100.0).abs() < 0.05,
+        "expected final settled height 100, got {}",
+        height(&ui)
+    );
 }
 
 #[test]

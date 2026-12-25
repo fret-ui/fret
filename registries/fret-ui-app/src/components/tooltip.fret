@@ -31,8 +31,6 @@ context tooltip_delay: Int = 500
 
 context tooltip_skip_delay: Number = 400.0
 
-context tooltip_animate: Bool = true
-
 context tooltip_interactive: Bool = false
 
 /// Shares hover timing and peer handoff among descendant tooltips.
@@ -62,8 +60,6 @@ export component TooltipRoot(
     event open_change()
     consume tooltip_delay as inherited_delay
     consume tooltip_skip_delay as inherited_skip_delay
-    // Standalone tooltips keep their exit motion. Group handoff replaces the previous tip immediately.
-    let animate = !is_provided(inherited_skip_delay) && warm_group == ""
     col(
         key: "tooltip",
         w: .fit,
@@ -84,7 +80,6 @@ export component TooltipRoot(
         follow_cursor: follow_cursor,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
-        provide tooltip_animate: animate
         provide tooltip_interactive: interactive
         slot
     }
@@ -141,13 +136,12 @@ export component TooltipContent(
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) {
     event dismiss()
-    consume tooltip_animate as animate
     consume tooltip_interactive as interactive
     col(
         key: "tooltip_content",
         w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
         h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-        skin: [TooltipContentSkin, animate ? PopupMotionSkin(tooltip: true) : null],
+        skin: [TooltipContentSkin, PopupMotionSkin(tooltip: true)],
         pad_x: $AppTokens.space.md,
         pad_y: 6dp,
         a11y_label: message != "" ? message : null,
@@ -288,8 +282,6 @@ component TooltipPopup(
 ) wraps headless::Tooltip {
     consume tooltip_delay as inherited_delay
     consume tooltip_skip_delay as inherited_skip_delay
-    // Standalone tooltips keep their exit motion. Group handoff replaces the previous tip immediately.
-    let animate = !is_provided(inherited_skip_delay) && warm_group == ""
     col(
         key: "tooltip",
         w: .fit,
@@ -313,10 +305,7 @@ component TooltipPopup(
             col(
                 w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
                 h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-                skin: [
-                    PopupSurfaceSkin(inverted: true),
-                    animate ? PopupMotionSkin(tooltip: true) : null,
-                ],
+                skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin(tooltip: true)],
                 pad_x: $AppTokens.space.md,
                 pad_y: 6dp,
                 a11y_label: message,
@@ -345,10 +334,7 @@ component TooltipPopup(
                 message,
                 w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
                 h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-                skin: [
-                    PopupSurfaceSkin(inverted: true),
-                    animate ? PopupMotionSkin(tooltip: true) : null,
-                ],
+                skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin(tooltip: true)],
                 pad_x: $AppTokens.space.md,
                 pad_y: 6dp,
                 overflow_wrap: .anywhere,

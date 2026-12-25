@@ -42,6 +42,7 @@ pub(super) struct Timeline {
     pub(super) hold_delay: bool,
     pub(super) awaiting_placement: bool,
     pub(super) delay_deadline: Option<u64>,
+    pub(super) slide_range: [f32; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +57,7 @@ pub(super) struct EntranceAnimation {
     pub(super) animation: Arc<Animation>,
     pub(super) pending_origin: Option<MotionOrigin>,
     pub(super) resume: bool,
+    pub(super) slide_from: Option<f32>,
 }
 
 #[derive(Debug)]

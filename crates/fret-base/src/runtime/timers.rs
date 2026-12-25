@@ -33,6 +33,10 @@ pub(super) struct TimedControls {
 }
 
 impl TimedControls {
+    pub(super) fn ids(&self) -> impl Iterator<Item = ControlId> + '_ {
+        self.slots.keys().copied()
+    }
+
     pub(super) fn insert(&mut self, tree: &UiTree, id: ControlId, owner: NodeId) -> bool {
         self.schedule_motion(tree, id, owner, WakeReason::Controller)
     }

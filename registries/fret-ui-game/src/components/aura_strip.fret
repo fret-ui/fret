@@ -11,6 +11,10 @@ fn aura_ink(polarity: AuraPolarity, expired: Bool) -> Color {
     expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
 }
 
+keyframes aura_enter { from { opacity: 0.0; scale: 0.9 } to { opacity: 1.0; scale: 1.0 } }
+
+keyframes aura_exit { from { opacity: 1.0; scale: 1.0 } to { opacity: 0.0; scale: 0.88 } }
+
 skin AuraBadgeSkin(polarity: AuraPolarity, expired: Bool, expiring: Bool) {
     let ink = expiring ? $GameTokens.signal.warning : aura_ink(polarity, expired)
     bg: expired ? $GameTokens.track : hud_backing($GameTokens.panel)
@@ -69,45 +73,77 @@ export component AuraStrip(
             let status = expired ? expired_label : expiring ? expiring_label : ""
             let time_hint = aura.remaining_seconds == null ? "" : f", {remaining:.1} {seconds_label}"
             let status_hint = status == "" ? "" : f", {status}"
-            row &badge(
-                wrap: !compact,
-                w: compact ? .fill : .fit,
-                align_y: .center,
-                gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-                pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
-                pad_y: compact ? 3dp : $GameTokens.space_xs * $GameViewportTokens.scale,
-                skin: AuraBadgeSkin(polarity: aura.polarity, expired: expired, expiring: expiring),
-                role: .listitem,
-                a11y_label: f"{debuff ? debuff_label : buff_label}: {aura.label}, {aura.stacks} {aura.stacks == 1 ? stack_label : stacks_label}{time_hint}{status_hint}",
-            ) as export part badge: Skin<Paint, Typography, Motion> {
-                text(
-                    debuff ? "−" : "+",
-                    color: ink,
-                    font_weight: 700,
-                    selectable: false,
-                    a11y: .decorative,
+            frame(w: compact ? .fill : .fit, h: .fit)
+                @flip(
+                    duration: $GameTokens.motion.normal,
+                    curve: .spring(
+                        $GameTokens.motion.spring_snappy_response,
+                        $GameTokens.motion.spring_snappy_damping,
+                    ),
+                ) {
+                row &badge(
+                    wrap: !compact,
+                    w: compact ? 100% : .fit,
+                    h: .fit,
+                    align_y: .center,
+                    gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+                    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
+                    pad_y: compact ? 3dp : $GameTokens.space_xs * $GameViewportTokens.scale,
+                    skin: AuraBadgeSkin(
+                        polarity: aura.polarity,
+                        expired: expired,
+                        expiring: expiring,
+                    ),
+                    role: .listitem,
+                    a11y_label: f"{debuff ? debuff_label : buff_label}: {aura.label}, {aura.stacks} {aura.stacks == 1 ? stack_label : stacks_label}{time_hint}{status_hint}",
                 )
-                text(aura.label, truncate: true, selectable: false)
-                if aura.stacks > 1 {
+                    @animation(
+                        frames: aura_enter,
+                        duration: $GameTokens.motion.fast,
+                        track: "aura.enter",
+                        curve: .spring(
+                            $GameTokens.motion.spring_bouncy_response,
+                            $GameTokens.motion.spring_bouncy_damping,
+                        ),
+                        phase: .enter,
+                    )
+                    @animation(
+                        frames: aura_exit,
+                        duration: $GameTokens.motion.fast,
+                        track: "aura.exit",
+                        curve: .ease_out,
+                        phase: .exit,
+                    )
+                    as export part badge: Skin<Paint, Typography, Motion> {
                     text(
-                        f"×{aura.stacks}",
-                        pad_x: $GameTokens.space_xs,
-                        bg: $GameTokens.curtain,
-                        radius: $GameTokens.radius / 2,
+                        debuff ? "−" : "+",
                         color: ink,
-                        direction: .ltr,
-                        font_numeric: .tabular,
+                        font_weight: 700,
                         selectable: false,
+                        a11y: .decorative,
                     )
-                }
-                if !compact && aura.remaining_seconds != null {
-                    text(
-                        expired ? expired_label : expiring ? f"{remaining:.1} {short_seconds} · {expiring_label}" : f"{remaining:.1} {short_seconds}",
-                        color: expiring ? $GameTokens.signal.warning : $GameTokens.muted,
-                        direction: .ltr,
-                        font_numeric: .tabular,
-                        selectable: false,
-                    )
+                    text(aura.label, truncate: true, selectable: false)
+                    if aura.stacks > 1 {
+                        text(
+                            f"×{aura.stacks}",
+                            pad_x: $GameTokens.space_xs,
+                            bg: $GameTokens.curtain,
+                            radius: $GameTokens.radius / 2,
+                            color: ink,
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: false,
+                        )
+                    }
+                    if !compact && aura.remaining_seconds != null {
+                        text(
+                            expired ? expired_label : expiring ? f"{remaining:.1} {short_seconds} · {expiring_label}" : f"{remaining:.1} {short_seconds}",
+                            color: expiring ? $GameTokens.signal.warning : $GameTokens.muted,
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: false,
+                        )
+                    }
                 }
             }
         }

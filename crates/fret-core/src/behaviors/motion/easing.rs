@@ -32,6 +32,11 @@ records! {
 }
 
 impl Curve {
+    /// Builds a spring curve from Motion / SwiftUI perceptual `(visual_duration, bounce)`.
+    pub fn spring_from_visual_duration(visual_duration: f32, bounce: f32) -> Self {
+        spring::SpringSpec::from_visual_duration_bounce(visual_duration, bounce).to_curve()
+    }
+
     /// Checks that easing parameters are valid for an authored keyframe segment.
     pub fn is_valid(self) -> bool {
         match self {

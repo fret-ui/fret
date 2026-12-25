@@ -925,14 +925,14 @@ impl UiTree {
                 self.project_sample(id, bounds, flip, translation, domain)
             })
         };
-        let (outer, local) = project(self.motion.flips.projection(id, bounds), [0.0; 2]);
+        let (outer, local) = project(self.effective_flip_projection(id, bounds), [0.0; 2]);
         let world = local.map_or(parent.world, |local| parent.world.compose(local));
         let flips = domain.and_then(|_| self.motion.flips.endpoints(id, bounds));
         let translation = domain.and_then(|_| self.translation_motion_endpoints(id));
         let endpoints = (flips.is_some() || translation.is_some() || parent.endpoints.is_some())
             .then(|| {
                 let parents = parent.endpoints.unwrap_or([parent.world; 2]);
-                let flips = flips.map_or([self.motion.flips.projection(id, bounds); 2], |ends| {
+                let flips = flips.map_or([self.effective_flip_projection(id, bounds); 2], |ends| {
                     ends.map(Some)
                 });
                 let translation = translation.unwrap_or_default();
@@ -1066,7 +1066,7 @@ impl UiTree {
     }
 
     pub(crate) fn write_local_bounds(&mut self, id: NodeId, local: Rect) -> bool {
-        let changed = self.write_local_bounds_in_layout(id, local);
+        let changed = self.write_local_bounds_in_layout(id, local, false);
         if changed {
             self.invalidate_affines();
         }
@@ -1074,7 +1074,12 @@ impl UiTree {
         changed
     }
 
-    pub(crate) fn write_local_bounds_in_layout(&mut self, id: NodeId, local: Rect) -> bool {
+    pub(crate) fn write_local_bounds_in_layout(
+        &mut self,
+        id: NodeId,
+        local: Rect,
+        defer_flip: bool,
+    ) -> bool {
         let Some(old) = self.local_bounds(id) else {
             return false;
         };
@@ -1094,7 +1099,9 @@ impl UiTree {
         if !changed {
             return false;
         }
-        self.layout_transition_changed(id, old, local);
+        if !defer_flip {
+            self.layout_transition_changed(id, old, local, [0.0; 2]);
+        }
         if (old.width, old.height) == (local.width, local.height) {
             self.mark_semantic_geometry(id);
         } else {
@@ -1180,7 +1187,7 @@ impl UiTree {
             tree.project_sample(
                 node,
                 bounds,
-                tree.motion.flips.projection(node, bounds),
+                tree.effective_flip_projection(node, bounds),
                 [0.0; 2],
                 ProjectionDomain::Content,
             )
@@ -1361,6 +1368,17 @@ impl UiTree {
         self.space_with_layer_projection(id, bounds, self.layer_projections.get(id))
     }
 
+    pub(crate) fn effective_flip_projection(
+        &self,
+        id: NodeId,
+        bounds: Rect,
+    ) -> Option<FlipProjection> {
+        self.motion
+            .flips
+            .projection(id, bounds)
+            .or_else(|| self.frozen_exit_flip(id, bounds))
+    }
+
     pub(crate) fn space_with_layer_projection(
         &self,
         id: NodeId,
@@ -1371,10 +1389,63 @@ impl UiTree {
             id,
             bounds,
             projection,
-            self.motion.flips.projection(id, bounds),
+            self.effective_flip_projection(id, bounds),
             [0.0; 2],
             ProjectionDomain::Border,
         )
+    }
+
+    pub(crate) fn ancestor_flip_affine(&self, id: NodeId) -> Option<Affine2d> {
+        if !self.motion.flips.running() {
+            return None;
+        }
+        let mut composed: Option<Affine2d> = None;
+        for ancestor in self.ancestors(id).skip(1) {
+            if self.layers.is_layer_root(ancestor) {
+                break;
+            }
+            if let Some(bounds) = self.bounds(ancestor)
+                && let Some(flip) = self.motion.flips.projection(ancestor, bounds)
+            {
+                let step = flip.affine(bounds, true);
+                composed = Some(composed.map_or(step, |inner| step.compose(inner)));
+            }
+        }
+        composed
+    }
+
+    fn exit_ancestor_flip_compensation(&self, id: NodeId) -> Option<Affine2d> {
+        let captured = self.exit_snapshot_ancestor_flip(id);
+        let current_inv = self
+            .ancestor_flip_affine(id)
+            .and_then(|affine| affine.inverse(1e-6));
+        match (current_inv, captured) {
+            (Some(inv), Some(cap)) => Some(inv.compose(cap)),
+            (Some(inv), None) => Some(inv),
+            (None, Some(cap)) => Some(cap),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn parent_flip_visual_origin(&self, parent: NodeId) -> Option<[f32; 2]> {
+        let rect = self.bounds(parent)?;
+        if !(rect.width > 0.0 && rect.height > 0.0) {
+            return None;
+        }
+        let mut point = [rect.x, rect.y];
+        if self.motion.flips.running() {
+            for ancestor in self.ancestors(parent) {
+                if let Some(anc_bounds) = self.bounds(ancestor)
+                    && let Some(flip) = self.motion.flips.projection(ancestor, anc_bounds)
+                {
+                    point = flip.affine(anc_bounds, true).point(point);
+                }
+                if self.layers.is_layer_root(ancestor) {
+                    break;
+                }
+            }
+        }
+        point.into_iter().all(f32::is_finite).then_some(point)
     }
 
     // A paint sample adds endpoint translation before the optional paint-only effect.
@@ -1390,7 +1461,14 @@ impl UiTree {
     ) -> Option<TransformSpace> {
         let sticky = self.sticky_offset(id);
         let offset = projection.map_or([0.0; 2], |projection| projection.offset);
-        let offset = std::array::from_fn(|axis| offset[axis] + sticky[axis] + translation[axis]);
+        let slide = if domain == ProjectionDomain::Paint {
+            self.layer_entrance_slide_offset(id)
+        } else {
+            [0.0; 2]
+        };
+        let offset = std::array::from_fn(|axis| {
+            offset[axis] + sticky[axis] + translation[axis] + slide[axis]
+        });
         let placement =
             (offset != [0.0; 2]).then(|| TransformSpace::Affine(Affine2d::translation(offset)));
         let displayed = flip.map_or(bounds, |flip| flip.bounds);
@@ -1408,10 +1486,25 @@ impl UiTree {
                 TransformSpace::Affine(flip.affine(bounds, domain != ProjectionDomain::Border));
             Some(local.map_or(resize, |local| local.compose(resize)))
         });
-        match (placement, local) {
+        let mut combined = match (placement, local) {
             (Some(placement), Some(local)) => Some(placement.compose(local)),
             (placement, local) => placement.or(local),
+        };
+        if self.is_exit_snapshot_root(id)
+            && let Some(mut cancel) = self.exit_ancestor_flip_compensation(id)
+        {
+            if let Some(surface) = self.bounds(id) {
+                let shift = [surface.x - bounds.x, surface.y - bounds.y];
+                if shift[0].abs() > 1e-5 || shift[1].abs() > 1e-5 {
+                    cancel = Affine2d::translation([-shift[0], -shift[1]])
+                        .compose(cancel)
+                        .compose(Affine2d::translation(shift));
+                }
+            }
+            let cancel = TransformSpace::Affine(cancel);
+            combined = Some(combined.map_or(cancel, |local| cancel.compose(local)));
         }
+        combined
     }
 
     /// The node's local visual effect in draw space, when present and affine.

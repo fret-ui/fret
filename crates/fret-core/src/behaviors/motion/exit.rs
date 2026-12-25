@@ -187,7 +187,7 @@ impl UiTree {
         running
     }
 
-    pub(in crate::behaviors) fn can_start_exit_motion(&self, id: NodeId) -> bool {
+    pub(crate) fn can_start_exit_motion(&self, id: NodeId) -> bool {
         self.motion
             .nodes
             .get(&id)
@@ -224,11 +224,15 @@ impl UiTree {
                         .as_ref()
                         .is_some_and(|player| !player.animation.tracks.is_empty());
                 let player = node.player.get_or_insert_with(Box::default);
+                let live_slide = player.layer_slide_factor().unwrap_or(0.0);
                 player.exits.clear();
                 player.exits.extend(slots.iter().map(|slot| {
                     let resume_from =
                         from_live.then(|| tree.live_animation_samples(id, &slot.animation));
-                    Timeline::new(Arc::clone(&slot.animation), origin, resume_from, None)
+                    let mut timeline =
+                        Timeline::new(Arc::clone(&slot.animation), origin, resume_from, None);
+                    timeline.slide_range = [live_slide, 0.5];
+                    timeline
                 }));
                 let mut budget = tree.frame_marker_budget();
                 player.tick_exits(tree, id, 0.0, &mut budget);
@@ -311,12 +315,14 @@ impl UiTree {
                     .retain(|track| !track.temporary || track.running.is_some());
             }
             if let Some(player) = &mut node.player {
+                let live_slide = player.layer_slide_factor().unwrap_or(0.0);
                 let resume = player.exits.iter().any(|exit| exit.sampled.is_some());
                 if !player.exits.is_empty() && retained_layer {
                     for slot in &mut player.timelines {
                         if let AnimationRegistration::Entrance(entrance) = &mut slot.registration {
                             entrance.pending_origin.get_or_insert(origin);
                             entrance.resume = resume && entrance.animation.delay == 0.0;
+                            entrance.slide_from = Some(live_slide);
                         }
                     }
                 }
@@ -324,9 +330,19 @@ impl UiTree {
                     if !exit.settled {
                         exit.cancel(tree, id, None);
                     }
-                    if exit.sampled.is_none() {
+                    let Some((at, _)) = exit.sampled else {
                         return false;
-                    }
+                    };
+                    let eased_now = exit
+                        .animation
+                        .curve
+                        .sample_with_duration(at, exit.animation.duration)
+                        .clamp(0.0, 1.0);
+                    exit.slide_range = if eased_now > 1e-5 {
+                        [0.0, live_slide / eased_now]
+                    } else {
+                        [0.0, 0.0]
+                    };
                     exit.settled = false;
                     exit.rate = -1.0;
                     exit.markers.reposition(exit.elapsed, &exit.animation, true);

@@ -390,17 +390,21 @@ impl TrackGeometry {
             return display_pos;
         }
         let limit = self.band_limit();
-        let invert_delta = |delta: f32| -> f32 {
-            let abs = delta.abs().min(limit * 0.999);
-            let denom = (limit - abs).max(1e-3);
-            let magnitude = abs / denom;
-            let raw_abs = magnitude * (limit / OVER_DRAG_SLOPE);
-            raw_abs.copysign(delta)
-        };
+        let stiffness = OVER_DRAG_SLOPE / limit;
         if display_pos < self.min_offset {
-            self.min_offset + invert_delta(display_pos - self.min_offset)
+            self.min_offset
+                + fret_core::behaviors::rubber_band_inverse(
+                    display_pos - self.min_offset,
+                    limit,
+                    stiffness,
+                )
         } else if display_pos > self.max_offset {
-            self.max_offset + invert_delta(display_pos - self.max_offset)
+            self.max_offset
+                + fret_core::behaviors::rubber_band_inverse(
+                    display_pos - self.max_offset,
+                    limit,
+                    stiffness,
+                )
         } else {
             display_pos
         }

@@ -276,6 +276,7 @@ fn eligible(tree: &UiTree, root: NodeId) -> bool {
         && !tree.has_paint_transforms()
         && !tree.has_translation_motion()
         && !tree.motion.flips.running()
+        && !tree.has_frozen_exit_transforms()
         && tree.styles.clip_paths.is_empty()
         && tree.color_matrices.is_empty()
         && (tree.styles.decorations.is_empty() || tree.focused_seats().next().is_none())

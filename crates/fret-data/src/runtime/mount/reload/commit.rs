@@ -175,18 +175,7 @@ pub(super) fn order_children(
 
 impl RowExit {
     pub(super) fn start(&self, tree: &mut UiTree, held: bool) -> bool {
-        let mut running = held;
-        for &node in self.participants.iter().rev() {
-            running |= tree.start_branch_exit(node);
-        }
-        if running {
-            tree.set_pseudo_state(
-                self.root,
-                fret_core::PseudoState::EXITING | fret_core::PseudoState::ENDING,
-                true,
-            );
-        }
-        running
+        tree.begin_pop_layout_branch_exit(self.root, &self.participants, held)
     }
 
     pub(super) fn is_running(

@@ -387,7 +387,7 @@ impl Layers {
                 next.pseudo.set(P::DRAGGING, dragging);
             }
             if part == CONTENT {
-                if self.requested_open && self.hover.warm_open {
+                if (self.requested_open && self.hover.warm_open) || self.hover.instant_close {
                     next.attr("data-instant", "group");
                 }
                 let (title, description) = self.relation_targets(tree, control);

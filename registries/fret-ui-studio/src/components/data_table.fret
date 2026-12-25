@@ -13,6 +13,8 @@ import { ScrubNumber } from "./scrub_number.fret"
 
 import { StudioButtonSkin, IconButton, StudioAction } from "./icon_button.fret"
 
+keyframes filter_chip_exit { from { opacity: 1.0; scale: 1.0 } to { opacity: 0.0; scale: 0.92 } }
+
 export enum StudioDataTableVariant { Default, Embedded }
 
 export enum StudioSortDirection { None, Ascending, Descending }
@@ -339,43 +341,65 @@ export component DataTable(
                     }
                 }
                 for chip in filters key chip.id {
-                    row(
-                        w: clamp(0dp, .fit, 100%),
-                        align_y: .center,
-                        pad_start: $StudioTokens.space.sm,
-                        gap: $StudioTokens.space.xs,
-                        radius: $StudioTokens.radius.sm,
-                        bg: $StudioTokens.accent.subtle,
-                    ) {
-                        if let name = chip.icon_name {
-                            NamedIcon(
-                                name: name,
-                                color: $StudioTokens.accent.text,
-                                a11y: .decorative,
-                            )
-                        }
-                        text(
-                            chip.label,
-                            w: flex_fit(0),
-                            truncate: true,
-                            color: $StudioTokens.accent.text,
-                            selectable: false,
-                        )
-                        IconButton(
-                            label: remove_prefix == null ? t(
-                                "fret-ui-studio-remove-label",
-                                args: { label: chip.label },
-                            ) : f"{remove_prefix ?? ""} {chip.label}",
-                            w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
-                            h: clamp(
-                                studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
-                                .fit,
-                                .unbounded,
+                    frame(w: clamp(0dp, .fit, 100%))
+                        @flip(
+                            duration: $StudioTokens.motion.hover_duration,
+                            curve: .spring(
+                                $StudioTokens.motion.spring_snappy_response,
+                                $StudioTokens.motion.spring_snappy_damping,
                             ),
-                            icon: $Icons.close,
-                            icon_color: $StudioTokens.accent.text,
                         ) {
-                            on activate => emit self::remove_filter(chip.id)
+                        row(
+                            w: clamp(0dp, .fit, 100%),
+                            align_y: .center,
+                            pad_start: $StudioTokens.space.sm,
+                            gap: $StudioTokens.space.xs,
+                            radius: $StudioTokens.radius.sm,
+                            bg: $StudioTokens.accent.subtle,
+                        )
+                            @animation(
+                                frames: filter_chip_exit,
+                                duration: $StudioTokens.motion.hover_duration,
+                                track: "filter_chip.exit",
+                                curve: .ease_out,
+                                phase: .exit,
+                            ) {
+                            if let name = chip.icon_name {
+                                NamedIcon(
+                                    name: name,
+                                    color: $StudioTokens.accent.text,
+                                    a11y: .decorative,
+                                )
+                            }
+                            text(
+                                chip.label,
+                                w: flex_fit(0),
+                                truncate: true,
+                                color: $StudioTokens.accent.text,
+                                selectable: false,
+                            )
+                            IconButton(
+                                label: remove_prefix == null ? t(
+                                    "fret-ui-studio-remove-label",
+                                    args: { label: chip.label },
+                                ) : f"{remove_prefix ?? ""} {chip.label}",
+                                w: studio_target(
+                                    $env.pointer_coarse,
+                                    $StudioDensityTokens.density.row,
+                                ),
+                                h: clamp(
+                                    studio_target(
+                                        $env.pointer_coarse,
+                                        $StudioDensityTokens.density.row,
+                                    ),
+                                    .fit,
+                                    .unbounded,
+                                ),
+                                icon: $Icons.close,
+                                icon_color: $StudioTokens.accent.text,
+                            ) {
+                                on activate => emit self::remove_filter(chip.id)
+                            }
                         }
                     }
                 }

@@ -25,6 +25,7 @@ export component ToastQueue(
     col &queue(
         skin: HudTypography,
         w: clamp(0dp, 100%, 304dp * $GameViewportTokens.scale),
+        h: .fit,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         hit: .none,
         aria_live: .polite,
@@ -43,40 +44,50 @@ export component ToastQueue(
                 .Loot => $GameTokens.rarity.rare,
                 .System => $GameTokens.accent,
             }
-            col &notice_card(
-                w: .fill,
-                gap: $GameTokens.space_xs,
-                pad: $GameTokens.space_sm * $GameViewportTokens.scale,
-                bg: hud_backing($GameTokens.panel),
-                border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-                border_start_color: ink,
-                border_start_width: 3dp,
-                radius: $GameTokens.radius,
-                role: .listitem,
-            )
-                @animation(
-                    frames: hud_fade_in,
-                    track: "arrival",
+            frame(w: .fill, h: .fit)
+                @flip(
                     duration: $GameTokens.motion.normal,
-                    phase: .enter,
+                    curve: .spring(
+                        $GameTokens.motion.spring_smooth_response,
+                        $GameTokens.motion.spring_smooth_damping,
+                    ),
+                ) {
+                col &notice_card(
+                    w: .fill,
+                    h: .fit,
+                    gap: $GameTokens.space_xs,
+                    pad: $GameTokens.space_sm * $GameViewportTokens.scale,
+                    bg: hud_backing($GameTokens.panel),
+                    border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
+                    border_start_color: ink,
+                    border_start_width: 3dp,
+                    radius: $GameTokens.radius,
+                    role: .listitem,
                 )
-                @animation(
-                    frames: hud_fade_out,
-                    track: "departure",
-                    duration: $GameTokens.motion.toast_exit,
-                    curve: .ease_out,
-                    phase: .exit,
-                )
-                as export part notice: Skin<Paint, Typography, Motion> {
-                HudLabel(label: category, color: ink)
-                HudLabel(label: notice.title, font_weight: 700)
-                if notice.detail != "" {
-                    text(
-                        notice.detail,
-                        color: $GameTokens.muted,
-                        overflow_wrap: .anywhere,
-                        selectable: false,
+                    @animation(
+                        frames: hud_fade_in,
+                        track: "arrival",
+                        duration: $GameTokens.motion.normal,
+                        phase: .enter,
                     )
+                    @animation(
+                        frames: hud_fade_out,
+                        track: "departure",
+                        duration: $GameTokens.motion.toast_exit,
+                        curve: .ease_out,
+                        phase: .exit,
+                    )
+                    as export part notice: Skin<Paint, Typography, Motion> {
+                    HudLabel(label: category, color: ink)
+                    HudLabel(label: notice.title, font_weight: 700)
+                    if notice.detail != "" {
+                        text(
+                            notice.detail,
+                            color: $GameTokens.muted,
+                            overflow_wrap: .anywhere,
+                            selectable: false,
+                        )
+                    }
                 }
             }
         }

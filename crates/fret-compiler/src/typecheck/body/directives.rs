@@ -120,7 +120,7 @@ impl Checker<'_> {
                 site,
                 node.syntax(),
                 "E212",
-                "@flip conflicts with enter, exit, keep, or infinite animation on this node",
+                "@flip conflicts with enter, exit, keep, or infinite animation on this node; for popLayout reflow put @flip on an outer wrapper and @animation(phase: .enter/.exit) on an inner child",
             );
         }
         let choreographed = roots.iter().any(|(_, root)| {

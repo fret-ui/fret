@@ -75,6 +75,15 @@ export tokens StudioTokens as studio {
         popup_duration: Duration = 90ms
         tooltip_delay: Duration = 450ms
         tooltip_close_delay: Duration = 120ms
+        sheet_enter: Duration = 280ms
+        sheet_exit: Duration = 180ms
+        spring_snappy_response: Duration = 140ms
+        spring_snappy_damping: Number = 1.0
+        spring_smooth_response: Duration = 220ms
+        spring_smooth_damping: Number = 1.0
+        spring_bouncy_response: Duration = 240ms
+        spring_bouncy_damping: Number = 0.92
+        press_scale: Number = 0.985
     }
     scrollbar {
         track_width: Length = 8dp

@@ -866,6 +866,11 @@ impl UiTree {
     }
 
     fn invalidate_optical_leaf(&mut self, id: NodeId) {
+        if self.frozen_text_optical_control(id).is_some()
+            || self.frozen_text_vertical_align(id).is_some()
+        {
+            return;
+        }
         if let Some(edit) = self.text_edits.get_mut(id) {
             edit.invalidate_geometry();
         }
@@ -1149,7 +1154,7 @@ impl UiTree {
         /// including when the draft already has the supplied bytes.
         pub fn set_text_authoritative(&mut self, id: NodeId, text: impl Into<SmolStr>) -> Result<(), TreeError> =
             self.set_kind(id, NodeKind::Text(text.into()));
-        pub(crate) fn has_visual_transforms(&self) -> bool = !self.transforms.is_empty() || !self.scroll_offsets.is_empty() || !self.scroll_scene_origins.is_empty() || !self.layer_projections.is_empty() || self.has_sticky_nodes() || self.scroll_motion.has_overshoot() || self.motion.flips.running();
+        pub(crate) fn has_visual_transforms(&self) -> bool = !self.transforms.is_empty() || !self.scroll_offsets.is_empty() || !self.scroll_scene_origins.is_empty() || !self.layer_projections.is_empty() || self.has_sticky_nodes() || self.scroll_motion.has_overshoot() || self.motion.flips.running() || self.has_frozen_exit_transforms();
         pub(crate) fn paint_order_revision(&self) -> u64 = self.paint_order_revision;
         pub(crate) fn invalidate_paint_order(&mut self) -> () = {
             self.dirty_visuals = true;

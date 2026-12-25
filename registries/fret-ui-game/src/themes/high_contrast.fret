@@ -12,6 +12,9 @@ export theme hud_high_contrast for GameTokens @high_contrast {
         hold_confirm = 500ms
         fast = 0ms
         normal = 0ms
+        sheet_enter = 0ms
+        sheet_exit = 0ms
+        press_scale = 1.0
     }
     panel = #000000
     band = #101010

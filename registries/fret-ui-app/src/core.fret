@@ -104,10 +104,13 @@ export import "./components/field_group.fret"
 export import "./components/list_row.fret"
 
 export import {
+    MotionTier,
     OverlayElevation,
     ElevatedSurfaceSkin as OverlaySurfaceSkin,
     OverlayTitleSkin,
     OverlayDescriptionSkin,
     PopupMotionSkin,
     ModalMotionSkin,
+    SpringTransformMotionSkin,
+    TactilePressMotionSkin,
 } from "./components/overlay_motion.fret"

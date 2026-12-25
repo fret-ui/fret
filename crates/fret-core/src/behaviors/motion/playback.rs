@@ -129,6 +129,7 @@ impl UiTree {
                 return;
             };
             let mut budget = tree.frame_marker_budget();
+            let live_slide = player.layer_slide_factor();
             for slot in &mut player.timelines {
                 if let Some(timeline) = &mut slot.timeline
                     && timeline.awaiting_placement
@@ -143,14 +144,22 @@ impl UiTree {
                 let Some(origin) = entrance.pending_origin.take() else {
                     continue;
                 };
-                let resume_from = std::mem::take(&mut entrance.resume)
-                    .then(|| tree.live_animation_samples(id, &entrance.animation));
+                let resuming = std::mem::take(&mut entrance.resume);
+                let slide_from = entrance.slide_from.take();
+                let start_slide = if resuming {
+                    live_slide.or(slide_from).unwrap_or(0.0)
+                } else {
+                    slide_from.unwrap_or(1.0)
+                };
+                let resume_from =
+                    resuming.then(|| tree.live_animation_samples(id, &entrance.animation));
                 let mut timeline = Timeline::new(
                     Arc::clone(&entrance.animation),
                     origin,
                     resume_from,
                     Some(occupant),
                 );
+                timeline.slide_range = [start_slide, 0.0];
                 timeline.hold_delay = true;
                 timeline.tick(tree, id, 0.0, false, &mut budget);
                 slot.timeline = Some(timeline);
@@ -206,6 +215,7 @@ impl UiTree {
                 });
                 player.timelines.len() - 1
             });
+            let live_slide = player.layer_slide_factor();
             let slot = &mut player.timelines[index];
             let entrance = match &slot.registration {
                 AnimationRegistration::Entrance(entrance) => Some(entrance),
@@ -233,6 +243,7 @@ impl UiTree {
                 }
             }
             let pending_resume = entrance.is_some_and(|entrance| entrance.resume);
+            let pending_slide_from = entrance.and_then(|entrance| entrance.slide_from);
             let remember = deferred || entrance.is_some() || tree.layers.is_layer_root(id);
             let interrupted = slot.playing().filter(|timeline| {
                 restarting && timeline.has_interruption_sample(tree.reduced_motion())
@@ -257,12 +268,16 @@ impl UiTree {
                     animation: Arc::clone(animation),
                     pending_origin: deferred.then_some(origin),
                     resume: pending_resume,
+                    slide_from: deferred.then_some(pending_slide_from).flatten(),
                 }),
                 _ => AnimationRegistration::Ordinary,
             };
             if let Some(animation) = animation.filter(|_| restarting || !deferred) {
                 let hold_delay = restarting && (deferred || resume_from.is_some());
                 let mut timeline = Timeline::new(animation, origin, resume_from, Some(occupant));
+                if remember && !restarting && (pending_resume || pending_slide_from.is_some()) {
+                    timeline.slide_range = [live_slide.or(pending_slide_from).unwrap_or(1.0), 0.0];
+                }
                 timeline.awaiting_placement = deferred;
                 timeline.hold_delay = hold_delay;
                 if !deferred {
@@ -389,6 +404,7 @@ impl UiTree {
                     if let AnimationRegistration::Entrance(entrance) = &mut slot.registration {
                         entrance.pending_origin = Some(origin);
                         entrance.resume = false;
+                        entrance.slide_from = None;
                     }
                     if let Some(timeline) = slot.timeline.take() {
                         timeline.cancel(tree, id, Some(surface));
@@ -404,6 +420,60 @@ impl UiTree {
             node.update_player(tree, id);
         });
         self.set_pseudo_state(id, PseudoState::ENDING | PseudoState::EXITING, false);
+    }
+
+    /// Suspends finite timelines registered before an initially-closed layer was parked,
+    /// arming them as deferred entrances for the layer's first settled placement.
+    /// Already-started timelines are cancelled through the normal `Timeline::cancel` path
+    /// while preserving their original `MotionOrigin`.
+    pub(crate) fn park_layer_animation(&mut self, id: NodeId) {
+        if !self.motion.nodes.contains_key(&id) {
+            return;
+        }
+        let default_origin = MotionOrigin::new(self, ChangeSource::Programmatic, SeatId::PRIMARY);
+        self.with_node_motion(id, |tree, node| {
+            if let Some(player) = &mut node.player {
+                for slot in &mut player.timelines {
+                    match &mut slot.registration {
+                        AnimationRegistration::Entrance(entrance) => {
+                            let preserved_origin = slot
+                                .timeline
+                                .as_ref()
+                                .map(|timeline| timeline.origin)
+                                .or(entrance.pending_origin)
+                                .unwrap_or(default_origin);
+                            entrance.pending_origin = Some(preserved_origin);
+                            entrance.resume = false;
+                            entrance.slide_from = None;
+                            if let Some(timeline) = slot.timeline.take() {
+                                timeline.cancel(tree, id, None);
+                            }
+                        }
+                        AnimationRegistration::Ordinary => {
+                            if slot
+                                .timeline
+                                .as_ref()
+                                .is_some_and(|timeline| !timeline.repeats_forever())
+                                && let Some(timeline) = slot.timeline.take()
+                            {
+                                let animation = Arc::clone(&timeline.animation);
+                                let preserved_origin = timeline.origin;
+                                timeline.cancel(tree, id, None);
+                                slot.registration =
+                                    AnimationRegistration::Entrance(EntranceAnimation {
+                                        animation,
+                                        pending_origin: Some(preserved_origin),
+                                        resume: false,
+                                        slide_from: None,
+                                    });
+                            }
+                        }
+                        AnimationRegistration::Restart => {}
+                    }
+                }
+            }
+            node.update_player(tree, id);
+        });
     }
 
     /// Reports whether an exit or timeline remains active, including paused or delayed playback.

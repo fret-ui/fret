@@ -11,6 +11,15 @@ export tokens GameTokens as hud {
         instant: Duration = 0ms
         fast: Duration = 80ms
         normal: Duration = 120ms
+        sheet_enter: Duration = 320ms
+        sheet_exit: Duration = 200ms
+        spring_snappy_response: Duration = 150ms
+        spring_snappy_damping: Number = 0.86
+        spring_smooth_response: Duration = 240ms
+        spring_smooth_damping: Number = 1.0
+        spring_bouncy_response: Duration = 288ms
+        spring_bouncy_damping: Number = 0.75
+        press_scale: Number = 0.96
     }
     panel: Color = #0C0D10E0
     band: Color = #14161BE8

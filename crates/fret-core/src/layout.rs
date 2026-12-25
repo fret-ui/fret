@@ -1559,6 +1559,7 @@ pub(crate) struct LayoutState {
     root_direction: Direction,
     stack: Vec<NodeId>,
     changed: Vec<NodeId>,
+    flip_pre_pass: Vec<(NodeId, usize, Rect, Option<[f32; 2]>)>,
     overlay_posts: Vec<presentation::DeferredLayoutPost>,
     overlay_scroll_geometry: FxHashMap<NodeId, ScrollGeometry>,
     solve_roots: FxHashSet<NodeId>,
@@ -1749,6 +1750,7 @@ impl LayoutState {
         release_column(record, "layout.parent_placements", self.parent_placements);
         release_column(record, "layout.stack", self.stack);
         release_column(record, "layout.changed", self.changed);
+        release_column(record, "layout.flip_pre_pass", self.flip_pre_pass);
         release_column(record, "layout.overlay_posts", self.overlay_posts);
         release_column(
             record,
@@ -2886,6 +2888,18 @@ impl UiTree {
         }
     }
 
+    /// Returns the last measured natural extent along `axis` (0 = width, 1 = height)
+    /// recorded during an active reveal pass.
+    pub fn reveal_natural_extent(&self, node: NodeId, axis: usize) -> Option<f32> {
+        let natural = self.layout.reveal_natural_boxes.get(node)?;
+        let extent = match axis {
+            0 => natural.size.width,
+            1 => natural.size.height,
+            _ => return None,
+        };
+        (extent.is_finite() && extent > 0.0).then_some(extent)
+    }
+
     pub(crate) fn clear_reveal_start_extents(&mut self, node: NodeId) {
         if !self.layout.reveal_start_extents.is_empty()
             && self.layout.reveal_start_extents.remove(node).is_some()
@@ -3583,14 +3597,16 @@ fn layout_surface(
     layout
         .pending
         .retain(|&node, _| !scope.includes(&layout.nodes, &tree.layers, node));
-    layout.stack.shrink_to(WARM_SCRATCH_CAPACITY);
-    layout.pending.shrink_to(WARM_SCRATCH_CAPACITY);
+    let warm_cap = WARM_SCRATCH_CAPACITY.max(tree.motion.flips.spec_count());
+    layout.stack.shrink_to(warm_cap);
+    layout.pending.shrink_to(warm_cap);
     layout.measures.clear();
     layout.measures.shrink_to(scratch_capacity);
     layout.defer_overlay_posts(&tree.layers);
     let mut bounds_changed = tree.with_layout_geometry_feedback(|tree| {
         let changed = publish_layout(tree, scope, &mut on_layout, Some(scratch_capacity));
         tree.restore_scroll_anchors(anchors);
+        tree.compensate_pop_layout_exits(scope.surface, true);
         tree.refresh_layout_sticky_offsets(None);
         changed
     });
@@ -3609,6 +3625,7 @@ fn layout_surface(
         &mut measure,
         &mut on_layout,
     );
+    tree.compensate_pop_layout_exits(scope.surface, true);
     candidates.clear();
     tree.layout.solve_roots = candidates;
     tree.layout.measures.clear();
@@ -4062,6 +4079,46 @@ fn publish_layout(
     scratch_capacity: Option<usize>,
 ) -> bool {
     let mut changed = std::mem::take(&mut tree.layout.changed);
+    let mut flip_pre = std::mem::take(&mut tree.layout.flip_pre_pass);
+    flip_pre.clear();
+    let collect_flips = tree.motion.flips.has_specs() && !changed.is_empty();
+    if collect_flips {
+        for &id in &changed {
+            if let Some(entry) = tree.layout.nodes.get_mut(id) {
+                entry.flags.insert(LayoutFlags::IN_CHANGED_PASS);
+            }
+        }
+        for id in tree.motion.flips.spec_nodes() {
+            if tree.layout.is_exiting(id) || !scope.includes(&tree.layout.nodes, &tree.layers, id) {
+                continue;
+            }
+            let mut affected = false;
+            let mut depth = 0usize;
+            let mut cursor = Some(id);
+            while let Some(node) = cursor {
+                if let Some(entry) = tree.layout.nodes.get(node) {
+                    if entry.flags.contains(LayoutFlags::IN_CHANGED_PASS) {
+                        affected = true;
+                    }
+                    cursor = entry.parent;
+                } else {
+                    break;
+                }
+                depth += 1;
+            }
+            if !affected {
+                continue;
+            }
+            let Some(old_local) = tree.local_bounds(id) else {
+                continue;
+            };
+            let old_parent_origin = tree
+                .layout
+                .parent(id)
+                .and_then(|parent| tree.parent_flip_visual_origin(parent));
+            flip_pre.push((id, depth, old_local, old_parent_origin));
+        }
+    }
     let mut bounds_changed = false;
     let revision = tree.layout.next_geometry_revision();
     let mut last_surface = None;
@@ -4074,6 +4131,7 @@ fn publish_layout(
         let Some(entry) = tree.layout.nodes.get_mut(id) else {
             continue;
         };
+        entry.flags.remove(LayoutFlags::IN_CHANGED_PASS);
         let post = std::mem::take(&mut entry.post);
         if entry.flags.contains(LayoutFlags::EXITING) {
             continue;
@@ -4081,7 +4139,7 @@ fn publish_layout(
         let bounds = layout_rect(entry.measured);
         let scroll_changed =
             previous_scroll.is_some_and(|old| old != ScrollGeometry::from(entry.measured));
-        let geometry_changed = tree.write_local_bounds_in_layout(id, bounds);
+        let geometry_changed = tree.write_local_bounds_in_layout(id, bounds, true);
         if !geometry_changed {
             // Paint also uses the published padding, border, gutter, direction and reveal box.
             tree.mark_subtree_paint(id);
@@ -4107,15 +4165,59 @@ fn publish_layout(
             tree.reclamp_scroll(id);
         }
     }
+    tree.compensate_pop_layout_exits(scope.surface, false);
+    if !flip_pre.is_empty() {
+        // Process ancestor FLIPs before descendants (in-place, 0 B) so descendant
+        // parent-origin deltas measure only residual displacement not absorbed by an
+        // ancestor's active FLIP projection.
+        flip_pre.sort_unstable_by_key(|&(_, depth, _, _)| depth);
+        for (id, _, old_local, old_parent_origin) in flip_pre.drain(..) {
+            if tree.layout.is_exiting(id) {
+                continue;
+            }
+            let Some(new_local) = tree.local_bounds(id) else {
+                continue;
+            };
+            let parent_delta = if let Some(before) = old_parent_origin
+                && let Some(parent) = tree.layout.parent(id)
+                && let Some(after) = tree.parent_flip_visual_origin(parent)
+            {
+                [after[0] - before[0], after[1] - before[1]]
+            } else {
+                [0.0; 2]
+            };
+            if old_local != new_local
+                || parent_delta[0].abs() > 1e-4
+                || parent_delta[1].abs() > 1e-4
+            {
+                tree.layout_transition_changed(id, old_local, new_local, parent_delta);
+            }
+        }
+    }
     let mut presentation = tree.layout.queries.take_presentation();
     for id in presentation.drain(..) {
         tree.publish_query_display(id, tree.layout.queries.value(id).display);
     }
     tree.layout.queries.return_presentation(presentation);
     if let Some(capacity) = scratch_capacity {
-        changed.shrink_to(capacity);
+        let spec_count = tree.motion.flips.spec_count();
+        if spec_count > capacity {
+            let changed_floor = spec_count.max(capacity);
+            if changed.capacity() > changed_floor.saturating_mul(2) {
+                changed.shrink_to(changed_floor);
+            }
+        } else {
+            changed.shrink_to(capacity);
+        }
+        let flip_floor = spec_count.max(capacity);
+        if (spec_count == 0 && flip_pre.capacity() > capacity)
+            || flip_pre.capacity() > flip_floor.saturating_mul(2)
+        {
+            flip_pre.shrink_to(flip_floor);
+        }
     }
     tree.layout.changed = changed;
+    tree.layout.flip_pre_pass = flip_pre;
     bounds_changed
 }
 

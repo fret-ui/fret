@@ -9,7 +9,7 @@ use crate::runtime::{
     TextMetrics, TextMetricsPool, ThemeContextId, ThemeScopeEntry, ThemeScopeId, ThemeScopePool,
     TokenSchemaId, TokenSlotId,
 };
-use crate::text::{FontWeight, LineHeight, ResolvedTextStyle};
+use crate::text::{FontWeight, LineHeight, ResolvedTextStyle, TextVerticalAlign};
 use crate::{DirtyFlags, NodeId, UiTree, UiValue};
 
 pub use crate::runtime::{ThemeMetricValue, ThemeScopeDiff};
@@ -103,6 +103,8 @@ struct FrozenTypography {
     tokens: [Option<ThemeMetricValue>; 10],
     foreground: Option<Color>,
     effects: TextEffects,
+    optical_control: Option<bool>,
+    vertical_align: Option<TextVerticalAlign>,
 }
 
 #[derive(Debug, Default)]
@@ -1320,6 +1322,20 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn frozen_text_optical_control(&self, id: NodeId) -> Option<bool> {
+        self.theme_scopes
+            .frozen
+            .get(id)
+            .and_then(|frozen| frozen.optical_control)
+    }
+
+    pub(crate) fn frozen_text_vertical_align(&self, id: NodeId) -> Option<TextVerticalAlign> {
+        self.theme_scopes
+            .frozen
+            .get(id)
+            .and_then(|frozen| frozen.vertical_align)
+    }
+
     pub(super) fn freeze_typography_for_exit(&mut self, id: NodeId) {
         if self.theme_scopes.frozen.contains_key(id) {
             return;
@@ -1327,9 +1343,15 @@ impl UiTree {
         let slots = self.theme_scopes.inherited(id, &self.links);
         let present = self.theme_scopes.metrics.present(slots.metrics_id);
         let effects = self.resolve_leaf_text_effects(id);
-        if present.is_empty() && effects.is_empty() {
+        let is_text = self
+            .kind(id)
+            .and_then(crate::NodeKind::text_content)
+            .is_some();
+        if present.is_empty() && effects.is_empty() && !is_text {
             return;
         }
+        let optical_control = is_text.then(|| self.display_presentation(id).optical_control);
+        let vertical_align = is_text.then(|| self.text_vertical_align(id));
         let metrics = self
             .theme_scopes
             .metrics
@@ -1367,11 +1389,22 @@ impl UiTree {
                 tokens,
                 foreground,
                 effects,
+                optical_control,
+                vertical_align,
             },
         );
     }
 
     pub(super) fn thaw_typography_for_exit(&mut self, id: NodeId) {
-        self.theme_scopes.frozen.remove(id);
+        if let Some(frozen) = self.theme_scopes.frozen.remove(id)
+            && (frozen
+                .optical_control
+                .is_some_and(|was| was != self.display_presentation(id).optical_control)
+                || frozen
+                    .vertical_align
+                    .is_some_and(|was| was != self.text_vertical_align(id)))
+        {
+            self.mark_dirty(id, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
     }
 }

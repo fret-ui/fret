@@ -32,9 +32,11 @@ pub use layers::{
 };
 pub use motion::{
     Animation, AnimationDirection, AnimationFill, AnimationIterations, AnimationMarker, Curve,
-    CurveTrack, DragSpring, DragSpring2D, DragSpringConfig, FlipState, KeyframeError,
-    KeyframeTrack, MarkerEvent, MaterialParam, MotionProperty, MotionSample, PaintFlip,
-    SpringState, TransitionSpec, rubber_band,
+    CurveTrack, DragSpring, DragSpring2D, DragSpringConfig, FlipState, IOS_RUBBER_BAND_CONSTANT,
+    KeyframeError, KeyframeTrack, MarkerEvent, MaterialParam, MotionProperty, MotionSample,
+    PaintFlip, SpringSpec, SpringState, TransitionSpec, USE_GESTURE_RUBBER_BAND_CONSTANT,
+    bounce_to_damping_ratio, overdamped_freq_scale, rubber_band, rubber_band_2d,
+    rubber_band_if_out_of_bounds, rubber_band_inverse,
 };
 pub use navigation::{
     BackDisposition, BackPolicy, DraftRevision, InvalidRoutePolicy, LeaveGuard, NavigationBudget,

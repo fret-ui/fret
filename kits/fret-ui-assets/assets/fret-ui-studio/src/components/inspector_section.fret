@@ -74,7 +74,16 @@ export component InspectorSection(
                         size: $StudioTokens.control.icon_size,
                         mirror_rtl: true,
                         a11y: .decorative,
-                    ) @visual_from(&trigger, .open, .disabled) {
+                    )
+                        @visual_from(&trigger, .open, .disabled)
+                        @transition(
+                            prop: .opacity,
+                            duration: reveal_duration == 0ms ? 0ms : $StudioTokens.motion.hover_duration,
+                            curve: .spring(
+                                $StudioTokens.motion.spring_snappy_response,
+                                $StudioTokens.motion.spring_snappy_damping,
+                            ),
+                        ) {
                         when .open { opacity: 0.0 }
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
@@ -83,7 +92,16 @@ export component InspectorSection(
                         size: $StudioTokens.control.icon_size,
                         opacity: 0.0,
                         a11y: .decorative,
-                    ) @visual_from(&trigger, .open, .disabled) {
+                    )
+                        @visual_from(&trigger, .open, .disabled)
+                        @transition(
+                            prop: .opacity,
+                            duration: reveal_duration == 0ms ? 0ms : $StudioTokens.motion.hover_duration,
+                            curve: .spring(
+                                $StudioTokens.motion.spring_snappy_response,
+                                $StudioTokens.motion.spring_snappy_damping,
+                            ),
+                        ) {
                         when .open { opacity: 1.0 }
                         when .disabled { color: $StudioTokens.text.disabled }
                     }

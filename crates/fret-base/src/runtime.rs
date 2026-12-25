@@ -1633,6 +1633,13 @@ impl BaseRuntime {
                     Behavior::Range(range) if range.split_layout_stale(tree)
                 )
         }));
+        affected.extend(self.timed.ids().filter(|&id| {
+            self.control_owned_by(id, instance)
+                && matches!(
+                    &self.controls[id].behavior,
+                    Behavior::Disclosure(disclosure) if disclosure.is_moving()
+                )
+        }));
         affected.extend(self.transient_toggles.iter().copied().filter(|&id| {
             self.control_owned_by(id, instance)
                 && is_toggle_disabled(tree, &self.controls[id])

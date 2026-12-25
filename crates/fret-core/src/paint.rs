@@ -73,7 +73,7 @@ impl ExtractionHooks<'_> {
 
 #[derive(Debug)]
 enum Visit {
-    Node(NodeId, (i32, usize)),
+    Node(NodeId, (i32, bool, usize)),
     Exit(usize),
 }
 
@@ -426,10 +426,10 @@ impl PaintOrder {
         }
         if layers {
             stack.extend(tree.surface_layers(root).rev().filter_map(|layer| {
-                (layer.root != root).then_some(Visit::Node(layer.root, (0, 0)))
+                (layer.root != root).then_some(Visit::Node(layer.root, (0, false, 0)))
             }));
         }
-        stack.push(Visit::Node(root, (0, 0)));
+        stack.push(Visit::Node(root, (0, false, 0)));
         while let Some(visit) = stack.pop() {
             let id = match visit {
                 Visit::Node(id, _) => id,
@@ -454,17 +454,19 @@ impl PaintOrder {
             }
             stack.push(Visit::Exit(start));
             let start = stack.len();
-            let mut previous_z = i32::MAX;
+            let mut previous_key = (Reverse(i32::MAX), false);
             let mut sorted = true;
             let children = tree.inline_children(id).rev().enumerate();
             stack.extend(children.map(|(sibling, child)| {
                 let z = tree.styles.flags[child].z_index;
-                sorted &= z <= std::mem::replace(&mut previous_z, z);
-                Visit::Node(child, (z, sibling))
+                let exiting = tree.is_exit_snapshot_root(child);
+                let key = (Reverse(z), exiting);
+                sorted &= key >= std::mem::replace(&mut previous_key, key);
+                Visit::Node(child, (z, exiting, sibling))
             }));
             if !sorted {
                 stack[start..].sort_unstable_by_key(|visit| match *visit {
-                    Visit::Node(_, (z, sibling)) => (Reverse(z), sibling),
+                    Visit::Node(_, (z, exiting, sibling)) => (Reverse(z), exiting, sibling),
                     Visit::Exit(_) => unreachable!("sorting only siblings"),
                 });
             }
@@ -848,7 +850,8 @@ fn extract_impl<const PUBLIC: bool>(
     });
     let has_transforms = tree.has_visual_transforms()
         || tree.has_paint_transforms()
-        || tree.has_translation_motion();
+        || tree.has_translation_motion()
+        || tree.has_active_layer_slides();
     let plain_geometry = scroll_paint.is_none()
         && !has_transforms
         && hooks.overlay.is_none()

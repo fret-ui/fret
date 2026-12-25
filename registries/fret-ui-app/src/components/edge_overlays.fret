@@ -100,16 +100,16 @@ skin EdgeMotion(edge: OverlayEdge, drawer: Bool, strip_docked: Bool = false) {
         when !drawer {
             @animation(
                 frames: left_enter,
-                duration: $AppTokens.motion.edge_enter,
+                duration: $AppTokens.motion.sheet_enter,
                 track: "edge.enter",
-                curve: .ease_out,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .enter,
             )
             @animation(
                 frames: left_exit,
-                duration: $AppTokens.motion.edge_exit,
+                duration: $AppTokens.motion.sheet_exit,
                 track: "edge.exit",
-                curve: .ease_in,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .exit,
             )
         }
@@ -134,16 +134,16 @@ skin EdgeMotion(edge: OverlayEdge, drawer: Bool, strip_docked: Bool = false) {
         when !drawer {
             @animation(
                 frames: right_enter,
-                duration: $AppTokens.motion.edge_enter,
+                duration: $AppTokens.motion.sheet_enter,
                 track: "edge.enter",
-                curve: .ease_out,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .enter,
             )
             @animation(
                 frames: right_exit,
-                duration: $AppTokens.motion.edge_exit,
+                duration: $AppTokens.motion.sheet_exit,
                 track: "edge.exit",
-                curve: .ease_in,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .exit,
             )
         }
@@ -172,16 +172,16 @@ skin EdgeMotion(edge: OverlayEdge, drawer: Bool, strip_docked: Bool = false) {
         when !drawer {
             @animation(
                 frames: top_enter,
-                duration: $AppTokens.motion.edge_enter,
+                duration: $AppTokens.motion.sheet_enter,
                 track: "edge.enter",
-                curve: .ease_out,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .enter,
             )
             @animation(
                 frames: top_exit,
-                duration: $AppTokens.motion.edge_exit,
+                duration: $AppTokens.motion.sheet_exit,
                 track: "edge.exit",
-                curve: .ease_in,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .exit,
             )
         }
@@ -210,16 +210,16 @@ skin EdgeMotion(edge: OverlayEdge, drawer: Bool, strip_docked: Bool = false) {
         when !drawer {
             @animation(
                 frames: bottom_enter,
-                duration: $AppTokens.motion.edge_enter,
+                duration: $AppTokens.motion.sheet_enter,
                 track: "edge.enter",
-                curve: .ease_out,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .enter,
             )
             @animation(
                 frames: bottom_exit,
-                duration: $AppTokens.motion.edge_exit,
+                duration: $AppTokens.motion.sheet_exit,
                 track: "edge.exit",
-                curve: .ease_in,
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
                 phase: .exit,
             )
         }

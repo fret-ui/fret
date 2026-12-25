@@ -175,6 +175,7 @@ impl Timeline {
             hold_delay: false,
             awaiting_placement: false,
             delay_deadline: None,
+            slide_range: [1.0, 0.0],
         }
     }
 
@@ -288,11 +289,14 @@ impl Timeline {
             self.settled = true;
             return true;
         }
-        let instant = !exit
-            && !self.settled
+        let instant = !self.settled
             && self.rate >= 0.0
             && self.animation.total().is_finite()
-            && tree.state_attr(id, "data-instant").is_some();
+            && if exit {
+                tree.state_attr(id, "data-instant") == Some("group")
+            } else {
+                tree.state_attr(id, "data-instant").is_some()
+            };
         if !instant && !self.needs_tick(tree.motion.reduced) {
             return self.update_sample(tree.motion.reduced, exit, false);
         }

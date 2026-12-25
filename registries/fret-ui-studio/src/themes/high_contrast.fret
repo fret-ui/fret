@@ -61,6 +61,9 @@ export theme studio_high_contrast for StudioTokens @high_contrast {
         hover_duration = 0ms
         popup_duration = 0ms
         tooltip_close_delay = 0ms
+        sheet_enter = 0ms
+        sheet_exit = 0ms
+        press_scale = 1.0
     }
     scrollbar {
         track = #08080A

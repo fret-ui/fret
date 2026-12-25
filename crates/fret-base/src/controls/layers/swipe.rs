@@ -1,5 +1,5 @@
 use fret_core::{
-    behaviors::{DragSpringConfig, rubber_band},
+    behaviors::{DragSpringConfig, rubber_band, rubber_band_inverse},
     input::{ArenaCandidateId, CandidateState, DragAxis, GestureSpec, arena::AxisDragOptions},
 };
 
@@ -19,14 +19,7 @@ pub(super) fn retarget_spring_c1(spring: DragSpring, target: f32) -> Option<Drag
     if (pos - target).abs() < 0.1 && spring.velocity().abs() < 0.5 {
         return None;
     }
-    let mut config = spring.config();
-    config.velocity_smoothing = 1.0;
-    let vel = spring
-        .velocity()
-        .clamp(-config.max_velocity, config.max_velocity);
-    let mut next = DragSpring::new(pos - vel * 0.001, config);
-    next.track(pos, 0.001);
-    next.release(target);
+    let next = DragSpring::from_motion(pos, spring.velocity(), target, spring.config());
     (!next.settled()).then_some(next)
 }
 
@@ -311,7 +304,7 @@ impl DrawerCandidate {
     fn origin(position: f32, open_offset: f32) -> (f32, f32) {
         let over_drag = (open_offset - position).max(0.0);
         let band_limit = OVER_DRAG_LIMIT.max(2.0 * over_drag);
-        let raw = over_drag * (band_limit / (band_limit - over_drag)) / OVER_DRAG_SLOPE;
+        let raw = rubber_band_inverse(over_drag, band_limit, OVER_DRAG_SLOPE / band_limit);
         (position + over_drag - raw, band_limit)
     }
 

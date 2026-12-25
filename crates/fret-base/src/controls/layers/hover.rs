@@ -4,6 +4,7 @@ use fret_core::{
 };
 
 use crate::{
+    EditKey,
     hover::{HoverEntry, HoverTracker},
     overlay::AnchorSource,
     runtime::timers::TimedControls,
@@ -32,6 +33,9 @@ pub(super) struct Hover {
     pub(super) focus: Option<SeatStamp>,
     pub(super) suppressed_focus: Option<(SeatStamp, u64)>,
     pub(super) warm_open: bool,
+    pub(super) instant_close: bool,
+    pub(super) pending_instant_close_key: Option<EditKey>,
+    pub(super) pending_delegated_instant_close: bool,
     pub(super) waiting_for_group: bool,
     pub(super) patient_after: Option<Duration>,
     pub(super) automatic: bool,
@@ -43,6 +47,12 @@ pub(super) struct Hover {
 }
 
 impl Hover {
+    pub(super) fn clear_instant_close(&mut self) {
+        self.instant_close = false;
+        self.pending_instant_close_key = None;
+        self.pending_delegated_instant_close = false;
+    }
+
     pub(super) fn interested(&self) -> bool {
         self.focus.is_some() || !self.pointers.is_empty()
     }
@@ -728,7 +738,9 @@ impl BaseRuntime {
                 self.part_owner(layer.root).is_some_and(|owner| {
                     self.same_hover_group(tree, id, owner.control)
                         && matches!(&self.controls[owner.control].behavior,
-                            Behavior::Layers(peer) if peer.presented(tree))
+                            Behavior::Layers(peer) if peer.presented(tree)
+                                || (tree.pseudo_state(layer.root).contains(P::EXITING)
+                                    && tree.animation_running(layer.root)))
                 })
             }));
         let target = control.part(TRIGGER);
@@ -821,6 +833,7 @@ impl BaseRuntime {
             if request_open {
                 layers.hover.automatic = true;
                 layers.hover.warm_open = warm_open;
+                layers.hover.clear_instant_close();
                 let opening = self.write_layer(
                     tree,
                     store,
@@ -844,6 +857,7 @@ impl BaseRuntime {
                 }
             } else if can_close && let Some(content) = content {
                 layers.hover.close_attempted = true;
+                layers.hover.clear_instant_close();
                 if !close_unavailable
                     && let Some(intent) = DismissIntent::new(
                         tree,
@@ -939,9 +953,32 @@ impl BaseRuntime {
             return;
         };
         let generation = control.generation;
+        let controlled = !control.port.writable();
         let Behavior::Layers(layers) = &mut control.behavior else {
             return;
         };
+        // An uncontrolled tooltip with `close_delay: 0ms` can already have started its
+        // close on pointer-leave (either pending flush with `close_attempted == true`,
+        // or already in `P::EXITING` running its exit animation) before the destination
+        // tooltip runs its warm handoff. Stamp `instant_close` (and snap any running
+        // exit animation) so warm switching incurs zero stall and zero double-tooltip
+        // flash while leaving controlled tooltips under host control.
+        if !controlled && !layers.delegate_dismiss {
+            if !layers.requested_open
+                && tree.pseudo_state(content).contains(P::EXITING)
+                && tree.animation_running(content)
+            {
+                layers.hover.instant_close = true;
+                self.project(tree, id);
+                let _ = tree.close_layer(content);
+                return;
+            }
+            if layers.hover.close_attempted && layers.presented(tree) {
+                layers.hover.instant_close = true;
+                self.project(tree, id);
+                return;
+            }
+        }
         if !layers.hover.automatic || !layers.presented(tree) || layers.hover.close_attempted {
             return;
         }
@@ -958,7 +995,22 @@ impl BaseRuntime {
             generation,
         ) {
             layers.hover.close_attempted = true;
-            self.request_layer_close(tree, store, id, trigger, intent);
+            let outcome = self.request_layer_close(tree, store, id, trigger, intent);
+            if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
+                match outcome {
+                    LayerDismiss::Proposed(key) => {
+                        layers.hover.pending_instant_close_key = Some(key);
+                        layers.hover.pending_delegated_instant_close = false;
+                    }
+                    LayerDismiss::Delegated => {
+                        layers.hover.pending_instant_close_key = None;
+                        layers.hover.pending_delegated_instant_close = true;
+                    }
+                    LayerDismiss::Rejected => {
+                        layers.hover.clear_instant_close();
+                    }
+                }
+            }
             self.project(tree, id);
         }
     }

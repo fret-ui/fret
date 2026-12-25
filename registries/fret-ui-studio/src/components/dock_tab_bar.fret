@@ -17,6 +17,8 @@ export struct DockTab {
     reorder_target: DockReorderEdge? = null
 }
 
+keyframes dock_tab_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
+
 skin DockTabSkin(group_focused: Bool = true) {
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.primary
@@ -115,7 +117,15 @@ export component DockTabBar(
                             closable: tab.closable,
                             disabled: tab.disabled,
                             a11y_label: tab.dirty ? f"{tab.label}, {unsaved_label}" : tab.label,
-                        ) as export part tab: Skin<Paint> {
+                        )
+                            @flip(
+                                duration: $StudioTokens.motion.hover_duration,
+                                curve: .spring(
+                                    $StudioTokens.motion.spring_snappy_response,
+                                    $StudioTokens.motion.spring_snappy_damping,
+                                ),
+                            )
+                            as export part tab: Skin<Paint> {
                             when container.w < 320dp { w: 134dp }
                             when container.w < 276dp { w: 124dp }
                             when container.w < 240dp { w: clamp(48dp, .fit, 168dp) }
@@ -126,7 +136,14 @@ export component DockTabBar(
                                 align_y: .center,
                                 pad_x: $StudioTokens.space.lg,
                                 gap: $StudioTokens.space.sm,
-                            ) {
+                            )
+                                @animation(
+                                    frames: dock_tab_exit,
+                                    duration: $StudioTokens.motion.hover_duration,
+                                    track: "dock_tab.exit",
+                                    curve: .ease_out,
+                                    phase: .exit,
+                                ) {
                                 when container.w < 320dp { w: 100%; pad_x: $StudioTokens.space.sm }
                                 when container.w < 240dp {
                                     w: clamp(0dp, .fit, 168dp)

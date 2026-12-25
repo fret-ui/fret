@@ -1675,3 +1675,107 @@ fn live_multiline_editor_keeps_selection_and_scrolled_draft_inside_explicit_clip
         }
     }
 }
+
+#[test]
+fn exiting_tab_label_freezes_optical_trim_and_vertical_alignment_across_semantics_clear() {
+    use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty};
+    use std::sync::Arc;
+
+    let mut cache = font_cache(AHEM);
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(200.0);
+            s.height = Length::Px(40.0);
+        }),
+    );
+    let tab = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(28.0);
+                s.align_items = fret_core::layout::AlignItems::CENTER;
+            }),
+        )
+        .unwrap();
+    tree.set_control_semantics(
+        tab,
+        Some(ControlSemantics {
+            role: Role::Tab,
+            ..Default::default()
+        }),
+    );
+    let label = tree
+        .spawn_child(
+            tab,
+            NodeKind::Text("Shader.wgsl".into()),
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.0);
+                s.overflow_y = fret_core::layout::Overflow::Clip;
+            }),
+        )
+        .unwrap();
+    {
+        let mut node = tree.node_mut(label).unwrap();
+        assert!(node.apply_property("font-size", &UiValue::I64(15)));
+        assert!(node.apply_property("line-height", &UiValue::I64(30)));
+        assert!(node.apply_property("max-lines", &UiValue::I64(1)));
+    }
+    let fade = Arc::new(Animation {
+        duration: 0.2,
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+    tree.set_exit_animation(tab, Some(fade));
+
+    solve(&mut tree, &mut cache);
+    let mut before_draw = DrawList::new();
+    let mut paint = PaintCache::new();
+    extract_draw_list(&tree, root, &mut cache, &mut paint, 1.0, &mut before_draw);
+    assert!(!before_draw.glyphs().is_empty());
+    let before_baseline = before_draw.glyphs()[0].y;
+    let before_clip = box_clips(&before_draw).next().unwrap().resolve(None);
+    // Optical cap-trim expands the vertical clip so full glyph ink stays inside the clip box.
+    assert!(before_clip.contains([before_draw.glyphs()[0].x + 1.0, before_baseline - 11.0]));
+    assert!(before_clip.contains([before_draw.glyphs()[0].x + 1.0, before_baseline + 2.5]));
+
+    // Start exit snapshot, then clear controller semantics on the tab (mirroring clear_part(exiting=true)).
+    assert!(tree.start_exit(tab));
+    assert!(tree.is_exiting_snapshot(tab));
+    tree.set_control_semantics(tab, None);
+    solve(&mut tree, &mut cache);
+
+    let mut exit_draw = DrawList::new();
+    extract_draw_list(&tree, root, &mut cache, &mut paint, 1.0, &mut exit_draw);
+    assert_eq!(exit_draw.glyphs().len(), before_draw.glyphs().len());
+    let exit_baseline = exit_draw.glyphs()[0].y;
+    let exit_clip = box_clips(&exit_draw).next().unwrap().resolve(None);
+    assert!(
+        (exit_baseline - before_baseline).abs() < 1e-4,
+        "exiting tab label baseline shifted after control semantics cleared: before={before_baseline}, during_exit={exit_baseline}"
+    );
+    assert_eq!(
+        exit_clip.bounds, before_clip.bounds,
+        "exiting tab label clip shrunk after control semantics cleared"
+    );
+
+    // Thawing the exit snapshot clears the frozen optical override so live semantics govern again.
+    tree.cancel_exit(tab);
+    solve(&mut tree, &mut cache);
+    let mut thawed_draw = DrawList::new();
+    extract_draw_list(&tree, root, &mut cache, &mut paint, 1.0, &mut thawed_draw);
+    let thawed_baseline = thawed_draw.glyphs()[0].y;
+    assert!(
+        (thawed_baseline - before_baseline).abs() > 1.0,
+        "thawed label with cleared Tab role should return to untrimmed baseline (before={before_baseline}, thawed={thawed_baseline})"
+    );
+}

@@ -1277,18 +1277,23 @@ export component Main() {
     scene.layout();
     assert_eq!(scene.tree.local_bounds(panel).unwrap().height, visible);
     assert_eq!(scene.tree.bounds(after).unwrap().y, following);
-    scene.advance(20);
+    scene.advance(64);
     scene.layout();
     let halfway = scene.tree.local_bounds(panel).unwrap().height;
-    assert!((visible..160.0).contains(&halfway));
+    assert!(
+        (visible..160.0).contains(&halfway),
+        "expected reopened height between {visible} and 160, got {halfway}"
+    );
     scene.activate("trigger");
     scene.layout();
     assert!((scene.tree.local_bounds(panel).unwrap().height - halfway).abs() < 0.001);
     scene.activate("trigger");
     scene.layout();
     assert!((scene.tree.local_bounds(panel).unwrap().height - halfway).abs() < 0.001);
-    scene.advance(100);
-    scene.layout();
+    for _ in 0..24 {
+        scene.advance(16);
+        scene.layout();
+    }
     assert_eq!(scene.tree.local_bounds(panel).unwrap().height, 160.0);
 }
 

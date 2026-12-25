@@ -385,6 +385,7 @@ impl BaseRuntime {
                 });
                 layer.placement_size =
                     PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN;
+                layer.entrance_slide_px = 4.0;
                 layer.hide_when_detached = true;
                 layer.initial_focus = input.filter(|&node| within(tree, node, content));
             })

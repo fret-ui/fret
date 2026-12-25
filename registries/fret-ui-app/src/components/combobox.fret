@@ -38,6 +38,10 @@ import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { PopupPanelSkin } from "./popup_chrome.fret"
 
+keyframes tag_chip_enter { from { opacity: 0.0; scale: 0.92 } to { opacity: 1.0; scale: 1.0 } }
+
+keyframes tag_chip_exit { from { opacity: 1.0; scale: 1.0 } to { opacity: 0.0; scale: 0.92 } }
+
 skin ComboboxSearchSkin {
     ...EditorInk
     h: clamp(32dp, .fit, 88dp)
@@ -784,56 +788,15 @@ component TagEditor(
             aria_invalid: error != "",
         ) as export part frame: Skin<Paint> @visual_from(&input, .focused, .invalid, .disabled) {
             for tag, index in value key tag {
-                if remote {
-                    row(
-                        w: clamp(0dp, .fit, 100%),
-                        skin: TagBorder,
-                        pad_start: 6dp,
-                        gap: $AppTokens.space.xs,
-                        align_y: .center,
-                        bg: $AppTokens.accent.subtle,
-                        radius: $AppTokens.radius.sm,
-                    ) @visual_from(&chip_text, .active, .disabled) {
-                        when .active && !.disabled {
-                            outline: { width: 2px, color: $AppTokens.border.focus }
-                        }
-                        text &chip_text(
-                            f"{tag}",
-                            item_key: tag,
-                            w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
-                            truncate: true,
-                            selectable: false,
-                        ) as export part chip: Skin<Paint, Typography>
-                        stack &remove_remote(
-                            skin: ChipCloseSkin,
-                            size: close_size,
-                            item_key: tag,
-                            a11y_label: remote_prefix,
-                        ) as export part chip_remove: Skin<Paint> {
-                            icon(
-                                $Icons.close,
-                                key: "remove_icon",
-                                size: 12dp,
-                                anchor: .center,
-                                color: $AppTokens.text.secondary,
-                                a11y: .decorative,
-                            ) @visual_from(&remove_remote, .disabled) {
-                                when .disabled { display: .none; color: $AppTokens.text.disabled }
-                            }
-                            icon(
-                                $Icons.lock,
-                                key: "lock_icon",
-                                size: 12dp,
-                                anchor: .center,
-                                color: $AppTokens.text.disabled,
-                                a11y: .decorative,
-                            ) @visual_from(&remove_remote, .disabled) {
-                                when !.disabled { display: .none }
-                            }
-                        }
-                    }
-                } else {
-                    if let label = &host.selected_labels?.[index] {
+                frame(w: clamp(0dp, .fit, 100%))
+                    @flip(
+                        duration: $AppTokens.motion.normal,
+                        curve: .spring(
+                            $AppTokens.motion.spring_snappy_response,
+                            $AppTokens.motion.spring_snappy_damping,
+                        ),
+                    ) {
+                    if remote {
                         row(
                             w: clamp(0dp, .fit, 100%),
                             skin: TagBorder,
@@ -842,34 +805,117 @@ component TagEditor(
                             align_y: .center,
                             bg: $AppTokens.accent.subtle,
                             radius: $AppTokens.radius.sm,
-                            item_key: tag,
-                        ) as export part chip: Skin<Paint, Typography> {
+                        )
+                            @animation(
+                                frames: tag_chip_enter,
+                                duration: $AppTokens.motion.fast,
+                                track: "chip.enter",
+                                curve: .ease_out,
+                                phase: .enter,
+                            )
+                            @animation(
+                                frames: tag_chip_exit,
+                                duration: $AppTokens.motion.fast,
+                                track: "chip.exit",
+                                curve: .ease_out,
+                                phase: .exit,
+                            )
+                            @visual_from(&chip_text, .active, .disabled) {
                             when .active && !.disabled {
-                                border_color: $AppTokens.border.focus
                                 outline: { width: 2px, color: $AppTokens.border.focus }
                             }
-                            text(
-                                label,
+                            text &chip_text(
+                                f"{tag}",
+                                item_key: tag,
                                 w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
                                 truncate: true,
                                 selectable: false,
-                            )
-                            frame &remove_chip(
+                            ) as export part chip: Skin<Paint, Typography>
+                            stack &remove_remote(
                                 skin: ChipCloseSkin,
                                 size: close_size,
                                 item_key: tag,
-                                a11y_label: remove_prefix == null ? t(
-                                    "fret-ui-app-remove-tag",
-                                    args: { label: label },
-                                ) : f"{remove_prefix ?? ""} {label}",
+                                a11y_label: remote_prefix,
                             ) as export part chip_remove: Skin<Paint> {
-                                Icon(
-                                    glyph: $Icons.close,
+                                icon(
+                                    $Icons.close,
+                                    key: "remove_icon",
                                     size: 12dp,
+                                    anchor: .center,
                                     color: $AppTokens.text.secondary,
                                     a11y: .decorative,
-                                ) @visual_from(&remove_chip, .disabled) {
-                                    when .disabled { color: $AppTokens.text.disabled }
+                                ) @visual_from(&remove_remote, .disabled) {
+                                    when .disabled {
+                                        display: .none;
+                                        color: $AppTokens.text.disabled
+                                    }
+                                }
+                                icon(
+                                    $Icons.lock,
+                                    key: "lock_icon",
+                                    size: 12dp,
+                                    anchor: .center,
+                                    color: $AppTokens.text.disabled,
+                                    a11y: .decorative,
+                                ) @visual_from(&remove_remote, .disabled) {
+                                    when !.disabled { display: .none }
+                                }
+                            }
+                        }
+                    } else {
+                        if let label = &host.selected_labels?.[index] {
+                            row(
+                                w: clamp(0dp, .fit, 100%),
+                                skin: TagBorder,
+                                pad_start: 6dp,
+                                gap: $AppTokens.space.xs,
+                                align_y: .center,
+                                bg: $AppTokens.accent.subtle,
+                                radius: $AppTokens.radius.sm,
+                                item_key: tag,
+                            )
+                                @animation(
+                                    frames: tag_chip_enter,
+                                    duration: $AppTokens.motion.fast,
+                                    track: "chip.enter",
+                                    curve: .ease_out,
+                                    phase: .enter,
+                                )
+                                @animation(
+                                    frames: tag_chip_exit,
+                                    duration: $AppTokens.motion.fast,
+                                    track: "chip.exit",
+                                    curve: .ease_out,
+                                    phase: .exit,
+                                )
+                                as export part chip: Skin<Paint, Typography> {
+                                when .active && !.disabled {
+                                    border_color: $AppTokens.border.focus
+                                    outline: { width: 2px, color: $AppTokens.border.focus }
+                                }
+                                text(
+                                    label,
+                                    w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
+                                    truncate: true,
+                                    selectable: false,
+                                )
+                                frame &remove_chip(
+                                    skin: ChipCloseSkin,
+                                    size: close_size,
+                                    item_key: tag,
+                                    a11y_label: remove_prefix == null ? t(
+                                        "fret-ui-app-remove-tag",
+                                        args: { label: label },
+                                    ) : f"{remove_prefix ?? ""} {label}",
+                                ) as export part chip_remove: Skin<Paint> {
+                                    Icon(
+                                        glyph: $Icons.close,
+                                        size: 12dp,
+                                        color: $AppTokens.text.secondary,
+                                        a11y: .decorative,
+                                    ) @visual_from(&remove_chip, .disabled) {
+                                        when .disabled { color: $AppTokens.text.disabled }
+                                    }
                                 }
                             }
                         }
@@ -888,7 +934,15 @@ component TagEditor(
                     has_error ? &tag_error : null
                 ),
                 aria_errormessage: has_error ? &tag_error : null,
-            ) as export part input: Skin<Paint, Typography> {
+            )
+                @flip(
+                    duration: $AppTokens.motion.normal,
+                    curve: .spring(
+                        $AppTokens.motion.spring_snappy_response,
+                        $AppTokens.motion.spring_snappy_damping,
+                    ),
+                )
+                as export part input: Skin<Paint, Typography> {
                 when .active { caret_color: #00000000 }
             }
         }

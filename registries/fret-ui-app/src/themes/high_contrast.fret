@@ -20,7 +20,10 @@ export theme high_contrast for AppTokens @high_contrast {
         edge_enter = 0ms
         edge_exit = 0ms
         drawer_enter = 0ms
+        sheet_enter = 0ms
+        sheet_exit = 0ms
         disclosure = 0ms
+        press_scale = 1.0
         spin = 0ms
         progress_sweep = 0ms
         skeleton_pulse = 0ms

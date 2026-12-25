@@ -20,7 +20,7 @@ pub(crate) struct TextPresentation {
     pub(super) mask: Option<char>,
     pub(super) revealed: bool,
     pub(super) single_line: bool,
-    pub(super) optical_control: bool,
+    pub(crate) optical_control: bool,
     pub(super) editable: bool,
 }
 
@@ -148,8 +148,8 @@ impl UiTree {
         presentation
     }
 
-    pub(super) fn display_presentation(&self, id: NodeId) -> TextPresentation {
-        TextPresentation::resolve(
+    pub(crate) fn display_presentation(&self, id: NodeId) -> TextPresentation {
+        let mut presentation = TextPresentation::resolve(
             id,
             &self.links,
             &self.semantics,
@@ -157,7 +157,11 @@ impl UiTree {
             self.authored_semantics(id),
             self.text_edit(id),
             || self.has_layout_children(id),
-        )
+        );
+        if let Some(optical_control) = self.frozen_text_optical_control(id) {
+            presentation.optical_control = optical_control;
+        }
+        presentation
     }
 
     /// Overrides placement inside the content box. Clearing the override restores the control default.
@@ -192,6 +196,9 @@ impl UiTree {
         edit: Option<&TextEditState>,
         semantic: Option<&SemanticsNode>,
     ) -> TextVerticalAlign {
+        if let Some(align) = self.frozen_text_vertical_align(id) {
+            return align;
+        }
         TextVerticalAlign::resolve(self.text_alignments.get(id), edit, || {
             SemanticsRole::effective(semantic, self.control_semantics.get(id)).optical_scope()
                 == Some(true)
