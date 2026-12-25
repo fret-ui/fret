@@ -168,6 +168,27 @@ impl Collection {
         if let Some(close) = self.parts.close {
             activation(tree, close, FocusMode::All, ControlKeys::empty());
         }
+        if let Some(clear) = self.parts.clear {
+            let has_clearable_selection = self.has_clearable_selection(tree, &control.accepted);
+            let has_clearable_query = self.has_clearable_query();
+            let has_clearable = has_clearable_selection || has_clearable_query;
+            let actionable = has_clearable_selection && self.selection_writable(tree, control)
+                || has_clearable_query;
+            let enabled = actionable
+                && self.clear_allowed(tree, control)
+                && !self.clear_part_blocked(tree, clear);
+            tree.set_control_hidden(clear, !has_clearable);
+            activation(tree, clear, FocusMode::None, ControlKeys::empty());
+            tree.set_focus_on_pointer(clear, FocusOnPointer::KeepPrior);
+            let mut projection = Projection::default();
+            projection.pseudo.set(P::DISABLED, !enabled);
+            if !enabled {
+                projection.attr("data-disabled", "true");
+            }
+            projection.semantics.actions = activatable(enabled);
+            projection.semantics.aria_disabled = !enabled;
+            projector.project(tree, control.spec, clear, Some(CLEAR), projection);
+        }
     }
 
     fn project_groups(
@@ -490,11 +511,15 @@ impl Collection {
                 set_text(tree, input, self.inline_input_value.as_str());
             }
             self.project_opener(projector, tree, control, input, INPUT, chip.or(active));
-            if tree.focused() == Some(input) && !tree.is_text_editing(input) {
+            if tree.focused() == Some(input)
+                && tree.window_has_focus(input)
+                && !tree.is_text_editing(input)
+            {
                 tree.set_text_editing(input, true);
             }
         }
         if let Some(trigger) = self.parts.trigger {
+            let inline_toggle = self.has_inline_input(tree) && !self.multi_combobox();
             let mode = if self.multi_combobox()
                 && self
                     .parts
@@ -502,10 +527,29 @@ impl Collection {
                     .is_some_and(|input| within(tree, input, trigger))
             {
                 FocusMode::Click
+            } else if inline_toggle {
+                FocusMode::None
             } else {
                 FocusMode::All
             };
-            activation(tree, trigger, mode, self.navigation_keys());
+            activation(
+                tree,
+                trigger,
+                mode,
+                if inline_toggle {
+                    ControlKeys::empty()
+                } else {
+                    self.navigation_keys()
+                },
+            );
+            tree.set_focus_on_pointer(
+                trigger,
+                if inline_toggle {
+                    FocusOnPointer::KeepPrior
+                } else {
+                    FocusOnPointer::Default
+                },
+            );
             self.project_opener(
                 projector,
                 tree,
@@ -537,23 +581,33 @@ impl Collection {
             P::READ_ONLY,
             part != INPUT && !self.palette() && !control.writable(),
         );
+        let inline_toggle = self.has_inline_input(tree) && !self.multi_combobox();
+        let inline_button = part == TRIGGER && inline_toggle;
         let results = (self.palette() && part == INPUT)
             .then_some(self.parts.results)
             .flatten();
-        projection.semantics.has_popup = Some(if self.palette() && part != INPUT {
-            HasPopup::Dialog
-        } else {
-            HasPopup::ListBox
-        });
+        projection.semantics.has_popup =
+            (!inline_button).then_some(if self.palette() && part != INPUT {
+                HasPopup::Dialog
+            } else {
+                HasPopup::ListBox
+            });
         projection
             .semantics
             .controls
             .extend(results.or(self.content));
-        if !self.palette() || part == INPUT {
+        if (!self.palette() || part == INPUT) && !inline_button {
             projection.semantics.active_descendant = active;
         }
-        let mut actions = activatable(part == TRIGGER);
-        if self.popup() && (part == TRIGGER || self.parts.trigger.is_none() && !self.palette()) {
+        let mut actions = activatable(
+            part == TRIGGER && (!inline_button || !tree.pseudo_state(node).contains(P::DISABLED)),
+        );
+        if self.popup()
+            && ((part == TRIGGER && !inline_toggle)
+                || (part == INPUT
+                    && (self.parts.trigger.is_none() || inline_toggle)
+                    && !self.palette()))
+        {
             actions.set(
                 fret_core::semantics::SemanticsActions::EXPAND,
                 !self.open.presented,
@@ -574,7 +628,17 @@ impl Collection {
         if let Some(feedback) = &self.field_feedback {
             feedback.apply(node, &mut projection);
         }
-        projector.project(tree, control.spec, node, Some(part), projection);
+        if inline_button {
+            projector.project_rules(
+                tree,
+                node,
+                &[INLINE_TRIGGER_PROJECTION],
+                Some(part),
+                projection,
+            );
+        } else {
+            projector.project(tree, control.spec, node, Some(part), projection);
+        }
     }
 
     pub(super) fn project_row(

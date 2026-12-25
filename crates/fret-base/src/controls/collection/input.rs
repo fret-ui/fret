@@ -266,6 +266,12 @@ impl BaseRuntime {
             self.close_collection(tree, store, id, source);
             return self.collection_event_key(id, seat);
         }
+        if collection.parts.clear == Some(target) {
+            if semantic || tree.input_activation() != Some(target) {
+                *consumed_activate = click(tree);
+            }
+            return self.clear_collection_selection(tree, store, id, origin);
+        }
         let trigger = collection.parts.trigger == Some(target);
         let opener = trigger || collection.parts.input == Some(target);
         let dismiss = (trigger
@@ -1146,6 +1152,7 @@ impl BaseRuntime {
                 if input.composing && input.tree.marked_range_utf16(target).is_none() {
                     self.queue_collection_ime_announcement(input.tree, id, target);
                 }
+                self.project(input.tree, id);
             }
             return false;
         }

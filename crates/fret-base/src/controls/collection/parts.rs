@@ -11,7 +11,9 @@ pub(super) struct GroupParts {
 #[derive(Debug, Default)]
 pub(super) struct CollectionParts {
     pub(super) input: Option<NodeId>,
+    pub(super) anchor: Option<NodeId>,
     pub(super) trigger: Option<NodeId>,
+    pub(super) clear: Option<NodeId>,
     pub(super) content: Option<NodeId>,
     pub(super) results: Option<NodeId>,
     pub(super) empty: Option<NodeId>,
@@ -139,7 +141,9 @@ impl BaseRuntime {
         for binding in &control.parts {
             let slot = match binding.owner.part {
                 INPUT => &mut parts.input,
+                ANCHOR => &mut parts.anchor,
                 TRIGGER => &mut parts.trigger,
+                CLEAR => &mut parts.clear,
                 CONTENT => &mut parts.content,
                 RESULTS => &mut parts.results,
                 EMPTY => &mut parts.empty,
@@ -677,14 +681,12 @@ impl BaseRuntime {
             collection.sync_selection(tree, &control.value_state.accepted);
         }
         if !collection.palette() && !collection.querying && !collection.has_active_ime(tree) {
-            collection.inline_input_value = if collection.editable()
-                && collection.parts.trigger.is_none()
-                && !collection.multi_combobox()
-            {
-                collection.value_label(&control.value_state.accepted)
-            } else {
-                SmolStr::default()
-            };
+            collection.inline_input_value =
+                if collection.has_inline_input(tree) && !collection.multi_combobox() {
+                    collection.value_label(&control.value_state.accepted)
+                } else {
+                    SmolStr::default()
+                };
         }
         if !collection.popup()
             && let Some(owner) = focus_owner
@@ -747,17 +749,33 @@ impl BaseRuntime {
             let gap = collection.placement_gap;
             let has_parent_page = collection.has_parent_page;
             let controlled = collection.is_controlled_open();
-            self.floating.update_layer(tree, content, |layer| {
-                layer.focus_outside_requires_receipt = controlled;
-                if palette {
+            if palette {
+                self.floating.update_layer(tree, content, |layer| {
+                    layer.focus_outside_requires_receipt = controlled;
                     layer.scrim_color = scrim;
                     layer.backdrop_blur = backdrop;
                     layer.placement_target = Some(PlacementTarget::ViewportTop(inset));
                     layer.dismiss_on_escape = !has_parent_page;
-                } else if let Some(placement) = &mut layer.placement {
-                    placement.gap = gap;
-                }
-            });
+                });
+            } else if let Some(placement_anchor) =
+                collection.popup_placement_anchor(tree, control.root, content)
+            {
+                let logical_opener =
+                    collection.popup_logical_opener(tree, control.root, content, placement_anchor);
+                self.floating.update_layer(tree, content, |layer| {
+                    layer.focus_outside_requires_receipt = controlled;
+                    layer.anchor = Some(logical_opener);
+                    layer.placement_target = Some(PlacementTarget::Anchor(placement_anchor));
+                    if let Some(placement) = &mut layer.placement {
+                        placement.gap = gap;
+                    }
+                });
+            } else {
+                collection.close(tree, &mut self.owners, &mut self.floating);
+                self.floating.collections.remove(&id);
+                self.pending_ime_announcements
+                    .retain(|(pending, _)| *pending != id);
+            }
         }
         if open_requested {
             if collection.palette()

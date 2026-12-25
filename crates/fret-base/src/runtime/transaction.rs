@@ -2472,6 +2472,10 @@ impl BaseRuntime {
                 state.value.cancel_draft();
                 state.draft = None;
                 self.active_edits.remove(&key.control);
+            } else if let Behavior::Collection(collection) =
+                &mut self.controls[key.control].behavior
+            {
+                collection.clear_pending_clear(key);
             }
             self.finish_menu_write(tree, key, false);
         }

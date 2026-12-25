@@ -343,11 +343,7 @@ impl BaseRuntime {
         }
         let embedded = collection.embedded;
         let owner = collection.editor_owner(control);
-        let anchor = collection
-            .parts
-            .trigger
-            .or(owner)
-            .filter(|&node| !within(tree, node, content));
+        let anchor = collection.popup_placement_anchor(tree, control.root, content);
         let input = collection.parts.input;
         let embedded_context = embedded
             .then(|| {
@@ -378,14 +374,11 @@ impl BaseRuntime {
             }) else {
                 return false;
             };
+            let logical_opener =
+                collection.popup_logical_opener(tree, control.root, content, anchor);
             overlay::layer(content, LayerKind::Popover).with(|layer| {
-                if collection.multi_combobox() {
-                    // The chips belong to the opener even when they sit beside the input.
-                    layer.anchor = Some(control.root);
-                    layer.placement_target = Some(PlacementTarget::Anchor(anchor));
-                } else {
-                    layer.anchor = Some(anchor);
-                }
+                layer.anchor = Some(logical_opener);
+                layer.placement_target = Some(PlacementTarget::Anchor(anchor));
                 layer.placement = Some(Placement {
                     gap: collection.placement_gap,
                     ..Placement::default()
@@ -533,17 +526,21 @@ impl BaseRuntime {
         let cursor = collection
             .pending_cursor
             .take_if(|(pending, _)| *pending == key);
+        let cleared = collection
+            .pending_clear
+            .take_if(|pending| *pending == key)
+            .is_some();
         let query_changed = collection.query_changed_since_submit(key);
         collection
             .submitted_query
             .take_if(|(pending, _)| *pending == key);
         let close = collection.popup()
             && collection.close_on_select
+            && !cleared
             && (!collection.multiple || cursor.is_some())
             && !query_changed
             && !collection.has_active_ime(tree);
-        if collection.multi_combobox()
-            && cursor.is_some()
+        if (cleared || collection.multi_combobox() && cursor.is_some())
             && !query_changed
             && !collection.has_active_ime(tree)
         {
@@ -554,6 +551,9 @@ impl BaseRuntime {
             collection.querying = false;
             collection.editor_edited = false;
             collection.parts.chip_cursor = None;
+            if cleared {
+                collection.free_text = None;
+            }
         }
         if let Some((_, cursor)) = cursor {
             collection.selection.set_cursor(key.seat, cursor);
@@ -901,10 +901,58 @@ impl Collection {
         self.open_request = None;
         self.clear_focus();
         self.pending_cursor = None;
+        self.pending_clear = None;
         self.pending_text = None;
         self.embedded_context = None;
         if !self.exiting {
             self.end_exit(tree, owners);
+        }
+    }
+
+    pub(super) fn popup_placement_anchor(
+        &self,
+        tree: &UiTree,
+        root: NodeId,
+        content: NodeId,
+    ) -> Option<NodeId> {
+        let fallback = match self.kind {
+            ControlKind::Listbox => Some(root),
+            ControlKind::Select => self.parts.trigger,
+            _ => self.parts.input,
+        };
+        self.parts
+            .anchor
+            .or(self.parts.trigger)
+            .or(fallback)
+            .filter(|&node| !within(tree, node, content) && tree.kind(node).is_some())
+    }
+
+    pub(super) fn popup_logical_opener(
+        &self,
+        tree: &UiTree,
+        root: NodeId,
+        content: NodeId,
+        placement_anchor: NodeId,
+    ) -> NodeId {
+        if self.multi_combobox() {
+            // The chips belong to the opener even when they sit beside the input.
+            return root;
+        }
+        let opener_parts = [
+            self.parts.anchor,
+            self.parts.trigger,
+            self.parts.input,
+            self.parts.clear,
+        ];
+        let all_contained = opener_parts
+            .into_iter()
+            .flatten()
+            .filter(|&node| !within(tree, node, content) && tree.kind(node).is_some())
+            .all(|node| within(tree, node, placement_anchor));
+        if all_contained {
+            placement_anchor
+        } else {
+            root
         }
     }
 }

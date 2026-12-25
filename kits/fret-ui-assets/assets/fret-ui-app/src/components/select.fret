@@ -5,9 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { FocusSkin } from "./button.fret"
-
-import { Field, FieldMessageMode, FieldSkin } from "./field.fret"
+import { EditorInk, Field, FieldMessageMode } from "./field.fret"
 
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
@@ -58,9 +56,60 @@ export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -
     max(grouped ? max(choice_row_extent(), 2.275rem + 12dp) : choice_row_extent(), height),
 )
 
+// Trigger chrome mirrors shadcn/ui v4: keyboard focus-visible halo without a sticky ring on pointer click.
+export skin SelectTriggerSkin(invalid: Bool = false) {
+    ...EditorInk
+    h: clamp($AppDensityTokens.control.height, .fit, 88dp)
+    pad_x: $AppTokens.space.md
+    pad_y: $AppTokens.space.xs
+    gap: $AppTokens.space.sm
+    radius: $AppTokens.radius.md
+    bg: $AppTokens.surface.input
+    bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+    border: { width: 1px, color: $AppTokens.border.input }
+    when !.disabled && !.focus_visible && !.high_contrast {
+        box_shadow: [{ offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }]
+    }
+    @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
+    when .hover && !.disabled && !.focus_visible {
+        border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
+    when invalid || .invalid {
+        border_color: $AppTokens.status.danger
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
+    when .focus_visible && !.disabled {
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+        border_color: $AppTokens.focus.edge_color
+        outline: {
+            width: $AppTokens.focus.halo_width,
+            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+        }
+        when .high_contrast {
+            outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
+        }
+        when invalid || .invalid {
+            border_color: $AppTokens.status.danger
+            outline: {
+                width: $AppTokens.focus.halo_width,
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
+            }
+            when .high_contrast {
+                outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.status.danger }
+            }
+        }
+    }
+    when .disabled {
+        bg: mix_color($AppTokens.surface.input, $AppTokens.surface.elevated, 0.25)
+        when .high_contrast { border_style: .dashed }
+    }
+}
+
+// Single-cursor option chrome: outline-hidden outside high contrast, driven solely by controller `.active`.
 export(package) skin OptionSkin {
     ...InstantPressMotionSkin
-    ...FocusSkin
     when .high_contrast {
         border: { width: 1px, color: #00000000 }
         border_start_width: 2px
@@ -70,10 +119,11 @@ export(package) skin OptionSkin {
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
     radius: $AppTokens.radius.sm
+    corner_smoothing: $AppTokens.radius.smoothing
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_md
     line_height: 1.4x
-    when (.hover || .active) && !.disabled { bg: $AppTokens.surface.elevated }
+    when .active && !.disabled { bg: $AppTokens.surface.elevated }
     when .high_contrast {
         when .selected { bg: $AppTokens.accent.selection_subtle }
         when .active && !.disabled {
@@ -85,8 +135,170 @@ export(package) skin OptionSkin {
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }
 
-export(package) component ChoiceRow<K>(
-    key_value: K,
+export component SelectRoot<K>(
+    label: String = t("fret-ui-app-option"),
+    inout value: K? = null,
+    query: String? = null,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    multiple: Bool = false,
+    inout open: Bool? = null,
+    close_on_select: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Select {
+    col(
+        key: "select",
+        w: 100%,
+        ...root,
+        value <=>? value,
+        open <=>? open,
+        multiple: multiple,
+        close_on_select: close_on_select,
+        placement_gap: 6dp,
+        query: query,
+        disabled: disabled,
+        read_only: read_only,
+        a11y_label: label,
+    ) {
+        slot
+    }
+}
+
+export component SelectValue(
+    placeholder: String = t("fret-ui-app-choose-option"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    text(placeholder, key: "select_value", w: 1fr, truncate: true, selectable: false, ...root)
+        as export part value_label: Skin<Paint, Typography>
+}
+
+export component SelectTrigger(
+    label: String = t("fret-ui-app-option"),
+    placeholder: String = t("fret-ui-app-choose-option"),
+    invalid: Bool = false,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    show_icon: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    row &trigger(
+        key: "select_trigger",
+        w: 100%,
+        align_y: .center,
+        skin: SelectTriggerSkin(invalid: invalid),
+        ...root,
+        disabled: disabled,
+        read_only: read_only,
+        a11y_label: label,
+        placeholder: placeholder,
+        aria_invalid: invalid,
+    ) as export part trigger: Skin<Paint, Typography> {
+        slot {
+            SelectValue(placeholder: placeholder) as export part value_label = value_label
+        }
+        if show_icon {
+            Icon(
+                glyph: $Icons.chevron_down,
+                size: 16dp,
+                color: $AppTokens.text.secondary,
+                a11y: .decorative,
+            ) @visual_from(&trigger, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
+    }
+}
+
+export component SelectContent(
+    label: String = t("fret-ui-app-option"),
+    max_height: Length = 220dp,
+    grouped: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event dismiss()
+    let results_limit = choice_results_limit(max_height, grouped)
+    col(
+        key: "select_options",
+        w: clamp(0dp, .fit, 100vw),
+        skin: PopupPanelSkin(menu: true),
+        pad: $AppTokens.space.xs,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        scroll_view(
+            key: "scroll_area_viewport",
+            w: 100%,
+            h: clamp(0dp, .fit, 480dp),
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+            a11y_label: label,
+        ) {
+            when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+            slot
+        }
+    }
+}
+
+export component SelectSeparator(...root: Props<Layout, Paint, A11y>) {
+    frame(w: 100%, h: 1px, bg: $AppTokens.border.default, a11y: .decorative, ...root)
+        as export part group_separator: Skin<Paint>
+}
+
+export component SelectLabel(label: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+    text(
+        label,
+        w: 100%,
+        pad_x: $AppTokens.space.sm,
+        pad_top: 4dp,
+        pad_bottom: 2dp,
+        color: $AppTokens.text.muted,
+        font_size: $AppTokens.font.size_xs,
+        line_height: 1.4x,
+        font_weight: 560,
+        truncate: true,
+        selectable: false,
+        ...root,
+    ) as export part group_label: Skin<Paint, Typography>
+}
+
+export component SelectGroup(
+    heading: String = "",
+    show_separator: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
+        as export part group: Skin<Paint> {
+        if show_separator {
+            SelectSeparator() as export part group_separator = group_separator
+        }
+        if heading != "" {
+            SelectLabel(label: heading) as export part group_label = group_label
+        }
+        slot
+    }
+}
+
+export component SelectEmpty(
+    label: String = t("fret-ui-app-no-options"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        label,
+        w: 100%,
+        pad_x: $AppTokens.space.sm,
+        pad_y: $AppTokens.space.sm,
+        text_align: .center,
+        color: $AppTokens.text.muted,
+        font_size: $AppTokens.font.size_sm,
+        role: .status,
+        selectable: false,
+        ...root,
+    ) as export part empty: Skin<Paint, Typography>
+}
+
+export component SelectItem<K>(
+    value: K,
     label: String,
     disabled: Bool = false,
     icon: AssetRef<Icon>? = null,
@@ -98,7 +310,7 @@ export(package) component ChoiceRow<K>(
         skin: OptionSkin,
         align_y: .center,
         ...root,
-        item_key: key_value,
+        item_key: value,
         disabled: disabled,
         a11y_label: label,
         a11y_description: description,
@@ -112,23 +324,29 @@ export(package) component ChoiceRow<K>(
                 }
             }
         }
-        col(w: 1fr, gap: 2dp) {
-            text(label, w: 100%, truncate: true, selectable: false, a11y: .decorative)
-                as export part option_label: Skin<Paint, Typography>
-            slot description {
-                if let detail = description {
-                    if detail != "" {
-                        text(
-                            detail,
-                            key: "choice_description",
-                            w: 100%,
-                            font_size: $AppTokens.font.size_xs,
-                            color: $AppTokens.text.secondary,
-                            truncate: true,
-                            selectable: false,
-                            a11y: .decorative,
-                        ) @visual_from(&option, .disabled) {
-                            when .disabled { color: $AppTokens.text.disabled }
+        slot {
+            col(
+                w: 1fr,
+                gap: $AppTokens.space.xs,
+                pad_y: description != null && description != "" ? 2dp : 0dp,
+            ) {
+                text(label, w: 100%, truncate: true, selectable: false, a11y: .decorative)
+                    as export part option_label: Skin<Paint, Typography>
+                slot description {
+                    if let detail = description {
+                        if detail != "" {
+                            text(
+                                detail,
+                                key: "choice_description",
+                                w: 100%,
+                                font_size: $AppTokens.font.size_xs,
+                                color: $AppTokens.text.secondary,
+                                truncate: true,
+                                selectable: false,
+                                a11y: .decorative,
+                            ) @visual_from(&option, .disabled) {
+                                when .disabled { color: $AppTokens.text.disabled }
+                            }
                         }
                     }
                 }
@@ -148,27 +366,23 @@ export(package) component ChoiceRow<K>(
     }
 }
 
-component ChoiceGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) {
-    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
-        as export part group: Skin<Paint> {
-        frame(w: 100%, h: 1px, bg: $AppTokens.border.default, a11y: .decorative)
-            as export part group_separator: Skin<Paint>
-        if heading != "" {
-            text(
-                heading,
-                w: 100%,
-                pad_x: $AppTokens.space.sm,
-                pad_top: 4dp,
-                pad_bottom: 2dp,
-                color: $AppTokens.text.muted,
-                font_size: $AppTokens.font.size_xs,
-                line_height: 1.4x,
-                font_weight: 560,
-                truncate: true,
-                selectable: false,
-            ) as export part group_label: Skin<Paint, Typography>
-        }
-        slot
+export(package) component ChoiceRow<K>(
+    key_value: K,
+    label: String,
+    disabled: Bool = false,
+    icon: AssetRef<Icon>? = null,
+    description: String? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    SelectItem::<K>(
+        value: key_value,
+        label: label,
+        disabled: disabled,
+        icon: icon,
+        description: description,
+        ...root,
+    ) as export part option = option {
+        export part option_label = option_label
     }
 }
 
@@ -195,7 +409,7 @@ export(package) component ChoiceRows(
         }
     } else {
         for section in groups key section.id {
-            ChoiceGroup(heading: section.heading) as export part group = group {
+            SelectGroup(heading: section.heading) as export part group = group {
                 export part { group_label, group_separator }
                 for item in section.items key item.id {
                     ChoiceRow(
@@ -241,10 +455,7 @@ component SelectControl<K>(
 ) wraps headless::Select {
     event dismiss()
     let option_pad_x = $AppTokens.space.sm
-    let results_limit = choice_results_limit(
-        max_popup_height * 1dp,
-        len(groups) > 0 && !virtualized,
-    )
+    let grouped = len(groups) > 0 && !virtualized
     col(
         key: "select",
         w: 100%,
@@ -261,7 +472,7 @@ component SelectControl<K>(
             key: "select_trigger",
             w: 100%,
             align_y: .center,
-            skin: FieldSkin,
+            skin: SelectTriggerSkin(invalid: invalid),
             disabled: disabled,
             read_only: read_only,
             a11y_label: label,
@@ -285,43 +496,27 @@ component SelectControl<K>(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        col(
-            key: "select_options",
-            w: clamp(0dp, 272dp, 100vw),
-            skin: PopupPanelSkin(menu: true),
-            pad: $AppTokens.space.xs,
-        ) as export part content: Skin<Paint, Typography> {
+        SelectContent(label: label, max_height: max_popup_height * 1dp, grouped: grouped)
+            as export part content = content {
             on dismiss => emit self::dismiss()
-            scroll_view(
-                key: "scroll_area_viewport",
-                w: 100%,
-                h: clamp(0dp, .fit, 480dp),
-                axis: .y,
-                overscroll: .contain,
-                focusable: false,
-                a11y_label: label,
+            ChoiceRows(
+                items: options,
+                groups: groups,
+                virtualized: virtualized,
+                adapter: adapter,
+                pad_x: option_pad_x,
             ) {
-                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-                ChoiceRows(
-                    items: options,
-                    groups: groups,
-                    virtualized: virtualized,
-                    adapter: adapter,
-                    pad_x: option_pad_x,
-                ) {
-                    export part { group, group_label, group_separator, option, option_label }
-                }
-                if !virtualized {
-                    for item in items key item {
-                        ChoiceRow(key_value: item, label: item, pad_x: option_pad_x)
-                            as export part option = option {
-                            export part option_label = option_label
-                        }
+                export part { group, group_label, group_separator, option, option_label }
+            }
+            if !virtualized {
+                for item in items key item {
+                    ChoiceRow(key_value: item, label: item, pad_x: option_pad_x)
+                        as export part option = option {
+                        export part option_label = option_label
                     }
                 }
-                text(empty_label, color: $AppTokens.text.muted, role: .status, selectable: false)
-                    as export part empty: Skin<Paint, Typography>
             }
+            SelectEmpty(label: empty_label) as export part empty = empty
         }
     }
 }

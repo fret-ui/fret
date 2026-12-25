@@ -221,8 +221,33 @@ export component RegistryApp(contrast: Bool = false) {
                     Select(options: choices, value <=> required_choice, open <=> maybe_open, required: true)
                     Select(items: ["First", "Second"], value <=> selected_text)
                     Select(virtualized: true, adapter: choice_window, value <=> selected)
+                    SelectRoot::<RowKey>(value <=> selected) {
+                        SelectTrigger() { SelectValue(placeholder: "Choose") }
+                        SelectContent() {
+                            SelectGroup(show_separator: false) {
+                                SelectSeparator()
+                                SelectLabel(label: "Frameworks")
+                                SelectItem(value: 1, label: "Next.js")
+                            }
+                            SelectEmpty()
+                        }
+                    }
                     Combobox(items: choices, value <=> selected, open <=> maybe_open)
                     Combobox(virtualized: true, adapter: choice_window, value <=> selected)
+                    ComboboxRoot::<RowKey>(value <=> selected, creatable: true) {
+                        ComboboxInput(placeholder: "Search frameworks...", show_clear: true)
+                        ComboboxContent() {
+                            ComboboxList() {
+                                ComboboxGroup(show_separator: false) {
+                                    ComboboxSeparator()
+                                    ComboboxLabel(label: "Frameworks")
+                                    ComboboxItem(value: 1, label: "Next.js")
+                                }
+                                ComboboxEmpty()
+                                ComboboxCreateItem()
+                            }
+                        }
+                    }
                     Autocomplete(items: choices, value <=> text_value)
                     Autocomplete(items: choices, value <=> autocomplete_key)
                     TagInput(items: choices, value <=> selected_many)

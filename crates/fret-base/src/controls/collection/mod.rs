@@ -67,6 +67,8 @@ const FAILURE: PartId = PartId("failure");
 const LOADING: PartId = PartId("loading");
 const OPTION_LABEL: PartId = PartId("option_label");
 const VALUE_LABEL: PartId = PartId("value_label");
+const ANCHOR: PartId = PartId("anchor");
+const CLEAR: PartId = PartId("clear");
 const RESULTS: PartId = PartId("results");
 const SHORTCUT: PartId = PartId("shortcut");
 const DISABLED_REASON: PartId = PartId("disabled_reason");
@@ -145,8 +147,11 @@ const LIST_PARTS: [ControlPartSpec; 5] = [
 ];
 const EMPTY_PART: ControlPartSpec = ControlPartSpec::new(EMPTY.0, Count::ZeroOrOne);
 const TRIGGER_PART: ControlPartSpec = ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne);
-const SELECT_PARTS: [ControlPartSpec; 9] = [
+const ANCHOR_PART: ControlPartSpec = ControlPartSpec::new(ANCHOR.0, Count::ZeroOrOne);
+const CLEAR_PART: ControlPartSpec = ControlPartSpec::new(CLEAR.0, Count::ZeroOrOne);
+const SELECT_PARTS: [ControlPartSpec; 10] = [
     ControlPartSpec::new(TRIGGER.0, Count::One),
+    ANCHOR_PART,
     POPUP_PART,
     OPTION_PART,
     GROUP_PART,
@@ -156,8 +161,9 @@ const SELECT_PARTS: [ControlPartSpec; 9] = [
     ControlPartSpec::new(VALUE_LABEL.0, Count::ZeroOrOne),
     EMPTY_PART,
 ];
-const EDITOR_PARTS: [ControlPartSpec; 10] = [
+const EDITOR_PARTS: [ControlPartSpec; 11] = [
     EDITOR_PART,
+    ANCHOR_PART,
     POPUP_PART,
     OPTION_PART,
     GROUP_PART,
@@ -168,9 +174,10 @@ const EDITOR_PARTS: [ControlPartSpec; 10] = [
     ControlPartSpec::new(VALUE_LABEL.0, Count::ZeroOrOne),
     EMPTY_PART,
 ];
-const COMBOBOX_PARTS: [ControlPartSpec; 16] = {
+const COMBOBOX_PARTS: [ControlPartSpec; 18] = {
     let [
         input,
+        anchor,
         content,
         option,
         group,
@@ -183,6 +190,7 @@ const COMBOBOX_PARTS: [ControlPartSpec; 16] = {
     ] = EDITOR_PARTS;
     [
         input,
+        anchor,
         content,
         option,
         group,
@@ -192,6 +200,7 @@ const COMBOBOX_PARTS: [ControlPartSpec; 16] = {
         trigger,
         value_label,
         empty,
+        CLEAR_PART,
         ControlPartSpec::new(CHIP.0, Count::ZeroOrMore),
         ControlPartSpec::new(CHIP_REMOVE.0, Count::ZeroOrMore),
         ControlPartSpec::new(CREATE_OPTION.0, Count::ZeroOrOne),
@@ -257,6 +266,8 @@ const VALUE_LABEL_PROJECTION: crate::ProjectionSpec = project(
     P::empty(),
     &["data-placeholder"],
 );
+const INLINE_TRIGGER_PROJECTION: crate::ProjectionSpec =
+    project(Some(TRIGGER), Role::Button, OPEN, STATUS);
 const EDITOR_PROJECTIONS: [crate::ProjectionSpec; 7] = [
     project(None, Role::Box, OPEN, STATUS),
     project(Some(TRIGGER), Role::ComboBox, OPEN, STATUS),
@@ -390,6 +401,7 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
                 P::DISABLED,
                 &["data-disabled"],
             ),
+            project(Some(CLEAR), Role::Button, P::DISABLED, &["data-disabled"]),
         ]
     },
     ..AUTOCOMPLETE
@@ -555,6 +567,7 @@ pub struct Collection {
     selection_stamp: Option<UiValue>,
     chip_order: Vec<RowKey>,
     pending_cursor: Option<(EditKey, SeatSelectionCursor<RowKey>)>,
+    pending_clear: Option<EditKey>,
     free_text: Option<SmolStr>,
     pending_text: Option<(EditKey, Option<SmolStr>)>,
     active: Option<usize>,
@@ -653,6 +666,7 @@ impl Collection {
             selection_stamp: None,
             chip_order: Vec::new(),
             pending_cursor: None,
+            pending_clear: None,
             free_text: None,
             pending_text: None,
             active: None,
@@ -732,11 +746,9 @@ impl Collection {
         self.click_replaces = self.kind == ControlKind::Listbox
             && self.multiple
             && prop.bool("click-replaces", false);
-        self.close_on_select = if self.kind == ControlKind::Select || self.multi_combobox() {
-            prop.bool("close-on-select", !self.multiple)
-        } else {
-            self.popup() && !self.multiple
-        };
+        self.close_on_select = matches!(self.kind, ControlKind::Select | ControlKind::Combobox)
+            .then(|| prop.bool("close-on-select", !self.multiple))
+            .unwrap_or(self.popup() && !self.multiple);
         let mode = if self.multiple {
             SelectionMode::Multiple
         } else {
@@ -796,6 +808,15 @@ impl Collection {
             ControlKind::Select => self.parts.trigger,
             _ => self.parts.input,
         }
+    }
+
+    pub(super) fn has_inline_input(&self, tree: &UiTree) -> bool {
+        self.editable()
+            && !self.palette()
+            && self.parts.input.is_some_and(|input| {
+                self.content
+                    .is_none_or(|content| !within(tree, input, content))
+            })
     }
 }
 

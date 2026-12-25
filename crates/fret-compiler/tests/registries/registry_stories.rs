@@ -65,7 +65,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 28] = [
+const STORIES: [Story; 29] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -98,6 +98,38 @@ const STORIES: [Story; 28] = [
         ],
         viewport: [1220, 860],
         fixture: Some("app.collections"),
+    },
+    Story {
+        path: "app/compound_choices.fret",
+        id: "app.compound-choices",
+        alias: "AppCompoundChoices",
+        title: "Compound select and inline combobox",
+        symbols: &[
+            "SelectRoot",
+            "SelectTrigger",
+            "SelectValue",
+            "SelectContent",
+            "SelectGroup",
+            "SelectLabel",
+            "SelectSeparator",
+            "SelectItem",
+            "SelectEmpty",
+            "ComboboxRoot",
+            "ComboboxInput",
+            "ComboboxTrigger",
+            "ComboboxValue",
+            "ComboboxClear",
+            "ComboboxContent",
+            "ComboboxList",
+            "ComboboxGroup",
+            "ComboboxLabel",
+            "ComboboxSeparator",
+            "ComboboxItem",
+            "ComboboxEmpty",
+            "ComboboxCreateItem",
+        ],
+        viewport: [920, 460],
+        fixture: None,
     },
     Story {
         path: "app/controls.fret",
@@ -849,7 +881,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 35);
+    assert_eq!(sources.len(), 36);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

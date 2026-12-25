@@ -2147,7 +2147,6 @@ component Bad(title: String = "Settings") {
             "app DialogActions raw button click self::close",
             "app DialogPanel raw button click self::close",
             "app FileDropzone raw button click self::browse",
-            "app SelectControl eager items",
             "app Tabs eager items",
             "app TagEditor eager items",
             "app TimeSlotList eager slots",

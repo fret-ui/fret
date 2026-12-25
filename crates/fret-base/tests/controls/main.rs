@@ -23,6 +23,7 @@ mod fixture;
 mod gesture_heap;
 mod hud_cues;
 mod ime_bidi_controls;
+mod inline_combobox;
 mod menu_chain_corridor;
 mod menu_trigger_activation;
 mod mount_interaction_limits;

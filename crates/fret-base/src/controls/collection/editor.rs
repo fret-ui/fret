@@ -65,12 +65,80 @@ impl Collection {
             .is_some_and(|input| tree.text_commit_is_ime(input))
     }
 
+    pub(in crate::runtime) fn clear_pending_clear(&mut self, key: EditKey) {
+        self.pending_clear.take_if(|pending| *pending == key);
+    }
+
     pub(in crate::runtime) fn preserves_editor_on_accept(
         &self,
         tree: &UiTree,
         key: EditKey,
     ) -> bool {
-        self.multi_combobox() || self.query_changed_since_submit(key) || self.has_active_ime(tree)
+        self.multi_combobox()
+            || self.pending_clear == Some(key)
+            || self.query_changed_since_submit(key)
+            || self.has_active_ime(tree)
+    }
+
+    pub(super) fn has_clearable_selection(&self, tree: &UiTree, accepted: &UiValue) -> bool {
+        if self.multiple {
+            accepted.as_list().is_some_and(|keys| {
+                keys.iter().any(|value| {
+                    RowKey::from_value(value).is_none_or(|key| self.removable(tree, &key))
+                })
+            })
+        } else {
+            !self.selection.is_empty() || *accepted != UiValue::Null
+        }
+    }
+
+    pub(super) fn has_clearable_query(&self) -> bool {
+        !self.filter_query.is_empty()
+            || self.querying
+            || self.editor_edited && !self.inline_input_value.is_empty()
+            || self.multi_combobox() && !self.inline_input_value.is_empty()
+    }
+
+    pub(super) fn clear_value_for(&self, tree: &UiTree, accepted: &UiValue) -> UiValue {
+        if self.multiple {
+            let Some(keys) = accepted.as_list() else {
+                return self.default_value();
+            };
+            let retained: Arc<[UiValue]> = keys
+                .iter()
+                .filter(|value| {
+                    RowKey::from_value(value).is_some_and(|key| !self.removable(tree, &key))
+                })
+                .cloned()
+                .collect();
+            UiValue::List(retained)
+        } else {
+            self.default_value()
+        }
+    }
+
+    pub(super) fn clear_allowed(&self, tree: &UiTree, control: &ControlState) -> bool {
+        self.editable()
+            && !self.palette()
+            && !self.has_active_ime(tree)
+            && !tree
+                .pseudo_state(control.root)
+                .intersects(P::DISABLED | P::READ_ONLY)
+            && self.parts.input.is_none_or(|input| {
+                !tree
+                    .pseudo_state(input)
+                    .intersects(P::DISABLED | P::READ_ONLY)
+                    && !tree
+                        .semantic_flags(input)
+                        .intersects(F::SECRET | F::DISABLED | F::READ_ONLY)
+            })
+    }
+
+    pub(super) fn clear_part_blocked(&self, tree: &UiTree, clear: NodeId) -> bool {
+        let previous = tree
+            .control_semantics(clear)
+            .map_or(P::empty(), |s| s.state);
+        (tree.pseudo_state(clear) - previous).intersects(P::DISABLED | P::READ_ONLY)
     }
 
     pub(super) fn query_changed_since_submit(&self, key: EditKey) -> bool {
@@ -232,6 +300,67 @@ impl BaseRuntime {
         let value = without_key(keys, &key);
         let input = collection.parts.input;
         let edit = self.submit_collection_value(tree, store, id, origin, value, None)?;
+        if let Some(input) = input
+            && tree.is_painted(input)
+            && tree.focused_for_seat(origin.seat) != Some(input)
+        {
+            let _ = tree.set_focus_for_seat(origin.surface, origin.seat, input);
+        }
+        Some(edit)
+    }
+
+    pub(super) fn clear_collection_selection(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        id: ControlId,
+        origin: EditOrigin,
+    ) -> Option<EditKey> {
+        let (clear_selection, clear_query, next_value, input) = {
+            let control = self.state(id)?;
+            let collection = self.collection(id)?;
+            if !collection.clear_allowed(tree, control)
+                || collection
+                    .parts
+                    .clear
+                    .is_some_and(|clear| collection.clear_part_blocked(tree, clear))
+            {
+                return None;
+            }
+            let clear_selection = collection
+                .has_clearable_selection(tree, control.accepted_value())
+                && collection.selection_writable(tree, control);
+            let clear_query = collection.has_clearable_query();
+            let next_value =
+                clear_selection.then(|| collection.clear_value_for(tree, control.accepted_value()));
+            (
+                clear_selection,
+                clear_query,
+                next_value,
+                collection.parts.input,
+            )
+        };
+        if !clear_selection && !clear_query {
+            return None;
+        }
+        let edit = if let Some(next_value) = next_value {
+            let edit = self.submit_collection_value(tree, store, id, origin, next_value, None)?;
+            if let Some(collection) = self.collection_mut(id) {
+                collection.pending_clear = Some(edit);
+            }
+            self.project(tree, id);
+            edit
+        } else {
+            if let Some(collection) = self.collection_mut(id) {
+                collection.inline_input_value = SmolStr::default();
+                collection.clear_query();
+                collection.querying = false;
+                collection.editor_edited = false;
+                collection.parts.chip_cursor = None;
+            }
+            self.project(tree, id);
+            self.collection_event_key(id, origin.seat)?
+        };
         if let Some(input) = input
             && tree.is_painted(input)
             && tree.focused_for_seat(origin.seat) != Some(input)

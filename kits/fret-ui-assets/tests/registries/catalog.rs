@@ -379,6 +379,7 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
             ("@fret_ui/stories/app/tag_input.fret", (560.0, 420.0)),
             ("@fret_ui/stories/app/overlays.fret", (720.0, 760.0)),
             ("@fret_ui/stories/app/app_shell.fret", (900.0, 440.0)),
+            ("@fret_ui/stories/app/compound_choices.fret", (920.0, 460.0)),
         ]
         .map(|(uri, size)| scope.spawn(move || (pack.load(uri), size)));
         let standalone = (
@@ -429,7 +430,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { CommandGroup, CommandOption, CommandSeparator, Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
+import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -450,6 +451,11 @@ export component Story() {
             CommandOption(item: { id: 1u64, label: "Export PNG" })
         }
         CommandSeparator &command_sep()
+        ComboboxGroup &combo_group(show_separator: false) {
+            ComboboxSeparator &combo_sep()
+            ComboboxLabel &combo_label(label: "Formats")
+            ComboboxItem &combo_item(value: "png", label: "PNG")
+        }
     }
 }
 "#,
@@ -475,6 +481,10 @@ export component Story() {
             "CommandSeparator",
             "command_sep",
         ),
+        ("components/combobox.fret", "ComboboxGroup", "combo_group"),
+        ("components/combobox.fret", "ComboboxSeparator", "combo_sep"),
+        ("components/combobox.fret", "ComboboxLabel", "combo_label"),
+        ("components/combobox.fret", "ComboboxItem", "combo_item"),
         ("components/button.fret", "IconButton", "close"),
         ("components/empty_state.fret", "Empty", "empty"),
         ("components/field.fret", "NumberField", "number"),
@@ -483,6 +493,7 @@ export component Story() {
         ("components/menu.fret", "Submenu", "submenu"),
         ("components/progress.fret", "Progress", "progress"),
         ("components/select.fret", "Select", "select"),
+        ("components/select.fret", "ChoiceRow", "select"),
         ("components/select.fret", "ChoiceRows", "select"),
         ("components/slider.fret", "RangeSlider", "range"),
     ] {

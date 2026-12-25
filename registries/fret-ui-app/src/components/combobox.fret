@@ -1,7 +1,7 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppDensityTokens } from "../themes/comfortable.fret"
+import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -24,7 +24,12 @@ import {
     ChoiceRow,
     ChoiceRows,
     OptionSkin,
+    SelectGroup,
+    SelectItem,
+    SelectLabel,
     SelectOption,
+    SelectSeparator,
+    SelectTriggerSkin,
     choice_results_limit,
 } from "./select.fret"
 
@@ -60,6 +65,295 @@ skin ChipCloseSkin {
     ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+}
+
+skin ComboboxInlineAffordanceSkin(coarse: Bool) {
+    size: app_target(coarse, 24dp)
+    align_x: .center
+    align_y: .center
+    radius: $AppTokens.radius.xs
+    color: $AppTokens.text.muted
+    ...InteractiveSurfaceMotionSkin
+    when .hover && !.disabled { bg: $AppTokens.surface.hover }
+    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .disabled { color: $AppTokens.text.disabled }
+}
+
+export component ComboboxRoot<K>(
+    label: String = t("fret-ui-app-option"),
+    inout value: K? = null,
+    inout open: Bool? = null,
+    multiple: Bool = false,
+    local_filter: Bool = true,
+    creatable: Bool = false,
+    create_label_template: String = t("fret-ui-app-create-option", args: { query: "{query}" }),
+    selected_items: List<SelectedItem> = [],
+    loading: Bool = false,
+    error: Bool = false,
+    results_revision: Int? = null,
+    query_revision: Int? = null,
+    close_on_select: Bool = true,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Combobox {
+    event create(String)
+    col(
+        w: 100%,
+        ...root,
+        selected_items: selected_items,
+        multiple: multiple,
+        close_on_select: close_on_select,
+        error: error,
+        local_filter: local_filter,
+        creatable: creatable,
+        create_label_template: create_label_template,
+        loading: loading || (query_revision != null && query_revision != results_revision),
+        value <=>? value,
+        open <=>? open,
+        placement_gap: 6dp,
+        disabled: disabled,
+        read_only: read_only,
+        a11y_label: label,
+    ) {
+        on create(query) => emit self::create(query)
+        when results_revision != null { results_revision: results_revision }
+        slot
+    }
+}
+
+export component ComboboxValue(
+    placeholder: String = t("fret-ui-app-choose-option"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    text(placeholder, w: 1fr, truncate: true, selectable: false, ...root)
+        as export part value_label: Skin<Paint, Typography>
+}
+
+export component ComboboxTrigger(
+    label: String = t("fret-ui-app-option"),
+    placeholder: String = t("fret-ui-app-choose-option"),
+    invalid: Bool = false,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    show_icon: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    row &trigger(
+        w: 100%,
+        skin: SelectTriggerSkin(invalid: invalid),
+        align_y: .center,
+        ...root,
+        disabled: disabled,
+        read_only: read_only,
+        a11y_label: label,
+        aria_invalid: invalid,
+        placeholder: placeholder,
+    ) as export part trigger: Skin<Paint, Typography> {
+        slot {
+            ComboboxValue(placeholder: placeholder) as export part value_label = value_label
+        }
+        if show_icon {
+            Icon(
+                glyph: $Icons.chevron_down,
+                size: 16dp,
+                color: $AppTokens.text.secondary,
+                a11y: .decorative,
+            ) @visual_from(&trigger, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
+    }
+}
+
+export component ComboboxClear(
+    label: String = t("fret-ui-app-search-clear"),
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    frame &clear(
+        key: "combobox_clear",
+        skin: ComboboxInlineAffordanceSkin(coarse: $env.pointer_coarse),
+        hit: .opaque,
+        ...root,
+        disabled: disabled,
+        a11y_label: label,
+    ) as export part clear: Skin<Paint> {
+        Icon(glyph: $Icons.close, size: 14dp, color: $AppTokens.text.muted, a11y: .decorative)
+            @visual_from(&clear, .disabled) {
+            when .disabled { color: $AppTokens.text.disabled }
+        }
+    }
+}
+
+// Inline shadcn/ui v4 editable combobox input with full-width popup anchor, optional clear and chevron toggle.
+export component ComboboxInput(
+    label: String = t("fret-ui-app-option"),
+    placeholder: String = t("fret-ui-app-choose-option"),
+    invalid: Bool = false,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    show_trigger: Bool = true,
+    trigger_label: String = t("fret-ui-app-options"),
+    show_clear: Bool = false,
+    clear_label: String = t("fret-ui-app-search-clear"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    row &anchor(
+        key: "combobox_anchor",
+        w: 100%,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        skin: FieldSkin(invalid: invalid),
+        pad_end: $AppTokens.space.xs,
+        focus_mode: .click,
+        forward_focus: &input,
+        aria_invalid: invalid,
+        ...root,
+    )
+        as export part anchor: Skin<Paint>
+        @visual_from(&input, .focused, .invalid, .readonly, .disabled) {
+        text_input &input(
+            key: "combobox_input",
+            w: 1fr,
+            skin: SingleLineEditorInk(coarse: $env.pointer_coarse),
+            placeholder: placeholder,
+            disabled: disabled,
+            read_only: read_only,
+            a11y_label: label,
+            aria_invalid: invalid,
+        ) as export part input: Skin<Paint, Typography>
+        if show_clear {
+            ComboboxClear(label: clear_label, disabled: disabled || read_only)
+                as export part clear = clear
+        }
+        if show_trigger {
+            frame &chevron(
+                key: "combobox_trigger",
+                skin: ComboboxInlineAffordanceSkin(coarse: $env.pointer_coarse),
+                hit: .opaque,
+                disabled: disabled,
+                a11y_label: trigger_label,
+            ) as export part trigger: Skin<Paint> {
+                Icon(
+                    glyph: $Icons.chevron_down,
+                    size: 16dp,
+                    color: $AppTokens.text.muted,
+                    a11y: .decorative,
+                ) @visual_from(&chevron, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
+            }
+        }
+        slot
+    }
+}
+
+export component ComboboxContent(...root: Props<Layout, Paint, Typography, Motion, A11y>) {
+    event dismiss()
+    col(
+        w: clamp(0dp, .fit, 100vw),
+        skin: PopupPanelSkin(combo: true),
+        pad: $AppTokens.space.xs,
+        gap: $AppTokens.space.xs,
+        ...root,
+    ) as export part content: Skin<Paint> {
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+export component ComboboxList(
+    max_height: Length = 240dp,
+    grouped: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let results_limit = choice_results_limit(max_height, grouped)
+    scroll_view(
+        w: 100%,
+        h: clamp(0dp, .fit, 480dp),
+        axis: .y,
+        overscroll: .contain,
+        focusable: false,
+        ...root,
+    ) {
+        when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+        slot
+    }
+}
+
+export component ComboboxItem<K>(
+    value: K,
+    label: String,
+    disabled: Bool = false,
+    icon: AssetRef<Icon>? = null,
+    description: String? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    SelectItem::<K>(
+        value: value,
+        label: label,
+        disabled: disabled,
+        icon: icon,
+        description: description,
+        ...root,
+    ) as export part option = option {
+        export part option_label = option_label
+        fill icon => slot icon
+        fill description => slot description
+        fill => slot
+    }
+}
+
+export component ComboboxGroup(
+    heading: String = "",
+    show_separator: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    SelectGroup(heading: heading, show_separator: show_separator, ...root)
+        as export part group = group {
+        export part { group_label, group_separator }
+        fill => slot
+    }
+}
+
+export component ComboboxLabel(label: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+    SelectLabel(label: label, ...root) as export part group_label = group_label
+}
+
+export component ComboboxSeparator(...root: Props<Layout, Paint, A11y>) {
+    SelectSeparator(...root) as export part group_separator = group_separator
+}
+
+export component ComboboxEmpty(
+    label: String = t("fret-ui-app-no-matching-options"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        label,
+        w: 100%,
+        pad_x: $AppTokens.space.sm,
+        pad_y: $AppTokens.space.sm,
+        text_align: .center,
+        color: $AppTokens.text.muted,
+        font_size: $AppTokens.font.size_sm,
+        role: .status,
+        a11y_live: .polite,
+        selectable: false,
+        ...root,
+    ) as export part empty: Skin<Paint, Typography>
+}
+
+export component ComboboxCreateItem(...root: Props<Layout, Paint, Typography, Motion, A11y>) {
+    row &option(w: 100%, skin: OptionSkin, align_y: .center, hit: .opaque, ...root)
+        as export part create_option: Skin<Paint, Typography> {
+        Icon(glyph: $Icons.plus, size: 16dp, color: $AppTokens.text.secondary, a11y: .decorative)
+            @visual_from(&option, .disabled) {
+            when .disabled { color: $AppTokens.text.disabled }
+        }
+        text(w: 1fr, truncate: true, selectable: false, a11y: .decorative)
+            as export part create_label: Skin<Paint, Typography>
+    }
 }
 
 export component Combobox(
@@ -173,13 +467,7 @@ export component Combobox(
                 }
                 fill empty(relay: true) {
                     slot empty {
-                        text(
-                            empty_label,
-                            color: $AppTokens.text.muted,
-                            role: .status,
-                            a11y_live: .polite,
-                            selectable: false,
-                        ) as export part empty: Skin<Paint, Typography>
+                        ComboboxEmpty(label: empty_label) as export part empty = empty
                     }
                 }
             }
@@ -212,7 +500,7 @@ component ComboboxControl(
 ) wraps headless::Combobox {
     event dismiss()
     event create(String)
-    let results_limit = choice_results_limit(results_height * 1dp, len(groups) > 0 && !virtualized)
+    let grouped = len(groups) > 0 && !virtualized
     col(
         w: 100%,
         selected_items: selected_items,
@@ -223,37 +511,21 @@ component ComboboxControl(
         loading: loading || (query_revision != null && query_revision != results_revision),
         value <=>? value,
         open <=>? open,
+        placement_gap: 6dp,
         disabled: disabled,
         a11y_label: label,
     ) {
         on create(query) => emit self::create(query)
         when results_revision != null { results_revision: results_revision }
-        row &trigger(
-            w: 100%,
-            skin: FieldSkin(invalid: invalid),
-            align_y: .center,
-            disabled: disabled,
-            a11y_label: label,
-            aria_invalid: invalid,
+        ComboboxTrigger(
+            label: label,
             placeholder: placeholder,
-        ) as export part trigger: Skin<Paint, Typography> {
-            text(placeholder, w: 1fr, truncate: true, selectable: false)
-                as export part value_label: Skin<Paint, Typography>
-            Icon(
-                glyph: $Icons.chevron_down,
-                size: 16dp,
-                color: $AppTokens.text.secondary,
-                a11y: .decorative,
-            ) @visual_from(&trigger, .disabled) {
-                when .disabled { color: $AppTokens.text.disabled }
-            }
+            invalid: invalid,
+            disabled: disabled,
+        ) as export part trigger = trigger {
+            export part value_label = value_label
         }
-        col(
-            w: clamp(0dp, 272dp, 100vw),
-            skin: PopupPanelSkin(combo: true),
-            pad: $AppTokens.space.xs,
-            gap: $AppTokens.space.xs,
-        ) as export part content: Skin<Paint> {
+        ComboboxContent() as export part content = content {
             on dismiss => emit self::dismiss()
             text_input(
                 w: 100%,
@@ -261,14 +533,7 @@ component ComboboxControl(
                 a11y_label: search_label,
                 placeholder: search_label,
             ) as export part input: Skin<Paint, Typography>
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 480dp),
-                axis: .y,
-                overscroll: .contain,
-                focusable: false,
-            ) {
-                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+            ComboboxList(max_height: results_height * 1dp, grouped: grouped) {
                 ChoiceRows(
                     items: items,
                     groups: groups,
@@ -286,24 +551,12 @@ component ComboboxControl(
                 }
                 slot empty(part: empty)
                 if creatable {
-                    CreateChoiceRow() as export part create_option = create_option {
+                    ComboboxCreateItem() as export part create_option = create_option {
                         export part create_label = create_label
                     }
                 }
             }
         }
-    }
-}
-
-component CreateChoiceRow() {
-    row &option(w: 100%, skin: OptionSkin, align_y: .center, hit: .opaque)
-        as export part create_option: Skin<Paint, Typography> {
-        Icon(glyph: $Icons.plus, size: 16dp, color: $AppTokens.text.secondary, a11y: .decorative)
-            @visual_from(&option, .disabled) {
-            when .disabled { color: $AppTokens.text.disabled }
-        }
-        text(w: 1fr, truncate: true, selectable: false, a11y: .decorative)
-            as export part create_label: Skin<Paint, Typography>
     }
 }
 
@@ -418,13 +671,7 @@ export component TagInput(
             }
             fill empty(relay: true) {
                 slot empty {
-                    text(
-                        empty_label,
-                        role: .status,
-                        a11y_live: .polite,
-                        color: $AppTokens.text.muted,
-                        selectable: false,
-                    ) as export part empty: Skin<Paint, Typography>
+                    ComboboxEmpty(label: empty_label) as export part empty = empty
                 }
             }
         }
@@ -681,11 +928,7 @@ component TagEditor(
         } else if message_mode == .Reserve {
             frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
-        col(
-            w: clamp(0dp, 272dp, 100vw),
-            skin: PopupPanelSkin(combo: true),
-            pad: $AppTokens.space.xs,
-        )
+        col(w: clamp(0dp, .fit, 100vw), skin: PopupPanelSkin(combo: true), pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
@@ -780,11 +1023,7 @@ export component Autocomplete<T>(
             as export part input = input {
             on edited => set edits = edits + 1
         }
-        col(
-            w: clamp(0dp, 272dp, 100vw),
-            skin: PopupPanelSkin(combo: true),
-            pad: $AppTokens.space.xs,
-        )
+        col(w: clamp(0dp, .fit, 100vw), skin: PopupPanelSkin(combo: true), pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {
@@ -834,14 +1073,7 @@ export component Autocomplete<T>(
                         selectable: true,
                     ) as export part failure: Skin<Paint, Typography>
                 }
-                text(
-                    empty_label,
-                    w: 100%,
-                    color: $AppTokens.text.muted,
-                    role: .status,
-                    a11y_live: .polite,
-                    selectable: false,
-                ) as export part empty: Skin<Paint, Typography>
+                ComboboxEmpty(label: empty_label) as export part empty = empty
             }
         }
     }

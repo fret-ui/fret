@@ -1,0 +1,121 @@
+// fret-story {"schema": 1, "title": "Compound select and inline combobox", "symbols": ["SelectRoot", "SelectTrigger", "SelectValue", "SelectContent", "SelectGroup", "SelectLabel", "SelectSeparator", "SelectItem", "SelectEmpty", "ComboboxRoot", "ComboboxInput", "ComboboxTrigger", "ComboboxValue", "ComboboxClear", "ComboboxContent", "ComboboxList", "ComboboxGroup", "ComboboxLabel", "ComboboxSeparator", "ComboboxItem", "ComboboxEmpty", "ComboboxCreateItem"], "viewport": [920, 460]}
+@fret(1)
+@story("app.compound-choices")
+
+import "@fret_ui/app" as app
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+export component Story() {
+    state framework: String? = "next"
+    state stack: String? = "svelte"
+    state preset: String? = "balanced"
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 20dp,
+        gap: 16dp,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        row(w: 100%, gap: 16dp, align_y: .start) {
+            app::Card(w: 1fr, title: "Compound Select") {
+                app::SelectRoot::<String>(label: "Framework", value <=> framework) {
+                    app::SelectTrigger(label: "Framework", placeholder: "Select framework...") {
+                        app::SelectValue(placeholder: "Select framework...")
+                    }
+                    app::SelectContent(label: "Framework", max_height: 240dp, grouped: true) {
+                        app::SelectGroup(heading: "Web", show_separator: false) {
+                            app::SelectItem(
+                                value: "next",
+                                label: "Next.js",
+                                description: "React full-stack",
+                            )
+                            app::SelectItem(
+                                value: "svelte",
+                                label: "SvelteKit",
+                                description: "Vite SSR",
+                            )
+                        }
+                        app::SelectGroup(show_separator: false) {
+                            app::SelectSeparator()
+                            app::SelectLabel(label: "Native")
+                            app::SelectItem(
+                                value: "fret",
+                                label: "Fret UI",
+                                description: "Retained Rust GPU",
+                            )
+                        }
+                        app::SelectEmpty()
+                    }
+                }
+            }
+            app::Card(w: 1fr, title: "Inline Combobox") {
+                app::ComboboxRoot::<String>(
+                    label: "Runtime stack",
+                    value <=> stack,
+                    creatable: true,
+                ) {
+                    app::ComboboxInput(
+                        label: "Runtime stack",
+                        placeholder: "Search stack...",
+                        show_clear: true,
+                    )
+                    app::ComboboxContent() {
+                        app::ComboboxList(max_height: 240dp, grouped: true) {
+                            app::ComboboxGroup(show_separator: false) {
+                                app::ComboboxLabel(label: "Recommended")
+                                app::ComboboxItem(value: "next", label: "Next.js") {
+                                    row(w: 1fr, align_y: .center, gap: 8dp) {
+                                        text(
+                                            "Next.js",
+                                            w: 1fr,
+                                            truncate: true,
+                                            selectable: false,
+                                            a11y: .decorative,
+                                        ) as export part option_label
+                                        app::Badge(label: "SSR")
+                                    }
+                                }
+                                app::ComboboxItem(
+                                    value: "svelte",
+                                    label: "SvelteKit",
+                                    description: "Vite SSR",
+                                )
+                            }
+                            app::ComboboxGroup(show_separator: false) {
+                                app::ComboboxSeparator()
+                                app::ComboboxLabel(label: "Native")
+                                app::ComboboxItem(value: "fret", label: "Fret UI")
+                            }
+                            app::ComboboxEmpty()
+                            app::ComboboxCreateItem()
+                        }
+                    }
+                }
+            }
+            app::Card(w: 1fr, title: "Trigger Combobox") {
+                app::ComboboxRoot::<String>(label: "Export preset", value <=> preset) {
+                    app::ComboboxTrigger(label: "Export preset", placeholder: "Choose preset...") {
+                        app::ComboboxValue(placeholder: "Choose preset...")
+                    }
+                    app::ComboboxContent() {
+                        text_input(
+                            w: 100%,
+                            placeholder: "Filter presets...",
+                            a11y_label: "Filter presets",
+                        ) as export part input
+                        app::ComboboxList(max_height: 200dp) {
+                            app::ComboboxItem(value: "draft", label: "Draft")
+                            app::ComboboxItem(value: "balanced", label: "Balanced")
+                            app::ComboboxEmpty()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
