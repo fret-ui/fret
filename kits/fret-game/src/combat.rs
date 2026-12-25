@@ -148,6 +148,8 @@ pub enum AuraKind {
 
 #[derive(Debug)]
 struct ActiveAura<K> {
+    // Subdividing a frame must not round the remaining lifetime twice.
+    seconds_left: f64,
     aura: Aura<K>,
     kind: AuraKind,
 }
@@ -175,13 +177,18 @@ impl<K> AuraStrip<K> {
         if dt == 0.0 {
             return;
         }
-        self.auras.retain_mut(|ActiveAura { aura, .. }| {
-            let Some(remaining) = &mut aura.remaining else {
-                return true;
-            };
-            *remaining -= dt;
-            *remaining > 0.0
-        });
+        self.auras.retain_mut(
+            |ActiveAura {
+                 aura, seconds_left, ..
+             }| {
+                let Some(remaining) = &mut aura.remaining else {
+                    return true;
+                };
+                *seconds_left -= f64::from(dt);
+                *remaining = *seconds_left as f32;
+                *remaining > 0.0
+            },
+        );
     }
 
     pub fn visible(&self) -> impl ExactSizeIterator<Item = AuraProjection<'_, K>> {
@@ -254,6 +261,7 @@ impl<K: Ord> AuraStrip<K> {
             .position(|entry| entry.aura.key == aura.key)
         {
             if self.auras[index].kind == kind && self.auras[index].aura.priority == aura.priority {
+                self.auras[index].seconds_left = f64::from(aura.remaining.unwrap_or_default());
                 self.auras[index].aura.remaining = aura.remaining;
                 return;
             }
@@ -264,7 +272,14 @@ impl<K: Ord> AuraStrip<K> {
             let other = (entry.kind, entry.aura.priority);
             other > rank || (other == rank && entry.aura.key < aura.key)
         });
-        self.auras.insert(index, ActiveAura { aura, kind });
+        self.auras.insert(
+            index,
+            ActiveAura {
+                seconds_left: f64::from(aura.remaining.unwrap_or_default()),
+                aura,
+                kind,
+            },
+        );
     }
 
     pub fn remove(&mut self, key: &K) -> bool {

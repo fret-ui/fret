@@ -1,0 +1,71 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { HudPanelSkin, HudTypography } from "../primitives.fret"
+
+export struct InventoryGridIntent {
+    from: RowKey
+    to: RowKey
+}
+
+export component InventoryGridRoot(
+    label: String = t("fret-ui-game-inventory"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(skin: HudPanelSkin, role: .group, a11y_label: label, ...root)
+        as export part game_inventory_grid_root: Skin<Paint> {
+        slot {}
+    }
+}
+
+export component InventoryGridCells(...root: Props<Layout, Paint>) {
+    row(w: .fill, wrap: true, gap: $GameTokens.space_sm, ...root)
+        as export part game_inventory_grid_cells: Skin<Paint> {
+        slot {}
+    }
+}
+
+export component InventoryGridDetails(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(w: .fill, gap: $GameTokens.space_xs, ...root)
+        as export part game_inventory_grid_details: Skin<Paint, Typography> {
+        slot {
+            text(label, truncate: true, selectable: false)
+        }
+    }
+}
+
+/// SlotTransfer owns every cell gesture and emits stable cell keys to the host inventory.
+export component InventoryGridTransfer(
+    label: String = t("fret-ui-game-inventory"),
+    enabled: Bool = true,
+    wrap: Bool = true,
+    preview_rejected: Bool = false,
+    preview_target: RowKey? = null,
+    drop_rejected: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::SlotTransfer {
+    event transfer(InventoryGridIntent)
+    event preview(InventoryGridIntent)
+    event pickup(RowKey)
+    event cancel(RowKey)
+
+    flow &transfer(
+        skin: HudTypography,
+        dir: .row,
+        w: .fill,
+        gap: $GameTokens.space_sm,
+        enabled: enabled,
+        wrap: wrap,
+        preview_rejected: preview_rejected,
+        preview_target: preview_target,
+        drop_rejected: drop_rejected,
+        role: .grid,
+        a11y_label: label,
+        ...root,
+    ) as export part game_inventory_grid_transfer: Skin<Paint> {
+        slot {}
+    }
+}

@@ -7,6 +7,8 @@ export import "./components/cast_bar.fret"
 
 export import "./components/combat_vitals.fret"
 
+export import "./components/compound/g1.fret"
+
 export import "./components/death_recap.fret"
 
 export import "./components/hud_safe_frame.fret"

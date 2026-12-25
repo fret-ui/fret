@@ -285,12 +285,15 @@ impl PaintParts {
                 {
                     release_carrier(fill, alpha, None);
                 }
-                if next.is_none()
-                    && fills[0].is_live_in(tree)
-                    && let Some(edge) = fill_edge(tree, fills[0].node)
-                {
-                    let rtl = tree.resolved_layout_direction(fills[0].node) == Direction::Rtl;
-                    project_edge(tree, edge, 0., 0., rtl);
+                if next.is_none() {
+                    for fill in &fills[..2] {
+                        if fill.is_live_in(tree)
+                            && let Some(edge) = fill_edge(tree, fill.node)
+                        {
+                            let rtl = tree.resolved_layout_direction(fill.node) == Direction::Rtl;
+                            project_edge(tree, edge, 0., 0., rtl);
+                        }
+                    }
                 }
             }
             Self::Slots(slots) => {
@@ -642,8 +645,11 @@ impl GameHudMount {
         let Some(PaintParts::Fills(fills, opacity)) = self.live_parts(tree) else {
             return false;
         };
+        if !fills.iter().all(|part| part.is_live_in(tree)) {
+            return false;
+        }
         sample.current = unit(sample.current);
-        sample.ghost_trail = unit(sample.ghost_trail);
+        sample.ghost_trail = unit(sample.ghost_trail).max(sample.current);
         sample.preview = unit(sample.preview);
         sample.shield = unit(sample.shield);
         let spans = [
@@ -653,10 +659,13 @@ impl GameHudMount {
             [0.0, sample.shield],
         ];
         let rtl = tree.resolved_layout_direction(self.root.node) == Direction::Rtl;
-        if fills[0].is_live_in(tree)
-            && let Some(edge) = fill_edge(tree, fills[0].node)
-        {
-            project_edge(tree, edge, sample.current, sample.ghost_trail, rtl);
+        for (fill, fraction, limit) in [
+            (fills[0], sample.current, sample.ghost_trail),
+            (fills[1], sample.ghost_trail, 1.0),
+        ] {
+            if let Some(edge) = fill_edge(tree, fill.node) {
+                project_edge(tree, edge, fraction, limit, rtl);
+            }
         }
         for ((&part, [start, end]), alpha) in fills.iter().zip(spans).zip([
             None,
@@ -1126,6 +1135,186 @@ fn paint(tree: &mut UiTree, part: OccupantId, transform: Affine2d, opacity: Opti
         && let Ok(mut node) = tree.node_mut(part.node)
     {
         let _ = node.set_opacity(opacity);
+    }
+}
+
+// Every meter is authored at full layout width. Change only its logical paint scale.
+fn meter_scale(tree: &mut UiTree, node: NodeId, fraction: f32) -> bool {
+    let mut transform = tree.transform(node).unwrap_or_default();
+    transform.scale[0] = unit(fraction);
+    transform.origin = [
+        if tree.resolved_layout_direction(node) == Direction::Rtl {
+            1.0
+        } else {
+            0.0
+        },
+        0.5,
+    ];
+    tree.node_mut(node)
+        .and_then(|mut part| part.set_transform(transform))
+        .is_ok()
+}
+
+/// Retained casting progress. Publish status and formatted time separately through the skin.
+#[derive(Debug)]
+pub struct CastProgressMount {
+    bar: OccupantId,
+    fill: OccupantId,
+}
+
+impl CastProgressMount {
+    pub fn bind(tree: &UiTree, bar: NodeId, fill: NodeId) -> Option<Self> {
+        tree.authored_semantics(bar)?.numeric?;
+        if bar == fill || !is_descendant_of(tree, fill, bar) {
+            return None;
+        }
+        Some(Self {
+            bar: tree.occupant_id(bar)?,
+            fill: tree.occupant_id(fill)?,
+        })
+    }
+
+    /// A terminal cast has no numeric semantics and must retain its authored appearance.
+    pub fn project(&self, tree: &mut UiTree, fraction: f32) -> bool {
+        if !self.bar.is_live_in(tree) || !self.fill.is_live_in(tree) {
+            return false;
+        }
+        let Some(mut semantics) = tree.authored_semantics(self.bar.node).cloned() else {
+            return false;
+        };
+        let Some(numeric) = semantics.numeric.as_mut() else {
+            return false;
+        };
+        numeric.value = f64::from(unit(fraction)) * 100.0;
+        meter_scale(tree, self.fill.node, fraction)
+            && tree
+                .node_mut(self.bar.node)
+                .and_then(|mut bar| bar.set_semantics(Some(semantics)))
+                .is_ok()
+    }
+}
+
+/// Prebound paint lanes for one keyed, retained AuraStripTimer. Rebind after structural
+/// changes. The strip still publishes polarity, stacks and accessible copy structurally.
+#[derive(Debug)]
+pub struct AuraTimerMount<K> {
+    key: K,
+    timer: OccupantId,
+    generation: SmolStr,
+    sweep: OccupantId,
+    digits: Box<[[OccupantId; 10]; 4]>,
+    displayed: Option<u16>,
+}
+
+impl<K: PartialEq> AuraTimerMount<K> {
+    const GENERATION: &str = "data-aura-timer-generation";
+
+    /// Bind after layout. A successful bind revokes the previous writer for this timer only.
+    pub fn bind(tree: &mut UiTree, timer: NodeId, key: K) -> Option<Self> {
+        if tree.is_exiting_snapshot(timer) {
+            return None;
+        }
+        let [row, sweep] = *tree.children(timer) else {
+            return None;
+        };
+        if tree.key(row) != Some("aura-digits") || tree.key(sweep) != Some("aura-sweep") {
+            return None;
+        }
+        let [a, b, c, _, d] = *tree.children(row) else {
+            return None;
+        };
+        let column = |stack| {
+            let nodes: [NodeId; 10] = tree.children(stack).try_into().ok()?;
+            let mut ids = [tree.occupant_id(nodes[0])?; 10];
+            for (slot, node) in ids.iter_mut().zip(nodes) {
+                *slot = tree.occupant_id(node)?;
+            }
+            Some(ids)
+        };
+        let digits = Box::new([column(a)?, column(b)?, column(c)?, column(d)?]);
+        let sweep = tree.occupant_id(sweep)?;
+        let timer = tree.occupant_id(timer)?;
+        // Keep the serial on the retained node, independent of the local aura key.
+        let generation = smol_str::format_smolstr!("{}", fret_core::TransactionId::allocate().0);
+        let channel = tree.intern_state_attr_channel("game.aura-timer");
+        tree.set_state_attr(timer.node, channel, Self::GENERATION, Some(&generation));
+        Some(Self {
+            key,
+            timer,
+            generation,
+            sweep,
+            digits,
+            displayed: None,
+        })
+    }
+
+    /// Displayed tenths, saturated at 999.9s. Publish updated localized badge copy
+    /// through the strip only when this changes or the effect changes state.
+    pub fn displayed_tenths(&self) -> Option<u16> {
+        self.displayed
+    }
+
+    /// Reject stale credentials as a unit, before writing any part of the badge.
+    pub fn project(
+        &mut self,
+        tree: &mut UiTree,
+        sample: crate::combat::AuraProjection<'_, K>,
+        duration: f32,
+    ) -> bool {
+        let Some(remaining) = sample.aura.remaining else {
+            return false;
+        };
+        if self.key != sample.aura.key
+            || !duration.is_finite()
+            || duration <= 0.0
+            || !remaining.is_finite()
+            || !self.timer.is_live_in(tree)
+            || tree.is_exiting_snapshot(self.timer.node)
+            || tree.state_attr(self.timer.node, Self::GENERATION) != Some(self.generation.as_str())
+            || !self.sweep.is_live_in(tree)
+            || !self
+                .digits
+                .iter()
+                .flatten()
+                .all(|digit| digit.is_live_in(tree))
+        {
+            return false;
+        }
+        if !meter_scale(tree, self.sweep.node, remaining / duration) {
+            return false;
+        }
+        let tenths = (f64::from(remaining) * 10.0)
+            .round_ties_even()
+            .clamp(0.0, 9999.0) as u16;
+        if self.displayed != Some(tenths) {
+            for (digits, divisor) in self.digits.iter().zip([1000, 100, 10, 1]) {
+                let select = |n: u16| {
+                    (divisor <= 10 || n >= divisor)
+                        .then(|| digits[usize::from(n / divisor % 10)].node)
+                };
+                let old = self.displayed.and_then(select);
+                let new = select(tenths);
+                if self.displayed.is_none() {
+                    // A structural rebind can reuse stacks with a previous sample still visible.
+                    for digit in digits {
+                        if let Ok(mut node) = tree.node_mut(digit.node) {
+                            let _ =
+                                node.set_opacity(if Some(digit.node) == new { 1.0 } else { 0.0 });
+                        }
+                    }
+                } else if old != new {
+                    for (id, opacity) in [(old, 0.0), (new, 1.0)] {
+                        if let Some(id) = id
+                            && let Ok(mut node) = tree.node_mut(id)
+                        {
+                            let _ = node.set_opacity(opacity);
+                        }
+                    }
+                }
+            }
+            self.displayed = Some(tenths);
+        }
+        true
     }
 }
 

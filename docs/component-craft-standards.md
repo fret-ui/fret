@@ -239,6 +239,9 @@ those probes to compiled packages. [Component craft skill](../.agents/skills/fre
 
 ### HUD slot and transfer preview coverage
 
+- Put a display component exporting its own `trigger` inside an `ItemSlotRoot`. Click the art and the surrounding padding, then use Enter, Space, gamepad confirm and semantic activation. Each input must reach the same button once. Verify both transfer directions against a sealed cell and check the next valid swap.
+- Reverse a keyed aura exit before the fade ends. Check both countdown glyphs against the settled frame and reject writes through superseded bindings. Sample the separator on both sides of a critical health trail in high contrast.
+
 - In the combat story at 912 × 860, pick the blade, rotate, preview row 2 columns 2 and 1, rotate again, then confirm. Both targets must expose rejection, and focus must return to the source without a transaction. Carry the target key with the host verdict so consecutive true values remain distinguishable.
 - In a desktop Hotbar at 1×, combine a queued action at 40% blocking cooldown with one charge of three and 50% recharge. Check both visible fill rectangles for overlap. Repeat with a custom face and verify the same disabled button owns semantics and input.
 - Mount and reload the original host slot objects before accepting new defaulted record fields. The compiler expands defaults at authored literals. Extern objects must still satisfy the complete host record schema. Put optional visual state in companion inputs.

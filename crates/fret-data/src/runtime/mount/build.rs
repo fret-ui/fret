@@ -2035,6 +2035,7 @@ impl<'a> Build<'a> {
         // root a behavioral part in an enclosing control (`part_name`).
         let part_name = authored_part
             .filter(|_| site.controller.is_none())
+            .filter(|(name, _)| !self.root_owns_part(site.parent, site.instance, name))
             .map(|(name, _)| SmolStr::new(name));
         let self_part = authored_part
             .filter(|(name, _)| {
@@ -2422,6 +2423,11 @@ impl<'a> Build<'a> {
                             record.flags != 0,
                         );
                     if (local || forwarded)
+                        && !self.root_owns_part(
+                            self.mount.nodes[endpoint].parent,
+                            site.instance,
+                            name,
+                        )
                         && style::gates_pass(
                             self.mount,
                             &self.mount.nodes[endpoint].gates,
@@ -2447,6 +2453,23 @@ impl<'a> Build<'a> {
     fn nearest_controller(&self, node: Option<usize>) -> Option<(usize, usize)> {
         std::iter::successors(node, |&index| self.mount.nodes[index].parent)
             .find_map(|index| Some((index, *self.controller_scopes.get(&index)?)))
+    }
+
+    // A component inside a slot may export its own skin part with the same name
+    // as an exclusive endpoint already claimed by the wrapping controller root.
+    // Keep the export local. Duplicates authored by the controller still fail validation.
+    fn root_owns_part(&self, parent: Option<usize>, instance: usize, name: &str) -> bool {
+        let Some((index, scope)) = self.nearest_controller(parent) else {
+            return false;
+        };
+        let root = &self.mount.nodes[index];
+        scope != self.mount.instances[instance].state_scope
+            && root.self_part.as_deref() == Some(name)
+            && crate::schema::registered_tag(&self.mount.tags, &root.tag).is_some_and(|spec| {
+                spec.parts()
+                    .iter()
+                    .any(|part| part.name == name && part.max_count == Some(1))
+            })
     }
 
     fn forwarded_behavior_part(

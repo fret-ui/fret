@@ -1,0 +1,123 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { HudPanelSkin } from "../primitives.fret"
+
+import { PartyMember } from "../party_frame.fret"
+
+import { CombatVitalsResource, CombatVitalsTrack } from "./combat_vitals.fret"
+
+context party_compact: Bool = false
+
+context party_name: String = ""
+
+context party_role: String = ""
+
+context party_status: String = ""
+
+context party_leader: Bool = false
+
+context party_downed: Bool = false
+
+context party_health: Number = 1.0
+
+context party_ghost: Number? = null
+
+context party_shield: Number = 0.0
+
+export component PartyFrameRoot(
+    label: String = t("fret-ui-game-party"),
+    members: List<PartyMember> = [],
+    compact: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(w: 260dp, skin: HudPanelSkin, hit: .none, role: .list, a11y_label: label, ...root)
+        as export part game_party_frame_root: Skin<Paint> {
+        provide party_compact: compact
+        for member in members key member.id {
+            slot member(member: member) {
+                PartyFrameMember(member: member)
+            }
+        }
+        slot {}
+    }
+}
+
+export component PartyFrameMember(
+    member: PartyMember,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let status = member.downed ? t("fret-ui-game-party-downed") : member.status
+    let leader = member.leader ? t("fret-ui-game-party-leader") : ""
+    col(
+        w: .fill,
+        gap: $GameTokens.space_xs,
+        role: .listitem,
+        hit: .none,
+        a11y_label: f"{member.name}, {member.role_label} {leader} {status}",
+        ...root,
+    ) as export part game_party_frame_member: Skin<Paint> {
+        provide party_name: member.name
+        provide party_role: member.role_label
+        provide party_status: status
+        provide party_leader: member.leader
+        provide party_downed: member.downed
+        provide party_health: member.downed ? 0.0 : member.health
+        provide party_ghost: member.downed ? 0.0 : member.ghost
+        provide party_shield: member.downed ? 0.0 : member.shield
+        slot {
+            row(w: .fill, gap: $GameTokens.space_xs) {
+                PartyFrameName()
+                PartyFrameBadges()
+            }
+            PartyFrameVitals()
+        }
+    }
+}
+
+export component PartyFrameName(...root: Props<Layout, Paint, Typography>) {
+    consume party_name as name
+    text(name, w: 1fr, truncate: true, font_weight: 700, selectable: false, hit: .none, ...root)
+        as export part game_party_frame_name: Skin<Paint, Typography>
+}
+
+export component PartyFrameBadges(...root: Props<Layout, Paint, Typography>) {
+    consume party_compact as compact
+    consume party_role as role_label
+    consume party_leader as leader
+    consume party_status as status
+    consume party_downed as downed
+    row(gap: $GameTokens.space_xs, hit: .none, ...root)
+        as export part game_party_frame_badges: Skin<Paint, Typography> {
+        if leader {
+            text(
+                "★",
+                color: $GameTokens.faction.squad,
+                selectable: false,
+                a11y: .decorative,
+                hit: .none,
+            )
+        }
+        if !compact {
+            text(role_label, color: $GameTokens.muted, selectable: false)
+        }
+        if status != "" {
+            text(
+                status,
+                color: downed ? $GameTokens.signal.danger : $GameTokens.accent,
+                selectable: false,
+            )
+        }
+        slot {}
+    }
+}
+
+export component PartyFrameVitals(retained: Bool = false, ...root: Props<Layout, Paint>) {
+    consume party_health as health
+    consume party_ghost as ghost
+    consume party_shield as shield
+    CombatVitalsResource(current: health, ghost: ghost, shield: shield, retained: retained, ...root)
+        as export part game_party_frame_vitals = game_combat_vitals_resource: Skin<Paint> {
+        CombatVitalsTrack(h: 9dp)
+    }
+}

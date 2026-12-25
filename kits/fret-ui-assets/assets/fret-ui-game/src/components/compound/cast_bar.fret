@@ -1,0 +1,128 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { HudFill, HudPanelSkin, HudSymbols } from "../primitives.fret"
+
+import { CastStatus, CastTick } from "../cast_bar.fret"
+
+context cast_fraction: Number = 0.0
+
+context cast_active: Bool = true
+
+context cast_ink: Color = $GameTokens.accent
+
+context cast_name: String = ""
+
+context cast_state: String = ""
+
+export component CastBarRoot(
+    spell: String = t("fret-ui-game-casting"),
+    status: CastStatus = .Casting,
+    interruptible: Bool = true,
+    progress: Number = 0.0,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let casting = status == .Casting
+    let fraction = status == .Completed ? 1.0 : clamp(0.0, progress, 1.0)
+    computed description: String = match status {
+        .Casting => interruptible ? t("fret-ui-game-interruptible") : t("fret-ui-game-shielded"),
+        .Interrupted => t("fret-ui-game-interrupted"),
+        .Failed => t("fret-ui-game-cast-failed"),
+        .Completed => t("fret-ui-game-cast-completed"),
+    }
+    let ink = match status {
+        .Casting => interruptible ? $GameTokens.accent : $GameTokens.resource.shield,
+        .Interrupted => $GameTokens.signal.warning,
+        .Failed => $GameTokens.signal.danger,
+        .Completed => $GameTokens.resource.health,
+    }
+    col(
+        skin: HudPanelSkin,
+        w: 320dp,
+        hit: .none,
+        role: casting ? .progressbar : .group,
+        aria_valuenow: casting ? fraction * 100.0 : null,
+        a11y_label: f"{spell}, {description}",
+        ...root,
+    ) as export part game_cast_bar_root: Skin<Paint> {
+        provide cast_fraction: fraction
+        provide cast_active: casting
+        provide cast_ink: ink
+        provide cast_name: spell
+        provide cast_state: description
+        slot {
+            row(w: .fill, gap: $GameTokens.space_sm) {
+                CastBarIcon()
+                CastBarLabel()
+            }
+            CastBarTrack()
+        }
+    }
+}
+
+export component CastBarIcon(glyph: String = "◆", ...root: Props<Layout, Paint, Typography>) {
+    consume cast_ink as ink
+    text(
+        glyph,
+        font_family: $HudSymbols.font,
+        color: ink,
+        selectable: false,
+        a11y: .decorative,
+        hit: .none,
+        ...root,
+    ) as export part game_cast_bar_icon: Skin<Paint, Typography>
+}
+
+/// Supply preformatted time at display cadence, independently of progress.
+export component CastBarLabel(remaining: String = "", ...root: Props<Layout, Paint, Typography>) {
+    consume cast_name as spell
+    consume cast_state as description
+    consume cast_active as casting
+    consume cast_ink as ink
+    row(w: 1fr, gap: $GameTokens.space_sm, hit: .none, ...root)
+        as export part game_cast_bar_label: Skin<Paint, Typography> {
+        text(spell, w: 1fr, truncate: true, font_weight: 700, selectable: false)
+        if casting && remaining != "" {
+            text(remaining, color: ink, direction: .ltr, font_numeric: .tabular, selectable: false)
+        } else {
+            text(description, color: ink, aria_live: casting ? .off : .polite, selectable: false)
+        }
+    }
+}
+
+export component CastBarTrack(ticks: List<CastTick> = [], ...root: Props<Layout, Paint>) {
+    consume cast_active as casting
+    stack(w: .fill, h: 10dp, bg: $GameTokens.track, hit: .none, a11y: .decorative, ...root)
+        as export part game_cast_bar_track: Skin<Paint> {
+        slot {
+            CastBarFill()
+        }
+        if casting {
+            for tick in ticks key tick.id {
+                CastBarTick(fraction: tick.fraction)
+            }
+        }
+    }
+}
+
+export component CastBarFill() {
+    consume cast_fraction as fraction
+    consume cast_ink as ink
+    HudFill(fraction: fraction, ink: ink) as export part game_cast_bar_fill = ink: Skin<Paint>
+}
+
+export component CastBarTick(fraction: Number, ...root: Props<Layout, Paint>) {
+    consume cast_active as casting
+    frame(
+        w: 4dp,
+        h: .fill,
+        anchor: .top_start,
+        offset_x: (100% - 4dp) * fraction,
+        display: casting && fraction > 0.0 && fraction < 1.0 ? .auto : .none,
+        bg: $GameTokens.ink,
+        border: { width: 1dp, color: $GameTokens.curtain },
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part game_cast_bar_tick: Skin<Paint>
+}

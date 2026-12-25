@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 36] = [
+const STORIES: [Story; 37] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -651,6 +651,51 @@ const STORIES: [Story; 36] = [
         fixture: None,
     },
     Story {
+        path: "game/compound_g1.fret",
+        id: "game.compound-g1",
+        alias: "GameCompoundG1",
+        title: "Emberwatch · raid HUD",
+        symbols: &[
+            "AuraStripRoot",
+            "AuraStripBadge",
+            "AuraStripIcon",
+            "AuraStripStacks",
+            "AuraStripTimer",
+            "AuraStripOverflow",
+            "CastBarRoot",
+            "CastBarIcon",
+            "CastBarLabel",
+            "CastBarTrack",
+            "CastBarFill",
+            "CastBarTick",
+            "CombatVitalsRoot",
+            "CombatVitalsResource",
+            "CombatVitalsReadout",
+            "CombatVitalsFill",
+            "CombatVitalsTrail",
+            "CombatVitalsTrack",
+            "InventoryGridRoot",
+            "InventoryGridCells",
+            "InventoryGridDetails",
+            "InventoryGridTransfer",
+            "PartyFrameRoot",
+            "PartyFrameMember",
+            "PartyFrameName",
+            "PartyFrameBadges",
+            "PartyFrameVitals",
+            "ItemSlotRoot",
+            "ItemSlotFace",
+            "ItemSlotArt",
+            "ItemSlotRarity",
+            "ItemSlotQuantity",
+            "ItemSlotCooldown",
+            "ItemSlotOverlay",
+            "ItemSlotTransferTarget",
+        ],
+        viewport: [1920, 1080],
+        fixture: None,
+    },
+    Story {
         path: "game/hud_kit_suite.fret",
         id: "game.hud-kit-suite",
         alias: "GameHudKitSuite",
@@ -1143,7 +1188,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 43);
+    assert_eq!(sources.len(), 44);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

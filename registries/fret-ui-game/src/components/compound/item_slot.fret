@@ -1,0 +1,246 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { HudActionSurfaceSkin, HudButton, HudSymbols, HudTypography } from "../primitives.fret"
+
+import { InventoryRarity, rarity_ink, rarity_symbol } from "../inventory_grid.fret"
+
+import { activation_ink, slot_activation_with_labels } from "../slot_activation.fret"
+
+context item_fraction: Number = 0.0
+
+context item_badge: String = ""
+
+context item_ink: Color = $GameTokens.muted
+
+context item_label: String = ""
+
+export component ItemSlotRoot(
+    label: String = t("fret-ui-game-empty"),
+    rarity: InventoryRarity? = null,
+    quantity: Int? = null,
+    disabled: Bool = false,
+    selected: Bool = false,
+    insufficient_resource: Bool = false,
+    cooldown: Number = 0.0,
+    queued: Bool = false,
+    allow_cooldown_queue: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event activate()
+    let fraction = clamp(0.0, cooldown, 1.0)
+    let activation = slot_activation_with_labels(
+        disabled,
+        insufficient_resource,
+        fraction,
+        allow_cooldown_queue,
+        queued,
+        t("fret-ui-game-slot-cooldown"),
+        t("fret-ui-game-slot-resource-badge"),
+        t("fret-ui-game-slot-resource-shortage"),
+        t("fret-ui-game-slot-disabled"),
+        t("fret-ui-game-slot-disabled"),
+        t("fret-ui-game-slot-queue-ready"),
+        t("fret-ui-game-slot-queued"),
+    )
+    let rarity_name = match rarity ?? .Common {
+        .Legendary => t("fret-ui-game-rarity-legendary"),
+        .Epic => t("fret-ui-game-rarity-epic"),
+        .Rare => t("fret-ui-game-rarity-rare"),
+        .Uncommon => t("fret-ui-game-rarity-uncommon"),
+        .Common => t("fret-ui-game-rarity-common"),
+    }
+    let title = rarity == null ? label : f"{label}, {rarity_name}"
+    let count = t("fret-ui-game-inventory-quantity", args: { count: quantity ?? 0 })
+    let name = quantity == null ? title : f"{title}, {count}"
+    HudButton(
+        label: label,
+        w: 7rem,
+        h: 5rem,
+        pad: 4dp,
+        selected: selected,
+        disabled: !activation.enabled,
+        accessible_label: activation.label == "" ? name : f"{name}, {activation.label}",
+        ...root,
+    ) as export part game_item_slot_root = trigger: Skin<Paint> {
+        on press => emit self::activate()
+        provide item_label: label
+        provide item_fraction: fraction
+        provide item_badge: activation.badge
+        provide item_ink: activation_ink(activation.reason)
+        stack(w: .fill, h: .fill, hit: .none, a11y: .decorative) {
+            slot {
+                ItemSlotFace()
+            }
+        }
+    }
+}
+
+/// Presentation only. Both Button and SlotTransfer host this same face.
+export component ItemSlotFace(...root: Props<Layout, Paint, Typography>) {
+    stack(w: .fill, h: .fill, hit: .none, a11y: .decorative, ...root)
+        as export part game_item_slot_face: Skin<Paint> {
+        slot {
+            ItemSlotArt()
+            ItemSlotCooldown()
+            ItemSlotOverlay()
+        }
+    }
+}
+
+export component ItemSlotArt(
+    icon: AssetRef<Image>? = null,
+    ...root: Props<Layout, Paint, Typography>,
+) {
+    consume item_label as label
+    col(
+        skin: HudTypography,
+        w: .fill,
+        h: .fill,
+        align_x: .center,
+        align_y: .center,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part game_item_slot_art: Skin<Paint> {
+        slot {
+            if let picture = icon {
+                image(picture, w: .fill, h: .fill, fit: .contain, a11y: .decorative, hit: .none)
+            } else {
+                text(
+                    label,
+                    w: .fill,
+                    text_align: .center,
+                    truncate: true,
+                    font_weight: 700,
+                    selectable: false,
+                    a11y: .decorative,
+                    hit: .none,
+                )
+            }
+        }
+    }
+}
+
+export component ItemSlotRarity(rarity: InventoryRarity = .Common, ...root: Props<Layout, Paint>) {
+    let ink = rarity_ink(rarity)
+    stack(w: .fill, h: .fill, hit: .none, a11y: .decorative, ...root) {
+        frame(w: .fill, h: 3dp, anchor: .top, bg: ink, hit: .none, a11y: .decorative)
+            as export part game_item_slot_rarity: Skin<Paint>
+        text(
+            rarity_symbol(rarity),
+            anchor: .top_start,
+            margin_top: 4dp,
+            font_family: $HudSymbols.font,
+            color: ink,
+            hit: .none,
+            selectable: false,
+            a11y: .decorative,
+        )
+    }
+}
+
+export component ItemSlotQuantity(count: Int, ...root: Props<Layout, Paint, Typography>) {
+    text(
+        f"×{count}",
+        display: count > 1 ? .auto : .none,
+        anchor: .top_end,
+        margin_top: 4dp,
+        font_numeric: .tabular,
+        direction: .ltr,
+        selectable: false,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part game_item_slot_quantity: Skin<Paint, Typography>
+}
+
+export component ItemSlotCooldown(fraction: Number? = null, ...root: Props<Layout, Paint>) {
+    consume item_fraction as cooldown
+    frame(
+        w: .fill,
+        h: 4dp,
+        anchor: .bottom,
+        bg: $GameTokens.signal.warning,
+        hit: .none,
+        a11y: .decorative,
+        transform: { scale_x: clamp(0.0, fraction ?? cooldown, 1.0), pivot: (0.0, 0.5) },
+        ...root,
+    ) as export part game_item_slot_cooldown: Skin<Paint, Motion> {
+        when .rtl { transform: { pivot: (1.0, 0.5) } }
+    }
+}
+
+export component ItemSlotOverlay(...root: Props<Layout, Paint, Typography>) {
+    consume item_badge as badge
+    consume item_ink as ink
+    col(
+        w: .fill,
+        h: .fit,
+        anchor: .bottom,
+        margin_bottom: 9dp,
+        align_x: .center,
+        color: ink,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part game_item_slot_overlay: Skin<Paint, Motion> {
+        slot {
+            if badge != "" {
+                text(badge, selectable: false, truncate: true, hit: .none, a11y: .decorative)
+            }
+        }
+    }
+}
+
+skin CellSurface {
+    ...HudActionSurfaceSkin
+    when .dragging && !.disabled { border_color: $GameTokens.accent }
+    when .drop_target && !.disabled {
+        border_color: $GameTokens.accent
+        when .invalid {
+            border_color: $GameTokens.signal.danger
+            border_style: .dashed
+            @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
+        }
+    }
+}
+
+export component ItemSlotTransferTarget(
+    id: RowKey,
+    label: String = t("fret-ui-game-empty"),
+    rarity: InventoryRarity? = null,
+    quantity: Int? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let rarity_name = match rarity ?? .Common {
+        .Legendary => t("fret-ui-game-rarity-legendary"),
+        .Epic => t("fret-ui-game-rarity-epic"),
+        .Rare => t("fret-ui-game-rarity-rare"),
+        .Uncommon => t("fret-ui-game-rarity-uncommon"),
+        .Common => t("fret-ui-game-rarity-common"),
+    }
+    let title = rarity == null ? label : f"{label}, {rarity_name}"
+    let count = t("fret-ui-game-inventory-quantity", args: { count: quantity ?? 0 })
+    let name = quantity == null ? title : f"{title}, {count}"
+    col(
+        skin: CellSurface,
+        w: 7rem,
+        h: 4rem,
+        pad: 4dp,
+        role: .grid_cell,
+        a11y_label: name,
+        disabled: disabled,
+        item_key: id,
+        hit: .opaque,
+        ...root,
+    ) as export part slot: Skin<Paint> {
+        provide item_label: label
+        stack(w: .fill, h: .fill, hit: .none, a11y: .decorative) {
+            slot {
+                ItemSlotFace()
+            }
+        }
+    }
+}

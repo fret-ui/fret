@@ -14,7 +14,11 @@ import { HudActionSkin, HudProgress, HudSymbols } from "./primitives.fret"
 
 export enum InventoryRarity { Common, Uncommon, Rare, Epic, Legendary }
 
-fn rarity_ink(rarity: InventoryRarity) -> Color {
+export fn rarity_symbol(rarity: InventoryRarity) -> String {
+    match rarity { .Legendary => "★", .Epic => "◆", .Rare => "▲", .Uncommon => "◇", .Common => "●" }
+}
+
+export fn rarity_ink(rarity: InventoryRarity) -> Color {
     match rarity {
         .Common => $GameTokens.rarity.common,
         .Uncommon => $GameTokens.rarity.uncommon,
@@ -102,13 +106,7 @@ export component InventorySlotCard(
         queued_label,
     )
     let ink = rarity_ink(rarity)
-    let rarity_glyph = match rarity {
-        .Legendary => "★",
-        .Epic => "◆",
-        .Rare => "▲",
-        .Uncommon => "◇",
-        .Common => "●",
-    }
+    let rarity_glyph = rarity_symbol(rarity)
     let rarity_name = rarity_label ?? match rarity {
         .Legendary => t("fret-ui-game-rarity-legendary"),
         .Epic => t("fret-ui-game-rarity-epic"),

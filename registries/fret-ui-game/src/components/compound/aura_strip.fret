@@ -1,0 +1,232 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../../tokens.fret"
+
+import { HudTypography } from "../primitives.fret"
+
+import { AuraEffect } from "../aura_strip.fret"
+
+keyframes badge_in { from { opacity: 0.0; scale: 0.9 } to { opacity: 1.0; scale: 1.0 } }
+
+keyframes badge_out { from { opacity: 1.0; scale: 1.0 } to { opacity: 0.0; scale: 0.88 } }
+
+context badge_ink: Color = $GameTokens.resource.health
+
+context badge_debuff: Bool = false
+
+context badge_stacks: Int = 1
+
+context badge_seconds: Number? = null
+
+export component AuraStripRoot(
+    effects: List<AuraEffect> = [],
+    overflow_count: Int = 0,
+    label: String = t("fret-ui-game-active-effects"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(
+        skin: HudTypography,
+        gap: $GameTokens.space_xs,
+        align_y: .center,
+        wrap: true,
+        role: .list,
+        a11y_label: label,
+        hit: .none,
+        ...root,
+    ) as export part game_aura_strip_root: Skin<Paint> {
+        for effect in effects key effect.id {
+            slot badge(effect: effect) {
+                AuraStripBadge(effect: effect)
+            }
+        }
+        slot {
+            if overflow_count > 0 {
+                AuraStripOverflow(count: overflow_count)
+            }
+        }
+    }
+}
+
+export component AuraStripBadge(
+    effect: AuraEffect,
+    // Retained hosts can publish displayed_tenths / 10 independently of paint ticks.
+    accessible_seconds: Number? = null,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let debuff = effect.polarity == .Debuff
+    let expired = effect.remaining_seconds != null && (effect.remaining_seconds ?? 0.0) <= 0.0
+    let expiring = !expired && effect.expiring && effect.remaining_seconds != null
+    let ink = expired ? $GameTokens.muted : expiring ? $GameTokens.signal.warning : debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
+    let polarity = debuff ? t("fret-ui-game-debuff") : t("fret-ui-game-buff")
+    let status = expired ? t("fret-ui-game-expired") : expiring ? t("fret-ui-game-expiring") : ""
+    let stacks = effect.stacks == 1 ? t("fret-ui-game-aura-stack") : t("fret-ui-game-aura-stacks")
+    let remaining = clamp(0.0, accessible_seconds ?? effect.remaining_seconds ?? 0.0, 999.9)
+    let seconds_label = t("fret-ui-game-aura-seconds")
+    let time_hint = effect.remaining_seconds == null ? "" : f", {remaining:.1} {seconds_label}"
+    let status_hint = status == "" ? "" : f", {status}"
+    // Clear the timer lane before the returning badge reaches full opacity.
+    frame(w: .fit, h: .fit, hit: .none, ...root) @flip(duration: 60ms, curve: .ease_in) {
+        row(
+            w: .fit,
+            align_y: .center,
+            pad_x: $GameTokens.space_sm,
+            pad_y: $GameTokens.space_xs,
+            gap: $GameTokens.space_xs,
+            bg: hud_backing($GameTokens.panel),
+            border: { width: $GameTokens.outline_width, color: ink },
+            border_style: expired ? .dashed : .solid,
+            radius: $GameTokens.radius,
+            role: .listitem,
+            hit: .none,
+            a11y_label: f"{polarity}: {effect.label}, {effect.stacks} {stacks}{time_hint}{status_hint}",
+        )
+            @animation(
+                frames: badge_in,
+                duration: $GameTokens.motion.fast,
+                track: "badge.enter",
+                curve: .ease_in,
+                phase: .enter,
+            )
+            @animation(
+                frames: badge_out,
+                duration: $GameTokens.motion.fast,
+                track: "badge.exit",
+                curve: .ease_out,
+                phase: .exit,
+            )
+            as export part game_aura_strip_badge: Skin<Paint, Motion> {
+            provide badge_ink: ink
+            provide badge_debuff: debuff
+            provide badge_stacks: effect.stacks
+            provide badge_seconds: effect.remaining_seconds
+            slot {
+                AuraStripIcon()
+                text(effect.label, selectable: false)
+                AuraStripStacks()
+                if effect.remaining_seconds != null {
+                    AuraStripTimer()
+                }
+            }
+        }
+    }
+}
+
+export component AuraStripIcon(...root: Props<Layout, Paint, Typography>) {
+    consume badge_ink as ink
+    consume badge_debuff as debuff
+    text(
+        debuff ? "−" : "+",
+        font_weight: 700,
+        color: ink,
+        a11y: .decorative,
+        hit: .none,
+        selectable: false,
+        ...root,
+    ) as export part game_aura_strip_icon: Skin<Paint, Typography>
+}
+
+export component AuraStripStacks(...root: Props<Layout, Paint, Typography>) {
+    consume badge_stacks as count
+    consume badge_ink as ink
+    text(
+        f"×{count}",
+        display: count > 1 ? .auto : .none,
+        direction: .ltr,
+        color: ink,
+        font_numeric: .tabular,
+        selectable: false,
+        hit: .none,
+        ...root,
+    ) as export part game_aura_strip_stacks: Skin<Paint, Typography>
+}
+
+// Pre-shape decimal digits once. A precision change swaps only visible glyphs.
+component CountdownDigit() {
+    stack(w: 0.65rem, h: 1.4rem, hit: .none, a11y: .decorative)
+        as export part game_aura_strip_digits: Skin<Paint, Motion> {
+        for digit in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key digit {
+            text(
+                f"{digit}",
+                anchor: .center,
+                opacity: 0.0,
+                font_numeric: .tabular,
+                selectable: false,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+    }
+}
+
+/// Bind AuraTimerMount before first paint in retained mode (0.0 through 999.9 seconds).
+export component AuraStripTimer(
+    duration: Number? = null,
+    retained: Bool = false,
+    ...root: Props<Layout, Paint, Typography>,
+) {
+    consume badge_seconds as seconds
+    consume badge_ink as ink
+    let remaining = clamp(0.0, seconds ?? 0.0, 999.9)
+    let fraction = retained || duration == null ? 1.0 : clamp(
+        0.0,
+        max(0.0, seconds ?? 0.0) / max(0.001, duration ?? 1.0),
+        1.0,
+    )
+    col(w: 3rem, hit: .none, display: seconds == null ? .none : .auto, ...root)
+        as export part game_aura_strip_timer: Skin<Paint> {
+        if retained {
+            row(
+                key: "aura-digits",
+                direction: .ltr,
+                hit: .none,
+                a11y: .decorative,
+                color: ink,
+                align_y: .center,
+            ) {
+                CountdownDigit()
+                CountdownDigit()
+                CountdownDigit()
+                text(".", selectable: false, a11y: .decorative, hit: .none)
+                CountdownDigit()
+            }
+        } else {
+            text(
+                f"{remaining:.1}",
+                key: "aura-countdown",
+                w: 3rem,
+                overflow: .clip,
+                max_lines: 1,
+                text_align: .center,
+                direction: .ltr,
+                font_numeric: .tabular,
+                color: ink,
+                selectable: false,
+                hit: .none,
+                a11y: .decorative,
+            ) as export part game_aura_strip_countdown: Skin<Paint, Typography>
+        }
+        frame(
+            key: "aura-sweep",
+            w: .fill,
+            h: 3dp,
+            bg: ink,
+            hit: .none,
+            a11y: .decorative,
+            transform: { scale_x: fraction, pivot: (0.0, 0.5) },
+        ) as export part game_aura_strip_sweep: Skin<Paint, Motion> {
+            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        }
+    }
+}
+
+export component AuraStripOverflow(count: Int, ...root: Props<Layout, Paint, Typography>) {
+    text(
+        f"+{count}",
+        role: .listitem,
+        direction: .ltr,
+        bg: hud_backing($GameTokens.band),
+        pad: $GameTokens.space_xs,
+        hit: .none,
+        selectable: false,
+        ...root,
+    ) as export part game_aura_strip_overflow: Skin<Paint, Typography>
+}

@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use fret_core::{
-    KeyCode, SeatId,
+    ActiveInputDevice, InputEvent, KeyCode, PointerId, PseudoState, SeatId, WakeDemand,
     layout::Direction,
-    semantics::{SemanticsActions, SemanticsRole},
+    semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole},
 };
 use fret_data::DataStore;
 use fret_render::{Color, Rect};
@@ -16,8 +16,8 @@ use super::{
     assert_interactive_a11y_roles_and_names, assert_interactive_owner,
     assert_locale_catalog_key_parity, assert_no_plain_text, assert_tab_focus_ring,
     assert_text_present, assert_text_present_in_subtree, assert_within_clip_and_hit_testable,
-    find_button, is_text_painted, maybe_save_proof_png, mount_with_arabic_catalogs, press_key_up,
-    resolve_accessible_name, switch_locale,
+    find_button, is_text_painted, maybe_save_proof_png, mount_with_arabic_catalogs, pointer_center,
+    pointer_down_on, pointer_up_on, press_key_up, resolve_accessible_name, switch_locale,
 };
 use crate::craft_harness::{
     APP_FONTS, CraftMatrix, LayoutCheck, MatrixCase, SceneBuilder,
@@ -31,6 +31,12 @@ fn game_and_hud_bidirectional_exported_catalogs_are_complete() {
     let mut hud_cov = ExecutedCoverage::new("recipes/hud");
 
     for (uri, viewport, is_game, is_hud) in [
+        (
+            "@fret_ui/stories/src/game/compound_g1.fret",
+            (1920.0, 1080.0),
+            true,
+            false,
+        ),
         (
             "@fret_ui/stories/src/game/tactical_hud.fret",
             (800.0, 680.0),
@@ -81,7 +87,46 @@ fn game_and_hud_bidirectional_exported_catalogs_are_complete() {
         }
     }
 
-    game_cov.assert_complete(&["HudSafeFrame", "PauseMenuShell", "TransitionCurtain"]);
+    game_cov.assert_complete(&[
+        "HudSafeFrame",
+        "PauseMenuShell",
+        "TransitionCurtain",
+        "AuraStripRoot",
+        "AuraStripBadge",
+        "AuraStripIcon",
+        "AuraStripStacks",
+        "AuraStripTimer",
+        "AuraStripOverflow",
+        "CastBarRoot",
+        "CastBarIcon",
+        "CastBarLabel",
+        "CastBarTrack",
+        "CastBarFill",
+        "CastBarTick",
+        "CombatVitalsRoot",
+        "CombatVitalsResource",
+        "CombatVitalsReadout",
+        "CombatVitalsFill",
+        "CombatVitalsTrail",
+        "CombatVitalsTrack",
+        "InventoryGridRoot",
+        "InventoryGridCells",
+        "InventoryGridDetails",
+        "InventoryGridTransfer",
+        "PartyFrameRoot",
+        "PartyFrameMember",
+        "PartyFrameName",
+        "PartyFrameBadges",
+        "PartyFrameVitals",
+        "ItemSlotRoot",
+        "ItemSlotFace",
+        "ItemSlotArt",
+        "ItemSlotRarity",
+        "ItemSlotQuantity",
+        "ItemSlotCooldown",
+        "ItemSlotOverlay",
+        "ItemSlotTransferTarget",
+    ]);
     hud_cov.assert_complete(&["DialogBox", "HoldAction", "QuestTracker", "MinimapFrame"]);
 }
 
@@ -908,4 +953,250 @@ export component Scene() {
         required_bounds(&ui, ar_continue).x > required_bounds(&ui, ar_cancel).x,
         "DialogBox footer buttons must mirror in live Arabic RTL switch"
     );
+}
+
+#[test]
+fn g1_story_mounts_each_family_and_rejects_both_sealed_directions() {
+    let source = r#"@fret(1)
+import { RaidHud } from "@fret_ui/stories/game/compound_g1.fret"
+export component Scene() { RaidHud() }
+"#;
+    let mut ui = SceneBuilder::new(source, [1920, 1080])
+        .reduced_motion(true)
+        .mount();
+    for (key, role) in [
+        ("squad", SemanticsRole::List),
+        ("Ren", SemanticsRole::ProgressIndicator),
+        ("effects", SemanticsRole::List),
+        ("satchel", SemanticsRole::Group),
+        ("pack", SemanticsRole::Grid),
+        ("tonic", SemanticsRole::Button),
+        ("blade", SemanticsRole::GridCell),
+        ("sealed", SemanticsRole::GridCell),
+    ] {
+        let node = keyed(&ui, key);
+        assert_eq!(ui.tree.semantic_node(node).unwrap().role, role, "{key}");
+        assert!(
+            ui.tree.is_painted(node) && resolve_accessible_name(&ui, node).is_some(),
+            "{key}"
+        );
+    }
+    for (name, role) in [
+        ("Kael", SemanticsRole::ProgressIndicator),
+        ("Solar lance", SemanticsRole::ProgressIndicator),
+        ("Venom", SemanticsRole::ListItem),
+        ("Ren, Seer", SemanticsRole::ListItem),
+    ] {
+        assert!(
+            ui.tree.node_ids().any(|id| ui
+                .tree
+                .semantic_node(id)
+                .is_some_and(|s| s.role == role
+                    && s.label.as_deref().is_some_and(|label| label.contains(name)))),
+            "{name}"
+        );
+    }
+    let tonic = keyed(&ui, "tonic");
+    assert_eq!(
+        resolve_accessible_name(&ui, tonic).unwrap(),
+        "Tonic, Legendary, 3 items"
+    );
+    assert_text_present_in_subtree(&ui, tonic, "★", "Tonic rarity");
+    ui.click(&Finder::Key("tonic"), true).unwrap();
+    assert_eq!(
+        resolve_accessible_name(&ui, tonic).unwrap(),
+        "Tonic, Legendary, 2 items"
+    );
+    let blade = keyed(&ui, "blade");
+    let rune = keyed(&ui, "rune");
+    let sealed = keyed(&ui, "sealed");
+    for (from, to, reject, cancel) in [
+        (blade, sealed, true, false),
+        (sealed, blade, true, false),
+        (blade, rune, false, true),
+        (blade, rune, false, false),
+    ] {
+        pointer_down_on(&mut ui, from);
+        let [x, y] = pointer_center(&ui, from);
+        let point = pointer_center(&ui, to);
+        ui.dispatch(InputEvent::PointerMove {
+            id: PointerId::Mouse,
+            point,
+            delta: [point[0] - x, point[1] - y],
+        });
+        ui.pump(Duration::from_millis(16)).unwrap();
+        let state = ui.tree.pseudo_state(to);
+        assert!(state.contains(PseudoState::DRAG_OVER));
+        assert_eq!(state.contains(PseudoState::INVALID), reject);
+        if reject {
+            required_text(&ui, "Sealed · cannot drop");
+        }
+        if cancel {
+            press_key_up(&mut ui, KeyCode::Escape);
+        }
+        pointer_up_on(&mut ui, to);
+        assert!(
+            !ui.tree
+                .pseudo_state(to)
+                .intersects(PseudoState::INVALID | PseudoState::DRAG_OVER)
+        );
+        assert!(!ui.tree.pseudo_state(from).contains(PseudoState::DRAGGING));
+        required_text(&ui, "Pack   /   Drag to move");
+        let swapped = !reject && !cancel;
+        assert_eq!(
+            resolve_accessible_name(&ui, blade).unwrap(),
+            if swapped { "Rune" } else { "Blade" }
+        );
+        assert_eq!(
+            resolve_accessible_name(&ui, rune).unwrap(),
+            if swapped { "Blade" } else { "Rune" }
+        );
+        assert_eq!(resolve_accessible_name(&ui, sealed).unwrap(), "Sealed");
+    }
+    assert_eq!(ui.pump(Duration::ZERO).unwrap().wake, WakeDemand::Parked);
+}
+
+#[test]
+fn g1_slot_owns_activation_over_custom_trigger_art() {
+    let source = r#"@fret(1)
+import "@fret_ui/game" as g
+component Emblem() {
+    frame(key: "emblem", w: 14dp, h: 14dp, hit: .opaque) as export part trigger: Skin<Paint>
+}
+export component Scene() {
+    state uses: Int = 0
+    col(w: 360dp) {
+        g::ItemSlotRoot(key: "slot", label: "Tonic", rarity: .Legendary, quantity: 8 - uses) {
+            on activate => set uses = uses + 1
+            Emblem()
+        }
+        g::InventoryGridTransfer() {
+            g::ItemSlotTransferTarget(id: 1u64, key: "cell", label: "Tonic", rarity: .Rare, quantity: 8 - uses)
+        }
+        text(f"Uses {uses}")
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [400, 300]).mount();
+    let slot = keyed(&ui, "slot");
+    let cell = keyed(&ui, "cell");
+    let emblem = keyed(&ui, "emblem");
+    assert_interactive_owner(
+        &ui,
+        slot,
+        SemanticsRole::Button,
+        Some("Tonic, Legendary, 8 items"),
+        SemanticsActions::ACTIVATE | SemanticsActions::FOCUS,
+        "slot",
+    );
+    assert_eq!(
+        resolve_accessible_name(&ui, cell).unwrap(),
+        "Tonic, Rare, 8 items"
+    );
+    for step in 1..=6 {
+        match step {
+            1 | 2 => {
+                let id = if step == 1 { slot } else { emblem };
+                pointer_down_on(&mut ui, id);
+                pointer_up_on(&mut ui, id);
+            }
+            3 => press_key_up(&mut ui, KeyCode::Enter),
+            4 => press_key_up(&mut ui, KeyCode::Space),
+            5 => {
+                ui.dispatch(InputEvent::Confirm {
+                    device: ActiveInputDevice::Gamepad,
+                    seat: SeatId::PRIMARY,
+                });
+            }
+            _ => assert!(ui.run_semantic_action(SemanticActionRequest::new(
+                &ui.tree,
+                slot,
+                SemanticsActions::ACTIVATE,
+                None
+            ))),
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.focused_for_seat(SeatId::PRIMARY), Some(slot));
+        required_text(&ui, &format!("Uses {step}"));
+        assert_eq!(
+            resolve_accessible_name(&ui, slot).unwrap(),
+            format!("Tonic, Legendary, {} items", 8 - step)
+        );
+        assert_eq!(
+            resolve_accessible_name(&ui, cell).unwrap(),
+            format!("Tonic, Rare, {} items", 8 - step)
+        );
+    }
+}
+
+#[test]
+fn g1_badge_names_and_cast_local_direction() {
+    let source = r#"@fret(1)
+import "@fret_ui/game" as g
+extern readonly displayed: Number
+export component Scene() {
+    col(w: 800dp) {
+        g::AuraStripBadge(effect: { id: 7u64, label: "Retained", remaining_seconds: 20.0 }, accessible_seconds: displayed) {
+            g::AuraStripTimer(retained: true)
+        }
+        g::AuraStripRoot(effects: [
+            {id: 1u64, label: "Ward"},
+            {id: 2u64, label: "Fire", remaining_seconds: 12.0},
+            {id: 3u64, label: "Ice", remaining_seconds: 1.7, expiring: true},
+            {id: 4u64, label: "Ash", remaining_seconds: 0.0, expiring: true},
+        ])
+        col(direction: .rtl) { col(direction: .ltr) {
+            g::CastBarRoot(spell: "Storm", status: .Interrupted)
+        } }
+        col(direction: .ltr) { col(direction: .rtl) {
+            g::CastBarRoot(spell: "Nova", status: .Completed)
+            g::CastBarRoot(spell: "Arc") { row(w: .fill) { g::CastBarLabel(remaining: "1.7 s") } }
+        } }
+    }
+}"#;
+    let mut store = DataStore::new();
+    let path = store.path("displayed");
+    assert!(store.set(path, 12.0.into()));
+    let mut ui = SceneBuilder::new(source, [840, 520]).store(store).mount();
+    let retained = ui
+        .tree
+        .node_ids()
+        .find(|&id| {
+            ui.tree.semantic_node(id).is_some_and(|s| {
+                s.label.as_deref() == Some("Buff: Retained, 1 stack, 12.0 seconds remaining")
+            })
+        })
+        .unwrap();
+    assert!(ui.store.set(path, 11.9.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        resolve_accessible_name(&ui, retained).unwrap(),
+        "Buff: Retained, 1 stack, 11.9 seconds remaining"
+    );
+    for name in [
+        "Buff: Ward, 1 stack",
+        "Buff: Fire, 1 stack, 12.0 seconds remaining",
+        "Buff: Ice, 1 stack, 1.7 seconds remaining, Expiring",
+        "Buff: Ash, 1 stack, 0.0 seconds remaining, Expired",
+    ] {
+        assert!(
+            ui.tree
+                .node_ids()
+                .any(|id| ui.tree.semantic_node(id).is_some_and(|s| s.role
+                    == SemanticsRole::ListItem
+                    && s.label.as_deref() == Some(name))),
+            "{name}"
+        );
+    }
+    for (caption, dir) in [
+        ("Interrupted", Direction::Ltr),
+        ("Completed", Direction::Rtl),
+        ("1.7 s", Direction::Ltr),
+    ] {
+        assert_eq!(
+            ui.tree
+                .resolved_layout_direction(required_text(&ui, caption)),
+            dir,
+            "{caption}"
+        );
+    }
 }

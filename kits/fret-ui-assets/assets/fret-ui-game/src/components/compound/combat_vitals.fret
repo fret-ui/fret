@@ -1,0 +1,199 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { HudFill, HudPanelSkin, HudTypography } from "../primitives.fret"
+
+import { ResourceKind, resource_ink } from "../combat_vitals.fret"
+
+// Separate the shield from both the bright fill and the dark track in high contrast.
+fn shield_ink() -> Color {
+    $GameTokens.high_contrast ? mix_color($GameTokens.outline, $GameTokens.track, 0.16) : $GameTokens.resource.shield
+}
+
+context vital_retained: Bool = false
+
+context vital_fraction: Number = 1.0
+
+context vital_trail: Number = 1.0
+
+context vital_shield: Number = 0.0
+
+context vital_ink: Color = $GameTokens.resource.health
+
+context vital_critical: Bool = false
+
+context vital_name: String = ""
+
+context vital_value: String = ""
+
+export component CombatVitalsRoot(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(skin: HudPanelSkin, w: 320dp, hit: .none, ...root)
+        as export part game_combat_vitals_root: Skin<Paint> {
+        slot {
+            CombatVitalsResource()
+        }
+    }
+}
+
+export component CombatVitalsResource(
+    kind: ResourceKind = .Health,
+    label: String? = null,
+    current: Number = 1.0,
+    ghost: Number? = null,
+    shield: Number = 0.0,
+    readout: String = "",
+    retained: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    computed name: String = label ?? match kind {
+        .Health => t("fret-ui-game-vital-health"),
+        .Mana => t("fret-ui-game-vital-mana"),
+        .Stamina => t("fret-ui-game-vital-stamina"),
+        .Shield => t("fret-ui-game-vital-shield"),
+    }
+    let fraction = clamp(0.0, current, 1.0)
+    let critical = kind == .Health && fraction <= 0.25
+    let warning = t("fret-ui-game-vital-critical")
+    col(
+        w: .fill,
+        skin: HudTypography,
+        gap: $GameTokens.space_xs,
+        hit: .none,
+        role: retained ? .group : .progressbar,
+        a11y_label: critical ? f"{name}, {warning}" : name,
+        aria_valuenow: retained ? null : fraction * 100.0,
+        aria_valuetext: readout,
+        ...root,
+    ) as export part game_combat_vitals_resource: Skin<Paint> {
+        provide vital_retained: retained
+        provide vital_name: name
+        provide vital_value: readout
+        provide vital_fraction: fraction
+        provide vital_trail: max(fraction, clamp(0.0, ghost ?? fraction, 1.0))
+        provide vital_shield: clamp(0.0, shield, 1.0)
+        provide vital_critical: critical
+        provide vital_ink: critical ? $GameTokens.signal.danger : resource_ink(kind)
+        slot {
+            CombatVitalsReadout()
+            CombatVitalsTrack()
+        }
+    }
+}
+
+export component CombatVitalsReadout(...root: Props<Layout, Paint, Typography>) {
+    consume vital_name as name
+    consume vital_value as value
+    consume vital_critical as critical
+    row(w: .fill, gap: $GameTokens.space_sm, hit: .none, ...root)
+        as export part game_combat_vitals_readout: Skin<Paint, Typography> {
+        text(
+            name,
+            w: 1fr,
+            truncate: true,
+            font_weight: 700,
+            color: critical ? $GameTokens.signal.danger : $GameTokens.ink,
+            selectable: false,
+        )
+        if value != "" {
+            text(value, direction: .ltr, font_numeric: .tabular, selectable: false)
+        }
+    }
+}
+
+export component CombatVitalsFill() {
+    consume vital_fraction as fraction
+    consume vital_ink as ink
+    consume vital_trail as trail
+    HudFill(fraction: fraction, ink: ink, edge: trail > fraction)
+        as export part game_combat_vitals_fill = ink: Skin<Paint>
+}
+
+export component CombatVitalsTrail() {
+    consume vital_trail as trail
+    HudFill(fraction: trail, ink: $GameTokens.damage_ghost, edge: true)
+        as export part game_combat_vitals_trail = ink: Skin<Paint>
+}
+
+// Full-size carriers let GameHudMount own the complete paint transform, including RTL.
+component RetainedResourceTrack() wraps headless::GameResourceBar {
+    consume vital_name as name
+    consume vital_value as value
+    consume vital_ink as ink
+    stack(
+        key: "hud-resource",
+        w: .fill,
+        h: .fill,
+        hit: .none,
+        role: .progressbar,
+        a11y_label: name,
+        aria_valuetext: value,
+    ) {
+        HudFill(fraction: 1.0, ink: $GameTokens.damage_ghost, edge: true)
+            as export part ghost_trail = ink: Skin<Paint>
+        HudFill(fraction: 1.0, ink: ink, edge: true) as export part current = ink: Skin<Paint>
+        frame(
+            w: .fill,
+            h: .fill,
+            bg: $GameTokens.accent,
+            opacity: 0.0,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part preview: Skin<Paint>
+        frame(
+            w: .fill,
+            h: 4dp,
+            anchor: .top_start,
+            bg: shield_ink(),
+            border_bottom_width: 1px,
+            border_color: $GameTokens.curtain,
+            opacity: 0.0,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part shield: Skin<Paint>
+    }
+}
+
+/// In retained mode attach GameHudMount to hud-resource and project before first paint.
+export component CombatVitalsTrack(segmented: Bool = false, ...root: Props<Layout, Paint>) {
+    consume vital_retained as retained
+    consume vital_shield as shield
+    consume vital_critical as critical
+    stack(
+        w: .fill,
+        h: 14dp,
+        bg: $GameTokens.track,
+        hit: .none,
+        overflow: .clip,
+        border: {
+            width: $GameTokens.outline_width,
+            color: critical ? $GameTokens.signal.danger : $GameTokens.outline,
+        },
+        border_style: critical ? .dashed : .solid,
+        ...root,
+    ) as export part game_combat_vitals_track: Skin<Paint> {
+        if retained {
+            RetainedResourceTrack()
+        } else {
+            slot {
+                CombatVitalsTrail()
+                CombatVitalsFill()
+            }
+            HudFill(fraction: shield, ink: shield_ink(), h: 4dp, shield: true)
+                as export part game_combat_vitals_shield = ink: Skin<Paint>
+        }
+        if segmented {
+            for divider in [1, 2, 3] key divider {
+                frame(
+                    w: 2dp,
+                    h: .fill,
+                    anchor: .top_start,
+                    offset_x: (100% - 2dp) * divider / 4,
+                    bg: $GameTokens.curtain,
+                    a11y: .decorative,
+                    hit: .none,
+                )
+            }
+        }
+        slot overlay {}
+    }
+}

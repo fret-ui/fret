@@ -59,7 +59,8 @@ role = "app"
 entry = "src/play_in_editor.fret"
 
 [dependencies]
-"@fret_ui/icons" = { path = "../icons" }
+"@fret_ui/icons" = { path = "../fret-ui-icons" }
+"@fret_ui/app" = { path = "../fret-ui-app" }
 
 [fonts.families]
 "Inter Variable" = { files = ["fonts/InterVariable.ttf"], fallback = ["Inter", "Noto Sans", "system-ui", "sans-serif"] }
@@ -80,10 +81,6 @@ canonical = "locales/en.ftl"
             )
             .as_bytes()
             .to_vec(),
-        ),
-        (
-            "icons/fret.toml".into(),
-            include_bytes!("../../../registries/fret-ui-icons/fret.toml").to_vec(),
         ),
         (
             "app/fonts/InterVariable.ttf".into(),
@@ -123,26 +120,23 @@ canonical = "locales/en.ftl"
         "themes/tv.fret",
         "themes/high_contrast.fret",
     );
-    let mut icons = fret_ui_assets::BuiltinAssetProvider::new();
-    let icons_pkg = icons
-        .manifest()
-        .packages
-        .iter()
-        .find(|pkg| pkg.package_id == "@fret_ui/icons")
-        .expect("embedded @fret_ui/icons package");
-    for entry in &icons_pkg.assets {
-        let Some(rel) = entry.uri.strip_prefix("@fret_ui/icons/") else {
-            continue;
+    // StatusBar imports Kbd from @fret_ui/app/core, which also depends on icons.
+    let mut assets = fret_ui_assets::BuiltinAssetProvider::new();
+    for package in &assets.manifest().packages {
+        let dir = match package.package_id.as_str() {
+            "@fret_ui/icons" => "fret-ui-icons",
+            "@fret_ui/app" => "fret-ui-app",
+            _ => continue,
         };
-        if rel == "fret.toml" {
-            continue;
+        for entry in &package.assets {
+            let rel = entry.uri.strip_prefix(&package.package_id).unwrap();
+            let fret_data::asset::AssetStatus::Ready { bytes, .. } =
+                fret_data::asset::AssetProvider::fetch(&mut assets, &entry.uri)
+            else {
+                panic!("missing embedded asset {}", entry.uri);
+            };
+            files.push((format!("{dir}{rel}"), bytes.as_ref().to_vec()));
         }
-        let fret_data::asset::AssetStatus::Ready { bytes, .. } =
-            fret_data::asset::AssetProvider::fetch(&mut icons, &entry.uri)
-        else {
-            panic!("missing embedded icon asset {}", entry.uri);
-        };
-        files.push((format!("icons/{rel}"), bytes.as_ref().to_vec()));
     }
     files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     UiBlueprint::from_package_files_with_tags("app", files, GAME_TAGS).unwrap()
