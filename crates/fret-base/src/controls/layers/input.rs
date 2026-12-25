@@ -34,22 +34,30 @@ impl BaseRuntime {
         let attempts = if input.defer_dismissals || passive_motion {
             SmallVec::new()
         } else {
-            let authored: SmallVec<[_; 4]> = input
-                .tree
-                .surface_layers(input.surface)
-                .filter(|layer| {
-                    layer.kind == LayerKind::Modal && layer.dismiss_open_target.is_some()
-                })
-                .map(|layer| layer.root)
-                .collect();
-            input.tree.take_matching_dismiss_attempts(|attempt| {
+            let mut authored = std::mem::take(&mut self.layer_authored_scratch);
+            authored.clear();
+            authored.extend(
+                input
+                    .tree
+                    .surface_layers(input.surface)
+                    .filter(|layer| {
+                        layer.kind == LayerKind::Modal && layer.dismiss_open_target.is_some()
+                    })
+                    .map(|layer| layer.root),
+            );
+            let attempts = input.tree.take_matching_dismiss_attempts(|attempt| {
                 attempt.surface == input.surface
                     && (!input.cleanup_only || attempt.reason == DismissReason::Blur)
                     && !authored.contains(&attempt.root)
                     && self.part_owner(attempt.root).is_some_and(|owner| {
                         matches!(self.controls[owner.control].behavior, Behavior::Layers(_))
                     })
-            })
+            });
+            authored.clear();
+            if self.layer_authored_scratch.capacity() < authored.capacity() {
+                self.layer_authored_scratch = authored;
+            }
+            attempts
         };
         let mut consumed = false;
         let mut click_through_dismissed = false;
@@ -293,7 +301,7 @@ impl BaseRuntime {
             if !layers.swipe_enabled
                 || layers.release.is_some()
                 || !layer_live(input.tree, content)
-                || top_modal(input.tree, input.surface, content) != Some(content)
+                || input.tree.layer_dismissal_blocked(input.surface, content)
             {
                 return false;
             }
@@ -304,15 +312,32 @@ impl BaseRuntime {
                     ..
                 }
             );
-            let owner = control
-                .part(HANDLE)
-                .filter(|&handle| {
-                    !touch
-                        || input
-                            .target
-                            .is_some_and(|target| within(input.tree, target, handle))
-                })
-                .unwrap_or(content);
+            let owner = if layers.handle_only {
+                let Some(handle) = control
+                    .part(HANDLE)
+                    .filter(|&handle| within(input.tree, handle, content))
+                else {
+                    return false;
+                };
+                if !input
+                    .target
+                    .is_some_and(|target| within(input.tree, target, handle))
+                {
+                    return false;
+                }
+                handle
+            } else {
+                control
+                    .part(HANDLE)
+                    .filter(|&handle| {
+                        within(input.tree, handle, content)
+                            && (!touch
+                                || input
+                                    .target
+                                    .is_some_and(|target| within(input.tree, target, handle)))
+                    })
+                    .unwrap_or(content)
+            };
             if let Some(swipe) = self.begin_drawer_swipe(input, id, content, owner, direction, now)
                 && let Behavior::Layers(layers) = &mut self.controls[id].behavior
             {
@@ -335,6 +360,11 @@ impl BaseRuntime {
             owner == content,
             now,
         );
+        if layers.swipe.is_some_and(|swipe| swipe.claimed)
+            && let Some(clip) = &mut layers.snap_clip
+        {
+            clip.clear_viewport_cap(input.tree);
+        }
         let Some(release) = result.release else {
             if result.changed {
                 self.project(input.tree, id);
@@ -342,7 +372,7 @@ impl BaseRuntime {
             return result.consumed;
         };
         if !release.dismissed {
-            layers.settle_swipe(input.tree, release);
+            self.settle_drawer_snap(input.tree, id, release);
             self.project(input.tree, id);
             return result.consumed;
         }

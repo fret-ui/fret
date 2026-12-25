@@ -90,7 +90,10 @@ fn pane(
         let tag = ancestor.name().map(name).unwrap_or_default();
         if portal(&ancestor)
             || overlay(&tag)
-            || matches!(Controller::for_tag(&tag), Some(Controller::Overlay))
+            || matches!(
+                Controller::for_tag(&tag),
+                Some(Controller::Overlay | Controller::EdgeOverlay)
+            )
             || tag.ends_with("Overlay")
             || component_call(source, &ancestor).is_some_and(|(anc_source, anc_comp)| {
                 is_overlay_component(anc_source, &anc_comp, &mut BTreeSet::new())
@@ -315,7 +318,7 @@ impl Lints<'_, '_> {
         if let Some(parent) = layout.parent
             && !matches!(
                 layout.enclosing_controller,
-                Some(Controller::Overlay | Controller::CommandPalette)
+                Some(Controller::Overlay | Controller::EdgeOverlay | Controller::CommandPalette)
             )
         {
             let backdrop = parent.node.name().map(name).as_deref() == Some("stack")

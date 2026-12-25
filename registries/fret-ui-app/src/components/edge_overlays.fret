@@ -81,76 +81,148 @@ skin EdgeMotion(edge: OverlayEdge, drawer: Bool, strip_docked: Bool = false) {
         border_start_color: $AppTokens.border.default
     }
     when edge == .Left || (edge == .Start && !.rtl) || (edge == .End && .rtl) {
-        @animation(
-            frames: left_enter,
-            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
-            track: "edge.enter",
-            curve: .ease_out,
-            phase: .enter,
-        )
-        @animation(
-            frames: left_exit,
-            duration: $AppTokens.motion.edge_exit,
-            track: "edge.exit",
-            curve: .ease_in,
-            phase: .exit,
-        )
+        when drawer {
+            @animation(
+                frames: left_enter,
+                duration: $AppTokens.motion.drawer_enter,
+                track: "edge.enter",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .enter,
+            )
+            @animation(
+                frames: left_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .exit,
+            )
+        }
+        when !drawer {
+            @animation(
+                frames: left_enter,
+                duration: $AppTokens.motion.edge_enter,
+                track: "edge.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: left_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .ease_in,
+                phase: .exit,
+            )
+        }
     }
     when edge == .Right || (edge == .End && !.rtl) || (edge == .Start && .rtl) {
-        @animation(
-            frames: right_enter,
-            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
-            track: "edge.enter",
-            curve: .ease_out,
-            phase: .enter,
-        )
-        @animation(
-            frames: right_exit,
-            duration: $AppTokens.motion.edge_exit,
-            track: "edge.exit",
-            curve: .ease_in,
-            phase: .exit,
-        )
+        when drawer {
+            @animation(
+                frames: right_enter,
+                duration: $AppTokens.motion.drawer_enter,
+                track: "edge.enter",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .enter,
+            )
+            @animation(
+                frames: right_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .exit,
+            )
+        }
+        when !drawer {
+            @animation(
+                frames: right_enter,
+                duration: $AppTokens.motion.edge_enter,
+                track: "edge.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: right_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .ease_in,
+                phase: .exit,
+            )
+        }
     }
     when edge == .Top {
         radius_top_start: 0dp
         radius_top_end: 0dp
         border_bottom_width: 1px
         border_bottom_color: $AppTokens.border.default
-        @animation(
-            frames: top_enter,
-            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
-            track: "edge.enter",
-            curve: .ease_out,
-            phase: .enter,
-        )
-        @animation(
-            frames: top_exit,
-            duration: $AppTokens.motion.edge_exit,
-            track: "edge.exit",
-            curve: .ease_in,
-            phase: .exit,
-        )
+        when drawer {
+            @animation(
+                frames: top_enter,
+                duration: $AppTokens.motion.drawer_enter,
+                track: "edge.enter",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .enter,
+            )
+            @animation(
+                frames: top_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .exit,
+            )
+        }
+        when !drawer {
+            @animation(
+                frames: top_enter,
+                duration: $AppTokens.motion.edge_enter,
+                track: "edge.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: top_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .ease_in,
+                phase: .exit,
+            )
+        }
     }
     when edge == .Bottom {
         radius_bottom_start: 0dp
         radius_bottom_end: 0dp
         border_top_width: 1px
         border_top_color: $AppTokens.border.default
-        @animation(
-            frames: bottom_enter,
-            duration: drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.edge_enter,
-            track: "edge.enter",
-            curve: .ease_out,
-            phase: .enter,
-        )
-        @animation(
-            frames: bottom_exit,
-            duration: $AppTokens.motion.edge_exit,
-            track: "edge.exit",
-            curve: .ease_in,
-            phase: .exit,
-        )
+        when drawer {
+            @animation(
+                frames: bottom_enter,
+                duration: $AppTokens.motion.drawer_enter,
+                track: "edge.enter",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .enter,
+            )
+            @animation(
+                frames: bottom_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+                phase: .exit,
+            )
+        }
+        when !drawer {
+            @animation(
+                frames: bottom_enter,
+                duration: $AppTokens.motion.edge_enter,
+                track: "edge.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: bottom_exit,
+                duration: $AppTokens.motion.edge_exit,
+                track: "edge.exit",
+                curve: .ease_in,
+                phase: .exit,
+            )
+        }
     }
 }
 
@@ -167,18 +239,18 @@ fn physical_side(edge: OverlayEdge, rtl: Bool) -> AnchorSide {
 
 skin EdgeHandleSkin {
     cursor: .grab
-    radius: $AppTokens.radius.sm
-    when .hover { bg: $AppTokens.surface.hover }
-    when .dragging {
-        bg: $AppTokens.surface.pressed
-        cursor: .grabbing
-    }
+    when .dragging { cursor: .grabbing }
 }
 
 skin DrawerHandlePillSkin {
-    bg: mix_color($AppTokens.surface.elevated, $AppTokens.border.strong, 0.55)
+    bg: $AppTokens.border.choice
     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
-    when .high_contrast { bg: $AppTokens.text.muted }
+    when .hover { bg: $AppTokens.text.muted }
+    when .pressed || .dragging { bg: $AppTokens.border.focus }
+    when .high_contrast {
+        bg: $AppTokens.text.muted
+        when .hover || .pressed || .dragging { bg: $AppTokens.text.primary }
+    }
 }
 
 skin EdgeTitleSkin {
@@ -188,7 +260,7 @@ skin EdgeTitleSkin {
 
 component EdgeHandle(vertical: Bool) {
     let grab_extent = $env.pointer_coarse ? 44dp : 24dp
-    frame(
+    frame &handle_hit(
         w: vertical ? grab_extent : 100%,
         h: vertical ? 100% : grab_extent,
         skin: EdgeHandleSkin,
@@ -198,17 +270,18 @@ component EdgeHandle(vertical: Bool) {
             w: vertical ? 6dp : 80dp,
             h: vertical ? 80dp : 6dp,
             anchor: .center,
-            bg: $AppTokens.text.muted,
-            radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+            skin: DrawerHandlePillSkin,
             a11y: .decorative,
             hit: .none,
-        )
+        ) {
+            @visual_from(&handle_hit, .hover, .pressed, .dragging)
+        }
     }
 }
 
 component CompoundEdgeHandle(vertical: Bool) {
     let grab_extent = $env.pointer_coarse ? 44dp : 24dp
-    frame(
+    frame &handle_hit(
         w: vertical ? grab_extent : 100%,
         h: vertical ? 100% : grab_extent,
         skin: EdgeHandleSkin,
@@ -221,7 +294,9 @@ component CompoundEdgeHandle(vertical: Bool) {
             skin: DrawerHandlePillSkin,
             a11y: .decorative,
             hit: .none,
-        )
+        ) {
+            @visual_from(&handle_hit, .hover, .pressed, .dragging)
+        }
     }
 }
 
@@ -345,7 +420,7 @@ component EdgeSheetPanel(
             }
         }
         stack(w: horizontal ? 100% : 1fr, h: horizontal ? 1fr : 100%) {
-            scroll_view(w: 100%, h: 100%, axis: .y, overscroll: .contain) {
+            scroll_view(w: 100%, h: 100%, axis: .y, overscroll: .contain) as part drawer_viewport {
                 col(w: 100%, h: clamp(100%, .fit, .unbounded), gap: $AppTokens.space.md) {
                     slot
                 }
@@ -416,7 +491,7 @@ component EdgeDrawerPanel(
                 h: horizontal ? clamp(0dp, .fit, 1fr) : clamp(0dp, 100%, 100%),
                 axis: .y,
                 overscroll: .contain,
-            ) {
+            ) as part drawer_viewport {
                 col(
                     w: 100%,
                     h: horizontal ? .fit : clamp(100%, .fit, .unbounded),
@@ -495,10 +570,14 @@ export component SheetRoot(
     swipe: Bool = false,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
-    dismiss_on_backdrop: Bool = true,
+    inout active_snap_point: Number?,
+    modal: Bool = true,
+    handle_only: Bool = false,
+    dismiss_on_backdrop: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet {
     event open_change()
+    event active_snap_point_change(Number)
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "sheet",
@@ -507,16 +586,20 @@ export component SheetRoot(
         skin: AppTextSkin,
         ...root,
         open <=>? open,
+        active_snap_point <=>? active_snap_point,
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
         snap_points: snap_points,
         default_snap_point: default_snap_point,
-        dismiss_on_backdrop: dismiss_on_backdrop,
+        modal: modal,
+        handle_only: handle_only,
+        dismiss_on_backdrop: dismiss_on_backdrop ?? modal,
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
+        on active_snap_point_change(next) => emit self::active_snap_point_change(next)
         when .rtl { side: physical_side(side, true) }
         provide edge_overlay_side: side
         provide edge_overlay_swipe: swipe
@@ -608,10 +691,15 @@ export component DrawerRoot(
     swipe: Bool = true,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
-    dismiss_on_backdrop: Bool = true,
+    inout active_snap_point: Number?,
+    modal: Bool = true,
+    handle_only: Bool = false,
+    should_scale_background: Bool = false,
+    dismiss_on_backdrop: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
     event open_change()
+    event active_snap_point_change(Number)
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
         key: "drawer",
@@ -620,16 +708,21 @@ export component DrawerRoot(
         skin: AppTextSkin,
         ...root,
         open <=>? open,
+        active_snap_point <=>? active_snap_point,
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
         snap_points: snap_points,
         default_snap_point: default_snap_point,
-        dismiss_on_backdrop: dismiss_on_backdrop,
+        modal: modal,
+        handle_only: handle_only,
+        should_scale_background: should_scale_background && !$env.prefers_high_contrast,
+        dismiss_on_backdrop: dismiss_on_backdrop ?? modal,
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
+        on active_snap_point_change(next) => emit self::active_snap_point_change(next)
         when .rtl { side: physical_side(side, true) }
         provide edge_overlay_side: side
         provide edge_overlay_swipe: swipe
@@ -656,7 +749,7 @@ export component DrawerHandle(vertical: Bool? = null, ...root: Props<Layout, Pai
     consume edge_overlay_side as inherited_side
     let is_vertical = vertical ?? (inherited_side != .Top && inherited_side != .Bottom)
     let grab_extent = $env.pointer_coarse ? 44dp : 24dp
-    frame(
+    frame &handle_hit(
         key: "drawer_handle",
         w: is_vertical ? grab_extent : 100%,
         h: is_vertical ? 100% : grab_extent,
@@ -671,7 +764,9 @@ export component DrawerHandle(vertical: Bool? = null, ...root: Props<Layout, Pai
             skin: DrawerHandlePillSkin,
             a11y: .decorative,
             hit: .none,
-        )
+        ) {
+            @visual_from(&handle_hit, .hover, .pressed, .dragging)
+        }
     }
 }
 
@@ -821,9 +916,13 @@ export component Sheet(
     swipe: Bool = false,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
+    inout active_snap_point: Number?,
+    modal: Bool = true,
+    handle_only: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet {
     event open_change()
+    event active_snap_point_change(Number)
     event dismiss()
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
@@ -833,15 +932,19 @@ export component Sheet(
         skin: AppTextSkin,
         ...root,
         open <=>? open,
+        active_snap_point <=>? active_snap_point,
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
         snap_points: snap_points,
         default_snap_point: default_snap_point,
+        modal: modal,
+        handle_only: handle_only,
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
+        on active_snap_point_change(next) => emit self::active_snap_point_change(next)
         when .rtl { side: physical_side(side, true) }
         row(
             skin: AppControl(coarse: $env.pointer_coarse),
@@ -881,9 +984,14 @@ export component Drawer(
     swipe: Bool = true,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
+    inout active_snap_point: Number?,
+    modal: Bool = true,
+    handle_only: Bool = false,
+    should_scale_background: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
     event open_change()
+    event active_snap_point_change(Number)
     event dismiss()
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     col(
@@ -893,15 +1001,20 @@ export component Drawer(
         skin: AppTextSkin,
         ...root,
         open <=>? open,
+        active_snap_point <=>? active_snap_point,
         trigger_wrapper: attached,
         side: physical_side(side, false),
         swipe: swipe,
         snap_points: snap_points,
         default_snap_point: default_snap_point,
+        modal: modal,
+        handle_only: handle_only,
+        should_scale_background: should_scale_background && !$env.prefers_high_contrast,
         scrim_color: scrim.color,
         scrim_blur: scrim.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
+        on active_snap_point_change(next) => emit self::active_snap_point_change(next)
         when .rtl { side: physical_side(side, true) }
         row(
             skin: AppControl(coarse: $env.pointer_coarse),

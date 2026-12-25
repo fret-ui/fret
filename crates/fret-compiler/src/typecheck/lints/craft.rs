@@ -811,6 +811,7 @@ fn popup_controller(controller: Option<Controller>) -> bool {
         controller,
         Some(
             Controller::Overlay
+                | Controller::EdgeOverlay
                 | Controller::Menu
                 | Controller::Select
                 | Controller::Combobox

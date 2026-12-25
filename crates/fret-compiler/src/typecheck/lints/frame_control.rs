@@ -42,7 +42,7 @@ fn uses_frame(control: Controller) -> bool {
         // Split controls project their own linear topology.
         MenuBar | ToastViewport | SplitPane | ResizablePanelGroup => false,
         // These controls deliberately place their surfaces in layers.
-        Menu | Overlay | RadialMenu => false,
+        Menu | Overlay | EdgeOverlay | RadialMenu => false,
         Button | HoldButton | TextEdit | Toggle | Switch | Checkbox | CheckboxGroup
         | RadioGroup | ToggleGroup | Toolbar | Field | Fieldset | Form | PinInput | Rating
         | Slider | DragNumber | Meter | ScrollBar | ScrollArea | Listbox | Select | Combobox

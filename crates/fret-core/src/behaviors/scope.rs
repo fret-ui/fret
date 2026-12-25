@@ -1204,6 +1204,16 @@ impl UiTree {
         self.scope_tree.presentation(root)?.modal_panel
     }
 
+    /// Returns the local panel or mount extent scoping a modal layer, or `None` for surface-wide layers.
+    pub fn layer_modal_scope(&self, root: NodeId) -> Option<NodeId> {
+        self.layer_local_extent(root)
+    }
+
+    /// Returns the portal host panel that presents this layer, if any.
+    pub fn layer_portal_panel(&self, root: NodeId) -> Option<NodeId> {
+        self.portal_host(root).map(|host| host.panel())
+    }
+
     pub(crate) fn layer_local_extent(&self, root: NodeId) -> Option<NodeId> {
         let scope = self.scope_tree.presentation(root)?;
         (scope.scope_extent == ScopeExtent::LocalPanel)

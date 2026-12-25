@@ -1233,7 +1233,9 @@ impl BaseRuntime {
     }
 
     pub(super) fn open_menu_content(&self, tree: &UiTree, id: ControlId) -> Option<NodeId> {
-        let layer = self.controls.get(id)?.part(CONTENT)?;
+        let control = self.controls.get(id)?;
+        matches!(control.behavior, Behavior::Menus(_)).then_some(())?;
+        let layer = control.part(CONTENT)?;
         (tree.layers().contains(layer) && tree.eligibility(layer).is_focus_eligible())
             .then_some(layer)
     }

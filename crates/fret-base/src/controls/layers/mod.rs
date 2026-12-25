@@ -5,20 +5,23 @@ mod presentation;
 mod projection;
 mod swipe;
 
-use crate::controls::props::{AnchorProps, OPEN, TypedProps, pixel_property, value_props};
+use crate::controls::props::{
+    AnchorProps, LayoutOverride, OPEN, TypedProps, pixel_property, value_props,
+};
 use std::time::Duration;
 
 use fret_core::{
     ChangeReason, ChangeSource, EventKind, InputEvent, NodeId, OccupantId, PointerButton,
-    PointerId, PseudoState as P, SeatId, UiTree,
+    PointerId, PseudoState as P, SeatId, TransactionId, UiTree, ValueSmoother,
     behaviors::{
         DragSpring, Interaction, LayerKind, Placement, PlacementAlign, PlacementSide,
         tooltip::DEFAULT_SKIP_DELAY,
     },
+    layout::{AxisSizing, EdgeInsets, Length},
     semantics::{SemanticsFlags as Flags, SemanticsRole as Role},
 };
 use fret_data::{
-    DataStore, SandboxTags, UiValue, ValueKind,
+    DataStore, SandboxTags, UiValue, ValueKind, WriterAuthority,
     schema::{PartRole, PropSpec, PropType, PropertyCoercion, PropertyCoercionSpec},
 };
 use fret_render::Color;
@@ -30,6 +33,7 @@ use crate::{
     DismissReason, EditOrigin, PartCardinality as Count, PartId,
     controls::{Behavior, props::scalar},
     pending_intent::PendingIntentSlot,
+    port::{ValuePort, WriteRoute},
     registry::{CONTENT, HANDLE, TRIGGER, action_port, project, schema_parts, value_ports},
 };
 
@@ -37,7 +41,7 @@ pub(super) use dismissal::{
     DismissIntent, can_delegate_dismiss, delegate_dismiss, dismiss_allowed,
     has_deliverable_dismiss, interactive_modal_close,
 };
-use dismissal::{LayerDismiss, LayerWrite, PendingClosePayload, top_modal};
+use dismissal::{LayerDismiss, LayerWrite, PendingClosePayload};
 use hover::{Hover, PATIENT_CLICK, Truncation, hover_focus, opposite};
 use presentation::layer_live;
 pub(super) use swipe::{Swipe, SwipeDirection, SwipeRelease, cancel_swipe, route_swipe};
@@ -52,6 +56,7 @@ pub(in crate::runtime) fn is_layer_close_part(part: PartId) -> bool {
 }
 const TITLE: PartId = PartId("overlay_title");
 const DESCRIPTION: PartId = PartId("overlay_description");
+const SCROLL_VIEWPORT: PartId = PartId("drawer_viewport");
 const CONTENT_TITLE: ControlPartSpec = ControlPartSpec {
     placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
     ..ControlPartSpec::new(TITLE.0, Count::ZeroOrOne)
@@ -60,10 +65,29 @@ const CONTENT_DESCRIPTION: ControlPartSpec = ControlPartSpec {
     placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
     ..ControlPartSpec::new(DESCRIPTION.0, Count::ZeroOrOne)
 };
+const CONTENT_SCROLL_VIEWPORT: ControlPartSpec = ControlPartSpec {
+    placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
+    ..ControlPartSpec::new(SCROLL_VIEWPORT.0, Count::ZeroOrOne)
+};
+pub(crate) const ACTIVE_SNAP_POINT: ControlPortSpec = ControlPortSpec {
+    phase: fret_data::schema::PortPhase::Value,
+    name: "active-snap-point",
+    kind: crate::PortKind::Number,
+    default_prop: Some("default-snap-point"),
+    request_action: Some("active_snap_point_change"),
+};
 const OPEN_VALUE_PORTS: [ControlPortSpec; 2] = value_ports(OPEN);
+const SNAP_VALUE_PORTS: [ControlPortSpec; 2] = value_ports(ACTIVE_SNAP_POINT);
 const OPEN_PORTS: &[ControlPortSpec] = &[
     OPEN_VALUE_PORTS[0],
     OPEN_VALUE_PORTS[1],
+    action_port("dismiss"),
+];
+const EDGE_PORTS: &[ControlPortSpec] = &[
+    OPEN_VALUE_PORTS[0],
+    OPEN_VALUE_PORTS[1],
+    SNAP_VALUE_PORTS[0],
+    SNAP_VALUE_PORTS[1],
     action_port("dismiss"),
 ];
 const ATTRS: &[&str] = &[
@@ -78,8 +102,51 @@ const ATTRS: &[&str] = &[
     "data-snap-point",
     "data-anchor-hidden",
     "data-instant",
+    "data-handle-only",
+    "data-nested-depth",
+    "data-nested-swiping",
 ];
 const PROPERTIES: &[PropSpec] = &[
+    value_props(OPEN)[0],
+    value_props(OPEN)[1],
+    PropSpec::new(
+        "side",
+        PropType::Enum(fret_data::runtime::controller_keywords::SIDE),
+    ),
+    PropSpec::new(
+        "align",
+        PropType::Enum(fret_data::runtime::controller_keywords::ALIGN),
+    ),
+    PropSpec::new("placement-gap", PropType::Scalar),
+    PropSpec::new("placement-margin", PropType::Scalar),
+    PropSpec::new(
+        "placement",
+        PropType::Enum(fret_data::runtime::controller_keywords::PLACEMENT),
+    ),
+    PropSpec::new("dismiss-on-escape", PropType::Bool),
+    PropSpec::new("dismiss-on-backdrop", PropType::Bool),
+    PropSpec::new("allow-alert-backdrop", PropType::Bool),
+    PropSpec::new("dismiss-on-wheel", PropType::Bool),
+    PropSpec::new("sloppy-outside-press", PropType::Bool),
+    PropSpec::new("dismiss-on-blur", PropType::Bool),
+    PropSpec::new("delay-ms", PropType::Scalar),
+    PropSpec::new("close-delay", PropType::Scalar),
+    PropSpec::new("skip-delay-ms", PropType::Scalar),
+    PropSpec::new("spring-load-delay", PropType::Scalar),
+    PropSpec::new("warm-group", PropType::Text),
+    PropSpec::new("interactive", PropType::Bool),
+    PropSpec::new("follow-cursor", PropType::Bool),
+    PropSpec::new("only-when-truncated", PropType::Bool),
+    PropSpec::new("delegate-open", PropType::Bool),
+    PropSpec::new("delegate-close", PropType::Bool),
+    PropSpec::new("delegate-dismiss", PropType::Bool),
+    PropSpec::new("trigger-wrapper", PropType::Bool),
+    PropSpec::new("scrim-blur", PropType::Scalar),
+    PropSpec::new("scrim-color", PropType::Color),
+    PropSpec::new("modal", PropType::Bool),
+    PropSpec::new("auto-focus", PropType::Bool),
+];
+const EDGE_PROPERTIES: &[PropSpec] = &[
     value_props(OPEN)[0],
     value_props(OPEN)[1],
     PropSpec::new(
@@ -113,7 +180,10 @@ const PROPERTIES: &[PropSpec] = &[
     PropSpec::new("swipe-threshold", PropType::Scalar),
     PropSpec::new("swipe", PropType::Bool),
     PropSpec::new("snap-points", PropType::Value(ValueKind::List)),
-    PropSpec::new("default-snap-point", PropType::Scalar),
+    value_props(ACTIVE_SNAP_POINT)[0],
+    value_props(ACTIVE_SNAP_POINT)[1],
+    PropSpec::new("handle-only", PropType::Bool),
+    PropSpec::new("should-scale-background", PropType::Bool),
     PropSpec::new("delegate-open", PropType::Bool),
     PropSpec::new("delegate-close", PropType::Bool),
     PropSpec::new("delegate-dismiss", PropType::Bool),
@@ -184,13 +254,14 @@ const DIALOG_PARTS: [ControlPartSpec; 7] = [
     CONTENT_TITLE,
     CONTENT_DESCRIPTION,
 ];
-const DRAWER_PARTS: [ControlPartSpec; 6] = [
+const DRAWER_PARTS: [ControlPartSpec; 7] = [
     MODAL_PARTS[0],
     MODAL_PARTS[1],
     MODAL_PARTS[2],
     ControlPartSpec::new(HANDLE.0, Count::ZeroOrOne),
     CONTENT_TITLE,
     CONTENT_DESCRIPTION,
+    CONTENT_SCROLL_VIEWPORT,
 ];
 
 const fn overlay_spec(
@@ -228,6 +299,16 @@ const OVERLAY_METADATA: crate::spec::TagMetadata = crate::spec::TagMetadata {
         "delay-ms",
         PropertyCoercion::DurationToMs,
     )],
+    scalar_coercions: &[
+        pixel_property("scrim-blur"),
+        pixel_property("placement-gap"),
+        pixel_property("placement-margin"),
+    ],
+    ..crate::spec::TagMetadata::EMPTY
+};
+
+const EDGE_METADATA: crate::spec::TagMetadata = crate::spec::TagMetadata {
+    coercions: OVERLAY_METADATA.coercions,
     scalar_coercions: &[
         pixel_property("scrim-blur"),
         pixel_property("placement-gap"),
@@ -283,19 +364,24 @@ pub(crate) const ALERT_DIALOG: ControlSpec = overlay_spec(
         project(Some(SAFE_ACTION), Role::Button, P::empty(), ATTRS),
     ],
 );
-pub(crate) const SHEET: ControlSpec = overlay_spec(
-    "sheet",
-    ControlKind::Sheet,
-    &DRAWER_PARTS,
-    &schema_parts(DRAWER_PARTS),
-    &[
-        ROOT,
-        BUTTON,
-        DISMISS,
-        DIALOG_CONTENT,
-        project(Some(HANDLE), Role::Box, P::DRAGGING, ATTRS),
-    ],
-);
+pub(crate) const SHEET: ControlSpec = ControlSpec {
+    ports: EDGE_PORTS,
+    properties: EDGE_PROPERTIES,
+    metadata: EDGE_METADATA,
+    ..overlay_spec(
+        "sheet",
+        ControlKind::Sheet,
+        &DRAWER_PARTS,
+        &schema_parts(DRAWER_PARTS),
+        &[
+            ROOT,
+            BUTTON,
+            DISMISS,
+            DIALOG_CONTENT,
+            project(Some(HANDLE), Role::Box, P::DRAGGING, ATTRS),
+        ],
+    )
+};
 pub(crate) const DRAWER: ControlSpec = ControlSpec {
     tag: "drawer",
     kind: ControlKind::Drawer,
@@ -342,43 +428,256 @@ pub(crate) const HOVER_CARD: ControlSpec = ControlSpec {
 };
 
 const MAX_SNAP_POINTS: usize = 32;
+const BACKDROP_RESPONSE: f32 = 0.32;
+
+#[derive(Debug, Clone, Copy)]
+struct NestedRetreat {
+    smoother: ValueSmoother,
+    applied: bool,
+    depth: u16,
+    child_swiping: bool,
+}
+
+impl Default for NestedRetreat {
+    fn default() -> Self {
+        Self {
+            smoother: ValueSmoother::new(0.0, BACKDROP_RESPONSE),
+            applied: false,
+            depth: 0,
+            child_swiping: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(in crate::runtime) struct DrawerStackEntry {
+    pub(super) id: ControlId,
+    pub(super) content: NodeId,
+    pub(super) side: PlacementSide,
+    pub(super) progress: f32,
+    pub(super) swiping: bool,
+    pub(super) modal: bool,
+    pub(super) local_scope: Option<NodeId>,
+    pub(super) portal_panel: Option<NodeId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapRequestState {
+    AwaitingReceipt,
+    AppliedAwaitingReadback { applied_revision: u64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingSnapRequest {
+    tx: TransactionId,
+    root: OccupantId,
+    content: OccupantId,
+    opening: u64,
+    port_generation: u32,
+    baseline_revision: Option<u64>,
+    baseline_authored: Option<f32>,
+    target: f32,
+    state: SnapRequestState,
+}
+
+#[derive(Debug)]
+struct SnapClip {
+    side: PlacementSide,
+    viewport_occ: OccupantId,
+    full_extent: f32,
+    vp_start: f32,
+    vp_end: f32,
+    content_pad_top: f32,
+    content_pad_bottom: f32,
+    content_pad_left: f32,
+    content_pad_right: f32,
+    base_margin: EdgeInsets,
+    content_size_lock: Option<LayoutOverride<Option<AxisSizing>>>,
+    viewport_size_cap: Option<LayoutOverride<Option<AxisSizing>>>,
+    viewport_margin_cap: Option<LayoutOverride<EdgeInsets>>,
+    applied_snap: Option<f32>,
+}
+
+impl SnapClip {
+    fn axis_field(side: PlacementSide) -> fn(&mut fret_core::NodeStyle) -> &mut Option<AxisSizing> {
+        match side {
+            PlacementSide::Above | PlacementSide::Below => |style| &mut style.h,
+            PlacementSide::Left | PlacementSide::Right => |style| &mut style.w,
+        }
+    }
+
+    fn content_lock_current(&self, tree: &UiTree) -> bool {
+        let field = Self::axis_field(self.side);
+        self.content_size_lock
+            .as_ref()
+            .is_none_or(|lock| lock.is_current(tree, field))
+    }
+
+    fn is_current(&self, tree: &UiTree) -> bool {
+        let field = Self::axis_field(self.side);
+        self.viewport_occ.is_live_in(tree)
+            && self.content_lock_current(tree)
+            && self
+                .viewport_size_cap
+                .as_ref()
+                .is_none_or(|cap| cap.is_current(tree, field))
+            && self
+                .viewport_margin_cap
+                .as_ref()
+                .is_none_or(|cap| cap.is_current(tree, |style| &mut style.margin))
+    }
+
+    fn clear_viewport_cap(&mut self, tree: &mut UiTree) {
+        let field = Self::axis_field(self.side);
+        LayoutOverride::clear(&mut self.viewport_size_cap, tree, field);
+        LayoutOverride::clear(&mut self.viewport_margin_cap, tree, |style| {
+            &mut style.margin
+        });
+        self.applied_snap = None;
+    }
+
+    fn clear_all(&mut self, tree: &mut UiTree) -> bool {
+        let had_lock = self.content_size_lock.is_some();
+        self.clear_viewport_cap(tree);
+        let field = Self::axis_field(self.side);
+        LayoutOverride::clear(&mut self.content_size_lock, tree, field);
+        had_lock
+    }
+}
 
 #[derive(Debug)]
 struct SnapPoints {
     fractions: SmallVec<[f32; 4]>,
     active: f32,
+    default_active: f32,
+    authored_snap: Option<f32>,
+    observed_revision: Option<u64>,
+    port: Option<ValuePort>,
+    port_generation: u32,
+    writer: WriterAuthority,
+    pending: Option<PendingSnapRequest>,
+    retarget_from: Option<f32>,
     extent: Option<f32>,
 }
 
 impl SnapPoints {
-    fn configure(
-        previous: Option<&Self>,
+    fn empty() -> Self {
+        Self {
+            fractions: SmallVec::new(),
+            active: 1.0,
+            default_active: 1.0,
+            authored_snap: None,
+            observed_revision: None,
+            port: None,
+            port_generation: 0,
+            writer: WriterAuthority::LocalSlot,
+            pending: None,
+            retarget_from: None,
+            extent: None,
+        }
+    }
+
+    fn reconfigure(
+        previous: Option<Box<Self>>,
         prop: &TypedProps<impl Fn(&str) -> UiValue>,
-    ) -> Option<Self> {
+    ) -> Option<Box<Self>> {
         let value = prop.raw("snap-points");
-        let mut fractions: SmallVec<[f32; 4]> = value
-            .as_list()?
-            .iter()
-            .take(MAX_SNAP_POINTS)
-            .filter_map(|value| {
+        let list = value.as_list()?;
+        let mut points = previous.unwrap_or_else(|| Box::new(Self::empty()));
+        let prev_active = (!points.fractions.is_empty()).then_some(points.active);
+        points.fractions.clear();
+        points
+            .fractions
+            .extend(list.iter().take(MAX_SNAP_POINTS).filter_map(|value| {
                 let fraction = scalar(value)?;
                 let narrowed = fraction as f32;
                 (narrowed > 0.0 && fraction <= 1.0).then_some(narrowed)
-            })
-            .collect();
-        fractions.sort_unstable_by(f32::total_cmp);
-        fractions.dedup();
-        let requested = previous
-            .map(|points| points.active)
-            .or_else(|| prop.f32("default-snap-point"))
+            }));
+        points.fractions.sort_unstable_by(f32::total_cmp);
+        points.fractions.dedup();
+        if points.fractions.is_empty() {
+            return None;
+        }
+        let default_requested = prop
+            .f32("default-snap-point")
             .filter(|fraction| *fraction > 0.0 && *fraction <= 1.0)
-            .or_else(|| fractions.last().copied())?;
-        let active = Self::nearest(&fractions, requested)?;
-        Some(Self {
-            fractions,
-            active,
-            extent: previous.and_then(|points| points.extent),
-        })
+            .or_else(|| points.fractions.last().copied())?;
+        points.default_active = Self::nearest(&points.fractions, default_requested)?;
+        let authored_snap = prop
+            .f32("active-snap-point")
+            .filter(|fraction| *fraction > 0.0 && *fraction <= 1.0)
+            .and_then(|fraction| Self::nearest(&points.fractions, fraction));
+        points.authored_snap = authored_snap;
+        let next_active = if let Some(authored) = authored_snap {
+            authored
+        } else if let Some(prev) = prev_active {
+            Self::nearest(&points.fractions, prev)?
+        } else {
+            points.default_active
+        };
+        // Revoke any pending request whose target is no longer in the valid snap set.
+        if let Some(pending) = points.pending
+            && !points
+                .fractions
+                .iter()
+                .any(|&fraction| (fraction - pending.target).abs() <= f32::EPSILON)
+        {
+            points.pending = None;
+            if (pending.target - next_active).abs() > f32::EPSILON {
+                points.retarget_from.get_or_insert(pending.target);
+            }
+        }
+        if points.pending.is_none()
+            && let Some(prev) = prev_active
+            && (prev - next_active).abs() > f32::EPSILON
+        {
+            points.retarget_from.get_or_insert(prev);
+        }
+        points.active = next_active;
+        Some(points)
+    }
+
+    fn is_controlled(&self) -> bool {
+        self.port
+            .as_ref()
+            .map_or(self.authored_snap.is_some(), |port| {
+                port.mode() != crate::PortMode::Local
+            })
+    }
+
+    fn presented_fraction(&self) -> f32 {
+        self.pending.map_or(self.active, |pending| pending.target)
+    }
+
+    fn pending_is_valid(&self, tree: &UiTree, content: Option<NodeId>) -> bool {
+        let Some(pending) = self.pending else {
+            return false;
+        };
+        self.is_controlled()
+            && pending.port_generation == self.port_generation
+            && pending.root.is_live_in(tree)
+            && pending.content.is_live_in(tree)
+            && Some(pending.content.node) == content
+            && tree.layer_open_generation(pending.content.node) == Some(pending.opening)
+            && self
+                .fractions
+                .iter()
+                .any(|&fraction| (fraction - pending.target).abs() <= f32::EPSILON)
+    }
+
+    fn readback_observed(&self, pending: PendingSnapRequest, applied_revision: u64) -> bool {
+        match (self.observed_revision, pending.baseline_revision) {
+            (Some(obs), Some(base)) => obs > base && obs >= applied_revision,
+            (Some(obs), None) => obs >= applied_revision,
+            (None, _) => self.authored_snap != pending.baseline_authored,
+        }
+    }
+
+    fn snap_route(&self) -> Option<WriteRoute> {
+        self.port
+            .as_ref()?
+            .route_for(self.writer)
+            .filter(|route| !matches!(route, WriteRoute::Local))
     }
 
     fn nearest(fractions: &[f32], opening: f32) -> Option<f32> {
@@ -394,8 +693,16 @@ impl SnapPoints {
         (min, max)
     }
 
+    fn resting_offset_for(&self, fraction: f32, side: PlacementSide) -> f32 {
+        (1.0 - fraction) * self.extent.unwrap_or(0.0) * SwipeDirection::from(side).sign()
+    }
+
     fn resting_offset(&self, side: PlacementSide) -> f32 {
-        (1.0 - self.active) * self.extent.unwrap_or(0.0) * SwipeDirection::from(side).sign()
+        self.resting_offset_for(self.active, side)
+    }
+
+    fn presented_offset(&self, side: PlacementSide) -> f32 {
+        self.resting_offset_for(self.presented_fraction(), side)
     }
 }
 
@@ -447,8 +754,17 @@ pub(crate) struct Layers {
     hover: Hover,
     swipe_threshold: f32,
     swipe_enabled: bool,
+    handle_only: bool,
+    should_scale_background: bool,
+    env_high_contrast: bool,
+    depth_effects_suppressed: bool,
+    backdrop_presence: ValueSmoother,
+    retreat: NestedRetreat,
     edge_viewport: Option<[f32; 2]>,
+    edge_font_size: Option<f32>,
+    snap_clip_remeasure_after: Option<u64>,
     snap_points: Option<Box<SnapPoints>>,
+    snap_clip: Option<Box<SnapClip>>,
     release: Option<SwipeRelease>,
     swipe: Option<Swipe>,
     touch_target: Option<NodeId>,
@@ -504,8 +820,17 @@ impl Layers {
             hover: Hover::default(),
             swipe_threshold: 48.0,
             swipe_enabled: false,
+            handle_only: false,
+            should_scale_background: false,
+            env_high_contrast: false,
+            depth_effects_suppressed: false,
+            backdrop_presence: ValueSmoother::new(0.0, BACKDROP_RESPONSE),
+            retreat: NestedRetreat::default(),
             edge_viewport: None,
+            edge_font_size: None,
+            snap_clip_remeasure_after: None,
             snap_points: None,
+            snap_clip: None,
             release: None,
             swipe: None,
             touch_target: None,
@@ -517,14 +842,19 @@ impl Layers {
 
     pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         self.anchor_props = AnchorProps::read(&prop);
-        self.modal = self.kind != ControlKind::Dialog || prop.bool("modal", true);
+        self.modal = !matches!(
+            self.kind,
+            ControlKind::Dialog | ControlKind::Drawer | ControlKind::Sheet
+        ) || prop.bool("modal", true);
         self.auto_focus = prop.bool("auto-focus", true);
         self.scrim = prop.color("scrim-color").unwrap_or(Color::TRANSPARENT);
         self.scrim_blur = prop.nonnegative_pixels("scrim-blur", 0.0);
         self.dismiss_escape = prop.bool("dismiss-on-escape", true);
         self.allow_alert_backdrop = prop.bool("allow-alert-backdrop", false);
-        self.dismiss_backdrop = prop.bool("dismiss-on-backdrop", !self.hover_kind());
-        self.dismiss_blur = !self.modal() && prop.bool("dismiss-on-blur", true);
+        let non_modal_edge = self.at_edge() && !self.modal();
+        self.dismiss_backdrop =
+            prop.bool("dismiss-on-backdrop", !self.hover_kind() && !non_modal_edge);
+        self.dismiss_blur = !self.modal() && prop.bool("dismiss-on-blur", !non_modal_edge);
         self.dismiss_wheel = prop.bool("dismiss-on-wheel", false);
         self.sloppy_outside_press = prop.bool("sloppy-outside-press", false);
         self.interactive = self.kind != ControlKind::Tooltip || prop.bool("interactive", false);
@@ -553,8 +883,11 @@ impl Layers {
         );
         self.swipe_threshold = prop.nonnegative_pixels("swipe-threshold", 48.0).max(1.0);
         self.swipe_enabled = self.at_edge() && prop.bool("swipe", self.kind == ControlKind::Drawer);
+        self.handle_only = self.at_edge() && prop.bool("handle-only", false);
+        self.should_scale_background =
+            self.at_edge() && prop.bool("should-scale-background", false);
         self.snap_points = if self.swipe_enabled {
-            SnapPoints::configure(self.snap_points.as_deref(), &prop).map(Box::new)
+            SnapPoints::reconfigure(self.snap_points.take(), &prop)
         } else {
             None
         };
@@ -568,8 +901,16 @@ impl Layers {
                 } else {
                     PlacementSide::Below
                 },
-                gap: if self.modal() { 0.0 } else { 8.0 },
-                margin: if self.modal() { 0.0 } else { 4.0 },
+                gap: if self.modal() || self.at_edge() {
+                    0.0
+                } else {
+                    8.0
+                },
+                margin: if self.modal() || self.at_edge() {
+                    0.0
+                } else {
+                    4.0
+                },
                 ..Default::default()
             },
             rtl,
@@ -612,17 +953,39 @@ impl BaseRuntime {
         let control = &mut self.controls[id];
         let trigger = control.part(TRIGGER);
         let content = control.part(CONTENT);
+        let root = control.root;
         let Behavior::Layers(layers) = &mut control.behavior else {
             return;
         };
-        let surface = self.floating.surface(tree, control.root, layers.content);
-        if let Some(spring) = &mut layers.recovery
-            && (tree.reduced_motion()
+        let surface = self.floating.surface(tree, root, layers.content);
+        let suppressed = layers
+            .content
+            .is_some_and(|c| layers.depth_effects_suppressed(tree, root, c));
+        let recovery_changed = if let Some(spring) = &mut layers.recovery {
+            if tree.reduced_motion()
                 || spring.advance(elapsed.as_secs_f32())
                 || (spring.position() - spring.target()).abs() < 0.1
-                    && spring.velocity().abs() < 0.5)
-        {
-            layers.recovery = None;
+                    && spring.velocity().abs() < 0.5
+            {
+                layers.recovery = None;
+            }
+            true
+        } else {
+            false
+        };
+        if layers.backdrop_presence.is_active() {
+            if suppressed {
+                layers.backdrop_presence = ValueSmoother::new(0.0, BACKDROP_RESPONSE);
+            } else {
+                layers.backdrop_presence.advance(elapsed.as_secs_f32());
+            }
+        }
+        if layers.retreat.smoother.is_active() {
+            if suppressed {
+                layers.retreat.smoother = ValueSmoother::new(0.0, BACKDROP_RESPONSE);
+            } else {
+                layers.retreat.smoother.advance(elapsed.as_secs_f32());
+            }
         }
         if layers.hover_kind() {
             if layers.kind == ControlKind::Tooltip {
@@ -643,8 +1006,10 @@ impl BaseRuntime {
                 );
             }
             self.drive_hover(tree, store, id, surface);
-        } else {
+        } else if recovery_changed {
             self.project(tree, id);
+        } else {
+            self.sync_layers(tree, id);
         }
     }
 }

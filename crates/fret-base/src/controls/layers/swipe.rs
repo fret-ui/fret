@@ -8,23 +8,55 @@ use crate::controls::pointer_lease::{PointerLease, PointerLeaseExt};
 use super::*;
 
 const SWIPE_FLING_SPEED: f32 = 650.0;
+const SNAP_VELOCITY_THRESHOLD: f32 = 400.0;
+const SNAP_FAST_FLING_SPEED: f32 = 2000.0;
 const SWIPE_SAMPLE_WINDOW: Duration = Duration::from_millis(100);
 const OVER_DRAG_LIMIT: f32 = 64.0;
 const OVER_DRAG_SLOPE: f32 = 0.55;
 
+pub(super) fn retarget_spring_c1(spring: DragSpring, target: f32) -> Option<DragSpring> {
+    let pos = spring.position();
+    if (pos - target).abs() < 0.1 && spring.velocity().abs() < 0.5 {
+        return None;
+    }
+    let mut config = spring.config();
+    config.velocity_smoothing = 1.0;
+    let vel = spring
+        .velocity()
+        .clamp(-config.max_velocity, config.max_velocity);
+    let mut next = DragSpring::new(pos - vel * 0.001, config);
+    next.track(pos, 0.001);
+    next.release(target);
+    (!next.settled()).then_some(next)
+}
+
+pub(super) fn start_snap_spring(from: f32, target: f32) -> Option<DragSpring> {
+    if (from - target).abs() < 0.1 {
+        return None;
+    }
+    let mut config = DragSpringConfig::default();
+    config.response = BACKDROP_RESPONSE;
+    config.velocity_smoothing = 1.0;
+    let mut spring = DragSpring::new(from, config);
+    spring.release(target);
+    (!spring.settled()).then_some(spring)
+}
+
 impl SnapPoints {
-    fn select(&mut self, offset: f32, velocity: f32) {
-        let Some(extent) = self.extent else {
-            return;
-        };
+    pub(super) fn select_target(&self, offset: f32, velocity: f32) -> Option<f32> {
+        let extent = self.extent?;
         let opening = 1.0 - (offset / extent).clamp(0.0, 1.0);
-        let target = if velocity >= SWIPE_FLING_SPEED {
+        if velocity >= SNAP_FAST_FLING_SPEED {
+            self.fractions.first().copied()
+        } else if velocity <= -SNAP_FAST_FLING_SPEED {
+            self.fractions.last().copied()
+        } else if velocity >= SNAP_VELOCITY_THRESHOLD {
             self.fractions
                 .iter()
                 .rfind(|&&point| point < opening)
                 .or_else(|| self.fractions.first())
                 .copied()
-        } else if velocity <= -SWIPE_FLING_SPEED {
+        } else if velocity <= -SNAP_VELOCITY_THRESHOLD {
             self.fractions
                 .iter()
                 .find(|&&point| point > opening)
@@ -32,9 +64,6 @@ impl SnapPoints {
                 .copied()
         } else {
             Self::nearest(&self.fractions, opening)
-        };
-        if let Some(target) = target {
-            self.active = target;
         }
     }
 }
@@ -54,12 +83,19 @@ impl Layers {
                 let offset = self
                     .snap_points
                     .as_ref()?
-                    .resting_offset(self.placement.side);
+                    .presented_offset(self.placement.side);
                 (offset != 0.0).then_some(offset)
             })
     }
 
     pub(super) fn swipe_extent(&self, tree: &UiTree, content: NodeId) -> Option<f32> {
+        if let Some(clip) = &self.snap_clip
+            && clip.side == self.placement.side
+            && clip.full_extent > 0.0
+            && clip.full_extent.is_finite()
+        {
+            return Some(clip.full_extent);
+        }
         let bounds = tree.local_bounds(content)?;
         let extent = match self.placement.side {
             PlacementSide::Above | PlacementSide::Below => bounds.height,
@@ -82,7 +118,23 @@ impl Layers {
             && swipe.is_live(tree)
     }
 
+    pub(super) fn target_resting_offset(&self) -> f32 {
+        self.snap_points
+            .as_ref()
+            .map_or(0.0, |points| points.presented_offset(self.placement.side))
+    }
+
     pub(super) fn recover_swipe(&mut self, tree: &UiTree, release: Option<SwipeRelease>) {
+        let target = self.target_resting_offset();
+        self.recover_swipe_to(tree, release, target);
+    }
+
+    pub(super) fn recover_swipe_to(
+        &mut self,
+        tree: &UiTree,
+        release: Option<SwipeRelease>,
+        target: f32,
+    ) {
         let Some(release) = release.filter(|release| {
             self.swipe_enabled
                 && release.direction == self.placement.side.into()
@@ -91,25 +143,9 @@ impl Layers {
         }) else {
             return;
         };
-        let target = self
-            .snap_points
-            .as_ref()
-            .map_or(0.0, |points| points.resting_offset(self.placement.side));
         let mut spring = release.motion;
         spring.release(target);
         self.recovery = (!spring.settled()).then_some(spring);
-    }
-
-    pub(super) fn settle_swipe(&mut self, tree: &UiTree, release: SwipeRelease) {
-        if !release.cancelled
-            && let Some(points) = &mut self.snap_points
-        {
-            points.select(
-                release.offset() * release.direction.sign(),
-                release.velocity() * release.direction.sign(),
-            );
-        }
-        self.recover_swipe(tree, Some(release));
     }
 
     pub(super) fn reset_swipe(&mut self, tree: &mut UiTree) {
@@ -135,6 +171,7 @@ impl Layers {
     }
 
     fn sync_swipe_geometry(&mut self, tree: &mut UiTree, content: NodeId, now: Duration) {
+        let prev_extent = self.snap_points.as_ref().and_then(|points| points.extent);
         let extent = self.swipe_extent(tree, content);
         if let Some(points) = &mut self.snap_points {
             points.extent = extent;
@@ -143,6 +180,7 @@ impl Layers {
             self.reset_swipe(tree);
             return;
         };
+        let extent_changed = prev_extent.is_some_and(|prev| (prev - extent).abs() > f32::EPSILON);
         // A panel that shrank beyond the pointer's offset has no visible grab point.
         if self.swipe.is_some_and(|swipe| {
             swipe.drawer.is_some_and(|drawer| {
@@ -155,17 +193,26 @@ impl Layers {
         if let Some(swipe) = &mut self.swipe {
             swipe.rebase_drawer(extent, self.snap_points.as_deref(), now);
         }
-        if let Some(spring) = &mut self.recovery {
-            let target = self
-                .snap_points
-                .as_ref()
-                .map_or(0.0, |points| points.resting_offset(self.placement.side));
-            if spring.target() != target {
-                // Discard the original release sample instead of replaying its fling on resize.
-                spring.begin_drag();
-                spring.release(target);
-            }
-            if spring.settled() || tree.reduced_motion() {
+        let target = self.target_resting_offset();
+        if let Some(spring) = self.recovery {
+            if tree.reduced_motion() {
+                self.recovery = None;
+            } else if (spring.target() - target).abs() > f32::EPSILON {
+                if extent_changed {
+                    // Discard the original release sample instead of replaying its fling on resize.
+                    let mut next = spring;
+                    next.begin_drag();
+                    next.release(target);
+                    self.recovery = (!next.settled()).then_some(next);
+                } else if self
+                    .snap_points
+                    .as_ref()
+                    .is_none_or(|points| points.retarget_from.is_none())
+                {
+                    // Preserve live momentum on snap target changes (C^1 continuity).
+                    self.recovery = retarget_spring_c1(spring, target);
+                }
+            } else if spring.settled() {
                 self.recovery = None;
             }
         }
@@ -368,8 +415,7 @@ impl Swipe {
                     && within(tree, self.owner(), drawer.content.node)
                     && tree.layer_surface(drawer.content.node) == Some(self.lease.surface())
                     && tree.layer_open_generation(drawer.content.node) == Some(drawer.opening)
-                    && top_modal(tree, self.lease.surface(), drawer.content.node)
-                        == Some(drawer.content.node)
+                    && !tree.layer_dismissal_blocked(self.lease.surface(), drawer.content.node)
             })
     }
 

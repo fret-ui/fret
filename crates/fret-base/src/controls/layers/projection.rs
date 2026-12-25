@@ -286,13 +286,16 @@ impl Layers {
         let presented = self.content.is_some_and(|node| layer_live(tree, node));
         let trigger_wrapper = self.is_trigger_wrapper(tree, control.part(TRIGGER));
         let dragging = self.swipe.is_some_and(|swipe| swipe.claimed);
-        let swipe_offset = self
-            .swipe_offset()
-            .map(|offset| smol_str::format_smolstr!("{offset}"));
+        let swipe_offset = self.swipe_offset().map(|offset| {
+            let normalized = if offset.abs() < 1e-4 { 0.0 } else { offset };
+            smol_str::format_smolstr!("{normalized}")
+        });
         let snap_point = self
             .snap_points
             .as_ref()
             .map(|points| smol_str::format_smolstr!("{}", points.active));
+        let nested_depth =
+            (self.retreat.depth > 0).then(|| smol_str::format_smolstr!("{}", self.retreat.depth));
         if self.kind == ControlKind::Tooltip
             && let Some(content) = self.content
         {
@@ -307,11 +310,53 @@ impl Layers {
                 .filter(|_| presented),
             );
         }
+        let mut shared_attrs: SmallVec<[(&'static str, smol_str::SmolStr); 12]> = SmallVec::new();
+        if presented {
+            shared_attrs.push(("data-presented", smol_str::SmolStr::new_static("true")));
+        }
+        if self.anchor_hidden {
+            shared_attrs.push(("data-anchor-hidden", smol_str::SmolStr::new_static("true")));
+        }
+        if self.at_edge() {
+            shared_attrs.push((
+                "data-edge",
+                smol_str::SmolStr::new_static(match self.placement.side {
+                    PlacementSide::Above => "top",
+                    PlacementSide::Below => "bottom",
+                    PlacementSide::Left => "left",
+                    PlacementSide::Right => "right",
+                }),
+            ));
+        }
+        if dragging {
+            shared_attrs.push(("data-swiping", smol_str::SmolStr::new_static("true")));
+        }
+        if let Some(offset) = swipe_offset {
+            shared_attrs.push(("data-swipe-offset", offset));
+        }
+        if let Some(point) = snap_point {
+            shared_attrs.push(("data-snap-point", point));
+        }
+        if self.recovery.is_some() {
+            shared_attrs.push((
+                "data-swipe-recovering",
+                smol_str::SmolStr::new_static("true"),
+            ));
+        }
+        if self.handle_only {
+            shared_attrs.push(("data-handle-only", smol_str::SmolStr::new_static("true")));
+        }
+        if let Some(depth) = nested_depth {
+            shared_attrs.push(("data-nested-depth", depth));
+        }
+        if self.retreat.child_swiping {
+            shared_attrs.push(("data-nested-swiping", smol_str::SmolStr::new_static("true")));
+        }
         let projection = || {
             // The open port controls presentation. It does not govern edits inside the overlay.
             let mut pseudo = control.projected_state() - P::READ_ONLY;
             pseudo.set(P::OPEN, presented);
-            let mut projection = Projection {
+            Projection {
                 pseudo,
                 state: Some(if self.requested_open {
                     "open"
@@ -319,41 +364,24 @@ impl Layers {
                     "closed"
                 }),
                 ..Default::default()
-            };
-            if presented {
-                projection.attr("data-presented", "true");
             }
-            if self.anchor_hidden {
-                projection.attr("data-anchor-hidden", "true");
-            }
-            if self.at_edge() {
-                projection.attr(
-                    "data-edge",
-                    match self.placement.side {
-                        PlacementSide::Above => "top",
-                        PlacementSide::Below => "bottom",
-                        PlacementSide::Left => "left",
-                        PlacementSide::Right => "right",
-                    },
-                );
-            }
-            if dragging {
-                projection.attr("data-swiping", "true");
-            }
-            if let Some(offset) = &swipe_offset {
-                projection.attr("data-swipe-offset", offset.clone());
-            }
-            if let Some(point) = &snap_point {
-                projection.attr("data-snap-point", point.clone());
-            }
-            if self.recovery.is_some() {
-                projection.attr("data-swipe-recovering", "true");
-            }
-            projection
         };
-        projector.project(tree, control.spec, control.root, None, projection());
+        projector.project_with_attrs(
+            tree,
+            control.spec,
+            control.root,
+            None,
+            projection(),
+            &shared_attrs,
+        );
         for binding in &control.parts {
             let part = binding.owner.part;
+            if matches!(
+                part,
+                TITLE | DESCRIPTION | SCROLL_VIEWPORT | POPOVER_ANCHOR | ARROW
+            ) {
+                continue;
+            }
             let mut next = projection();
             if part == HANDLE {
                 next.pseudo.set(P::DRAGGING, dragging);
@@ -408,7 +436,7 @@ impl Layers {
             } else {
                 control.spec
             };
-            projector.project(tree, spec, binding.node, Some(part), next);
+            projector.project_with_attrs(tree, spec, binding.node, Some(part), next, &shared_attrs);
         }
     }
 }

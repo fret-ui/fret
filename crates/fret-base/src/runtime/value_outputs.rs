@@ -981,6 +981,7 @@ impl MountPublication for BasePublication<'_> {
         mount.take_delta_into(store, &mut delta);
         controls.sync_closing_controls(tree, store, mount, presence);
         controls.reconcile_source(tree, store, mount, &delta);
+        controls.sync_layer_accessibility_preferences(tree, Some(store));
         if let Some(replacements) = replacements {
             controls.publish_tree_view_pool_mounts(tree, store, mount, replacements)?;
         }

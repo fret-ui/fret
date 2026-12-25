@@ -21,6 +21,7 @@ pub(super) enum PaintKey {
     Preview { anchor: NodeId, node: NodeId },
     Overlay(NodeId),
     Scrim(NodeId),
+    Backdrop(NodeId),
 }
 
 impl PaintKey {
@@ -236,7 +237,8 @@ impl super::PaintCache {
                 PaintKey::Node(node)
                 | PaintKey::Preview { node, .. }
                 | PaintKey::Overlay(node)
-                | PaintKey::Scrim(node) => node,
+                | PaintKey::Scrim(node)
+                | PaintKey::Backdrop(node) => node,
             };
             let bounds = match record.bounds {
                 Footprint::Rect(rect) => Some(rect),

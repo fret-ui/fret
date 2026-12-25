@@ -685,9 +685,6 @@ pub(crate) struct PseudoWatch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AttrKeyId(u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AttrValId(u32);
-
 /// Identifies an owner of runtime state attributes within a [`UiTree`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct AttrChannel(u32);
@@ -847,14 +844,12 @@ impl UiTree {
     }
 }
 
-pub(crate) type StateAttrs = SmallVec<[(AttrKeyId, AttrValId, AttrChannel); 4]>;
+pub(crate) type StateAttrs = SmallVec<[(AttrKeyId, SmolStr, AttrChannel); 4]>;
 pub(crate) type StateAttrWatch = SmallVec<[AttrKeyId; 4]>;
 
 #[derive(Debug, Default)]
 pub(crate) struct StateAttrNames {
     keys: FxHashMap<SmolStr, AttrKeyId>,
-    values: FxHashMap<SmolStr, AttrValId>,
-    text: Vec<SmolStr>,
     channels: FxHashMap<SmolStr, AttrChannel>,
 }
 
@@ -863,16 +858,6 @@ impl StateAttrNames {
         self.keys.get(name).copied().unwrap_or_else(|| {
             let id = AttrKeyId(self.keys.len() as u32);
             self.keys.insert(name.into(), id);
-            id
-        })
-    }
-
-    fn value(&mut self, text: &str) -> AttrValId {
-        self.values.get(text).copied().unwrap_or_else(|| {
-            let id = AttrValId(self.text.len() as u32);
-            let text = SmolStr::new(text);
-            self.values.insert(text.clone(), id);
-            self.text.push(text);
             id
         })
     }
@@ -900,34 +885,33 @@ impl UiTree {
         if self.kind(id).is_none() {
             return false;
         }
-        let names = &mut self.state_attr_names;
-        let (key, value) = match value {
-            Some(value) => (names.key(key), Some(names.value(value))),
+        let key = match value {
+            Some(_) => self.state_attr_names.key(key),
             None => {
-                let Some(&key) = names.keys.get(key) else {
+                let Some(&key) = self.state_attr_names.keys.get(key) else {
                     return false;
                 };
-                (key, None)
+                key
             }
         };
         if let Some(attrs) = self.state_attrs.get_mut(id) {
             let index = attrs
                 .iter()
                 .position(|&(attr, _, owner)| attr == key && owner == channel);
-            if index.map(|index| attrs[index].1) == value {
+            if index.map(|index| attrs[index].1.as_str()) == value {
                 return false;
             }
             if let Some(index) = index {
                 attrs.remove(index);
             }
             if let Some(value) = value {
-                attrs.push((key, value, channel));
+                attrs.push((key, SmolStr::new(value), channel));
             } else if attrs.is_empty() {
                 self.state_attrs.remove(id);
             }
         } else if let Some(value) = value {
             self.state_attrs
-                .insert(id, smallvec::smallvec![(key, value, channel)]);
+                .insert(id, smallvec::smallvec![(key, SmolStr::new(value), channel)]);
         } else {
             return false;
         }
@@ -990,12 +974,12 @@ impl UiTree {
     /// Returns the most recently changed value for a key among its remaining owners.
     pub fn state_attr(&self, id: NodeId, key: &str) -> Option<&str> {
         let key = *self.state_attr_names.keys.get(key)?;
-        let &(_, value, _) = self
+        let (_, value, _) = self
             .state_attrs
             .get(id)?
             .iter()
             .rfind(|entry| entry.0 == key)?;
-        Some(self.state_attr_names.text[value.0 as usize].as_str())
+        Some(value.as_str())
     }
 
     /// Tests all owners of a key. `None` tests for presence.
@@ -1003,20 +987,12 @@ impl UiTree {
         let Some(attrs) = self.state_attrs.get(id) else {
             return false;
         };
-        let names = &self.state_attr_names;
-        let Some(&key) = names.keys.get(key) else {
+        let Some(&key) = self.state_attr_names.keys.get(key) else {
             return false;
         };
-        let value = match value {
-            Some(text) => match names.values.get(text) {
-                Some(&value) => Some(value),
-                None => return false,
-            },
-            None => None,
-        };
-        attrs
-            .iter()
-            .any(|&(attr, current, _)| attr == key && value.is_none_or(|value| current == value))
+        attrs.iter().any(|(attr, current, _)| {
+            *attr == key && value.is_none_or(|expected| current.as_str() == expected)
+        })
     }
 
     /// Replaces the runtime state attribute keys used by this node's selectors.

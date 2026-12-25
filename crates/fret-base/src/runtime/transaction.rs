@@ -1327,7 +1327,9 @@ impl BaseRuntime {
             outcome,
         } in settlements.iter().copied().chain(cached)
         {
-            if self.settle_collection_open_request(tree, occupant, tx, outcome) {
+            if self.settle_collection_open_request(tree, occupant, tx, outcome)
+                || self.settle_layer_snap_request(tree, occupant, tx, outcome)
+            {
                 let _ = store.take_edit_settlement_for(occupant, tx);
                 continue;
             }
@@ -1662,6 +1664,7 @@ impl BaseRuntime {
 
     pub(crate) fn retire_stale_edits(&mut self, tree: &mut UiTree) {
         self.reconcile_number_step_holds(tree);
+        self.retire_stale_layer_snap_requests(tree);
         let retired: SmallVec<[_; 4]> = self
             .active_edits
             .iter()

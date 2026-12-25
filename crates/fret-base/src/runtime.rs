@@ -563,6 +563,9 @@ pub struct BaseRuntime {
     overlay_anchor_scratch: Vec<ControlId>,
     layer_route_scratch: Vec<ControlId>,
     layer_hover_route_scratch: Vec<(bool, ControlId)>,
+    layer_authored_scratch: Vec<NodeId>,
+    layer_pref_scratch: Vec<ControlId>,
+    drawer_retreat_scratch: Vec<layers::DrawerStackEntry>,
     pub(crate) floating: crate::overlay::FloatingTree,
     tabs: tabs::TabRuntime,
     menus: menus::MenuRuntime,
@@ -939,7 +942,9 @@ impl BaseRuntime {
             if !mount.is_live_node(occupant.node) {
                 continue;
             }
-            if self.settle_collection_open_request(tree, occupant, tx, outcome) {
+            if self.settle_collection_open_request(tree, occupant, tx, outcome)
+                || self.settle_layer_snap_request(tree, occupant, tx, outcome)
+            {
                 let _ = store.take_edit_settlement_for(occupant, tx);
                 continue;
             }
@@ -1988,6 +1993,7 @@ impl BaseRuntime {
             self.affected_controls = affected;
         }
         self.sync_changed_tab_panels(tree, delta);
+        self.sync_layer_accessibility_preferences(tree, Some(store));
         self.resume_delegated_menu_closes(tree, store);
         self.resume_popup_contexts(tree, store);
         self.sync_open_menus(tree, Some(instance));
@@ -2629,6 +2635,7 @@ impl BaseRuntime {
         self.tick(tree, frame);
         input_capture::InputCapture::advance(self, tree);
         slot_transfer::SlotTransfer::advance(self, tree);
+        self.sync_layer_accessibility_preferences(tree, Some(store));
         self.reconcile_number_step_holds(tree);
         self.settle_floating_hover(tree, store);
         carousel::Carousel::refresh_timers(self, tree);

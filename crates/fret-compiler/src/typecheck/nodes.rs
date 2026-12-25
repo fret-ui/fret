@@ -447,6 +447,7 @@ pub(crate) enum Controller {
     MenuItemRadio,
     RadialMenu,
     Overlay,
+    EdgeOverlay,
     ToastViewport,
     TreeView,
     Carousel,
@@ -512,9 +513,9 @@ impl Controller {
             "MenuItemCheckbox" | "menu_item_checkbox" => MenuItemCheckbox,
             "MenuItemRadio" | "menu_item_radio" => MenuItemRadio,
             "RadialMenu" | "radial_menu" => RadialMenu,
-            "Dialog" | "dialog" | "AlertDialog" | "alert_dialog" | "Sheet" | "sheet" | "Drawer"
-            | "drawer" | "Popover" | "popover" | "Tooltip" | "tooltip" | "HoverCard"
-            | "hover_card" => Overlay,
+            "Dialog" | "dialog" | "AlertDialog" | "alert_dialog" | "Popover" | "popover"
+            | "Tooltip" | "tooltip" | "HoverCard" | "hover_card" => Overlay,
+            "Sheet" | "sheet" | "Drawer" | "drawer" => EdgeOverlay,
             "ToastViewport" | "toast_viewport" => ToastViewport,
             "TreeView" | "tree_view" => TreeView,
             "Carousel" | "carousel" => Carousel,
@@ -530,7 +531,8 @@ impl Controller {
         let ty = match (self, name) {
             (Toggle | Switch | MenuItemCheckbox | MenuItemRadio, "value")
             | (
-                Collapsible | Menu | Overlay | Select | Combobox | Autocomplete | CommandPalette,
+                Collapsible | Menu | Overlay | EdgeOverlay | Select | Combobox | Autocomplete
+                | CommandPalette,
                 "open",
             )
             | (ToastViewport, "expanded")
@@ -579,7 +581,7 @@ impl Controller {
             | (PinInput, "pattern")
             | (Tabs, "selection_fallback" | "keep_lifecycle" | "indicator_space")
             | (Button | HoldButton | Toggle | Form | RadialMenu, "cue_haptic")
-            | (Overlay | Menu, "side" | "align" | "placement")
+            | (Overlay | EdgeOverlay | Menu, "side" | "align" | "placement")
             | (ToastViewport, "swipe_direction")
             | (TreeView, "selection_mode") => Keyword(
                 CONTROLLER_KEYWORDS
@@ -591,7 +593,7 @@ impl Controller {
             (Button | HoldButton | Toggle | Form | RadialMenu, "cue_asset") => {
                 Exact(TY_ASSET_CUE_ID)
             }
-            (Overlay, "snap_points") => NumberList,
+            (EdgeOverlay, "snap_points") => NumberList,
             (DragNumber, "precision")
             | (PinInput, "length")
             | (TreeView, "row_capacity" | "row_overscan" | "drag_kind" | "external_drop_kind") => {
@@ -608,7 +610,7 @@ impl Controller {
             | (Combobox, "remove_prefix" | "create_label_template")
             | (Menu, "menu_group")
             | (MenuItemRadio, "group")
-            | (Overlay, "warm_group")
+            | (Overlay | EdgeOverlay, "warm_group")
             | (TreeView, "row_template")
             | (Typewriter, "text") => Exact(TY_STRING_ID),
             (Toggle | Switch | MenuItemCheckbox | MenuItemRadio, "value" | "default_value")
@@ -639,10 +641,11 @@ impl Controller {
                 "close_on_select",
             )
             | (
-                Select | Combobox | Autocomplete | CommandPalette | Menu | Overlay | Collapsible,
+                Select | Combobox | Autocomplete | CommandPalette | Menu | Overlay | EdgeOverlay
+                | Collapsible,
                 "open",
             )
-            | (Menu | Overlay | Collapsible, "default_open")
+            | (Menu | Overlay | EdgeOverlay | Collapsible, "default_open")
             | (Menu, "safe_corridor")
             | (CommandPalette, "authored_results" | "wrap_navigation" | "has_parent_page")
             | (Collapsible, "atomic_change")
@@ -652,13 +655,12 @@ impl Controller {
             | (MenuItemRadio, "host_owned_group")
             | (RadialMenu, "drag_through")
             | (
-                Overlay,
+                Overlay | EdgeOverlay,
                 "allow_alert_backdrop"
                 | "sloppy_outside_press"
                 | "interactive"
                 | "follow_cursor"
                 | "only_when_truncated"
-                | "swipe"
                 | "delegate_open"
                 | "delegate_close"
                 | "delegate_dismiss"
@@ -670,6 +672,7 @@ impl Controller {
                 | "dismiss_on_blur"
                 | "dismiss_on_wheel",
             )
+            | (EdgeOverlay, "swipe" | "handle_only" | "should_scale_background")
             | (ToastViewport, "expanded" | "default_expanded" | "swipe_motion")
             | (Listbox, "click_replaces")
             | (TreeView, "activate_on_click" | "swipe_toggle")
@@ -702,7 +705,8 @@ impl Controller {
             | (DragNumber, "drag_speed" | "soft_min" | "soft_max" | "snap_step")
             | (Meter, "low" | "high" | "optimum")
             | (SplitPane, "reset_ratio")
-            | (Overlay, "default_snap_point" | "skip_delay_ms")
+            | (Overlay | EdgeOverlay, "skip_delay_ms")
+            | (EdgeOverlay, "active_snap_point" | "default_snap_point")
             | (Accordion, "heading_level")
             | (ToastViewport, "queue_capacity" | "visible_count")
             | (Carousel, "slides_per_page" | "slides_per_move" | "autoplay" | "spring_response")
@@ -711,25 +715,27 @@ impl Controller {
             (ScrollBar | ScrollArea, "min_thumb_length")
             | (ScrollBar, "content_size" | "viewport_size")
             | (SplitPane, "min_first" | "min_second" | "max_first" | "max_second" | "reset_size")
-            | (Select | Combobox | Autocomplete | Overlay | Menu, "placement_gap")
+            | (Select | Combobox | Autocomplete | Overlay | EdgeOverlay | Menu, "placement_gap")
             | (CommandPalette, "placement_inset")
             | (Select | Combobox | Autocomplete | CommandPalette, "results_height")
-            | (Overlay | Menu, "placement_margin")
-            | (Overlay | ToastViewport | Carousel, "swipe_threshold")
+            | (Overlay | EdgeOverlay | Menu, "placement_margin")
+            | (EdgeOverlay | ToastViewport | Carousel, "swipe_threshold")
             | (ToastViewport, "peek_size")
             | (HoldButton, "cancel_threshold")
             | (TreeView, "row_height" | "indentation")
             | (RadialMenu, "deadzone" | "confirm_radius")
-            | (Overlay, "scrim_blur") => ScalarOr(TY_LENGTH_ID),
+            | (Overlay | EdgeOverlay, "scrim_blur") => ScalarOr(TY_LENGTH_ID),
             (RadialMenu, "start_angle") => ScalarOr(TY_ANGLE_ID),
             (Collapsible | Accordion, "reveal_duration")
             | (Tabs, "indicator_duration")
-            | (Overlay, "delay_ms" | "close_delay" | "spring_load_delay") => {
+            | (Overlay | EdgeOverlay, "delay_ms" | "close_delay" | "spring_load_delay") => {
                 ScalarOr(TY_DURATION_ID)
             }
-            (HoldButton, "hold_duration") | (Overlay, "delay") => Exact(TY_DURATION_ID),
+            (HoldButton, "hold_duration") | (Overlay | EdgeOverlay, "delay") => {
+                Exact(TY_DURATION_ID)
+            }
             (CommandPalette, "backdrop_blur") => Exact(TY_LENGTH_ID),
-            (Overlay | CommandPalette, "scrim_color")
+            (Overlay | EdgeOverlay | CommandPalette, "scrim_color")
             | (TextEdit, "placeholder_color" | "caret_color" | "selection_color") => {
                 Exact(TY_COLOR_ID)
             }
@@ -1471,16 +1477,18 @@ impl Checker<'_> {
             (Menu | MenuItem | MenuBar | CommandPalette, "select") => &[("key", optional_key)],
             (SlotTransfer, "pickup" | "cancel") => &[("key", row_key)],
             (SlotTransfer, "transfer" | "preview") => &[("from", row_key), ("to", row_key)],
-            (Overlay | Menu | CommandPalette, "dismiss")
+            (Overlay | EdgeOverlay | Menu | CommandPalette, "dismiss")
             | (CommandPalette, "back")
             | (InputCapture, "cancel")
             | (Button | HoldButton, "press")
             | (Typewriter, "complete" | "advance")
             | (Form, "submit" | "reset") => &[],
             (
-                Overlay | Menu | Collapsible | Select | Combobox | Autocomplete | CommandPalette,
+                Overlay | EdgeOverlay | Menu | Collapsible | Select | Combobox | Autocomplete
+                | CommandPalette,
                 "open_change",
             ) => &[("open", TY_BOOL_ID)],
+            (EdgeOverlay, "active_snap_point_change") => &[("active_snap_point", TY_NUMBER_ID)],
             (Toggle | Checkbox | MenuItemCheckbox | MenuItemRadio, "change") => {
                 &[("value", value(nullable(TY_BOOL_ID)))]
             }

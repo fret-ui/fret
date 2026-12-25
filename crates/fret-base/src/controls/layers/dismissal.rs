@@ -42,8 +42,8 @@ impl Layers {
 
     pub(super) fn modal(&self) -> bool {
         match self.kind {
-            ControlKind::Dialog => self.modal,
-            ControlKind::AlertDialog | ControlKind::Sheet | ControlKind::Drawer => true,
+            ControlKind::Dialog | ControlKind::Sheet | ControlKind::Drawer => self.modal,
+            ControlKind::AlertDialog => true,
             _ => false,
         }
     }
@@ -628,11 +628,6 @@ pub(in crate::runtime) fn interactive_modal_close(
                 || !tree.eligibility(node).is_a11y_projected()
                 || tree.pseudo_state(node).intersects(P::DISABLED | P::EXITING)
         }) == Some(content)
-}
-
-pub(super) fn top_modal(tree: &UiTree, surface: NodeId, target: NodeId) -> Option<NodeId> {
-    tree.active_modal_for(surface, target)
-        .map(|layer| layer.root)
 }
 
 pub(super) struct LayerWrite {

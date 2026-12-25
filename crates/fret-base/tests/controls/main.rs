@@ -14,6 +14,7 @@ mod compound_wave_d;
 mod controller_mount_matrix;
 mod desktop_ergonomics;
 mod disclosure_menu;
+mod drawer_vaul;
 mod external_timeline_scrubber;
 mod family1_forms_ranges;
 mod family2_collections;

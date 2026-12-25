@@ -1,9 +1,13 @@
 use fret_core::{
-    FocusMode,
+    CoreEditProposal, EditPhase, FocusMode,
     behaviors::{Layer, PlacementAdjustments, PlacementSize, PlacementTarget},
-    input::ControlKeys,
+    input::{AuthoredEventInput, ControlKeys},
 };
-use fret_data::patch::SubtreeBindings;
+use fret_data::{
+    frame::SettlementOutcome,
+    patch::{EventRoute, SubtreeBindings},
+};
+use fret_render::Affine2d;
 
 use crate::{
     OverlayOpenState,
@@ -13,6 +17,7 @@ use crate::{
 
 use super::{
     projection::{SubtreeVisit, find_in_subtree},
+    swipe::{retarget_spring_c1, start_snap_spring},
     *,
 };
 use crate::overlay::DismissalInvalidation;
@@ -54,6 +59,32 @@ impl Layers {
         self.content.is_some_and(|node| layer_live(tree, node))
     }
 
+    pub(super) fn is_moving(&self) -> bool {
+        self.swipe.is_some_and(|swipe| swipe.claimed)
+            || self.recovery.is_some()
+            || self.release.is_some()
+    }
+
+    pub(super) fn depth_effects_suppressed(
+        &self,
+        tree: &UiTree,
+        root: NodeId,
+        content: NodeId,
+    ) -> bool {
+        tree.reduced_motion()
+            || self.env_high_contrast
+            || tree.theme_high_contrast(root)
+            || tree.theme_high_contrast(content)
+    }
+
+    fn clear_snap_clip(&mut self, tree: &mut UiTree) {
+        if let Some(mut clip) = self.snap_clip.take()
+            && clip.clear_all(tree)
+        {
+            self.snap_clip_remeasure_after = Some(tree.settled_layout_revision());
+        }
+    }
+
     pub(in crate::runtime) fn sync_modal_exit_bindings(
         &self,
         tree: &UiTree,
@@ -64,13 +95,14 @@ impl Layers {
         if self.modal()
             && let Some(content) = self.content
         {
-            // An exit's wrapper or wrapped close button can become available while the modal is parked.
-            let has_close_wrapper = parts
-                .iter()
-                .any(|part| part.owner.part == CLOSE && Self::is_display_contents(tree, part.node));
+            // An exit's wrapper, handle, or wrapped close button can become available while the modal is parked.
+            let has_dynamic_exit_part = parts.iter().any(|part| {
+                (part.owner.part == CLOSE && Self::is_display_contents(tree, part.node))
+                    || (self.handle_only && part.owner.part == HANDLE)
+            });
             let policy = if self.requested_open
                 && !self.has_exit
-                && (!self.exit_handlers.is_empty() || has_close_wrapper)
+                && (!self.exit_handlers.is_empty() || has_dynamic_exit_part)
             {
                 SubtreeBindings::KeepActive
             } else {
@@ -87,12 +119,15 @@ impl Layers {
         opener: Option<NodeId>,
         placement_anchor: Option<NodeId>,
         safe: Option<NodeId>,
+        depth_suppressed: bool,
     ) -> Layer {
         let kind = match self.kind {
             ControlKind::Tooltip => LayerKind::Tooltip,
             ControlKind::HoverCard => LayerKind::HoverCard,
             ControlKind::Popover => LayerKind::Popover,
-            ControlKind::Dialog if !self.modal() => LayerKind::Popover,
+            ControlKind::Dialog | ControlKind::Drawer | ControlKind::Sheet if !self.modal() => {
+                LayerKind::Popover
+            }
             _ => LayerKind::Modal,
         };
         let mut placement = self.placement;
@@ -149,7 +184,8 @@ impl Layers {
             layer.dismiss_on_focus_outside = self.kind == ControlKind::Popover && self.dismiss_blur;
 
             layer.occlude = self.interactive;
-            layer.safe_corridor = self.hover_kind() || self.interactive && !self.modal();
+            layer.safe_corridor =
+                self.hover_kind() || self.interactive && !self.modal() && !self.at_edge();
             crate::overlay::apply_managed_layer_policy(
                 layer,
                 if kind == LayerKind::Popover {
@@ -165,7 +201,8 @@ impl Layers {
                 ControlKind::Popover => PlacementSize::FIT_AVAILABLE_MAIN,
                 _ => layer.placement_size,
             };
-            layer.hide_when_detached = !self.modal() && placement_anchor.is_some();
+            layer.hide_when_detached =
+                !self.modal() && !self.at_edge() && placement_anchor.is_some();
             layer.dismiss_on_escape = self.dismiss_escape;
             layer.dismiss_on_backdrop = self.dismisses_on_backdrop(alert);
             layer.dismiss_on_blur = self.dismiss_blur;
@@ -182,6 +219,32 @@ impl Layers {
                     let direction = SwipeDirection::from(self.placement.side);
                     let progress = offset * direction.sign() / extent;
                     layer.scrim_opacity = 1.0 - progress.clamp(0.0, 1.0);
+                }
+                let scale_p = if self.should_scale_background && !depth_suppressed {
+                    self.backdrop_presence.value().clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if scale_p > 1e-4
+                    && let Some([vp_w, vp_h]) = self.edge_viewport
+                {
+                    let axis_extent = match self.placement.side {
+                        PlacementSide::Above | PlacementSide::Below => vp_w,
+                        PlacementSide::Left | PlacementSide::Right => vp_h,
+                    };
+                    let target_scale = ((axis_extent - 28.0) / axis_extent).clamp(0.92, 0.96);
+                    let target_offset = match self.placement.side {
+                        PlacementSide::Below => [0.0, 14.0],
+                        PlacementSide::Above => [0.0, -14.0],
+                        PlacementSide::Right => [-14.0, 0.0],
+                        PlacementSide::Left => [14.0, 0.0],
+                    };
+                    layer.backdrop_scale = 1.0 - (1.0 - target_scale) * scale_p;
+                    layer.backdrop_offset =
+                        [target_offset[0] * scale_p, target_offset[1] * scale_p];
+                    layer.backdrop_radius = 8.0 * scale_p;
+                    layer.backdrop_fill =
+                        Color::from_srgb8(0, 0, 0, (255.0 * scale_p).round() as u8);
                 }
             }
         })
@@ -265,6 +328,52 @@ impl BaseRuntime {
         .is_some()
     }
 
+    fn handle_node_enabled_in_branch(tree: &UiTree, node: NodeId) -> bool {
+        let eligibility = tree.eligibility(node);
+        tree.kind(node).is_some()
+            && eligibility.is_painted()
+            && eligibility.is_cursor_visible()
+            && !tree.pseudo_state(node).intersects(P::DISABLED | P::EXITING)
+            && tree
+                .authored_semantics(node)
+                .is_none_or(|sem| !sem.flags.intersects(Flags::HIDDEN | Flags::DISABLED))
+    }
+
+    fn has_usable_handle(tree: &UiTree, control: &ControlState, content: NodeId) -> bool {
+        let Some(handle) = control.part(HANDLE) else {
+            return false;
+        };
+        if handle == content || !within(tree, handle, content) {
+            return false;
+        }
+        if std::iter::successors(Some(handle), |&node| tree.parent(node)).find(|&node| {
+            node == content
+                || tree.layers().is_layer_root(node)
+                || !Self::handle_node_enabled_in_branch(tree, node)
+        }) != Some(content)
+        {
+            return false;
+        }
+        if !Layers::is_display_contents(tree, handle)
+            && tree.eligibility(handle).is_pointer_hittable()
+        {
+            return true;
+        }
+        find_in_subtree(tree, handle, |node| {
+            if tree.layers().is_layer_root(node) || !Self::handle_node_enabled_in_branch(tree, node)
+            {
+                return SubtreeVisit::SkipChildren;
+            }
+            if !Layers::is_display_contents(tree, node)
+                && tree.eligibility(node).is_pointer_hittable()
+            {
+                return SubtreeVisit::Found(());
+            }
+            SubtreeVisit::Descend
+        })
+        .is_some()
+    }
+
     pub(super) fn layer_has_exit(
         &self,
         tree: &UiTree,
@@ -278,18 +387,27 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &control.behavior else {
             return false;
         };
-        let writable = control.writable();
-        let public = !control.value_state.secret;
-        if !layers.modal() || writable && !layers.delegate_dismiss {
+        if !layers.modal() {
             return true;
         }
+        let writable = control.writable();
+        let public = !control.value_state.secret;
         let delegates =
             public && has_deliverable_exit_event(layers, tree, store, content, &EventKind::Dismiss);
-        if delegates
-            && (layers.swipe_enabled
+        let can_dismiss = (writable && !layers.delegate_dismiss) || delegates;
+        let swipe_exit = layers.swipe_enabled
+            && (!layers.handle_only || Self::has_usable_handle(tree, control, content));
+        if can_dismiss
+            && (swipe_exit
                 || layers.dismiss_escape
                 || layers.dismisses_on_backdrop(layers.alert(tree, content)))
         {
+            return true;
+        }
+        // Non-edge writable modals without `handle_only` preserve existing writable semantics
+        // when the author manages dismissal via `open <=> ...`; `handle_only` drawers must
+        // never trap the user without a real exit interaction.
+        if !layers.handle_only && writable && !layers.delegate_dismiss {
             return true;
         }
         control.parts.iter().any(|binding| {
@@ -311,7 +429,7 @@ impl BaseRuntime {
                         store,
                         binding.node,
                         &EventKind::Click,
-                    ) || delegates
+                    ) || can_dismiss
                         && !layers.delegate_close
                         && matches!(binding.owner.part, CLOSE | SAFE_ACTION))
                     && interactive_modal_close(tree, binding.node, content)
@@ -345,6 +463,23 @@ impl BaseRuntime {
         mount: crate::runtime::ControlMount<'_>,
         id: ControlId,
     ) -> bool {
+        let (snap_port, env_high_contrast) = match &self.controls[id].behavior {
+            Behavior::Layers(layers) if layers.at_edge() => {
+                let root = self.controls[id].root;
+                let surface = self.floating.surface(tree, root, layers.content);
+                tree.watch_theme_contrast(root, false);
+                if let Some(content) = self.controls[id].part(CONTENT) {
+                    tree.watch_theme_contrast(content, false);
+                }
+                let port =
+                    ValuePort::resolve_live_mount(tree, store, mount, root, id, ACTIVE_SNAP_POINT);
+                let writer = port.writer_authority(store);
+                let revision = port.revision(store);
+                let hc = surface_high_contrast(tree, store, surface);
+                (Some((port, writer, revision)), hc)
+            }
+            _ => (None, false),
+        };
         let mut next_exit_handlers: SmallVec<[(NodeId, u64); 4]> = SmallVec::new();
         {
             let control = &self.controls[id];
@@ -392,12 +527,56 @@ impl BaseRuntime {
             }
         }
         let control = &mut self.controls[id];
+        let content = control.part(CONTENT);
         let safe_focus = control
             .part(SAFE_ACTION)
             .map(|safe| (safe, mount.active_prop(store, safe, "focus-mode").is_some()));
         let mut exit_handlers_changed = false;
         let mut spring_dwell_changed = false;
+        let mut pending_receipt = None;
         if let Behavior::Layers(layers) = &mut control.behavior {
+            if layers.at_edge() {
+                layers.env_high_contrast = env_high_contrast;
+            }
+            if let Some((port, writer, revision)) = snap_port
+                && let Some(points) = &mut layers.snap_points
+            {
+                let rebound = points.port.as_ref().is_some_and(|prev| *prev != port)
+                    || (points.port.is_some()
+                        && points.writer != writer
+                        && writer == WriterAuthority::ReadOnly);
+                if rebound {
+                    points.port_generation = points.port_generation.wrapping_add(1);
+                    if let Some(pending) = points.pending.take()
+                        && (pending.target - points.active).abs() > f32::EPSILON
+                    {
+                        points.retarget_from.get_or_insert(pending.target);
+                    }
+                    cancel_swipe(tree, &mut layers.swipe);
+                    layers.release = None;
+                }
+                points.port = Some(port);
+                points.writer = writer;
+                points.observed_revision = revision;
+                if let Some(pending) = points.pending {
+                    if !points.pending_is_valid(tree, content) {
+                        points.pending = None;
+                        if (pending.target - points.active).abs() > f32::EPSILON {
+                            points.retarget_from.get_or_insert(pending.target);
+                        }
+                    } else if let SnapRequestState::AppliedAwaitingReadback { applied_revision } =
+                        pending.state
+                        && points.readback_observed(pending, applied_revision)
+                    {
+                        points.pending = None;
+                        if (pending.target - points.active).abs() > f32::EPSILON {
+                            points.retarget_from.get_or_insert(pending.target);
+                        }
+                    } else if matches!(pending.state, SnapRequestState::AwaitingReceipt) {
+                        pending_receipt = Some((pending.root, pending.tx));
+                    }
+                }
+            }
             let spring = (control.spec.kind == ControlKind::Popover)
                 .then(|| mount.active_prop(store, control.root, "spring-load-delay"))
                 .flatten()
@@ -421,6 +600,11 @@ impl BaseRuntime {
                     tree.set_control_activation(safe, true);
                 }
             }
+        }
+        if let Some((occ, tx)) = pending_receipt
+            && let Some(receipt) = store.edit_settlement_for(occ, tx)
+        {
+            self.settle_layer_snap_request(tree, receipt.occupant, receipt.tx, receipt.outcome);
         }
         self.sync_spring_target(tree, id, spring_dwell_changed);
         exit_handlers_changed
@@ -487,6 +671,7 @@ impl BaseRuntime {
                     layers.requested_open && layers.resolved_placement(rtl) != layers.placement;
                 let anchor_changed = layers.requested_open
                     && !layers.modal()
+                    && !layers.at_edge()
                     && (layers.anchor.is_some_and(|identity| {
                         Some(identity) != placement_anchor.and_then(|node| tree.occupant_id(node))
                     }) || layers.opener.is_some_and(|identity| {
@@ -538,6 +723,7 @@ impl BaseRuntime {
             let placement_anchor = layers.placement_anchor(tree, control, trigger);
             let opener = layers.resolved_opener(tree, trigger, placement_anchor);
             let anchor_changed = !layers.modal()
+                && !layers.at_edge()
                 && (layers.anchor != placement_anchor.and_then(|node| tree.occupant_id(node))
                     || layers.trigger != trigger.and_then(|node| tree.occupant_id(node))
                     || layers.opener != opener.and_then(|node| tree.occupant_id(node))
@@ -565,7 +751,8 @@ impl BaseRuntime {
         let root = control.root;
         let content = control.part(CONTENT);
         let arrow = control.part(ARROW);
-        let handle = control.part(HANDLE).or(content);
+        let handle = control.part(HANDLE);
+        let scroll_viewport_part = control.part(SCROLL_VIEWPORT);
         let trigger = control
             .part(TRIGGER)
             .filter(|&node| tree.kind(node).is_some());
@@ -603,11 +790,19 @@ impl BaseRuntime {
             .and_then(|node| self.floating.expected_opening(node))
             .is_some();
         let was_requested = layers.requested_open;
-        layers.reconcile_swipe(tree, content, now);
         if layers.content != content {
+            layers.clear_snap_clip(tree);
             if let Some(previous) = layers.content {
+                if layers.retreat.applied {
+                    tree.set_paint_transform(previous, None);
+                }
+                layers.retreat = NestedRetreat::default();
                 tree.set_control_description_anchor(previous, None);
                 self.floating.unregister(tree, previous);
+            }
+            if let Some(points) = &mut layers.snap_points {
+                points.pending = None;
+                points.retarget_from = None;
             }
             layers.content = content;
             layers.reset_swipe(tree);
@@ -616,6 +811,7 @@ impl BaseRuntime {
             }
         }
         let Some(content) = content else {
+            layers.reconcile_swipe(tree, None, now);
             layers.projected_title = None;
             layers.projected_description = None;
             self.anchored_overlays.remove(&id);
@@ -626,8 +822,35 @@ impl BaseRuntime {
         };
         let surface = self.floating.surface(tree, root, layers.content);
         if layers.at_edge() {
-            layers.edge_viewport = edge_viewport(tree, surface);
+            tree.watch_theme_contrast(root, false);
+            tree.watch_theme_contrast(content, false);
         }
+        let edge_geometry_changed = if layers.at_edge() {
+            let next_viewport = edge_viewport(tree, surface);
+            let next_font_size = edge_font_size(tree, surface);
+            let viewport_changed =
+                layers.edge_viewport.is_some() && layers.edge_viewport != next_viewport;
+            let font_changed =
+                layers.edge_font_size.is_some() && layers.edge_font_size != next_font_size;
+            layers.edge_viewport = next_viewport;
+            layers.edge_font_size = next_font_size;
+            viewport_changed || font_changed
+        } else {
+            false
+        };
+        if edge_geometry_changed {
+            layers.clear_snap_clip(tree);
+        }
+        if let Some(points) = &mut layers.snap_points
+            && let Some(pending) = points.pending
+            && !points.pending_is_valid(tree, Some(content))
+        {
+            points.pending = None;
+            if (pending.target - points.active).abs() > f32::EPSILON {
+                points.retarget_from.get_or_insert(pending.target);
+            }
+        }
+        layers.reconcile_swipe(tree, Some(content), now);
         let trigger_identity = trigger.and_then(|node| tree.occupant_id(node));
         let anchor_identity = placement_anchor.and_then(|node| tree.occupant_id(node));
         let opener_identity = opener.and_then(|node| tree.occupant_id(node));
@@ -696,6 +919,7 @@ impl BaseRuntime {
             layers.retired = requested
                 && !attached
                 && (layers.modal()
+                    || layers.at_edge()
                     || layers.trigger != trigger_identity
                     || layers.anchor != anchor_identity
                     || layers.opener != opener_identity);
@@ -718,6 +942,7 @@ impl BaseRuntime {
                 }
             }
         } else if !layers.modal()
+            && !layers.at_edge()
             && (layers.trigger.is_some() && layers.trigger != trigger_identity
                 || layers.anchor.is_some() && layers.anchor != anchor_identity
                 || layers.opener.is_some() && layers.opener != opener_identity)
@@ -731,7 +956,7 @@ impl BaseRuntime {
             || layers.hover.interested()
             || layers.is_trigger_wrapper(tree, trigger))
             && !layers.retired
-            && (layers.modal() || !layers.requires_trigger() || has_anchor)
+            && (layers.modal() || layers.at_edge() || !layers.requires_trigger() || has_anchor)
         {
             self.anchored_overlays.insert(id);
         } else {
@@ -741,6 +966,7 @@ impl BaseRuntime {
             .semantic_flags(root)
             .intersects(Flags::HIDDEN | Flags::DISABLED)
             && (layers.modal()
+                || layers.at_edge()
                 || trigger.is_none_or(|node| {
                     !tree
                         .semantic_flags(node)
@@ -759,6 +985,7 @@ impl BaseRuntime {
         }
         layers.anchor_hidden = requested
             && !layers.modal()
+            && !layers.at_edge()
             && !layers.retired
             && placement_anchor.is_some_and(|node| !anchor_visible(tree, surface, node));
         layers.requested_open = requested;
@@ -798,6 +1025,9 @@ impl BaseRuntime {
         if !permitted {
             layers.hover.clear_dwell();
         }
+        let depth_suppressed = layers.depth_effects_suppressed(tree, root, content);
+        layers.depth_effects_suppressed = depth_suppressed;
+        let mut presented_layer_request = None;
         if requested
             && !blocked
             && layers.has_exit
@@ -814,7 +1044,48 @@ impl BaseRuntime {
                     layers.recover_swipe(tree, release);
                 }
             }
-            let mut layer = layers.spec(tree, content, opener, placement_anchor, safe);
+            if live
+                && layers.swipe.is_none()
+                && layers.release.is_none()
+                && let Some(prev) = layers
+                    .snap_points
+                    .as_mut()
+                    .and_then(|points| points.retarget_from.take())
+            {
+                let target = layers.target_resting_offset();
+                if tree.reduced_motion() {
+                    layers.recovery = None;
+                } else if let Some(existing) = layers.recovery {
+                    layers.recovery = retarget_spring_c1(existing, target);
+                } else if let Some(points) = &layers.snap_points {
+                    let from = points.resting_offset_for(prev, layers.placement.side);
+                    layers.recovery = start_snap_spring(from, target);
+                }
+                if layers.recovery.is_some()
+                    && let Some(clip) = &mut layers.snap_clip
+                {
+                    clip.clear_viewport_cap(tree);
+                }
+            } else if let Some(points) = &mut layers.snap_points {
+                points.retarget_from = None;
+            }
+            if layers.modal() && layers.should_scale_background {
+                if depth_suppressed {
+                    layers.backdrop_presence = ValueSmoother::new(0.0, BACKDROP_RESPONSE);
+                } else if live {
+                    layers.backdrop_presence.retarget(1.0);
+                }
+            } else {
+                layers.backdrop_presence = ValueSmoother::new(0.0, BACKDROP_RESPONSE);
+            }
+            let mut layer = layers.spec(
+                tree,
+                content,
+                opener,
+                placement_anchor,
+                safe,
+                depth_suppressed,
+            );
             layer.arrow = arrow;
             if layers.modal()
                 && layers.delegate_open
@@ -830,9 +1101,13 @@ impl BaseRuntime {
             let mut request = FloatingRequest::new(surface, seat, layer);
             request.anchor = layers.cursor_anchor();
             if self.floating.present(tree, request).is_ok() {
+                presented_layer_request = Some((seat, arrow));
                 layers.trigger = trigger_identity;
                 layers.anchor = anchor_identity;
                 layers.opener = opener_identity;
+                if !live && layers.modal() && layers.should_scale_background && !depth_suppressed {
+                    layers.backdrop_presence.retarget(1.0);
+                }
                 if !live && layers.hover_kind() {
                     layers.hover.clear_dwell();
                     layers.hover.patient_after = Some(now.saturating_add(PATIENT_CLICK));
@@ -848,8 +1123,21 @@ impl BaseRuntime {
                 layers.release = None;
             }
             layers.recovery = None;
+            layers.backdrop_presence = ValueSmoother::new(0.0, BACKDROP_RESPONSE);
+            if layers.retreat.applied {
+                tree.set_paint_transform(content, None);
+            }
+            layers.retreat = NestedRetreat::default();
+            if let Some(points) = &mut layers.snap_points {
+                points.pending = None;
+                points.retarget_from = None;
+                if !requested && !points.is_controlled() {
+                    points.active = points.default_active;
+                }
+            }
         }
         let presented = layers.presented(tree);
+        layers.sync_snap_viewport_clip(tree, content, scroll_viewport_part, presented);
         if !layers.requested_open && key.is_none() {
             layers.hover.warm_open = false;
         }
@@ -866,7 +1154,14 @@ impl BaseRuntime {
             layers.hover.clear_close_timing();
             layers.hover.patient_after = None;
         }
-        let touch_target = handle.filter(|_| layers.swipe_enabled && presented);
+        let drag_node = if layers.handle_only {
+            handle.filter(|&node| within(tree, node, content))
+        } else {
+            handle
+                .filter(|&node| within(tree, node, content))
+                .or(Some(content))
+        };
+        let touch_target = drag_node.filter(|_| layers.swipe_enabled && presented);
         if layers.touch_target != touch_target {
             if let Some(node) = layers.touch_target {
                 tree.set_touch_drag(node, false);
@@ -876,11 +1171,60 @@ impl BaseRuntime {
             }
             layers.touch_target = touch_target;
         }
-        if layers.recovery.is_some() {
+        let needs_frame = layers.recovery.is_some()
+            || layers.backdrop_presence.is_active()
+            || layers.retreat.smoother.is_active();
+        if needs_frame {
             if self.timed.insert(tree, id, root) {
                 tree.request_anim_frame(root);
             } else {
                 layers.recovery = None;
+                layers.backdrop_presence = ValueSmoother::new(
+                    if layers.modal()
+                        && layers.should_scale_background
+                        && presented
+                        && !depth_suppressed
+                    {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    BACKDROP_RESPONSE,
+                );
+                let final_retreat = if depth_suppressed {
+                    0.0
+                } else {
+                    f32::from(layers.retreat.depth)
+                };
+                layers.retreat.smoother = ValueSmoother::new(final_retreat, BACKDROP_RESPONSE);
+                apply_retreat_transform(
+                    tree,
+                    content,
+                    layers.placement.side,
+                    &mut layers.retreat,
+                    depth_suppressed,
+                );
+                if let Some((seat, arrow)) = presented_layer_request {
+                    let mut snapped = layers.spec(
+                        tree,
+                        content,
+                        opener,
+                        placement_anchor,
+                        safe,
+                        depth_suppressed,
+                    );
+                    snapped.arrow = arrow;
+                    if layers.modal()
+                        && layers.delegate_open
+                        && bound
+                        && layers.has_exit_event(tree, content, &EventKind::Dismiss)
+                    {
+                        snapped.dismiss_open_target = Some(root);
+                    }
+                    let mut request = FloatingRequest::new(surface, seat, snapped);
+                    request.anchor = layers.cursor_anchor();
+                    let _ = self.floating.present(tree, request);
+                }
             }
         } else {
             if !layers.close_delay.is_zero() {
@@ -891,6 +1235,7 @@ impl BaseRuntime {
             }
             layers.schedule_hover(&mut self.timed, tree, id, root, now, draft_busy);
         }
+        let is_drawer = layers.kind == ControlKind::Drawer;
         if layers.modal() && presented && !live {
             self.validate_pending_layer_closes(tree, surface);
         }
@@ -908,6 +1253,9 @@ impl BaseRuntime {
         self.sync_wrapped_trigger(tree, id);
         self.sync_spring_target(tree, id, false);
         self.sync_wrapped_close_buttons(tree, id);
+        if is_drawer {
+            self.sync_nested_drawer_retreat(tree, surface);
+        }
         if self.controls[id].spec.kind == ControlKind::Popover
             && self.controls[id].decorator_anchor.is_none()
             && (presented || was_presented)
@@ -970,6 +1318,7 @@ impl BaseRuntime {
                     });
                     let anchor_changed = layers.requested_open
                         && !layers.modal()
+                        && !layers.at_edge()
                         && (layers.trigger.is_some_and(|identity| {
                             Some(identity) != trigger.and_then(|node| tree.occupant_id(node))
                         }) || layers.anchor.is_some_and(|identity| {
@@ -982,18 +1331,31 @@ impl BaseRuntime {
                                 .is_some_and(|node| !anchor_visible(tree, owner, node)));
                     let snap_extent_changed = layers.swipe_enabled
                         && layers.content.is_some_and(|content| {
-                            layer_live(tree, content) && layers.swipe_extent_changed(tree, content)
+                            layer_live(tree, content)
+                                && (layers.swipe_extent_changed(tree, content)
+                                    || layers.needs_snap_viewport_sync(
+                                        tree,
+                                        content,
+                                        control.part(SCROLL_VIEWPORT),
+                                    ))
                         });
-                    let edge_viewport_changed = layers.at_edge()
+                    let edge_geometry_changed = layers.at_edge()
                         && layers.presented(tree)
-                        && layers.edge_viewport != edge_viewport(tree, owner);
+                        && (layers.edge_viewport != edge_viewport(tree, owner)
+                            || layers.edge_font_size != edge_font_size(tree, owner));
+                    let depth_pref_changed = layers.at_edge()
+                        && layers.content.is_some_and(|content| {
+                            layers.depth_effects_suppressed
+                                != layers.depth_effects_suppressed(tree, control.root, content)
+                        });
                     (opening_changed
                         || layers.find_wrapped_trigger(tree, trigger) != layers.wrapped_trigger
                         || self.layer_modal_exit_changed(tree, None, id)
                         || layers.relation_targets_changed(tree, control)
                         || layers.lost_swipe_capture(tree)
                         || snap_extent_changed
-                        || edge_viewport_changed
+                        || edge_geometry_changed
+                        || depth_pref_changed
                         || placement_changed
                         || anchor_changed)
                         .then_some(id)
@@ -1183,6 +1545,16 @@ impl BaseRuntime {
                     && matches!(&control.behavior, Behavior::Layers(layers) if layers.presented(tree))
             })
             .and_then(|_| self.popover_shared_anchor(tree, id));
+        let drawer_surface = self
+            .controls
+            .get(id)
+            .filter(|control| control.spec.kind == ControlKind::Drawer)
+            .and_then(|control| match &control.behavior {
+                Behavior::Layers(layers) => {
+                    Some(self.floating.surface(tree, control.root, layers.content))
+                }
+                _ => None,
+            });
         let mut wrapped_popup = None;
         if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
             layers.projected_title = None;
@@ -1199,10 +1571,20 @@ impl BaseRuntime {
                 tree.set_spring_load(target, None);
             }
             cancel_swipe(tree, &mut layers.swipe);
+            layers.clear_snap_clip(tree);
+            if let Some(points) = &mut layers.snap_points {
+                points.pending = None;
+                points.retarget_from = None;
+                points.port_generation = points.port_generation.wrapping_add(1);
+            }
             if let Some(node) = layers.touch_target {
                 tree.set_touch_drag(node, false);
             }
             if let Some(content) = layers.content {
+                if layers.retreat.applied {
+                    tree.set_paint_transform(content, None);
+                }
+                layers.retreat = NestedRetreat::default();
                 tree.set_control_description_anchor(content, None);
                 self.floating.unregister(tree, content);
             }
@@ -1214,7 +1596,814 @@ impl BaseRuntime {
         if let Some(anchor) = sibling_anchor {
             self.sync_sibling_tooltips_for_anchor(tree, anchor);
         }
+        if let Some(surface) = drawer_surface {
+            self.sync_nested_drawer_retreat(tree, surface);
+        }
         self.timed.remove(&id);
+    }
+
+    pub(in crate::runtime) fn retire_stale_layer_snap_requests(&mut self, tree: &mut UiTree) {
+        let mut stale = std::mem::take(&mut self.layer_pref_scratch);
+        stale.clear();
+        for &id in &self.anchored_overlays {
+            let Some(control) = self.controls.get(id) else {
+                continue;
+            };
+            let content = control.part(CONTENT);
+            if let Behavior::Layers(layers) = &control.behavior
+                && let Some(points) = &layers.snap_points
+                && points.pending.is_some()
+                && !points.pending_is_valid(tree, content)
+            {
+                stale.push(id);
+            }
+        }
+        for &id in &stale {
+            if let Some(control) = self.controls.get_mut(id)
+                && let Behavior::Layers(layers) = &mut control.behavior
+                && let Some(points) = &mut layers.snap_points
+                && let Some(pending) = points.pending.take()
+                && (pending.target - points.active).abs() > f32::EPSILON
+            {
+                points.retarget_from.get_or_insert(pending.target);
+            }
+            self.project(tree, id);
+        }
+        stale.clear();
+        if self.layer_pref_scratch.capacity() < stale.capacity() {
+            self.layer_pref_scratch = stale;
+        }
+    }
+
+    pub(in crate::runtime) fn sync_layer_accessibility_preferences(
+        &mut self,
+        tree: &mut UiTree,
+        store: Option<&DataStore>,
+    ) {
+        let mut changed = std::mem::take(&mut self.layer_pref_scratch);
+        changed.clear();
+        for &id in &self.anchored_overlays {
+            let Some(control) = self.controls.get_mut(id) else {
+                continue;
+            };
+            let root = control.root;
+            let Behavior::Layers(layers) = &mut control.behavior else {
+                continue;
+            };
+            if !layers.at_edge() {
+                continue;
+            }
+            let Some(content) = layers.content else {
+                continue;
+            };
+            if let Some(store) = store {
+                let surface = self.floating.surface(tree, root, layers.content);
+                layers.env_high_contrast = surface_high_contrast(tree, store, surface);
+            }
+            let suppressed = layers.depth_effects_suppressed(tree, root, content);
+            if layers.depth_effects_suppressed != suppressed {
+                changed.push(id);
+            }
+        }
+        for &id in &changed {
+            self.project(tree, id);
+        }
+        changed.clear();
+        if self.layer_pref_scratch.capacity() < changed.capacity() {
+            self.layer_pref_scratch = changed;
+        }
+    }
+
+    pub(super) fn settle_drawer_snap(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        release: SwipeRelease,
+    ) {
+        let Some(control) = self.controls.get_mut(id) else {
+            return;
+        };
+        let root = control.root;
+        let content = control.part(CONTENT);
+        let Behavior::Layers(layers) = &mut control.behavior else {
+            return;
+        };
+        if release.cancelled {
+            layers.recover_swipe(tree, Some(release));
+            return;
+        }
+        let side = layers.placement.side;
+        let Some(points) = &mut layers.snap_points else {
+            layers.recover_swipe(tree, Some(release));
+            return;
+        };
+        let Some(next_active) = points.select_target(
+            release.offset() * release.direction.sign(),
+            release.velocity() * release.direction.sign(),
+        ) else {
+            layers.recover_swipe(tree, Some(release));
+            return;
+        };
+        if !points.is_controlled() {
+            points.active = next_active;
+            layers.recover_swipe(tree, Some(release));
+            return;
+        }
+        if (next_active - points.active).abs() <= f32::EPSILON && points.pending.is_none() {
+            layers.recover_swipe(tree, Some(release));
+            return;
+        }
+        let Some(content) = content else {
+            layers.recover_swipe(tree, Some(release));
+            return;
+        };
+        let target_offset = points.resting_offset_for(next_active, side);
+        let proposal = propose_layer_snap(
+            tree,
+            root,
+            content,
+            points,
+            (
+                release.lease.surface(),
+                release.lease.seat(),
+                release.lease.pointer().source(),
+            ),
+            next_active,
+        );
+        match proposal {
+            SnapProposal::AwaitingReceipt => {
+                layers.recover_swipe_to(tree, Some(release), target_offset);
+            }
+            SnapProposal::AuthoredEvent | SnapProposal::None => {
+                layers.recover_swipe(tree, Some(release));
+            }
+        }
+    }
+
+    /// Delivers a terminal receipt for a controlled edge overlay's `active-snap-point` request.
+    /// Safe in either receipt-before-readback or readback-before-receipt order.
+    pub fn settle_layer_snap_request(
+        &mut self,
+        tree: &mut UiTree,
+        occupant: OccupantId,
+        tx: TransactionId,
+        outcome: SettlementOutcome,
+    ) -> bool {
+        if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
+            return false;
+        }
+        let Some(id) = self.control(occupant.node) else {
+            return false;
+        };
+        let root = self.controls[id].root;
+        let content = self.controls[id].part(CONTENT);
+        let needs_project = {
+            let Behavior::Layers(layers) = &mut self.controls[id].behavior else {
+                return false;
+            };
+            let side = layers.placement.side;
+            let from_offset = layers.swipe_offset();
+            let Some(points) = &mut layers.snap_points else {
+                return false;
+            };
+            let Some(pending) = points.pending.filter(|pending| {
+                pending.tx == tx
+                    && pending.root == occupant
+                    && matches!(pending.state, SnapRequestState::AwaitingReceipt)
+            }) else {
+                return false;
+            };
+            if !points.pending_is_valid(tree, content) {
+                points.pending = None;
+                return false;
+            }
+            match outcome {
+                SettlementOutcome::Applied { revision } => {
+                    if !points.readback_observed(pending, revision) {
+                        if let Some(slot) = &mut points.pending {
+                            slot.state = SnapRequestState::AppliedAwaitingReadback {
+                                applied_revision: revision,
+                            };
+                        }
+                        return true;
+                    }
+                    // Authoritative readback already arrived: settle cleanly in one step.
+                    points.pending = None;
+                    let target = points.resting_offset(side);
+                    if (points.active - pending.target).abs() > f32::EPSILON
+                        && layers.swipe.is_none()
+                        && layers.release.is_none()
+                    {
+                        if tree.reduced_motion() {
+                            layers.recovery = None;
+                        } else if let Some(existing) = layers.recovery {
+                            layers.recovery = retarget_spring_c1(existing, target);
+                        } else if let Some(current) = from_offset {
+                            layers.recovery = start_snap_spring(current, target);
+                        }
+                        if layers.recovery.is_some()
+                            && let Some(clip) = &mut layers.snap_clip
+                        {
+                            clip.clear_viewport_cap(tree);
+                        }
+                    }
+                    true
+                }
+                SettlementOutcome::Rejected
+                | SettlementOutcome::Superseded
+                | SettlementOutcome::Retired => {
+                    points.pending = None;
+                    let target = points.resting_offset(side);
+                    if layers.swipe.is_none() && layers.release.is_none() {
+                        if tree.reduced_motion() {
+                            layers.recovery = None;
+                        } else if let Some(existing) = layers.recovery {
+                            layers.recovery = retarget_spring_c1(existing, target);
+                        } else if let Some(current) = from_offset {
+                            layers.recovery = start_snap_spring(current, target);
+                        }
+                        if layers.recovery.is_some()
+                            && let Some(clip) = &mut layers.snap_clip
+                        {
+                            clip.clear_viewport_cap(tree);
+                        }
+                    }
+                    true
+                }
+            }
+        };
+        if needs_project {
+            if matches!(
+                &self.controls[id].behavior,
+                Behavior::Layers(layers) if layers.recovery.is_some()
+            ) && self.timed.insert(tree, id, root)
+            {
+                tree.request_anim_frame(root);
+            }
+            self.project(tree, id);
+        }
+        true
+    }
+
+    pub(super) fn sync_nested_drawer_retreat(&mut self, tree: &mut UiTree, surface: NodeId) {
+        let mut stack = std::mem::take(&mut self.drawer_retreat_scratch);
+        stack.clear();
+        for layer in tree.surface_layers(surface) {
+            if !layer_live(tree, layer.root) {
+                continue;
+            }
+            let Some(owner) = self.part_owner(layer.root) else {
+                continue;
+            };
+            if owner.part != CONTENT {
+                continue;
+            }
+            let Some(control) = self.controls.get(owner.control) else {
+                continue;
+            };
+            if control.spec.kind != ControlKind::Drawer {
+                continue;
+            }
+            let Behavior::Layers(layers) = &control.behavior else {
+                continue;
+            };
+            let side = layers.placement.side;
+            let progress = layers
+                .swipe_offset()
+                .zip(layers.swipe_extent(tree, layer.root))
+                .map_or(0.0, |(offset, extent)| {
+                    let rest = layers
+                        .snap_points
+                        .as_ref()
+                        .map_or(0.0, |points| points.presented_offset(side));
+                    let sign = SwipeDirection::from(side).sign();
+                    let remaining = (extent - rest * sign).max(1.0);
+                    ((offset - rest) * sign / remaining).clamp(0.0, 1.0)
+                });
+            let swiping = layers.swipe.is_some_and(|swipe| swipe.claimed);
+            stack.push(DrawerStackEntry {
+                id: owner.control,
+                content: layer.root,
+                side,
+                progress,
+                swiping,
+                modal: layers.modal(),
+                local_scope: tree.layer_modal_scope(layer.root),
+                portal_panel: tree.layer_portal_panel(layer.root),
+            });
+        }
+        for i in 0..stack.len() {
+            let entry = stack[i];
+            let DrawerStackEntry {
+                id, content, side, ..
+            } = entry;
+            let mut depth: u16 = 0;
+            let mut frontmost_progress = 0.0_f32;
+            let mut frontmost_swiping = false;
+            for &other in &stack[i + 1..] {
+                if other.side != side {
+                    continue;
+                }
+                let parent_of = |node: NodeId| {
+                    tree.surface_layers(surface)
+                        .find(|layer| layer.root == node)
+                        .and_then(|layer| layer.parent_layer)
+                };
+                let nested_ancestor =
+                    std::iter::successors(parent_of(other.content), |&parent| parent_of(parent))
+                        .any(|parent| parent == content);
+                let same_destination = other.local_scope == entry.local_scope
+                    && other.portal_panel == entry.portal_panel;
+                if nested_ancestor || (other.modal && same_destination) {
+                    depth = depth.saturating_add(1);
+                    frontmost_progress = other.progress;
+                    frontmost_swiping = other.swiping;
+                }
+            }
+            let target_d_eff = if depth == 0 {
+                0.0
+            } else {
+                (f32::from(depth) - frontmost_progress).max(0.0)
+            };
+            let root = self.controls[id].root;
+            let (attr_changed, needs_frame, suppressed) = {
+                let Behavior::Layers(layers) = &mut self.controls[id].behavior else {
+                    continue;
+                };
+                let suppressed = layers.depth_effects_suppressed(tree, root, content);
+                let prev_depth = layers.retreat.depth;
+                let prev_swiping = layers.retreat.child_swiping;
+                layers.retreat.depth = depth;
+                layers.retreat.child_swiping = frontmost_swiping;
+                if suppressed {
+                    layers.retreat.smoother = ValueSmoother::new(0.0, BACKDROP_RESPONSE);
+                } else if frontmost_swiping {
+                    layers.retreat.smoother = ValueSmoother::new(target_d_eff, BACKDROP_RESPONSE);
+                } else {
+                    layers.retreat.smoother.retarget(target_d_eff);
+                }
+                apply_retreat_transform(tree, content, side, &mut layers.retreat, suppressed);
+                (
+                    prev_depth != depth || prev_swiping != frontmost_swiping,
+                    layers.retreat.smoother.is_active(),
+                    suppressed,
+                )
+            };
+            if attr_changed && let Some(projector) = &self.projector {
+                let control = &self.controls[id];
+                control.behavior.project(projector, tree, control);
+            }
+            if needs_frame {
+                if self.timed.insert(tree, id, root) {
+                    tree.request_anim_frame(root);
+                } else if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
+                    let final_d = if suppressed { 0.0 } else { target_d_eff };
+                    layers.retreat.smoother = ValueSmoother::new(final_d, BACKDROP_RESPONSE);
+                    apply_retreat_transform(tree, content, side, &mut layers.retreat, suppressed);
+                }
+            }
+        }
+        stack.clear();
+        if self.drawer_retreat_scratch.capacity() < stack.capacity() {
+            self.drawer_retreat_scratch = stack;
+        }
+    }
+}
+
+fn surface_high_contrast(tree: &UiTree, store: &DataStore, surface: NodeId) -> bool {
+    store
+        .surface_environment_path(tree.id(), surface, "$env.high-contrast")
+        .and_then(|path| store.get(path))
+        .and_then(UiValue::as_bool)
+        .unwrap_or(false)
+}
+
+fn apply_retreat_transform(
+    tree: &mut UiTree,
+    content: NodeId,
+    side: PlacementSide,
+    retreat: &mut NestedRetreat,
+    suppressed: bool,
+) {
+    if suppressed {
+        if retreat.applied {
+            tree.set_paint_transform(content, None);
+            retreat.applied = false;
+        }
+        return;
+    }
+    let d_eff = retreat.smoother.value().max(0.0);
+    if d_eff <= 1e-4 && !retreat.smoother.is_active() {
+        if retreat.applied {
+            tree.set_paint_transform(content, None);
+            retreat.applied = false;
+        }
+    } else if let Some(bounds) = tree.bounds(content)
+        && bounds.width > 0.0
+        && bounds.height > 0.0
+    {
+        let placement_offset = tree.visual_bounds(content).map_or([0.0; 2], |visual| {
+            [visual.x - bounds.x, visual.y - bounds.y]
+        });
+        let affine =
+            nested_retreat_affine(bounds.width, bounds.height, placement_offset, side, d_eff);
+        tree.set_paint_transform(content, Some(affine));
+        retreat.applied = true;
+    }
+}
+
+enum SnapProposal {
+    AwaitingReceipt,
+    AuthoredEvent,
+    None,
+}
+
+fn propose_layer_snap(
+    tree: &mut UiTree,
+    root: NodeId,
+    content: NodeId,
+    points: &mut SnapPoints,
+    (surface, seat, source): (NodeId, SeatId, ChangeSource),
+    target: f32,
+) -> SnapProposal {
+    let (Some(route), Some(root_occ), Some(content_occ), Some(surface_occ), Some(opening)) = (
+        points.snap_route(),
+        tree.occupant_id(root),
+        tree.occupant_id(content),
+        tree.occupant_id(surface),
+        tree.layer_open_generation(content),
+    ) else {
+        return SnapProposal::None;
+    };
+    let tx = TransactionId::allocate();
+    let value = UiValue::F64(f64::from(target));
+    let origin = tree.surface_origin(surface_occ.node);
+    let mut proposal = CoreEditProposal::absolute(
+        tx,
+        EditPhase::Commit,
+        value.clone(),
+        ChangeReason::Drag,
+        seat,
+        origin,
+    )
+    .with_occupant(root_occ);
+    proposal.writer = Some(points.writer);
+    let request = AuthoredEventInput {
+        source_kind: source,
+        seat,
+        surface: origin,
+        tx,
+        point: None,
+        command_context: None,
+        payload: Some(value),
+    };
+    let pending_entry = PendingSnapRequest {
+        tx,
+        root: root_occ,
+        content: content_occ,
+        opening,
+        port_generation: points.port_generation,
+        baseline_revision: points.observed_revision,
+        baseline_authored: points.authored_snap,
+        target,
+        state: SnapRequestState::AwaitingReceipt,
+    };
+    match route {
+        WriteRoute::LocalPath(path) => {
+            let mut begin = proposal.clone();
+            begin.phase = EditPhase::Begin;
+            let queued = tree.queue_path_proposal(root_occ, path, None, source, begin, false)
+                && tree.queue_path_proposal(root_occ, path, None, source, proposal, true);
+            if queued {
+                points.pending = Some(pending_entry);
+                SnapProposal::AwaitingReceipt
+            } else {
+                SnapProposal::None
+            }
+        }
+        WriteRoute::HostPath(path) => {
+            if tree.queue_path_proposal(root_occ, path, None, source, proposal, false) {
+                points.pending = Some(pending_entry);
+                SnapProposal::AwaitingReceipt
+            } else {
+                SnapProposal::None
+            }
+        }
+        WriteRoute::AuthoredRequest { event, generation } => {
+            if EventRoute::Authored(generation).dispatch_proposal(
+                tree,
+                root_occ.node,
+                root_occ.node,
+                &EventKind::named(event),
+                request,
+                proposal,
+            ) {
+                SnapProposal::AuthoredEvent
+            } else {
+                SnapProposal::None
+            }
+        }
+        WriteRoute::Local => SnapProposal::None,
+    }
+}
+
+fn nested_retreat_affine(
+    width: f32,
+    height: f32,
+    [dx, dy]: [f32; 2],
+    side: PlacementSide,
+    d_eff: f32,
+) -> Affine2d {
+    let scale = (1.0 - d_eff * 0.05).clamp(0.80, 1.0);
+    let peek = (d_eff * 14.0).min(42.0);
+    let ([px, py], [tx, ty]) = match side {
+        PlacementSide::Below => ([dx + width * 0.5, dy], [0.0, -peek]),
+        PlacementSide::Above => ([dx + width * 0.5, dy + height], [0.0, peek]),
+        PlacementSide::Right => ([dx, dy + height * 0.5], [-peek, 0.0]),
+        PlacementSide::Left => ([dx + width, dy + height * 0.5], [peek, 0.0]),
+    };
+    Affine2d::from_cols(
+        [scale, 0.0],
+        [0.0, scale],
+        [(1.0 - scale) * px + tx, (1.0 - scale) * py + ty],
+    )
+}
+
+fn locate_scroll_viewport(
+    tree: &UiTree,
+    content: NodeId,
+    explicit: Option<NodeId>,
+) -> Option<NodeId> {
+    if let Some(node) =
+        explicit.filter(|&node| within(tree, node, content) && tree.kind(node).is_some())
+    {
+        return Some(node);
+    }
+    find_in_subtree(tree, content, |node| {
+        if tree.layers().is_layer_root(node) {
+            return SubtreeVisit::SkipChildren;
+        }
+        let axes = tree.scroll_axes(node);
+        let is_scroll = axes[0]
+            || axes[1]
+            || tree
+                .authored_semantics(node)
+                .is_some_and(|sem| sem.role == Role::ScrollView);
+        if is_scroll {
+            SubtreeVisit::Found(node)
+        } else {
+            SubtreeVisit::Descend
+        }
+    })
+}
+
+impl Layers {
+    fn needs_snap_viewport_sync(
+        &self,
+        tree: &UiTree,
+        content: NodeId,
+        explicit_viewport: Option<NodeId>,
+    ) -> bool {
+        let Some(points) = &self.snap_points else {
+            return self.snap_clip.is_some();
+        };
+        if self.is_moving() {
+            return self.snap_clip.as_ref().is_some_and(|clip| {
+                clip.applied_snap.is_some() || !clip.content_lock_current(tree)
+            });
+        }
+        let presented_snap = points.presented_fraction();
+        if presented_snap >= 1.0 - 1e-4 {
+            return self.snap_clip.is_some();
+        }
+        if let Some(stale_rev) = self.snap_clip_remeasure_after {
+            return tree.settled_layout_revision() != stale_rev;
+        }
+        if let Some(clip) = &self.snap_clip {
+            let viewport_changed = locate_scroll_viewport(tree, content, explicit_viewport)
+                .and_then(|node| tree.occupant_id(node))
+                != Some(clip.viewport_occ);
+            return clip.side != self.placement.side
+                || clip.applied_snap != Some(presented_snap)
+                || viewport_changed
+                || !clip.is_current(tree);
+        }
+        self.swipe_extent(tree, content).is_some()
+            && locate_scroll_viewport(tree, content, explicit_viewport).is_some()
+    }
+
+    fn sync_snap_viewport_clip(
+        &mut self,
+        tree: &mut UiTree,
+        content: NodeId,
+        explicit_viewport: Option<NodeId>,
+        presented: bool,
+    ) {
+        if self.snap_points.is_none() || !presented {
+            self.clear_snap_clip(tree);
+            return;
+        }
+        let side = self.placement.side;
+        if self
+            .snap_clip
+            .as_ref()
+            .is_some_and(|clip| clip.side != side)
+        {
+            self.clear_snap_clip(tree);
+        }
+        if self.is_moving() {
+            if let Some(clip) = &mut self.snap_clip {
+                clip.clear_viewport_cap(tree);
+                if let Some(content_occ) = tree.occupant_id(content) {
+                    let axis_field = SnapClip::axis_field(side);
+                    LayoutOverride::apply(
+                        &mut clip.content_size_lock,
+                        tree,
+                        Some(content_occ),
+                        axis_field,
+                        Some(AxisSizing::Fixed(Length::Px(clip.full_extent))),
+                    );
+                }
+            }
+            return;
+        }
+        let active = self
+            .snap_points
+            .as_ref()
+            .map_or(1.0, |points| points.presented_fraction());
+        if active >= 1.0 - 1e-4 {
+            self.clear_snap_clip(tree);
+            return;
+        }
+        let Some(viewport) = locate_scroll_viewport(tree, content, explicit_viewport) else {
+            self.clear_snap_clip(tree);
+            return;
+        };
+        let (Some(content_occ), Some(viewport_occ)) =
+            (tree.occupant_id(content), tree.occupant_id(viewport))
+        else {
+            return;
+        };
+        // If an existing clip was invalidated by authored style or viewport swap,
+        // release it and wait for one fresh unlocked layout pass before re-measuring.
+        if self
+            .snap_clip
+            .as_ref()
+            .is_some_and(|clip| clip.viewport_occ != viewport_occ || !clip.is_current(tree))
+        {
+            self.clear_snap_clip(tree);
+        }
+        if let Some(stale_rev) = self.snap_clip_remeasure_after {
+            if tree.settled_layout_revision() == stale_rev {
+                return;
+            }
+            self.snap_clip_remeasure_after = None;
+        }
+        let (Some(content_rect), Some(content_inner), Some(vp_rect)) = (
+            tree.bounds(content),
+            tree.content_bounds(content),
+            tree.bounds(viewport),
+        ) else {
+            return;
+        };
+        let vertical = matches!(side, PlacementSide::Above | PlacementSide::Below);
+        let measured_extent = if vertical {
+            content_rect.height
+        } else {
+            content_rect.width
+        };
+        if !measured_extent.is_finite() || measured_extent <= 0.0 {
+            return;
+        }
+        let clip = self.snap_clip.get_or_insert_with(|| {
+            let (vp_start, vp_end) = if vertical {
+                let start = (vp_rect.y - content_rect.y).max(0.0);
+                let end =
+                    (vp_rect.y + vp_rect.height - content_rect.y).clamp(start, measured_extent);
+                (start, end)
+            } else {
+                let start = (vp_rect.x - content_rect.x).max(0.0);
+                let end =
+                    (vp_rect.x + vp_rect.width - content_rect.x).clamp(start, measured_extent);
+                (start, end)
+            };
+            let content_pad_top = (content_inner.y - content_rect.y).max(0.0);
+            let content_pad_bottom = ((content_rect.y + content_rect.height)
+                - (content_inner.y + content_inner.height))
+                .max(0.0);
+            let content_pad_left = (content_inner.x - content_rect.x).max(0.0);
+            let content_pad_right = ((content_rect.x + content_rect.width)
+                - (content_inner.x + content_inner.width))
+                .max(0.0);
+            let base_margin = tree
+                .style(viewport)
+                .map_or(EdgeInsets::ZERO, |style| style.margin);
+            Box::new(SnapClip {
+                side,
+                viewport_occ,
+                full_extent: measured_extent,
+                vp_start,
+                vp_end,
+                content_pad_top,
+                content_pad_bottom,
+                content_pad_left,
+                content_pad_right,
+                base_margin,
+                content_size_lock: None,
+                viewport_size_cap: None,
+                viewport_margin_cap: None,
+                applied_snap: None,
+            })
+        });
+        if clip.applied_snap == Some(active) && clip.is_current(tree) {
+            return;
+        }
+        let full_extent = clip.full_extent;
+        let axis_field = SnapClip::axis_field(side);
+        LayoutOverride::apply(
+            &mut clip.content_size_lock,
+            tree,
+            Some(content_occ),
+            axis_field,
+            Some(AxisSizing::Fixed(Length::Px(full_extent))),
+        );
+        let hidden = (1.0 - active) * full_extent;
+        let (visible, margin_override) = match side {
+            PlacementSide::Below => {
+                let vis_end = (active * full_extent - clip.content_pad_bottom).max(0.0);
+                let inter_end = clip.vp_end.min(vis_end);
+                ((inter_end - clip.vp_start).max(0.0), None)
+            }
+            PlacementSide::Above => {
+                let vis_start = (hidden + clip.content_pad_top).min(full_extent);
+                let inter_start = clip.vp_start.max(vis_start);
+                let visible = (clip.vp_end - inter_start).max(0.0);
+                let shift_top = (inter_start - clip.vp_start).max(0.0);
+                let margin = (shift_top > 0.0).then(|| {
+                    let mut margin = clip.base_margin;
+                    let base_top = match margin.top {
+                        Length::Px(px) => px,
+                        _ => 0.0,
+                    };
+                    margin.top = Length::Px(base_top + shift_top);
+                    margin
+                });
+                (visible, margin)
+            }
+            PlacementSide::Right => {
+                let vis_end = (active * full_extent - clip.content_pad_right).max(0.0);
+                let inter_end = clip.vp_end.min(vis_end);
+                let visible = (inter_end - clip.vp_start).max(0.0);
+                let shift_right = (clip.vp_end - inter_end).max(0.0);
+                let margin = (shift_right > 0.0).then(|| {
+                    let mut margin = clip.base_margin;
+                    let base_right = match margin.right {
+                        Some(Length::Px(px)) => px,
+                        _ => 0.0,
+                    };
+                    margin.right = Some(Length::Px(base_right + shift_right));
+                    margin
+                });
+                (visible, margin)
+            }
+            PlacementSide::Left => {
+                let vis_start = (hidden + clip.content_pad_left).min(full_extent);
+                let inter_start = clip.vp_start.max(vis_start);
+                let visible = (clip.vp_end - inter_start).max(0.0);
+                let shift_left = (inter_start - clip.vp_start).max(0.0);
+                let margin = (shift_left > 0.0).then(|| {
+                    let mut margin = clip.base_margin;
+                    let base_left = match margin.left {
+                        Some(Length::Px(px)) => px,
+                        _ => 0.0,
+                    };
+                    margin.left = Some(Length::Px(base_left + shift_left));
+                    margin
+                });
+                (visible, margin)
+            }
+        };
+        LayoutOverride::apply(
+            &mut clip.viewport_size_cap,
+            tree,
+            Some(viewport_occ),
+            axis_field,
+            Some(AxisSizing::Fixed(Length::Px(visible))),
+        );
+        if let Some(margin) = margin_override {
+            LayoutOverride::apply(
+                &mut clip.viewport_margin_cap,
+                tree,
+                Some(viewport_occ),
+                |style| &mut style.margin,
+                margin,
+            );
+        } else {
+            LayoutOverride::clear(&mut clip.viewport_margin_cap, tree, |style| {
+                &mut style.margin
+            });
+        }
+        clip.applied_snap = Some(active);
     }
 }
 
@@ -1230,6 +2419,12 @@ fn edge_viewport(tree: &UiTree, surface: NodeId) -> Option<[f32; 2]> {
                 .map(|bounds| [bounds.width, bounds.height])
         })
         .filter(|extent| extent.iter().all(|value| *value > 0.0 && value.is_finite()))
+}
+
+fn edge_font_size(tree: &UiTree, surface: NodeId) -> Option<f32> {
+    tree.layout_view(surface)
+        .map(|view| view.root_font_size)
+        .filter(|size| *size > 0.0 && size.is_finite())
 }
 
 fn anchor_visible(tree: &UiTree, surface: NodeId, anchor: NodeId) -> bool {

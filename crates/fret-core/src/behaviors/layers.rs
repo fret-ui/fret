@@ -108,6 +108,14 @@ records! {
         pub backdrop_blur: f32,
         /// Multiplier for the animated modal scrim presence.
         pub scrim_opacity: f32,
+        /// Target uniform scale factor applied to the backdrop behind this modal (`1.0` = no-op).
+        pub backdrop_scale: f32,
+        /// Target logical pixel offset applied to the scaled modal backdrop.
+        pub backdrop_offset: [f32; 2],
+        /// Target corner radius in logical pixels clipped around the scaled modal backdrop.
+        pub backdrop_radius: f32,
+        /// Solid backing color painted behind the scaled modal backdrop (`Color::TRANSPARENT` = none).
+        pub backdrop_fill: Color,
         /// Allows Escape to dismiss this layer when its category accepts it.
         pub dismiss_on_escape: bool,
         /// Allows a press outside the layer to dismiss it, subject to its outside-press policy.
@@ -320,6 +328,10 @@ impl Layer {
             scrim_color: Color::TRANSPARENT,
             scrim_opacity: 1.0,
             backdrop_blur: 0.0,
+            backdrop_scale: 1.0,
+            backdrop_offset: [0.0, 0.0],
+            backdrop_radius: 0.0,
+            backdrop_fill: Color::TRANSPARENT,
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
             dismiss_on_blur: false,

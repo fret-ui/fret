@@ -94,6 +94,18 @@ impl ControlProjector {
         part: Option<PartId>,
         projection: Projection,
     ) {
+        self.project_with_attrs(tree, spec, node, part, projection, &[]);
+    }
+
+    pub(crate) fn project_with_attrs(
+        &self,
+        tree: &mut UiTree,
+        spec: &ControlSpec,
+        node: NodeId,
+        part: Option<PartId>,
+        projection: Projection,
+        extra_attrs: &[(&'static str, SmolStr)],
+    ) {
         if spec.kind == crate::ControlKind::Button
             && tree
                 .authored_semantics(node)
@@ -104,9 +116,16 @@ impl ControlProjector {
         {
             let mut link = *rule;
             link.role = fret_core::semantics::SemanticsRole::Link;
-            self.project_rules(tree, node, &[link], part, projection);
+            self.project_rules_with_attrs(tree, node, &[link], part, projection, extra_attrs);
         } else {
-            self.project_rules(tree, node, spec.projections, part, projection);
+            self.project_rules_with_attrs(
+                tree,
+                node,
+                spec.projections,
+                part,
+                projection,
+                extra_attrs,
+            );
         }
     }
 
@@ -157,7 +176,19 @@ impl ControlProjector {
         part: Option<PartId>,
         projection: Projection,
     ) -> bool {
-        if !self.write_projection(tree, node, rules, part, projection) {
+        self.project_rules_with_attrs(tree, node, rules, part, projection, &[])
+    }
+
+    fn project_rules_with_attrs(
+        &self,
+        tree: &mut UiTree,
+        node: NodeId,
+        rules: &[ProjectionSpec],
+        part: Option<PartId>,
+        projection: Projection,
+        extra_attrs: &[(&'static str, SmolStr)],
+    ) -> bool {
+        if !self.write_projection_with_attrs(tree, node, rules, part, projection, extra_attrs) {
             return false;
         }
         if let Some(owned) = self.owned.get() {
@@ -178,7 +209,19 @@ impl ControlProjector {
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
+        projection: Projection,
+    ) -> bool {
+        self.write_projection_with_attrs(tree, node, rules, part, projection, &[])
+    }
+
+    fn write_projection_with_attrs(
+        &self,
+        tree: &mut UiTree,
+        node: NodeId,
+        rules: &[ProjectionSpec],
+        part: Option<PartId>,
         mut projection: Projection,
+        extra_attrs: &[(&'static str, SmolStr)],
     ) -> bool {
         let Some(rule) = rules.iter().find(|rule| rule.part == part) else {
             return false;
@@ -197,6 +240,7 @@ impl ControlProjector {
             let value = projection
                 .attrs
                 .iter()
+                .chain(extra_attrs.iter())
                 .find(|(name, _)| *name == key)
                 .map(|(_, value)| value.as_str())
                 .or_else(|| match key {

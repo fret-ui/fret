@@ -28,6 +28,8 @@ mod compound_wave_e2;
 pub mod craft_harness;
 #[path = "fixtures/date_range.rs"]
 mod date_range;
+#[path = "gpu_goldens/drawer_vaul.rs"]
+mod drawer_vaul;
 #[path = "fixtures/dynamic_scene.rs"]
 mod dynamic_scene;
 mod dynamic_state_goldens;

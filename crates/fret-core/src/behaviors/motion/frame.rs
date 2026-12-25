@@ -128,6 +128,24 @@ impl UiTree {
                 let _ = self.tick_scroll_motion(0.0);
                 let _ = self.tick_retained_motion([0.0; 2]);
                 let _ = self.tick_text_effects(0.0);
+                let mut backdrop_targets = smallvec::SmallVec::<[NodeId; 4]>::new();
+                for layer in self.layers().paint_order() {
+                    if layer.backdrop_scale < 1.0
+                        && let Some(surface) = self.layer_surface(layer.root)
+                    {
+                        let target = self.layer_local_extent(layer.root).unwrap_or(surface);
+                        if !backdrop_targets.contains(&target) {
+                            backdrop_targets.push(target);
+                        }
+                    }
+                }
+                for target in backdrop_targets {
+                    self.invalidate(
+                        target,
+                        crate::DirtyFlags::PAINT,
+                        crate::observe::InvalidationCause::Interaction,
+                    );
+                }
             }
         };
         pub(crate) fn animate_property(&mut self, id: NodeId, prop: MotionProperty, value: &UiValue) -> bool =

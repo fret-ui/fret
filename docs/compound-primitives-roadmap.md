@@ -25,7 +25,8 @@ See also: [Plan Index](./plans/README.md) |
 [Plan 73 (Spike)](./plans/73-compound-primitives-vertical-spike-select-and-combobox.md) |
 [Plan 74 (Wave A)](./plans/74-compound-primitives-wave-a-modal-and-edge-overlays.md) |
 [Plan 75 (Wave B)](./plans/75-compound-primitives-wave-b-popovers-and-tooltips.md) |
-[Plan 76 (Carousel Embla)](./plans/76-carousel-embla-deepening-and-compound-primitives.md)
+[Plan 76 (Carousel Embla)](./plans/76-carousel-embla-deepening-and-compound-primitives.md) |
+[Plan 77 (Drawer Vaul)](./plans/77-drawer-vaul-deepening.md)
 
 ---
 
@@ -37,7 +38,7 @@ See also: [Plan Index](./plans/README.md) |
 | **Plan 74** | **Wave A** | `@fret_ui/app` `Dialog*` (8) / `AlertDialog*` (10) / `Sheet*` (8) / `Drawer*` (9) | Radix Dialog / Vaul / `shadcn/ui` v4 | **[x] Completed** | 35 primitives, `overlay_title`/`overlay_description` & `Display::Contents` trigger/close seams, 19/19 Codex audit fixes, RTX 4090 + `shadcn/ui` v4 diff |
 | **Plan 75** | **Wave B** | `@fret_ui/app` `Popover*` (10) / `Tooltip*` (4) / `HoverCard*` (7) | Floating UI / Radix / `shadcn/ui` v4 | **[x] Completed** | 21 primitives, scoped `popover_anchor`, `suppress_default_click`, `HoldButton` wrapped trigger, inverted translucent `Kbd` + borderless `TooltipContent`, 15/16 Codex audit fixes + `P2-6` doc contract, RTX 4090 + `shadcn/ui` v4 diff |
 | **Plan 76** | **Flagship Deep** | `fret-base::Carousel` + `@fret_ui/app` `Carousel*` (10) | **Embla Carousel** / `shadcn/ui` v4 | **[x] Completed** | Continuous `carousel_track` `DragSpring` + `rubber_band`, `snap_align`, `drag_free`/`skip_snaps`, seamless dual-looper `loop`, `SlidesInView`, `page_count`/`can_prev`/`can_next`, two-carousel `CarouselThumb` sync, 23/23 Codex audit fixes, RTX 4090 verified |
-| **Plan 77** | **Flagship Deep** | `fret-base::Layers` + `fret-core` backdrop + `Drawer*`/`Sheet*` | **Vaul** / Base UI Drawer | **[ ] Planned (Blueprint Ready)** | Controlled `inout active_snap_point` + half-height `drawer_viewport` clip sync, non-modal `modal: false`, `handle_only`, `Layer` `should_scale_background`, drag-linked nested drawer retreat |
+| **Plan 77** | **Flagship Deep** | `fret-base::Layers` + `fret-core` backdrop + `Drawer*`/`Sheet*` | **Vaul** / Base UI Drawer | **[x] Completed** | Controlled `inout active_snap_point` + half-height `drawer_viewport` clip sync (all 4 edges + RTL), non-modal `modal: false`, `handle_only`, `Layer` `should_scale_background` + `PortalModal::Local` clipping, 0 B continuous drag & 5-deep nested drawer retreat, Apple Sheet curve, 20/20 Codex audit + visual fixes, RTX 4090 6-frame filmstrip verified |
 | **Plan 78** | **Wave C** | `@fret_ui/app` `Menu*` / `DropdownMenu*` / `ContextMenu*` | Radix Menu / `shadcn/ui` v4 | **[ ] Planned** | Completes all overlay/popup families (Waves A+B+C), preserving safe-corridor hover triangle, arrow placement, and `Display::Contents` triggers |
 | **Plan 79** | **Infra Track 1** | Dynamic Variable-Height Virtualization (`@virtual`, `fret-a11y`) | **TanStack Virtual** | **[ ] Planned** | Estimate -> post-mount measurement backfill -> upward scroll anchor compensation (0px jump) + `VirtualViewport` A11y offset sync |
 | **Plan 80** | **Infra Track 2** | `popLayout` Exit Reflow, Interruptible Velocity & Tactile Motion Tokens | **Motion** / **Sonner** / **Base UI** / **Flutter physics** | **[ ] Planned** | Flow-detaching `IS_EXITING_SNAPSHOT` same-frame sibling `@flip` reflow, lossless mid-gesture velocity handoff (`DragSpring::from_motion`), semantic motion curve/spring tokens (`snappy`/`smooth`/`bouncy`, Apple Sheet `cubic_bezier(0.32, 0.72, 0, 1)`), side-aware popup micro-slide, spring-backed `Switch`/`Accordion`/`Collapsible`, and 6-frame RTX 4090 filmstrip + $C^1$ kinematics gates |
@@ -65,7 +66,7 @@ their deep interaction parity explicitly:
 - [x] **`Calendar` / `DatePicker`** *(React DayPicker / React Aria)* — 2-month range band, quick presets sidebar, civil date engine `fret-datetime` (`Plan 67`).
 - [x] **`ResizablePanelGroup`** *(react-resizable-panels)* — N-pane `SplitPane`, keyboard resize, collapsible min-size snap (`Plan 67`).
 - [x] **`Carousel` Deepening** *(Embla Carousel parity — `Plan 76`)* — continuous `carousel_track`, `DragSpring` + `rubber_band`, `drag_free`/`skip_snaps`, `snap_align`, seamless dual-looper `loop`, `SlidesInView`, two-carousel `CarouselThumb` sync.
-- [ ] **`Drawer` Deepening** *(Vaul full parity — `Plan 77`)* — controlled `inout active_snap_point` + half-height `drawer_viewport` clip sync, non-modal `modal: false`, `handle_only`, `Layer` `should_scale_background`, and drag-linked nested drawer retreat.
+- [x] **`Drawer` Deepening** *(Vaul full parity — `Plan 77`)* — controlled `inout active_snap_point` + half-height `drawer_viewport` clip sync, non-modal `modal: false`, `handle_only`, `Layer` `should_scale_background`, and drag-linked nested drawer retreat.
 
 ---
 

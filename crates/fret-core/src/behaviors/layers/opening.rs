@@ -1447,6 +1447,14 @@ impl UiTree {
                 DirtyFlags::PAINT | DirtyFlags::HIT | DirtyFlags::A11Y,
                 InvalidationCause::Interaction,
             );
+            if old.backdrop_scale != layer.backdrop_scale
+                || old.backdrop_offset != layer.backdrop_offset
+                || old.backdrop_radius != layer.backdrop_radius
+                || old.backdrop_fill != layer.backdrop_fill
+            {
+                let target = self.layer_local_extent(root).unwrap_or(surface);
+                self.invalidate(target, DirtyFlags::PAINT, InvalidationCause::Interaction);
+            }
             if old.occlude != layer.occlude || old.block_shortcuts != layer.block_shortcuts {
                 self.invalidate_pointer_geometry();
             }

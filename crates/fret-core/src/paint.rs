@@ -9,7 +9,7 @@ use fret_render::{
     QuadPaint, Rect, SnapMode, TexturePaint,
 };
 use rustc_hash::FxHashMap;
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use crate::behaviors::{Layer, LayerKind};
 use crate::semantics::SemanticsFlags;
@@ -90,6 +90,9 @@ pub struct PaintCache {
     stack: Vec<Visit>,
     scopes: Vec<PaintScope>,
     focus_clips: Vec<FocusClip>,
+    scrims: Vec<ModalScrim>,
+    backdrops: Vec<BackdropEffect>,
+    scrim_regions: Vec<ScrimRegion>,
     footprints: Footprints,
     damage: Option<Box<PaintDamage>>,
     scroll: Option<Box<ScrollPaint>>,
@@ -782,6 +785,9 @@ fn extract_impl<const PUBLIC: bool>(
         stack,
         scopes,
         focus_clips,
+        scrims,
+        backdrops,
+        scrim_regions,
         footprints,
         damage,
         last_stats,
@@ -859,7 +865,8 @@ fn extract_impl<const PUBLIC: bool>(
         && styles.paint_borders.is_empty()
         && styles.decorations.is_empty()
         && styles.backdrop_blurs.is_empty());
-    let scrims = modal_scrims(tree, root);
+    modal_scrims(tree, root, scrims);
+    backdrop_effects(tree, root, scrims, backdrops);
     let hooks_active =
         hooks.overlay.is_some() || hooks.text_spans.is_some() || !previews.active.is_empty();
     let subtree_block = if hooks_active {
@@ -1066,7 +1073,7 @@ fn extract_impl<const PUBLIC: bool>(
         }
         if preview.is_none()
             && let Some(index) = scrims.iter().position(|scrim| scrim.layer.root == id)
-            && paint_modal_scrim(tree, &scrims[index..], out)
+            && paint_modal_scrim(tree, &scrims[index..], scrim_regions, out)
             && let Some(damage) = damage.as_mut()
         {
             damage.mark(PaintKey::Scrim(id), out);
@@ -1122,6 +1129,150 @@ fn extract_impl<const PUBLIC: bool>(
             ctx.clip = Some(ctx.clip.map_or(viewport, |clip| {
                 clip.intersection(viewport).unwrap_or_default()
             }));
+        }
+        let mut backdrop_applied_local_transform = false;
+        if preview.is_none()
+            && !backdrops.is_empty()
+            && let Some(&effect) = backdrops.iter().find(|effect| {
+                effect
+                    .extent
+                    .map_or(index == 1 && id == root, |extent| extent == id)
+            })
+        {
+            if effect.extent.is_some() {
+                if let Some(panel_bounds) = node.rect(tree, ctx.layout_origin) {
+                    let panel_transforms = has_transforms
+                        && !(preview_includes_root && preview.is_some_and(|(root, _)| root == id));
+                    let panel_sample = project_paint_box(
+                        tree,
+                        id,
+                        panel_bounds,
+                        ctx.space,
+                        grid,
+                        panel_transforms,
+                    );
+                    let panel_draw_bounds = panel_sample.draw_bounds();
+                    let panel_corners = styles.resolved_corners(id, tree.layout.direction(id));
+                    let outer_clip = isolation::has_area(panel_draw_bounds)
+                        .then(|| ClipBox::new(panel_draw_bounds, panel_corners));
+                    let parent_ctx = ctx;
+                    if let Some(local) = panel_sample.local {
+                        let snap = if ctx.subpixel || panel_sample.space.preserve_pixel_edges {
+                            SnapMode::Preserve
+                        } else {
+                            SnapMode::Pixel
+                        };
+                        out.push_transform_with_snap(local.matrix(), snap);
+                    }
+                    if let Some(clip) = outer_clip {
+                        out.push(PushClip(ClipShape::Box(clip)));
+                    }
+                    scopes.push(PaintScope {
+                        end,
+                        pops: [
+                            false,
+                            outer_clip.is_some(),
+                            false,
+                            false,
+                            false,
+                            panel_sample.local.is_some(),
+                        ],
+                        parent: parent_ctx,
+                        overlay: None,
+                    });
+                    if track_focus_clips && let Some(clip) = outer_clip {
+                        focus_clips.push(FocusClip {
+                            contour: clip.resolve(None),
+                            inverse: panel_sample.space.world.homography().inverse(),
+                        });
+                        ctx.focus_clip_count = focus_clips.len();
+                    }
+                    if let Some(clip) = outer_clip
+                        && let Some(surface_rect) =
+                            panel_sample.space.world.contour_bounds(clip.resolve(None))
+                    {
+                        ctx.clip = Some(ctx.clip.map_or(surface_rect, |existing| {
+                            existing.intersection(surface_rect).unwrap_or_default()
+                        }));
+                    }
+                    if effect.fill.a > 0.0 && isolation::has_area(panel_draw_bounds) {
+                        out.push(DrawCmd::SdfQuad {
+                            bounds: panel_draw_bounds,
+                            fill: effect.fill,
+                            border_width: BorderWidths::default(),
+                            paint: None,
+                            opacity: ctx.opacity,
+                        });
+                        if let Some(damage) = damage.as_mut() {
+                            damage.mark(PaintKey::Backdrop(effect.owner), out);
+                        }
+                    }
+                    let affine = backdrop_affine(panel_draw_bounds, effect.scale, effect.offset);
+                    out.push_transform_with_snap(affine.matrix(), SnapMode::Preserve);
+                    let clip_box = (effect.radius > 0.0 && isolation::has_area(panel_draw_bounds))
+                        .then(|| ClipBox::new(panel_draw_bounds, Corners::all(effect.radius)));
+                    if let Some(clip) = clip_box {
+                        out.push(PushClip(ClipShape::Box(clip)));
+                    }
+                    scopes.push(PaintScope {
+                        end,
+                        pops: [false, clip_box.is_some(), false, false, false, true],
+                        parent: parent_ctx,
+                        overlay: None,
+                    });
+                    ctx.space = panel_sample.space.compose(TransformSpace::Affine(affine));
+                    ctx.subpixel = true;
+                    backdrop_applied_local_transform = true;
+                    if track_focus_clips && let Some(clip) = clip_box {
+                        focus_clips.push(FocusClip {
+                            contour: clip.resolve(None),
+                            inverse: ctx.space.world.homography().inverse(),
+                        });
+                        ctx.focus_clip_count = focus_clips.len();
+                    }
+                }
+            } else {
+                let effect_bounds = effect.bounds;
+                if effect.fill.a > 0.0 && isolation::has_area(effect_bounds) {
+                    out.push(DrawCmd::SdfQuad {
+                        bounds: effect_bounds,
+                        fill: effect.fill,
+                        border_width: BorderWidths::default(),
+                        paint: None,
+                        opacity: ctx.opacity,
+                    });
+                    if let Some(damage) = damage.as_mut() {
+                        damage.mark(PaintKey::Backdrop(effect.owner), out);
+                    }
+                }
+                let affine = backdrop_affine(effect_bounds, effect.scale, effect.offset);
+                out.push_transform_with_snap(affine.matrix(), SnapMode::Preserve);
+                let clip_box = (effect.radius > 0.0 && isolation::has_area(effect_bounds))
+                    .then(|| ClipBox::new(effect_bounds, Corners::all(effect.radius)));
+                if let Some(clip) = clip_box {
+                    out.push(PushClip(ClipShape::Box(clip)));
+                }
+                scopes.push(PaintScope {
+                    end,
+                    pops: [false, clip_box.is_some(), false, false, false, true],
+                    parent: ctx,
+                    overlay: None,
+                });
+                ctx.space = ctx.space.compose(TransformSpace::Affine(affine));
+                ctx.subpixel = true;
+                if isolation::has_area(effect_bounds) {
+                    ctx.clip = Some(ctx.clip.map_or(effect_bounds, |existing| {
+                        existing.intersection(effect_bounds).unwrap_or_default()
+                    }));
+                }
+                if track_focus_clips && let Some(clip) = clip_box {
+                    focus_clips.push(FocusClip {
+                        contour: clip.resolve(None),
+                        inverse: ctx.space.world.homography().inverse(),
+                    });
+                    ctx.focus_clip_count = focus_clips.len();
+                }
+            }
         }
         let flags = styles.flags[id];
         let blend_mode = tree.layer_blend_mode(id);
@@ -1230,6 +1381,7 @@ fn extract_impl<const PUBLIC: bool>(
             continue;
         }
         let transforms = has_transforms
+            && !backdrop_applied_local_transform
             && !(preview_includes_root && preview.is_some_and(|(root, _)| root == id));
         let mut sample = project_paint_box(tree, id, bounds, ctx.space, grid, transforms);
         let local = sample.local;
@@ -1266,17 +1418,20 @@ fn extract_impl<const PUBLIC: bool>(
             Some([1.0, 0.0, 0.0, 1.0, x, y]) => Some([x, y]),
             _ => None,
         };
+        let axis_transform = AxisTransform::from_space(world);
         let spatial_effect = effect.filter(|effect| effect.is_spatial());
-        let mut active_clip = translation.and(ctx.clip);
+        let mut active_clip = axis_transform.and(ctx.clip);
         if let (Some(clip), Some(effect)) = (active_clip, spatial_effect) {
             // Source ink outside the ancestor clip can contribute to the filtered layer inside it.
-            active_clip = Some(clip.outset(BorderWidths::default(), effect.outer_outset()));
+            let outset =
+                effect.outer_outset() * axis_transform.map_or(1.0, |xform| xform.sx.max(xform.sy));
+            active_clip = Some(clip.outset(BorderWidths::default(), outset));
         }
         let mut descendant_clip = active_clip;
         let child_contour = child_clip
-            .filter(|_| translation.is_some() || track_focus_clips)
+            .filter(|_| axis_transform.is_some() || track_focus_clips)
             .map(|shape| shape.resolve(sample.snap));
-        if let Some(contour) = child_contour.filter(|_| translation.is_some()) {
+        if let Some(contour) = child_contour.filter(|_| axis_transform.is_some()) {
             descendant_clip = world.contour_bounds(contour).and_then(|scissor| {
                 active_clip.map_or(Some(scissor), |clip| clip.intersection(scissor))
             });
@@ -1290,11 +1445,13 @@ fn extract_impl<const PUBLIC: bool>(
             .then(|| tree.visual_scroll_offset(id))
             .filter(|v| *v != [0.0; 2])
             .map(|v| TransformSpace::Affine(Affine2d::translation(v.map(|v| -v))));
-        let offset = translation.unwrap_or_default();
         let mut child_space = scroll.map_or(sample.space, |scroll| sample.space.compose(scroll));
         let paints_overlay =
             overlay_bounds(hooks.overlay.as_deref(), id, draw_bounds).is_some_and(|rect| {
-                active_clip.is_none_or(|clip| clip.intersection(rect.translated(offset)).is_some())
+                active_clip.is_none_or(|clip| {
+                    axis_transform
+                        .is_none_or(|xform| clip.intersection(xform.map_rect(rect)).is_some())
+                })
             });
         if let Some(state) = scroll_paint.as_deref_mut()
             && branch
@@ -1432,23 +1589,44 @@ fn extract_impl<const PUBLIC: bool>(
             out.push_clip_polygon(polygon);
         }
         let drawable = draw_bounds.width > 0.0 && draw_bounds.height > 0.0;
+        let local_clip = active_clip.zip(axis_transform).map(|(clip, xform)| {
+            if translation.is_some() {
+                clip
+            } else {
+                xform.unmap_rect_conservative(clip)
+            }
+        });
         let visible = drawable
-            && active_clip.is_none_or(|clip| {
-                let visible = |rect: Rect| {
-                    let surface = rect.translated(offset);
-                    clip.intersection(surface).is_some()
-                        || clip
-                            .intersection(
-                                surface.outset(style.border.sanitized(), quad_outset(&style)),
-                            )
-                            .is_some()
-                };
-                visible(draw_bounds)
-                    || !subpixel
-                        && sample
-                            .snap
-                            .is_some_and(|snap| visible(snap.rect(draw_bounds)))
-            });
+            && match (local_clip, translation) {
+                (Some(clip), Some(offset)) => {
+                    let visible = |rect: Rect| {
+                        let surface = rect.translated(offset);
+                        clip.intersection(surface).is_some()
+                            || clip
+                                .intersection(
+                                    surface.outset(style.border.sanitized(), quad_outset(&style)),
+                                )
+                                .is_some()
+                    };
+                    visible(draw_bounds)
+                        || !subpixel
+                            && sample
+                                .snap
+                                .is_some_and(|snap| visible(snap.rect(draw_bounds)))
+                }
+                (Some(local_clip), None) => {
+                    let visible = |rect: Rect| {
+                        local_clip.intersection(rect).is_some()
+                            || local_clip
+                                .intersection(
+                                    rect.outset(style.border.sanitized(), quad_outset(&style)),
+                                )
+                                .is_some()
+                    };
+                    visible(draw_bounds)
+                }
+                (None, _) => true,
+            };
         let hidden_text = text_allowed && !visible && drawable && tree.text_content(id).is_some();
         if hidden_text && let Some(capture) = &mut capture {
             capture.disable();
@@ -1471,15 +1649,23 @@ fn extract_impl<const PUBLIC: bool>(
         if visible
             || visible_stroke
             || hidden_text
-                && active_clip.is_none_or(|clip| {
-                    text_cache.may_paint(
+                && match (local_clip, translation) {
+                    (Some(clip), Some(offset)) => text_cache.may_paint(
                         tree,
                         (id, bounds),
                         offset,
                         clip,
                         (scale_factor, root_font_size, sample.snap),
-                    )
-                })
+                    ),
+                    (Some(local_clip), None) => text_cache.may_paint(
+                        tree,
+                        (id, bounds),
+                        [0.0, 0.0],
+                        local_clip,
+                        (scale_factor, root_font_size, None),
+                    ),
+                    (None, _) => true,
+                }
         {
             let text = (&mut *text_cache, scale_factor, root_font_size);
             paint_node(
@@ -1567,6 +1753,48 @@ fn overlay_bounds(overlay: Option<&dyn PaintOverlay>, node: NodeId, bounds: Rect
 }
 
 #[derive(Clone, Copy)]
+struct AxisTransform {
+    sx: f32,
+    sy: f32,
+    tx: f32,
+    ty: f32,
+}
+
+impl AxisTransform {
+    fn from_space(space: TransformSpace) -> Option<Self> {
+        let [sx, b, c, sy, tx, ty] = space.affine()?.to_cols_array();
+        (b == 0.0
+            && c == 0.0
+            && sx.is_finite()
+            && sy.is_finite()
+            && sx > 0.0
+            && sy > 0.0
+            && tx.is_finite()
+            && ty.is_finite())
+        .then_some(Self { sx, sy, tx, ty })
+    }
+
+    fn map_rect(self, rect: Rect) -> Rect {
+        Rect::new(
+            rect.x * self.sx + self.tx,
+            rect.y * self.sy + self.ty,
+            rect.width * self.sx,
+            rect.height * self.sy,
+        )
+    }
+
+    fn unmap_rect_conservative(self, clip: Rect) -> Rect {
+        let eps = 1e-3 / self.sx.min(self.sy).min(1.0);
+        Rect::new(
+            (clip.x - self.tx) / self.sx - eps,
+            (clip.y - self.ty) / self.sy - eps,
+            clip.width / self.sx + 2.0 * eps,
+            clip.height / self.sy + 2.0 * eps,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct ModalScrim {
     layer: Layer,
     extent: Option<NodeId>,
@@ -1575,13 +1803,119 @@ struct ModalScrim {
     presence: f32,
 }
 
-fn modal_scrims(tree: &UiTree, surface: NodeId) -> SmallVec<[ModalScrim; 4]> {
-    let mut scrims = SmallVec::new();
+#[derive(Debug, Clone, Copy)]
+struct BackdropEffect {
+    owner: NodeId,
+    extent: Option<NodeId>,
+    bounds: Rect,
+    scale: f32,
+    offset: [f32; 2],
+    radius: f32,
+    fill: Color,
+}
+
+fn backdrop_effects(
+    tree: &UiTree,
+    surface: NodeId,
+    scrims: &[ModalScrim],
+    effects: &mut Vec<BackdropEffect>,
+) {
+    effects.clear();
+    if scrims.is_empty() || tree.reduced_motion() || tree.theme_high_contrast(surface) {
+        return;
+    }
+    for &scrim in scrims {
+        if tree.theme_high_contrast(scrim.layer.root)
+            || scrim
+                .extent
+                .is_some_and(|extent| tree.theme_high_contrast(extent))
+        {
+            continue;
+        }
+        let raw_scale = scrim.layer.backdrop_scale;
+        if !raw_scale.is_finite() || raw_scale <= 0.0 || raw_scale >= 1.0 {
+            continue;
+        }
+        let presence = scrim.presence;
+        let scale = (1.0 - (1.0 - raw_scale) * presence).clamp(f32::EPSILON, 1.0);
+        if scale >= 1.0 - 1e-5 {
+            continue;
+        }
+        let offset = [
+            if scrim.layer.backdrop_offset[0].is_finite() {
+                scrim.layer.backdrop_offset[0] * presence
+            } else {
+                0.0
+            },
+            if scrim.layer.backdrop_offset[1].is_finite() {
+                scrim.layer.backdrop_offset[1] * presence
+            } else {
+                0.0
+            },
+        ];
+        let radius = if scrim.layer.backdrop_radius.is_finite() {
+            scrim.layer.backdrop_radius.max(0.0) * presence
+        } else {
+            0.0
+        };
+        let fill = Color {
+            a: paint_opacity(scrim.layer.backdrop_fill.a * presence),
+            ..scrim.layer.backdrop_fill
+        };
+        let candidate = BackdropEffect {
+            owner: scrim.layer.root,
+            extent: scrim.extent,
+            bounds: scrim.bounds,
+            scale,
+            offset,
+            radius,
+            fill,
+        };
+        if let Some(existing) = effects
+            .iter_mut()
+            .find(|existing| existing.extent == candidate.extent)
+        {
+            if candidate.scale < existing.scale {
+                *existing = candidate;
+            }
+        } else {
+            effects.push(candidate);
+        }
+    }
+}
+
+fn backdrop_affine(bounds: Rect, scale: f32, offset: [f32; 2]) -> Affine2d {
+    let [ox, oy] = if offset[1] > 0.0 {
+        [bounds.x + bounds.width * 0.5, bounds.y]
+    } else if offset[1] < 0.0 {
+        [bounds.x + bounds.width * 0.5, bounds.y + bounds.height]
+    } else if offset[0] < 0.0 {
+        [bounds.x + bounds.width, bounds.y + bounds.height * 0.5]
+    } else if offset[0] > 0.0 {
+        [bounds.x, bounds.y + bounds.height * 0.5]
+    } else {
+        [
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.5,
+        ]
+    };
+    Affine2d::from_cols(
+        [scale, 0.0],
+        [0.0, scale],
+        [
+            (1.0 - scale) * ox + offset[0],
+            (1.0 - scale) * oy + offset[1],
+        ],
+    )
+}
+
+fn modal_scrims(tree: &UiTree, surface: NodeId, scrims: &mut Vec<ModalScrim>) {
+    scrims.clear();
     if !tree.is_available(surface) {
-        return scrims;
+        return;
     }
     let Some(viewport) = tree.placement_viewport(surface) else {
-        return scrims;
+        return;
     };
     for layer in tree
         .surface_layers(surface)
@@ -1652,10 +1986,9 @@ fn modal_scrims(tree: &UiTree, surface: NodeId) -> SmallVec<[ModalScrim; 4]> {
             });
         }
     }
-    scrims
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct ScrimRegion {
     bounds: Rect,
     remaining: f32,
@@ -1689,18 +2022,24 @@ impl ScrimRegion {
 
 // Keep each contribution at its own z position. Normalize the lower alpha for
 // source-over compositing so the backdrop gets one crossfade in each region.
-fn paint_modal_scrim(tree: &UiTree, stack: &[ModalScrim], out: &mut DrawList) -> bool {
+fn paint_modal_scrim(
+    tree: &UiTree,
+    stack: &[ModalScrim],
+    regions: &mut Vec<ScrimRegion>,
+    out: &mut DrawList,
+) -> bool {
     let [scrim, upper @ ..] = stack else {
         return false;
     };
-    let mut regions: SmallVec<[_; 4]> = smallvec![ScrimRegion {
+    regions.clear();
+    regions.push(ScrimRegion {
         bounds: scrim.bounds,
         remaining: 1.0,
         upper_alpha: 0.0,
-    }];
+    });
     for &upper in upper.iter().rev() {
         if upper.extent.is_none() || upper.extent == scrim.extent {
-            for region in &mut regions {
+            for region in regions.iter_mut() {
                 region.cover(upper);
             }
         } else if upper.panel_clip.is_none() {
@@ -1717,7 +2056,7 @@ fn paint_modal_scrim(tree: &UiTree, stack: &[ModalScrim], out: &mut DrawList) ->
         }
     }
     let mut painted = false;
-    for region in regions {
+    for &region in regions.iter() {
         let weight = scrim.presence * region.remaining;
         let fill = Color {
             a: if region.upper_alpha < 1.0 {

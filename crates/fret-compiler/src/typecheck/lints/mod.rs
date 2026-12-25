@@ -1463,7 +1463,7 @@ pub(super) fn check_source_lints(
                             "SplitPane requires a non-wrapping linear root layout (row, col, or flow(wrap: false))",
                         );
                     }
-                    if controller == Controller::Overlay
+                    if matches!(controller, Controller::Overlay | Controller::EdgeOverlay)
                         && let Some(body) = component.body()
                     {
                         for part in ["close", "trigger"] {
