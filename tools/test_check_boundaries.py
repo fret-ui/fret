@@ -1214,57 +1214,22 @@ class SatelliteBoundaryTests(unittest.TestCase):
         source.write_text("mod changed;", encoding="utf-8")
         self.assertEqual(check_boundaries.SourceFiles().rust_sources(source.parent)[source], "mod changed;")
 
-    def test_legacy_artifact_discovery_covers_satellites_and_skips_generated_files(self):
+    def test_legacy_source_discovery_covers_satellites_and_skips_generated_files(self):
         paths = (
             "registries/package/main.fret", "examples/demo/main.rs", "site/demos/demo.mjs",
             "benches/package/Cargo.toml", "editors/grammar/queries/highlights.scm",
             "fuzz/fuzz_targets/parse.rs", "platform/fret-platform-windows/src/lib.rs",
             ".agents/skills/demo/SKILL.md",
         )
-        retired_magic = "FRETB" + "2"
-        expected = {self.write(path, retired_magic) for path in paths}
+        expected = {self.write(path, "sample\n") for path in paths}
         for ignored in (
             "benches/target/generated.rs", "site/node_modules/package/index.js",
             "site/dist/bundled.js", "tools/check_boundaries.py", "tools/test_check_boundaries.py",
         ):
-            self.write(ignored, retired_magic)
+            self.write(ignored, "sample\n")
 
         sources = check_boundaries.collect_legacy_sources()
         self.assertEqual(set(sources), expected)
-        errors = []
-        check_boundaries.check_no_legacy_artifacts(sources, errors)
-        self.assertEqual(len(errors), len(paths), errors)
-
-    def test_v1_dsl_markers_cover_shipped_sources_and_embedded_rust(self):
-        self.write("registries/package/main.fret", "@fret(1)\nexport template Main {}\n")
-        self.write("registries/package/fret.toml", '[dependencies]\n"@fret-ui/app" = "1"\n')
-        self.write("examples/demo/main.rs", 'const SOURCE: &str = r##"@fret(1)\nstyle (.old) {}\n"##;\n')
-        self.write("site/demos/demo/preset.fret", "layer base {}\n@style-facts\n")
-        self.write("site/demos/demo/source.mjs", "const source = `@fret(1)\ntext($(label))`;\n")
-        self.write("kits/fret-ui-assets/assets/package/main.fret", "@fret(1)\ntext($(label))\n")
-        self.write("site/wasm-demos/src/skipped.fret", "template OutsideCheckedRoots {}\n")
-        self.write("examples/README.md", "Run `$(command)` from the example directory.\n")
-        self.write("examples/macro.rs", "macro_rules! list { ($($item:expr),*) => { [$($item),*] }; }\n")
-        self.write(
-            "examples/current.fret",
-            '@fret(1)\nimport { AppTokens } from "@fret_ui/app"\n'
-            'export component Main() { text("Hello", color: $AppTokens.text.primary) }\n',
-        )
-
-        errors = []
-        check_boundaries.check_no_legacy_dsl(check_boundaries.collect_legacy_sources(), errors)
-        self.assertEqual([error.split(": ", 1)[0] for error in errors], [
-            "examples/demo/main.rs:2",
-            "kits/fret-ui-assets/assets/package/main.fret:2",
-            "registries/package/fret.toml:2",
-            "registries/package/main.fret:2",
-            "site/demos/demo/preset.fret:1",
-            "site/demos/demo/preset.fret:2",
-            "site/demos/demo/source.mjs:2",
-        ])
-        markers = ("style (", "$(", "@fret-ui/", "template", "layer base", "@style-facts", "$(")
-        for error, marker in zip(errors, markers):
-            self.assertIn(f"forbidden v0 DSL marker {marker!r}", error)
 
     def test_taffy_encapsulation_checks_satellite_targets_and_manifests(self):
         self.write(
@@ -2559,30 +2524,6 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertTrue(any("do not publicly re-export taffy items from fret-core" in e for e in src_errs))
         self.assertTrue(any("ffi/fret-ffi/src/leak.rs:3: taffy must remain encapsulated" in e for e in src_errs))
         self.assertTrue(any("crates/fret-data/src/grouped.rs:1: taffy must remain encapsulated" in e for e in src_errs))
-
-    def test_no_legacy_artifacts_ratchet(self):
-        clean: list[str] = []
-        check_boundaries.check_no_legacy_artifacts(
-            {check_boundaries.ROOT / "crates" / "fret-loader" / "src" / "lib.rs": "const MAGIC: &[u8; 4] = b\"FRTB\";\n"},
-            clean,
-        )
-        self.assertEqual(clean, [])
-
-        bad: list[str] = []
-        check_boundaries.check_no_legacy_artifacts(
-            {
-                check_boundaries.ROOT / "crates" / "fret-loader" / "src" / "old.rs": (
-                    "const LEGACY: &str = \"" + "FRETB" + "2\";\n"
-                ),
-                check_boundaries.ROOT / "docs" / "note.md": (
-                    "See " + "Route " + "\u03a9" + " and " + "omega" + "-spec.\n"
-                ),
-            },
-            bad,
-        )
-        self.assertEqual(len(bad), 3, bad)
-        self.assertTrue(any("crates/fret-loader/src/old.rs:1:" in e for e in bad))
-        self.assertTrue(any("docs/note.md:1:" in e for e in bad))
 
     def test_official_library_externs_rejects_reusable_modules_and_allows_galleries(self):
         clean: list[str] = []

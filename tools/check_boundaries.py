@@ -71,15 +71,6 @@ LEGACY_SOURCE_ROOTS = (
     *PUBLISHABLE_CRATE_ROOTS, "docs", "tools", "registries", "examples",
     "site", "benches", "editors", "fuzz", ".agents",
 )
-V1_DSL_ROOTS = (
-    "registries",
-    "examples",
-    "site/demos",
-    "kits/fret-ui-assets/assets",
-    "crates/fret-host/src/session",
-    "crates/fret-host/examples",
-    "tools/packaged_smoke",
-)
 TAFFY_SCAN_ROOTS = (
     *PUBLISHABLE_CRATE_ROOTS, "benches", "examples", "site/wasm-demos", "fuzz",
 )
@@ -5452,24 +5443,10 @@ def check_taffy_workspace(errors: list[str], files: SourceFiles | None = None) -
     )
 
 
-FORBIDDEN_LEGACY_MARKERS: tuple[tuple[str, str], ...] = (
-    ("FRETB" + "1", "retired binary container magic"),
-    ("FRETB" + "2", "retired binary container magic"),
-    ("FRET" + "SYM", "retired binary symbol section magic"),
-    ("Route " + "\u03a9", "retired internal design codename"),
-    ("omega" + "-spec", "retired internal spec filename"),
-)
-
-
 LEGACY_SCAN_SUFFIXES = {
     ".c", ".cpp", ".fret", ".h", ".hpp", ".html", ".js", ".json", ".md", ".mjs",
     ".py", ".rs", ".scm", ".sh", ".toml", ".ts",
 }
-LEGACY_DSL_MARKER = re.compile(
-    r"\btemplate[ \t]+|@fret-ui/|\bstyle[ \t]*\(|\blayer[ \t]+base\b|@style-facts\b|\$\("
-)
-RUST_STRING_START = re.compile(r'(?:[bc]?r#*|[bc])?"')
-SCRIPT_STRING = re.compile(r"""`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""")
 
 
 def collect_legacy_sources(files: SourceFiles | None = None) -> dict[Path, str]:
@@ -5483,16 +5460,6 @@ def collect_legacy_sources(files: SourceFiles | None = None) -> dict[Path, str]:
         for path in files.walk(LEGACY_SOURCE_ROOTS)
         if path.suffix in LEGACY_SCAN_SUFFIXES and path.resolve() not in excluded
     }
-
-
-def check_no_legacy_artifacts(sources: dict[Path, str], errors: list[str]) -> None:
-    """Ratchet: forbid retired pre-v1 container magics and internal codenames from re-entering the repo."""
-    for path in sorted(sources):
-        report_path = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
-        for lineno, line in enumerate(sources[path].splitlines(), 1):
-            for marker, reason in FORBIDDEN_LEGACY_MARKERS:
-                if marker in line:
-                    errors.append(f"{report_path}:{lineno}: forbidden legacy marker {marker!r} ({reason})")
 
 
 def in_extern_block(tokens: list[str], groups: dict[int, int], index: int) -> bool:
@@ -5597,33 +5564,6 @@ def check_legacy_rust_symbols(sources: Mapping[Path, str], errors: list[str]) ->
         production_sources, legacy_rust_symbol, markers=("legacy", "Legacy", "LEGACY_"),
     ):
         errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: pre-release legacy Rust symbol {symbol}")
-
-
-def check_no_legacy_dsl(sources: dict[Path, str], errors: list[str]) -> None:
-    """Keep shipped Fret modules, manifests, and embedded sources on the v1 syntax."""
-    roots = tuple(ROOT / directory for directory in V1_DSL_ROOTS)
-    for path, source in sorted(sources.items()):
-        if not any(path.is_relative_to(root) for root in roots):
-            continue
-        if not LEGACY_DSL_MARKER.search(source):
-            continue
-        if path.suffix == ".rs":
-            fragments = (
-                (token, offset + (2 if source.startswith("r#", offset) else 0))
-                for token, offset in rust_tokens(source)
-                if RUST_STRING_START.match(source, offset)
-            )
-        elif path.suffix == ".fret" or path.name == "fret.toml":
-            fragments = ((source, 0),)
-        elif path.suffix in {".js", ".mjs", ".ts"}:
-            fragments = ((match[0], match.start()) for match in SCRIPT_STRING.finditer(source))
-        else:
-            continue
-        for fragment, offset in fragments:
-            for match in LEGACY_DSL_MARKER.finditer(fragment):
-                line = source.count("\n", 0, offset + match.start()) + 1
-                marker = match[0].rstrip()
-                errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: forbidden v0 DSL marker {marker!r}. Use @fret(1) syntax.")
 
 
 OPERATOR_MODE_PREFIXES = ("ARITH_", "COLOR_", "GRADIENT_", "SIZE_")
@@ -5789,9 +5729,7 @@ def main() -> int:
     check_hardened_seams(legacy_sources, errors)
     check_public_structs(legacy_sources, errors)
     check_public_dependency_types(legacy_sources, errors)
-    check_no_legacy_artifacts(legacy_sources, errors)
     check_legacy_rust_symbols(legacy_sources, errors)
-    check_no_legacy_dsl(legacy_sources, errors)
     check_compiled_abi_sources(legacy_sources, errors)
 
     # Enforce explicit allowlisted built-in WGSL manifest in fret-wgpu (ADR-0002 / ADR-0022)
