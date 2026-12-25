@@ -99,3 +99,54 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 ## 5. Studio Gallery Hygiene
 
 - [x] **`Gallery` (`registries/fret-ui-studio/src/gallery.fret`, `GalleryTint`, `GalleryDensityPicker`)** *(Plan 71 RTX 4090 verified)* — Verified Dark, Light, High Contrast, RTL, and compact heights on RTX 4090 with zero stray lines, zero bottom clipping on `Diagnostics`, and pure neutral graphite palette discipline.
+
+---
+
+## 6. Sub-Domain Benchmark Matrix, Shared Infrastructure Reuse & User Customization
+
+Unlike `@fret_ui/app` (where `shadcn/ui` v4 + `Base UI` cover ~85% of surface patterns),
+`@fret_ui/studio` targets high-density direct manipulation, multi-object `Mixed` consensus,
+atomic undo transactions, and narrow `260dp` docks. Studio components therefore combine **one
+shared visual chassis** (Section 0: Zed Graphite + Rerun tabular quietness + Blender 4.x column
+grammar) with **six specialized open-source/industry benchmarks**:
+
+| Studio Component Family | Primary Reference Benchmarks | Reusable Composable Pattern (Plan 85–86 Target) |
+| --- | --- | --- |
+| **Workbench Chrome & Docking** (`WorkbenchTitlebar*`, `DockTabBar*`, `SplitPanel`, `MenuBar*`, `ToolStrip*`, `StatusBar*`) | **Zed** (`crates/ui`, `crates/workspace`), **VS Code**, **Figma** | Seamless single-border tabs, `24/28dp` unified baseline, `popLayout` tab-close reflow (Plan 80), priority overflow collapse, and live two-key chord readouts in `StatusBar` (Plan 83). |
+| **Inspector & Numeric Controls** (`InspectorSection*`, `PropertyRow*`, `ScrubNumber`, `Vec2/3/4Row`, `Asset/EntityReferenceField*`) | **Blender 4.x** (`editors/interface`), **Figma Design Panel**, **Godot 4** | Decompose into `PropertyRowRoot` + `Label` (`split_scope` alignment + override bar) + `Control` slot + `Accessories` slot (keyframe diamond, reset, lock, binding chip) rather than boolean-flag explosion; keep atomic `Begin/Update/Commit/Cancel`, relative multi-select scrub, and `Mixed` state. |
+| **Outliner, Asset Grid & Logs** (`TreeOutliner*`, `OutlinerRow*`, `AssetGrid*`, `LogConsole*`) | **Blender Outliner**, **Rerun**, **VS Code Tree** | Domain-agnostic `trailing` action slots with hover/active progressive disclosure (3D eye/lock, DAW mute/solo, UI export), 3-zone `Sortable` drop indicator + `spring_load_delay` auto-expand (Plan 81), `F2` inline rename, and variable-height `@virtual` log expansion with zero scroll jump (Plan 79). |
+| **Color, Gradient & Curve** (`ColorPickerPopover*`, `ColorField`, `GradientRamp`, `BezierCurve`) | **Adobe Spectrum Color**, **Figma**, **Blender Color Ramp** | OKLCH / Display P3 gamut boundary curves, HDR EV exposure, live APCA/WCAG contrast readouts (Plan 85), and composable `ColorPickerRoot` / `Area` / `HueSlider` / `AlphaSlider` / `ChannelInputs` / `Swatches`. |
+| **Graph & Timeline Editors** (`NodeGraph`, `TimelineEditor`, `DopesheetEditor`, `CurveEditor`) | **Blender Shader/Graph**, **Rive**, **AE** + `jellyflow` / `dopesheet` | Thin adapters over Fret's Rust engines plus composable `.fret` `NodeCard*` / track-header primitives so material, blueprint, and audio editors customize cards without engine forks. |
+| **Profiler & DevTools** (`ProfilerFlameGraph`, `FrameHistoryBarChart`, `DevTools*`) | **Tracy Profiler**, **Chrome DevTools**, **Rerun Viewer** | Frame-budget markers (`16.6ms` / `8.3ms`), tabular timestamps, inertial trackpad zoom/pan (Plan 83), and `selectable: true` diagnostics. |
+
+### Shared UI Infrastructure & Motion Reuse
+
+- **100% shared headless & physics core**: Studio directly inherits every `fret-core` and
+  `fret-base` capability (`@virtual` dynamic heights, `popLayout` FLIP, `Sortable` DnD, two-key
+  chords, trackpad pinch/inertia, `Display::Contents` triggers, `0 B` steady-state,
+  `WakeDemand::Parked`).
+- **Shared `@fret_ui/app` foundation via `app_bridge.fret`**: `@fret_ui/studio` depends on
+  `@fret_ui/app` and bridges its graphite tokens onto `AppTokens`. Studio reuses App's compound
+  overlay/menu/tab/sortable mechanics and `snappy` / `smooth` motion skins (zero overshoot;
+  expressive `bouncy` presets stay restricted to `@fret_ui/game`), while overriding palette,
+  `24/28dp` compact density, `4dp` technical radii, and crisp inset focus cues.
+
+### Four-Layer User Customization Ladder
+
+Users customize `@fret_ui/app`, `@fret_ui/studio`, and `@fret_ui/game` cleanly without forking
+component source code or breaking frozen `@fret(1)` / `ADR-0012` / `ADR-0027` contracts:
+
+1. **Layer 1 — Theme & Token Overrides (`@theme(apply: [...])`)**: Swap palette, sharp `0dp` vs
+   rounded radii, density tiers (`compact` / `studio_standard` / `touch`), typography, and motion
+   duration tokens with zero remounting.
+2. **Layer 2 — Skin Composition & Mod `export part` (`skin: [...]`, `...root`, Mod overrides)**:
+   Replace or layer visual paint, borders, shadows, and motion curves (`@transition` /
+   `@animation` / `.spring(...)` / `.cubic_bezier(...)`) on any exported part while keeping
+   headless behavior intact.
+3. **Layer 3 — Compound Primitives & Named Slots (`*Root` / `*Trigger` / `*Content` / `slot`)**:
+   Compose arbitrary subtrees, custom accessories (e.g., `OutlinerRow` trailing buttons,
+   `PropertyRow` editors, `PopoverRoot` + `Calendar`, `DrawerRoot` + `DrawerHandle`), and reorder
+   or omit chrome without prop explosion.
+4. **Layer 4 — Headless & Custom Graphics Escape Hatch (`wraps headless::*`, `CustomMaterial`,
+   `RenderSlot`)**: Build fully bespoke visuals or WGSL shaders directly on top of Fret's headless
+   controllers, keyboard/focus/A11y contracts, and transaction receipts.
