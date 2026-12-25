@@ -78,16 +78,13 @@ impl BaseRuntime {
         if !input.cleanup_only {
             consumed |= self.route_attached_context(input, seat);
         }
-        let mut ids: SmallVec<[ControlId; 8]> = self
-            .timed
-            .iter()
-            .copied()
-            .filter(|&id| {
-                let control = &self.controls[id];
-                matches!(&control.behavior, Behavior::Layers(layers) if layers.hover_kind())
-                    && input.tree.interaction_root(control.root) == input.surface
-            })
-            .collect();
+        let mut ids = std::mem::take(&mut self.layer_route_scratch);
+        ids.clear();
+        ids.extend(self.timed.iter().copied().filter(|&id| {
+            let control = &self.controls[id];
+            matches!(&control.behavior, Behavior::Layers(layers) if layers.hover_kind())
+                && input.tree.interaction_root(control.root) == input.surface
+        }));
         for layer in input.tree.layers().paint_order_in(input.surface) {
             if let Some(owner) = self.part_owner(layer.root)
                 && matches!(&self.controls[owner.control].behavior, Behavior::Layers(layers)
@@ -100,8 +97,8 @@ impl BaseRuntime {
         for &id in &self.anchored_overlays {
             let control = &self.controls[id];
             if matches!(&control.behavior, Behavior::Layers(layers)
-                if (layers.truncation.is_some() || layers.hover.waiting_for_group)
-                    && layers.hover.interested() && !layers.presented(input.tree)
+                if (layers.hover.interested() || layers.hover.suppressed)
+                    && !layers.presented(input.tree)
                     && self.floating.surface(input.tree, control.root, layers.content) == input.surface)
                 && !ids.contains(&id)
             {
@@ -131,12 +128,13 @@ impl BaseRuntime {
                 }
             }
         }
-        let mut hover_ids: SmallVec<[_; 4]> = SmallVec::new();
+        let mut hover_ids = std::mem::take(&mut self.layer_hover_route_scratch);
+        hover_ids.clear();
         let nearest_tooltip = input
             .target
             .and_then(|target| self.nearest_tooltip(input.tree, target));
         let now = self.timed.now(input.tree);
-        for id in ids {
+        for &id in &ids {
             let control = &mut self.controls[id];
             let trigger = control.part(TRIGGER);
             let content = control.part(CONTENT);
@@ -159,6 +157,7 @@ impl BaseRuntime {
                 let presented = layers.presented(input.tree);
                 let hover = &mut layers.hover;
                 let interested = hover.interested();
+                let was_suppressed = hover.suppressed;
                 hover.sample(input.tree, input.surface);
                 if let InputEvent::PointerMove { id, .. } = *input.event
                     && hover.close_deadline.is_some_and(|deadline| now < deadline)
@@ -209,6 +208,9 @@ impl BaseRuntime {
                         hover.suppressed_focus,
                     );
                 }
+                if !hover.interested() {
+                    hover.suppressed = false;
+                }
                 if !input.cleanup_only
                     && tooltip
                     && (input
@@ -243,14 +245,25 @@ impl BaseRuntime {
                 }
                 if !input.cleanup_only {
                     hover_ids.push((hover.interested(), id));
-                } else if interested != hover.interested() || passive_motion && hover.interested() {
+                } else if interested != hover.interested()
+                    || was_suppressed != hover.suppressed
+                    || passive_motion && hover.interested()
+                {
                     self.project(input.tree, id);
                 }
             }
         }
         hover_ids.sort_unstable();
-        for (_, id) in hover_ids {
+        for &(_, id) in &hover_ids {
             self.drive_hover(input.tree, input.store, id, input.surface);
+        }
+        ids.clear();
+        if self.layer_route_scratch.capacity() < ids.capacity() {
+            self.layer_route_scratch = ids;
+        }
+        hover_ids.clear();
+        if self.layer_hover_route_scratch.capacity() < hover_ids.capacity() {
+            self.layer_hover_route_scratch = hover_ids;
         }
         (consumed, click_through_dismissed)
     }
@@ -430,7 +443,7 @@ impl BaseRuntime {
         self.activate_layers_detailed(tree, store, id, origin)
     }
 
-    pub(in crate::runtime) fn has_wrapped_layer_close(
+    pub(in crate::runtime) fn has_wrapped_layer_action(
         &self,
         tree: &UiTree,
         target: NodeId,
@@ -438,21 +451,46 @@ impl BaseRuntime {
         let mut cursor = tree.parent(target);
         while let Some(node) = cursor {
             if let Some(owner) = self.part_owner(node)
-                && owner.part == CLOSE
-                && Layers::is_display_contents(tree, node)
                 && let Behavior::Layers(layers) = &self.controls[owner.control].behavior
-                && layers.presented(tree)
-                && !layers.delegate_close
-                && layers
-                    .content
-                    .is_some_and(|content| within(tree, target, content))
             {
                 let layer = &self.controls[owner.control];
-                let content_delegates = !layer.value_state.secret
+                if owner.part == CLOSE
+                    && Layers::is_display_contents(tree, node)
+                    && layers.presented(tree)
+                    && !layers.delegate_close
                     && layers
                         .content
-                        .is_some_and(|c| layers.has_exit_event(tree, c, &EventKind::Dismiss));
-                return (layer.writable() && !layers.delegate_dismiss) || content_delegates;
+                        .is_some_and(|content| within(tree, target, content))
+                    && !tree
+                        .semantic_flags(layer.root)
+                        .intersects(Flags::HIDDEN | Flags::DISABLED)
+                {
+                    let content_delegates = !layer.value_state.secret
+                        && layers
+                            .content
+                            .is_some_and(|c| layers.has_exit_event(tree, c, &EventKind::Dismiss));
+                    return (layer.writable() && !layers.delegate_dismiss) || content_delegates;
+                }
+                if owner.part == TRIGGER
+                    && !layers.hover_kind()
+                    && layers
+                        .wrapped_trigger
+                        .is_some_and(|wrapped| wrapped.node == target && wrapped.is_live_in(tree))
+                    && !tree
+                        .semantic_flags(layer.root)
+                        .intersects(Flags::HIDDEN | Flags::DISABLED)
+                {
+                    if layers.requested_open {
+                        let content_delegates = !layer.value_state.secret
+                            && layers.content.is_some_and(|c| {
+                                layers.has_exit_event(tree, c, &EventKind::Dismiss)
+                            });
+                        return layers.presented(tree)
+                            && ((layer.writable() && !layers.delegate_dismiss)
+                                || content_delegates);
+                    }
+                    return !layers.delegate_open && layer.writable();
+                }
             }
             if tree.layers().is_layer_root(node) {
                 break;
@@ -460,38 +498,6 @@ impl BaseRuntime {
             cursor = tree.parent(node);
         }
         false
-    }
-
-    pub(in crate::runtime) fn activate_wrapped_layer_close(
-        &mut self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        origin: EditOrigin,
-    ) -> (bool, Option<EditKey>) {
-        let mut cursor = tree.parent(origin.target);
-        let mut hit = None;
-        while let Some(node) = cursor {
-            if let Some(owner) = self.part_owner(node)
-                && owner.part == CLOSE
-                && Layers::is_display_contents(tree, node)
-                && let Behavior::Layers(layers) = &self.controls[owner.control].behavior
-                && layers.presented(tree)
-                && layers
-                    .content
-                    .is_some_and(|content| within(tree, origin.target, content))
-            {
-                hit = Some(owner.control);
-                break;
-            }
-            if tree.layers().is_layer_root(node) {
-                break;
-            }
-            cursor = tree.parent(node);
-        }
-        let Some(id) = hit else {
-            return (false, None);
-        };
-        self.activate_layers_detailed(tree, store, id, origin)
     }
 
     fn route_attached_context(&mut self, input: &mut RoutedInput<'_>, seat: SeatId) -> bool {

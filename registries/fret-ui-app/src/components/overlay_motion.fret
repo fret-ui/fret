@@ -3,6 +3,8 @@ import { motion_instant, AppTokens } from "../themes/light.fret"
 
 export enum OverlayElevation { Popup, Modal }
 
+export(package) context inverted_surface: Bool = false
+
 // Layer controls use scrim_blur, while CommandPalette calls it backdrop_blur.
 export(package) struct ModalScrim {
     color: Color

@@ -2162,7 +2162,7 @@ impl BaseRuntime {
                     .is_none_or(|hold| hold.can_resume(tree, surface, seat, target)) =>
             {
                 let action = press_target(control, target);
-                if action.is_none() && !self.has_wrapped_layer_close(tree, target) {
+                if action.is_none() && !self.has_wrapped_layer_action(tree, target) {
                     return;
                 }
                 let Some(pressed) = tree.occupant_id(collect.target()) else {
@@ -2408,7 +2408,7 @@ impl BaseRuntime {
             return false;
         }
         let action = press_target(control, target);
-        if action.is_none() && !self.has_wrapped_layer_close(tree, target) {
+        if action.is_none() && !self.has_wrapped_layer_action(tree, target) {
             return false;
         }
         let hold = Hold {
@@ -2460,7 +2460,7 @@ impl BaseRuntime {
             return (true, None);
         }
         let action = press_target(control, target);
-        if action.is_none() && !self.has_wrapped_layer_close(tree, target) {
+        if action.is_none() && !self.has_wrapped_layer_action(tree, target) {
             return (true, None);
         }
         if !tree.window_has_focus(surface)
@@ -2484,7 +2484,7 @@ impl BaseRuntime {
                 let emitted = emit_press(tree, control, id, target, surface, seat, source);
                 self.end_hold(tree, id);
                 self.project(tree, id);
-                let (_, closed) = self.activate_wrapped_layer_close(
+                let (_, activated) = self.activate_wrapped_layer_part_detailed(
                     tree,
                     store,
                     EditOrigin {
@@ -2494,7 +2494,7 @@ impl BaseRuntime {
                         source,
                     },
                 );
-                return (true, closed.or(emitted));
+                return (true, activated.or(emitted));
             } else {
                 self.end_hold(tree, id);
             }
@@ -2633,7 +2633,7 @@ impl BaseRuntime {
                     hold.seat(),
                     hold.source,
                 );
-                let _ = self.activate_wrapped_layer_close(
+                let _ = self.activate_wrapped_layer_part_detailed(
                     tree,
                     store,
                     EditOrigin {
@@ -2703,7 +2703,7 @@ impl BaseRuntime {
                     hold.seat(),
                     hold.source,
                 );
-                let _ = self.activate_wrapped_layer_close(
+                let _ = self.activate_wrapped_layer_part_detailed(
                     tree,
                     store,
                     EditOrigin {

@@ -9,7 +9,10 @@ use crate::{
     runtime::timers::TimedControls,
 };
 
-use super::*;
+use super::{
+    projection::{SubtreeVisit, find_in_subtree},
+    *,
+};
 
 pub(super) const PATIENT_CLICK: Duration = Duration::from_millis(500);
 
@@ -50,6 +53,10 @@ impl Hover {
         }
     }
 
+    pub(super) fn has_dwell(&self) -> bool {
+        self.dwell().is_some()
+    }
+
     fn dwell(&self) -> Option<Duration> {
         self.pointers
             .iter()
@@ -70,6 +77,7 @@ impl Hover {
         self.pointers = HoverTracker::default();
         self.focus = None;
         self.suppressed_focus = None;
+        self.suppressed = false;
         self.clear_close_timing();
         if self.automatic && !self.unavailable_close {
             self.unavailable_close = true;
@@ -308,8 +316,10 @@ impl Layers {
                 .is_some_and(|content| !tree.layers().active_descendant_lock(content))
             && (self.hover.unavailable_close
                 || self.presented(tree)
-                || self.truncation_allows_presentation(tree, self.trigger.map(|id| id.node))
-                    == Some(false))
+                || self.truncation_allows_presentation(
+                    tree,
+                    self.trigger.or(self.anchor).map(|id| id.node),
+                ) == Some(false))
     }
 
     pub(super) fn reconcile_hover_close_deadline(
@@ -333,6 +343,57 @@ impl Layers {
         }
     }
 
+    fn truncation_overflows(
+        &self,
+        tree: &UiTree,
+        trigger: NodeId,
+        mut text: Option<&mut TextLayoutCache>,
+    ) -> Option<bool> {
+        if !Self::is_display_contents(tree, trigger) {
+            return trigger_overflows(tree, trigger, text);
+        }
+        let mut needs_text = false;
+        let wrapped = self
+            .find_wrapped_trigger(tree, Some(trigger))
+            .filter(|wrapped| Self::is_laid_out_node(tree, wrapped.node));
+        if let Some(wrapped) = wrapped {
+            match trigger_overflows(tree, wrapped.node, text.as_deref_mut()) {
+                Some(true) => return Some(true),
+                None => needs_text = true,
+                Some(false) => {}
+            }
+        }
+        let found = find_in_subtree(tree, trigger, |node| {
+            if tree.layers().is_layer_root(node)
+                || !tree.is_available(node)
+                || !tree.eligibility(node).is_painted()
+            {
+                return SubtreeVisit::SkipChildren;
+            }
+            if wrapped.is_some_and(|w| w.node == node) {
+                return SubtreeVisit::SkipChildren;
+            }
+            if node_oversize(tree, node) {
+                return SubtreeVisit::Found(true);
+            }
+            if tree.text_content(node).is_some() {
+                match text_node_overflows(tree, node, text.as_deref_mut()) {
+                    Some(true) => return SubtreeVisit::Found(true),
+                    None => needs_text = true,
+                    Some(false) => {}
+                }
+            }
+            SubtreeVisit::Descend
+        });
+        if found == Some(true) {
+            Some(true)
+        } else if needs_text {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
     pub(super) fn truncation_allows_presentation(
         &self,
         tree: &UiTree,
@@ -350,7 +411,7 @@ impl Layers {
                 sample.trigger == trigger && sample.revision == tree.settled_layout_revision()
             })
             .map_or_else(
-                || trigger_overflows(tree, trigger.node, None),
+                || self.truncation_overflows(tree, trigger.node, None),
                 |sample| sample.overflows,
             )
     }
@@ -408,8 +469,9 @@ impl BaseRuntime {
         surface: Option<NodeId>,
         refresh_geometry: bool,
     ) {
-        let mut candidates: SmallVec<[ControlId; 8]> =
-            self.anchored_overlays.iter().copied().collect();
+        let mut candidates = std::mem::take(&mut self.hover_sync_scratch);
+        candidates.clear();
+        candidates.extend(self.anchored_overlays.iter().copied());
         for (_, focused) in tree.focused_seats() {
             for ancestor in std::iter::successors(Some(focused), |&node| tree.parent(node)) {
                 let owners = self
@@ -429,10 +491,7 @@ impl BaseRuntime {
                 }
             }
         }
-        if candidates.is_empty() {
-            return;
-        }
-        for id in candidates {
+        for &id in &candidates {
             let group_ready = self.controls.get(id).is_some_and(|control| {
                 matches!(&control.behavior, Behavior::Layers(layers)
                     if layers.hover.waiting_for_group
@@ -470,12 +529,13 @@ impl BaseRuntime {
             }
             if !(focus_changed
                 || layers.hover.interested()
+                || layers.hover.suppressed
                 || layers.hover.suppressed_focus.is_some()
                 || refresh_geometry && layers.requested_open)
             {
                 continue;
             }
-            let changed = if let Some((trigger, content)) = parts.filter(|_| refresh_geometry) {
+            let mut changed = if let Some((trigger, content)) = parts.filter(|_| refresh_geometry) {
                 layers
                     .hover
                     .reconcile_interest(tree, owner, trigger, content, !layers.interactive)
@@ -483,6 +543,10 @@ impl BaseRuntime {
                 // A seat can retire while hover is parked and the hit tests are current.
                 layers.hover.prune_stale_interest(tree, owner)
             };
+            if !layers.hover.interested() && layers.hover.suppressed {
+                layers.hover.suppressed = false;
+                changed = true;
+            }
             let now = self.timed.now(tree);
             if !layers.close_delay.is_zero() {
                 layers.reconcile_hover_close_deadline(tree, now, draft_busy);
@@ -496,6 +560,10 @@ impl BaseRuntime {
             } else if focus_changed || changed || refresh_geometry && layers.requested_open {
                 layers.schedule_hover(&mut self.timed, tree, id, control.root, now, draft_busy);
             }
+        }
+        candidates.clear();
+        if self.hover_sync_scratch.capacity() < candidates.capacity() {
+            self.hover_sync_scratch = candidates;
         }
     }
 
@@ -535,10 +603,13 @@ impl BaseRuntime {
             let Behavior::Layers(layers) = &mut control.behavior else {
                 continue;
             };
+            if layers.truncation.is_none() {
+                continue;
+            }
+            let overflows = layers.truncation_overflows(tree, trigger.node, text.as_deref_mut());
             let Some(truncation) = &mut layers.truncation else {
                 continue;
             };
-            let overflows = trigger_overflows(tree, trigger.node, text.as_deref_mut());
             let previous = truncation.measured.replace(TruncationSample {
                 trigger,
                 revision,
@@ -633,10 +704,9 @@ impl BaseRuntime {
             return;
         };
         let root = control.root;
-        let sibling_blocked = control.spec.kind == ControlKind::Tooltip
-            && control
-                .decorator_anchor
-                .is_some_and(|anchor| self.anchor_has_open_popover(tree, anchor));
+        let sibling_blocked = self
+            .tooltip_shared_anchor(tree, id)
+            .is_some_and(|anchor| self.anchor_has_open_popover(tree, anchor));
         let focus = layers.hover.focus.filter(|stamp| {
             layers.kind != ControlKind::Tooltip
                 || tree
@@ -900,59 +970,58 @@ pub(super) fn hover_draft_busy(control: &ControlState) -> bool {
         .is_some_and(|phase| phase != crate::DraftPhase::Editing)
 }
 
-fn trigger_overflows(
+const TRUNCATION_EPSILON: f32 = 0.01;
+
+fn node_oversize(tree: &UiTree, node: NodeId) -> bool {
+    tree.content_bounds(node).is_some_and(|bounds| {
+        let [_, _, width, height] = tree.layout_metrics(node);
+        width > bounds.width + TRUNCATION_EPSILON || height > bounds.height + TRUNCATION_EPSILON
+    }) || tree
+        .scroll_limit(node)
+        .iter()
+        .any(|limit| limit.abs() > TRUNCATION_EPSILON)
+}
+
+fn text_node_overflows(
     tree: &UiTree,
-    trigger: NodeId,
+    label: NodeId,
     text: Option<&mut TextLayoutCache>,
 ) -> Option<bool> {
-    const EPSILON: f32 = 0.01;
-    let oversize = |node| {
-        tree.content_bounds(node).is_some_and(|bounds| {
-            let [_, _, width, height] = tree.layout_metrics(node);
-            width > bounds.width + EPSILON || height > bounds.height + EPSILON
-        }) || tree
-            .scroll_limit(node)
-            .iter()
-            .any(|limit| limit.abs() > EPSILON)
-    };
-    if oversize(trigger) {
-        return Some(true);
-    }
-    let mut pending = SmallVec::<[NodeId; 8]>::from_slice(&[trigger]);
-    let label = loop {
-        let Some(node) = pending.pop() else {
-            return Some(false);
-        };
-        if !tree.eligibility(node).is_painted() {
-            continue;
-        }
-        if tree.text_content(node).is_some() {
-            break node;
-        }
-        pending.extend(tree.children(node).iter().rev().copied());
-    };
-    if label != trigger && oversize(label) {
-        return Some(true);
-    }
-    let (Some(bounds), Some(style)) = (tree.content_bounds(label), tree.text_style(label)) else {
+    let Some(bounds) = tree.content_bounds(label) else {
         return Some(false);
     };
+    let style = tree.text_style(label);
+    let leaf = tree.node_text_leaf_options(label);
+    if style.is_none() && leaf.is_none() {
+        return Some(false);
+    }
     let text = text?;
-    let line_limit = style.max_lines.filter(|_| tree.text_edit(label).is_none());
+    let line_limit = leaf
+        .and_then(|leaf| leaf.max_lines)
+        .map(|limit| limit.get() as usize)
+        .or_else(|| {
+            style
+                .and_then(|style| style.max_lines)
+                .map(|limit| limit.get() as usize)
+        })
+        .filter(|_| tree.text_edit(label).is_none());
     let mut constrained_line = false;
     for (index, (range, line)) in text.semantic_lines(tree, label).enumerate() {
-        if line_limit.is_some_and(|limit| index >= limit.get() as usize)
-            || line.width > bounds.width + EPSILON
+        if line_limit.is_some_and(|limit| index >= limit)
+            || line.width > bounds.width + TRUNCATION_EPSILON
         {
             return Some(true);
         }
-        constrained_line |= !range.is_empty() && line.width + EPSILON >= bounds.width;
+        constrained_line |= !range.is_empty() && line.width + TRUNCATION_EPSILON >= bounds.width;
     }
     // Bounded line boxes report the available width. Use actual run advances when
     // alignment or elision can conceal overflow in that width.
-    let needs_advances = style.text_overflow != TextOverflow::Clip
-        || !style.wrap
-        || matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre);
+    let needs_advances = leaf.is_some_and(|leaf| leaf.truncate)
+        || style.is_some_and(|style| {
+            style.text_overflow != TextOverflow::Clip
+                || !style.wrap
+                || matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
+        });
     Some(
         constrained_line
             && needs_advances
@@ -968,10 +1037,54 @@ fn trigger_overflows(
                                 )
                             },
                         );
-                        right - left > bounds.width + EPSILON
+                        right - left > bounds.width + TRUNCATION_EPSILON
                     })
             }),
     )
+}
+
+fn trigger_overflows(
+    tree: &UiTree,
+    trigger: NodeId,
+    mut text: Option<&mut TextLayoutCache>,
+) -> Option<bool> {
+    if node_oversize(tree, trigger) {
+        return Some(true);
+    }
+    if !tree.eligibility(trigger).is_painted() {
+        return Some(false);
+    }
+    let mut needs_text = false;
+    if tree.text_content(trigger).is_some() {
+        match text_node_overflows(tree, trigger, text.as_deref_mut()) {
+            Some(true) => return Some(true),
+            None => needs_text = true,
+            Some(false) => {}
+        }
+    }
+    let found = find_in_subtree(tree, trigger, |node| {
+        if tree.layers().is_layer_root(node) || !tree.eligibility(node).is_painted() {
+            return SubtreeVisit::SkipChildren;
+        }
+        if node_oversize(tree, node) {
+            return SubtreeVisit::Found(true);
+        }
+        if tree.text_content(node).is_some() {
+            match text_node_overflows(tree, node, text.as_deref_mut()) {
+                Some(true) => return SubtreeVisit::Found(true),
+                None => needs_text = true,
+                Some(false) => {}
+            }
+        }
+        SubtreeVisit::Descend
+    });
+    if found == Some(true) {
+        Some(true)
+    } else if needs_text {
+        None
+    } else {
+        Some(false)
+    }
 }
 
 pub(super) fn hover_focus(

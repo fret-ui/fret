@@ -318,6 +318,7 @@ impl ControlProjector {
         };
         if state {
             tree.set_control_semantics(node, None);
+            tree.set_control_suppress_default_click(node, false);
             tree.clear_state_attr_channel(node, self.channel);
         }
         if activation {
@@ -357,6 +358,7 @@ impl ControlProjector {
         }
         tree.set_control_description_anchor(node, None);
         tree.set_control_semantics(node, None);
+        tree.set_control_suppress_default_click(node, false);
         tree.set_control_hidden(node, false);
         tree.set_control_width_fraction(node, None);
         if !exiting {
@@ -468,5 +470,49 @@ mod tests {
         );
         projector.clear_owned(&mut tree, new_owner, target);
         assert_eq!(tree.state_attr(target.node, "data-active"), None);
+    }
+
+    #[test]
+    fn projector_clear_restores_default_click_and_marks_semantics_on_toggle() {
+        use fret_core::{
+            ActionId, EventKind,
+            layout::Display,
+            semantics::{A11yChange, SemanticsActions},
+        };
+
+        const WRAPPER_RULE: ProjectionSpec = ProjectionSpec {
+            part: None,
+            role: SemanticsRole::Box,
+            pseudo_states: PseudoState::empty(),
+            state_attrs: &[],
+        };
+
+        let mut tree = UiTree::new();
+        let node = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|style| style.display = Display::Contents),
+        );
+        tree.set_event_actions(node, &[(EventKind::Click, ActionId(1))]);
+        let projector = ControlProjector::new(&mut tree);
+        let mut cursor = tree.subscribe_a11y();
+
+        assert!(projector.project_rules(
+            &mut tree,
+            node,
+            &[WRAPPER_RULE],
+            None,
+            Projection::default(),
+        ));
+        tree.set_control_suppress_default_click(node, true);
+        assert!(cursor.pull(&tree).unwrap().eq([(node, A11yChange::Full)]));
+        let sem = tree.semantic_node(node).unwrap();
+        assert_eq!(sem.role, SemanticsRole::Box);
+        assert!(!sem.actions.contains(SemanticsActions::ACTIVATE));
+
+        projector.clear(&mut tree, node);
+        assert!(cursor.pull(&tree).unwrap().eq([(node, A11yChange::Full)]));
+        let restored = tree.semantic_node(node).unwrap();
+        assert_eq!(restored.role, SemanticsRole::Button);
+        assert!(restored.actions.contains(SemanticsActions::ACTIVATE));
     }
 }

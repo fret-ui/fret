@@ -112,6 +112,124 @@ impl Layers {
         })
     }
 
+    pub(super) fn is_laid_out_node(tree: &UiTree, node: NodeId) -> bool {
+        matches!(
+            tree.effective_layout_display(node),
+            Some(display)
+                if !matches!(
+                    display,
+                    fret_core::layout::Display::Contents | fret_core::layout::Display::None
+                )
+        )
+    }
+
+    fn retained_inside_wrapper(tree: &UiTree, wrapper: NodeId, prev: OccupantId) -> bool {
+        prev.is_live_in(tree)
+            && prev.node != wrapper
+            && within(tree, prev.node, wrapper)
+            && !Self::is_display_contents(tree, prev.node)
+            && !std::iter::successors(Some(prev.node), |&node| {
+                (node != wrapper).then(|| tree.parent(node)).flatten()
+            })
+            .any(|node| tree.layers().is_layer_root(node))
+    }
+
+    pub(super) fn resolved_layout_anchor_with(
+        &self,
+        tree: &UiTree,
+        part_node: NodeId,
+        is_trigger: bool,
+        retained: Option<OccupantId>,
+    ) -> NodeId {
+        if !Self::is_display_contents(tree, part_node) {
+            return part_node;
+        }
+        if let Some(prev) = retained
+            && Self::retained_inside_wrapper(tree, part_node, prev)
+        {
+            return prev.node;
+        }
+        if is_trigger
+            && let Some(wrapped) = self
+                .find_wrapped_trigger(tree, Some(part_node))
+                .or_else(|| {
+                    (!self.retired)
+                        .then(|| Self::first_focusable_descendant(tree, part_node, true))
+                        .flatten()
+                })
+            && Self::is_laid_out_node(tree, wrapped.node)
+        {
+            return wrapped.node;
+        }
+        if let Some(live) = find_in_subtree(tree, part_node, |node| {
+            if tree.layers().is_layer_root(node) || !tree.is_available(node) {
+                return SubtreeVisit::SkipChildren;
+            }
+            if Self::is_laid_out_node(tree, node) {
+                return SubtreeVisit::Found(node);
+            }
+            SubtreeVisit::Descend
+        }) {
+            return live;
+        }
+        // Separate stable structural occupant resolution from live visibility so
+        // temporary visible:false / display:.none / disabled keeps the child identity
+        // instead of falling back to the Display::Contents wrapper.
+        if is_trigger
+            && let Some(structural) = Self::first_focusable_descendant(tree, part_node, false)
+            && !Self::is_display_contents(tree, structural.node)
+        {
+            return structural.node;
+        }
+        find_in_subtree(tree, part_node, |node| {
+            if tree.layers().is_layer_root(node) {
+                return SubtreeVisit::SkipChildren;
+            }
+            if !Self::is_display_contents(tree, node) {
+                return SubtreeVisit::Found(node);
+            }
+            SubtreeVisit::Descend
+        })
+        .unwrap_or(part_node)
+    }
+
+    pub(super) fn placement_anchor_part(
+        &self,
+        tree: &UiTree,
+        control: &ControlState,
+        trigger: Option<NodeId>,
+    ) -> Option<NodeId> {
+        if self.kind == ControlKind::Popover {
+            control
+                .part(POPOVER_ANCHOR)
+                .filter(|&node| tree.kind(node).is_some())
+                .or(trigger)
+        } else {
+            trigger
+        }
+    }
+
+    pub(super) fn placement_anchor(
+        &self,
+        tree: &UiTree,
+        control: &ControlState,
+        trigger: Option<NodeId>,
+    ) -> Option<NodeId> {
+        let part = self.placement_anchor_part(tree, control, trigger)?;
+        Some(self.resolved_layout_anchor_with(tree, part, Some(part) == trigger, self.anchor))
+    }
+
+    pub(super) fn resolved_opener(
+        &self,
+        tree: &UiTree,
+        trigger: Option<NodeId>,
+        placement_anchor: Option<NodeId>,
+    ) -> Option<NodeId> {
+        trigger
+            .map(|node| self.resolved_layout_anchor_with(tree, node, true, self.opener))
+            .or(placement_anchor)
+    }
+
     fn relation_target(tree: &UiTree, content: NodeId, node: NodeId) -> bool {
         if tree.kind(node).is_none() || !within(tree, node, content) || !tree.is_available(node) {
             return false;
@@ -265,6 +383,8 @@ impl Layers {
                 next.semantics.actions = activatable(presented && (writable || delegated));
                 next.pseudo.set(P::DISABLED, !writable && !delegated);
             }
+            let is_transparent_wrapper = (part == TRIGGER && trigger_wrapper) || close_wrapper;
+            tree.set_control_suppress_default_click(binding.node, is_transparent_wrapper);
             let spec = if part == TRIGGER && trigger_wrapper {
                 &ControlSpec {
                     projections: TRIGGER_WRAPPER,
@@ -485,7 +605,7 @@ impl BaseRuntime {
                 && let Behavior::Layers(layers) = &self.controls[owner.control].behavior
             {
                 let layer = &self.controls[owner.control];
-                if btn.spec.kind == ControlKind::Button
+                if matches!(btn.spec.kind, ControlKind::Button | ControlKind::HoldButton)
                     && owner.part == TRIGGER
                     && !layers.hover_kind()
                     && layers
@@ -494,9 +614,25 @@ impl BaseRuntime {
                     && !tree
                         .semantic_flags(layer.root)
                         .intersects(Flags::HIDDEN | Flags::DISABLED)
-                    && (layer.writable() || layers.delegate_open)
                 {
-                    return true;
+                    let can_drive = if btn.spec.kind == ControlKind::HoldButton {
+                        if layers.requested_open {
+                            let content_delegates = !layer.value_state.secret
+                                && layers.content.is_some_and(|c| {
+                                    layers.has_exit_event(tree, c, &EventKind::Dismiss)
+                                });
+                            layers.presented(tree)
+                                && ((layer.writable() && !layers.delegate_dismiss)
+                                    || content_delegates)
+                        } else {
+                            !layers.delegate_open && layer.writable()
+                        }
+                    } else {
+                        layer.writable() || layers.delegate_open
+                    };
+                    if can_drive {
+                        return true;
+                    }
                 }
                 if owner.part == CLOSE
                     && Layers::is_display_contents(tree, node)

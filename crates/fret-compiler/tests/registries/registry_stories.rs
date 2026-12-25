@@ -65,7 +65,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 30] = [
+const STORIES: [Story; 31] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -172,6 +172,37 @@ const STORIES: [Story; 30] = [
             "DrawerDescription",
             "DrawerFooter",
             "DrawerClose",
+        ],
+        viewport: [920, 480],
+        fixture: None,
+    },
+    Story {
+        path: "app/compound_popovers.fret",
+        id: "app.compound-popovers",
+        alias: "AppCompoundPopovers",
+        title: "Compound popovers, tooltips, and hover cards",
+        symbols: &[
+            "PopoverRoot",
+            "PopoverTrigger",
+            "PopoverAnchor",
+            "PopoverContent",
+            "PopoverHeader",
+            "PopoverTitle",
+            "PopoverDescription",
+            "PopoverFooter",
+            "PopoverClose",
+            "PopoverArrow",
+            "TooltipRoot",
+            "TooltipTrigger",
+            "TooltipContent",
+            "TooltipArrow",
+            "HoverCardRoot",
+            "HoverCardTrigger",
+            "HoverCardContent",
+            "HoverCardHeader",
+            "HoverCardTitle",
+            "HoverCardDescription",
+            "HoverCardArrow",
         ],
         viewport: [920, 480],
         fixture: None,
@@ -926,7 +957,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 37);
+    assert_eq!(sources.len(), 38);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

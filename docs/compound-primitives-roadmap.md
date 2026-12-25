@@ -1,34 +1,52 @@
-# `@fret_ui/app` Compound Primitives & Flagship Depth Tracker
+# Fret Compound Primitives, Core Infra Parity & Pre-v0.1.0 Collapse Roadmap
 
-This living tracker records the wave-by-wave rollout of zero-boilerplate `@fret(1)` compound
-primitives across `@fret_ui/app` and 1:1 depth parity against best-in-class headless/UI libraries
-(e.g. `shadcn/ui` v4, Radix, Base UI, Vaul, Embla, cmdk, Sonner, TanStack Table).
+This living tracker is the canonical execution roadmap for:
+1. Zero-boilerplate `@fret(1)` compound primitives across `@fret_ui/app`, `@fret_ui/studio`, and
+   `@fret_ui/game`;
+2. 1:1 flagship deep-component parity (`shadcn/ui` v4, Radix, Base UI, Vaul, Embla, cmdk, Sonner,
+   TanStack Table);
+3. Source-parity core UI infrastructure upgrades (`TanStack Virtual`, `Motion`,
+   `Pragmatic drag and drop` / `@dnd-kit`, VS Code `KeybindingService` / `@use-gesture`,
+   `Adobe Spectrum Color`, `CodeMirror 6` decoration concepts) and their exact component adoption
+   matrix; and
+4. The pre-`v0.1.0` fearless thin-facade collapse eliminating duplicate pre-release monolithic
+   implementations before public API freeze.
 
 > **Architecture rule:** Compound primitives are ordinary `@fret(1)` components built on the frozen
-> `v1.0-final` language (`wraps headless::*`, `as export part` bubbling, typed `provide`/`consume`,
-> and `fill x => slot x` delegation) — **no new DSL syntax or language-level abstraction**. Every
-> family preserves 100% backwards-compatible config facades, Mod `export part` ABI surfaces, and
-> `0 B` steady-state frame allocations.
+> `v1.0-final` language (`wraps headless::*`, controller-scoped `as export part` bubbling, typed
+> `provide`/`consume`, and `fill x => slot x` delegation) — **no new DSL syntax or language-level
+> abstraction**. Every track enforces `0 B` steady-state frame allocations, `WakeDemand::Parked`,
+> zero `unsafe`, real RTX 4090 GPU proof, and fresh-context Codex adversarial audit.
 
 See also: [Plan Index](./plans/README.md) |
 [ADR-0027 (Compound Primitives)](./adr/0027-compound-primitives-over-frozen-v1.md) |
 [shadcn/ui Visual Checklist](./shadcn-visual-checklist.md) |
 [Component Craft Standards](./component-craft-standards.md) |
 [Plan 73 (Spike)](./plans/73-compound-primitives-vertical-spike-select-and-combobox.md) |
-[Plan 74 (Wave A)](./plans/74-compound-primitives-wave-a-modal-and-edge-overlays.md)
+[Plan 74 (Wave A)](./plans/74-compound-primitives-wave-a-modal-and-edge-overlays.md) |
+[Plan 75 (Wave B)](./plans/75-compound-primitives-wave-b-popovers-and-tooltips.md)
 
 ---
 
-## 1. Wave-by-Wave Compound Primitives Rollout
+## 1. Master Execution Sequence (Dependency-Ordered, Plans 73–87)
 
-| Wave / Plan | Component Family | Reference Benchmark | Exported Primitives | Status | Notes |
+| Plan | Track Type | Component / Subsystem Scope | Primary Source Benchmark | Status | Key Deliverables & Leverage |
 | --- | --- | --- | --- | --- | --- |
-| **Spike (Plan 73)** | `Select` / `Combobox` | Base UI / Ariakit / `shadcn/ui` v4 | 22 (`Select*` 9, `Combobox*` 13) | **[x] Completed** | `ANCHOR`/`CLEAR`/inline-input seams, `0 B` steady-state, 12/12 Codex audit fixes, RTX 4090 verified |
-| **Wave A (Plan 74)** | `Dialog` / `AlertDialog` / `Sheet` / `Drawer` | Radix Dialog / Vaul / `shadcn/ui` v4 | 35 (`Dialog*` 8, `AlertDialog*` 10, `Sheet*` 8, `Drawer*` 9) | **[x] Completed** | `overlay_title`/`overlay_description` & `Display::Contents` trigger/close seams, `HoldButton` wrapped close, 19/19 Codex audit fixes, RTX 4090 + side-by-side `shadcn/ui` v4 diff verified |
-| **Wave B (Plan 75)** | `Popover` / `HoverCard` / `Tooltip` | Floating UI / Radix / `shadcn/ui` v4 | Planned (`PopoverRoot`/`Trigger`/`Anchor`/`Content`/`Header`/`Footer`/`Arrow`, `HoverCard*`, `Tooltip*`) | **[ ] Pending** | Add optional `ANCHOR` part to `fret-base` `POPOVER_PARTS` for `PopoverAnchor` |
-| **Wave C (Plan 76)** | `Menu` / `DropdownMenu` / `ContextMenu` | Radix Menu / `shadcn/ui` v4 | Planned (`MenuRoot`/`Trigger`/`Content`/`Group`/`Label`/`Item`/`CheckboxItem`/`RadioGroup`/`RadioItem`/`Sub`/`SubTrigger`/`SubContent`/`Separator`/`Shortcut`, `ContextMenu*`) | **[ ] Pending** | Preserve safe-corridor hover triangle and arrow placement |
-| **Wave D (Plan 77)** | `Tabs` / `Accordion` / `Collapsible` / `ToggleGroup` / `RadioGroup` | Radix Disclosure & Nav / `shadcn/ui` v4 | Planned (`TabsRoot`/`List`/`Trigger`/`Content`, `AccordionRoot`/`Item`/`Trigger`/`Content`, `Collapsible*`, `ToggleGroup*`, `RadioGroup*`) | **[ ] Pending** | Preserve `@flip` spring pill indicator and roving tabindex |
-| **Wave E (Plan 78)** | `Card` / `CommandPalette` / `Table` | `cmdk` / TanStack Table / `shadcn/ui` v4 | Planned (`Card*` 7, `CommandDialog`/`Input`/`List`/`Empty`/`Group`/`Item`/`Separator`/`Shortcut`, `Table*` wrappers) | **[ ] Pending** | Preserve `cmdk++` fuzzy search, sub-pages, and `gridloom-core` virtualization |
+| **Plan 73** | **Spike** | `@fret_ui/app` `Select*` (9) / `Combobox*` (13) | Base UI / Ariakit / `shadcn/ui` v4 | **[x] Completed** | 22 primitives, `ANCHOR`/`CLEAR`/inline-input seams, `0 B` steady-state, 12/12 Codex audit fixes, RTX 4090 verified |
+| **Plan 74** | **Wave A** | `@fret_ui/app` `Dialog*` (8) / `AlertDialog*` (10) / `Sheet*` (8) / `Drawer*` (9) | Radix Dialog / Vaul / `shadcn/ui` v4 | **[x] Completed** | 35 primitives, `overlay_title`/`overlay_description` & `Display::Contents` trigger/close seams, 19/19 Codex audit fixes, RTX 4090 + `shadcn/ui` v4 diff |
+| **Plan 75** | **Wave B** | `@fret_ui/app` `Popover*` (10) / `Tooltip*` (4) / `HoverCard*` (7) | Floating UI / Radix / `shadcn/ui` v4 | **[x] Completed** | 21 primitives, scoped `popover_anchor`, `suppress_default_click`, `HoldButton` wrapped trigger, inverted translucent `Kbd` + borderless `TooltipContent`, 15/16 Codex audit fixes + `P2-6` doc contract, RTX 4090 + `shadcn/ui` v4 diff |
+| **Plan 76** | **Flagship Deep** | `fret-base::Carousel` + `@fret_ui/app` `Carousel*` (10) | **Embla Carousel** / `shadcn/ui` v4 | **[/] In Progress** | Continuous `carousel_track` `DragSpring` + `rubber_band`, `snap_align`, `drag_free`/`skip_snaps`, seamless dual-looper `loop`, `SlidesInView`, `page_count`/`can_prev`/`can_next`, two-carousel `CarouselThumb` sync |
+| **Plan 77** | **Flagship Deep** | `fret-base::Layers` + `fret-core` backdrop + `Drawer*`/`Sheet*` | **Vaul** / Base UI Drawer | **[ ] Planned (Blueprint Ready)** | Controlled `inout active_snap_point` + half-height `drawer_viewport` clip sync, non-modal `modal: false`, `handle_only`, `Layer` `should_scale_background`, drag-linked nested drawer retreat |
+| **Plan 78** | **Wave C** | `@fret_ui/app` `Menu*` / `DropdownMenu*` / `ContextMenu*` | Radix Menu / `shadcn/ui` v4 | **[ ] Planned** | Completes all overlay/popup families (Waves A+B+C), preserving safe-corridor hover triangle, arrow placement, and `Display::Contents` triggers |
+| **Plan 79** | **Infra Track 1** | Dynamic Variable-Height Virtualization (`@virtual`, `fret-a11y`) | **TanStack Virtual** | **[ ] Planned** | Estimate -> post-mount measurement backfill -> upward scroll anchor compensation (0px jump) + `VirtualViewport` A11y offset sync |
+| **Plan 80** | **Infra Track 2** | `popLayout` Exit Reflow + Interruptible Velocity Handoff | **Motion (Framer Motion)** | **[ ] Planned** | Immediate flow-detachment into `IS_EXITING_SNAPSHOT` triggering same-frame sibling `@flip` spring reflow + lossless mid-gesture velocity handoff |
+| **Plan 81** | **Infra Track 3** | General `headless::Sortable` & Cross-Container DnD | **Pragmatic drag and drop** / **`@dnd-kit`** | **[ ] Planned** | Scoped `sortable_*` parts, collision detectors (`closestCenter`/`closestCorners`/`pointerWithin`), `DragOverlay`, edge auto-scroll, `@flip` displacement, full keyboard Space+Arrow DnD + `LiveRegion` announcements |
+| **Plan 82** | **Wave D** | `@fret_ui/app` `Tabs*` / `Accordion*` / `Collapsible*` / `ToggleGroup*` / `RadioGroup*` | Radix Disclosure & Nav / `shadcn/ui` v4 | **[ ] Planned** | Inherits Plan 80 interruptible `@flip` / `popLayout` motion and preserves roving tabindex |
+| **Plan 83** | **Infra Track 4** | Two-Key Chord Router & Precision Trackpad Gesture Physics | **VS Code `KeybindingService`** / **`tinykeys`** / **`@use-gesture`** | **[ ] Planned** | Stateful multi-key chord sequences (`Ctrl+K -> Ctrl+S`, timeout cancel, conflict diagnostics, status readout) + pointer-anchored pinch-to-zoom & inertial wheel normalization |
+| **Plan 84** | **Wave E** | `@fret_ui/app` `Card*` / `Command*` / `Table*` | `cmdk` / TanStack Table / `shadcn/ui` v4 | **[ ] Planned** | Completes 100% of `@fret_ui/app` compound primitives, integrating Plan 79 dynamic `@virtual` and Plan 83 chord shortcuts |
+| **Plan 85** | **Infra Track 5** | Perceptual Wide-Gamut Color Engine & `fret-editor` Decorations | **Adobe Spectrum Color** / **CodeMirror 6** (`RangeSet` / `Decoration`) | **[ ] Planned** | OKLCH/P3/HDR gamut-clipping boundaries, live APCA/WCAG contrast readouts, immutable edit transactions, and viewport-scoped syntax/diagnostic/inlay decorations |
+| **Plan 86** | **Cross-Registry** | `@fret_ui/studio` (Waves S1–S2) & `@fret_ui/game` (Waves G1–G2) | Blender 4.x / Figma / Zed / AAA 120 Hz HUD | **[ ] Planned** | Full DCC workbench & 120 Hz HUD compound primitive rollout inheriting Plans 79–85 out of the box |
+| **Plan 87** | **Pre-v0.1.0 Collapse** | **Fearless Thin-Facade Collapse & Legacy Cut** | First-principles pre-release hygiene | **[ ] Planned** | Delete duplicate monolithic internals (`ModalDialog`, `DialogPanel`, `DialogActions`, `SelectControl`, `EdgePanel`, `TooltipPopup`, legacy discrete `Carousel`), rebuild every ergonomic facade as a 10–30 line thin wrapper over compound primitives, unify defaults & authoritative `v0.1.0` GPU goldens |
 
 ---
 
@@ -39,24 +57,66 @@ their deep interaction parity explicitly:
 
 - [x] **`Select` / `Combobox`** *(Base UI / Ariakit)* — inline typing, multi-select chips, async/remote filtering, IME safety, `@virtual` windowing, `0 B` steady-state (`Plan 67`, `Plan 73`).
 - [x] **`Toast` / `ToastViewport`** *(Sonner)* — depth-tucked stack, hover fan-out, velocity-continuous swipe dismiss/rebound, in-place `ToastId` settlement (`Plan 66`).
-- [x] **`CommandPalette`** *(cmdk)* — fuzzy match highlights, auto-hiding groups, nested sub-page breadcrumbs (`Plan 65`; compound wrappers scheduled in Wave E).
+- [x] **`CommandPalette`** *(cmdk)* — fuzzy match highlights, auto-hiding groups, nested sub-page breadcrumbs (`Plan 65`; compound wrappers in `Plan 84`).
 - [x] **`Calendar` / `DatePicker`** *(React DayPicker / React Aria)* — 2-month range band, quick presets sidebar, civil date engine `fret-datetime` (`Plan 67`).
 - [x] **`ResizablePanelGroup`** *(react-resizable-panels)* — N-pane `SplitPane`, keyboard resize, collapsible min-size snap (`Plan 67`).
-- [ ] **`Drawer` Deepening** *(Vaul full parity)* — build on Plan 66/74 (`DragSpring`, rubber-band, `snap_points`, scroll handoff, `.fit` up to `80vh`) with controlled `inout active_snap_point` + half-height viewport clip sync, non-modal `modal: false` background interaction, `handle_only`, optional background scale (`should_scale_background`), and nested drawer retreat.
-- [ ] **`Carousel` Deepening** *(Embla Carousel parity)* — seamless infinite `loop`, momentum `drag_free`, `start`/`center`/`end` alignment, multi-slide per view, thumbnail sync, and interaction-aware autoplay pause.
+- [/] **`Carousel` Deepening** *(Embla Carousel parity — `Plan 76`)* — continuous `carousel_track`, `DragSpring` + `rubber_band`, `drag_free`/`skip_snaps`, `snap_align`, seamless dual-looper `loop`, `SlidesInView`, two-carousel `CarouselThumb` sync.
+- [ ] **`Drawer` Deepening** *(Vaul full parity — `Plan 77`)* — controlled `inout active_snap_point` + half-height `drawer_viewport` clip sync, non-modal `modal: false`, `handle_only`, `Layer` `should_scale_background`, and drag-linked nested drawer retreat.
 
 ---
 
-## 3. Cross-Registry Expansion (`@fret_ui/studio` & `@fret_ui/game`)
+## 3. Core UI Infrastructure Source-Parity & Component Adoption Matrix
 
-Once `@fret_ui/app` Waves A–E validate every shared `fret-base` seam, apply the same zero-boilerplate
-compound primitives pattern to DCC workbench and 120 Hz game HUD packages (preserving 100% of
-existing config facades and Mod `export part` surfaces):
+Each infrastructure track (Plans 79, 80, 81, 83, 85) follows strict **Anti-Goodhart Source Parity**:
+clone the reference repo read-only into `$REPO_REF_POOL` (outside Cargo), produce a line-by-line
+gap matrix translating DOM idioms into Fret's SoA / `0 B` / `WakeDemand::Parked` / zero-`unsafe`
+architecture, ship state-machine + GPU motion/pixel proof, and clear a fresh-context Codex audit.
+
+| Infra Plan | Reference Source | Core Mechanism Added | `@fret_ui/app` Adoption / Refactor | `@fret_ui/studio` Adoption / Refactor | `@fret_ui/game` Adoption / Refactor |
+| --- | --- | --- | --- | --- | --- |
+| **Plan 79: Dynamic Virtualization** | `TanStack Virtual` | Estimate -> post-mount height measurement backfill + upward scroll anchor compensation (0px jump) + `VirtualViewport` A11y offset sync | `Select` / `Combobox` / `CommandPalette` (multi-line rich virtual items), `DataTable` / `DataGrid` (wrapping cells & expandable detail rows), new `VirtualList` compound primitive | `LogConsole` (expandable multi-line stack traces without scroll jump), `Outliner` / `TreeView` (variable-height preview rows) | `CombatLog` / chat feed & expandable quest trackers |
+| **Plan 80: `popLayout` Exit + Interruptible Motion** | `Motion` (Framer Motion) | Flow-detaching `IS_EXITING_SNAPSHOT` triggering same-frame sibling `@flip` spring reflow + lossless mid-gesture spring velocity handoff | `ToastViewport` / `Toast` (smooth stack close reflow), `TagInput` / `Tag` (chip deletion reflow), `Accordion` / `Collapsible` (interruptible expand/collapse), `Tabs` / `SegmentedControl` (rapid switch velocity continuity), dismissible `Alert` | `DockTabBar` (middle-tab close reflow), `InspectorSection` (dynamic item removal/collapse), notification center | `AuraStrip` (120 Hz 0 B buff expiry queue slide), `ObjectiveBanner`, `TurnTimeline` |
+| **Plan 81: General Sortable & Cross-Container DnD** | `Pragmatic drag and drop` + `@dnd-kit` | `fret-base::Sortable` (`sortable_list` / `sortable_item` / `sortable_handle` / `sortable_overlay`), collision detectors, `DragOverlay`, edge auto-scroll, `@flip` reflow, keyboard Space+Arrow DnD + `LiveRegion` | New `SortableRoot`/`List`/`Item`/`Handle`/`Overlay` (single-list & Kanban); upgrade `Tabs` (reorderable tabs), `TagInput` (reorderable chips), `DataTable` (column drag reorder), sortable `ListRow` lists | `Outliner` / `TreeView` (unified drop indicator + auto-scroll + keyboard DnD), `DockTabBar` tab reorder, `Inspector` `List<T>` array reorder, `Timeline` / `Dopesheet` track reorder | `InventoryGrid` / `ItemSlot` / `Hotbar` (unified drag overlay & collision physics with `SlotTransfer` while preserving gamepad nav) |
+| **Plan 83: Two-Key Chords & Trackpad Physics** | VS Code `KeybindingService` / `tinykeys` + `@use-gesture` | Multi-key chord state machine with timeout/cancel & conflict diagnostics + cursor-anchored pinch-to-zoom & inertial wheel normalization | `CommandPalette` (chord display `⌘K ⌘S`, chord execution, conflict badges), `Menu` / `ContextMenu` / `MenuBar` (chord triggers), `Kbd` (active pending-chord highlight) | `StatusBar` / `WorkbenchTitlebar` (pending chord readout), `NodeGraph` (`fret-graph`), `Timeline`, `Dopesheet`, `ViewportCanvas` (precision trackpad pinch-zoom & smooth inertial pan) | `InputCapture` (multi-key sequence binding & conflict warnings) |
+| **Plan 85: Wide-Gamut Color & Editor Decorations** | `Adobe Spectrum Color` + `CodeMirror 6` | OKLCH/P3/HDR gamut-clipping curves, live APCA/WCAG contrast readouts, immutable edit transactions & viewport-scoped `RangeSet` decorations | `Input` / `TextArea` / `SearchInput` (optional inline match highlights, `@mention` chips, diagnostic underlines) | `ColorPicker` / `ColorPickerPopover*` (2D OKLCH/P3 boundary + HDR exposure + contrast badge), `GradientEditor` (perceptual OKLCH stops), `CodeEditor` / `ExpressionInput` / `ConsoleInput` (syntax, diagnostics, inlay hints) | Rich tactical dialogue / inline keyword highlights |
+
+---
+
+## 4. Cross-Registry Compound Primitives Expansion (`@fret_ui/studio` & `@fret_ui/game`)
+
+Executed in **Plan 86** after `@fret_ui/app` Waves A–E and Core Infra Tracks (Plans 79–85) land, so
+every Studio and Game family inherits dynamic virtualization, `popLayout` FLIP, Sortable DnD, chord
+shortcuts, and wide-gamut color immediately:
 
 | Track | Target Registry | Priority Families | Key Composition Unlock | Status |
 | --- | --- | --- | --- | --- |
 | **Studio Wave S1** | `@fret_ui/studio` | `InspectorSection*`, `PropertyRow*`, `ToolStrip*`, `MenuBar*`, `ContextMenu*`, `DockTabBar*` | Custom property accessories (keyframe diamonds, lock/reset icons, live previews) without prop explosion | **[ ] Planned** |
-| **Studio Wave S2** | `@fret_ui/studio` | `ColorPickerPopover*`, `AssetPickerPopover*`, `CommandPalette*`, `StatusBar*`, `WorkbenchTitlebar*` | Composable DCC popover editors, custom swatch/asset grids, and toolbar slots | **[ ] Planned** |
-| **Game Wave G1** | `@fret_ui/game` | `CombatVitals*`, `CastBar*`, `AuraStrip*`, `InventoryGrid*` / `ItemSlot*`, `PartyFrame*` | Custom rarity frames, cooldown sweeps, stack badges, keycap prompts, and `SlotTransfer` drag targets with 0 B 120 Hz HUD motion | **[ ] Planned** |
+| **Studio Wave S2** | `@fret_ui/studio` | `ColorPickerPopover*`, `AssetPickerPopover*`, `CommandPalette*`, `StatusBar*`, `WorkbenchTitlebar*` | Composable DCC popover editors, OKLCH/P3 swatch grids, chord status bar, and toolbar slots | **[ ] Planned** |
+| **Game Wave G1** | `@fret_ui/game` | `CombatVitals*`, `CastBar*`, `AuraStrip*`, `InventoryGrid*` / `ItemSlot*`, `PartyFrame*` | Custom rarity frames, cooldown sweeps, stack badges, keycap prompts, and `Sortable`/`SlotTransfer` targets with 0 B 120 Hz HUD motion | **[ ] Planned** |
 | **Game Wave G2** | `@fret_ui/game` | `PauseMenuShell*`, `ObjectiveBanner*`, `StatDiffCard*`, `TurnTimeline*`, `PromptLegend*`, `WorldMarkerPin*` | Art-directed RPG/tactical HUD chrome decoupling visual styling from gamepad navigation and headless controllers | **[ ] Planned** |
 
+---
+
+## 5. Pre-`v0.1.0` Fearless Thin-Facade Collapse & Legacy Cut (`Plan 87`)
+
+Because Fret is **pre-`v0.1.0` and unreleased** (zero external production consumers), keeping
+parallel monolithic implementations alongside compound primitives is strictly a **temporary
+scaffolding measure** during Plans 73–86 to preserve zero-noise regression signal on existing GPU
+goldens and tests.
+
+Once Plans 73–86 complete and before locking the `v0.1.0` public API, **Plan 87** executes a clean,
+fearless pre-release collapse:
+1. **Keep ergonomic shortcuts as thin wrappers, delete duplicate internals**:
+   - Preserve high-value batteries-included facades (`Select`, `Combobox`, `Dialog`, `ConfirmDialog`,
+     `AlertDialog`, `Sheet`, `Drawer`, `Popover`, `HoverCard`, `Tooltip`, `Menu`, `Tabs`,
+     `Accordion`, `Carousel`, `Card`, `CommandPalette`, `DataTable`) for standard forms and
+     one-line call sites, **but rewrite every facade as a thin 10–30 line composition over its
+     canonical compound primitives**.
+   - Delete redundant pre-compound internal shells (`ModalDialog`, `DialogPanel`, `DialogActions`,
+     `SelectControl` duplicate chrome, `EdgePanel`, `TooltipPopup` duplicate skin, legacy discrete
+     `Carousel` dual-path duplication) and retire temporary pre-compound waivers.
+2. **Unify visual defaults & lock authoritative `v0.1.0` goldens**:
+   - Align any remaining facade-vs-primitive cosmetic splits (spacing, shadows, borderless inverted
+     tooltips, continuous physics tracks, `popLayout` exit reflow) onto a single visual truth.
+   - Re-verify all `shadcn/ui` v4 / Studio / Game visual checklists on RTX 4090, refresh
+     authoritative `v0.1.0` goldens once, and freeze the unified Mod `export part` ABI.

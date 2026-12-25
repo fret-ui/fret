@@ -325,8 +325,42 @@ export component RegistryApp(contrast: Bool = false) {
                     }
                 }
                 Popover(open <=> open, title: "Details") { fill body { text("Popover content", selectable: true) } }
-                TooltipProvider() { Tooltip(message: "Keyboard help") }
+                PopoverRoot(open <=> open) {
+                    PopoverAnchor() { Badge(label: "Anchored") }
+                    PopoverTrigger(label: "Open popover")
+                    PopoverContent() {
+                        fill arrow { PopoverArrow() }
+                        PopoverHeader() {
+                            PopoverTitle(title: "Dimensions")
+                            PopoverDescription(description: "Set layer dimensions")
+                        }
+                        PopoverFooter() { PopoverClose(label: "Done") }
+                    }
+                }
+                TooltipProvider() {
+                    Tooltip(message: "Keyboard help")
+                    TooltipRoot(open <=> open) {
+                        TooltipTrigger(label: "Copy")
+                        TooltipContent() {
+                            fill arrow { TooltipArrow() }
+                            row(gap: 6dp, align_y: .center) {
+                                text("Copy shortcut", selectable: false)
+                                Kbd(chord: "Ctrl+C")
+                            }
+                        }
+                    }
+                }
                 HoverCard(description: "Preview details") { text("More information", selectable: true) }
+                HoverCardRoot(open <=> open) {
+                    HoverCardTrigger(label: "@fret_ui")
+                    HoverCardContent() {
+                        fill arrow { HoverCardArrow() }
+                        HoverCardHeader() {
+                            HoverCardTitle(title: "@fret_ui")
+                            HoverCardDescription(description: "Composable GPU UI primitives")
+                        }
+                    }
+                }
                 Menu(items: menu_items, selected: selected, open <=> maybe_open) {
                     on select(key) => set selected = key
                     on check_request(request) => set enabled = request.checked

@@ -1,7 +1,18 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, AppControl } from "./button.fret"
+import { app_target } from "../themes/comfortable.fret"
+
+import {
+    AppTextSkin,
+    AppControl,
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonSkin,
+    ButtonVariant,
+    button_extent,
+    button_height_limit,
+} from "./button.fret"
 
 import { OverlayTitleSkin, OverlayDescriptionSkin } from "./overlay_motion.fret"
 
@@ -17,6 +28,222 @@ export(package) fn anchor_side(side: PopupSide) -> AnchorSide {
 
 export(package) fn anchor_align(align: PopupAlign) -> AnchorAlign {
     match align { .Start => .start, .Center => .center, .End => .end }
+}
+
+context popover_open_state: Bool = false
+
+export component PopoverRoot(
+    inout open: Bool = false,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Center,
+    placement_gap: Int = 4,
+    placement_margin: Int = 4,
+    auto_focus: Bool = true,
+    attached: Bool = false,
+    spring_load_delay: Duration = 0ms,
+    dismiss_on_escape: Bool = true,
+    dismiss_on_backdrop: Bool = true,
+    dismiss_on_blur: Bool = true,
+    request_open: Bool = false,
+    request_close: Bool = false,
+    request_dismiss: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Popover {
+    event open_change()
+    col &popover(
+        key: "popover",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: 1dp * placement_gap,
+        placement_margin: 1dp * placement_margin,
+        auto_focus: auto_focus,
+        trigger_wrapper: attached,
+        spring_load_delay: spring_load_delay,
+        dismiss_on_escape: dismiss_on_escape,
+        dismiss_on_backdrop: dismiss_on_backdrop,
+        dismiss_on_blur: dismiss_on_blur,
+        delegate_open: request_open,
+        delegate_close: request_close || request_dismiss,
+        delegate_dismiss: request_dismiss,
+    ) as export part root: Skin<Paint> {
+        provide popover_open_state: &popover.open
+        on open_change => emit self::open_change()
+        slot
+    }
+}
+
+/// Emits `open()` when `attached` is `false`; when `attached: true`, handle `on activate` on the wrapped control.
+export component PopoverTrigger(
+    label: String = t("fret-ui-app-show-details"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open()
+    consume popover_open_state as is_open
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "popover_trigger",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached && !is_open {
+                emit self::open()
+            }
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+export component PopoverAnchor(
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    row(key: "popover_anchor", w: .fit, h: .fit, display: attached ? .contents : .auto, ...root)
+        as export part popover_anchor: Skin<Paint> {
+        slot
+    }
+}
+
+export component PopoverContent(
+    show_arrow: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    col(
+        key: "popover_content",
+        w: clamp(0dp, 288dp, max(0dp, 100vw - 16dp)),
+        h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
+        skin: PopupPanelSkin,
+        pad: 16dp,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+            col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
+                slot
+            }
+        }
+        slot arrow {
+            if show_arrow {
+                PopupArrow() as export part arrow = arrow
+            }
+        }
+    }
+}
+
+export component PopoverHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(key: "popover_header", w: 100%, h: .fit, gap: $AppTokens.space.xs, ...root) {
+        slot
+    }
+}
+
+export component PopoverTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    text(
+        title,
+        key: "popover_title",
+        w: 100%,
+        skin: OverlayTitleSkin,
+        overflow_wrap: .anywhere,
+        selectable: false,
+        ...root,
+    ) as export part overlay_title: Skin<Paint, Typography>
+}
+
+export component PopoverDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        description,
+        key: "popover_description",
+        w: 100%,
+        skin: OverlayDescriptionSkin,
+        selectable: true,
+        ...root,
+    ) as export part overlay_description: Skin<Paint, Typography>
+}
+
+export component PopoverFooter(...root: Props<Layout, Paint, Typography, A11y>) {
+    flow(
+        w: 100%,
+        h: .fit,
+        dir: .row,
+        wrap: true,
+        distribute: .end,
+        gap: $AppTokens.space.sm,
+        ...root,
+    ) as export part footer: Skin<Paint> {
+        slot
+    }
+}
+
+/// Emits `close()` when `attached` is `false`; when `attached: true`, handle `on activate` on the wrapped control.
+export component PopoverClose(
+    label: String = t("fret-ui-app-close"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event close()
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "popover_close_action",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part close: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached {
+                emit self::close()
+            }
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+export component PopoverArrow() {
+    PopupArrow() as export part arrow = arrow
 }
 
 export component Popover(

@@ -1161,7 +1161,22 @@ export component Main() {
     let panel = node(&tree, &store, &mounted, "panel");
     let mut frame = 1u64;
 
-    // 1. HoldButton inside TRIGGER wrapper must NEVER open the dialog (not on click, not on hold completion).
+    // 1. Short click on HoldButton inside TRIGGER wrapper must NOT open; full hold completion
+    // emits held_trigger and proposes open = true cleanly.
+    for event in click_events(center(&tree, trig_face)) {
+        base.dispatch(
+            &mut tree,
+            &mut store,
+            mounted.root(),
+            event,
+            Default::default(),
+        );
+    }
+    let actions = flush_all(&mut base, &mut tree, &mut store, &mut mounted);
+    assert!(trigger_names(&store, &actions).is_empty());
+    assert!(!base.overlay_state(&tree, dlg).unwrap().presented);
+    assert!(base.state(dlg).unwrap().edit_key().is_none());
+
     assert!(tree.set_focus_in(mounted.root(), trig_face));
     base.dispatch(
         &mut tree,
@@ -1176,10 +1191,20 @@ export component Main() {
     }
     let actions = flush_all(&mut base, &mut tree, &mut store, &mut mounted);
     assert_eq!(trigger_names(&store, &actions), ["held_trigger"]);
-    assert!(
-        !base.overlay_state(&tree, dlg).unwrap().presented,
-        "HoldButton inside TRIGGER wrapper must never open dialog"
-    );
+    let open_key = actions
+        .iter()
+        .find(|action| {
+            matches!(
+                action,
+                UiAction::SetPath {
+                    phase: EditPhase::Commit,
+                    mode: EditMode::Absolute(UiValue::Bool(true)),
+                    ..
+                }
+            )
+        })
+        .and_then(|action| base.edit_key_for_action(action))
+        .expect("HoldButton completion inside TRIGGER wrapper must propose controlled open");
     base.dispatch(
         &mut tree,
         &mut store,
@@ -1188,8 +1213,18 @@ export component Main() {
         Default::default(),
     );
 
-    // Present the controlled dialog.
+    // Accept the controlled open proposal to present the dialog.
+    let open_rev = store.revision(shown).unwrap() + 1;
     assert!(store.set(shown, UiValue::Bool(true)));
+    assert!(base.acknowledge_write(
+        &mut tree,
+        &mut store,
+        open_key,
+        WriteOutcome::Accepted {
+            canonical: UiValue::Bool(true),
+            revision: open_rev,
+        },
+    ));
     flush_all(&mut base, &mut tree, &mut store, &mut mounted);
     assert!(base.overlay_state(&tree, dlg).unwrap().presented);
     let opening = tree.layer_open_generation(panel).unwrap();

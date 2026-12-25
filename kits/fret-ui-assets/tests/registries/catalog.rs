@@ -384,6 +384,10 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
                 "@fret_ui/stories/app/compound_overlays.fret",
                 (920.0, 480.0),
             ),
+            (
+                "@fret_ui/stories/app/compound_popovers.fret",
+                (920.0, 480.0),
+            ),
         ]
         .map(|(uri, size)| scope.spawn(move || (pack.load(uri), size)));
         let standalone = (
@@ -434,7 +438,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, Empty, HoldButton, IconButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, light } from "@fret_ui/app"
+import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, Empty, HoldButton, HoverCardArrow, IconButton, NumberField, PinInput, PopoverArrow, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -483,6 +487,11 @@ export component Story() {
                     DrawerClose &drawer_close(label: "Done")
                 }
             }
+        }
+        row(w: 100%, gap: 8px) {
+            PopoverArrow &popover_arrow()
+            TooltipArrow &tooltip_arrow()
+            HoverCardArrow &hover_card_arrow()
         }
     }
 }
@@ -592,6 +601,39 @@ export component Story() {
             .unwrap_or_else(|| panic!("missing live {name}"));
         assert!(ui.tree.eligibility(root).is_painted(), "{name} must paint");
         let bounds = ui.tree.bounds(root).unwrap();
+        assert!(
+            bounds.width > 0.0 && bounds.height > 0.0,
+            "{name}: {bounds:?}"
+        );
+        components.insert((path, name));
+    }
+
+    // Delegating popup arrows reserve a 0x0 flow wrapper around their painted 10dp `popup_arrow`.
+    for (path, name, handle) in [
+        ("components/popover.fret", "PopoverArrow", "popover_arrow"),
+        ("components/tooltip.fret", "TooltipArrow", "tooltip_arrow"),
+        (
+            "components/tooltip.fret",
+            "HoverCardArrow",
+            "hover_card_arrow",
+        ),
+    ] {
+        let root = mount
+            .named_node(handle)
+            .unwrap_or_else(|| panic!("missing live {name}"));
+        assert!(ui.tree.eligibility(root).is_painted(), "{name} must paint");
+        let arrow = ui
+            .tree
+            .children(root)
+            .iter()
+            .copied()
+            .find(|&child| ui.tree.key(child) == Some("popup_arrow"))
+            .unwrap_or_else(|| panic!("missing popup_arrow child for {name}"));
+        assert!(
+            ui.tree.eligibility(arrow).is_painted(),
+            "{name} arrow must paint"
+        );
+        let bounds = ui.tree.bounds(arrow).unwrap();
         assert!(
             bounds.width > 0.0 && bounds.height > 0.0,
             "{name}: {bounds:?}"

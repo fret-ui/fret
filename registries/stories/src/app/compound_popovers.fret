@@ -1,0 +1,146 @@
+// fret-story {"schema": 1, "title": "Compound popovers, tooltips, and hover cards", "symbols": ["PopoverRoot", "PopoverTrigger", "PopoverAnchor", "PopoverContent", "PopoverHeader", "PopoverTitle", "PopoverDescription", "PopoverFooter", "PopoverClose", "PopoverArrow", "TooltipRoot", "TooltipTrigger", "TooltipContent", "TooltipArrow", "HoverCardRoot", "HoverCardTrigger", "HoverCardContent", "HoverCardHeader", "HoverCardTitle", "HoverCardDescription", "HoverCardArrow"], "viewport": [920, 480]}
+@fret(1)
+@story("app.compound-popovers")
+
+import "@fret_ui/app" as app
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+export component Story() {
+    state dimensions_open: Bool = false
+    state anchor_open: Bool = false
+    state hover_open: Bool = false
+    state tooltip_open: Bool = false
+    state layer_width: String = "288px"
+    state layer_height: String = "160px"
+    col(
+        w: 100%,
+        h: clamp(100vh, .fit, .unbounded),
+        pad: 20dp,
+        gap: 16dp,
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+            app::Card(
+                title: "Dimensions Popover",
+                description: "Attached trigger button with form rows and custom footer close action.",
+                show_footer: false,
+            ) {
+                app::PopoverRoot(open <=> dimensions_open) {
+                    app::PopoverTrigger(attached: true) {
+                        app::Button(label: "Open popover", variant: .Outline)
+                    }
+                    app::PopoverContent() {
+                        app::PopoverHeader() {
+                            app::PopoverTitle(title: "Dimensions")
+                            app::PopoverDescription(
+                                description: "Set the dimensions for the active layer.",
+                            )
+                        }
+                        col(w: 100%, gap: 8dp) {
+                            app::Input(label: "Width", value <=> layer_width)
+                            app::Input(label: "Height", value <=> layer_height)
+                        }
+                        app::PopoverFooter() {
+                            app::PopoverClose(attached: true) {
+                                app::Button(label: "Done", variant: .Solid)
+                            }
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Anchored Popover",
+                description: "Separate status anchor, standalone trigger, and explicit popover arrow.",
+                show_footer: false,
+            ) {
+                app::PopoverRoot(open <=> anchor_open, side: .Bottom, align: .Start) {
+                    row(gap: 12dp, align_y: .center) {
+                        app::PopoverAnchor() {
+                            row(gap: 8dp, align_y: .center) {
+                                app::Badge(label: "Synced", tone: .Success, dot: true)
+                                text(
+                                    "v2.4.0",
+                                    color: $app::AppTokens.text.secondary,
+                                    selectable: false,
+                                )
+                            }
+                        }
+                        app::PopoverTrigger(label: "Inspect status", variant: .Outline)
+                    }
+                    app::PopoverContent() {
+                        fill arrow {
+                            app::PopoverArrow()
+                        }
+                        app::PopoverHeader() {
+                            app::PopoverTitle(title: "Sync status")
+                            app::PopoverDescription(
+                                description: "Anchored to the status badge instead of the trigger button.",
+                            )
+                        }
+                        app::PopoverFooter() {
+                            app::PopoverClose(label: "Close")
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound Hover Card",
+                description: "Rich profile preview with avatar, header metadata, and arrow slot.",
+                show_footer: false,
+            ) {
+                app::HoverCardRoot(open <=> hover_open, side: .Bottom, align: .Start) {
+                    app::HoverCardTrigger(attached: true) {
+                        app::Button(label: "@fret_ui", variant: .Ghost)
+                    }
+                    app::HoverCardContent() {
+                        fill arrow {
+                            app::HoverCardArrow()
+                        }
+                        row(w: 100%, gap: 12dp, align_y: .start) {
+                            app::Avatar(label: "Fret UI", initials: "FU")
+                            col(w: 1fr, gap: 6dp) {
+                                app::HoverCardHeader() {
+                                    app::HoverCardTitle(title: "@fret_ui")
+                                    app::HoverCardDescription(
+                                        description: "Retained GPU UI framework with composable primitives.",
+                                    )
+                                }
+                                text(
+                                    "Joined December 2026",
+                                    w: 100%,
+                                    color: $app::AppTokens.text.muted,
+                                    font_size: $app::AppTokens.font.size_xs,
+                                    selectable: false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            app::Card(
+                title: "Compound Tooltip",
+                description: "Shared TooltipProvider timing with rich shortcut content and arrow.",
+                show_footer: false,
+            ) {
+                app::TooltipProvider(delay_ms: 200, skip_delay_ms: 300.0) {
+                    app::TooltipRoot(open <=> tooltip_open, side: .Top) {
+                        app::TooltipTrigger(attached: true) {
+                            app::Button(label: "Copy", variant: .Outline)
+                        }
+                        app::TooltipContent(message: "Copy shortcut") {
+                            fill arrow {
+                                app::TooltipArrow()
+                            }
+                            app::Kbd(chord: "Ctrl+C")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

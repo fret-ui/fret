@@ -45,6 +45,7 @@ pub(super) use swipe::{Swipe, SwipeDirection, SwipeRelease, cancel_swipe, route_
 const SAFE_ACTION: PartId = PartId("safe_action");
 const CLOSE: PartId = PartId("close");
 const AUTHORED_CLOSE: PartId = PartId("authored_close");
+const POPOVER_ANCHOR: PartId = PartId("popover_anchor");
 
 pub(in crate::runtime) fn is_layer_close_part(part: PartId) -> bool {
     matches!(part, CLOSE | SAFE_ACTION | AUTHORED_CLOSE)
@@ -144,11 +145,24 @@ const TOOLTIP_PARTS: [ControlPartSpec; 4] = [
     ANCHORED_PARTS[2],
     ANCHORED_PARTS[3],
 ];
-const POPOVER_PARTS: [ControlPartSpec; 4] = [
-    ANCHORED_PARTS[0].with_routes(&["context"]),
+const POPOVER_PARTS: [ControlPartSpec; 7] = [
+    ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne)
+        .with_role(PartRole::Decorator)
+        .with_routes(&["context"]),
+    ControlPartSpec::new(POPOVER_ANCHOR.0, Count::ZeroOrOne),
     ANCHORED_PARTS[1],
     ANCHORED_PARTS[2],
     ANCHORED_PARTS[3],
+    CONTENT_TITLE,
+    CONTENT_DESCRIPTION,
+];
+const HOVER_CARD_PARTS: [ControlPartSpec; 6] = [
+    ANCHORED_PARTS[0],
+    ANCHORED_PARTS[1],
+    ANCHORED_PARTS[2],
+    ANCHORED_PARTS[3],
+    CONTENT_TITLE,
+    CONTENT_DESCRIPTION,
 ];
 const ALERT_PARTS: [ControlPartSpec; 6] = [
     MODAL_PARTS[0],
@@ -321,8 +335,8 @@ pub(crate) const HOVER_CARD: ControlSpec = ControlSpec {
     ..overlay_spec(
         "hover_card",
         ControlKind::HoverCard,
-        &ANCHORED_PARTS,
-        &schema_parts(ANCHORED_PARTS),
+        &HOVER_CARD_PARTS,
+        &schema_parts(HOVER_CARD_PARTS),
         DIALOG_PROJECTIONS,
     )
 };
@@ -393,7 +407,10 @@ pub(crate) struct Layers {
     requested_open: bool,
     content: Option<NodeId>,
     trigger: Option<OccupantId>,
+    anchor: Option<OccupantId>,
+    opener: Option<OccupantId>,
     spring_target: Option<NodeId>,
+    spring_dwell: Option<Duration>,
     retired: bool,
     opening_seat: Option<fret_core::behaviors::PresentationSeat>,
     has_exit: bool,
@@ -447,7 +464,10 @@ impl Layers {
             requested_open: false,
             content: None,
             trigger: None,
+            anchor: None,
+            opener: None,
             spring_target: None,
+            spring_dwell: None,
             retired: false,
             opening_seat: None,
             has_exit: false,
@@ -540,8 +560,8 @@ impl Layers {
         };
     }
 
-    fn resolve_placement(&mut self, rtl: bool) {
-        let placement = self.anchor_props.resolve(
+    pub(super) fn resolved_placement(&self, rtl: bool) -> Placement {
+        self.anchor_props.resolve(
             Placement {
                 side: if self.kind == ControlKind::Sheet {
                     PlacementSide::Right
@@ -553,7 +573,11 @@ impl Layers {
                 ..Default::default()
             },
             rtl,
-        );
+        )
+    }
+
+    fn resolve_placement(&mut self, rtl: bool) {
+        let placement = self.resolved_placement(rtl);
         if placement.side != self.placement.side {
             self.recovery = None;
         }

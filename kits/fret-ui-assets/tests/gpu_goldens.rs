@@ -16,6 +16,8 @@ mod app_shell;
 mod compound_choices;
 #[path = "gpu_goldens/compound_overlays.rs"]
 mod compound_overlays;
+#[path = "gpu_goldens/compound_popovers.rs"]
+mod compound_popovers;
 #[path = "fixtures/craft_harness.rs"]
 pub mod craft_harness;
 #[path = "fixtures/date_range.rs"]

@@ -84,7 +84,8 @@ impl Layers {
         &self,
         tree: &UiTree,
         content: NodeId,
-        anchor: Option<NodeId>,
+        opener: Option<NodeId>,
+        placement_anchor: Option<NodeId>,
         safe: Option<NodeId>,
     ) -> Layer {
         let kind = match self.kind {
@@ -125,7 +126,7 @@ impl Layers {
         } else if self.modal() || self.kind == ControlKind::Dialog {
             PlacementTarget::ViewportCenter
         } else {
-            anchor.map_or(PlacementTarget::ViewportCenter, PlacementTarget::Anchor)
+            placement_anchor.map_or(PlacementTarget::ViewportCenter, PlacementTarget::Anchor)
         };
         // Keep the trigger-to-panel gap intact for pointer travel, including
         // non-portal tooltips that inherit the physical layer adjustments.
@@ -137,7 +138,7 @@ impl Layers {
         }
         let alert = self.alert(tree, content);
         overlay::layer(content, kind).with(|layer| {
-            layer.anchor = anchor;
+            layer.anchor = opener.or(placement_anchor);
             layer.placement_target = Some(target);
             layer.placement = Some(placement);
             layer.initial_focus = (self.kind != ControlKind::Popover || self.auto_focus)
@@ -164,7 +165,7 @@ impl Layers {
                 ControlKind::Popover => PlacementSize::FIT_AVAILABLE_MAIN,
                 _ => layer.placement_size,
             };
-            layer.hide_when_detached = !self.modal() && anchor.is_some();
+            layer.hide_when_detached = !self.modal() && placement_anchor.is_some();
             layer.dismiss_on_escape = self.dismiss_escape;
             layer.dismiss_on_backdrop = self.dismisses_on_backdrop(alert);
             layer.dismiss_on_blur = self.dismiss_blur;
@@ -394,8 +395,8 @@ impl BaseRuntime {
         let safe_focus = control
             .part(SAFE_ACTION)
             .map(|safe| (safe, mount.active_prop(store, safe, "focus-mode").is_some()));
-        let trigger = control.part(TRIGGER);
         let mut exit_handlers_changed = false;
+        let mut spring_dwell_changed = false;
         if let Behavior::Layers(layers) = &mut control.behavior {
             let spring = (control.spec.kind == ControlKind::Popover)
                 .then(|| mount.active_prop(store, control.root, "spring-load-delay"))
@@ -403,16 +404,8 @@ impl BaseRuntime {
                 .and_then(|value| scalar(&value))
                 .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
                 .filter(|dwell| !dwell.is_zero());
-            let target = spring.and(trigger);
-            if let Some(old) = layers.spring_target.filter(|old| Some(*old) != target) {
-                self.spring_loads.remove(&old);
-                tree.set_spring_load(old, None);
-            }
-            layers.spring_target = target;
-            if let Some((target, dwell)) = target.zip(spring) {
-                self.spring_loads.insert(target, id);
-                tree.set_spring_load(target, Some(fret_core::SpringLoad { dwell }));
-            }
+            spring_dwell_changed = layers.spring_dwell != spring;
+            layers.spring_dwell = spring;
             if layers.exit_handlers != next_exit_handlers {
                 layers.exit_handlers = next_exit_handlers;
                 exit_handlers_changed = true;
@@ -429,7 +422,42 @@ impl BaseRuntime {
                 }
             }
         }
+        self.sync_spring_target(tree, id, spring_dwell_changed);
         exit_handlers_changed
+    }
+
+    fn sync_spring_target(&mut self, tree: &mut UiTree, id: ControlId, force_update: bool) {
+        let control = &mut self.controls[id];
+        let trigger = control
+            .part(TRIGGER)
+            .filter(|&node| tree.kind(node).is_some());
+        let Behavior::Layers(layers) = &mut control.behavior else {
+            return;
+        };
+        let dwell = layers.spring_dwell;
+        let target = dwell.and_then(|_| {
+            let node = trigger?;
+            if Layers::is_display_contents(tree, node) {
+                layers
+                    .find_wrapped_trigger(tree, Some(node))
+                    .map(|wrapped| wrapped.node)
+                    .or(Some(node))
+            } else {
+                Some(node)
+            }
+        });
+        if layers.spring_target == target && !force_update {
+            return;
+        }
+        if let Some(old) = layers.spring_target.filter(|old| Some(*old) != target) {
+            self.spring_loads.remove(&old);
+            tree.set_spring_load(old, None);
+        }
+        layers.spring_target = target;
+        if let Some((target, dwell)) = target.zip(dwell) {
+            self.spring_loads.insert(target, id);
+            tree.set_spring_load(target, Some(fret_core::SpringLoad { dwell }));
+        }
     }
 
     pub(in crate::runtime) fn recheck_enclosing_layer(
@@ -449,8 +477,27 @@ impl BaseRuntime {
                 let trigger = control
                     .part(TRIGGER)
                     .filter(|&node| tree.kind(node).is_some());
+                let placement_anchor = layers.placement_anchor(tree, control, trigger);
+                let opener = layers.resolved_opener(tree, trigger, placement_anchor);
+                let surface = self.floating.surface(tree, control.root, layers.content);
+                let rtl = tree
+                    .resolved_layout_direction(placement_anchor.or(trigger).unwrap_or(control.root))
+                    .is_rtl();
+                let placement_changed =
+                    layers.requested_open && layers.resolved_placement(rtl) != layers.placement;
+                let anchor_changed = layers.requested_open
+                    && !layers.modal()
+                    && (layers.anchor.is_some_and(|identity| {
+                        Some(identity) != placement_anchor.and_then(|node| tree.occupant_id(node))
+                    }) || layers.opener.is_some_and(|identity| {
+                        Some(identity) != opener.and_then(|node| tree.occupant_id(node))
+                    }) || layers.anchor_hidden
+                        != placement_anchor
+                            .is_some_and(|node| !anchor_visible(tree, surface, node)));
                 layers.relation_targets_changed(tree, control)
                     || layers.find_wrapped_trigger(tree, trigger) != layers.wrapped_trigger
+                    || placement_changed
+                    || anchor_changed
             });
         if needs_project {
             self.project(tree, id);
@@ -485,10 +532,16 @@ impl BaseRuntime {
         {
             let surface = self.floating.surface(tree, control.root, layers.content);
             let content = control.part(CONTENT);
-            let trigger = control.part(TRIGGER);
+            let trigger = control
+                .part(TRIGGER)
+                .filter(|&node| tree.kind(node).is_some());
+            let placement_anchor = layers.placement_anchor(tree, control, trigger);
+            let opener = layers.resolved_opener(tree, trigger, placement_anchor);
             let anchor_changed = !layers.modal()
-                && (layers.trigger != trigger.and_then(|node| tree.occupant_id(node))
-                    || trigger.is_some_and(|node| !anchor_visible(tree, surface, node)));
+                && (layers.anchor != placement_anchor.and_then(|node| tree.occupant_id(node))
+                    || layers.trigger != trigger.and_then(|node| tree.occupant_id(node))
+                    || layers.opener != opener.and_then(|node| tree.occupant_id(node))
+                    || placement_anchor.is_some_and(|node| !anchor_visible(tree, surface, node)));
             let invalidation = pending.invalidation(tree, surface, content, control.generation);
             if layers.content != content
                 || anchor_changed
@@ -504,10 +557,9 @@ impl BaseRuntime {
                 );
             }
         }
-        let blocked = self.controls[id].spec.kind == ControlKind::Tooltip
-            && self.controls[id]
-                .decorator_anchor
-                .is_some_and(|anchor| self.anchor_has_open_popover(tree, anchor));
+        let blocked = self
+            .tooltip_shared_anchor(tree, id)
+            .is_some_and(|anchor| self.anchor_has_open_popover(tree, anchor));
         let now = self.timed.now(tree);
         let control = &mut self.controls[id];
         let root = control.root;
@@ -517,6 +569,14 @@ impl BaseRuntime {
         let trigger = control
             .part(TRIGGER)
             .filter(|&node| tree.kind(node).is_some());
+        let anchor_part = (control.spec.kind == ControlKind::Popover)
+            .then(|| {
+                control
+                    .part(POPOVER_ANCHOR)
+                    .filter(|&node| tree.kind(node).is_some())
+            })
+            .flatten();
+        let placement_anchor_part = anchor_part.or(trigger);
         let safe = control
             .part(SAFE_ACTION)
             .filter(|&node| content.is_some_and(|content| within(tree, node, content)));
@@ -530,8 +590,12 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &mut control.behavior else {
             return;
         };
+        let placement_anchor = placement_anchor_part.map(|node| {
+            layers.resolved_layout_anchor_with(tree, node, Some(node) == trigger, layers.anchor)
+        });
+        let opener = layers.resolved_opener(tree, trigger, placement_anchor);
         layers.resolve_placement(
-            tree.resolved_layout_direction(trigger.unwrap_or(control.root))
+            tree.resolved_layout_direction(placement_anchor.or(trigger).unwrap_or(root))
                 .is_rtl(),
         );
         let was_presented = layers
@@ -557,6 +621,7 @@ impl BaseRuntime {
             self.anchored_overlays.remove(&id);
             self.timed.remove(&id);
             self.sync_wrapped_trigger(tree, id);
+            self.sync_spring_target(tree, id, false);
             return;
         };
         let surface = self.floating.surface(tree, root, layers.content);
@@ -564,6 +629,9 @@ impl BaseRuntime {
             layers.edge_viewport = edge_viewport(tree, surface);
         }
         let trigger_identity = trigger.and_then(|node| tree.occupant_id(node));
+        let anchor_identity = placement_anchor.and_then(|node| tree.occupant_id(node));
+        let opener_identity = opener.and_then(|node| tree.occupant_id(node));
+        let has_anchor = trigger.is_some() || placement_anchor.is_some();
         let live = tree.layer_surface(content) == Some(surface) && layer_live(tree, content);
         if let Some(pending) = layers
             .pending_close
@@ -625,13 +693,19 @@ impl BaseRuntime {
                     && within(tree, root, previous)
                     && within(tree, previous, surface)
             });
-            layers.retired =
-                requested && !attached && (layers.modal() || layers.trigger != trigger_identity);
+            layers.retired = requested
+                && !attached
+                && (layers.modal()
+                    || layers.trigger != trigger_identity
+                    || layers.anchor != anchor_identity
+                    || layers.opener != opener_identity);
             self.floating.forget(content);
         }
         if !requested {
             layers.retired = false;
             layers.trigger = None;
+            layers.anchor = None;
+            layers.opener = None;
             if was_requested || !draft_busy {
                 layers.opening_seat = None;
             }
@@ -643,16 +717,21 @@ impl BaseRuntime {
                     layers.hover.clear_close_timing();
                 }
             }
-        } else if !layers.modal() && layers.trigger.is_some() && layers.trigger != trigger_identity
+        } else if !layers.modal()
+            && (layers.trigger.is_some() && layers.trigger != trigger_identity
+                || layers.anchor.is_some() && layers.anchor != anchor_identity
+                || layers.opener.is_some() && layers.opener != opener_identity)
         {
             layers.retired = true;
         }
         if (requested
             || layers.truncation.is_some()
             || layers.hover.waiting_for_group
+            || layers.hover.suppressed
+            || layers.hover.interested()
             || layers.is_trigger_wrapper(tree, trigger))
             && !layers.retired
-            && (layers.modal() || !layers.requires_trigger() || trigger.is_some())
+            && (layers.modal() || !layers.requires_trigger() || has_anchor)
         {
             self.anchored_overlays.insert(id);
         } else {
@@ -681,7 +760,7 @@ impl BaseRuntime {
         layers.anchor_hidden = requested
             && !layers.modal()
             && !layers.retired
-            && trigger.is_some_and(|node| !anchor_visible(tree, surface, node));
+            && placement_anchor.is_some_and(|node| !anchor_visible(tree, surface, node));
         layers.requested_open = requested;
         for binding in &control.parts {
             match binding.owner.part {
@@ -727,7 +806,7 @@ impl BaseRuntime {
             && permitted
             && !layers.retired
             && !layers.anchor_hidden
-            && (layers.modal() || !layers.requires_trigger() || trigger.is_some())
+            && (layers.modal() || !layers.requires_trigger() || has_anchor)
         {
             if !live && layers.release.is_some() {
                 let release = layers.release.take();
@@ -735,7 +814,7 @@ impl BaseRuntime {
                     layers.recover_swipe(tree, release);
                 }
             }
-            let mut layer = layers.spec(tree, content, trigger, safe);
+            let mut layer = layers.spec(tree, content, opener, placement_anchor, safe);
             layer.arrow = arrow;
             if layers.modal()
                 && layers.delegate_open
@@ -752,6 +831,8 @@ impl BaseRuntime {
             request.anchor = layers.cursor_anchor();
             if self.floating.present(tree, request).is_ok() {
                 layers.trigger = trigger_identity;
+                layers.anchor = anchor_identity;
+                layers.opener = opener_identity;
                 if !live && layers.hover_kind() {
                     layers.hover.clear_dwell();
                     layers.hover.patient_after = Some(now.saturating_add(PATIENT_CLICK));
@@ -825,7 +906,14 @@ impl BaseRuntime {
             layers.projected_description = relations.1;
         }
         self.sync_wrapped_trigger(tree, id);
+        self.sync_spring_target(tree, id, false);
         self.sync_wrapped_close_buttons(tree, id);
+        if self.controls[id].spec.kind == ControlKind::Popover
+            && self.controls[id].decorator_anchor.is_none()
+            && (presented || was_presented)
+        {
+            self.sync_sibling_tooltips(tree, id);
+        }
     }
 
     /// Reconciles overlay anchors after the surface's scroll or layout geometry changes.
@@ -843,58 +931,133 @@ impl BaseRuntime {
         surface: Option<NodeId>,
     ) {
         self.sync_layer_hover_interest(tree, surface, true);
-        let changed: SmallVec<[ControlId; 4]> = self
-            .anchored_overlays
-            .iter()
-            .chain(&self.floating.collections)
-            .filter_map(|&id| {
-                let control = self.controls.get(id)?;
-                let owner = match &control.behavior {
-                    Behavior::Layers(layers) => {
-                        self.floating.surface(tree, control.root, layers.content)
+        let mut changed = std::mem::take(&mut self.overlay_anchor_scratch);
+        changed.clear();
+        changed.extend(
+            self.anchored_overlays
+                .iter()
+                .chain(&self.floating.collections)
+                .filter_map(|&id| {
+                    let control = self.controls.get(id)?;
+                    let owner = match &control.behavior {
+                        Behavior::Layers(layers) => {
+                            self.floating.surface(tree, control.root, layers.content)
+                        }
+                        _ => tree.interaction_root(control.root),
+                    };
+                    if surface.is_some_and(|surface| owner != surface) {
+                        return None;
                     }
-                    _ => tree.interaction_root(control.root),
-                };
-                if surface.is_some_and(|surface| owner != surface) {
-                    return None;
-                }
-                let Behavior::Layers(layers) = &control.behavior else {
-                    return (self.menu_presence_changed(tree, id)
-                        || self.detached_collection(tree, id))
-                    .then_some(id);
-                };
-                let trigger = control
-                    .part(TRIGGER)
-                    .filter(|&node| tree.kind(node).is_some());
-                let opening_changed = layers.content.is_some_and(|node| {
-                    self.floating.opening(tree, node) != self.floating.expected_opening(node)
-                });
-                let anchor_changed = layers.requested_open
-                    && !layers.modal()
-                    && (layers.trigger.is_some_and(|identity| {
-                        Some(identity) != trigger.and_then(|node| tree.occupant_id(node))
-                    }) || layers.anchor_hidden
-                        != trigger.is_some_and(|node| !anchor_visible(tree, owner, node)));
-                let snap_extent_changed = layers.swipe_enabled
-                    && layers.content.is_some_and(|content| {
-                        layer_live(tree, content) && layers.swipe_extent_changed(tree, content)
+                    let Behavior::Layers(layers) = &control.behavior else {
+                        return (self.menu_presence_changed(tree, id)
+                            || self.detached_collection(tree, id))
+                        .then_some(id);
+                    };
+                    let trigger = control
+                        .part(TRIGGER)
+                        .filter(|&node| tree.kind(node).is_some());
+                    let placement_anchor = layers.placement_anchor(tree, control, trigger);
+                    let opener = layers.resolved_opener(tree, trigger, placement_anchor);
+                    let rtl = tree
+                        .resolved_layout_direction(
+                            placement_anchor.or(trigger).unwrap_or(control.root),
+                        )
+                        .is_rtl();
+                    let placement_changed =
+                        layers.requested_open && layers.resolved_placement(rtl) != layers.placement;
+                    let opening_changed = layers.content.is_some_and(|node| {
+                        self.floating.opening(tree, node) != self.floating.expected_opening(node)
                     });
-                let edge_viewport_changed = layers.at_edge()
-                    && layers.presented(tree)
-                    && layers.edge_viewport != edge_viewport(tree, owner);
-                (opening_changed
-                    || layers.find_wrapped_trigger(tree, trigger) != layers.wrapped_trigger
-                    || self.layer_modal_exit_changed(tree, None, id)
-                    || layers.relation_targets_changed(tree, control)
-                    || layers.lost_swipe_capture(tree)
-                    || snap_extent_changed
-                    || edge_viewport_changed
-                    || anchor_changed)
-                    .then_some(id)
-            })
-            .collect();
-        for id in changed {
+                    let anchor_changed = layers.requested_open
+                        && !layers.modal()
+                        && (layers.trigger.is_some_and(|identity| {
+                            Some(identity) != trigger.and_then(|node| tree.occupant_id(node))
+                        }) || layers.anchor.is_some_and(|identity| {
+                            Some(identity)
+                                != placement_anchor.and_then(|node| tree.occupant_id(node))
+                        }) || layers.opener.is_some_and(|identity| {
+                            Some(identity) != opener.and_then(|node| tree.occupant_id(node))
+                        }) || layers.anchor_hidden
+                            != placement_anchor
+                                .is_some_and(|node| !anchor_visible(tree, owner, node)));
+                    let snap_extent_changed = layers.swipe_enabled
+                        && layers.content.is_some_and(|content| {
+                            layer_live(tree, content) && layers.swipe_extent_changed(tree, content)
+                        });
+                    let edge_viewport_changed = layers.at_edge()
+                        && layers.presented(tree)
+                        && layers.edge_viewport != edge_viewport(tree, owner);
+                    (opening_changed
+                        || layers.find_wrapped_trigger(tree, trigger) != layers.wrapped_trigger
+                        || self.layer_modal_exit_changed(tree, None, id)
+                        || layers.relation_targets_changed(tree, control)
+                        || layers.lost_swipe_capture(tree)
+                        || snap_extent_changed
+                        || edge_viewport_changed
+                        || placement_changed
+                        || anchor_changed)
+                        .then_some(id)
+                }),
+        );
+        for &id in &changed {
             self.project(tree, id);
+        }
+        changed.clear();
+        if self.overlay_anchor_scratch.capacity() < changed.capacity() {
+            self.overlay_anchor_scratch = changed;
+        }
+    }
+
+    pub(super) fn tooltip_shared_anchor(&self, tree: &UiTree, id: ControlId) -> Option<NodeId> {
+        let control = self.controls.get(id)?;
+        if control.spec.kind != ControlKind::Tooltip {
+            return None;
+        }
+        if let Some(anchor) = control.decorator_anchor {
+            return Some(anchor);
+        }
+        let Behavior::Layers(layers) = &control.behavior else {
+            return None;
+        };
+        let trigger = control
+            .part(TRIGGER)
+            .filter(|&node| tree.kind(node).is_some())?;
+        if layers.is_trigger_wrapper(tree, Some(trigger)) {
+            layers
+                .wrapped_trigger
+                .filter(|target| target.is_live_in(tree))
+                .map(|target| target.node)
+                .or_else(|| {
+                    layers
+                        .find_wrapped_trigger(tree, Some(trigger))
+                        .map(|target| target.node)
+                })
+        } else {
+            Some(trigger)
+        }
+    }
+
+    fn popover_shared_anchor(&self, tree: &UiTree, id: ControlId) -> Option<NodeId> {
+        let control = self.controls.get(id)?;
+        if control.spec.kind != ControlKind::Popover {
+            return None;
+        }
+        if let Some(anchor) = control.decorator_anchor {
+            return Some(anchor);
+        }
+        let Behavior::Layers(layers) = &control.behavior else {
+            return None;
+        };
+        let trigger = control
+            .part(TRIGGER)
+            .filter(|&node| tree.kind(node).is_some())?;
+        if layers.is_trigger_wrapper(tree, Some(trigger)) {
+            layers
+                .wrapped_trigger
+                .filter(|target| target.is_live_in(tree))
+                .map(|target| target.node)
+        } else {
+            Some(trigger)
         }
     }
 
@@ -903,48 +1066,130 @@ impl BaseRuntime {
         tree: &UiTree,
         anchor: NodeId,
     ) -> bool {
-        self.part_decorators(anchor).iter().copied().any(|id| {
+        let is_open_popover = |id: ControlId| {
             matches!(&self.controls[id].behavior, Behavior::Layers(layers)
                 if layers.kind == ControlKind::Popover && layers.presented(tree))
+        };
+        if self
+            .part_decorators(anchor)
+            .iter()
+            .copied()
+            .any(is_open_popover)
+        {
+            return true;
+        }
+        if self
+            .part_owner(anchor)
+            .filter(|owner| owner.part == TRIGGER)
+            .is_some_and(|owner| is_open_popover(owner.control))
+        {
+            return true;
+        }
+        std::iter::successors(tree.parent(anchor), |&node| tree.parent(node)).any(|node| {
+            self.part_owner(node)
+                .filter(|owner| owner.part == TRIGGER)
+                .is_some_and(|owner| {
+                    matches!(&self.controls[owner.control].behavior, Behavior::Layers(layers)
+                    if layers.kind == ControlKind::Popover
+                        && layers.presented(tree)
+                        && layers.wrapped_trigger.is_some_and(|target| {
+                            target.node == anchor && target.is_live_in(tree)
+                        }))
+                })
         })
     }
 
     pub(in crate::runtime) fn sync_sibling_tooltips(&mut self, tree: &mut UiTree, id: ControlId) {
-        let control = &self.controls[id];
-        let Some(anchor) = control
-            .decorator_anchor
-            .filter(|_| control.spec.kind == ControlKind::Popover)
-        else {
+        let Some(anchor) = self.popover_shared_anchor(tree, id) else {
             return;
         };
-        if !self.anchor_has_open_popover(tree, anchor) {
-            return;
-        }
-        let tips: SmallVec<[_; 2]> = self
+        self.sync_sibling_tooltips_for_anchor(tree, anchor);
+    }
+
+    fn sync_sibling_tooltips_for_anchor(&mut self, tree: &mut UiTree, anchor: NodeId) {
+        let popover_open = self.anchor_has_open_popover(tree, anchor);
+        let mut tips: SmallVec<[_; 2]> = self
             .part_decorators(anchor)
             .iter()
             .copied()
             .filter(|&sibling| self.controls[sibling].spec.kind == ControlKind::Tooltip)
             .collect();
-        for sibling in tips {
-            let control = &mut self.controls[sibling];
-            if let Behavior::Layers(layers) = &mut control.behavior {
-                layers.hover.clear_dwell();
-                layers.hover.suppressed = true;
-                if !matches!(control.port, crate::ValuePort::TwoWay { .. }) {
-                    control.value_state.accepted = UiValue::Bool(false);
-                }
+        if let Some(owner) = self
+            .part_owner(anchor)
+            .filter(|owner| owner.part == TRIGGER)
+            && self.controls[owner.control].spec.kind == ControlKind::Tooltip
+            && !tips.contains(&owner.control)
+        {
+            tips.push(owner.control);
+        }
+        for node in std::iter::successors(tree.parent(anchor), |&node| tree.parent(node)) {
+            if let Some(owner) = self.part_owner(node).filter(|owner| owner.part == TRIGGER)
+                && matches!(&self.controls[owner.control].behavior, Behavior::Layers(layers)
+                if layers.kind == ControlKind::Tooltip
+                    && layers.wrapped_trigger.is_some_and(|target| {
+                        target.node == anchor && target.is_live_in(tree)
+                    }))
+                && !tips.contains(&owner.control)
+            {
+                tips.push(owner.control);
             }
-            self.project(tree, sibling);
+        }
+        for sibling in tips {
+            if !popover_open {
+                let needs_project = self.controls.get(sibling).is_some_and(|control| {
+                    matches!(&control.behavior, Behavior::Layers(layers)
+                        if layers.requested_open && !layers.presented(tree))
+                });
+                if needs_project {
+                    self.project(tree, sibling);
+                }
+                continue;
+            }
+            let control = &mut self.controls[sibling];
+            let mut changed = false;
+            if let Behavior::Layers(layers) = &mut control.behavior {
+                let was_presented = layers.presented(tree);
+                let had_dwell = layers.hover.has_dwell();
+                let was_suppressed = layers.hover.suppressed;
+                layers.hover.clear_dwell();
+                if layers.hover.interested() {
+                    layers.hover.suppressed = true;
+                }
+                let mut value_changed = false;
+                if matches!(control.value_state.port, crate::ValuePort::Local(_))
+                    && control.value_state.accepted != UiValue::Bool(false)
+                {
+                    control.value_state.accepted = UiValue::Bool(false);
+                    value_changed = true;
+                }
+                changed = was_presented
+                    || had_dwell
+                    || layers.hover.suppressed != was_suppressed
+                    || value_changed;
+            }
+            if changed {
+                self.project(tree, sibling);
+            }
         }
     }
 
     pub(in crate::runtime) fn retire_layers(&mut self, tree: &mut UiTree, id: ControlId) {
         self.anchored_overlays.remove(&id);
+        let sibling_anchor = self
+            .controls
+            .get(id)
+            .filter(|control| {
+                control.spec.kind == ControlKind::Popover
+                    && matches!(&control.behavior, Behavior::Layers(layers) if layers.presented(tree))
+            })
+            .and_then(|_| self.popover_shared_anchor(tree, id));
         let mut wrapped_popup = None;
         if let Behavior::Layers(layers) = &mut self.controls[id].behavior {
             layers.projected_title = None;
             layers.projected_description = None;
+            layers.spring_dwell = None;
+            layers.anchor = None;
+            layers.opener = None;
             let wrapped_trigger = layers.wrapped_trigger.take();
             if layers.kind != ControlKind::Tooltip {
                 wrapped_popup = wrapped_trigger;
@@ -965,6 +1210,9 @@ impl BaseRuntime {
         self.sync_wrapped_close_buttons(tree, id);
         if let Some(target) = wrapped_popup {
             self.clear_wrapped_popup(tree, target);
+        }
+        if let Some(anchor) = sibling_anchor {
+            self.sync_sibling_tooltips_for_anchor(tree, anchor);
         }
         self.timed.remove(&id);
     }

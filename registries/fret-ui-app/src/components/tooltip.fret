@@ -1,11 +1,27 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { app_target } from "../themes/comfortable.fret"
+
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, AppControl } from "./button.fret"
+import {
+    AppTextSkin,
+    AppControl,
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonSkin,
+    ButtonVariant,
+    button_extent,
+    button_height_limit,
+} from "./button.fret"
 
-import { OverlayTitleSkin, OverlayDescriptionSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import {
+    OverlayTitleSkin,
+    OverlayDescriptionSkin,
+    PopupMotionSkin,
+    inverted_surface,
+} from "./overlay_motion.fret"
 
 import { PopupArrow, PopupPanelSkin, PopupSurfaceSkin } from "./popup_chrome.fret"
 
@@ -15,6 +31,10 @@ context tooltip_delay: Int = 500
 
 context tooltip_skip_delay: Number = 400.0
 
+context tooltip_animate: Bool = true
+
+context tooltip_interactive: Bool = false
+
 /// Shares hover timing and peer handoff among descendant tooltips.
 export component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 300.0) {
     col(display: .contents) {
@@ -22,6 +42,153 @@ export component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 30
         provide tooltip_skip_delay: skip_delay_ms
         slot
     }
+}
+
+export component TooltipRoot(
+    inout open: Bool = false,
+    delay: Duration? = null,
+    close_delay: Duration = 0ms,
+    attached: Bool = false,
+    warm_group: String = "",
+    side: PopupSide = .Top,
+    align: PopupAlign = .Center,
+    placement_gap: Int = 0,
+    placement_margin: Int = 4,
+    only_when_truncated: Bool = false,
+    interactive: Bool = false,
+    follow_cursor: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Tooltip {
+    event open_change()
+    consume tooltip_delay as inherited_delay
+    consume tooltip_skip_delay as inherited_skip_delay
+    // Standalone tooltips keep their exit motion. Group handoff replaces the previous tip immediately.
+    let animate = !is_provided(inherited_skip_delay) && warm_group == ""
+    col(
+        key: "tooltip",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        delay: delay ?? 1ms * inherited_delay,
+        skip_delay_ms: inherited_skip_delay,
+        close_delay: close_delay,
+        warm_group: warm_group,
+        trigger_wrapper: attached,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: 1dp * placement_gap,
+        placement_margin: 1dp * placement_margin,
+        only_when_truncated: only_when_truncated,
+        interactive: interactive,
+        follow_cursor: follow_cursor,
+    ) as export part root: Skin<Paint> {
+        on open_change => emit self::open_change()
+        provide tooltip_animate: animate
+        provide tooltip_interactive: interactive
+        slot
+    }
+}
+
+export component TooltipTrigger(
+    label: String = t("fret-ui-app-help"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "tooltip_trigger",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        slot {
+            if !attached {
+                if size == .Icon {
+                    Icon(glyph: $Icons.info, size: 16dp, color: null, a11y: .decorative)
+                } else {
+                    TooltipCaption(label: label)
+                }
+            }
+        }
+    }
+}
+
+skin TooltipContentSkin {
+    ...PopupSurfaceSkin(inverted: true)
+    border: { width: 0px, color: #00000000 }
+    box_shadow: null
+    when .high_contrast { border: { width: 1px, color: $AppTokens.border.default } }
+}
+
+export component TooltipContent(
+    message: String = "",
+    show_arrow: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    consume tooltip_animate as animate
+    consume tooltip_interactive as interactive
+    col(
+        key: "tooltip_content",
+        w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
+        h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+        skin: [TooltipContentSkin, animate ? PopupMotionSkin(tooltip: true) : null],
+        pad_x: $AppTokens.space.md,
+        pad_y: 6dp,
+        a11y_label: message != "" ? message : null,
+        hit: interactive ? .opaque : .none,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
+        provide inverted_surface: true
+        on dismiss => emit self::dismiss()
+        if interactive {
+            scroll_view(h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+                row(w: .fit, h: .fit, gap: $AppTokens.space.sm, align_y: .center) {
+                    if message != "" {
+                        text(
+                            message,
+                            w: .fit,
+                            overflow_wrap: .anywhere,
+                            selectable: false,
+                            hit: .none,
+                        )
+                    }
+                    slot
+                }
+            }
+        } else {
+            row(w: .fit, h: .fit, gap: $AppTokens.space.sm, align_y: .center) {
+                if message != "" {
+                    text(message, overflow_wrap: .anywhere, selectable: false, hit: .none)
+                }
+                slot
+            }
+        }
+        slot arrow {
+            if show_arrow {
+                PopupArrow(inverted: true) as export part arrow = arrow
+            }
+        }
+    }
+}
+
+export component TooltipArrow() {
+    PopupArrow(inverted: true) as export part arrow = arrow
 }
 
 component HoverTrigger(label: String, attached: Bool) {
@@ -191,6 +358,143 @@ component TooltipPopup(
             ) as export part content: Skin<Paint, Typography>
         }
     }
+}
+
+export component HoverCardRoot(
+    inout open: Bool = false,
+    delay: Duration = 400ms,
+    close_delay: Duration = 0ms,
+    attached: Bool = false,
+    warm_group: String = "",
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Center,
+    placement_gap: Int = 4,
+    placement_margin: Int = 4,
+    follow_cursor: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::HoverCard {
+    event open_change()
+    col(
+        key: "hover_card",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        delay: delay,
+        close_delay: close_delay,
+        warm_group: warm_group,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: 1dp * placement_gap,
+        placement_margin: 1dp * placement_margin,
+        follow_cursor: follow_cursor,
+        trigger_wrapper: attached,
+    ) as export part root: Skin<Paint> {
+        on open_change => emit self::open_change()
+        slot
+    }
+}
+
+export component HoverCardTrigger(
+    label: String = t("fret-ui-app-preview"),
+    variant: ButtonVariant = .Ghost,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row(
+        key: "hover_card_trigger",
+        skin: [
+            attached ? null : ButtonSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        slot {
+            if !attached {
+                text(label, selectable: false)
+            }
+        }
+    }
+}
+
+export component HoverCardContent(
+    show_arrow: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
+) {
+    event dismiss()
+    col(
+        key: "hover_card_content",
+        w: clamp(0dp, 256dp, max(0dp, 100vw - 16dp)),
+        h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp))),
+        skin: PopupPanelSkin,
+        pad: 16dp,
+        ...root,
+    ) as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+            col(w: 100%, h: .fit, gap: $AppTokens.space.sm) {
+                slot
+            }
+        }
+        slot arrow {
+            if show_arrow {
+                PopupArrow() as export part arrow = arrow
+            }
+        }
+    }
+}
+
+export component HoverCardHeader(...root: Props<Layout, Paint, Typography, A11y>) {
+    col(key: "hover_card_header", w: 100%, h: .fit, gap: $AppTokens.space.xs, ...root) {
+        slot
+    }
+}
+
+export component HoverCardTitle(
+    title: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        title,
+        key: "hover_card_title",
+        w: 100%,
+        h: .fit,
+        skin: OverlayTitleSkin,
+        overflow_wrap: .anywhere,
+        selectable: false,
+        ...root,
+    ) as export part overlay_title: Skin<Paint, Typography>
+}
+
+export component HoverCardDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        description,
+        key: "hover_card_description",
+        w: 100%,
+        h: .fit,
+        skin: OverlayDescriptionSkin,
+        selectable: true,
+        ...root,
+    ) as export part overlay_description: Skin<Paint, Typography>
+}
+
+export component HoverCardArrow() {
+    PopupArrow() as export part arrow = arrow
 }
 
 export component HoverCard(

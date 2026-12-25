@@ -8,6 +8,7 @@ mod bundle_reload;
 mod choices_form;
 mod combobox_multi;
 mod compound_overlays;
+mod compound_popovers;
 mod controller_mount_matrix;
 mod desktop_ergonomics;
 mod disclosure_menu;

@@ -764,3 +764,53 @@ fn inherited_hidden_headers_and_parents_leave_no_snapshot_relations() {
         }
     }
 }
+
+#[test]
+fn display_contents_click_keeps_button_semantics_unless_controller_suppresses_default_click() {
+    use fret_core::layout::Display;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let wrapper = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| style.display = Display::Contents),
+        )
+        .unwrap();
+    tree.set_event_actions(wrapper, &[(EventKind::Click, ActionId(1))]);
+
+    let resolved = tree.semantic_node(wrapper).unwrap();
+    assert_eq!(resolved.role, R::Button);
+    assert!(resolved.actions.contains(A::ACTIVATE));
+
+    let mut cursor = tree.subscribe_a11y();
+    tree.set_control_semantics(
+        wrapper,
+        Some(ControlSemantics {
+            role: R::Box,
+            ..Default::default()
+        }),
+    );
+    tree.set_control_suppress_default_click(wrapper, true);
+    assert!(
+        cursor
+            .pull(&tree)
+            .unwrap()
+            .eq([(wrapper, A11yChange::Full)])
+    );
+    let suppressed = tree.semantic_node(wrapper).unwrap();
+    assert_eq!(suppressed.role, R::Box);
+    assert!(!suppressed.actions.contains(A::ACTIVATE));
+
+    tree.set_control_suppress_default_click(wrapper, false);
+    assert!(
+        cursor
+            .pull(&tree)
+            .unwrap()
+            .eq([(wrapper, A11yChange::Full)])
+    );
+    let restored = tree.semantic_node(wrapper).unwrap();
+    assert_eq!(restored.role, R::Box);
+    assert!(restored.actions.contains(A::ACTIVATE));
+}

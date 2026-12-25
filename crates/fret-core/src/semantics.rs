@@ -1041,6 +1041,21 @@ impl UiTree {
             .is_some_and(|node| node.inert)
     }
 
+    /// Suppresses default `Click` -> `Role::Button` / `SemanticsActions::ACTIVATE` inference
+    /// on a controller-owned transparent wrapper (such as a `Display::Contents` trigger or close part).
+    pub fn set_control_suppress_default_click(&mut self, id: NodeId, suppress: bool) {
+        if self.kind(id).is_none() || self.control_suppress_default_click.contains(&id) == suppress
+        {
+            return;
+        }
+        if suppress {
+            self.control_suppress_default_click.insert(id);
+        } else {
+            self.control_suppress_default_click.remove(&id);
+        }
+        self.mark_semantics(id);
+    }
+
     pub(crate) fn control_focus_when_disabled(&self, id: NodeId) -> bool {
         self.control_semantics
             .get(id)
@@ -1569,7 +1584,8 @@ impl UiTree {
                 descriptions.iter().copied(),
             );
         }
-        let click = self.has_node_event(id, &EventKind::Click);
+        let click = self.has_node_event(id, &EventKind::Click)
+            && !self.control_suppress_default_click.contains(&id);
         let config = self.text_edit(id).and_then(TextEditState::config);
         let input = config.is_some();
         if config.is_some_and(|config| config.multiline)

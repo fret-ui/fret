@@ -9,6 +9,8 @@ export { Story as AppCompoundChoices } from "./app/compound_choices.fret"
 
 export { Story as AppCompoundOverlays } from "./app/compound_overlays.fret"
 
+export { Story as AppCompoundPopovers } from "./app/compound_popovers.fret"
+
 export { Story as AppControls } from "./app/controls.fret"
 
 export { Story as AppCraft } from "./app/craft.fret"

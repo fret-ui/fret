@@ -1,6 +1,8 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { inverted_surface } from "./overlay_motion.fret"
+
 /// The keyboard conventions of the surface or remote workspace.
 export enum ShortcutPlatform { MacOs, Control }
 
@@ -110,7 +112,7 @@ export fn shortcut_keys(binding: ShortcutBinding) -> String {
     chord.key == "" ? "" : f"{ctrl_key}{alt_key}{shift_key}{meta_key}{chord.key}"
 }
 
-skin KbdSkin() {
+skin KbdSkin(inverted: Bool = false) {
     w: .fit
     align_x: .center
     align_y: .center
@@ -130,6 +132,22 @@ skin KbdSkin() {
         border_color: $AppTokens.text.primary
         color: $AppTokens.text.primary
         box_shadow: null
+    }
+    when inverted {
+        h: 20dp
+        pad_x: 6dp
+        pad_y: 0dp
+        radius: $AppTokens.radius.sm
+        bg: mix_color($AppTokens.text.primary, $AppTokens.surface.overlay, 0.16)
+        border: { width: 0px, color: #00000000 }
+        box_shadow: null
+        color: $AppTokens.surface.overlay
+        when .high_contrast {
+            bg: $AppTokens.text.primary
+            color: $AppTokens.surface.overlay
+            border: { width: 1px, color: $AppTokens.surface.overlay }
+            box_shadow: null
+        }
     }
 }
 
@@ -205,12 +223,14 @@ export component Kbd(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     consume shortcut_platform as inherited_platform
+    consume inverted_surface as on_inverted
     let host_platform: ShortcutPlatform = $env.shortcut_uses_command ? .MacOs : .Control
     let structured = chord == null ? binding : null
     let inherited = inherited_platform ?? host_platform
     let mac = structured?.mac ?? (inherited == .MacOs)
     let resolved_platform: ShortcutPlatform = platform ?? (mac ? .MacOs : .Control)
-    frame(skin: KbdSkin(), ...root, direction: .ltr) as export part root: Skin<Paint, Typography> {
+    frame(skin: KbdSkin(inverted: on_inverted), ...root, direction: .ltr)
+        as export part root: Skin<Paint, Typography> {
         provide shortcut_platform: resolved_platform
         KbdChordLabel(
             chord: chord,
