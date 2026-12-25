@@ -1568,6 +1568,9 @@ impl UiTree {
             self.can_interact_for_seat(root, SeatId::PRIMARY, id, intent);
         /// Checks interaction using the specified seat's focus trap.
         pub fn can_interact_for_seat(&self, root: NodeId, seat: SeatId, id: NodeId, intent: Interaction) -> bool = {
+            if self.containing_layer(id).is_some_and(|layer| !self.local_modal_allows_seat(layer, seat)) {
+                return false;
+            }
             let scope = match intent {
                 Interaction::Pointer => None,
                 Interaction::Restore => self.keyboard_layer_after_close(root, Some(id), &[]),

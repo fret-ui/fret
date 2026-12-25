@@ -1,0 +1,137 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudPanelSkin, HudTypography } from "../primitives.fret"
+
+import { PromptBinding, PromptDevice, prompt_glyph } from "../prompt_legend.fret"
+
+context legend_device: PromptDevice = .Keyboard
+
+context legend_scale: Number = 1.0
+
+context legend_face: Bool = false
+
+context legend_key: String = ""
+
+context legend_action: String = ""
+
+export component PromptLegendRoot(
+    prompts: List<PromptBinding> = [],
+    label: String = t("fret-ui-game-controls"),
+    device: PromptDevice = .Keyboard,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    flow &legend(
+        dir: .row,
+        wrap: true,
+        w: .fill,
+        distribute: .center,
+        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+        pad: $GameTokens.space_xs * $GameViewportTokens.scale,
+        hit: .none,
+        role: .group,
+        a11y_label: label,
+        ...root,
+    ) as export part game_prompt_legend_root: Skin<Paint> {
+        provide legend_device: device
+        slot {
+            for prompt in prompts key prompt.id {
+                PromptLegendBinding(prompt: prompt)
+            }
+        }
+    }
+}
+
+export component PromptLegendBinding(
+    prompt: PromptBinding,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume legend_device as device
+    let direction_name = match prompt.gamepad {
+        "LT" => t("fret-ui-game-prompt-left"),
+        "RT" => t("fret-ui-game-prompt-right"),
+        "Y" => t("fret-ui-game-prompt-north"),
+        "A" => t("fret-ui-game-prompt-south"),
+        "B" => t("fret-ui-game-prompt-east"),
+        "X" => t("fret-ui-game-prompt-west"),
+        _ => prompt.gamepad,
+    }
+
+    let fallback = device == .Touch ? t("fret-ui-game-prompt-tap") : device == .Generic ? direction_name : prompt_glyph(
+        device,
+        prompt.keyboard,
+        prompt.gamepad,
+    )
+    let glyph = prompt.active_glyph ?? fallback
+    let face = device != .Keyboard && (
+        glyph == "A" || glyph == "B" || glyph == "X" || glyph == "Y" || glyph == "△" || glyph == "×" || glyph == "○" || glyph == "□"
+    )
+    let scale = $view.text_a11y_scale > 1.5 ? 1.0 : $GameViewportTokens.scale
+    row(
+        key: prompt.id,
+        skin: HudPanelSkin,
+        w: clamp(0dp, .fit, 100%),
+        font_size: $GameTokens.label_size * scale,
+        gap: $GameTokens.space_sm * scale,
+        pad_x: $GameTokens.space_sm * scale,
+        pad_y: $GameTokens.space_xs * scale,
+        align_y: .center,
+        role: .group,
+        a11y_label: f"{glyph} {prompt.action_label}",
+        display: glyph == "" ? .none : .auto,
+        hit: .none,
+        ...root,
+    ) as export part game_prompt_legend_binding: Skin<Paint> {
+        provide legend_scale: scale
+        provide legend_face: face
+        provide legend_key: glyph
+        provide legend_action: prompt.action_label
+        slot {
+            PromptLegendKeycap()
+            PromptLegendLabel()
+        }
+    }
+}
+
+export component PromptLegendKeycap(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume legend_key as glyph
+    consume legend_face as face
+    consume legend_scale as scale
+    row(
+        skin: HudTypography,
+        font_size: $GameTokens.label_size * scale,
+        direction: .ltr,
+        align_x: .center,
+        align_y: .center,
+        pad_x: face ? 0dp : 5dp,
+        w: face ? 1.55rem * scale : .fit,
+        h: 1.55rem * scale,
+        border: { width: 1px, color: $GameTokens.muted },
+        bg: $GameTokens.band,
+        radius: face ? $GameTokens.round_radius : $GameTokens.radius / 2,
+        color: $GameTokens.ink,
+        font_weight: 700,
+        a11y: .decorative,
+        hit: .none,
+        ...root,
+    ) as export part game_prompt_legend_keycap: Skin<Paint, Typography> {
+        text(glyph, selectable: false, a11y: .decorative, hit: .none)
+    }
+}
+
+export component PromptLegendLabel(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume legend_action as label
+    consume legend_scale as scale
+    text(
+        label,
+        skin: HudTypography,
+        font_size: $GameTokens.label_size * scale,
+        truncate: true,
+        selectable: false,
+        a11y: .decorative,
+        hit: .none,
+        ...root,
+    ) as export part game_prompt_legend_label: Skin<Paint, Typography>
+}

@@ -1,0 +1,140 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudLabel, HudPanelSkin, HudProgress, hud_fade_in, hud_fade_out } from "../primitives.fret"
+
+import { ObjectiveUrgency } from "../objective_banner.fret"
+
+context objective_compact: Bool = false
+
+context objective_dense: Bool = false
+
+context objective_title: String = ""
+
+context objective_state: ObjectiveUrgency = .Normal
+
+context objective_status: String = ""
+
+context objective_ink: Color = $GameTokens.ink
+
+export component ObjectiveBannerRoot(
+    title: String = t("fret-ui-game-objective"),
+    urgency: ObjectiveUrgency = .Normal,
+    normal_label: String = t("fret-ui-game-objective-progress"),
+    urgent_label: String = t("fret-ui-game-objective-urgent"),
+    complete_label: String = t("fret-ui-game-objective-complete"),
+    shown: Bool = true,
+    compact: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    // Reserve the central sightline when two scaled title lines share the HUD with subtitles.
+    let dense = compact && 100vh < 20rem
+    let status = match urgency {
+        .Normal => normal_label,
+        .Urgent => urgent_label,
+        .Complete => complete_label,
+    }
+    let ink = match urgency {
+        .Normal => $GameTokens.ink,
+        .Urgent => $GameTokens.signal.warning,
+        .Complete => $GameTokens.resource.health,
+    }
+    col &objective(
+        w: clamp(0dp, 100%, $GameTokens.banner_width * $GameViewportTokens.scale),
+        hit: .none,
+        ...root,
+    ) {
+        if shown {
+            col &banner(
+                key: "game-objective",
+                skin: HudPanelSkin,
+                w: .fill,
+                pad_y: compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
+                gap: dense ? 2dp : compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
+                border_top_width: compact ? $GameTokens.outline_width : $GameTokens.track_height,
+                border_color: $GameTokens.outline,
+                border_top_color: ink,
+                role: .group,
+                a11y_label: title,
+            )
+                @animation(
+                    frames: hud_fade_in,
+                    track: "arrival",
+                    duration: $GameTokens.motion.popup_enter,
+                    phase: .enter,
+                )
+                @animation(
+                    frames: hud_fade_out,
+                    track: "departure",
+                    duration: $GameTokens.motion.normal,
+                    curve: .ease_out,
+                    phase: .exit,
+                )
+                as export part game_objective_banner_root: Skin<Paint, Motion> {
+                provide objective_compact: compact
+                provide objective_dense: dense
+                provide objective_title: title
+                provide objective_state: urgency
+                provide objective_ink: ink
+                provide objective_status: status
+                slot {}
+            }
+        }
+    }
+}
+
+export component ObjectiveBannerHeading(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume objective_title as title
+    consume objective_compact as compact
+    consume objective_dense as dense
+    consume objective_status as status
+    consume objective_ink as ink
+    row(w: .fill, align_y: .center, gap: $GameTokens.space_sm, ...root)
+        as export part game_objective_banner_heading: Skin<Paint, Typography> {
+        if compact {
+            text(
+                title,
+                role: .heading,
+                color: $GameTokens.ink,
+                w: 1fr,
+                font_size: dense ? $GameTokens.font_size.caption : $GameTokens.font_size.body,
+                line_height: dense ? 1.1x : 1.2x,
+                font_weight: 700,
+                overflow_wrap: .anywhere,
+                max_lines: 2,
+                truncate: true,
+                selectable: false,
+            )
+        } else {
+            HudLabel(label: title, color: $GameTokens.ink, heading: true, role: .heading, w: 1fr)
+        }
+        HudLabel(
+            label: status,
+            role: .status,
+            aria_live: .polite,
+            color: ink,
+            font_size: compact ? $GameTokens.label_size : $GameTokens.label_size * $GameViewportTokens.scale,
+            font_weight: 700,
+            w: clamp(0dp, .fit, 40%),
+            max_lines: 1,
+        )
+    }
+}
+
+export component ObjectiveBannerBody(
+    label: String,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    HudLabel(label: label, color: $GameTokens.ink, truncate: false, w: .fill, ...root)
+        as export part game_objective_banner_body: Skin<Paint, Typography>
+}
+
+export component ObjectiveBannerProgress(progress: Number = 0.0) {
+    consume objective_title as title
+    consume objective_state as urgency
+    consume objective_ink as ink
+    HudProgress(label: title, progress: urgency == .Complete ? 1.0 : progress, ink: ink)
+        as export part game_objective_banner_progress = track: Skin<Paint>
+}

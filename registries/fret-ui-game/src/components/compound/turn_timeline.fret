@@ -1,0 +1,100 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudLabel, HudTypography } from "../primitives.fret"
+
+import { Faction, faction_ink } from "../scoreboard.fret"
+
+import { TurnUnit } from "../turn_timeline.fret"
+
+context turn_active: RowKey? = null
+
+context turn_current: Bool = false
+
+context turn_name: String = ""
+
+export component TurnTimelineRoot(
+    units: List<TurnUnit> = [],
+    active: RowKey? = null,
+    label: String = t("fret-ui-game-turn-order"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    flow &timeline(
+        dir: .row,
+        wrap: true,
+        skin: HudTypography,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        role: .list,
+        a11y_label: label,
+        hit: .none,
+        ...root,
+    ) as export part game_turn_timeline_root: Skin<Paint> {
+        provide turn_active: active
+        slot {
+            for unit in units key unit.id {
+                TurnTimelineUnit(unit: unit)
+            }
+        }
+    }
+}
+
+export component TurnTimelineUnit(
+    unit: TurnUnit,
+    ally_label: String = t("fret-ui-game-ally"),
+    enemy_label: String = t("fret-ui-game-enemy"),
+    neutral_label: String = t("fret-ui-game-neutral"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume turn_active as active
+    let current = unit.id == active
+    let side = match unit.faction {
+        .Enemy => enemy_label,
+        .Neutral => neutral_label,
+        _ => ally_label,
+    }
+    let ink = faction_ink(unit.faction)
+    col &turn(
+        w: clamp(106dp * $GameViewportTokens.scale, .fit, .unbounded),
+        pad: $GameTokens.space_sm * $GameViewportTokens.scale,
+        gap: $GameTokens.space_xs,
+        bg: current ? $GameTokens.local_row : hud_backing($GameTokens.panel),
+        border: { width: $GameTokens.outline_width, color: current ? $GameTokens.accent : ink },
+        border_top_width: current ? 3dp : $GameTokens.outline_width,
+        radius: $GameTokens.radius,
+        role: .listitem,
+        aria_current: current,
+        key: unit.id,
+        ...root,
+    )
+        @flip(duration: $GameTokens.motion.spring_smooth_response, curve: .ease_out)
+        as export part game_turn_timeline_unit: Skin<Paint, Motion> {
+
+        provide turn_current: current
+        provide turn_name: unit.label
+        HudLabel(label: side, color: ink)
+        slot {
+            TurnTimelinePortrait()
+            TurnTimelineIndicator()
+        }
+    }
+}
+
+export component TurnTimelinePortrait(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume turn_name as name
+    row(align_y: .center, gap: $GameTokens.space_xs, ...root)
+        as export part game_turn_timeline_portrait: Skin<Paint, Typography> {
+        slot {}
+        HudLabel(label: name, color: $GameTokens.ink, font_weight: 700)
+    }
+}
+
+export component TurnTimelineIndicator(
+    label: String = t("fret-ui-game-turn-now"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume turn_current as current
+    HudLabel(label: label, visible: current, color: $GameTokens.accent, ...root)
+        as export part game_turn_timeline_indicator: Skin<Paint, Typography>
+}

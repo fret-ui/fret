@@ -1,0 +1,315 @@
+// fret-story {"schema": 1, "title": "Relay siege · split-screen tactics", "symbols": ["PauseMenuShellRoot", "PauseMenuShellScrim", "PauseMenuShellPanel", "PauseMenuShellTitle", "PauseMenuShellStatus", "PauseMenuShellActions", "PauseMenuShellHints", "ObjectiveBannerRoot", "ObjectiveBannerHeading", "ObjectiveBannerBody", "ObjectiveBannerProgress", "ScoreboardRoot", "ScoreboardHeading", "ScoreboardTeamSection", "ScoreboardRow", "ScoreboardCell", "DeathRecapRoot", "DeathRecapBreakdown", "DeathRecapRow", "DeathRecapRespawn", "StatDiffCardRoot", "StatDiffCardHeading", "StatDiffCardRow", "StatDiffCardValue", "StatDiffCardDelta", "TurnTimelineRoot", "TurnTimelineUnit", "TurnTimelinePortrait", "TurnTimelineIndicator", "PromptLegendRoot", "PromptLegendBinding", "PromptLegendKeycap", "PromptLegendLabel", "WorldMarkerPinRoot", "WorldMarkerPinGlyph", "WorldMarkerPinLabel", "WorldMarkerPinDistance"], "viewport": [1920, 1080]}
+@fret(1)
+@story("game.compound-g2")
+
+import {
+    PauseMenuShellRoot,
+    PauseMenuShellScrim,
+    PauseMenuShellPanel,
+    PauseMenuShellTitle,
+    PauseMenuShellStatus,
+    PauseMenuShellActions,
+    PauseMenuShellHints,
+    ObjectiveBannerRoot,
+    ObjectiveBannerHeading,
+    ObjectiveBannerBody,
+    ObjectiveBannerProgress,
+    ScoreboardRoot,
+    ScoreboardHeading,
+    ScoreboardTeamSection,
+    ScoreboardRow,
+    ScoreboardCell,
+    DeathRecapRoot,
+    DeathRecapBreakdown,
+    DeathRecapRow,
+    DeathRecapRespawn,
+    StatDiffCardRoot,
+    StatDiffCardHeading,
+    StatDiffCardRow,
+    StatDiffCardValue,
+    StatDiffCardDelta,
+    TurnTimelineRoot,
+    TurnTimelineUnit,
+    TurnTimelinePortrait,
+    TurnTimelineIndicator,
+    PromptLegendRoot,
+    PromptLegendBinding,
+    PromptLegendKeycap,
+    PromptLegendLabel,
+    WorldMarkerPinRoot,
+    WorldMarkerPinGlyph,
+    WorldMarkerPinLabel,
+    WorldMarkerPinDistance,
+    GameTokens,
+    HudButton,
+    HudLabel,
+    ScoreboardTeam,
+    DamageShare,
+    StatDiff,
+    TurnUnit,
+    PromptBinding,
+    PromptDevice,
+} from "@fret_ui/game"
+
+// One fixed world palette across all three HUD treatments.
+tokens RelayMap {
+    sky: Color = #101923
+    haze: Color = #38515A
+    ground: Color = #0B1018
+    contour: Color = #B7D7C524
+    route: Color = #B7D7C562
+    beacon: Color = #B7D7C5
+}
+
+component RelayMapBackdrop() {
+    stack(
+        size: .fill,
+        direction: .ltr,
+        a11y: .decorative,
+        hit: .none,
+        bg: linear_gradient(
+            145deg,
+            [($RelayMap.sky, 0.0), ($RelayMap.haze, 0.48), ($RelayMap.ground, 1.0)],
+        ),
+    ) {
+        for ring in [1, 2, 3, 4] key ring {
+            frame(
+                size: ring * 21vh,
+                anchor: .center,
+                radius: $GameTokens.round_radius,
+                border: { width: 1px, color: $RelayMap.contour },
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+        frame(w: .fill, h: 1px, anchor: .center, bg: $RelayMap.contour)
+        frame(h: .fill, w: 1px, anchor: .center, bg: $RelayMap.contour)
+        frame(w: 66vw, h: 2px, anchor: .center, bg: $RelayMap.route, transform: { rotate: -24deg })
+        frame(size: 10dp, anchor: .center, bg: $RelayMap.beacon, transform: { rotate: 45deg })
+    }
+}
+
+const teams: List<ScoreboardTeam> = [
+    {
+        id: 1u64,
+        label: "Relay crew",
+        faction: .Friendly,
+        affiliation: "Allies",
+        players: [
+            { id: 2u64, rank: 1, callsign: "Beacon", kills: 8, deaths: 2, assists: 4, ping_ms: 28 },
+            { id: 3u64, rank: 2, callsign: "Echo", kills: 5, deaths: 3, assists: 6, ping_ms: 36 },
+        ],
+    },
+    {
+        id: 4u64,
+        label: "North squad",
+        faction: .Enemy,
+        affiliation: "Opponents",
+        players: [
+            { id: 5u64, rank: 1, callsign: "Rover", kills: 6, deaths: 4, assists: 2, ping_ms: 31 },
+        ],
+    },
+]
+
+const damage: List<DamageShare> = [
+    { id: 11u64, label: "Pulse carbine", share: 0.72 },
+    { id: 12u64, label: "Arc mine", share: 0.28 },
+]
+
+const stats: List<StatDiff> = [
+    { id: 21u64, label: "Impact", equipped: 65.0, candidate: 82.0 },
+    { id: 22u64, label: "Range", equipped: 48.0, candidate: 42.0, unit: " m" },
+    { id: 23u64, label: "Reload", equipped: 2.8, candidate: 2.1, unit: " s", lower_is_better: true },
+    { id: 24u64, label: "Recoil", equipped: 5.0, candidate: 5.04 },
+]
+
+const first: TurnUnit = { id: 31u64, label: "Beacon", faction: .Friendly }
+
+const second: TurnUnit = { id: 32u64, label: "Rover", faction: .Enemy }
+
+const third: TurnUnit = { id: 33u64, label: "Echo", faction: .Friendly }
+
+const opening: List<TurnUnit> = [first, second, third]
+
+const reply: List<TurnUnit> = [second, third, first]
+
+const bindings: List<PromptBinding> = [
+    { id: 41u64, action_label: "Mark", keyboard: "Q", gamepad: "X" },
+    { id: 42u64, action_label: "Deploy", keyboard: "E", gamepad: "A" },
+]
+
+export component Story() {
+    state paused: Bool = true
+    state advanced: Bool = false
+    state pad: Bool = false
+    let device: PromptDevice = pad ? .Gamepad : .Keyboard
+    stack(size: .fill) {
+        RelayMapBackdrop()
+        row(size: .fill, gap: 2dp) {
+            stack(w: 38%, h: .fill, border_end_width: 2dp, border_color: $GameTokens.outline) {
+                PauseMenuShellRoot(open: paused, title: "Mission paused") {
+                    on dismiss => set paused = false
+                    fill content {
+                        col(
+                            w: .fill,
+                            h: .fill,
+                            pad: 5vh,
+                            align_x: .center,
+                            align_y: .space_between,
+                        ) {
+                            ObjectiveBannerRoot(title: "Hold the north pass") {
+                                ObjectiveBannerHeading()
+                                ObjectiveBannerProgress(progress: 0.35)
+                            }
+                            HudButton(key: "pause-open", label: "Pause mission") {
+                                on press => set paused = true
+                            }
+                        }
+                    }
+                    fill {
+                        PauseMenuShellScrim(key: "scrim") {
+                            PauseMenuShellPanel(key: "pause-panel") {
+                                PauseMenuShellTitle()
+                                PauseMenuShellStatus(label: "Seat 01   /   North pass")
+                                PauseMenuShellActions() {
+                                    HudButton(key: "resume", label: "Resume mission", w: .fill) {
+                                        on press => set paused = false
+                                    }
+                                    HudButton(
+                                        key: "device",
+                                        label: pad ? "Use keyboard" : "Use controller",
+                                        w: .fill,
+                                    ) {
+                                        on press => set pad = !pad
+                                    }
+                                }
+                                PauseMenuShellHints() {
+                                    HudLabel(
+                                        label: "Esc   /   Return to the field",
+                                        color: $GameTokens.muted,
+                                    )
+                                    PromptLegendRoot(prompts: bindings, device: .Gamepad)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            scroll_view(key: "seat-b", axis: .y, w: 1fr, h: .fill, pad_x: 3vw, pad_y: 5vh)
+                @input_seat(.player_two) {
+                col(
+                    w: .fill,
+                    h: clamp(90vh, .fit, .unbounded),
+                    gap: 24dp,
+                    align_y: .space_between,
+                ) {
+                    row(w: .fill, gap: 24dp, align_y: .center) {
+                        ObjectiveBannerRoot(title: "Secure the relay", urgency: .Urgent, w: 1fr) {
+                            ObjectiveBannerHeading()
+                            ObjectiveBannerBody(
+                                label: "Seat 02   /   Protect the uplink until extraction.",
+                            )
+                            ObjectiveBannerProgress(progress: 0.65)
+                        }
+                        TurnTimelineRoot(active: first.id) {
+                            for unit in (advanced ? reply : opening) key unit.id {
+                                TurnTimelineUnit(unit: unit) {
+                                    TurnTimelinePortrait()
+                                    TurnTimelineIndicator()
+                                }
+                            }
+                        }
+                    }
+                    row(w: .fill, gap: 24dp, align_y: .start) {
+                        col(w: 1fr, gap: 24dp) {
+                            ScoreboardRoot(local_player: 2u64, w: .fill) {
+                                ScoreboardHeading(label: "Relay siege", h: .fit)
+                                for team in teams key team.id {
+                                    ScoreboardTeamSection(team: team, h: .fit) {
+                                        for player in team.players key player.id {
+                                            ScoreboardRow(id: player.id) {
+                                                ScoreboardCell(
+                                                    label: f"{player.rank}",
+                                                    column: .Rank,
+                                                )
+                                                ScoreboardCell(
+                                                    label: player.id == 2u64 ? "You · Beacon" : player.callsign,
+                                                )
+                                                ScoreboardCell(
+                                                    label: f"{player.kills} / {player.deaths} / {player.assists}",
+                                                    column: .Record,
+                                                )
+                                                ScoreboardCell(
+                                                    label: f"{player.ping_ms}",
+                                                    column: .Ping,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            DeathRecapRoot(
+                                killer: "Rover",
+                                lethal_source: "Pulse carbine",
+                                w: .fill,
+                            ) {
+                                DeathRecapBreakdown() {
+                                    for item in damage key item.id {
+                                        DeathRecapRow(item: item)
+                                    }
+                                }
+                                DeathRecapRespawn(respawn_countdown: "Respawn   /   00:08")
+                            }
+                        }
+                        col(w: 1fr, gap: 24dp) {
+                            StatDiffCardRoot(label: "Pulse carbine", w: .fill) {
+                                StatDiffCardHeading(label: "Loadout   /   Pulse carbine")
+                                for stat in stats key stat.id {
+                                    StatDiffCardRow(stat: stat) {
+                                        StatDiffCardValue(readout: f"{stat.equipped}{stat.unit}")
+                                        StatDiffCardValue(readout: f"{stat.candidate}{stat.unit}")
+                                        StatDiffCardDelta(stat: stat)
+                                    }
+                                }
+                            }
+                            row(w: .fill, pad_top: 6vh, align_x: .space_between, align_y: .center) {
+                                WorldMarkerPinRoot(
+                                    label: "Uplink",
+                                    distance: "142 m",
+                                    faction: .Friendly,
+                                )
+                                WorldMarkerPinRoot(
+                                    label: "Extraction",
+                                    distance: "380 m",
+                                    offscreen: true,
+                                    bearing: advanced ? 0deg : 90deg,
+                                    occluded: true,
+                                ) {
+                                    WorldMarkerPinGlyph(
+                                        key: "bearing",
+                                        font_size: $GameTokens.title_size,
+                                    )
+                                    WorldMarkerPinLabel()
+                                    WorldMarkerPinDistance(key: "distance")
+                                }
+                            }
+                        }
+                    }
+                    row(w: .fill, gap: 16dp, align_y: .center) {
+                        PromptLegendRoot(device: device, w: 1fr, distribute: .start) {
+                            for prompt in bindings key prompt.id {
+                                PromptLegendBinding(prompt: prompt) {
+                                    PromptLegendKeycap()
+                                    PromptLegendLabel()
+                                }
+                            }
+                        }
+                        HudButton(key: "advance", label: advanced ? "Review turn" : "Next turn") {
+                            on press => set advanced = !advanced
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -758,6 +758,17 @@ impl UiTree {
         };
     }
 
+    // A child presentation inherits the local modal's seat even when it is
+    // physically hosted outside the panel. Surface modals remain shared.
+    pub(super) fn local_modal_allows_seat(&self, root: NodeId, seat: SeatId) -> bool {
+        self.logical_layer_ancestors(root).all(|layer| {
+            self.portal_modal_panel(layer).is_none()
+                || self
+                    .presentation_seat(layer)
+                    .is_none_or(|owner| owner.seat == seat)
+        })
+    }
+
     pub(crate) fn cancel_opening(
         &self,
         surface: NodeId,
@@ -767,8 +778,12 @@ impl UiTree {
         let modal = target
             .and_then(|node| self.active_modal_for(surface, node))
             .or_else(|| self.active_modal(surface));
+        if modal.is_some_and(|layer| !self.local_modal_allows_seat(layer.root, seat)) {
+            return None;
+        }
         let eligible = |layer: &Layer| {
             self.layer_matches_mount(*layer, target)
+                && self.local_modal_allows_seat(layer.root, seat)
                 && modal.is_none_or(|modal| self.scope_contains(modal.root, layer.root))
                 && (layer.kind == LayerKind::Modal
                     || layer.occlude

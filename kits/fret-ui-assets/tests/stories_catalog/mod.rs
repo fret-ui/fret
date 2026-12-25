@@ -38,7 +38,10 @@ fn mount(blueprint: UiBlueprint, story: &Story<'_>) -> FretTester {
         fixture.seed(&mut store);
     }
     let [width, height] = story.header.viewport.map(|dimension| dimension as f32);
-    let input_roles = if story.header.id == "game.hud-kit-suite" {
+    let input_roles = if matches!(
+        story.header.id.as_ref(),
+        "game.hud-kit-suite" | "game.compound-g2"
+    ) {
         vec![("player_two".into(), SeatId(1))]
     } else {
         Vec::new()

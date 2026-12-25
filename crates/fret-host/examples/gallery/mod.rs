@@ -1598,7 +1598,10 @@ fn mount_story_blueprint(
     let viewport = fret_core::layout::ViewportMetrics::new(story.header.viewport.map(|n| n as f32));
     let mut environment = SurfaceEnvironment::new(viewport, 1.0, 1.0);
     environment.color_scheme = Some(ColorScheme::Dark);
-    let input_roles = if story.header.id == "game.hud-kit-suite" {
+    let input_roles = if matches!(
+        story.header.id.as_str(),
+        "game.hud-kit-suite" | "game.compound-g2"
+    ) {
         vec![("player_two".into(), fret_core::SeatId(1))]
     } else {
         Vec::new()

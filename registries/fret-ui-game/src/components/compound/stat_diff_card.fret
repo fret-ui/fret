@@ -1,0 +1,157 @@
+@fret(1)
+import { GameTokens } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudLabel, HudPanelSkin, HudSymbols } from "../primitives.fret"
+
+import { StatDiff } from "../stat_diff_card.fret"
+
+context prefer_low: Bool = false
+
+context stat_header: Bool = false
+
+export component StatDiffCardRoot(
+    label: String = t("fret-ui-game-stat-comparison"),
+    lower_is_better: Bool = false,
+    stats: List<StatDiff> = [],
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let large_text = $view.text_a11y_scale > 1.0
+    col &comparison(
+        skin: HudPanelSkin,
+        w: clamp(0dp, max(432dp, 22rem) * $GameViewportTokens.scale, 100%),
+        line_height: large_text ? 1.2x : $GameTokens.line_height,
+        hit: .none,
+        role: .table,
+        a11y_label: label,
+        ...root,
+    ) as export part game_stat_diff_card_root: Skin<Paint> {
+
+        provide prefer_low: lower_is_better
+        slot {
+            StatDiffCardHeading(label: label)
+            for stat in stats key stat.id {
+                StatDiffCardRow(stat: stat)
+            }
+        }
+    }
+}
+
+export component StatDiffCardHeading(
+    label: String = t("fret-ui-game-stat-comparison"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(w: .fill, gap: $GameTokens.space_sm, ...root)
+        as export part game_stat_diff_card_heading: Skin<Paint, Typography> {
+        HudLabel(label: label, color: $GameTokens.ink, heading: true, role: .heading)
+        row(w: .fill, gap: $GameTokens.space_sm, role: .row) {
+            provide stat_header: true
+            HudLabel(
+                label: t("fret-ui-game-stat-name"),
+                role: .columnheader,
+                color: $GameTokens.muted,
+                w: 1fr,
+            )
+            StatDiffCardValue(readout: t("fret-ui-game-stat-equipped"))
+            StatDiffCardValue(readout: t("fret-ui-game-stat-candidate"))
+            StatDiffCardValue(readout: t("fret-ui-game-stat-delta"), w: 1.35fr)
+        }
+    }
+}
+
+export component StatDiffCardRow(stat: StatDiff, ...root: Props<Layout, Paint, Typography, A11y>) {
+    row(
+        key: stat.id,
+        w: .fill,
+        gap: $GameTokens.space_sm,
+        align_y: .start,
+        role: .row,
+        border_top_width: $GameTokens.outline_width,
+        border_color: $GameTokens.outline,
+        pad_top: $GameTokens.space_sm,
+        ...root,
+    ) as export part game_stat_diff_card_row: Skin<Paint> {
+        HudLabel(label: stat.label, color: $GameTokens.ink, w: 1fr, role: .cell, truncate: false)
+        slot {
+            StatDiffCardValue(readout: f"{stat.equipped}{stat.unit}")
+            StatDiffCardValue(readout: f"{stat.candidate}{stat.unit}")
+            StatDiffCardDelta(stat: stat)
+        }
+    }
+}
+
+export component StatDiffCardValue(
+    readout: String,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume stat_header as header
+    text(
+        readout,
+        w: 1fr,
+        role: header ? .columnheader : .cell,
+        color: header ? $GameTokens.muted : $GameTokens.ink,
+        font_numeric: .tabular,
+        text_align: .end,
+        overflow_wrap: .anywhere,
+        selectable: false,
+        ...root,
+    ) as export part game_stat_diff_card_value: Skin<Paint, Typography> {
+        when !header { direction: .ltr }
+    }
+}
+
+export component StatDiffCardDelta(
+    stat: StatDiff,
+    better_label: String = t("fret-ui-game-stat-better"),
+    worse_label: String = t("fret-ui-game-stat-worse"),
+    unchanged_label: String = t("fret-ui-game-stat-unchanged"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume prefer_low as lower_is_better
+    let raw_delta = stat.candidate - stat.equipped
+    let delta = abs(raw_delta) < 0.05 ? 0.0 : raw_delta
+    let prefer_lower = lower_is_better || stat.lower_is_better
+    let improvement = prefer_lower ? -delta : delta
+    let sign = delta > 0.0 ? "+" : ""
+    let change = f"{sign}{delta:.1}{stat.unit}"
+    let cue = delta == 0.0 ? "" : delta > 0.0 ? "▲ " : "▼ "
+    let signifier = improvement == 0.0 ? "=" : improvement > 0.0 ? "▲" : "▼"
+    let meaning = improvement == 0.0 ? unchanged_label : improvement > 0.0 ? better_label : worse_label
+    let ink = improvement == 0.0 ? $GameTokens.muted : improvement > 0.0 ? $GameTokens.resource.health : $GameTokens.signal.danger
+
+    col(
+        w: 1.35fr,
+        align_x: .end,
+        gap: 2dp,
+        role: .cell,
+        color: ink,
+        a11y_label: t("fret-ui-game-stat-result", args: { meaning: meaning, change: change }),
+        ...root,
+    ) as export part game_stat_diff_card_delta: Skin<Paint, Typography> {
+        text(
+            f"{cue}{change}",
+            direction: .ltr,
+            font_numeric: .tabular,
+            font_weight: 700,
+            font_family: $HudSymbols.font,
+            w: .fill,
+            text_align: .end,
+            overflow_wrap: .anywhere,
+            selectable: false,
+            a11y: .decorative,
+            hit: .none,
+        )
+        text(
+            f"{signifier} {meaning}",
+            font_family: $HudSymbols.font,
+            font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+            w: .fill,
+            text_align: .end,
+            overflow_wrap: .anywhere,
+            selectable: false,
+            a11y: .decorative,
+            hit: .none,
+        )
+    }
+}

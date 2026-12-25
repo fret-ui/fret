@@ -19,17 +19,26 @@ const PAINT: u8 = 1 << 1;
 const TYPOGRAPHY: u8 = 1 << 3;
 const MOTION: u8 = 1 << 5;
 
-const GAME_MODULES: [&str; 34] = [
+const GAME_MODULES: [&str; 43] = [
     "src/components/aura_strip.fret",
     "src/components/cast_bar.fret",
     "src/components/combat_vitals.fret",
     "src/components/compound/aura_strip.fret",
     "src/components/compound/cast_bar.fret",
     "src/components/compound/combat_vitals.fret",
+    "src/components/compound/death_recap.fret",
     "src/components/compound/g1.fret",
+    "src/components/compound/g2.fret",
     "src/components/compound/inventory_grid.fret",
     "src/components/compound/item_slot.fret",
+    "src/components/compound/objective_banner.fret",
     "src/components/compound/party_frame.fret",
+    "src/components/compound/pause_menu_shell.fret",
+    "src/components/compound/prompt_legend.fret",
+    "src/components/compound/scoreboard.fret",
+    "src/components/compound/stat_diff_card.fret",
+    "src/components/compound/turn_timeline.fret",
+    "src/components/compound/world_marker_pin.fret",
     "src/components/death_recap.fret",
     "src/components/hud_safe_frame.fret",
     "src/components/inventory_grid.fret",

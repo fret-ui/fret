@@ -1,0 +1,99 @@
+@fret(1)
+import { GameTokens, hud_backing } from "../../tokens.fret"
+
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
+import { HudTypography } from "../primitives.fret"
+
+import { Faction, faction_ink } from "../scoreboard.fret"
+
+context pin_label: String = ""
+
+context pin_distance: String = ""
+
+context pin_angle: Angle = 0deg
+
+context pin_offscreen: Bool = false
+
+export component WorldMarkerPinRoot(
+    label: String = t("fret-ui-game-objective"),
+    distance: String = "",
+    faction: Faction = .Neutral,
+    offscreen: Bool = false,
+    bearing: Angle = 0deg,
+    occluded: Bool = false,
+    ...root: Props<Layout, Paint, Transform, Typography, A11y>,
+) {
+    let caption = distance == "" ? label : f"{label} {distance}"
+    col &pin(
+        skin: HudTypography,
+        pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
+        pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
+        gap: 2dp * $GameViewportTokens.scale,
+        align_x: .center,
+        bg: hud_backing($GameTokens.panel),
+        border: {
+            width: $GameTokens.outline_width,
+            color: offscreen ? $GameTokens.accent : faction_ink(faction),
+        },
+        border_style: occluded ? .dashed : .solid,
+        radius: $GameTokens.radius,
+        hit: .none,
+        role: .group,
+        a11y_label: offscreen ? t("fret-ui-game-offscreen", args: { caption: caption }) : caption,
+        ...root,
+    ) as export part game_world_marker_pin_root: Skin<Paint, Motion> {
+        provide pin_label: label
+        provide pin_distance: distance
+        provide pin_angle: bearing
+        provide pin_offscreen: offscreen
+        slot {
+            WorldMarkerPinGlyph()
+            WorldMarkerPinLabel()
+            WorldMarkerPinDistance()
+        }
+    }
+}
+
+export component WorldMarkerPinGlyph(...root: Props<Layout, Paint, Typography>) {
+    consume pin_offscreen as offscreen
+    consume pin_angle as bearing
+    text(
+        offscreen ? "→" : "◆",
+        color: $GameTokens.ink,
+        direction: .ltr,
+        transform: { rotate: offscreen ? bearing : 0deg },
+        selectable: false,
+        a11y: .decorative,
+        hit: .none,
+        ...root,
+    ) as export part game_world_marker_pin_glyph: Skin<Paint, Motion>
+}
+
+export component WorldMarkerPinLabel(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume pin_label as label
+    text(
+        label,
+        color: $GameTokens.ink,
+        text_outline: { width: $GameTokens.high_contrast ? 0px : 1px, color: $GameTokens.halo },
+        truncate: true,
+        font_weight: 600,
+        selectable: false,
+        hit: .none,
+        ...root,
+    ) as export part game_world_marker_pin_label: Skin<Paint, Typography>
+}
+
+export component WorldMarkerPinDistance(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume pin_distance as distance
+    text(
+        distance,
+        display: distance == "" ? .none : .auto,
+        color: $GameTokens.muted,
+        direction: .ltr,
+        font_numeric: .tabular,
+        selectable: false,
+        hit: .none,
+        ...root,
+    ) as export part game_world_marker_pin_distance: Skin<Paint, Typography>
+}

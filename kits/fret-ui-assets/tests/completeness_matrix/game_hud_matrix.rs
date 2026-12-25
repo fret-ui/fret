@@ -38,6 +38,12 @@ fn game_and_hud_bidirectional_exported_catalogs_are_complete() {
             false,
         ),
         (
+            "@fret_ui/stories/src/game/compound_g2.fret",
+            (1920.0, 1080.0),
+            true,
+            false,
+        ),
+        (
             "@fret_ui/stories/src/game/tactical_hud.fret",
             (800.0, 680.0),
             true,
@@ -74,11 +80,12 @@ fn game_and_hud_bidirectional_exported_catalogs_are_complete() {
             true,
         ),
     ] {
-        let roles: &[(&str, SeatId)] = if uri.ends_with("hud_kit_suite.fret") {
-            &[("player_two", SeatId(1))]
-        } else {
-            &[]
-        };
+        let roles: &[(&str, SeatId)] =
+            if uri.ends_with("hud_kit_suite.fret") || uri.ends_with("compound_g2.fret") {
+                &[("player_two", SeatId(1))]
+            } else {
+                &[]
+            };
         if is_game {
             game_cov.mount_and_record_story_with_roles(uri, viewport, roles);
         }

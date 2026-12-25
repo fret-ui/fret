@@ -54,6 +54,8 @@ export { Story as GameCombatAndRpg } from "./game/combat_and_rpg.fret"
 
 export { Story as GameCompoundG1 } from "./game/compound_g1.fret"
 
+export { Story as GameCompoundG2 } from "./game/compound_g2.fret"
+
 export { Story as GameHudKitSuite } from "./game/hud_kit_suite.fret"
 
 export { Story as GamePauseMenu } from "./game/pause_menu.fret"

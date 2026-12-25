@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 37] = [
+const STORIES: [Story; 38] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -696,6 +696,53 @@ const STORIES: [Story; 37] = [
         fixture: None,
     },
     Story {
+        path: "game/compound_g2.fret",
+        id: "game.compound-g2",
+        alias: "GameCompoundG2",
+        title: "Relay siege · split-screen tactics",
+        symbols: &[
+            "PauseMenuShellRoot",
+            "PauseMenuShellScrim",
+            "PauseMenuShellPanel",
+            "PauseMenuShellTitle",
+            "PauseMenuShellStatus",
+            "PauseMenuShellActions",
+            "PauseMenuShellHints",
+            "ObjectiveBannerRoot",
+            "ObjectiveBannerHeading",
+            "ObjectiveBannerBody",
+            "ObjectiveBannerProgress",
+            "ScoreboardRoot",
+            "ScoreboardHeading",
+            "ScoreboardTeamSection",
+            "ScoreboardRow",
+            "ScoreboardCell",
+            "DeathRecapRoot",
+            "DeathRecapBreakdown",
+            "DeathRecapRow",
+            "DeathRecapRespawn",
+            "StatDiffCardRoot",
+            "StatDiffCardHeading",
+            "StatDiffCardRow",
+            "StatDiffCardValue",
+            "StatDiffCardDelta",
+            "TurnTimelineRoot",
+            "TurnTimelineUnit",
+            "TurnTimelinePortrait",
+            "TurnTimelineIndicator",
+            "PromptLegendRoot",
+            "PromptLegendBinding",
+            "PromptLegendKeycap",
+            "PromptLegendLabel",
+            "WorldMarkerPinRoot",
+            "WorldMarkerPinGlyph",
+            "WorldMarkerPinLabel",
+            "WorldMarkerPinDistance",
+        ],
+        viewport: [1920, 1080],
+        fixture: None,
+    },
+    Story {
         path: "game/hud_kit_suite.fret",
         id: "game.hud-kit-suite",
         alias: "GameHudKitSuite",
@@ -1188,7 +1235,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 44);
+    assert_eq!(sources.len(), 45);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

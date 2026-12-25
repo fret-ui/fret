@@ -18,6 +18,8 @@ mod compound_carousel;
 mod compound_choices;
 #[path = "gpu_goldens/compound_game_g1.rs"]
 mod compound_game_g1;
+#[path = "gpu_goldens/compound_game_g2.rs"]
+mod compound_game_g2;
 #[path = "gpu_goldens/compound_menus.rs"]
 mod compound_menus;
 #[path = "gpu_goldens/compound_overlays.rs"]
