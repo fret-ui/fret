@@ -10,6 +10,11 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Include macOS test matrix jobs and Metal GPU goldens
+        type: boolean
+        default: false
 
 # Keep identical to `update-caches.yml` and `pages.yml` so Tier-1 cache restores
 # hit Cargo fingerprints without recompiling third-party dependencies.
@@ -34,7 +39,17 @@ jobs:
     timeout-minutes: 25
     outputs:
       code_changed: ${{ steps.changes.outputs.code_changed }}
+      test_oses: ${{ steps.matrix.outputs.oses }}
     steps:
+      - name: Select CI test operating systems
+        id: matrix
+        run: |
+          if [[ "${{ github.event_name == 'workflow_dispatch' && inputs.include_macos }}" == "true" ]]; then
+            echo 'oses=["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'oses=["ubuntu-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -218,7 +233,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJson(needs.preflight.outputs.test_oses) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -282,7 +297,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJson(needs.preflight.outputs.test_oses) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -337,7 +352,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJson(needs.preflight.outputs.test_oses) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -400,11 +415,11 @@ jobs:
           $env:PATH = "$libDir;$env:PATH"
           & $smoke
 
-  # Stage 1E: Real Metal GPU Pixel & CPU/GPU Parity Goldens (reuses macOS Tier-1 cache read-only)
+  # Stage 1E: Real Metal GPU Pixel & CPU/GPU Parity Goldens (manual opt-in; everyday CI skips scarce macOS runners)
   gpu-goldens:
     name: GPU Goldens & CPU/GPU Parity (macOS)
     needs: preflight
-    if: needs.preflight.outputs.code_changed == 'true'
+    if: needs.preflight.outputs.code_changed == 'true' && github.event_name == 'workflow_dispatch' && inputs.include_macos
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

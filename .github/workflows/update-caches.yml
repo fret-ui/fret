@@ -5,6 +5,11 @@ permissions:
 
 on:
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Also warm macOS Tier-1 caches
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -41,14 +46,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  select-matrix:
+    name: Select Cache Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      oses: ${{ steps.matrix.outputs.oses }}
+    steps:
+      - name: Select cache warming operating systems
+        id: matrix
+        run: |
+          if [[ "${{ github.event_name == 'workflow_dispatch' && inputs.include_macos }}" == "true" ]]; then
+            echo 'oses=["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'oses=["ubuntu-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
+          fi
+
   warm-caches:
     name: Warm Cache (${{ matrix.os }}, ${{ matrix.target_bucket }})
+    needs: select-matrix
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 115 || 95 }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJson(needs.select-matrix.outputs.oses) }}
         target_bucket: [native, native-ecosystem]
         include:
           - os: ubuntu-latest
