@@ -1,6 +1,9 @@
 const OUTSET_AA_FLAG: u32 = 2u;
 const RING_FLAG: u32 = 4u;
 const PROJECTED_AA_FLAG: u32 = 8u;
+const PATTERN_SHIFT: u32 = 4u;
+const PATTERN_WAVY: u32 = 1u;
+const PATTERN_DOTTED: u32 = 2u;
 const DASHED_FLAG: u32 = 1u;
 const PADDING_BOX_CLIP_FLAG: u32 = 2u;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1u << 14u;
@@ -284,20 +287,46 @@ fn premultiplied_srgb(color: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(encoded * color.a, color.a);
 }
 
-// Interpolate polar hue on the shorter arc while weighting lightness and chroma by alpha.
-fn mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
-    // fret_render::oklch_gradient_stop has already zeroed achromatic axes.
-    let chroma = vec2<f32>(length(left.yz), length(right.yz));
-    var h0 = 0.0;
-    var h1 = 0.0;
-    if chroma.x > 0.0 { h0 = atan2(left.z, left.y); }
-    if chroma.y > 0.0 { h1 = atan2(right.z, right.y); }
-    if chroma.x <= 0.0 { h0 = h1; }
-    if chroma.y <= 0.0 { h1 = h0; }
-    let tau = 6.283185307179586;
-    let hue = h0 + (fract((h1 - h0) / tau + 0.5) - 0.5) * tau * weight;
-    let c = mix(chroma.x, chroma.y, weight);
-    return vec4<f32>(mix(left.x, right.x, weight), c * cos(hue), c * sin(hue), mix(left.a, right.a, weight));
+fn underline_pattern_coverage(pattern: u32, packed: u32, p: vec2<f32>, size: vec2<f32>,
+                              pixel_to_local: mat2x2<f32>) -> f32 {
+    let period = max(f32(packed & 0xffffu) * (1.0 / 256.0), 0.5);
+    let thickness = max(f32(packed >> 16u) * (1.0 / 256.0), 0.25);
+    let half_thick = 0.5 * thickness;
+    let u = p.x + 0.5 * size.x;
+    let cap_aa = max(length(vec2<f32>(1.0, 0.0) * pixel_to_local), 0.00001);
+    let cap_cov = sdf_coverage(abs(p.x) - 0.5 * size.x, cap_aa);
+    let band_aa = max(length(vec2<f32>(0.0, 1.0) * pixel_to_local), 0.00001);
+    let band_cov = sdf_coverage(abs(p.y) - 0.5 * size.y, band_aa);
+    let box_cov = cap_cov * band_cov;
+    if box_cov <= 0.0 { return 0.0; }
+    if pattern == PATTERN_WAVY {
+        // Cap amplitude relative to period so degenerate high-curvature ratios cannot
+        // produce tangent-line ghost lobes, and multiply by vertical band AA coverage so
+        // ink never bleeds into OUTSET_AA_FLAG padding.
+        let amp = min(max(0.5 * size.y - half_thick, 0.0), 0.35 * period);
+        let k = 6.283185307179586 / period;
+        let theta = k * u;
+        let y_wave = amp * sin(theta);
+        let slope = amp * k * cos(theta);
+        let inv_norm = inverseSqrt(1.0 + slope * slope);
+        let dist = abs(p.y - y_wave) * inv_norm - half_thick;
+        let normal = vec2<f32>(-slope * inv_norm, inv_norm);
+        let aa = max(length(normal * pixel_to_local), 0.00001);
+        return sdf_coverage(dist, aa) * box_cov;
+    }
+    let cell_x = u - (floor(u / period) + 0.5) * period;
+    if pattern == PATTERN_DOTTED {
+        let d_vec = vec2<f32>(cell_x, p.y);
+        let dist = length(d_vec);
+        var normal = vec2<f32>(1.0, 0.0);
+        if dist > 0.00001 { normal = d_vec / dist; }
+        let aa = max(length(normal * pixel_to_local), 0.00001);
+        return sdf_coverage(dist - half_thick, aa) * box_cov;
+    }
+    let dash_half = 0.3 * period;
+    let dx_cov = sdf_coverage(abs(cell_x) - dash_half, cap_aa);
+    let dy_cov = sdf_coverage(abs(p.y) - half_thick, band_aa);
+    return min(dx_cov, dy_cov) * box_cov;
 }
 
 fn indexed_gradient_fill(index: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
@@ -423,6 +452,22 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         let color = fill * (clip * style.z);
         fret_discard_transparent(color.a);
         return fret_dither_sdr(fret_target_color(color), input.position.xy);
+    }
+    let pattern = (flags >> PATTERN_SHIFT) & 3u;
+    if pattern != 0u {
+        if refs.z != 0u {
+            let base = fret_aux_record(refs.z);
+            let packed = fret_instances[base + 1u].z;
+            let kind = (packed >> 6u) & 3u;
+            let stop_count = (packed >> 8u) & 15u;
+            if kind != 0u {
+                fill = gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
+            }
+        }
+        let pattern_cov = underline_pattern_coverage(pattern, bitcast<u32>(style.x), p, size, pixel_to_local);
+        let faded = fill * (pattern_cov * clip * style.z);
+        fret_discard_transparent(faded.a);
+        return fret_dither_sdr(fret_target_color(faded), input.position.xy);
     }
     var border = vec4<f32>(0.0);
     var radii = vec4<f32>(0.0);

@@ -95,6 +95,7 @@ impl From<GradientColorSpace> for IndexedGradientInterpolation {
             GradientColorSpace::Linear => Self::Linear,
             GradientColorSpace::Oklab => Self::Oklab,
             GradientColorSpace::Srgb => Self::Srgb,
+            GradientColorSpace::Oklch => Self::Oklch,
         }
     }
 }

@@ -53,6 +53,7 @@ pub(super) fn gradient(text: &str) -> Option<Option<Gradient>> {
                 "linear" => GradientColorSpace::Linear,
                 "srgb" => GradientColorSpace::Srgb,
                 "oklab" => GradientColorSpace::Oklab,
+                "oklch" => GradientColorSpace::Oklch,
                 _ => return None,
             };
             (space, rest)

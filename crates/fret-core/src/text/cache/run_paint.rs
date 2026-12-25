@@ -7,8 +7,8 @@ use parley::{
 use smallvec::SmallVec;
 
 use crate::text::{
-    Brush, ResolvedTextStyle, RichText, TextDecoration, TextDecorationLine, TextEffect,
-    TextModifierUnit,
+    Brush, ResolvedTextStyle, RichText, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    TextEffect, TextModifierUnit,
     effect::EffectSample,
     geometry::DisplayMap,
     paint_mark, positive_or,
@@ -176,7 +176,7 @@ pub(super) struct GlyphRunPaint {
     pub(super) color: Option<Color>,
     pub(super) background: Option<(Rect, Color)>,
     decoration_color: Option<Color>,
-    marks: SmallVec<[Rect; 3]>,
+    marks: SmallVec<[(Rect, bool); 3]>,
 }
 
 impl GlyphRunPaint {
@@ -191,13 +191,11 @@ impl GlyphRunPaint {
         let metrics = run.run().font_metrics();
         let baseline = run.baseline() + dy;
         let mut marks = SmallVec::new();
-        let mut mark = |position: f32, size: f32| {
+        let mut mark = |position: f32, size: f32, is_underline: bool| {
             if width > 0.0 && size > 0.0 {
-                marks.push(Rect::new(
-                    x / scale,
-                    position / scale,
-                    width / scale,
-                    size / scale,
+                marks.push((
+                    Rect::new(x / scale, position / scale, width / scale, size / scale),
+                    is_underline,
                 ));
             }
         };
@@ -215,6 +213,7 @@ impl GlyphRunPaint {
                         baseline + scale * offset
                     }),
                 size(metrics.underline_size),
+                true,
             );
         }
         if lines.contains(TextDecorationLine::LINE_THROUGH) {
@@ -225,10 +224,11 @@ impl GlyphRunPaint {
                         baseline - scale * offset
                     }),
                 size(metrics.strikethrough_size),
+                false,
             );
         }
         if lines.contains(TextDecorationLine::OVERLINE) {
-            mark(line_top, size(metrics.underline_size));
+            mark(line_top, size(metrics.underline_size), false);
         }
         Self {
             range,
@@ -253,19 +253,37 @@ impl GlyphRunPaint {
         &self,
         out: &mut DrawList,
         origin: [f32; 2],
-        (fill, decoration): (Color, Option<Color>),
+        (fill, decoration, underline_style): (Color, Option<Color>, TextDecorationStyle),
         opacity: f32,
         x: Option<&Range<f32>>,
     ) {
-        let color = self
-            .decoration_color
-            .or(decoration)
-            .unwrap_or(fill)
-            .modulate_alpha(opacity);
-        if color.a > 0.0 {
-            for &line in &self.marks {
-                if let Some(line) = restrict_x(line, x) {
-                    paint_mark(out, line.translated(origin), color);
+        let base_color = self.decoration_color.or(decoration).unwrap_or(fill);
+        if base_color.a * opacity > 0.0 {
+            for &(line, is_underline) in &self.marks {
+                if let Some(mut line) = restrict_x(line, x) {
+                    if is_underline && underline_style != TextDecorationStyle::Solid {
+                        let thickness = line.height.max(1.0);
+                        line.height = match underline_style {
+                            TextDecorationStyle::Wavy => (thickness * 3.0).max(3.5),
+                            TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
+                                (thickness * 1.5).max(2.0)
+                            }
+                            TextDecorationStyle::Solid => thickness,
+                        };
+                        let pattern = underline_style.to_quad_pattern(None, Some(thickness));
+                        out.push_underline_quad(
+                            line.translated(origin),
+                            base_color,
+                            opacity,
+                            pattern,
+                        );
+                    } else {
+                        paint_mark(
+                            out,
+                            line.translated(origin),
+                            base_color.modulate_alpha(opacity),
+                        );
+                    }
                 }
             }
         }

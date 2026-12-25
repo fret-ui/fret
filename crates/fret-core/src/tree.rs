@@ -766,6 +766,7 @@ tree_columns! {
         control_display: SparseSecondaryMap<NodeId, Display>,
         pub(crate) parked_panels: SparseSecondaryMap<NodeId, crate::OccupantEpoch>,
         pub(crate) text_edits: SparseSecondaryMap<NodeId, TextEditState>,
+        pub(crate) text_decorations: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
         themed_backgrounds: SparseSecondaryMap<NodeId, ThemedBackground>,
         frozen_backgrounds: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
     }

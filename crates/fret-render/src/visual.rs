@@ -182,6 +182,118 @@ pub enum GradientColorSpace {
     Srgb,
     /// Interpolates in the perceptual Oklab color space.
     Oklab,
+    /// Interpolates in polar Oklch (perceptual lightness, chroma, and shortest-arc hue).
+    Oklch,
+}
+
+/// Procedural fill pattern evaluated analytically inside an SDF quad without ABI growth.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum QuadPattern {
+    /// Standard solid or gradient fill.
+    #[default]
+    Solid,
+    /// Procedural anti-aliased sine-wave underline inside the quad bounds.
+    WavyUnderline {
+        /// Horizontal wavelength (period) in logical pixels. Non-positive values default to `6.0`.
+        wavelength: f32,
+        /// Stroke thickness in logical pixels. Non-positive values default to `1.2`.
+        thickness: f32,
+    },
+    /// Procedural anti-aliased circular-dot underline inside the quad bounds.
+    DottedUnderline {
+        /// Center-to-center dot period in logical pixels. Non-positive values default to `4.0`.
+        period: f32,
+        /// Dot diameter in logical pixels. Non-positive values default to `1.5`.
+        thickness: f32,
+    },
+    /// Procedural anti-aliased horizontal dashed underline inside the quad bounds.
+    DashedUnderline {
+        /// Dash-plus-gap repeat period in logical pixels. Non-positive values default to `6.0`.
+        period: f32,
+        /// Stroke thickness in logical pixels. Non-positive values default to `1.2`.
+        thickness: f32,
+    },
+}
+
+impl QuadPattern {
+    /// Default wavelength in logical pixels for [`Self::WavyUnderline`].
+    pub const DEFAULT_WAVY_WAVELENGTH: f32 = 6.0;
+    /// Default stroke thickness in logical pixels for [`Self::WavyUnderline`].
+    pub const DEFAULT_WAVY_THICKNESS: f32 = 1.2;
+    /// Default center-to-center period in logical pixels for [`Self::DottedUnderline`].
+    pub const DEFAULT_DOTTED_PERIOD: f32 = 4.0;
+    /// Default dot diameter in logical pixels for [`Self::DottedUnderline`].
+    pub const DEFAULT_DOTTED_THICKNESS: f32 = 1.5;
+    /// Default repeat period in logical pixels for [`Self::DashedUnderline`].
+    pub const DEFAULT_DASHED_PERIOD: f32 = 6.0;
+    /// Default stroke thickness in logical pixels for [`Self::DashedUnderline`].
+    pub const DEFAULT_DASHED_THICKNESS: f32 = 1.2;
+
+    /// Returns whether this pattern is the default solid fill.
+    #[inline]
+    #[must_use]
+    pub const fn is_solid(self) -> bool {
+        matches!(self, Self::Solid)
+    }
+
+    /// Returns the 2-bit pattern code packed into `QuadInstance::effects[1]` bits `4..=5`.
+    #[inline]
+    #[must_use]
+    pub const fn pattern_id(self) -> u32 {
+        match self {
+            Self::Solid => 0,
+            Self::WavyUnderline { .. } => 1,
+            Self::DottedUnderline { .. } => 2,
+            Self::DashedUnderline { .. } => 3,
+        }
+    }
+
+    /// Returns sanitized `(period, thickness)` parameters in logical pixels.
+    #[must_use]
+    pub fn resolved_params(self) -> (f32, f32) {
+        let positive = |v: f32, default: f32| {
+            if v.is_finite() && v > 0.0 { v } else { default }
+        };
+        match self {
+            Self::Solid => (0.0, 0.0),
+            Self::WavyUnderline {
+                wavelength,
+                thickness,
+            } => (
+                positive(wavelength, Self::DEFAULT_WAVY_WAVELENGTH).clamp(0.5, 255.0),
+                positive(thickness, Self::DEFAULT_WAVY_THICKNESS).clamp(0.25, 255.0),
+            ),
+            Self::DottedUnderline { period, thickness } => (
+                positive(period, Self::DEFAULT_DOTTED_PERIOD).clamp(0.5, 255.0),
+                positive(thickness, Self::DEFAULT_DOTTED_THICKNESS).clamp(0.25, 255.0),
+            ),
+            Self::DashedUnderline { period, thickness } => (
+                positive(period, Self::DEFAULT_DASHED_PERIOD).clamp(0.5, 255.0),
+                positive(thickness, Self::DEFAULT_DASHED_THICKNESS).clamp(0.25, 255.0),
+            ),
+        }
+    }
+
+    /// Packs `(period, thickness)` into a Q8.8 `u32` word for `QuadInstance::effects[0]`.
+    #[must_use]
+    pub fn pack_params(self) -> u32 {
+        if self.is_solid() {
+            return 0;
+        }
+        let (period, thickness) = self.resolved_params();
+        let period_q8 = (period * 256.0).round().clamp(128.0, 65535.0) as u32;
+        let thickness_q8 = (thickness * 256.0).round().clamp(64.0, 65535.0) as u32;
+        (period_q8 & 0xffff) | ((thickness_q8 & 0xffff) << 16)
+    }
+
+    /// Decodes a Q8.8 word produced by [`Self::pack_params`] back to `(period, thickness)`.
+    #[inline]
+    #[must_use]
+    pub fn unpack_params(packed: u32) -> (f32, f32) {
+        let period = (packed & 0xffff) as f32 * (1.0 / 256.0);
+        let thickness = (packed >> 16) as f32 * (1.0 / 256.0);
+        (period, thickness)
+    }
 }
 
 /// A color at one position along a gradient.

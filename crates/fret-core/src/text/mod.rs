@@ -3,6 +3,7 @@
 mod bidi;
 mod buffer;
 mod cache;
+mod decoration;
 mod document;
 mod edit;
 mod effect;
@@ -24,6 +25,7 @@ mod whitespace;
 pub use cache::{
     CaretPlacement, CjkLocale, FullTextMetrics, GlyphFont, SemanticRunStamp, TextLayoutCache,
 };
+pub use decoration::{InlayDecoration, LineDecoration, MarkDecoration, TextDecorationOverlay};
 pub(crate) use document::ActiveDocument;
 pub use document::{DocumentSelection, DocumentTextPoint};
 pub use edit::grapheme_floor;
@@ -39,8 +41,8 @@ pub use rich::{
 };
 pub use semantics::SemanticTextRun;
 pub use style::{
-    FontFeatureSettings, FontVariationSettings, TextDecoration, TextDecorationLine, TextShadow,
-    TextStroke,
+    FontFeatureSettings, FontVariationSettings, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextShadow, TextStroke,
 };
 
 use std::{
@@ -421,6 +423,7 @@ impl ResolvedTextStyle<'_> {
     fn for_measurement(mut self) -> Self {
         self.gradient = None;
         self.decoration.color = None;
+        self.decoration.style = TextDecorationStyle::Solid;
         self.caret_color = None;
         self.selection_color = None;
         self.placeholder_color = None;

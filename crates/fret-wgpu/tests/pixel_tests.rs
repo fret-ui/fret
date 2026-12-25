@@ -44,6 +44,8 @@ mod materials_particles;
 mod p55_wave2;
 #[path = "support/paint_slots.rs"]
 mod paint_slots;
+#[path = "support/plan85_color_editor.rs"]
+mod plan85_color_editor;
 #[path = "support/presentation.rs"]
 mod presentation;
 #[path = "support/production_ratchets.rs"]

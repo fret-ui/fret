@@ -59,11 +59,51 @@ bitflags! {
     }
 }
 
+/// Pattern used to render underline text decorations and diagnostic squiggles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TextDecorationStyle {
+    /// Standard flat solid stroke.
+    #[default]
+    Solid,
+    /// Procedural anti-aliased sine-wave squiggle.
+    Wavy,
+    /// Procedural anti-aliased circular dots.
+    Dotted,
+    /// Procedural anti-aliased horizontal dashes.
+    Dashed,
+}
+
+impl TextDecorationStyle {
+    /// Converts this underline style into a backend-neutral [`fret_render::QuadPattern`].
+    #[must_use]
+    pub fn to_quad_pattern(
+        self,
+        wavelength_or_period: Option<f32>,
+        thickness: Option<f32>,
+    ) -> fret_render::QuadPattern {
+        use fret_render::QuadPattern;
+        let period = wavelength_or_period.unwrap_or(0.0);
+        let thickness = thickness.unwrap_or(0.0);
+        match self {
+            Self::Solid => QuadPattern::Solid,
+            Self::Wavy => QuadPattern::WavyUnderline {
+                wavelength: period,
+                thickness,
+            },
+            Self::Dotted => QuadPattern::DottedUnderline { period, thickness },
+            Self::Dashed => QuadPattern::DashedUnderline { period, thickness },
+        }
+    }
+}
+
 /// Decoration lines and optional overrides for their paint and font metrics.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub struct TextDecoration {
     /// Set of lines to draw along the text.
     pub line: TextDecorationLine,
+    /// Visual pattern used for underline strokes (`Solid`, `Wavy`, `Dotted`, `Dashed`).
+    pub style: TextDecorationStyle,
     /// Decoration ink. `None` follows the foreground color.
     pub color: Option<Color>,
     /// Line thickness in logical pixels. `None` uses the font metrics.
@@ -71,6 +111,67 @@ pub struct TextDecoration {
     /// Distance from the baseline, below for underline and above for line-through.
     /// Overline follows the top of the line's ascenders.
     pub offset: Option<f32>,
+}
+
+impl TextDecoration {
+    /// Creates a decoration with `line` flags and default style/metrics.
+    #[must_use]
+    pub const fn new(line: TextDecorationLine) -> Self {
+        Self {
+            line,
+            style: TextDecorationStyle::Solid,
+            color: None,
+            thickness: None,
+            offset: None,
+        }
+    }
+
+    /// Creates an underline decoration with the given [`TextDecorationStyle`].
+    #[must_use]
+    pub const fn underline(style: TextDecorationStyle) -> Self {
+        Self {
+            line: TextDecorationLine::UNDERLINE,
+            style,
+            color: None,
+            thickness: None,
+            offset: None,
+        }
+    }
+
+    /// Configures this decoration using a builder closure.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
+    /// Sets the underline stroke pattern (`Solid`, `Wavy`, `Dotted`, or `Dashed`).
+    #[must_use]
+    pub const fn with_style(mut self, style: TextDecorationStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    /// Sets an explicit decoration ink override.
+    #[must_use]
+    pub const fn with_color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// Sets an explicit decoration thickness in logical pixels.
+    #[must_use]
+    pub const fn with_thickness(mut self, thickness: f32) -> Self {
+        self.thickness = Some(thickness);
+        self
+    }
+
+    /// Sets an explicit baseline offset in logical pixels.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: f32) -> Self {
+        self.offset = Some(offset);
+        self
+    }
 }
 
 impl TextStyle {
@@ -117,6 +218,14 @@ impl TextStyle {
                 &mut self.decoration.color,
                 if reset { None } else { Some(color()?) },
             ),
+            "text-decoration-style" => update(
+                &mut self.decoration.style,
+                if reset {
+                    TextDecorationStyle::Solid
+                } else {
+                    decoration_style(value.as_str()?)?
+                },
+            ),
             "text-decoration-thickness" => update(
                 &mut self.decoration.thickness,
                 if reset { None } else { Some(nonnegative()?) },
@@ -127,6 +236,16 @@ impl TextStyle {
             ),
             _ => return None,
         })
+    }
+}
+
+fn decoration_style(value: &str) -> Option<TextDecorationStyle> {
+    match value.trim() {
+        "solid" => Some(TextDecorationStyle::Solid),
+        "wavy" => Some(TextDecorationStyle::Wavy),
+        "dotted" => Some(TextDecorationStyle::Dotted),
+        "dashed" => Some(TextDecorationStyle::Dashed),
+        _ => None,
     }
 }
 

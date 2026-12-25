@@ -7,11 +7,25 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod change;
+mod decoration;
 mod geometry;
+mod range_set;
+mod viewport;
 
+pub use change::{
+    ChangeDesc, ChangeError, ChangeSet, ChangeSpec, ChangedRange, EditorTransaction, MapAssoc,
+    TextEdit,
+};
+pub use decoration::{
+    Decoration, InlayVisual, LineDecorationSpec, MarkDecorationSpec, RangeValue, UnderlineStyle,
+    WidgetDecorationSpec,
+};
 use fret_core::UiValue;
 pub use geometry::{EditorGeometry, EditorGeometryBuilder};
+pub use range_set::{CHUNK_SIZE, RangeEntry, RangeSet, RangeSetBuilder, RangeSetIter};
 use std::{cmp::Ordering, fmt};
+pub use viewport::{LineIndex, ViewportProjection};
 
 /// Stable host identity, independent of document order and mounted node IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -1,7 +1,7 @@
 use fret_render::{
     BackgroundClip, BorderColors, BorderStyle, BorderWidths, BoxShadow, Color, Corners,
     GradientColorSpace, GradientStop, GradientView, MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS, PixelSnap,
-    QuadDecorationView, Rect,
+    QuadDecorationView, QuadPattern, Rect,
 };
 
 use super::instances::{QuadContour, Word, corner_exponent_bits, unit_opacity};
@@ -11,6 +11,7 @@ const SIMPLE_PRIMITIVE_FLAG: u32 = 1;
 const OUTSET_AA_FLAG: u32 = 2;
 const RING_FLAG: u32 = 4;
 const PROJECTED_AA_FLAG: u32 = 8;
+const PATTERN_SHIFT: u32 = 4;
 const DASHED_FLAG: u32 = 1;
 const PADDING_BOX_CLIP_FLAG: u32 = 2;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1 << 14;
@@ -99,6 +100,7 @@ pub(super) struct QuadRasterStyle {
     pub projected: bool,
     pub indexed_gradient: bool,
     pub corner_smoothing: f32,
+    pub pattern: QuadPattern,
 }
 
 #[inline]
@@ -113,6 +115,7 @@ pub(super) fn pack_quad_style(
         projected,
         indexed_gradient,
         corner_smoothing,
+        pattern,
     }: QuadRasterStyle,
 ) -> PackedQuadStyle<'_> {
     let opacity = unit_opacity(opacity);
@@ -175,19 +178,28 @@ pub(super) fn pack_quad_style(
         }
     }
     let has_contour = widths != [0.0; 4] || radii != [0.0; 4];
-    let analytic = has_contour || extra.is_some() || indexed_gradient;
-    // An unsnapped contour can cover a pixel whose center lies outside the quad.
-    if !projected && (pad > 0.0 || flags & RING_FLAG != 0 || snap.is_none() && analytic) {
+    let has_pattern = !pattern.is_solid();
+    let analytic = has_contour || extra.is_some() || indexed_gradient || has_pattern;
+    // An unsnapped contour or procedural pattern can cover a pixel whose center lies outside the quad.
+    if !projected
+        && (pad > 0.0 || flags & RING_FLAG != 0 || has_pattern || snap.is_none() && analytic)
+    {
         flags |= OUTSET_AA_FLAG;
     }
     if !projected && !analytic {
         flags |= SIMPLE_PRIMITIVE_FLAG;
     }
+    let pattern_word = if has_pattern {
+        flags |= pattern.pattern_id() << PATTERN_SHIFT;
+        f32::from_bits(pattern.pack_params())
+    } else {
+        0.0
+    };
     if radii != [0.0; 4] {
         flags |= corner_exponent_bits(corner_smoothing);
     }
     PackedQuadStyle {
-        effects: [0.0, f32::from_bits(flags), opacity, pad],
+        effects: [pattern_word, f32::from_bits(flags), opacity, pad],
         contour: has_contour.then_some(QuadContour {
             border_color: border_color.to_array(),
             widths,
@@ -303,6 +315,7 @@ pub(super) fn write_gradient(words: &mut Vec<Word>, gradient: GradientView<'_>) 
         GradientColorSpace::Linear => 0,
         GradientColorSpace::Srgb => 1,
         GradientColorSpace::Oklab => 2,
+        GradientColorSpace::Oklch => 3,
     };
     let mut sorted = [GradientStop {
         color: Color::TRANSPARENT,
@@ -347,6 +360,7 @@ fn gradient_color(color: Color, space: GradientColorSpace) -> [f32; 4] {
             }
         }),
         GradientColorSpace::Oklab => linear_to_oklab(rgb),
+        GradientColorSpace::Oklch => fret_render::oklch_gradient_stop(rgb),
     };
     [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha]
 }
@@ -627,5 +641,83 @@ mod tests {
             assert!(ring);
         }
         assert_eq!(pack(1.6, 0.8, None), (1.6, 0.8, true));
+    }
+
+    #[test]
+    fn oklch_inline_gradient_packs_space_bits_3_with_zero_abi_growth() {
+        let decoration = QuadDecoration::default().with(|d| {
+            d.gradient = Some(Gradient::Linear {
+                angle: 0.0,
+                color_space: GradientColorSpace::Oklch,
+                stops: [
+                    GradientStop {
+                        offset: 0.0,
+                        color: Color::from_linear(1.0, 0.0, 0.0, 1.0),
+                    },
+                    GradientStop {
+                        offset: 1.0,
+                        color: Color::from_linear(0.0, 0.0, 1.0, 1.0),
+                    },
+                ]
+                .into_iter()
+                .collect(),
+            });
+        });
+        let words = words_for(&decoration);
+        // Same word count as Oklab (2 header + 1 params + 2 stops + 1 offset = 6 words).
+        assert_eq!(words.len(), 6);
+        assert_eq!((words[1][2] >> 12) & 3, 3);
+        let red_lab = fret_render::oklch_gradient_stop([1.0, 0.0, 0.0]);
+        let packed_red = words[3].map(f32::from_bits);
+        assert_eq!(packed_red, [red_lab[0], red_lab[1], red_lab[2], 1.0]);
+    }
+
+    #[test]
+    fn procedural_underline_patterns_use_free_effect_bits_without_colliding() {
+        for (pattern, expected_id) in [
+            (
+                QuadPattern::WavyUnderline {
+                    wavelength: 6.0,
+                    thickness: 1.25,
+                },
+                1u32,
+            ),
+            (
+                QuadPattern::DottedUnderline {
+                    period: 4.0,
+                    thickness: 1.5,
+                },
+                2u32,
+            ),
+            (
+                QuadPattern::DashedUnderline {
+                    period: 6.0,
+                    thickness: 1.25,
+                },
+                3u32,
+            ),
+        ] {
+            let style = pack_quad_style(
+                Color::TRANSPARENT,
+                BorderWidths::default(),
+                Corners::all(2.0),
+                0.75,
+                None,
+                QuadRasterStyle {
+                    snap: PixelSnap::new(1.5, Affine2d::IDENTITY),
+                    projected: false,
+                    indexed_gradient: false,
+                    corner_smoothing: 0.6,
+                    pattern,
+                },
+            );
+            let flags = style.effects[1].to_bits();
+            assert_eq!((flags >> PATTERN_SHIFT) & 3, expected_id);
+            assert_eq!(flags & SIMPLE_PRIMITIVE_FLAG, 0);
+            assert_ne!(flags & OUTSET_AA_FLAG, 0);
+            assert_eq!(flags >> 8, corner_exponent_bits(0.6) >> 8);
+            assert_eq!(style.effects[0].to_bits(), pattern.pack_params());
+            assert_eq!(style.effects[2], 0.75);
+        }
     }
 }

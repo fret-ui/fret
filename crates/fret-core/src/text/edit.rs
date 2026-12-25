@@ -435,14 +435,16 @@ impl TextEditState {
         let stamp = (caret, selected.bytes, selected.affinity);
         (self.viewport.last_reveal.replace(stamp) != Some(stamp)).then_some(caret)
     }
-    pub(super) fn paint(
+    pub(super) fn paint_selection(
         &self,
         (geometry, origin): (&EditGeometry, [f32; 2]),
-        (caret_color, selection_color): (Color, Color),
+        selection_color: Color,
         document_range: Option<Range<usize>>,
-        caret_visible: bool,
         out: &mut DrawList,
     ) {
+        if selection_color.a <= 0.0 {
+            return;
+        }
         let selection = document_range.map_or_else(
             || self.selection_in(geometry),
             |range| {
@@ -452,24 +454,44 @@ impl TextEditState {
                 )
             },
         );
-        if selection_color.a > 0.0 {
-            selection.geometry_with(&geometry.layout, |r, _| {
-                paint_mark(out, geometry.rect(r).translated(origin), selection_color)
-            });
+        selection.geometry_with(&geometry.layout, |r, _| {
+            paint_mark(out, geometry.rect(r).translated(origin), selection_color)
+        });
+    }
+
+    pub(super) fn paint_caret_and_ime(
+        &self,
+        (geometry, origin): (&EditGeometry, [f32; 2]),
+        caret_color: Color,
+        document_range: Option<Range<usize>>,
+        caret_visible: bool,
+        out: &mut DrawList,
+    ) {
+        if caret_color.a <= 0.0 {
+            return;
         }
-        if caret_color.a > 0.0 {
-            self.marked_rects(geometry, |mut r| {
-                r.y += r.height - 1.0;
-                r.height = 1.0;
-                paint_mark(out, r.translated(origin), caret_color);
-            });
-        }
-        if caret_visible && caret_color.a > 0.0 && selection.is_collapsed() {
-            paint_mark(
-                out,
-                geometry.caret_rect(selection.focus()).translated(origin),
-                caret_color,
+        self.marked_rects(geometry, |mut r| {
+            r.y += r.height - 1.0;
+            r.height = 1.0;
+            paint_mark(out, r.translated(origin), caret_color);
+        });
+        if caret_visible {
+            let selection = document_range.map_or_else(
+                || self.selection_in(geometry),
+                |range| {
+                    geometry.selection(
+                        [range.start, range.end],
+                        [Affinity::Downstream, Affinity::Upstream],
+                    )
+                },
             );
+            if selection.is_collapsed() {
+                paint_mark(
+                    out,
+                    geometry.caret_rect(selection.focus()).translated(origin),
+                    caret_color,
+                );
+            }
         }
     }
 }

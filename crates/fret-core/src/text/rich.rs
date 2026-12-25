@@ -301,6 +301,19 @@ pub enum RichTokenVisual {
         /// Foreground color of the label.
         ink: Color,
     },
+    /// Paints a non-focusable muted inlay pill with optional border (e.g. type/parameter hints).
+    Inlay {
+        /// Label shaped within the inlay chip bounds.
+        label: SmolStr,
+        /// Background fill of the inlay pill.
+        fill: Color,
+        /// Border stroke color (`a == 0` omits border).
+        border: Color,
+        /// Foreground ink of the label.
+        ink: Color,
+        /// Corner radius in logical pixels.
+        radius: f32,
+    },
 }
 
 /// Paint data associated with a rich-text inline slot by its retained ID.

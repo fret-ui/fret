@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_2_SQRT_PI, FRAC_PI_2, PI, SQRT_2, TAU};
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, ClipBox, ClipContour, Color, DrawCmd, DrawList,
     GpuGradientPayload, GradientView, IndexedGradientInterpolation, MAX_BOX_SHADOWS,
-    MAX_GRADIENT_STOPS, PixelSnap, QuadDecorationView, Rect, ResolvedShadow,
+    MAX_GRADIENT_STOPS, PixelSnap, QuadDecorationView, QuadPattern, Rect, ResolvedShadow,
 };
 
 use crate::geometry::axis_aligned;
@@ -37,6 +37,7 @@ struct QuadStyle {
     ring: Option<Ring>,
     gradient: Option<PreparedGradient>,
     border_gradient: Option<PreparedGradient>,
+    pattern: QuadPattern,
     shadows: [ResolvedShadow; MAX_BOX_SHADOWS],
     shadow_count: usize,
 }
@@ -159,6 +160,7 @@ impl Quad {
         let dashed = decoration.is_some_and(|data| data.border_style == BorderStyle::Dashed);
         let padding_fill = (!dashed || border_gradient.is_some())
             && decoration.is_some_and(|data| data.background_clip == BackgroundClip::PaddingBox);
+        let pattern = resolved.pattern;
         if axis_aligned
             && !has_border
             && radii == [0.0; 4]
@@ -167,6 +169,7 @@ impl Quad {
             && ring.is_none()
             && gradient.is_none()
             && shadows.is_empty()
+            && pattern.is_solid()
         {
             return Some(quad);
         }
@@ -222,6 +225,7 @@ impl Quad {
             ring,
             gradient,
             border_gradient,
+            pattern,
             shadows: std::array::from_fn(|index| {
                 shadows
                     .get(index)
@@ -278,6 +282,18 @@ impl QuadStyle {
         clip: f32,
         ring_clip: f32,
     ) -> Pixel {
+        if !self.pattern.is_solid() {
+            if clip <= 0.0 {
+                return CLEAR;
+            }
+            let size = self.outer.half.map(|half| 2.0 * half);
+            let fill = self
+                .gradient
+                .as_ref()
+                .map_or(fill, |gradient| gradient.sample(point, size));
+            let pattern_cov = underline_pattern_coverage(self.pattern, point, size, footprint);
+            return scale(fill, pattern_cov * clip);
+        }
         let edge = self.outer.edge(point, footprint);
         let mut ring = CLEAR;
         let mut edges = [0.0; 2];
@@ -379,6 +395,85 @@ impl QuadStyle {
         std::array::from_fn(|i| {
             inner_fill[i] + border_fill[i] * border_coverage + fill[i] * (band - border_coverage)
         })
+    }
+}
+
+fn underline_pattern_coverage(
+    pattern: QuadPattern,
+    [px, py]: [f32; 2],
+    [w, h]: [f32; 2],
+    footprint: Footprint,
+) -> f32 {
+    let packed = pattern.pack_params();
+    let (period, thickness) = QuadPattern::unpack_params(packed);
+    let period = period.max(0.5);
+    let thickness = thickness.max(0.25);
+    let half_thick = 0.5 * thickness;
+    let u = px + 0.5 * w;
+    let cap_aa = normal_width([1.0, 0.0], footprint);
+    let cap_cov = Edge {
+        distance: px.abs() - 0.5 * w,
+        aa: cap_aa,
+    }
+    .coverage(0.0);
+    let band_aa = normal_width([0.0, 1.0], footprint);
+    let band_cov = Edge {
+        distance: py.abs() - 0.5 * h,
+        aa: band_aa,
+    }
+    .coverage(0.0);
+    let box_cov = cap_cov * band_cov;
+    if box_cov <= 0.0 {
+        return 0.0;
+    }
+    match pattern {
+        QuadPattern::Solid => box_cov,
+        QuadPattern::WavyUnderline { .. } => {
+            // Cap amplitude relative to period so degenerate high-curvature ratios cannot
+            // produce tangent-line ghost lobes, and multiply by vertical band AA coverage so
+            // ink never bleeds into OUTSET_AA_FLAG padding.
+            let amp = (0.5 * h - half_thick).max(0.0).min(0.35 * period);
+            let k = TAU / period;
+            let (sin_t, cos_t) = (k * u).sin_cos();
+            let y_wave = amp * sin_t;
+            let slope = amp * k * cos_t;
+            let inv_norm = (1.0 + slope * slope).sqrt().recip();
+            let dist = (py - y_wave).abs() * inv_norm - half_thick;
+            let normal = [-slope * inv_norm, inv_norm];
+            let aa = normal_width(normal, footprint);
+            Edge { distance: dist, aa }.coverage(0.0) * box_cov
+        }
+        QuadPattern::DottedUnderline { .. } => {
+            let cell_x = u - ((u / period).floor() + 0.5) * period;
+            let dist = length([cell_x, py]);
+            let normal = if dist > MIN_AA {
+                [cell_x / dist, py / dist]
+            } else {
+                [1.0, 0.0]
+            };
+            let aa = normal_width(normal, footprint);
+            Edge {
+                distance: dist - half_thick,
+                aa,
+            }
+            .coverage(0.0)
+                * box_cov
+        }
+        QuadPattern::DashedUnderline { .. } => {
+            let cell_x = u - ((u / period).floor() + 0.5) * period;
+            let dash_half = 0.3 * period;
+            let dx_cov = Edge {
+                distance: cell_x.abs() - dash_half,
+                aa: cap_aa,
+            }
+            .coverage(0.0);
+            let dy_cov = Edge {
+                distance: py.abs() - half_thick,
+                aa: band_aa,
+            }
+            .coverage(0.0);
+            dx_cov.min(dy_cov) * box_cov
+        }
     }
 }
 
@@ -1028,16 +1123,33 @@ fn gradient_color(color: Color, space: IndexedGradientInterpolation) -> Pixel {
 
 fn lerp_oklch(from: Pixel, to: Pixel, weight: f32) -> Pixel {
     let [chroma_from, chroma_to] = [from, to].map(|[_, a, b, _]| a.hypot(b));
-    let mut hue_from = from[2].atan2(from[1]);
-    let mut hue_to = to[2].atan2(to[1]);
+    let mut hue_from = if chroma_from > 0.0 {
+        from[2].atan2(from[1])
+    } else {
+        0.0
+    };
+    let mut hue_to = if chroma_to > 0.0 {
+        to[2].atan2(to[1])
+    } else {
+        0.0
+    };
     // An achromatic or transparent stop borrows the other stop's hue.
-    if chroma_from == 0.0 {
+    if chroma_from <= 0.0 {
         hue_from = hue_to;
     }
-    if chroma_to == 0.0 {
+    if chroma_to <= 0.0 {
         hue_to = hue_from;
     }
-    let delta = (hue_to - hue_from + PI).rem_euclid(TAU) - PI;
+    let mut delta = hue_to - hue_from;
+    if delta > PI {
+        delta -= TAU;
+    } else if delta < -PI {
+        delta += TAU;
+    }
+    // Deterministic tie-break near ±π absorbs tiny atan2 ULP differences between CPU and WGSL.
+    if delta.abs() >= PI - 1.0e-5 {
+        delta = PI;
+    }
     let (sin, cos) = (hue_from + delta * weight).sin_cos();
     let [lightness, chroma, _, alpha] = lerp(
         [from[0], chroma_from, 0.0, from[3]],

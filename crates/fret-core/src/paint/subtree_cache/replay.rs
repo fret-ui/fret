@@ -333,15 +333,20 @@ impl<'a> Replay<'a> {
                     paint: Some(id),
                     opacity,
                 } => {
-                    let mut paint = source.quad_paint(id).copied().unwrap_or_default();
-                    paint.decoration = paint
-                        .decoration
-                        .and_then(|id| source.decoration(id))
-                        .map(|view| out.push_decoration_view(view));
-                    if let Some(gradient) = source.quad_gradient(id).and(slots.0) {
-                        out.push_gradient_quad(bounds, gradient, border_width, opacity, paint);
+                    let pattern = source.quad_pattern(id).unwrap_or_default();
+                    if !pattern.is_solid() {
+                        out.push_underline_quad(bounds, fill, opacity, pattern);
                     } else {
-                        out.push_quad(bounds, fill, border_width, opacity, paint);
+                        let mut paint = source.quad_paint(id).copied().unwrap_or_default();
+                        paint.decoration = paint
+                            .decoration
+                            .and_then(|id| source.decoration(id))
+                            .map(|view| out.push_decoration_view(view));
+                        if let Some(gradient) = source.quad_gradient(id).and(slots.0) {
+                            out.push_gradient_quad(bounds, gradient, border_width, opacity, paint);
+                        } else {
+                            out.push_quad(bounds, fill, border_width, opacity, paint);
+                        }
                     }
                 }
                 DrawCmd::Sprite {
@@ -465,5 +470,203 @@ impl<'a> Replay<'a> {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fret_render::{Color, DrawCmd, DrawList, QuadPattern, Rect};
+
+    use crate::{
+        NodeKind, NodeStyle, UiTree,
+        paint::{PaintCache, SubtreeMissReason, extract_draw_list_with_damage},
+        text::{
+            MarkDecoration, TextDecoration, TextDecorationLine, TextDecorationStyle,
+            TextLayoutCache, TextStyle,
+        },
+    };
+
+    fn collect_patterns(list: &DrawList) -> Vec<QuadPattern> {
+        list.commands()
+            .iter()
+            .filter_map(|cmd| match *cmd {
+                DrawCmd::SdfQuad {
+                    paint: Some(id), ..
+                } => list.quad_pattern(id).filter(|p| !p.is_solid()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rich_subtree_replay_preserves_procedural_underline_patterns_and_fingerprints() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.node_mut(root)
+            .unwrap()
+            .set_bounds(Rect::new(0.0, 0.0, 240.0, 120.0))
+            .unwrap();
+
+        // Build an 8+ node cache-eligible subtree containing text with procedural underlines
+        // (both style-level wavy/dashed and overlay wavy/dotted).
+        let text_wavy = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("underline target".into()),
+                NodeStyle::default().with(|s| s.text_color = Color::WHITE),
+            )
+            .unwrap();
+        tree.node_mut(text_wavy)
+            .unwrap()
+            .set_bounds(Rect::new(8.0, 8.0, 200.0, 24.0))
+            .unwrap();
+        tree.node_mut(text_wavy)
+            .unwrap()
+            .set_text_style(Some(TextStyle::default().with(|ts| {
+                ts.decoration = TextDecoration {
+                    line: TextDecorationLine::UNDERLINE,
+                    style: TextDecorationStyle::Wavy,
+                    color: Some(Color::from_srgb8(239, 68, 68, 255)),
+                    thickness: Some(1.3),
+                    offset: None,
+                };
+            })))
+            .unwrap();
+
+        let text_overlay = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("overlay dotted dashed".into()),
+                NodeStyle::default().with(|s| s.text_color = Color::WHITE),
+            )
+            .unwrap();
+        tree.node_mut(text_overlay)
+            .unwrap()
+            .set_bounds(Rect::new(8.0, 40.0, 200.0, 24.0))
+            .unwrap();
+        tree.update_text_decorations(text_overlay, |overlay| {
+            overlay.push_mark(MarkDecoration::new(0..7).with(|m| {
+                m.underline = Some(TextDecorationStyle::Dotted);
+                m.underline_color = Some(Color::from_srgb8(245, 158, 11, 255));
+                m.underline_thickness = Some(1.5);
+                m.underline_wavelength = Some(4.0);
+            }));
+            overlay.push_mark(MarkDecoration::new(8..14).with(|m| {
+                m.underline = Some(TextDecorationStyle::Dashed);
+                m.underline_color = Some(Color::from_srgb8(6, 182, 212, 255));
+                m.underline_thickness = Some(1.2);
+                m.underline_wavelength = Some(6.0);
+            }));
+        });
+
+        // Pad to 9 nodes so the subtree meets MIN_NODES (8) for RichCache admission.
+        for i in 0..6 {
+            let filler = tree
+                .spawn_child(
+                    root,
+                    NodeKind::Box,
+                    NodeStyle::default()
+                        .with(|s| s.background = Color::from_srgb8(30, 30, 30, 255)),
+                )
+                .unwrap();
+            tree.node_mut(filler)
+                .unwrap()
+                .set_bounds(Rect::new(8.0 + i as f32 * 20.0, 80.0, 12.0, 12.0))
+                .unwrap();
+        }
+
+        let mut text_cache = TextLayoutCache::new();
+        assert!(text_cache.register_font_bytes(font_test_data::AHEM) > 0);
+        let mut paint_cache = PaintCache::new();
+        paint_cache.set_verify_cache(true);
+        let mut cold_list = DrawList::new();
+        let mut warm_list = DrawList::new();
+
+        // Cold frame: captures into RichCache.
+        tree.clear_dirty();
+        extract_draw_list_with_damage(
+            &tree,
+            root,
+            &mut text_cache,
+            &mut paint_cache,
+            1.0,
+            &mut cold_list,
+        );
+        assert_eq!(paint_cache.last_stats().subtree_hits, 0);
+        let cold_patterns = collect_patterns(&cold_list);
+        assert!(
+            cold_patterns
+                .iter()
+                .any(|p| matches!(p, QuadPattern::WavyUnderline { .. })),
+            "expected WavyUnderline in cold frame: {cold_patterns:?}"
+        );
+        assert!(
+            cold_patterns
+                .iter()
+                .any(|p| matches!(p, QuadPattern::DottedUnderline { .. })),
+            "expected DottedUnderline in cold frame: {cold_patterns:?}"
+        );
+        assert!(
+            cold_patterns
+                .iter()
+                .any(|p| matches!(p, QuadPattern::DashedUnderline { .. })),
+            "expected DashedUnderline in cold frame: {cold_patterns:?}"
+        );
+
+        // Warm frame: replays from RichCache — patterns and fingerprint must match cold frame!
+        extract_draw_list_with_damage(
+            &tree,
+            root,
+            &mut text_cache,
+            &mut paint_cache,
+            1.0,
+            &mut warm_list,
+        );
+        assert_eq!(paint_cache.last_stats().subtree_hits, 1);
+        assert_eq!(warm_list.fingerprint(), cold_list.fingerprint());
+        assert_eq!(collect_patterns(&warm_list), cold_patterns);
+
+        // Mutating pattern invalidates subtree cache and changes fingerprint cleanly.
+        assert!(tree.update_text_decorations(text_overlay, |overlay| {
+            overlay.clear();
+            overlay.push_mark(MarkDecoration::new(0..7).with(|m| {
+                m.underline = Some(TextDecorationStyle::Wavy);
+                m.underline_color = Some(Color::from_srgb8(245, 158, 11, 255));
+                m.underline_thickness = Some(1.5);
+                m.underline_wavelength = Some(5.0);
+            }));
+        }));
+        tree.clear_dirty();
+        let mut updated_cold = DrawList::new();
+        extract_draw_list_with_damage(
+            &tree,
+            root,
+            &mut text_cache,
+            &mut paint_cache,
+            1.0,
+            &mut updated_cold,
+        );
+        assert_eq!(
+            paint_cache
+                .last_stats()
+                .subtree_misses(SubtreeMissReason::DirtyPaint),
+            1
+        );
+        assert_ne!(updated_cold.fingerprint(), cold_list.fingerprint());
+        let mut updated_warm = DrawList::new();
+        extract_draw_list_with_damage(
+            &tree,
+            root,
+            &mut text_cache,
+            &mut paint_cache,
+            1.0,
+            &mut updated_warm,
+        );
+        assert_eq!(paint_cache.last_stats().subtree_hits, 1);
+        assert_eq!(updated_warm.fingerprint(), updated_cold.fingerprint());
+        assert_eq!(
+            collect_patterns(&updated_warm),
+            collect_patterns(&updated_cold)
+        );
     }
 }

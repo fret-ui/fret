@@ -236,6 +236,7 @@ pub(crate) fn property_effects(
         | "vertical-align" => (&[Layout, Paint], &[G::Typography]),
         "text-decoration"
         | "text-decoration-color"
+        | "text-decoration-style"
         | "text-decoration-thickness"
         | "text-underline-offset"
         | "text-stroke-color"

@@ -99,9 +99,10 @@ pub use state::{
 };
 pub use surface::{UiScalePolicy, UiScaleSnap};
 pub use text::{
-    DocumentSelection, DocumentTextPoint, HoldAction, ImePurpose, ImeQuery, MirrorPolicy, RichSpan,
-    RichSpanHit, RichToken, RichTokenPaint, RichTokenVisual, TextModifierRange, TextModifierUnit,
-    Utf16Range,
+    DocumentSelection, DocumentTextPoint, HoldAction, ImePurpose, ImeQuery, InlayDecoration,
+    LineDecoration, MarkDecoration, MirrorPolicy, RichSpan, RichSpanHit, RichToken, RichTokenPaint,
+    RichTokenVisual, TextDecorationOverlay, TextDecorationStyle, TextModifierRange,
+    TextModifierUnit, Utf16Range,
 };
 pub use tree::{
     ClipPath, DirtyFlags, FocusMode, ModFrameDiagnostic, ModFrameUsage, ModRuntimeId, NodeId,

@@ -10,6 +10,7 @@ mod batching;
 #[doc(hidden)]
 pub mod capacity;
 mod clip;
+pub mod color;
 mod color_matrix;
 pub mod damage;
 pub mod draw_list;
@@ -82,5 +83,5 @@ pub use types::{
 pub use visual::{
     BackgroundClip, BlendMode, BorderStyle, BoxShadow, Gradient, GradientColorSpace, GradientStop,
     GradientView, Isolation, MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS, QuadDecoration,
-    QuadDecorationView, ResolvedShadow,
+    QuadDecorationView, QuadPattern, ResolvedShadow,
 };

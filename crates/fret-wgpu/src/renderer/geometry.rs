@@ -267,6 +267,7 @@ impl WgpuUiRenderer {
                             projected,
                             indexed_gradient: gradient.is_some(),
                             corner_smoothing: paint.corner_smoothing,
+                            pattern: resolved.pattern,
                         },
                     );
                     let mut key = BatchKey::quad(quad_pipeline(style.effects, gradient), transform);

@@ -1814,6 +1814,10 @@ impl Geometry {
                     opacity,
                 } => {
                     let gradient = quad_gradient(list, paint)?;
+                    let pattern = paint
+                        .map(|id| list.quad_pattern(id).ok_or(RenderError::InvalidDrawPayload))
+                        .transpose()?
+                        .unwrap_or_default();
                     let paint = paint
                         .map(|id| {
                             list.quad_paint(id)
@@ -1822,7 +1826,7 @@ impl Geometry {
                         })
                         .transpose()?
                         .unwrap_or_default();
-                    if paint.decoration.is_some() {
+                    if paint.decoration.is_some() || !pattern.is_solid() {
                         return Err(RenderError::UnsupportedDrawCommand);
                     }
                     let moving = group_depth.is_some();
@@ -1839,6 +1843,7 @@ impl Geometry {
                             projected: moving || transform != 0,
                             indexed_gradient: gradient.is_some(),
                             corner_smoothing: paint.corner_smoothing,
+                            pattern,
                         },
                     );
                     let swept = |bounds: Bounds, margin: [f32; 2]| {

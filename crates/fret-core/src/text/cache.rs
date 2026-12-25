@@ -5,6 +5,7 @@ mod fallback;
 mod features;
 mod measured;
 mod numeric;
+mod overlay_paint;
 mod prompts;
 mod run_paint;
 mod short;
@@ -12,7 +13,7 @@ pub use fallback::CjkLocale;
 
 use std::{
     borrow::Cow,
-    collections::{VecDeque, hash_map::RandomState},
+    collections::hash_map::RandomState,
     fmt,
     hash::{BuildHasher, Hash, Hasher},
     ops::Range,
@@ -224,6 +225,8 @@ records! {
         glyph_key: Option<(WidthKey, bool)>, glyphs: Vec<PositionedGlyph>,
         reveal_groups: Vec<RevealGroup>, has_reveal_groups: bool,
         modifier_unit: Option<TextModifierUnit>,
+        overlay_map: Option<Box<overlay_paint::OverlayGlyphMap>>,
+        overlay_map_valid: bool,
         probe: Option<ProbeLayout>, layout_bytes: usize,
         changing_misses: u8,
     }
@@ -598,6 +601,10 @@ impl CachedTextLayout {
                     + self.runs.capacity() * size_of::<GlyphRunPaint>()
                     + self.paint_spans.allocated_bytes()
                     + self.reveal_groups.capacity() * size_of::<RevealGroup>()
+                    + self
+                        .overlay_map
+                        .as_ref()
+                        .map_or(0, |map| map.estimated_bytes())
                     + self.style.font_family.len()
                     + self.style.locale.as_ref().map_or(0, SmolStr::len)
                     + spilled_bytes(&self.style.font_features)
@@ -863,7 +870,9 @@ struct TextShaper {
     numeric_profiles: NumericProfiles,
     short_layouts: ShortLayouts,
     ellipses: FxHashMap<FontStyleKey<'static>, Weak<TextLayout>>,
-    keycaps: VecDeque<KeycapLabel>,
+    keycaps: Vec<KeycapLabel>,
+    keycap_tick: u64,
+    keycap_frame: u64,
     next_ellipsis_gc: usize,
     private_hashers: [RandomState; 2],
 }
@@ -896,7 +905,9 @@ impl TextShaper {
             numeric_profiles: NumericProfiles::default(),
             short_layouts,
             ellipses: FxHashMap::default(),
-            keycaps: VecDeque::new(),
+            keycaps: Vec::new(),
+            keycap_tick: 0,
+            keycap_frame: 0,
             next_ellipsis_gc: 64,
             private_hashers: [RandomState::new(), RandomState::new()],
         }
@@ -1266,6 +1277,7 @@ impl TextShaper {
         entry.line_width = None;
         entry.cap_trim = None;
         entry.glyph_key = None;
+        entry.overlay_map_valid = false;
         entry.has_reveal_groups = false;
         entry.modifier_unit = None;
         entry.probe = None;
@@ -1702,6 +1714,7 @@ pub struct TextLayoutCache {
     measured: Entries<MeasuredEntry>,
     measure_scratch: Option<CachedTextLayout>,
     caret_edges: Vec<carets::Edges>,
+    overlay_active_marks: Vec<usize>,
     shared_budget: usize,
     trees: FxHashMap<TreeId, TreeTextInput>,
     font_namespace: u64,
@@ -1806,6 +1819,7 @@ impl TextLayoutCache {
             measured: Entries::new(measure_cap.saturating_sub(MEASURE_SCRATCH_BUDGET)),
             measure_scratch: None,
             caret_edges: Vec::new(),
+            overlay_active_marks: Vec::new(),
             shared_budget,
             trees: FxHashMap::default(),
             font_namespace: fret_render::next_font_namespace(),
@@ -2939,6 +2953,25 @@ impl TextLayoutCache {
         presentation: TextPresentation,
         (purpose, track_reveal): (ShapePurpose, bool),
     ) -> &CachedTextLayout {
+        self.shape_with_overlay(
+            key,
+            content,
+            style,
+            (max_width, scale),
+            presentation,
+            (purpose, track_reveal, false),
+        )
+    }
+
+    fn shape_with_overlay(
+        &mut self,
+        key: LayoutKey,
+        content: TextContent<'_>,
+        style: ResolvedTextStyle<'_>,
+        (max_width, scale): (Option<f32>, f32),
+        presentation: TextPresentation,
+        (purpose, track_reveal, has_overlay): (ShapePurpose, bool, bool),
+    ) -> &CachedTextLayout {
         let style = display_shaping_style(
             style,
             purpose == ShapePurpose::Edit || presentation.editable,
@@ -2946,7 +2979,8 @@ impl TextLayoutCache {
         let placeholder = purpose == ShapePurpose::Placeholder;
         if (purpose != ShapePurpose::Display
             || presentation != TextPresentation::default()
-            || matches!(content, TextContent::Rich(_)))
+            || matches!(content, TextContent::Rich(_))
+            || has_overlay)
             && self.measured.remove(key).is_some()
         {
             self.sync_entry_budget();
@@ -2959,7 +2993,7 @@ impl TextLayoutCache {
         let entry = entries.begin(key);
         let usage = PrepareUse {
             shared: purpose == ShapePurpose::Display,
-            numeric_width: (purpose == ShapePurpose::Display && !track_reveal)
+            numeric_width: (purpose == ShapePurpose::Display && !track_reveal && !has_overlay)
                 .then(|| max_width.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite)),
         };
         let updated = self.shaper.prepare(
@@ -2992,10 +3026,17 @@ impl TextLayoutCache {
                 || (!track_groups || entry.has_reveal_groups)
                     && entry.modifier_unit == modifier_unit);
         if !updated && entry.line_width == Some(width) && reuse_glyphs {
+            if has_overlay && !entry.overlay_map_valid {
+                overlay_paint::rebuild_overlay_map(entry, width, preserve_text);
+                return entries.finish(key);
+            }
             return entries.finish_reused(key);
         }
         self.shaper.reflow(entry, width);
         if reuse_glyphs {
+            if has_overlay && !entry.overlay_map_valid {
+                overlay_paint::rebuild_overlay_map(entry, width, preserve_text);
+            }
             return entries.finish(key);
         }
         if !preserve_text {
@@ -3004,6 +3045,7 @@ impl TextLayoutCache {
         entry.glyphs.clear();
         entry.runs.clear();
         entry.reveal_groups.clear();
+        entry.overlay_map_valid = false;
         let decoration = entry.style.decoration;
         if !entry.paint_spans_valid {
             entry.paint_spans.rebuild(
@@ -3211,6 +3253,9 @@ impl TextLayoutCache {
         entry.glyph_key = Some(glyph_key);
         entry.has_reveal_groups = track_groups;
         entry.modifier_unit = modifier_unit;
+        if has_overlay {
+            overlay_paint::rebuild_overlay_map(entry, width, preserve_text);
+        }
         entries.finish(key)
     }
 
@@ -3255,7 +3300,10 @@ impl TextLayoutCache {
                 TextContent::Rich(rich) => &rich.text,
             },
         );
-        let entry = self.shape(
+        let overlay = tree
+            .text_decorations(id)
+            .filter(|o| !o.is_empty() && !presentation.is_private());
+        let entry = self.shape_with_overlay(
             (tree.id(), id),
             content,
             style,
@@ -3268,6 +3316,7 @@ impl TextLayoutCache {
                     ShapePurpose::Display
                 },
                 reveal.is_some(),
+                overlay.is_some(),
             ),
         );
         let (axes, clip_y, edit_overflow) =
@@ -3277,6 +3326,7 @@ impl TextLayoutCache {
             && entry.runs.is_empty()
             && reveal.is_none()
             && style.inline_token_paints.is_empty()
+            && overlay.is_none()
         {
             let origin = origin_for(entry, [0.0; 2], false, align);
             GlyphPaint {
@@ -3342,60 +3392,195 @@ impl TextLayoutCache {
         if let Some(shape) = content_clip {
             out.push(DrawCmd::PushClip(fret_render::ClipShape::Box(shape)));
         }
-        let paint_selection = |out: &mut DrawList| {
+        let active_selection = (focused || document_range.is_some()) && tree.window_has_focus(root);
+        let selection_color = style
+            .selection_color
+            .map_or_else(
+                || fill.modulate_alpha(if active_selection { 0.25 } else { 0.12 }),
+                |color| color.modulate_alpha(if active_selection { 1.0 } else { 0.48 }),
+            )
+            .modulate_alpha(opacity);
+        let caret_color = style.caret_color.unwrap_or(fill).modulate_alpha(opacity);
+        let caret_visible = focused && tree.caret_is_visible(root, id);
+
+        let paint_selection_only = |out: &mut DrawList| {
             let Some((edit, geometry, _)) = &selection_geometry else {
                 return;
             };
-            let active = (focused || document_range.is_some()) && tree.window_has_focus(root);
-            edit.paint(
+            edit.paint_selection(
                 (geometry, origin),
-                (
-                    style.caret_color.unwrap_or(fill).modulate_alpha(opacity),
-                    style
-                        .selection_color
-                        .map_or_else(
-                            || fill.modulate_alpha(if active { 0.25 } else { 0.12 }),
-                            |color| color.modulate_alpha(if active { 1.0 } else { 0.48 }),
-                        )
-                        .modulate_alpha(opacity),
-                ),
+                selection_color,
                 document_range.clone(),
-                focused && tree.caret_is_visible(root, id),
                 out,
             );
         };
-        if placeholder.is_none() {
-            paint_selection(out);
-        }
-        paint_entry(
-            out,
-            entry,
-            GlyphPaint {
+        let paint_caret_and_ime = |out: &mut DrawList| {
+            let Some((edit, geometry, _)) = &selection_geometry else {
+                return;
+            };
+            edit.paint_caret_and_ime(
+                (geometry, origin),
+                caret_color,
+                document_range.clone(),
+                caret_visible,
+                out,
+            );
+        };
+
+        let gradient_bounds = entry.gradient_bounds(style, preserve);
+        let overlay_visible = if overlay.is_some() {
+            overlay_paint::ancestor_clip_in_text_plane(tree, root, id, visible, sample)
+        } else {
+            Some(visible)
+        };
+
+        if let Some(entry) = self.entries.just_finished((tree.id(), id)) {
+            let glyph_paint = GlyphPaint {
                 origin,
-                gradient_bounds: entry.gradient_bounds(style, preserve),
+                gradient_bounds,
                 glide_scale,
                 style,
                 opacity,
                 effect,
                 modifier_groups: &entry.reveal_groups,
                 private: presentation.is_private(),
-            },
-            fill,
-            reveal,
-        );
-        if !style.inline_token_paints.is_empty()
-            && !presentation.is_private()
-            && let Some(entry) = self.entries.just_finished((tree.id(), id))
-        {
-            paint_inline_prompts(
-                &mut self.shaper,
-                entry,
-                out,
-                style,
-                origin,
-                opacity,
-                (edit.is_some(), reveal),
-            );
+            };
+            let vis_lines = overlay
+                .and(entry.overlay_map.as_deref())
+                .map(|map| overlay_paint::visible_overlay_lines(map, overlay_visible, origin))
+                .unwrap_or(0..0);
+
+            // Unified 5-layer draw order:
+            // (1) line backgrounds & gutter stripes
+            // (2) rich & overlay mark backgrounds
+            // (3) selection highlight
+            // (4) glyphs, decorations/underlines, inlays & inline prompts
+            // (5) caret & IME composition markers on top
+            if placeholder.is_none() {
+                if let (Some(overlay), Some(map)) = (overlay, entry.overlay_map.as_deref()) {
+                    overlay_paint::paint_overlay_lines(
+                        entry,
+                        map,
+                        vis_lines.clone(),
+                        overlay,
+                        [clip_outer.x, clip_outer.width],
+                        origin,
+                        opacity,
+                        out,
+                    );
+                }
+                paint_entry_backgrounds(out, entry, &glyph_paint, reveal);
+                if let (Some(overlay), Some(map)) = (overlay, entry.overlay_map.as_deref()) {
+                    overlay_paint::paint_overlay_mark_backgrounds(
+                        map,
+                        vis_lines.clone(),
+                        overlay,
+                        origin,
+                        opacity,
+                        &mut self.overlay_active_marks,
+                        out,
+                    );
+                }
+                paint_selection_only(out);
+
+                if let (Some(overlay), Some(map)) = (overlay, entry.overlay_map.as_deref())
+                    && overlay.has_foreground_marks()
+                {
+                    if !vis_lines.is_empty() {
+                        let vis_glyphs = map.lines[vis_lines.start].glyphs.start
+                            ..map.lines[vis_lines.end - 1].glyphs.end;
+                        if entry.runs.is_empty() {
+                            for (range, _) in visible_glyphs(entry, vis_glyphs, reveal) {
+                                overlay_paint::paint_glyph_range_with_overlay_fg(
+                                    entry,
+                                    map,
+                                    vis_lines.clone(),
+                                    range,
+                                    fill,
+                                    overlay,
+                                    &mut self.overlay_active_marks,
+                                    &glyph_paint,
+                                    out,
+                                );
+                            }
+                        } else {
+                            let first_run = entry
+                                .runs
+                                .partition_point(|r| r.range.end <= vis_glyphs.start);
+                            for run in &entry.runs[first_run..] {
+                                if run.range.start >= vis_glyphs.end {
+                                    break;
+                                }
+                                let base_color = run.color.unwrap_or(fill);
+                                let clipped = run.range.start.max(vis_glyphs.start)
+                                    ..run.range.end.min(vis_glyphs.end);
+                                for (range, x) in visible_glyphs(entry, clipped, reveal) {
+                                    overlay_paint::paint_glyph_range_with_overlay_fg(
+                                        entry,
+                                        map,
+                                        vis_lines.clone(),
+                                        range,
+                                        base_color,
+                                        overlay,
+                                        &mut self.overlay_active_marks,
+                                        &glyph_paint,
+                                        out,
+                                    );
+                                    run.paint_marks(
+                                        out,
+                                        glyph_paint.origin,
+                                        (
+                                            base_color,
+                                            glyph_paint.style.decoration.color,
+                                            glyph_paint.style.decoration.style,
+                                        ),
+                                        glyph_paint.opacity,
+                                        x.as_ref(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    paint_entry_glyphs_and_marks(out, entry, &glyph_paint, fill, reveal);
+                }
+
+                if let (Some(overlay), Some(map)) = (overlay, entry.overlay_map.as_deref()) {
+                    overlay_paint::paint_overlay_underlines(
+                        map,
+                        vis_lines.clone(),
+                        overlay,
+                        origin,
+                        fill,
+                        opacity,
+                        out,
+                    );
+                    if !overlay.inlays().is_empty() {
+                        overlay_paint::paint_overlay_inlays(
+                            &mut self.shaper,
+                            entry,
+                            map,
+                            vis_lines,
+                            overlay,
+                            origin,
+                            opacity,
+                            out,
+                        );
+                    }
+                }
+                if !style.inline_token_paints.is_empty() && !presentation.is_private() {
+                    paint_inline_prompts(
+                        &mut self.shaper,
+                        entry,
+                        out,
+                        style,
+                        origin,
+                        opacity,
+                        (edit.is_some(), reveal),
+                    );
+                }
+                paint_caret_and_ime(out);
+            }
         }
         if let Some(hint) = placeholder {
             let hint = self.shape(
@@ -3431,7 +3616,8 @@ impl TextLayoutCache {
                 None,
             );
             self.placeholders.discard_transient();
-            paint_selection(out);
+            paint_selection_only(out);
+            paint_caret_and_ime(out);
         }
         if content_clip.is_some() {
             out.push(DrawCmd::PopClip);
@@ -3568,18 +3754,12 @@ fn text_clip_axes(
     (axes, clip_y, edit_viewport && overflow)
 }
 
-fn paint_entry(
+fn paint_entry_backgrounds(
     out: &mut DrawList,
     entry: &CachedTextLayout,
-    glyph_paint: GlyphPaint<'_>,
-    fill: fret_render::Color,
+    glyph_paint: &GlyphPaint<'_>,
     reveal: Option<usize>,
 ) {
-    if entry.runs.is_empty() {
-        for (range, _) in visible_glyphs(entry, 0..entry.glyphs.len(), reveal) {
-            glyph_paint.paint(out, &entry.glyphs, range, fill);
-        }
-    }
     for run in &entry.runs {
         if let Some((rect, color)) = run.background {
             for (_, x) in visible_glyphs(entry, run.range.clone(), reveal) {
@@ -3593,6 +3773,20 @@ fn paint_entry(
             }
         }
     }
+}
+
+fn paint_entry_glyphs_and_marks(
+    out: &mut DrawList,
+    entry: &CachedTextLayout,
+    glyph_paint: &GlyphPaint<'_>,
+    fill: fret_render::Color,
+    reveal: Option<usize>,
+) {
+    if entry.runs.is_empty() {
+        for (range, _) in visible_glyphs(entry, 0..entry.glyphs.len(), reveal) {
+            glyph_paint.paint(out, &entry.glyphs, range, fill);
+        }
+    }
     for run in &entry.runs {
         let fill = run.color.unwrap_or(fill);
         for (range, x) in visible_glyphs(entry, run.range.clone(), reveal) {
@@ -3600,12 +3794,27 @@ fn paint_entry(
             run.paint_marks(
                 out,
                 glyph_paint.origin,
-                (fill, glyph_paint.style.decoration.color),
+                (
+                    fill,
+                    glyph_paint.style.decoration.color,
+                    glyph_paint.style.decoration.style,
+                ),
                 glyph_paint.opacity,
                 x.as_ref(),
             );
         }
     }
+}
+
+fn paint_entry(
+    out: &mut DrawList,
+    entry: &CachedTextLayout,
+    glyph_paint: GlyphPaint<'_>,
+    fill: fret_render::Color,
+    reveal: Option<usize>,
+) {
+    paint_entry_backgrounds(out, entry, &glyph_paint, reveal);
+    paint_entry_glyphs_and_marks(out, entry, &glyph_paint, fill, reveal);
 }
 
 fn visible_glyphs(

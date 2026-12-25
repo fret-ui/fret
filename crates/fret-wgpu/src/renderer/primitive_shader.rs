@@ -73,6 +73,33 @@ fn gradient_offset(base: u32, index: u32) -> f32 {
     return fret_float_word(base + index / 4u)[index % 4u];
 }
 
+// Interpolate polar hue on the shorter arc while weighting lightness and chroma by alpha.
+fn mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
+    // fret_render::oklch_gradient_stop has already zeroed achromatic axes.
+    let chroma = vec2<f32>(length(left.yz), length(right.yz));
+    var h0 = 0.0;
+    var h1 = 0.0;
+    if chroma.x > 0.0 { h0 = atan2(left.z, left.y); }
+    if chroma.y > 0.0 { h1 = atan2(right.z, right.y); }
+    if chroma.x <= 0.0 { h0 = h1; }
+    if chroma.y <= 0.0 { h1 = h0; }
+    let pi = 3.141592653589793;
+    let tau = 6.283185307179586;
+    var delta = h1 - h0;
+    if delta > pi {
+        delta -= tau;
+    } else if delta < -pi {
+        delta += tau;
+    }
+    // Deterministic tie-break near ±pi absorbs tiny atan2 ULP differences between CPU and GPU.
+    if abs(delta) >= pi - 1.0e-5 {
+        delta = pi;
+    }
+    let hue = h0 + delta * weight;
+    let c = mix(chroma.x, chroma.y, weight);
+    return vec4<f32>(mix(left.x, right.x, weight), c * cos(hue), c * sin(hue), mix(left.a, right.a, weight));
+}
+
 fn gradient_fill(base: u32, kind: u32, count: u32, space: u32,
                  p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
     let colors = base + 1u;
@@ -85,7 +112,12 @@ fn gradient_fill(base: u32, kind: u32, count: u32, space: u32,
             let right = gradient_offset(offsets, index);
             let next = fret_float_word(colors + index);
             if amount < right {
-                color = mix(color, next, (amount - left) / (right - left));
+                let weight = (amount - left) / (right - left);
+                if space == 3u {
+                    color = mix_oklch_lab(color, next, weight);
+                } else {
+                    color = mix(color, next, weight);
+                }
                 break;
             }
             color = next;

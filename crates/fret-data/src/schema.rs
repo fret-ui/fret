@@ -650,6 +650,7 @@ general_properties! {
     Enum(&["vertical", "horizontal", "both"]) => ["scroll-axis"],
     Enum(&["start", "end", "left", "right", "center", "justify"]) => ["text-align"],
     Enum(&["auto", "none", "cap-alphabetic", "cap-baseline"]) => ["text-box-trim"],
+    Enum(&["solid", "wavy", "dotted", "dashed"]) => ["text-decoration-style"],
     Enum(&["ltr", "rtl", "auto", "inherit"]) => ["text-direction"],
     Enum(&["clip", "ellipsis", "middle-ellipsis"]) => ["text-overflow"],
     Enum(&["top", "center", "bottom"]) => ["vertical-align"],
@@ -961,5 +962,48 @@ fn edge_axis(name: &str) -> Option<bool> {
         "padding-x" | "margin-x" | "inset-x" => Some(true),
         "padding-y" | "margin-y" | "inset-y" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod plan85_schema_tests {
+    use super::descriptor::PropertyEffect;
+    use super::*;
+    use fret_core::{
+        DirtyFlags, NodeKind, NodeStyle, UiTree, UiValue,
+        text::{TextDecorationLine, TextDecorationStyle},
+    };
+    use fret_render::Color;
+
+    #[test]
+    fn text_decoration_style_is_registered_in_schema_effective_paint_and_applies_to_tree() {
+        let kind = property_kind("text", "text-decoration-style", &[])
+            .expect("text-decoration-style must be registered in schema");
+        assert_eq!(kind, PropType::Enum(&["solid", "wavy", "dotted", "dashed"]));
+        let (effects, groups) = effective::property_effects("text", "text-decoration-style");
+        assert!(effects.contains(&PropertyEffect::Paint));
+        assert!(!effects.contains(&PropertyEffect::Layout));
+        assert!(!groups.is_empty());
+
+        let mut tree = UiTree::new();
+        let node = tree.spawn(
+            NodeKind::Text("decorated via property".into()),
+            NodeStyle::default().with(|s| s.text_color = Color::WHITE),
+        );
+        tree.clear_dirty();
+        assert!(
+            tree.node_mut(node)
+                .unwrap()
+                .apply_property("text-decoration", &UiValue::from("underline"))
+        );
+        assert!(
+            tree.node_mut(node)
+                .unwrap()
+                .apply_property("text-decoration-style", &UiValue::from("wavy"))
+        );
+        let ts = tree.text_style(node).expect("text style applied");
+        assert_eq!(ts.decoration.line, TextDecorationLine::UNDERLINE);
+        assert_eq!(ts.decoration.style, TextDecorationStyle::Wavy);
+        assert!(tree.dirty_flags(node).contains(DirtyFlags::PAINT));
     }
 }

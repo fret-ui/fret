@@ -9,7 +9,7 @@ use std::{
 use crate::{
     BackgroundClip, BgImagePayloadIndex, BlendMode, BorderStyle, BoxShadow, ClipContour,
     ClipPolygon, ClipShape, GradientPayloadIndex, GradientStop, GradientView, Icon, LayerEffect,
-    NineSliceStyle, PaintPayloadBuffer, PixelSnap, QuadDecoration, QuadDecorationView,
+    NineSliceStyle, PaintPayloadBuffer, PixelSnap, QuadDecoration, QuadDecorationView, QuadPattern,
     SpriteRadialFill,
     types::{
         BorderColors, BorderWidths, Color, Corners, MaterialId, NineSliceInsets, PositionedGlyph,
@@ -158,6 +158,7 @@ pub struct QuadPaintId(NonZeroU32);
 struct QuadPaintRecord {
     paint: QuadPaint,
     gradient: Option<GradientPayloadIndex>,
+    pattern: QuadPattern,
 }
 
 /// Optional texture clipping, filtering, and sprite source insets.
@@ -701,6 +702,13 @@ impl DrawList {
         self.quad_paint.get(id.0.get() as usize - 1)?.gradient
     }
 
+    /// Returns the procedural fill pattern associated with this quad paint record.
+    pub fn quad_pattern(&self, id: QuadPaintId) -> Option<QuadPattern> {
+        self.quad_paint
+            .get(id.0.get() as usize - 1)
+            .map(|record| record.pattern)
+    }
+
     /// Returns the texture paint referenced by this ID, if present in the list.
     pub fn texture_paint(&self, id: TexturePaintId) -> Option<&TexturePaint> {
         self.texture_paint
@@ -803,6 +811,7 @@ impl DrawList {
                 QuadPaintRecord {
                     paint,
                     gradient: None,
+                    pattern: QuadPattern::Solid,
                 },
             ))
         });
@@ -810,6 +819,34 @@ impl DrawList {
             bounds,
             fill,
             border_width,
+            paint,
+            opacity,
+        });
+    }
+
+    /// Records a procedural underline quad (solid, wavy, dotted, or dashed) with zero ABI growth.
+    #[inline]
+    pub fn push_underline_quad(
+        &mut self,
+        bounds: Rect,
+        color: Color,
+        opacity: f32,
+        pattern: QuadPattern,
+    ) {
+        let paint = (!pattern.is_solid()).then(|| {
+            QuadPaintId(push_side_record(
+                &mut self.quad_paint,
+                QuadPaintRecord {
+                    paint: QuadPaint::default(),
+                    gradient: None,
+                    pattern,
+                },
+            ))
+        });
+        self.push(DrawCmd::SdfQuad {
+            bounds,
+            fill: color,
+            border_width: BorderWidths::default(),
             paint,
             opacity,
         });
@@ -833,6 +870,7 @@ impl DrawList {
             QuadPaintRecord {
                 paint,
                 gradient: Some(gradient),
+                pattern: QuadPattern::Solid,
             },
         ));
         self.push(DrawCmd::SdfQuad {
@@ -1292,10 +1330,15 @@ impl DrawList {
                 {
                     hash.write(bytemuck::bytes_of(row));
                 }
-                if let Some(paint) = paint.and_then(|id| self.quad_paint(id)) {
+                if let Some(record) =
+                    paint.and_then(|id| self.quad_paint.get(id.0.get() as usize - 1))
+                {
+                    let paint = &record.paint;
                     hash.write(bytemuck::bytes_of(&paint.border_color));
                     hash.write(bytemuck::bytes_of(&paint.corners));
                     paint.corner_smoothing.to_bits().hash(hash);
+                    record.pattern.pattern_id().hash(hash);
+                    record.pattern.pack_params().hash(hash);
                     paint.decoration.is_some().hash(hash);
                     if let Some(decoration) = paint.decoration.and_then(|id| self.decoration(id)) {
                         hash_decoration(hash, decoration);
@@ -2815,6 +2858,43 @@ mod tests {
         assert!(list.glyphs.capacity() >= 1536);
         assert!(list.glyphs.capacity() < 12_000);
     }
+
+    #[test]
+    fn underline_quad_pattern_packs_and_affects_fingerprint_without_growing_draw_cmd() {
+        assert!(size_of::<DrawCmd>() <= 64);
+        let wavy = QuadPattern::WavyUnderline {
+            wavelength: 6.5,
+            thickness: 1.25,
+        };
+        let packed = wavy.pack_params();
+        let (period, thick) = QuadPattern::unpack_params(packed);
+        assert!((period - 6.5).abs() < 1e-3);
+        assert!((thick - 1.25).abs() < 1e-3);
+
+        let mut solid_list = DrawList::new();
+        solid_list.push_underline_quad(
+            Rect::new(0.0, 0.0, 40.0, 4.0),
+            Color::WHITE,
+            1.0,
+            QuadPattern::Solid,
+        );
+        assert!(solid_list.quad_paint.is_empty());
+
+        let mut wavy_list = DrawList::new();
+        wavy_list.push_underline_quad(Rect::new(0.0, 0.0, 40.0, 4.0), Color::WHITE, 1.0, wavy);
+        let mut dotted_list = DrawList::new();
+        dotted_list.push_underline_quad(
+            Rect::new(0.0, 0.0, 40.0, 4.0),
+            Color::WHITE,
+            1.0,
+            QuadPattern::DottedUnderline {
+                period: 4.0,
+                thickness: 1.5,
+            },
+        );
+        assert_ne!(solid_list.fingerprint(), wavy_list.fingerprint());
+        assert_ne!(wavy_list.fingerprint(), dotted_list.fingerprint());
+    }
 }
 
 /// Borrowed paint side tables for one command. Indexed gradients supersede inline stops.
@@ -2823,6 +2903,8 @@ mod tests {
 pub struct ResolvedDrawCmd<'a> {
     /// Quad geometry and uniform border.
     pub quad: QuadPaint,
+    /// Procedural fill pattern for an SDF quad (defaults to solid).
+    pub pattern: QuadPattern,
     /// Decoration with signed ring offset and optional per-side colors.
     pub decoration: Option<QuadDecorationView<'a>>,
     /// Validated indexed gradient and its source row.
@@ -2845,11 +2927,13 @@ impl DrawList {
             DrawCmd::SdfQuad {
                 paint: Some(id), ..
             } => {
-                result.quad = *self.quad_paint(id)?;
+                let record = self.quad_paint.get(id.0.get() as usize - 1)?;
+                result.quad = record.paint;
+                result.pattern = record.pattern;
                 if let Some(decoration) = result.quad.decoration {
                     result.decoration = Some(self.decoration(decoration)?);
                 }
-                if let Some(index) = self.quad_gradient(id) {
+                if let Some(index) = record.gradient {
                     result.gradient = Some((index, self.paint_payloads()?.gradient(index)?));
                     if let Some(style) = &mut result.decoration {
                         style.gradient = None;
