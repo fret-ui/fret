@@ -280,10 +280,10 @@ export component RegistryApp(contrast: Bool = false) {
                 TabsRoot::<RowKey>(selected <=> selected, variant: .Underline) {
                     TabsScrollArea() {
                         TabsList() {
+                            fill indicator { TabsIndicator() }
                             TabsTrigger(value: 1, label: "Overview", closable: true) {
                                 fill close { TabsClose(value: 1, label: "Overview") }
                             }
-                            fill indicator { TabsIndicator() }
                         }
                     }
                     TabsContent(value: 1) { text("Compound panel", selectable: true) }

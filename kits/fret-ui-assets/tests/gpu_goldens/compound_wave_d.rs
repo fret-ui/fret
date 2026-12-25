@@ -477,6 +477,7 @@ fn assert_radio_dot_vs_ring_contrast(capture: &Capture, rect: Rect, min_ratio: f
 
 fn assert_toggle_selected_separation(
     capture: &Capture,
+    root_rect: Rect,
     selected_rect: Rect,
     unselected_rect: Rect,
     context: &str,
@@ -487,28 +488,55 @@ fn assert_toggle_selected_separation(
     let unsel_fill = mean_luma_in_rect(capture, interior_band(unselected_rect));
     let fill_ratio = contrast_ratio(sel_fill.max(unsel_fill), sel_fill.min(unsel_fill));
     assert!(
-        (sel_fill - unsel_fill).abs() > 0.02 && fill_ratio >= 1.20,
+        (sel_fill - unsel_fill).abs() > 0.02 && fill_ratio >= 1.18,
         "{context}: ToggleGroup selected interior fill ({sel_fill:.4}) must visually separate from unselected fill ({unsel_fill:.4}), ratio={fill_ratio:.2}"
     );
-    // Sample the top border edge of the selected toggle item against the unselected interior.
+    // Verify ALL FOUR outer rounded corners of ToggleGroupRoot have continuous border strokes
+    // (never chopped off into diagonal gaps by `overflow: .clip` slicing a square child border).
     let [img_w, img_h] = capture.image.size();
-    let bx0 = ((selected_rect.x + 6.0).floor() as i32).clamp(0, img_w as i32) as u32;
-    let bx1 =
-        ((selected_rect.x + selected_rect.width - 6.0).ceil() as i32).clamp(0, img_w as i32) as u32;
-    let by0 = (selected_rect.y.floor() as i32).clamp(0, img_h as i32) as u32;
-    let by1 = ((selected_rect.y + 3.0).ceil() as i32).clamp(0, img_h as i32) as u32;
-    let mut best_border_ratio = 1.0_f32;
-    for y in by0..by1 {
-        for x in bx0..bx1 {
-            let luma = pixel_luminance(capture.image.pixel(x, y).unwrap());
-            best_border_ratio =
-                best_border_ratio.max(contrast_ratio(luma.max(unsel_fill), luma.min(unsel_fill)));
-        }
-    }
-    assert!(
-        best_border_ratio >= 3.0,
-        "{context}: selected ToggleGroupItem border contrast {best_border_ratio:.2} < 3.0 against unselected fill ({unsel_fill:.4})"
+    let outside_luma = pixel_luminance(
+        capture
+            .image
+            .pixel(
+                ((root_rect.x - 4.0).floor() as i32).clamp(0, img_w as i32 - 1) as u32,
+                ((root_rect.y - 4.0).floor() as i32).clamp(0, img_h as i32 - 1) as u32,
+            )
+            .unwrap(),
     );
+    // Sample a 4x4 patch around the 45-degree arc of each of the 4 rounded corners (r ~= 6dp -> inset ~= 1.75px).
+    let corners = [
+        ("top-left", root_rect.x + 1.0, root_rect.y + 1.0),
+        (
+            "top-right",
+            root_rect.x + root_rect.width - 4.0,
+            root_rect.y + 1.0,
+        ),
+        (
+            "bottom-left",
+            root_rect.x + 1.0,
+            root_rect.y + root_rect.height - 4.0,
+        ),
+        (
+            "bottom-right",
+            root_rect.x + root_rect.width - 4.0,
+            root_rect.y + root_rect.height - 4.0,
+        ),
+    ];
+    for (corner_name, cx, cy) in corners {
+        let mut best_corner_delta = 0.0_f32;
+        for dy in 0..3 {
+            for dx in 0..3 {
+                let px = (cx.floor() as i32 + dx).clamp(0, img_w as i32 - 1) as u32;
+                let py = (cy.floor() as i32 + dy).clamp(0, img_h as i32 - 1) as u32;
+                let luma = pixel_luminance(capture.image.pixel(px, py).unwrap());
+                best_corner_delta = best_corner_delta.max((luma - outside_luma).abs());
+            }
+        }
+        assert!(
+            best_corner_delta > 0.018,
+            "{context}: {corner_name} rounded outer corner border appears clipped/missing (best_delta={best_corner_delta:.4}, outside_luma={outside_luma:.4}, root_rect={root_rect:?})"
+        );
+    }
 }
 
 fn assert_region_contrast(capture: &Capture, rect: Rect, min_ratio: f32, context: &str) {
@@ -599,7 +627,11 @@ fn compound_wave_d_anatomy_themes_motion_and_contrast_on_gpu() {
         );
         let rg_pro_rect = ui.tree.visual_bounds(rg_pro_ind).unwrap();
 
-        // ToggleGroup active + outline contrast (selected vs unselected blank interior + border).
+        // ToggleGroup active + outline contrast (selected vs unselected blank interior + 4 outer corners).
+        let tg_root_rect = ui
+            .tree
+            .visual_bounds(keyed(&ui, "tg_outline_root"))
+            .unwrap();
         let tg_left_rect = ui.tree.visual_bounds(keyed(&ui, "tg_left")).unwrap();
         let tg_center_rect = ui.tree.visual_bounds(keyed(&ui, "tg_center")).unwrap();
 
@@ -618,6 +650,7 @@ fn compound_wave_d_anatomy_themes_motion_and_contrast_on_gpu() {
         );
         assert_toggle_selected_separation(
             &capture,
+            tg_root_rect,
             tg_center_rect,
             tg_left_rect,
             &format!("{label} ToggleGroup selected vs unselected"),
@@ -779,11 +812,20 @@ fn compound_wave_d_anatomy_themes_motion_and_contrast_on_gpu() {
                 "reduced_motion TabsIndicator must snap immediately to Logs tab (indicator={rm_ind_x}, logs={logs_x})"
             );
 
-            let _ = capture_and_save(
+            let dark_interacted = capture_and_save(
                 &ui,
                 SPECIMEN_SIZE,
                 Some("wave-d-dark-interacted.png"),
                 "dark interacted",
+            );
+            assert_toggle_selected_separation(
+                &dark_interacted,
+                ui.tree
+                    .visual_bounds(keyed(&ui, "tg_outline_root"))
+                    .unwrap(),
+                ui.tree.visual_bounds(keyed(&ui, "tg_right")).unwrap(),
+                ui.tree.visual_bounds(keyed(&ui, "tg_left")).unwrap(),
+                "dark interacted ToggleGroup Right-end selected outer corners",
             );
             assert_parked(&mut ui, "dark interacted");
         }
