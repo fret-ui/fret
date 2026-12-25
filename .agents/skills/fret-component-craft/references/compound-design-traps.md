@@ -70,9 +70,10 @@ Recurring failure modes caught during adversarial audits of `@fret_ui/app`, `@fr
 
 ## C. Performance, Kinematics & GPU Verification Traps
 
-### T13. Hot-path heap allocations masked by idle-only `0 B` tests
-- **Trap**: Measuring `0 B` only on quiescent idle `advance()` / `sync_layout()` misses per-frame heap allocations during active interactions (e.g., rebuilding `FxHashSet` via `selection_keys()` on every `HoldButton` frame, `next.clone()` on >4-item `SmallVec`, or >8-item `SmallVec` spill during arrow navigation).
-- **Rule**: Use borrowed membership probes and capacity-reusing buffers on interaction hot paths; measure `0 B` during active mid-hold frames, >4/8-item wide groups, dirty binding flushes, and `.fretb` bundle mounts.
+### T13. Steady-state per-frame `0 B` vs pragmatic discrete-event allocations
+- **Hard red line (continuous per-frame paths MUST be `0 B`)**: Idle ticks, active animation / spring / drag / scroll / hold frames (e.g., `HoldButton` progress frames rebuilding a `FxHashSet` via `selection_keys()`), `paint()` / `DrawList` emission, canvas pan/zoom, and virtualized scroll frames — critical for 120 Hz Game HUD tail latency and single-threaded WASM heaps.
+- **Pragmatic boundary (discrete events & structural syncs)**: One-off clicks, keyboard Arrow presses, and mount/structural syncs should stay waste-free (avoid gratuitous `.clone()` before `mem::replace` or unnecessary `HashSet` builds; cover common small sizes with `SmallVec`), but **must NOT** bloat every idle widget struct with persistent scratch buffers or convoluted lifetime gymnastics merely to eliminate a rare ~100 B heap spill on a >8-item discrete keypress.
+- **Verification**: Measure `0 B` on quiescent frames AND continuous active interaction frames (e.g., mid-hold `HoldButton` ticks, drag/scroll/spring advance, `paint()`), across both source and `.fretb` bundle mounts.
 
 ### T14. Hollow GPU, rotation, wake & contrast assertions
 - **Radians vs degrees**: `Transform2d.rotation` is stored in **radians** (`std::f32::consts::PI`), never degrees (`180.0`).
