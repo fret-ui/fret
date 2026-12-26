@@ -30,6 +30,8 @@ mod compound_popovers;
 mod compound_sortable;
 #[path = "gpu_goldens/compound_wave_d.rs"]
 mod compound_wave_d;
+#[path = "gpu_goldens/compound_wave_e1.rs"]
+mod compound_wave_e1;
 #[path = "gpu_goldens/compound_wave_e2.rs"]
 mod compound_wave_e2;
 #[path = "fixtures/craft_harness.rs"]

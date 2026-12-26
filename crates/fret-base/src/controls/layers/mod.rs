@@ -44,6 +44,8 @@ pub(super) use dismissal::{
 use dismissal::{LayerDismiss, LayerWrite, PendingClosePayload};
 use hover::{Hover, PATIENT_CLICK, Truncation, hover_focus, opposite};
 use presentation::layer_live;
+pub(in crate::runtime) use presentation::live_exit_event;
+pub(in crate::runtime) use projection::visit_subtree_mut;
 pub(super) use swipe::{Swipe, SwipeDirection, SwipeRelease, cancel_swipe, route_swipe};
 
 const SAFE_ACTION: PartId = PartId("safe_action");

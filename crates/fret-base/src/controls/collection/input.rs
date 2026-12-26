@@ -268,9 +268,12 @@ impl BaseRuntime {
                 tree.trigger_for_seat(target, &fret_core::input::EventKind::Click, source, seat)
             })
         };
+        let is_wrapper = collection.palette() && Collection::is_display_contents(tree, target);
         if collection.parts.close == Some(target) && collection.open.presented {
-            if semantic || tree.input_activation() != Some(target) {
+            if !is_wrapper && (semantic || tree.input_activation() != Some(target)) {
                 *consumed_activate = click(tree);
+            } else if is_wrapper {
+                *consumed_activate = true;
             }
             self.close_collection(tree, store, id, source);
             return self.collection_event_key(id, seat);
@@ -290,14 +293,18 @@ impl BaseRuntime {
                 || !matches!(source, ChangeSource::Keyboard | ChangeSource::Gamepad));
         if dismiss || opener && !collection.open.presented {
             if dismiss {
-                if semantic && trigger {
+                if semantic && trigger && !is_wrapper {
                     *consumed_activate = click(tree);
+                } else if is_wrapper {
+                    *consumed_activate = true;
                 }
                 self.close_collection(tree, store, id, source);
             } else {
                 let opened = self.request_collection_open(tree, surface, id, seat, source);
-                if trigger {
+                if trigger && !is_wrapper {
                     *consumed_activate = click(tree);
+                } else if is_wrapper && opened {
+                    *consumed_activate = true;
                 }
                 if !opened && !*consumed_activate {
                     return None;

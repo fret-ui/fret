@@ -1068,8 +1068,9 @@ FRET_SCRIM_TAGS = FRET_SHELL_TAGS | {"stack", "grid", "grid_lanes", "flow"} | FR
 
 # Closed set of official headless overlay/compound activation parts that propagate
 # upward from compound subcomponents (for example DialogTrigger, DialogClose,
-# AlertDialogTrigger, AlertDialogCancel, SheetClose, and DrawerClose) to an
-# enclosing `wraps headless::*` controller, matching `registry::TRIGGER` and
+# AlertDialogTrigger, AlertDialogCancel, SheetClose, DrawerClose, CommandItem)
+# to an enclosing `wraps headless::*` controller, matching `registry::TRIGGER`,
+# `registry::OPTION`, `sortable::SORTABLE_HANDLE`, and
 # `crates/fret-base/src/controls/layers/mod.rs::is_layer_close_part`.
 FRET_COMPOUND_HEADLESS_PARTS = {"trigger", "close", "safe_action", "authored_close", "sortable_handle"}
 
@@ -1077,15 +1078,15 @@ FRET_COMPOUND_HEADLESS_PARTS = {"trigger", "close", "safe_action", "authored_clo
 # component, tag, and part/handle/key/label. Each entry covers a single node
 # across the registry so moving a component between modules preserves the check.
 EXISTING_REGISTRY_SHELLS = {
-    ("fret-ui-app", "Combobox", "button", "retry"),
     ("fret-ui-app", "CommandOption", "row", "option"),
+    ("fret-ui-studio", "CommandOption", "row", "option"),
+    ("fret-ui-studio", "AssetTile", "col", "option"),
+    ("fret-ui-app", "Combobox", "button", "retry"),
     ("fret-ui-app", "DataTable", "button", "column"),
     ("fret-ui-app", "FileDropzone", "button", "target"),
     ("fret-ui-app", "SearchInput", "button", "clear"),
-    ("fret-ui-app", "TableRow", "row", "row"),
+    ("fret-ui-app", "DataTableRowView", "row", "row"),
     ("fret-ui-studio", "AssetPickerRow", "row", "item"),
-    ("fret-ui-studio", "AssetTile", "col", "option"),
-    ("fret-ui-studio", "CommandOption", "row", "option"),
     ("fret-ui-studio", "OutlinerPoolActionButton", "button", "accessory"),
     ("fret-ui-studio", "PickerButton", "button", "action"),
     ("fret-ui-studio", "ProfilerFlameGraph", "button", "span"),
@@ -1228,8 +1229,11 @@ def fret_component_issues(
                     ):
                         wrapped_root = depth == 0 and controller in FRET_ACTIVATION_CONTROLLERS
                         projected_part = (
-                            (bool(controller) and bool(part) and part != "root")
+                            (bool(controller) and bool(part) and part != "root"
+                             and (part != "option" or controller in {"CommandPalette", "Combobox", "Listbox", "Select"}))
                             or part in FRET_COMPOUND_HEADLESS_PARTS
+                            or (part == "option" and token == "row" and name == "CommandItem"
+                                and depth == 0 and "item_key" in props)
                         )
                         if not wrapped_root and not projected_part:
                             anchor = fret_shell_anchor(tokens, props, handle, part)

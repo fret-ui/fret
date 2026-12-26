@@ -132,9 +132,9 @@ import { Icons } from "@fret_ui/icons"
 extern password: Secret<String> = "registry.password"
 extern readonly choice_window: VirtualAdapter<ChoiceItem> = "registry.choices"
 extern readonly table_window: VirtualAdapter<DataTableRow> = "registry.rows"
-extern readonly command_window: VirtualAdapter<CommandItem> = "registry.commands"
+extern readonly command_window: VirtualAdapter<CommandOptionData> = "registry.commands"
 extern command_query: String = "registry.command_query"
-extern readonly command_matches: List<CommandItem> = "registry.command_matches"
+extern readonly command_matches: List<CommandOptionData> = "registry.command_matches"
 
 const choices: List<ChoiceItem> = [{ id: 1, label: "First" }, { id: 2, label: "Second", disabled: true }, { id: 3, label: "Third" }]
 const columns: List<DataTableColumn> = [{ id: 1, label: "File" }, { id: 2, label: "Format" }]
@@ -175,6 +175,15 @@ export component RegistryApp(contrast: Bool = false) {
                     Badge(label: "Ready", tone: .Success)
                     MetricTile(label: "Monthly payment", value: "USD 2038", detail: "30-year fixed")
                     ComparisonRow(label: "Austin", primary: "$425,000", secondary: "USD 2038")
+                }
+                CardRoot(size: .Sm) {
+                    CardHeader(bordered: true) {
+                        fill action { CardAction() { Badge(label: "Live") } }
+                        CardTitle(title: "Card root")
+                        CardDescription(description: "Compound card primitives")
+                    }
+                    CardContent() { text("Body", selectable: false) }
+                    CardFooter(bordered: true) { Button(label: "Done", size: .Sm) }
                 }
                 Card(title: "Feedback") {
                     Alert(title: "Saved", description: "Changes are available", tone: .Info)
@@ -539,6 +548,34 @@ export component RegistryApp(contrast: Bool = false) {
                 CommandPalette(query <=> text_value, open <=> open, virtualized: true, adapter: command_window)
                 CommandGroup(heading: "Actions") { CommandOption(item: { id: 1, label: "Open settings" }) }
                 CommandSeparator()
+                CommandRoot(query <=> text_value) {
+                    CommandInput(query <=> text_value)
+                    CommandList() {
+                        CommandLoading()
+                        CommandError(message: "Failed")
+                        CommandEmpty()
+                        CommandGroup(heading: "Quick") {
+                            CommandItem(value: 1, label: "Open", keywords: "browse") {
+                                CommandShortcut(strokes: ["Primary+K", "Primary+O"])
+                            }
+                        }
+                        CommandSeparator()
+                        CommandGroup(heading: "More") {
+                            CommandItem(value: 2, label: "Help", always_visible: true) {
+                                CommandShortcut(chord: "Primary+?")
+                            }
+                        }
+                    }
+                    CommandFooter()
+                }
+                CommandDialog(open <=> open, query <=> text_value) {
+                    fill trigger { CommandTrigger(label: "Commands") }
+                    CommandInput(query <=> text_value)
+                    CommandList() {
+                        CommandItem(value: 1, label: "Deploy")
+                        CommandEmpty()
+                    }
+                }
                 CommandPalette(query <=> command_query, matches: command_matches) {
                     fill results(matches: matches) {
                         for item in matches key item.id {
@@ -580,6 +617,27 @@ export component RegistryApp(contrast: Bool = false) {
                 }
                 DataTable(columns: columns, rows: rows, selected: selected)
                 DataTable(columns: columns, adapter: table_window) { fill cell(row: row) { text(f"{row.id}", selectable: true) } }
+                TableRoot(label: "Compound table") {
+                    TableHeader() {
+                        TableRow() {
+                            TableHead(label: "File", sortable: true, resizable: true, column_key: "file")
+                            TableHead(label: "Size", numeric: true, column_key: "size")
+                        }
+                    }
+                    TableBody() {
+                        TableRow(selected: true) {
+                            TableCell(label: "Preview.png")
+                            TableCell(label: "42 KB", numeric: true)
+                        }
+                    }
+                    TableViewport(viewport_height: 80) {
+                        TableRow() { TableCell(label: "Virtual") }
+                    }
+                    TableFooter() {
+                        TableRow() { TableCell(label: "Total") }
+                    }
+                    TableCaption(caption: "Exports")
+                }
                 DataGrid(selection <=> selected) { fill tile { frame(w: 92dp, h: 54dp, skin: GridTileSkin, item_key: 1) as part tile { text("Preview", selectable: false) } } }
                 Pagination(page <=> page, page_count: 9)
                 PaginationRoot(label: "Pages") {

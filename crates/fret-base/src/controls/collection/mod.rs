@@ -66,6 +66,8 @@ const GROUP_SEPARATOR: PartId = PartId("group_separator");
 const FAILURE: PartId = PartId("failure");
 const LOADING: PartId = PartId("loading");
 const OPTION_LABEL: PartId = PartId("option_label");
+const OPTION_KEYWORDS: PartId = PartId("option_keywords");
+const OPTION_ALWAYS_VISIBLE: PartId = PartId("option_always_visible");
 const VALUE_LABEL: PartId = PartId("value_label");
 const ANCHOR: PartId = PartId("anchor");
 const CLEAR: PartId = PartId("clear");
@@ -121,6 +123,10 @@ const GROUP_LABEL_PART: ControlPartSpec = ControlPartSpec::new(GROUP_LABEL.0, Co
 const GROUP_SEPARATOR_PART: ControlPartSpec =
     ControlPartSpec::new(GROUP_SEPARATOR.0, Count::ZeroOrMore);
 const LABEL_PART: ControlPartSpec = ControlPartSpec::new(OPTION_LABEL.0, Count::ZeroOrMore);
+const OPTION_KEYWORDS_PART: ControlPartSpec =
+    ControlPartSpec::new(OPTION_KEYWORDS.0, Count::ZeroOrMore);
+const OPTION_ALWAYS_VISIBLE_PART: ControlPartSpec =
+    ControlPartSpec::new(OPTION_ALWAYS_VISIBLE.0, Count::ZeroOrMore);
 const POPUP_PART: ControlPartSpec = ControlPartSpec::new(CONTENT.0, Count::One);
 const EDITOR_PART: ControlPartSpec = ControlPartSpec::new(INPUT.0, Count::One);
 const OPTION_PROJECTION: crate::ProjectionSpec =
@@ -226,7 +232,7 @@ const EDITOR_PROPERTIES: [PropSpec; 9] = [
     ERROR_PROP,
     LOCAL_FILTER_PROP,
 ];
-const PALETTE_PARTS: [ControlPartSpec; 14] = [
+const PALETTE_PARTS: [ControlPartSpec; 17] = [
     ControlPartSpec::new(LOADING.0, Count::ZeroOrOne),
     ControlPartSpec::new(FAILURE.0, Count::ZeroOrOne),
     TRIGGER_PART,
@@ -235,7 +241,10 @@ const PALETTE_PARTS: [ControlPartSpec; 14] = [
     OPTION_PART,
     GROUP_PART,
     GROUP_LABEL_PART,
+    GROUP_SEPARATOR_PART,
     LABEL_PART,
+    OPTION_KEYWORDS_PART,
+    OPTION_ALWAYS_VISIBLE_PART,
     ControlPartSpec::new(RESULTS.0, Count::ZeroOrOne),
     ControlPartSpec::new(SHORTCUT.0, Count::ZeroOrMore),
     ControlPartSpec::new(DISABLED_REASON.0, Count::ZeroOrMore),
@@ -268,6 +277,10 @@ const VALUE_LABEL_PROJECTION: crate::ProjectionSpec = project(
 );
 const INLINE_TRIGGER_PROJECTION: crate::ProjectionSpec =
     project(Some(TRIGGER), Role::Button, OPEN, STATUS);
+const PALETTE_TRIGGER_WRAPPER: [crate::ProjectionSpec; 1] =
+    [project(Some(TRIGGER), Role::Box, OPEN, STATUS)];
+const PALETTE_CLOSE_WRAPPER: [crate::ProjectionSpec; 1] =
+    [project(Some(CLOSE), Role::Box, P::empty(), STATUS)];
 const EDITOR_PROJECTIONS: [crate::ProjectionSpec; 7] = [
     project(None, Role::Box, OPEN, STATUS),
     project(Some(TRIGGER), Role::ComboBox, OPEN, STATUS),
@@ -616,10 +629,13 @@ pub struct Collection {
     results: Vec<CommandMatch>,
     command_indices: FxHashMap<ActionId, usize>,
     command_aliases: FxHashMap<ActionId, Vec<SmolStr>>,
+    root_item_metadata: FxHashMap<RowKey, remote::ItemMetadata>,
+    part_item_metadata: FxHashMap<RowKey, remote::ItemMetadata>,
     item_metadata: FxHashMap<RowKey, remote::ItemMetadata>,
     matcher: crate::fuzzy::CommandMatcherSlot,
     wrap_navigation: bool,
     has_parent_page: bool,
+    wrapped_trigger: Option<OccupantId>,
     result_offset: usize,
     result_slots: FxHashMap<NodeId, ActionId>,
 }
@@ -714,10 +730,13 @@ impl Collection {
             results: Vec::new(),
             command_indices: FxHashMap::default(),
             command_aliases: FxHashMap::default(),
+            root_item_metadata: FxHashMap::default(),
+            part_item_metadata: FxHashMap::default(),
             item_metadata: FxHashMap::default(),
             matcher: crate::fuzzy::CommandMatcherSlot::default(),
             wrap_navigation: false,
             has_parent_page: false,
+            wrapped_trigger: None,
             result_offset: 0,
             result_slots: FxHashMap::default(),
         }
@@ -817,6 +836,56 @@ impl Collection {
                 self.content
                     .is_none_or(|content| !within(tree, input, content))
             })
+    }
+
+    pub(in crate::runtime) fn is_display_contents(tree: &UiTree, node: NodeId) -> bool {
+        crate::runtime::layers::Layers::is_display_contents(tree, node)
+    }
+
+    pub(in crate::runtime) fn is_palette(&self) -> bool {
+        self.palette()
+    }
+
+    pub(in crate::runtime) fn is_open_presented(&self) -> bool {
+        self.open.presented
+    }
+
+    pub(in crate::runtime) fn content_node(&self) -> Option<NodeId> {
+        self.content
+    }
+
+    pub(in crate::runtime) fn wrapped_trigger(&self) -> Option<OccupantId> {
+        self.wrapped_trigger
+    }
+
+    pub(in crate::runtime) fn take_wrapped_trigger(&mut self) -> Option<OccupantId> {
+        self.wrapped_trigger.take()
+    }
+
+    pub(in crate::runtime) fn find_wrapped_trigger(&self, tree: &UiTree) -> Option<OccupantId> {
+        if !self.palette() || self.content.is_none() {
+            return None;
+        }
+        let wrapper = self.parts.trigger?;
+        if !Self::is_display_contents(tree, wrapper) {
+            return None;
+        }
+        crate::runtime::layers::Layers::first_focusable_descendant(tree, wrapper, true)
+    }
+
+    pub(super) fn resolved_trigger(&self, tree: &UiTree) -> Option<NodeId> {
+        let wrapper = self.parts.trigger?;
+        if Self::is_display_contents(tree, wrapper) {
+            self.wrapped_trigger
+                .filter(|target| target.is_live_in(tree))
+                .map(|target| target.node)
+                .or_else(|| {
+                    crate::runtime::layers::Layers::first_focusable_descendant(tree, wrapper, false)
+                        .map(|target| target.node)
+                })
+        } else {
+            Some(wrapper)
+        }
     }
 }
 

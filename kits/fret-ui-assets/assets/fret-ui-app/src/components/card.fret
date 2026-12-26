@@ -3,6 +3,10 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin } from "./button.fret"
 
+export enum CardSize { Default, Sm }
+
+context card_size: CardSize = .Default
+
 export skin PanelSkin {
     pad: 20dp
     gap: $AppTokens.space.md
@@ -17,6 +21,152 @@ export skin PanelSkin {
             { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
             { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
         ]
+    }
+}
+
+skin CardRootSkin(size: CardSize = .Default) {
+    pad_x: 0dp
+    pad_y: size == .Sm ? 16dp : 24dp
+    gap: size == .Sm ? 16dp : 24dp
+    bg: $AppTokens.surface.raised
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    border: { width: 1px, color: $AppTokens.border.subtle }
+    radius: $AppTokens.radius.xl
+    corner_smoothing: $AppTokens.radius.smoothing
+    when !.high_contrast {
+        box_shadow: [
+            { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+            { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
+        ]
+    }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+skin CardHeaderSkin(size: CardSize = .Default, bordered: Bool = false) {
+    pad_x: size == .Sm ? 16dp : 24dp
+    gap: $AppTokens.space.sm
+    when bordered {
+        pad_bottom: size == .Sm ? 16dp : 24dp
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle }
+        when .high_contrast { border_bottom: { width: 1px, color: $AppTokens.border.strong } }
+    }
+}
+
+skin CardFooterSkin(size: CardSize = .Default, bordered: Bool = false) {
+    pad_x: size == .Sm ? 16dp : 24dp
+    gap: $AppTokens.space.sm
+    when bordered {
+        pad_top: size == .Sm ? 16dp : 24dp
+        border_top: { width: 1px, color: $AppTokens.border.subtle }
+        when .high_contrast { border_top: { width: 1px, color: $AppTokens.border.strong } }
+    }
+}
+
+export component CardRoot(
+    size: CardSize = .Default,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    col(w: 100%, skin: CardRootSkin(size: size), ...root)
+        as export part card_root: Skin<Paint, Typography> {
+        provide card_size: size
+        slot
+    }
+}
+
+export component CardHeader(
+    bordered: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume card_size as size
+    row(w: 100%, align_y: .start, skin: CardHeaderSkin(size: size, bordered: bordered), ...root)
+        as export part card_header: Skin<Layout, Paint, Typography> {
+        col(w: 1fr, gap: $AppTokens.space.xs) {
+            slot
+        }
+        slot action
+    }
+}
+
+export component CardTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+    row(
+        w: 100%,
+        align_y: .center,
+        gap: $AppTokens.space.xs,
+        font_size: $AppTokens.font.size_lg,
+        font_weight: 600,
+        line_height: 1.2x,
+        text_align: .start,
+        ...root,
+    ) as export part card_title: Skin<Paint, Typography> {
+        slot {
+            if title != "" {
+                text(title, w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere, selectable: false)
+            }
+        }
+    }
+}
+
+export component CardDescription(
+    description: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    row(
+        w: 100%,
+        color: $AppTokens.text.secondary,
+        font_size: $AppTokens.font.size_sm,
+        line_height: 1.4x,
+        text_align: .start,
+        ...root,
+    ) as export part card_description: Skin<Paint, Typography> {
+        slot {
+            if description != "" {
+                text(
+                    description,
+                    w: clamp(0dp, .fit, 100%),
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                )
+            }
+        }
+    }
+}
+
+export component CardAction(...root: Props<Layout, Paint, Typography, A11y>) {
+    row(w: .fit, align_y: .start, gap: $AppTokens.space.xs, ...root)
+        as export part card_action: Skin<Layout, Paint> {
+        slot
+    }
+}
+
+export component CardContent(...root: Props<Layout, Paint, Typography, A11y>) {
+    consume card_size as size
+    let pad_h = size == .Sm ? 16dp : 24dp
+    col(
+        w: 100%,
+        pad_x: pad_h,
+        gap: size == .Sm ? $AppTokens.space.sm : $AppTokens.space.md,
+        ...root,
+    ) as export part card_content: Skin<Layout, Paint, Typography> {
+        slot
+    }
+}
+
+export component CardFooter(
+    bordered: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    consume card_size as size
+    flow(
+        dir: .row,
+        wrap: true,
+        w: 100%,
+        align_y: .center,
+        distribute: .end,
+        skin: CardFooterSkin(size: size, bordered: bordered),
+        ...root,
+    ) as export part card_footer: Skin<Layout, Paint> {
+        slot
     }
 }
 

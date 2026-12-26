@@ -70,7 +70,7 @@ fn rich_picker_source() -> &'static str {
 import {
     AppTokens,
     ChoiceGroupItem,
-    CommandItem,
+    CommandOptionData,
     CommandPalette,
     Select,
     light,
@@ -78,7 +78,7 @@ import {
 import { Icon, Icons } from "@fret_ui/icons"
 
 extern readonly rich_options: VirtualAdapter<ChoiceGroupItem>? = "plan79.select"
-extern readonly commands: VirtualAdapter<CommandItem>? = "plan79.commands"
+extern readonly commands: VirtualAdapter<CommandOptionData>? = "plan79.commands"
 
 export component Scene() {
     state selected: RowKey? = 2u64

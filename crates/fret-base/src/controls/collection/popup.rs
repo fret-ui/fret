@@ -103,6 +103,14 @@ impl Collection {
         })
     }
 
+    pub(super) fn palette_fallback_anchor(&self, tree: &UiTree, seat: SeatId) -> Option<NodeId> {
+        let content = self.content?;
+        tree.focused_for_seat(seat).is_none().then(|| {
+            self.resolved_trigger(tree)
+                .filter(|&node| !within(tree, node, content) && tree.is_available(node))
+        })?
+    }
+
     pub(super) fn popup(&self) -> bool {
         self.kind != ControlKind::Listbox
     }
@@ -185,6 +193,7 @@ impl BaseRuntime {
         let Behavior::Collection(collection) = &mut control.behavior else {
             return;
         };
+        let wrapped_trigger = collection.wrapped_trigger.take();
         collection.clear_select_press(tree);
         let rows: SmallVec<[NodeId; 32]> = collection.rows.iter().map(|row| row.node).collect();
         let external = collection.external;
@@ -202,6 +211,9 @@ impl BaseRuntime {
                     projector.clear(tree, node);
                 }
             }
+        }
+        if let Some(target) = wrapped_trigger {
+            self.clear_wrapped_popup(tree, target);
         }
     }
 }
@@ -249,8 +261,9 @@ impl BaseRuntime {
         let context = self
             .collection(id)
             .filter(|collection| collection.palette())
-            .and_then(|_| {
-                tree.capture_command_context(surface, seat, None)
+            .and_then(|collection| {
+                let fallback = collection.palette_fallback_anchor(tree, seat);
+                tree.capture_command_context(surface, seat, fallback)
                     .map(Arc::new)
             });
         if !self.present_collection(
@@ -354,7 +367,8 @@ impl BaseRuntime {
         let embedded_context = embedded
             .then(|| {
                 context.clone().or_else(|| {
-                    tree.capture_command_context(surface, seat, None)
+                    let fallback = collection.palette_fallback_anchor(tree, seat);
+                    tree.capture_command_context(surface, seat, fallback)
                         .map(Arc::new)
                 })
             })
@@ -363,7 +377,9 @@ impl BaseRuntime {
             let Some(input) = input.filter(|&node| within(tree, node, content)) else {
                 return false;
             };
+            let fallback_anchor = collection.palette_fallback_anchor(tree, seat);
             overlay::layer(content, LayerKind::Modal).with(|layer| {
+                layer.anchor = fallback_anchor;
                 layer.placement_target =
                     Some(PlacementTarget::ViewportTop(collection.placement_inset));
                 layer.initial_focus = Some(input);
@@ -806,7 +822,8 @@ impl BaseRuntime {
         let origin = tree.surface_origin(surface.node);
         let command_context = (open && collection.palette())
             .then(|| {
-                tree.capture_command_context(surface.node, seat, None)
+                let fallback = collection.palette_fallback_anchor(tree, seat);
+                tree.capture_command_context(surface.node, seat, fallback)
                     .map(Arc::new)
             })
             .flatten();

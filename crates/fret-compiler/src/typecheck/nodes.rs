@@ -1265,7 +1265,21 @@ impl Checker<'_> {
         } else {
             self.part_shapes(owner, body, parts, false)
         };
-        let item_key_domain = values.into_iter().flatten().fold(parts.key, |keys, input| {
+        // A compound command palette can receive all its options via a slot.
+        // With no local key evidence, use the v1 RowKey representation for its
+        // select relay. Keep rejecting ambiguous or mixed concrete key domains.
+        let part_key = if controller == CommandPalette
+            && matches!(parts.key, KeyDomain::Unspecified)
+            && parts.count == Cardinality::ZERO
+            && ast::Component::cast(self.checked.owners[usize::from(owner)].node.clone())
+                .is_some_and(|component| component.wraps().is_some())
+            && body.descendants().any(|child| child.kind() == K::Slot)
+        {
+            KeyDomain::Exact(TY_U64_ID)
+        } else {
+            parts.key
+        };
+        let item_key_domain = values.into_iter().flatten().fold(part_key, |keys, input| {
             keys.merge(match input {
                 Some(input) if input.ty == TY_NULL_LITERAL => KeyDomain::Unspecified,
                 Some(input) => {

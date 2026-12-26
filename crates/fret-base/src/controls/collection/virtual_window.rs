@@ -183,7 +183,7 @@ impl Collection {
         (!tree.semantic_flags(node).contains(F::HIDDEN)).then_some(node)
     }
 
-    pub(super) fn sync_row_visibility(&self, tree: &mut UiTree, root: NodeId) {
+    pub(super) fn sync_row_visibility(&mut self, tree: &mut UiTree, root: NodeId) {
         for &row in &self.rows {
             if !self.live_row(tree, row) {
                 continue;
@@ -199,10 +199,11 @@ impl Collection {
                 tree.set_control_hidden(row.node, !visible);
             }
         }
-        if !self.parts.groups.is_empty() {
-            let visible = self.visible_groups(tree, root);
+        if !self.parts.groups.is_empty() || !self.parts.separators.is_empty() {
+            self.index_visible_paths(tree, root);
+            let visible = &self.parts.visible_paths;
             for &group in self.parts.groups.keys() {
-                tree.set_control_hidden(group, !visible.contains(&group));
+                tree.set_control_hidden(group, visible.get(&group) != Some(&true));
             }
         }
     }

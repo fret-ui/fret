@@ -550,7 +550,7 @@ impl MountedTable {
             return false;
         }
         if request.action == SemanticsActions::ACTIVATE {
-            if let Some(column) = self.header_targets.get(&request.target).cloned() {
+            if let Some(column) = self.sort_targets.get(&request.target).cloned() {
                 return self.sort_header(&column, false);
             }
             if let Some(key) = slot_target(&self.cell_targets, tree, request.target).cloned() {

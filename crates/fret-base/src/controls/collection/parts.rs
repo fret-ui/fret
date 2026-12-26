@@ -25,6 +25,11 @@ pub(super) struct CollectionParts {
     pub(super) chips: FxHashMap<RowKey, NodeId>,
     pub(super) chip_cursor: Option<(SeatId, RowKey)>,
     pub(super) groups: FxHashMap<NodeId, GroupParts>,
+    pub(super) separators: FxHashSet<NodeId>,
+    pub(super) separator_parents: FxHashSet<NodeId>,
+    pub(super) visible_paths: FxHashMap<NodeId, bool>,
+    pub(super) loading: Option<NodeId>,
+    pub(super) failure: Option<NodeId>,
 }
 
 impl CollectionParts {
@@ -34,6 +39,8 @@ impl CollectionParts {
         parts: impl Iterator<Item = (NodeId, PartId)> + Clone,
     ) {
         self.groups.clear();
+        self.separators.clear();
+        self.separator_parents.clear();
         self.groups.extend(
             parts.clone().filter_map(|(node, part)| {
                 (part == GROUP).then_some((node, GroupParts::default()))
@@ -41,18 +48,26 @@ impl CollectionParts {
         );
         for (node, part) in parts.filter(|(_, part)| matches!(*part, GROUP_LABEL | GROUP_SEPARATOR))
         {
-            let Some(group) = successors(tree.parent(node), |&node| tree.parent(node))
-                .find(|ancestor| self.groups.contains_key(ancestor))
-            else {
-                continue;
-            };
-            let parts = self.groups.get_mut(&group).expect("indexed group");
-            let slot = if part == GROUP_LABEL {
-                &mut parts.label
-            } else {
-                &mut parts.separator
-            };
-            slot.get_or_insert(node);
+            if part == GROUP_LABEL {
+                if let Some(group) = successors(tree.parent(node), |&node| tree.parent(node))
+                    .find(|ancestor| self.groups.contains_key(ancestor))
+                {
+                    self.groups
+                        .get_mut(&group)
+                        .expect("indexed group")
+                        .label
+                        .get_or_insert(node);
+                }
+            } else if let Some(parent) = tree.parent(node) {
+                if let Some(group) = self.groups.get_mut(&parent)
+                    && tree.children(parent).first() == Some(&node)
+                {
+                    group.separator = Some(node);
+                } else {
+                    self.separators.insert(node);
+                    self.separator_parents.insert(parent);
+                }
+            }
         }
     }
 }
@@ -147,6 +162,8 @@ impl BaseRuntime {
                 CONTENT => &mut parts.content,
                 RESULTS => &mut parts.results,
                 EMPTY => &mut parts.empty,
+                LOADING => &mut parts.loading,
+                FAILURE => &mut parts.failure,
                 VALUE_LABEL => &mut parts.value_label,
                 CLOSE => &mut parts.close,
                 CREATE_OPTION => &mut parts.create_option,
@@ -158,6 +175,9 @@ impl BaseRuntime {
         parts.chips = std::mem::take(&mut collection.parts.chips);
         parts.chips.clear();
         parts.groups = std::mem::take(&mut collection.parts.groups);
+        parts.separators = std::mem::take(&mut collection.parts.separators);
+        parts.separator_parents = std::mem::take(&mut collection.parts.separator_parents);
+        parts.visible_paths = std::mem::take(&mut collection.parts.visible_paths);
         parts.index_groups(tree, control.parts.iter().map(|p| (p.node, p.owner.part)));
         if parts.create_option != collection.parts.create_option
             || parts.input != collection.parts.input
@@ -244,16 +264,6 @@ impl BaseRuntime {
                     .request_route(tree, store, content, &EventKind::Dismiss)
                     .is_some()
             });
-            collection.palette_close = collection
-                .parts
-                .content
-                .zip(collection.parts.close)
-                .is_some_and(|(content, close)| {
-                    mount
-                        .request_route(tree, store, close, &EventKind::Click)
-                        .is_some()
-                        && interactive_modal_close(tree, close, content)
-                });
         }
         if collection.editable() {
             let declarative = collection.remote.versioned && !collection.external
@@ -435,10 +445,11 @@ impl BaseRuntime {
                 tree.set_control_pointer_focus(row.node, None);
             }
         }
+        let mut part_metadata = FxHashMap::<RowKey, remote::ItemMetadata>::default();
         for part in control.parts.iter().filter(|binding| {
             matches!(
                 binding.owner.part,
-                OPTION_LABEL | SHORTCUT | DISABLED_REASON
+                OPTION_LABEL | SHORTCUT | DISABLED_REASON | OPTION_KEYWORDS | OPTION_ALWAYS_VISIBLE
             )
         }) {
             let Some(index) = successors(tree.parent(part.node), |&node| tree.parent(node))
@@ -468,9 +479,32 @@ impl BaseRuntime {
                 }
                 SHORTCUT => row.shortcut = Some(part.node),
                 DISABLED_REASON => row.reason = Some(part.node),
+                OPTION_KEYWORDS | OPTION_ALWAYS_VISIBLE => {
+                    let key = items.get(index).map(|item| &item.key).or_else(|| {
+                        collection
+                            .external
+                            .then(|| collection.items.get(row.index).map(|item| &item.key))
+                            .flatten()
+                    });
+                    let Some(key) = key else {
+                        continue;
+                    };
+                    if part.owner.part == OPTION_KEYWORDS {
+                        if let Some(text) = tree.text_content(part.node) {
+                            let entry = part_metadata.entry(key.clone()).or_default();
+                            remote::push_keywords_from_text(text.as_str(), &mut entry.keywords);
+                        }
+                    } else {
+                        let entry = part_metadata.entry(key.clone()).or_default();
+                        entry.always_visible = true;
+                    }
+                }
                 _ => {}
             }
         }
+        part_metadata.retain(|_, meta| !meta.keywords.is_empty() || meta.always_visible);
+        let part_metadata_changed =
+            collection.palette() && collection.configure_part_item_metadata(part_metadata);
         collection
             .result_slots
             .retain(|node, _| row_index.contains_key(node));
@@ -492,6 +526,8 @@ impl BaseRuntime {
                     (collection.items != items).then_some((collection.remote.revision, items));
             } else if collection.items != items {
                 previous = Some(collection.replace_items(items));
+            } else if part_metadata_changed {
+                collection.filter_options();
             }
         }
         collection.index_rows();
@@ -521,6 +557,12 @@ impl BaseRuntime {
         if let Some(previous) = previous {
             collection.items_replaced(tree, &previous);
         }
+        if !was_authored_palette && collection.authored_palette {
+            collection.results.clear();
+            collection.command_indices.clear();
+            collection.result_slots.clear();
+            collection.result_offset = 0;
+        }
         if was_authored_palette && collection.registered_palette() {
             collection.items.clear();
             collection.indices.clear();
@@ -540,6 +582,113 @@ impl BaseRuntime {
                 collection.refresh_commands(tree);
             }
         }
+        self.refresh_palette_close(tree, store, id);
+    }
+
+    pub(in crate::runtime) fn refresh_palette_close(
+        &mut self,
+        tree: &UiTree,
+        store: &DataStore,
+        id: ControlId,
+    ) {
+        let Some(collection) = self.collection(id).filter(|c| c.palette()) else {
+            return;
+        };
+        let deliverable = |node, event: &EventKind| {
+            crate::runtime::layers::live_exit_event(tree, store, node, event)
+        };
+        let available = collection
+            .parts
+            .content
+            .zip(collection.parts.close)
+            .is_some_and(|(content, close)| {
+                if Collection::is_display_contents(tree, close) {
+                    self.wrapped_modal_exit(tree, close, content, deliverable)
+                } else {
+                    interactive_modal_close(tree, close, content)
+                        && deliverable(close, &EventKind::Click)
+                }
+            });
+        if let Some(collection) = self.collection_mut(id) {
+            collection.palette_close = available;
+        }
+    }
+
+    pub(in crate::runtime) fn sync_collection_wrapped_trigger(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+    ) {
+        let Some(collection) = self.collection_mut(id) else {
+            return;
+        };
+        if !collection.palette() {
+            return;
+        }
+        let next = collection.find_wrapped_trigger(tree);
+        let previous = std::mem::replace(&mut collection.wrapped_trigger, next);
+        if let Some(old) = previous.filter(|&old| Some(old) != next) {
+            self.reproject_wrapped_popup(tree, old, Some(id));
+        }
+        if let Some(target) = next
+            && (previous != Some(target) || !self.wrapped_popup_matches_current(tree, target.node))
+        {
+            self.reproject_wrapped_popup(tree, target, Some(id));
+        }
+    }
+
+    pub(in crate::runtime) fn sync_collection_wrapped_close_buttons(
+        &self,
+        tree: &mut UiTree,
+        id: ControlId,
+    ) {
+        use crate::runtime::layers::visit_subtree_mut;
+        let Some(control) = self.controls.get(id) else {
+            return;
+        };
+        let Behavior::Collection(collection) = &control.behavior else {
+            return;
+        };
+        if !collection.palette() {
+            return;
+        }
+        let Some(close) = collection
+            .parts
+            .close
+            .filter(|&node| Collection::is_display_contents(tree, node))
+        else {
+            return;
+        };
+        let Some(projector) = &self.projector else {
+            return;
+        };
+        visit_subtree_mut(tree, close, |tree, node| {
+            if tree.layers().is_layer_root(node) {
+                return false;
+            }
+            if let Some(btn_id) = self.wrapped_close_button_control(node)
+                && btn_id != id
+            {
+                let needs_update = self
+                    .wrapped_button_expected_activate(tree, node)
+                    .is_none_or(|expected| {
+                        tree.control_semantics(node).is_none_or(|sem| {
+                            sem.actions
+                                .contains(fret_core::semantics::SemanticsActions::ACTIVATE)
+                                != expected
+                        })
+                    });
+                if needs_update {
+                    let btn = &self.controls[btn_id];
+                    btn.behavior.project(projector, tree, btn);
+                    self.project_decorator_anchor(tree, btn.root);
+                    for part in &btn.parts {
+                        self.project_decorator_anchor(tree, part.node);
+                    }
+                }
+            }
+            true
+        });
     }
 
     pub(in crate::runtime) fn sync_collection(&mut self, tree: &mut UiTree, id: ControlId) {
@@ -861,6 +1010,8 @@ impl BaseRuntime {
                 }
             }
         }
+        self.sync_collection_wrapped_trigger(tree, id);
+        self.sync_collection_wrapped_close_buttons(tree, id);
     }
 }
 

@@ -906,6 +906,21 @@ impl BaseRuntime {
         };
         let input = collection.parts.input;
         let trigger = collection.parts.trigger;
+        if collection.authored_palette && collection.palette() {
+            let target = collection.bound_node(tree, index)?;
+            return self.select_palette_item(
+                tree,
+                id,
+                index,
+                EditOrigin {
+                    target,
+                    surface,
+                    seat,
+                    source,
+                },
+                false,
+            );
+        }
         if !collection.can_choose_option(tree, surface, seat, index) || collection.composing(tree) {
             return None;
         }
@@ -913,34 +928,6 @@ impl BaseRuntime {
             let frame = self.frame;
             if collection.execution_frame == Some(frame) || collection.palette_close_pending(tree) {
                 return None;
-            }
-            if collection.authored_palette {
-                let target = collection.bound_node(tree, index)?;
-                let selection = if matches!(source, ChangeSource::Keyboard | ChangeSource::Gamepad)
-                {
-                    let value = collection.items.get(index)?.key.to_value();
-                    self.emit_control_action(
-                        tree,
-                        id,
-                        EditOrigin {
-                            target,
-                            surface,
-                            seat,
-                            source,
-                        },
-                        "select",
-                        Some(value),
-                    )
-                } else {
-                    None
-                };
-                let key = selection.or_else(|| {
-                    tree.trigger_for_seat(target, &fret_core::input::EventKind::Click, source, seat)
-                        .then(|| self.collection_event_key(id, seat))
-                        .flatten()
-                })?;
-                self.collection_mut(id)?.execution_frame = Some(frame);
-                return Some(key);
             }
             let content = collection.content?;
             let action = collection.results.get(index)?.action;

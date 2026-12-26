@@ -778,3 +778,89 @@ fn studio_menu_bar_switches_to_the_hovered_menu() {
                 && payload.as_u64() == Some(5)
     )), "expected the Snap command ID, got {:?}", output.actions);
 }
+
+#[test]
+fn command_palettes_deliver_one_typed_selection_per_activation() {
+    use fret_core::semantics::{SemanticActionRequest, SemanticsActions};
+    for (registry, component, args, body) in [
+        (
+            "app",
+            "CommandPalette",
+            r#"items: [{ id: 42u64, label: "Run" }]"#,
+            "",
+        ),
+        (
+            "studio",
+            "CommandPalette",
+            r#"commands: [{ id: 42u64, label: "Run" }]"#,
+            "",
+        ),
+        (
+            "app",
+            "CommandDialog",
+            "",
+            r#"ui::CommandInput()
+            ui::CommandList() { ui::CommandItem(value: 42u64, label: "Run") }"#,
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import "@fret_ui/{registry}" as ui
+action picked(RowKey) = "picked"
+export component Fixture() {{
+    state shown: Bool = true
+    col(w: 100%, h: 100%) {{
+        ui::{component}(open <=> shown, {args}) {{
+            on select(id) => emit picked(id)
+            {body}
+        }}
+    }}
+}}"#
+        );
+        let mut ui =
+            package_fixtures::mount(&source, "Fixture", (800., 600.), &tags(), DataStore::new());
+        ui.pump(Duration::ZERO).unwrap();
+        let [option] = ui
+            .find_all(&Finder::Role(SemanticsRole::Option))
+            .try_into()
+            .unwrap();
+        let editor = ui.tree.focused().unwrap();
+        for path in 0..3 {
+            ui.pump(Duration::from_millis(16)).unwrap();
+            match path {
+                0 => {
+                    ui.click(&Finder::Id(option), true).unwrap();
+                }
+                1 => {
+                    let _ = ui.tree.set_focus_in(ui.root(), editor);
+                    key(&mut ui, KeyCode::Home);
+                    key(&mut ui, KeyCode::Enter);
+                }
+                _ => assert!(ui.run_semantic_action(SemanticActionRequest {
+                    target: option,
+                    semantics_id: ui.tree.semantics_id(option),
+                    action: SemanticsActions::ACTIVATE,
+                    numeric: None
+                })),
+            }
+            ui.pump(Duration::ZERO).unwrap();
+            let actions = ui.take_output().actions;
+            let keys = actions
+                .iter()
+                .filter_map(|a| match a {
+                    UiAction::Trigger {
+                        action, payload, ..
+                    } if ui.store.action_interner().resolve(*action) == Some("picked") => {
+                        Some(payload.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                keys,
+                [Some(UiValue::U64(42))],
+                "{registry}::{component} path {path}: {actions:?}"
+            );
+        }
+    }
+}

@@ -339,6 +339,11 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
                     export component AuthoredClose() {
                         button() as export part authored_close: Skin<Paint> {}
                     }
+                    export component CommandItem() {
+                        row(item_key: "run") as export part option: Skin<Paint> {
+                            on click => emit select()
+                        }
+                    }
                     export component ArbitraryParts() {
                         button() as export part extra: Skin<Paint> {}
                         row() as export part body: Skin<Paint> {
@@ -349,11 +354,24 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
                     }
                     ''')
                 self.assertEqual([error.split(". ")[0] for error in errors], [
-                    "19: ArbitraryParts uses raw button",
-                    "20: ArbitraryParts uses raw row",
-                    "23: ArbitraryParts uses raw button",
                     "24: ArbitraryParts uses raw button",
+                    "25: ArbitraryParts uses raw row",
+                    "28: ArbitraryParts uses raw button",
+                    "29: ArbitraryParts uses raw button",
                 ])
+
+    def test_option_cannot_disguise_raw_actions(self):
+        errors = self.diagnostics("app", """@fret(1)
+            component ToolbarAction() {
+                row(item_key: "run") as export part option { on click => emit run() }
+            }
+            component CommandItem() {
+                button(item_key: "run") as export part option {}
+            }
+            """)
+        self.assertEqual([error.split(". ")[0] for error in errors], [
+            "3: ToolbarAction uses raw row", "6: CommandItem uses raw button",
+        ])
 
     def test_paths_outside_canonical_app_and_studio_sources_are_ignored(self):
         root = check_boundaries.ROOT

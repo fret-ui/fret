@@ -478,4 +478,53 @@ fn surfaces_and_narrow_bar_handle_multi_hop_wrappers_tokens_size_shorthand_and_r
         "{:#?}",
         output.diagnostics
     );
+
+    for (trigger, content, call, warnings) in [
+        ("slot trigger", "", "", 1),
+        (
+            "",
+            "slot trigger",
+            " { fill trigger { button(label: \"Open\") } }",
+            1,
+        ),
+        ("button(label: \"Open\") as export part trigger", "", "", 0),
+    ] {
+        expect_warnings(
+            &format!(
+                r#"component CommandDialog() wraps headless::CommandPalette {{
+            col {{
+                {trigger}
+                col as export part content {{
+                    {content}
+                    text_input as export part input
+                }}
+            }}
+        }}
+        export component HeaderBar() {{ row {{ CommandDialog(){call} }} }}"#
+            ),
+            "overlay_in_pane_surface",
+            warnings,
+        );
+    }
+    expect_warnings(
+        r#"component CommandDialog() wraps headless::CommandPalette {
+            col {
+                slot trigger
+                col as export part content {
+                    text_input as export part input
+                }
+            }
+        }
+        export component HeaderBar() {
+            row {
+                CommandDialog() {
+                    fill trigger {
+                        button(label: "Open") as part trigger
+                    }
+                }
+            }
+        }"#,
+        "overlay_in_pane_surface",
+        0,
+    );
 }

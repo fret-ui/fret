@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "source")]
 mod compile;
 
-/// Projects a Menu or PluginMenu fallback branch into App and Studio CommandItem rows.
+/// Projects a Menu or PluginMenu fallback branch into App's CommandOptionData and Studio's CommandItem rows.
 /// Pass the same host list used for the menu and the key from its fallback event.
 /// Bind the returned list to the palette and route its select event to the menu dispatcher.
 /// Menu keys must be unique across the tree. Ancestor denials apply to every descendant.
@@ -72,7 +72,7 @@ pub fn menu_fallback_commands(items: &fret_data::UiValue, branch: u64) -> fret_d
                 ("always_visible".into(), UiValue::Bool(false)),
                 ("has_submenu".into(), UiValue::Bool(false)),
             ]);
-            // App's CommandItem has two additional nullable fields.
+            // App's CommandOptionData has two additional nullable fields.
             if fields.contains_key("variant") {
                 command.insert("detail".into(), UiValue::Null);
                 command.insert("disabled_reason".into(), UiValue::Null);

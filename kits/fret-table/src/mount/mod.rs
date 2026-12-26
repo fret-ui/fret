@@ -118,13 +118,16 @@ impl Tables {
         tree.with_virtual_offsets(|tree| {
             for table in self.tables.values_mut() {
                 let reset = delta.sessions_reset.contains(&table.root);
-                table
-                    .header_scratch
-                    .retain_offsets(tree, table.semantic_root, |column| {
+                table.header_scratch.retain_offsets(
+                    tree,
+                    table.semantic_root,
+                    table.root,
+                    |column| {
                         !reset
                             && !delta.removed.contains(&column)
                             && !delta.parts_changed.contains(&column)
-                    });
+                    },
+                );
             }
         });
         let Some(mounted) = mounted else { return };
@@ -151,7 +154,7 @@ impl Tables {
             if refresh {
                 state.table.refresh_bindings();
             }
-            state.publish_collection_semantics(tree, None);
+
             let height = mounted
                 .active_prop(store, id, ROW_HEIGHT_PROP)
                 .and_then(|value| value.length());
@@ -164,28 +167,31 @@ impl Tables {
                 state.table.set_row_height(height);
             }
         }
+        for table in self.tables.values_mut() {
+            let old_root = table.semantic_root;
+            if old_root.is_none()
+                || !delta.dirty_parents.is_empty()
+                || !delta.props_changed.is_empty()
+            {
+                table.publish_collection_semantics(tree, None);
+            }
+            if old_root != table.semantic_root {
+                table.rebind_headers(tree, store, mounted);
+            }
+        }
         for &id in delta.spawned.iter().chain(&delta.props_changed) {
             if !has_role(tree, id, SemanticsRole::ColumnHeader) {
                 continue;
             }
-            let Some(root) = successors(tree.parent(id), |&node| tree.parent(node))
-                .find(|&node| has_role(tree, node, SemanticsRole::Table))
-            else {
-                continue;
-            };
-            let viewport = std::iter::once(&root)
-                .chain(tree.children(root))
-                .find(|node| self.tables.contains_key(node));
-            if let Some(table) = viewport.and_then(|node| self.tables.get_mut(node)) {
-                if let Some(key) = mounted
-                    .active_prop(store, id, "item_key")
-                    .as_ref()
-                    .and_then(fret_base::RowKey::from_value)
-                {
-                    table.header_keys.insert(id, key.focus_key());
-                } else {
-                    table.header_keys.remove(&id);
-                }
+            let root = successors(tree.parent(id), |&node| tree.parent(node)).find(|&node| {
+                has_role(tree, node, SemanticsRole::Table)
+                    || has_role(tree, node, SemanticsRole::Grid)
+            });
+            if let Some(table) = root
+                .and_then(|root| self.find_viewport_under_table(tree, root))
+                .and_then(|node| self.tables.get_mut(&node))
+            {
+                headers::bind_header_key(&mut table.header_keys, store, mounted, id);
             }
         }
     }
@@ -196,6 +202,25 @@ impl Tables {
 
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut MountedTable> {
         self.tables.get_mut(&id)
+    }
+
+    fn find_viewport_under_table(&self, tree: &UiTree, table_root: NodeId) -> Option<NodeId> {
+        // Registration alone does not establish ownership. A nested data_table
+        // can be a semantic table itself, even before the outer body mounts.
+        if self
+            .tables
+            .get(&table_root)
+            .is_some_and(|table| table.semantic_root == Some(table_root))
+        {
+            return Some(table_root);
+        }
+        self.tables
+            .values()
+            .find(|table| {
+                table.semantic_root == Some(table_root)
+                    && has_role(tree, table_root, SemanticsRole::Table)
+            })
+            .map(|table| table.root)
     }
 
     fn remove(
@@ -248,6 +273,7 @@ pub struct MountedTable {
     /// Authored RowKeys encoded as column addresses, the same way as logical focus keys.
     header_keys: HashMap<NodeId, ColumnKey>,
     header_targets: HashMap<NodeId, ColumnKey>,
+    sort_targets: HashMap<NodeId, ColumnKey>,
     resize_targets: HashMap<NodeId, ColumnKey>,
     rows: NodePool<TableRowKey>,
     cells: NodePool<CellKey>,
@@ -302,6 +328,7 @@ impl MountedTable {
             previous_hidden_headers: HashSet::new(),
             header_keys: HashMap::new(),
             header_targets: HashMap::new(),
+            sort_targets: HashMap::new(),
             resize_targets: HashMap::new(),
             rows: NodePool::default(),
             cells: NodePool::default(),
@@ -869,9 +896,9 @@ impl MountedTable {
         let role = |id| tree.authored_semantics(id).map_or(Auto, |sem| sem.role);
         let root = match role(self.root) {
             Auto | Table => Some(self.root),
-            Box => tree
-                .parent(self.root)
-                .filter(|&parent| role(parent) == Table),
+            Box => successors(tree.parent(self.root), |&node| tree.parent(node))
+                .find(|&node| !matches!(role(node), Auto | Box))
+                .filter(|&node| role(node) == Table),
             _ => None,
         };
         if self.semantic_root != root {
@@ -954,7 +981,10 @@ impl MountedTable {
     }
 
     fn clear_collection_semantics(&mut self, tree: &mut UiTree, keep_role: bool) {
-        tree.with_virtual_offsets(|tree| self.header_scratch.retain_offsets(tree, None, |_| false));
+        tree.with_virtual_offsets(|tree| {
+            self.header_scratch
+                .retain_offsets(tree, None, self.root, |_| false)
+        });
         self.header_scratch.restore_sorts(tree).unwrap_or_default();
         self.restore_header_height(tree).unwrap_or_default();
         for node in self
@@ -967,6 +997,7 @@ impl MountedTable {
         for (node, _) in self.header_targets.drain() {
             clear_header_activation(tree, node);
         }
+        self.sort_targets.clear();
         self.resize_targets.clear();
         let defaulted_role = std::mem::take(&mut self.defaulted_role);
         let Some(root) = self.semantic_root.take() else {
@@ -1148,7 +1179,10 @@ fn slot_target<'a, K>(targets: &'a SlotTargets<K>, tree: &UiTree, node: NodeId) 
 
 fn reorder_slots(tree: &mut UiTree, parent: NodeId, order: &[NodeId]) -> Result<(), TreeError> {
     let children = tree.children(parent);
-    if children.len() == order.len() {
+    if children == order {
+        return Ok(());
+    }
+    if children.len() == order.len() && children.iter().all(|child| order.contains(child)) {
         return tree.reorder_children(parent, order);
     }
     if children

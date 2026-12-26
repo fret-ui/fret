@@ -400,6 +400,10 @@ fn app_components_are_live_across_gallery_pages_and_catalog_fixture() {
             ),
             ("@fret_ui/stories/app/compound_wave_d.fret", (980.0, 680.0)),
             (
+                "@fret_ui/stories/app/compound_wave_e1.fret",
+                (1120.0, 820.0),
+            ),
+            (
                 "@fret_ui/stories/app/compound_wave_e2.fret",
                 (1120.0, 820.0),
             ),

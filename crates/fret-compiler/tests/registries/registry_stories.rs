@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 38] = [
+const STORIES: [Story; 39] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -310,6 +310,45 @@ const STORIES: [Story; 38] = [
             "RadioGroupLabel",
         ],
         viewport: [980, 680],
+        fixture: None,
+    },
+    Story {
+        path: "app/compound_wave_e1.fret",
+        id: "app.compound-wave-e1",
+        alias: "AppCompoundWaveE1",
+        title: "Compound Card, Command, and Table primitives wave E1",
+        symbols: &[
+            "CardRoot",
+            "CardHeader",
+            "CardTitle",
+            "CardDescription",
+            "CardAction",
+            "CardContent",
+            "CardFooter",
+            "CommandRoot",
+            "CommandDialog",
+            "CommandTrigger",
+            "CommandInput",
+            "CommandList",
+            "CommandEmpty",
+            "CommandGroup",
+            "CommandItem",
+            "CommandSeparator",
+            "CommandShortcut",
+            "CommandLoading",
+            "CommandError",
+            "CommandFooter",
+            "TableRoot",
+            "TableHeader",
+            "TableBody",
+            "TableViewport",
+            "TableFooter",
+            "TableRow",
+            "TableHead",
+            "TableCell",
+            "TableCaption",
+        ],
+        viewport: [1120, 820],
         fixture: None,
     },
     Story {
@@ -1235,7 +1274,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 45);
+    assert_eq!(sources.len(), 46);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

@@ -12,6 +12,7 @@ mod compound_menus;
 mod compound_overlays;
 mod compound_popovers;
 mod compound_wave_d;
+mod compound_wave_e1;
 mod controller_mount_matrix;
 mod desktop_ergonomics;
 mod disclosure_menu;

@@ -953,7 +953,7 @@ fn plugin_menu_matrix_keeps_the_fifth_command_and_reports_deeper_branches() {
     use fret_core::NavDirection;
     let mut ui = mount_at(
         r#"@fret(1)
-import { Menu, MenuItem, CommandPalette, CommandItem } from "@fret_ui/app"
+import { Menu, MenuItem, CommandPalette, CommandOptionData } from "@fret_ui/app"
 struct FallbackRequest { branch: RowKey; items: List<MenuItem> }
 state plugins: List<MenuItem> = [{id:1u64,label:"Plugins",items:[
     {id:2u64,label:"Export",items:[{id:3u64,label:"Image",items:[
@@ -962,7 +962,7 @@ state plugins: List<MenuItem> = [{id:1u64,label:"Plugins",items:[
                 {id:10u64,label:"Blocked",disabled:true,items:[{id:11u64,label:"Offline"}]},
                 {id:8u64,label:"Custom"}]}]}
     ]}]}]}, {id:9u64,label:"Settings"}]
-extern commands: List<CommandItem>
+extern commands: List<CommandOptionData>
 extern palette: Bool
 action fallback(FallbackRequest)
 action run_plugin(RowKey)

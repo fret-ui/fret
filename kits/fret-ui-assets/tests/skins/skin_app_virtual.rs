@@ -523,9 +523,9 @@ fn app_collections_keep_working_without_virtual_adapters() {
 #[test]
 fn authored_virtual_rows_reserve_the_same_height_they_paint() {
     let source = r#"@fret(1)
-import { CommandItem, CommandPalette, DataTable, DataTableRow } from "@fret_ui/app"
+import { CommandOptionData, CommandPalette, DataTable, DataTableRow } from "@fret_ui/app"
 
-extern readonly commands: VirtualAdapter<CommandItem>?
+extern readonly commands: VirtualAdapter<CommandOptionData>?
 extern readonly rows: VirtualAdapter<DataTableRow>?
 extern readonly row_height: Int
 

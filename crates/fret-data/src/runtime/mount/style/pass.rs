@@ -402,6 +402,13 @@ impl MountedBundle {
                     &mut tree.node_mut(id).map_err(tree_error)?,
                     &mut self.tables.computed_styles,
                 )?;
+                // Plain layout ancestors can gate a controller's exported descendants.
+                if node
+                    .authored_display
+                    .is_some_and(|old| old != authored_display)
+                {
+                    self.changed_properties.insert(id);
+                }
                 node.authored_display = Some(authored_display);
             }
             if node.transform || transform.is_some() {
@@ -1134,6 +1141,12 @@ impl MountedBundle {
             if drag != DragConfig::default() {
                 self.tables.drag.insert(node, drag);
             }
+        }
+        if self.nodes[index]
+            .authored_display
+            .is_some_and(|old| old != authored_display)
+        {
+            self.changed_properties.insert(node);
         }
         let node = &mut self.nodes[index];
         node.visible = visible;

@@ -438,34 +438,72 @@ impl BaseRuntime {
     ) -> (bool, Option<EditKey>) {
         let mut cursor = tree.parent(origin.target);
         let mut hit = None;
+        let mut collection_hit = None;
         while let Some(node) = cursor {
-            if let Some(owner) = self.part_owner(node)
-                && let Behavior::Layers(layers) = &self.controls[owner.control].behavior
-            {
-                if owner.part == CLOSE
-                    && Layers::is_display_contents(tree, node)
-                    && layers.presented(tree)
-                    && layers
-                        .content
-                        .is_some_and(|content| within(tree, origin.target, content))
-                {
-                    hit = Some(owner.control);
-                    break;
-                }
-                if owner.part == TRIGGER
-                    && !layers.hover_kind()
-                    && layers.wrapped_trigger.is_some_and(|wrapped| {
-                        wrapped.node == origin.target && wrapped.is_live_in(tree)
-                    })
-                {
-                    hit = Some(owner.control);
-                    break;
+            if let Some(owner) = self.part_owner(node) {
+                match &self.controls[owner.control].behavior {
+                    Behavior::Layers(layers) => {
+                        if owner.part == CLOSE
+                            && Layers::is_display_contents(tree, node)
+                            && layers.presented(tree)
+                            && layers
+                                .content
+                                .is_some_and(|content| within(tree, origin.target, content))
+                        {
+                            hit = Some(owner.control);
+                            break;
+                        }
+                        if owner.part == TRIGGER
+                            && !layers.hover_kind()
+                            && layers.wrapped_trigger.is_some_and(|wrapped| {
+                                wrapped.node == origin.target && wrapped.is_live_in(tree)
+                            })
+                        {
+                            hit = Some(owner.control);
+                            break;
+                        }
+                    }
+                    Behavior::Collection(collection) if collection.is_palette() => {
+                        if owner.part == CLOSE
+                            && Layers::is_display_contents(tree, node)
+                            && collection.is_open_presented()
+                            && collection
+                                .content_node()
+                                .is_some_and(|content| within(tree, origin.target, content))
+                        {
+                            collection_hit = Some((owner.control, node));
+                            break;
+                        }
+                        if owner.part == TRIGGER
+                            && collection.wrapped_trigger().is_some_and(|wrapped| {
+                                wrapped.node == origin.target && wrapped.is_live_in(tree)
+                            })
+                        {
+                            collection_hit = Some((owner.control, node));
+                            break;
+                        }
+                    }
+                    _ => {}
                 }
             }
             if tree.layers().is_layer_root(node) {
                 break;
             }
             cursor = tree.parent(node);
+        }
+        if let Some((id, part_node)) = collection_hit {
+            let dispatch = self.activate_collection(
+                tree,
+                store,
+                id,
+                EditOrigin {
+                    target: part_node,
+                    ..origin
+                },
+                false,
+                fret_core::Modifiers::default(),
+            );
+            return (dispatch.handled, dispatch.edit_key);
         }
         let Some(id) = hit else {
             return (false, None);
@@ -520,6 +558,32 @@ impl BaseRuntime {
                                 || content_delegates);
                     }
                     return !layers.delegate_open && layer.writable();
+                }
+            } else if let Some(owner) = self.part_owner(node)
+                && let Behavior::Collection(collection) = &self.controls[owner.control].behavior
+                && collection.is_palette()
+            {
+                let palette = &self.controls[owner.control];
+                if !tree
+                    .semantic_flags(palette.root)
+                    .intersects(Flags::HIDDEN | Flags::DISABLED)
+                {
+                    if owner.part == CLOSE
+                        && Layers::is_display_contents(tree, node)
+                        && collection.is_open_presented()
+                        && collection
+                            .content_node()
+                            .is_some_and(|content| within(tree, target, content))
+                    {
+                        return true;
+                    }
+                    if owner.part == TRIGGER
+                        && collection.wrapped_trigger().is_some_and(|wrapped| {
+                            wrapped.node == target && wrapped.is_live_in(tree)
+                        })
+                    {
+                        return true;
+                    }
                 }
             }
             if tree.layers().is_layer_root(node) {

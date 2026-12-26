@@ -13,6 +13,13 @@ use crate::{
 
 use super::*;
 
+fn authored_hidden(tree: &UiTree, node: NodeId) -> bool {
+    tree.layout_display(node) == Some(fret_core::layout::Display::None)
+        || tree
+            .style(node)
+            .is_some_and(|style| style.display_mode == fret_core::layout::DisplayMode::None)
+}
+
 impl Collection {
     pub(crate) fn project(
         &self,
@@ -55,10 +62,10 @@ impl Collection {
         if let Some(empty) = self.parts.empty {
             tree.set_control_hidden(empty, self.blocked() || self.result_count() != 0);
         }
-        if let Some(loading) = control.part(LOADING) {
+        if let Some(loading) = self.parts.loading {
             tree.set_control_hidden(loading, !self.loading());
         }
-        if let Some(failure) = control.part(FAILURE) {
+        if let Some(failure) = self.parts.failure {
             tree.set_control_hidden(failure, !self.results_error());
         }
         for part in control
@@ -200,6 +207,24 @@ impl Collection {
             }
             projector.project(tree, control.spec, label, Some(VALUE_LABEL), projection);
         }
+        if let Some(close) = self.parts.close {
+            let close_wrapper = self.palette() && Self::is_display_contents(tree, close);
+            tree.set_control_suppress_default_click(close, close_wrapper);
+            if close_wrapper {
+                activation(tree, close, FocusMode::None, ControlKeys::empty());
+                let mut projection = Projection::default();
+                self.project_status(tree, &mut projection);
+                projector.project_rules(
+                    tree,
+                    close,
+                    &PALETTE_CLOSE_WRAPPER,
+                    Some(CLOSE),
+                    projection,
+                );
+            } else {
+                activation(tree, close, FocusMode::All, ControlKeys::empty());
+            }
+        }
         if let Some(clear) = self.parts.clear
             && !frozen_in_content(tree, clear)
         {
@@ -225,19 +250,19 @@ impl Collection {
         }
     }
 
-    fn project_groups(
+    pub(in crate::runtime) fn project_groups(
         &self,
         projector: &ControlProjector,
         tree: &mut UiTree,
         control: &ControlState,
     ) {
-        if self.parts.groups.is_empty() {
+        if self.parts.groups.is_empty() && self.parts.separators.is_empty() {
             return;
         }
-        let groups = self.visible_groups(tree, control.root);
+        let visible_paths = &self.parts.visible_paths;
         let mut first = true;
         for part in control.parts.iter().filter(|part| part.owner.part == GROUP) {
-            let visible = groups.contains(&part.node);
+            let visible = visible_paths.get(&part.node) == Some(&true);
             let at_start = visible && std::mem::take(&mut first);
             let mut projection = Projection::default();
             if visible {
@@ -254,13 +279,45 @@ impl Collection {
             }
             projector.project(tree, control.spec, part.node, Some(GROUP), projection);
         }
+        if !self.parts.separators.is_empty() {
+            self.project_sibling_separators(tree, visible_paths);
+        }
     }
 
-    pub(super) fn visible_groups(&self, tree: &UiTree, root: NodeId) -> SmallVec<[NodeId; 16]> {
-        let mut groups = SmallVec::new();
-        if self.parts.groups.is_empty() || self.blocked() {
-            return groups;
+    fn project_sibling_separators(&self, tree: &mut UiTree, visible: &FxHashMap<NodeId, bool>) {
+        for &parent in &self.parts.separator_parents {
+            let mut seen_visible = false;
+            let mut pending = None;
+            for index in 0..tree.children(parent).len() {
+                let child = tree.children(parent)[index];
+                if self.parts.separators.contains(&child) {
+                    if seen_visible && !authored_hidden(tree, child) {
+                        pending = Some(child);
+                        seen_visible = false;
+                    } else {
+                        tree.set_control_hidden(child, true);
+                    }
+                } else if visible.get(&child) == Some(&true) {
+                    if let Some(separator) = pending.take() {
+                        tree.set_control_hidden(separator, false);
+                    }
+                    seen_visible = true;
+                }
+            }
+            if let Some(separator) = pending {
+                tree.set_control_hidden(separator, true);
+            }
         }
+    }
+
+    // Cache each ancestor once. A previous projection may have hidden a whole group,
+    // so only authored display and the current filter can invalidate a live row.
+    pub(in crate::runtime) fn index_visible_paths(&mut self, tree: &UiTree, root: NodeId) {
+        self.parts.visible_paths.clear();
+        if self.blocked() {
+            return;
+        }
+        let mut paths = std::mem::take(&mut self.parts.visible_paths);
         let boundary = self.parts.content.unwrap_or(root);
         for &row in &self.rows {
             if !self.live_row(tree, row) || self.position(self.row_index(row)).is_none() {
@@ -270,18 +327,32 @@ impl Collection {
                 successors(Some(row.node), |&node| tree.parent(node))
                     .take_while(|&node| node != boundary && node != root)
             };
-            if path()
-                .any(|node| tree.layout_display(node) == Some(fret_core::layout::Display::None))
-            {
-                continue;
+            let mut visible = true;
+            let mut through = None;
+            for node in path() {
+                if let Some(&known) = paths.get(&node) {
+                    visible = known;
+                    break;
+                }
+                through = Some(node);
+                if authored_hidden(tree, node)
+                    || [self.parts.empty, self.parts.loading, self.parts.failure]
+                        .contains(&Some(node))
+                {
+                    visible = false;
+                    break;
+                }
             }
-            for ancestor in path() {
-                if self.parts.groups.contains_key(&ancestor) && !groups.contains(&ancestor) {
-                    groups.push(ancestor);
+            if let Some(last) = through {
+                for node in path() {
+                    paths.insert(node, visible);
+                    if node == last {
+                        break;
+                    }
                 }
             }
         }
-        groups
+        self.parts.visible_paths = paths;
     }
 
     pub(super) fn project_create(
@@ -553,45 +624,64 @@ impl Collection {
             }
         }
         if let Some(trigger) = self.parts.trigger {
-            let inline_toggle = self.has_inline_input(tree) && !self.multi_combobox();
-            let mode = if self.multi_combobox()
-                && self
-                    .parts
-                    .input
-                    .is_some_and(|input| within(tree, input, trigger))
-            {
-                FocusMode::Click
-            } else if inline_toggle {
-                FocusMode::None
+            let trigger_wrapper = self.palette() && Self::is_display_contents(tree, trigger);
+            tree.set_control_suppress_default_click(trigger, trigger_wrapper);
+            if trigger_wrapper {
+                activation(tree, trigger, FocusMode::None, ControlKeys::empty());
+                tree.set_focus_on_pointer(trigger, FocusOnPointer::Default);
+                let mut projection = Projection {
+                    pseudo: control.projected_state(),
+                    ..Default::default()
+                };
+                self.project_status(tree, &mut projection);
+                projector.project_rules(
+                    tree,
+                    trigger,
+                    &PALETTE_TRIGGER_WRAPPER,
+                    Some(TRIGGER),
+                    projection,
+                );
             } else {
-                FocusMode::All
-            };
-            activation(
-                tree,
-                trigger,
-                mode,
-                if inline_toggle {
-                    ControlKeys::empty()
+                let inline_toggle = self.has_inline_input(tree) && !self.multi_combobox();
+                let mode = if self.multi_combobox()
+                    && self
+                        .parts
+                        .input
+                        .is_some_and(|input| within(tree, input, trigger))
+                {
+                    FocusMode::Click
+                } else if inline_toggle {
+                    FocusMode::None
                 } else {
-                    self.navigation_keys()
-                },
-            );
-            tree.set_focus_on_pointer(
-                trigger,
-                if inline_toggle {
-                    FocusOnPointer::KeepPrior
-                } else {
-                    FocusOnPointer::Default
-                },
-            );
-            self.project_opener(
-                projector,
-                tree,
-                control,
-                trigger,
-                TRIGGER,
-                (!self.editable()).then_some(active).flatten(),
-            );
+                    FocusMode::All
+                };
+                activation(
+                    tree,
+                    trigger,
+                    mode,
+                    if inline_toggle {
+                        ControlKeys::empty()
+                    } else {
+                        self.navigation_keys()
+                    },
+                );
+                tree.set_focus_on_pointer(
+                    trigger,
+                    if inline_toggle {
+                        FocusOnPointer::KeepPrior
+                    } else {
+                        FocusOnPointer::Default
+                    },
+                );
+                self.project_opener(
+                    projector,
+                    tree,
+                    control,
+                    trigger,
+                    TRIGGER,
+                    (!self.editable()).then_some(active).flatten(),
+                );
+            }
         }
     }
 

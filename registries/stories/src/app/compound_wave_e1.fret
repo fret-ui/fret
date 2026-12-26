@@ -1,0 +1,351 @@
+// fret-story {"schema": 1, "title": "Compound Card, Command, and Table primitives wave E1", "symbols": ["CardRoot", "CardHeader", "CardTitle", "CardDescription", "CardAction", "CardContent", "CardFooter", "CommandRoot", "CommandDialog", "CommandTrigger", "CommandInput", "CommandList", "CommandEmpty", "CommandGroup", "CommandItem", "CommandSeparator", "CommandShortcut", "CommandLoading", "CommandError", "CommandFooter", "TableRoot", "TableHeader", "TableBody", "TableViewport", "TableFooter", "TableRow", "TableHead", "TableCell", "TableCaption"], "viewport": [1120, 820]}
+@fret(1)
+@story("app.compound-wave-e1")
+
+import "@fret_ui/app" as app
+
+import { Icons } from "@fret_ui/icons"
+
+import { light, dark, high_contrast } from "./support/themes/index.fret"
+
+export import "./support/themes/index.fret"
+
+export component Story() {
+    state query: String = ""
+    state dialog_open: Bool = false
+    state dialog_query: String = ""
+    state subpage_theme: Bool = false
+    state last_command: String = "Ready"
+    state sort_asc: Bool = true
+    state selected_row: String = "inv-002"
+    let active_pages: List<String> = subpage_theme ? ["Theme"] : []
+    stack(
+        w: 100%,
+        h: clamp(820dp, 100vh, .unbounded),
+        bg: $app::AppTokens.surface.base,
+        color: $app::AppTokens.text.primary,
+        text_style: $app::AppTokens.font.body,
+    ) {
+        provide app::active_chord_prefix: "Primary+K"
+        col(w: 100%, h: .fit, pad: 20dp, gap: 16dp) {
+            row(w: 100%, align_y: .center, distribute: .space_between, gap: 12dp) {
+                col(w: 1fr, gap: 4dp) {
+                    text(
+                        "Wave E1: Card, Command & Table Primitives",
+                        font_size: $app::AppTokens.font.size_xl,
+                        font_weight: 600,
+                        selectable: false,
+                    )
+                    text(
+                        f"Last command: {last_command}",
+                        key: "wave_e1_status",
+                        role: .status,
+                        color: $app::AppTokens.text.secondary,
+                        font_size: $app::AppTokens.font.size_sm,
+                        selectable: false,
+                    )
+                }
+                app::CommandDialog(
+                    key: "wave_e1_dialog",
+                    open <=> dialog_open,
+                    query <=> dialog_query,
+                    title: "Workspace Commands",
+                    description: "Search actions or trigger two-key shortcuts.",
+                ) {
+                    on dismiss => set dialog_open = false
+                    fill trigger {
+                        app::CommandTrigger(key: "wave_e1_dialog_trigger", attached: true) {
+                            app::Button(
+                                key: "wave_e1_open_dialog_btn",
+                                label: "Command Palette",
+                                variant: .Outline,
+                                size: .Sm,
+                            )
+                        }
+                    }
+                    app::CommandInput(
+                        key: "wave_e1_dialog_input",
+                        query <=> dialog_query,
+                        placeholder: "Search modal commands...",
+                    )
+                    app::CommandList(max_height: 220dp) {
+                        app::CommandGroup(heading: "Quick Actions") {
+                            app::CommandItem(
+                                value: "deploy",
+                                label: "Deploy Release",
+                                icon: $Icons.play,
+                                keywords: "ship publish",
+                            ) {
+                                on select(key) => {
+                                    set last_command = key
+                                    set dialog_open = false
+                                }
+                                app::CommandShortcut(strokes: ["Primary+K", "Primary+D"])
+                            }
+                            app::CommandItem(
+                                value: "diagnostics",
+                                label: "Run Diagnostics",
+                                icon: $Icons.search,
+                                keywords: "check lint",
+                            ) {
+                                on select(key) => {
+                                    set last_command = key
+                                    set dialog_open = false
+                                }
+                                app::CommandShortcut(chord: "Primary+Shift+P")
+                            }
+                        }
+                        app::CommandEmpty(label: "No modal commands matched.")
+                    }
+                    app::CommandFooter(hint: "Esc Close · Enter Run")
+                }
+            }
+            grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
+                col(w: 100%, gap: 16dp) {
+                    app::CardRoot(key: "wave_e1_card_default") {
+                        app::CardHeader(bordered: true) {
+                            fill action {
+                                app::CardAction() {
+                                    app::Badge(label: "Active", tone: .Success)
+                                }
+                            }
+                            app::CardTitle(title: "Release Pipeline")
+                            app::CardDescription(
+                                description: "Composable Card primitives with scoped card_* Mod parts.",
+                            )
+                        }
+                        app::CardContent() {
+                            row(w: 100%, distribute: .space_between, align_y: .center) {
+                                text(
+                                    "Target channel",
+                                    color: $app::AppTokens.text.secondary,
+                                    selectable: false,
+                                )
+                                text("v0.1.0-rc1", font_weight: 500, selectable: false)
+                            }
+                            row(w: 100%, distribute: .space_between, align_y: .center) {
+                                text(
+                                    "GPU parity",
+                                    color: $app::AppTokens.text.secondary,
+                                    selectable: false,
+                                )
+                                text("RTX 4090 Verified", font_weight: 500, selectable: false)
+                            }
+                        }
+                        app::CardFooter(bordered: true) {
+                            app::Button(label: "Inspect", variant: .Outline, size: .Sm)
+                            app::Button(label: "Promote", variant: .Solid, size: .Sm)
+                        }
+                    }
+                    app::CommandRoot(
+                        key: "wave_e1_command_root",
+                        query <=> query,
+                        pages: active_pages,
+                        title: "Embedded Command Palette",
+                    ) {
+                        on back => set subpage_theme = false
+                        app::CommandInput(
+                            key: "wave_e1_command_input",
+                            query <=> query,
+                            placeholder: subpage_theme ? "Select theme..." : "Type a command or search...",
+                        ) {
+                            on back => set subpage_theme = false
+                        }
+                        app::CommandList(max_height: 250dp) {
+                            app::CommandLoading(label: "Indexing workspace...")
+                            app::CommandError(message: "Failed to load remote commands.")
+                            app::CommandEmpty(label: "No matching commands.")
+                            if subpage_theme {
+                                app::CommandGroup(heading: "Color Themes") {
+                                    app::CommandItem(
+                                        value: "theme_light",
+                                        label: "Zinc Light",
+                                        icon: $Icons.sparkles,
+                                    ) {
+                                        on select(key) => set last_command = key
+                                    }
+                                    app::CommandItem(
+                                        value: "theme_dark",
+                                        label: "Zinc Dark",
+                                        icon: $Icons.palette,
+                                    ) {
+                                        on select(key) => set last_command = key
+                                    }
+                                }
+                            } else {
+                                app::CommandGroup(heading: "Navigation") {
+                                    app::CommandItem(
+                                        value: "open_file",
+                                        label: "Open File",
+                                        icon: $Icons.folder_open,
+                                        keywords: "browse workspace",
+                                    ) {
+                                        on select(key) => set last_command = key
+                                        app::CommandShortcut(strokes: ["Primary+K", "Primary+O"])
+                                    }
+                                    app::CommandItem(
+                                        value: "theme_menu",
+                                        label: "Switch Theme",
+                                        icon: $Icons.settings,
+                                        detail: "Light, Dark, High Contrast",
+                                        has_submenu: true,
+                                    ) {
+                                        on select => {
+                                            set subpage_theme = true
+                                            set query = ""
+                                        }
+                                        app::CommandShortcut(strokes: ["Primary+K", "Primary+T"])
+                                    }
+                                }
+                                app::CommandSeparator(key: "wave_e1_sep_between")
+                                app::CommandGroup(heading: "Actions") {
+                                    app::CommandItem(
+                                        value: "save_all",
+                                        label: "Save All",
+                                        icon: $Icons.check,
+                                        keywords: "write persist",
+                                    ) {
+                                        on select(key) => set last_command = key
+                                        app::CommandShortcut(strokes: ["Primary+K", "Primary+S"])
+                                    }
+                                    app::CommandItem(
+                                        value: "quick_help",
+                                        label: "Quick Reference",
+                                        icon: $Icons.info,
+                                        always_visible: true,
+                                    ) {
+                                        on select(key) => set last_command = key
+                                        app::CommandShortcut(chord: "Primary+?")
+                                    }
+                                }
+                            }
+                        }
+                        app::CommandFooter(hint: "Up/Down Navigate · Enter Run · Backspace Back")
+                    }
+                }
+                col(w: 100%, gap: 16dp) {
+                    app::CardRoot(key: "wave_e1_card_sm", size: .Sm) {
+                        app::CardHeader() {
+                            app::CardTitle(title: "Recent Invoices")
+                            app::CardDescription(
+                                description: "Composable TableRoot with sortable/resizable TableHead, TableFooter, and TableCaption.",
+                            )
+                        }
+                        app::CardContent() {
+                            app::TableRoot(key: "wave_e1_static_table", label: "Recent invoices") {
+                                app::TableHeader() {
+                                    app::TableRow(row_height: 40) {
+                                        app::TableHead(
+                                            key: "th_invoice",
+                                            label: "Invoice",
+                                            sortable: true,
+                                            sort_direction: sort_asc ? .Ascending : .Descending,
+                                            resizable: true,
+                                            column_key: "invoice",
+                                        ) {
+                                            on sort => set sort_asc = !sort_asc
+                                        }
+                                        app::TableHead(
+                                            label: "Status",
+                                            resizable: true,
+                                            column_key: "status",
+                                        )
+                                        app::TableHead(
+                                            label: "Amount",
+                                            numeric: true,
+                                            column_key: "amount",
+                                        )
+                                    }
+                                }
+                                app::TableBody() {
+                                    app::TableRow(
+                                        key: "row_inv_001",
+                                        selected: selected_row == "inv-001",
+                                        item_key: "inv-001",
+                                    ) {
+                                        app::TableCell(label: sort_asc ? "INV-001" : "INV-003")
+                                        app::TableCell(label: sort_asc ? "Paid" : "Pending")
+                                        app::TableCell(
+                                            label: sort_asc ? "$250.00" : "$420.00",
+                                            numeric: true,
+                                        )
+                                    }
+                                    app::TableRow(
+                                        key: "row_inv_002",
+                                        selected: selected_row == "inv-002",
+                                        item_key: "inv-002",
+                                    ) {
+                                        app::TableCell(label: "INV-002")
+                                        app::TableCell(label: "Verified")
+                                        app::TableCell(label: "$180.00", numeric: true)
+                                    }
+                                    app::TableRow(
+                                        key: "row_inv_003",
+                                        selected: selected_row == "inv-003",
+                                        item_key: "inv-003",
+                                    ) {
+                                        app::TableCell(label: sort_asc ? "INV-003" : "INV-001")
+                                        app::TableCell(label: sort_asc ? "Pending" : "Paid")
+                                        app::TableCell(
+                                            label: sort_asc ? "$420.00" : "$250.00",
+                                            numeric: true,
+                                        )
+                                    }
+                                }
+                                app::TableFooter() {
+                                    app::TableRow(row_height: 36) {
+                                        app::TableCell(label: "Total")
+                                        app::TableCell(label: "3 entries")
+                                        app::TableCell(label: "$850.00", numeric: true)
+                                    }
+                                }
+                                app::TableCaption(
+                                    caption: "A list of your recent workspace invoices.",
+                                )
+                            }
+                        }
+                    }
+                    app::TableRoot(
+                        key: "wave_e1_virtual_table",
+                        label: "Virtualized bundle stream",
+                    ) {
+                        app::TableHeader() {
+                            app::TableRow(row_height: 36) {
+                                app::TableHead(
+                                    label: "Artifact",
+                                    resizable: true,
+                                    column_key: "artifact",
+                                )
+                                app::TableHead(
+                                    label: "Budget",
+                                    resizable: true,
+                                    numeric: true,
+                                    column_key: "budget",
+                                )
+                            }
+                        }
+                        app::TableViewport(viewport_height: 76, row_height: 32dp) {
+                            app::TableRow(row_height: 32) {
+                                app::TableCell(label: "fret-ui-app.fretpak")
+                                app::TableCell(label: "0 B steady", numeric: true)
+                            }
+                            app::TableRow(row_height: 32) {
+                                app::TableCell(label: "fret-table.gridloom")
+                                app::TableCell(label: "100k rows", numeric: true)
+                            }
+                        }
+                        app::TableFooter() {
+                            app::TableRow(row_height: 34) {
+                                app::TableCell(label: "TableViewport")
+                                app::TableCell(label: "gridloom-core v0.3", numeric: true)
+                            }
+                        }
+                        app::TableCaption(
+                            caption: "Composable TableViewport backed by headless::DataTable.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

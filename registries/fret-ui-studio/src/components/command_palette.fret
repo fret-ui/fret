@@ -182,7 +182,6 @@ component StudioCommandResults(
     virtualized: Bool,
     adapter: VirtualAdapter<CommandItem>?,
 ) {
-    event select(RowKey)
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
@@ -210,7 +209,6 @@ component StudioCommandResults(
                         pad_end: $StudioTokens.scrollbar.track_width + $StudioTokens.space.sm,
                     ) as export part option = option {
                         export part { option_label, shortcut }
-                        on select(key) => emit self::select(key)
                     }
                 }
             }
@@ -392,7 +390,6 @@ export component CommandPalette(
                 adapter: adapter,
             ) {
                 export part { results, option, option_label, shortcut }
-                on select(key) => emit self::select(key)
                 fill results(relay: true) {
                     if let sections = groups {
                         for section in sections key section.id {
@@ -402,7 +399,6 @@ export component CommandPalette(
                                     CommandOption(item_key: command.id, command: command)
                                         as part option = option {
                                         export part { option_label, shortcut }
-                                        on select(key) => emit self::select(key)
                                     }
                                 }
                             }
@@ -415,7 +411,6 @@ export component CommandPalette(
                                 key: f"command-{index}",
                             ) as part option = option {
                                 export part { option_label, shortcut }
-                                on select(key) => emit self::select(key)
                             }
                         }
                     } else {

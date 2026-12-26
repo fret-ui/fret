@@ -327,6 +327,17 @@ pub(super) struct ChipMetadata {
     pub(super) reason: Option<SmolStr>,
 }
 
+pub(super) fn push_keywords_from_text(text: &str, out: &mut SmallVec<[SmolStr; 4]>) {
+    for token in text
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|token| !token.is_empty())
+    {
+        if !out.iter().any(|existing| existing.as_str() == token) {
+            out.push(SmolStr::new(token));
+        }
+    }
+}
+
 fn collect_item_metadata(entries: &[UiValue], target: &mut FxHashMap<RowKey, ItemMetadata>) {
     for entry in entries {
         let Some(fields) = entry.as_object() else {
@@ -342,16 +353,13 @@ fn collect_item_metadata(entries: &[UiValue], target: &mut FxHashMap<RowKey, Ite
         let mut keywords = SmallVec::<[SmolStr; 4]>::new();
         if let Some(value) = fields.get("keywords") {
             if let Some(text) = value.as_str() {
-                for token in text
-                    .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-                    .filter(|token| !token.is_empty())
-                {
-                    keywords.push(SmolStr::new(token));
-                }
+                push_keywords_from_text(text, &mut keywords);
             } else if let Some(list) = value.as_list() {
                 for alias in list.iter().filter_map(UiValue::as_str) {
                     let trimmed = alias.trim();
-                    if !trimmed.is_empty() {
+                    if !trimmed.is_empty()
+                        && !keywords.iter().any(|existing| existing.as_str() == trimmed)
+                    {
                         keywords.push(SmolStr::new(trimmed));
                     }
                 }
@@ -374,16 +382,45 @@ fn collect_item_metadata(entries: &[UiValue], target: &mut FxHashMap<RowKey, Ite
 }
 
 impl Collection {
+    fn rebuild_item_metadata(&mut self) -> bool {
+        let mut merged = self.root_item_metadata.clone();
+        for (key, part_meta) in &self.part_item_metadata {
+            let entry = merged.entry(key.clone()).or_default();
+            entry.always_visible |= part_meta.always_visible;
+            for keyword in &part_meta.keywords {
+                if !entry.keywords.iter().any(|existing| existing == keyword) {
+                    entry.keywords.push(keyword.clone());
+                }
+            }
+        }
+        if merged == self.item_metadata {
+            return false;
+        }
+        self.item_metadata = merged;
+        true
+    }
+
     pub(super) fn configure_item_metadata(&mut self, source: UiValue) -> bool {
         let mut next = FxHashMap::default();
         if let Some(list) = source.as_list() {
             collect_item_metadata(list, &mut next);
         }
-        if next == self.item_metadata {
+        if next == self.root_item_metadata {
             return false;
         }
-        self.item_metadata = next;
-        true
+        self.root_item_metadata = next;
+        self.rebuild_item_metadata()
+    }
+
+    pub(super) fn configure_part_item_metadata(
+        &mut self,
+        next: FxHashMap<RowKey, ItemMetadata>,
+    ) -> bool {
+        if next == self.part_item_metadata {
+            return false;
+        }
+        self.part_item_metadata = next;
+        self.rebuild_item_metadata()
     }
     /// Monotonic token for the committed query. Capture this with the query
     /// when starting a search and return it as results_revision with its rows.

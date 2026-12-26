@@ -1,5 +1,5 @@
 @fret(1)
-import { AppTokens, CommandItem, CommandPalette, Kbd } from "@fret_ui/app"
+import { AppTokens, CommandOptionData, CommandPalette, Kbd } from "@fret_ui/app"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -7,7 +7,7 @@ extern readonly palette_visible: Bool? = "showcase.palette_open"
 
 extern readonly palette_shortcut: String? = "showcase.palette_shortcut"
 
-extern readonly palette_results: List<CommandItem>? = "showcase.palette_results"
+extern readonly palette_results: List<CommandOptionData>? = "showcase.palette_results"
 
 action showcase_palette_open() = "showcase.palette.open"
 

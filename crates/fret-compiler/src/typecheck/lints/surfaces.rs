@@ -108,20 +108,53 @@ fn pane(
         return false;
     };
     let pane_root = pane_name(&component);
-    if !pane_root
-        && callee.is_some_and(|component| {
-            component
-                .syntax()
-                .descendants()
-                .filter_map(ast::Node::cast)
-                .any(|child| super::named_part(&child, "trigger").is_some())
-        })
-    {
+    if !pane_root && callee.is_some_and(|component| wired_trigger(node, component)) {
         return false;
     }
     !overlay(&component)
         && !component.ends_with("Overlay")
         && (surface || pane_root || backdrop && !component.ends_with("App"))
+}
+
+fn wired_trigger(call: &ast::Node, component: &ast::Component) -> bool {
+    let outside_content = |syntax: &SyntaxNode| {
+        !std::iter::successors(syntax.parent(), |parent| parent.parent())
+            .cloned()
+            .filter_map(ast::Node::cast)
+            // A root may re-export a sibling's content part. Only a physical
+            // content ancestor puts the trigger inside the overlay.
+            .any(|parent| {
+                matches!(
+                    super::named_part(&parent, "content"),
+                    Some(super::InteractivePart::Root)
+                )
+            })
+    };
+    let filled = call.body().is_some_and(|body| {
+        body.syntax()
+            .children()
+            .filter_map(ast::FillSlot::cast)
+            .any(|fill| {
+                super::key(fill.name()).as_deref() == Some("trigger")
+                    && fill
+                        .syntax()
+                        .descendants()
+                        .any(|child| ast::Node::cast(child).is_some())
+            })
+    });
+    component.syntax().descendants().any(|child| {
+        if let Some(node) = ast::Node::cast(child.clone()) {
+            node.parts()
+                .any(|part| super::key(part.name()).as_deref() == Some("trigger"))
+                && outside_content(node.syntax())
+        } else if let Some(slot) = ast::Slot::cast(child) {
+            filled
+                && super::key(slot.key()).as_deref() == Some("trigger")
+                && outside_content(slot.syntax())
+        } else {
+            false
+        }
+    })
 }
 
 fn pane_name(tag: &str) -> bool {

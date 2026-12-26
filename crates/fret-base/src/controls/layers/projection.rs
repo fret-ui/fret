@@ -7,7 +7,7 @@ use crate::{
 
 use super::*;
 
-pub(super) enum SubtreeVisit<T> {
+pub(in crate::runtime) enum SubtreeVisit<T> {
     Found(T),
     Descend,
     SkipChildren,
@@ -37,7 +37,7 @@ fn next_subtree_node(
     }
 }
 
-pub(super) fn find_in_subtree<T>(
+pub(in crate::runtime) fn find_in_subtree<T>(
     tree: &UiTree,
     root: NodeId,
     mut visit: impl FnMut(NodeId) -> SubtreeVisit<T>,
@@ -53,7 +53,7 @@ pub(super) fn find_in_subtree<T>(
     }
 }
 
-fn visit_subtree_mut(
+pub(in crate::runtime) fn visit_subtree_mut(
     tree: &mut UiTree,
     root: NodeId,
     mut visit: impl FnMut(&mut UiTree, NodeId) -> bool,
@@ -93,7 +93,7 @@ impl Layers {
         Self::first_focusable_descendant(tree, wrapper?, live_only)
     }
 
-    fn first_focusable_descendant(
+    pub(in crate::runtime) fn first_focusable_descendant(
         tree: &UiTree,
         wrapper: NodeId,
         live_only: bool,
@@ -442,7 +442,11 @@ impl Layers {
 }
 
 impl BaseRuntime {
-    fn wrapped_button_expected_activate(&self, tree: &UiTree, node: NodeId) -> Option<bool> {
+    pub(in crate::runtime) fn wrapped_button_expected_activate(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<bool> {
         let btn_id = self.wrapped_close_button_control(node)?;
         let btn = &self.controls[btn_id];
         let Behavior::Choices(choices) = &btn.behavior else {
@@ -461,7 +465,11 @@ impl BaseRuntime {
         Some(own || self.wrapped_layer_button_activatable(tree, node))
     }
 
-    fn wrapped_popup_matches_current(&self, tree: &UiTree, anchor: NodeId) -> bool {
+    pub(in crate::runtime) fn wrapped_popup_matches_current(
+        &self,
+        tree: &UiTree,
+        anchor: NodeId,
+    ) -> bool {
         let Some(existing) = tree.control_semantics(anchor) else {
             return false;
         };
@@ -474,11 +482,17 @@ impl BaseRuntime {
             std::iter::successors(tree.parent(anchor), |&node| tree.parent(node))
                 .filter_map(|node| self.part_owner(node).filter(|owner| owner.part == TRIGGER))
                 .map(|owner| owner.control)
-                .filter(|&id| {
-                    matches!(&self.controls[id].behavior, Behavior::Layers(layers)
-                    if layers.wrapped_trigger.is_some_and(|target| {
-                        target.node == anchor && target.is_live_in(tree)
-                    }))
+                .filter(|&id| match &self.controls[id].behavior {
+                    Behavior::Layers(layers) => layers
+                        .wrapped_trigger
+                        .is_some_and(|target| target.node == anchor && target.is_live_in(tree)),
+                    Behavior::Collection(collection) => {
+                        collection.is_palette()
+                            && collection.wrapped_trigger().is_some_and(|target| {
+                                target.node == anchor && target.is_live_in(tree)
+                            })
+                    }
+                    _ => false,
                 })
         };
         let candidates = || {
@@ -491,25 +505,34 @@ impl BaseRuntime {
         let Some((_, content, open)) = candidates()
             .filter_map(|(id, is_wrapped)| {
                 let control = &self.controls[id];
-                let Behavior::Layers(overlay) = &control.behavior else {
-                    return None;
-                };
-                let content = control.part(CONTENT)?;
-                let priority = match overlay.kind {
-                    ControlKind::Popover => 2,
-                    ControlKind::HoverCard => 1,
-                    ControlKind::Dialog
-                    | ControlKind::AlertDialog
-                    | ControlKind::Drawer
-                    | ControlKind::Sheet
-                        if is_wrapped =>
-                    {
-                        3
+                match &control.behavior {
+                    Behavior::Layers(overlay) => {
+                        let content = control.part(CONTENT)?;
+                        let priority = match overlay.kind {
+                            ControlKind::Popover => 2,
+                            ControlKind::HoverCard => 1,
+                            ControlKind::Dialog
+                            | ControlKind::AlertDialog
+                            | ControlKind::Drawer
+                            | ControlKind::Sheet
+                                if is_wrapped =>
+                            {
+                                3
+                            }
+                            _ => return None,
+                        };
+                        let open = overlay.presented(tree);
+                        Some(((open, priority), content, open))
                     }
-                    _ => return None,
-                };
-                let open = overlay.presented(tree);
-                Some(((open, priority), content, open))
+                    Behavior::Collection(collection) if is_wrapped && collection.is_palette() => {
+                        let content = collection
+                            .content_node()
+                            .or_else(|| control.part(CONTENT))?;
+                        let open = collection.is_open_presented();
+                        Some(((open, 3), content, open))
+                    }
+                    _ => None,
+                }
             })
             .max_by_key(|&(priority, _, _)| priority)
         else {
@@ -547,11 +570,15 @@ impl BaseRuntime {
         }
     }
 
-    pub(super) fn clear_wrapped_popup(&mut self, tree: &mut UiTree, target: OccupantId) {
+    pub(in crate::runtime) fn clear_wrapped_popup(
+        &mut self,
+        tree: &mut UiTree,
+        target: OccupantId,
+    ) {
         self.reproject_wrapped_popup(tree, target, None);
     }
 
-    fn reproject_wrapped_popup(
+    pub(in crate::runtime) fn reproject_wrapped_popup(
         &mut self,
         tree: &mut UiTree,
         target: OccupantId,
@@ -681,6 +708,33 @@ impl BaseRuntime {
                         return true;
                     }
                 }
+            } else if let Some(owner) = self.part_owner(node)
+                && let Behavior::Collection(collection) = &self.controls[owner.control].behavior
+                && collection.is_palette()
+            {
+                let palette = &self.controls[owner.control];
+                if !tree
+                    .semantic_flags(palette.root)
+                    .intersects(Flags::HIDDEN | Flags::DISABLED)
+                {
+                    if matches!(btn.spec.kind, ControlKind::Button | ControlKind::HoldButton)
+                        && owner.part == TRIGGER
+                        && collection.wrapped_trigger().is_some_and(|wrapped| {
+                            wrapped.node == anchor && wrapped.is_live_in(tree)
+                        })
+                    {
+                        return true;
+                    }
+                    if owner.part == CLOSE
+                        && Layers::is_display_contents(tree, node)
+                        && collection.is_open_presented()
+                        && collection
+                            .content_node()
+                            .is_some_and(|content| within(tree, anchor, content))
+                    {
+                        return true;
+                    }
+                }
             }
             if tree.layers().is_layer_root(node) {
                 break;
@@ -696,11 +750,17 @@ impl BaseRuntime {
             std::iter::successors(tree.parent(anchor), |&node| tree.parent(node))
                 .filter_map(|node| self.part_owner(node).filter(|owner| owner.part == TRIGGER))
                 .map(|owner| owner.control)
-                .filter(|&id| {
-                    matches!(&self.controls[id].behavior, Behavior::Layers(layers)
-                    if layers.wrapped_trigger.is_some_and(|target| {
-                        target.node == anchor && target.is_live_in(tree)
-                    }))
+                .filter(|&id| match &self.controls[id].behavior {
+                    Behavior::Layers(layers) => layers
+                        .wrapped_trigger
+                        .is_some_and(|target| target.node == anchor && target.is_live_in(tree)),
+                    Behavior::Collection(collection) => {
+                        collection.is_palette()
+                            && collection.wrapped_trigger().is_some_and(|target| {
+                                target.node == anchor && target.is_live_in(tree)
+                            })
+                    }
+                    _ => false,
                 })
         };
         let candidates = || {
@@ -713,25 +773,34 @@ impl BaseRuntime {
         let Some((_, content, open)) = candidates()
             .filter_map(|(id, is_wrapped)| {
                 let control = &self.controls[id];
-                let Behavior::Layers(overlay) = &control.behavior else {
-                    return None;
-                };
-                let content = control.part(CONTENT)?;
-                let priority = match overlay.kind {
-                    ControlKind::Popover => 2,
-                    ControlKind::HoverCard => 1,
-                    ControlKind::Dialog
-                    | ControlKind::AlertDialog
-                    | ControlKind::Drawer
-                    | ControlKind::Sheet
-                        if is_wrapped =>
-                    {
-                        3
+                match &control.behavior {
+                    Behavior::Layers(overlay) => {
+                        let content = control.part(CONTENT)?;
+                        let priority = match overlay.kind {
+                            ControlKind::Popover => 2,
+                            ControlKind::HoverCard => 1,
+                            ControlKind::Dialog
+                            | ControlKind::AlertDialog
+                            | ControlKind::Drawer
+                            | ControlKind::Sheet
+                                if is_wrapped =>
+                            {
+                                3
+                            }
+                            _ => return None,
+                        };
+                        let open = overlay.presented(tree);
+                        Some(((open, priority), content, open))
                     }
-                    _ => return None,
-                };
-                let open = overlay.presented(tree);
-                Some(((open, priority), content, open))
+                    Behavior::Collection(collection) if is_wrapped && collection.is_palette() => {
+                        let content = collection
+                            .content_node()
+                            .or_else(|| control.part(CONTENT))?;
+                        let open = collection.is_open_presented();
+                        Some(((open, 3), content, open))
+                    }
+                    _ => None,
+                }
             })
             .max_by_key(|&(priority, _, _)| priority)
         else {

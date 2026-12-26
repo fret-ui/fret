@@ -2017,6 +2017,7 @@ impl BaseRuntime {
         {
             let mut layer_rechecks = SmallVec::<[ControlId; 4]>::new();
             let mut wrapped_rechecks = SmallVec::<[ControlId; 4]>::new();
+            let mut group_rechecks = SmallVec::<[ControlId; 4]>::new();
             for &node in delta
                 .dirty_parents
                 .iter()
@@ -2066,6 +2067,25 @@ impl BaseRuntime {
                         {
                             wrapped_rechecks.push(owner.control);
                         }
+                        Behavior::Collection(collection)
+                            if collection.is_palette()
+                                && owner.part == registry::CONTENT
+                                && !group_rechecks.contains(&owner.control) =>
+                        {
+                            group_rechecks.push(owner.control);
+                        }
+                        Behavior::Collection(collection)
+                            if collection.is_palette()
+                                && matches!(owner.part, registry::TRIGGER | PartId("close"))
+                                && (owner.part != registry::TRIGGER
+                                    || collection::Collection::is_display_contents(
+                                        tree, ancestor,
+                                    )
+                                    || collection.wrapped_trigger().is_some())
+                                && !wrapped_rechecks.contains(&owner.control) =>
+                        {
+                            wrapped_rechecks.push(owner.control);
+                        }
                         _ => {}
                     }
                 }
@@ -2073,7 +2093,23 @@ impl BaseRuntime {
             for id in layer_rechecks {
                 self.recheck_enclosing_layer(tree, store, mount, id);
             }
+            // Wrapper display changes only affect the visible paths. Avoid rebuilding
+            // the editor's accessibility relations for each descendant update.
+            for id in group_rechecks {
+                if !wrapped_rechecks.contains(&id)
+                    && let Some(projector) = &self.projector
+                {
+                    let control = &mut self.controls[id];
+                    if let Behavior::Collection(collection) = &mut control.behavior {
+                        collection.index_visible_paths(tree, control.root);
+                    }
+                    if let Behavior::Collection(collection) = &control.behavior {
+                        collection.project_groups(projector, tree, control);
+                    }
+                }
+            }
             for id in wrapped_rechecks {
+                self.refresh_palette_close(tree, store, id);
                 self.project(tree, id);
             }
         }
@@ -2221,6 +2257,7 @@ impl BaseRuntime {
         }
         let mut detached_disclosure_target = None;
         let mut detached_toggle_target = None;
+        let mut detached_collection_target = None;
         let cancel_wrapper = (owner.part == registry::TRIGGER
             && matches!(
                 self.controls[owner.control].behavior,
@@ -2272,6 +2309,10 @@ impl BaseRuntime {
             }
             sortable.keys.remove(&node);
             sortable.clear_part_state(tree, &mut self.floating, node, owner.part);
+        } else if let Behavior::Collection(collection) = &mut control.behavior {
+            if owner.part == registry::TRIGGER && collection.is_palette() {
+                detached_collection_target = collection.take_wrapped_trigger();
+            }
         } else if let Behavior::Range(range) = &mut control.behavior {
             range.clear_part_layout(tree, owner.part);
         }
@@ -2287,6 +2328,9 @@ impl BaseRuntime {
         }
         if let Some(target) = detached_sortable_target {
             self.reproject_wrapped_sortable_handle(tree, target, owner.control, None);
+        }
+        if let Some(target) = detached_collection_target {
+            self.clear_wrapped_popup(tree, target);
         }
     }
 
@@ -2943,8 +2987,15 @@ impl BaseRuntime {
         let control = self.controls.get(id)?;
         let (owner, route) = self.control_action_route(id, target, action)?;
         let tx = TransactionId::allocate();
-        let command_context = std::iter::successors(Some(target), |&node| tree.parent(node))
-            .find_map(|node| tree.layer_command_context(node, seat).cloned());
+        // A pointer may select a command opened by another seat. Keep the input
+        // origin intact while resolving the command against the opener's focus.
+        let command_context = match &control.behavior {
+            Behavior::Collection(collection) if action == "select" && collection.is_palette() => {
+                collection.palette_context(tree).cloned()
+            }
+            _ => std::iter::successors(Some(target), |&node| tree.parent(node))
+                .find_map(|node| tree.layer_command_context(node, seat).cloned()),
+        };
         let event = EventKind::named(action);
         let input = AuthoredEventInput {
             payload,

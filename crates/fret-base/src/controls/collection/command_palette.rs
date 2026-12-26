@@ -14,6 +14,15 @@ impl Collection {
         self.palette() && !self.authored_palette
     }
 
+    pub(in crate::runtime) fn palette_context<'a>(
+        &'a self,
+        tree: &'a UiTree,
+    ) -> Option<&'a Arc<fret_core::CommandContext>> {
+        self.embedded_context
+            .as_ref()
+            .or_else(|| tree.layer_command_context(self.content?, self.opening_seat))
+    }
+
     pub(super) fn refresh_commands(&mut self, tree: &UiTree) {
         let previous = self
             .active
@@ -22,18 +31,13 @@ impl Collection {
         self.remote.ordered_keys = None;
         self.results.clear();
         self.command_indices.clear();
-        let context = self.content.and_then(|content| {
-            let context = self
-                .embedded_context
-                .as_ref()
-                .or_else(|| tree.layer_command_context(content, self.opening_seat))?;
-            Some((content, context))
-        });
+        let context = self.content.zip(self.palette_context(tree).cloned());
         let Some((content, context)) = context else {
             self.active = None;
             self.fit_command_window(false);
             return;
         };
+        let context = context.as_ref();
         self.results
             .extend(tree.commands().iter().filter_map(|command| {
                 let aliases = self
@@ -227,22 +231,68 @@ impl BaseRuntime {
         true
     }
 
-    pub(in crate::runtime) fn is_authored_palette_option(
-        &self,
-        tree: &UiTree,
-        target: NodeId,
+    // Core already delivered Click for a pointer activation. Complete only the
+    // collection notification, leaving host-installed actions exclusive.
+    pub(in crate::runtime) fn finish_palette_click(
+        &mut self,
+        tree: &mut UiTree,
+        origin: EditOrigin,
     ) -> bool {
-        self.target(tree, target)
-            .and_then(|(id, row)| {
-                let collection = self.collection(id)?;
-                let &index = collection.row_nodes.get(&row)?;
-                Some(
-                    collection.authored_palette
-                        && row == target
-                        && collection.bound_node(tree, index) == Some(row),
-                )
-            })
-            .unwrap_or(false)
+        let target = origin.target;
+        let Some((id, row)) = self.target(tree, target) else {
+            return false;
+        };
+        let Some(collection) = self.collection(id).filter(|c| c.authored_palette) else {
+            return false;
+        };
+        let Some(&index) = collection.row_nodes.get(&row) else {
+            return false;
+        };
+        if row != target
+            || collection.bound_node(tree, index) != Some(row)
+            || !tree.has_node_event(row, &EventKind::Click)
+        {
+            return false;
+        }
+        self.select_palette_item(tree, id, index, origin, true);
+        true
+    }
+
+    pub(super) fn select_palette_item(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        index: usize,
+        origin: EditOrigin,
+        click_delivered: bool,
+    ) -> Option<EditKey> {
+        let collection = self.collection(id)?;
+        let frame = self.frame;
+        if collection.execution_frame == Some(frame)
+            || collection.palette_close_pending(tree)
+            || !collection.can_choose_option(tree, origin.surface, origin.seat, index)
+            || collection.composing(tree)
+        {
+            return None;
+        }
+        let value = collection.items.get(index)?.key.to_value();
+        let target = origin.target;
+        let seat = origin.seat;
+        let click = EventKind::Click;
+        let clicked = click_delivered
+            || (tree.has_node_event(target, &click)
+                && tree.trigger_for_seat(target, &click, origin.source, seat));
+        let mut key = None;
+        if !clicked || tree.authored_handler(target, &click).is_some() {
+            key = self.emit_control_action(tree, id, origin, "select", Some(value));
+        }
+        if clicked && key.is_none() {
+            key = self.collection_event_key(id, seat);
+        }
+        if key.is_some() {
+            self.collection_mut(id)?.execution_frame = Some(frame);
+        }
+        key
     }
 
     pub(super) fn scroll_command_results(

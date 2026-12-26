@@ -22,6 +22,7 @@ use support::{
 
 // Include each group here to preserve the existing libtest names.
 include!("mount/column_resize.rs");
+include!("mount/composable_sections.rs");
 include!("mount/lifecycle.rs");
 include!("mount/row_measurement.rs");
 include!("mount/viewport.rs");

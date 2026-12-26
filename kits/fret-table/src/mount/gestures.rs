@@ -619,7 +619,7 @@ impl MountedTable {
         }
         let Some(column) = tree
             .input_activation()
-            .and_then(|node| self.header_targets.get(&node))
+            .and_then(|node| self.sort_targets.get(&node))
             .cloned()
         else {
             return false;

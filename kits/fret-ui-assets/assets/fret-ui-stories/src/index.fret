@@ -19,6 +19,8 @@ export { Story as AppCompoundSortable } from "./app/compound_sortable.fret"
 
 export { Story as AppCompoundWaveD } from "./app/compound_wave_d.fret"
 
+export { Story as AppCompoundWaveE1 } from "./app/compound_wave_e1.fret"
+
 export { Story as AppCompoundWaveE2 } from "./app/compound_wave_e2.fret"
 
 export { Story as AppControls } from "./app/controls.fret"

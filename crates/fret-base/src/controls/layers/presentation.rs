@@ -29,14 +29,22 @@ fn has_deliverable_exit_event(
     node: NodeId,
     event: &EventKind,
 ) -> bool {
-    if let Some(store) = store {
-        if tree.authored_handler(node, event).is_some() {
-            store.has_deliverable_event(tree, node, event)
-        } else {
-            tree.has_node_event(node, event)
-        }
+    store.map_or_else(
+        || layers.has_exit_event(tree, node, event),
+        |store| live_exit_event(tree, store, node, event),
+    )
+}
+
+pub(in crate::runtime) fn live_exit_event(
+    tree: &UiTree,
+    store: &DataStore,
+    node: NodeId,
+    event: &EventKind,
+) -> bool {
+    if tree.authored_handler(node, event).is_some() {
+        store.has_deliverable_event(tree, node, event)
     } else {
-        layers.has_exit_event(tree, node, event)
+        tree.has_node_event(node, event)
     }
 }
 
@@ -257,7 +265,10 @@ impl Layers {
 }
 
 impl BaseRuntime {
-    pub(super) fn wrapped_close_button_control(&self, node: NodeId) -> Option<ControlId> {
+    pub(in crate::runtime) fn wrapped_close_button_control(
+        &self,
+        node: NodeId,
+    ) -> Option<ControlId> {
         let id = self
             .part_owner(node)
             .filter(|owner| owner.part == TRIGGER)
@@ -295,6 +306,18 @@ impl BaseRuntime {
         };
         let direct_close =
             !layers.delegate_close && ((writable && !layers.delegate_dismiss) || content_delegates);
+        self.wrapped_modal_exit(tree, wrapper, content, |node, event| {
+            direct_close || has_deliverable_exit_event(layers, tree, store, node, event)
+        })
+    }
+
+    pub(in crate::runtime) fn wrapped_modal_exit(
+        &self,
+        tree: &UiTree,
+        wrapper: NodeId,
+        content: NodeId,
+        deliverable: impl Fn(NodeId, &EventKind) -> bool,
+    ) -> bool {
         let press_event = EventKind::named("press");
         find_in_subtree(tree, wrapper, |node| {
             if tree.layers().is_layer_root(node) {
@@ -313,18 +336,18 @@ impl BaseRuntime {
                 if choices.is_loading() || !modal_close_editable(tree, node, content) {
                     return SubtreeVisit::Descend;
                 }
-                let has_press = [node, btn.root].into_iter().any(|handler_node| {
-                    has_deliverable_exit_event(layers, tree, store, handler_node, &press_event)
-                });
-                if direct_close || has_press {
+                let has_press = [node, btn.root]
+                    .into_iter()
+                    .any(|handler_node| deliverable(handler_node, &press_event));
+                if has_press {
                     return SubtreeVisit::Found(());
                 }
                 return SubtreeVisit::Descend;
             }
             if self.control(node).is_none()
                 && self.part_owner(node).is_none()
-                && (direct_close
-                    || has_deliverable_exit_event(layers, tree, store, node, &EventKind::Click))
+                && modal_close_editable(tree, node, content)
+                && deliverable(node, &EventKind::Click)
             {
                 return SubtreeVisit::Found(());
             }

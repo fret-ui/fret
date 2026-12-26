@@ -48,6 +48,8 @@ pub(super) struct HeaderScratch {
     unkeyed: HashMap<NodeId, ColumnKey>,
     columns: Vec<NodeId>,
     pending: Vec<NodeId>,
+    row_stack: Vec<NodeId>,
+    row_parents: Vec<NodeId>,
     previous: HashMap<NodeId, ColumnKey>,
     ranks: HashMap<NodeId, usize>,
     visible: HashMap<ColumnKey, usize>,
@@ -91,16 +93,18 @@ impl HeaderScratch {
         &mut self,
         tree: &mut UiTree,
         root: Option<NodeId>,
+        viewport_root: NodeId,
         keep: impl Fn(NodeId) -> bool,
     ) {
         self.offsets
             .retain(|&column, &mut [header, clip, divider]| {
                 if keep(column)
-                    && root.is_some()
-                    && tree.parent(header) == root
+                    && root.is_some_and(|table_root| {
+                        header_belongs_to_table(tree, header, table_root, viewport_root)
+                    })
                     && has_role(tree, header, SemanticsRole::Row)
                     && has_role(tree, column, SemanticsRole::ColumnHeader)
-                    && header_divider(tree, header, column) == Some((clip, divider))
+                    && header_geometry_nodes(tree, header, column) == Some((clip, divider))
                 {
                     return true;
                 }
@@ -120,7 +124,54 @@ impl HeaderScratch {
     }
 }
 
+pub(super) fn bind_header_key(
+    keys: &mut HashMap<NodeId, ColumnKey>,
+    store: &fret_data::DataStore,
+    mounted: &fret_data::patch::MountedBlueprint,
+    id: NodeId,
+) {
+    if let Some(key) = mounted
+        .active_prop(store, id, "item_key")
+        .as_ref()
+        .and_then(fret_base::RowKey::from_value)
+    {
+        keys.insert(id, key.focus_key());
+    } else {
+        keys.remove(&id);
+    }
+}
+
 impl MountedTable {
+    pub(super) fn rebind_headers(
+        &mut self,
+        tree: &UiTree,
+        store: &fret_data::DataStore,
+        mounted: &fret_data::patch::MountedBlueprint,
+    ) {
+        self.header_keys.clear();
+        let Some(root) = self.semantic_root else {
+            return;
+        };
+        let scratch = &mut self.header_scratch;
+        scratch.rows.clear();
+        collect_header_rows(
+            tree,
+            root,
+            self.root,
+            &mut scratch.rows,
+            &mut scratch.columns,
+            &mut scratch.pending,
+            &mut scratch.row_stack,
+        );
+        for &row in &scratch.rows {
+            scratch.columns.clear();
+            collect_column_headers(tree, row, &mut scratch.columns, &mut scratch.pending);
+            for &column in &scratch.columns {
+                bind_header_key(&mut self.header_keys, store, mounted, column);
+            }
+        }
+    }
+
     /// Reapplies positioned header parts after authored styles have been projected.
     /// Use the window that configured the current headers through `reconcile_nodes`.
     pub fn sync_header_layout(
@@ -134,10 +185,11 @@ impl MountedTable {
                 else {
                     continue;
                 };
-                if tree.parent(header) != self.semantic_root
-                    || !has_role(tree, header, SemanticsRole::Row)
+                if !self.semantic_root.is_some_and(|table_root| {
+                    header_belongs_to_table(tree, header, table_root, self.root)
+                }) || !has_role(tree, header, SemanticsRole::Row)
                     || !has_role(tree, column, SemanticsRole::ColumnHeader)
-                    || header_divider(tree, header, column) != Some((clip, divider))
+                    || header_geometry_nodes(tree, header, column) != Some((clip, divider))
                 {
                     release_offsets(tree, [clip, column, divider]);
                     continue;
@@ -174,7 +226,7 @@ impl MountedTable {
         pins: &[(crate::VisibleRow, VisibleColumn)],
     ) -> Result<usize, TreeError> {
         self.header_scratch
-            .retain_offsets(tree, self.semantic_root, |_| true);
+            .retain_offsets(tree, self.semantic_root, self.root, |_| true);
         self.header_scratch.labels.clear();
         let Some(root) = self.semantic_root else {
             self.header_scratch.paths.clear();
@@ -191,6 +243,8 @@ impl MountedTable {
             paths,
             columns,
             pending,
+            row_stack,
+            row_parents,
             previous,
             ranks,
             visible,
@@ -210,16 +264,8 @@ impl MountedTable {
         ranks.clear();
         ranked.clear();
         rows.clear();
-        for &node in tree.children(root) {
-            if node == self.root || !has_role(tree, node, SemanticsRole::Row) {
-                continue;
-            }
-            columns.clear();
-            collect_column_headers(tree, node, columns, pending);
-            if !columns.is_empty() {
-                rows.push(node);
-            }
-        }
+        collect_header_rows(tree, root, self.root, rows, columns, pending, row_stack);
+        let _ = row_parents;
         // The last physical header row owns resizing and sorting. Earlier rows
         // contribute spanning labels, using the solved logical column ranks.
         let header = rows.last().copied();
@@ -316,6 +362,7 @@ impl MountedTable {
         self.hidden_headers
             .extend(self.previous_hidden_headers.drain());
         std::mem::swap(&mut self.previous_hidden_headers, &mut self.hidden_headers);
+        self.sort_targets.clear();
         self.resize_targets.clear();
         let Some(header) = header else {
             paths.clear();
@@ -362,7 +409,14 @@ impl MountedTable {
             };
             let rank = key.as_ref().and_then(|k| self.table.column_view().rank(k));
             let mut sem = tree.authored_semantics(column).cloned().unwrap_or_default();
-            if let Some((clip, divider)) = header_divider(tree, header, column) {
+            let trigger = tree.find_by_key(column, "data_table_sort");
+            if let Some(trigger) = trigger
+                && let Some(key) = &key
+                && rank.is_some()
+            {
+                self.sort_targets.insert(trigger, key.clone());
+            }
+            if let Some((clip, divider)) = header_geometry_nodes(tree, header, column) {
                 if let Some(style) = tree.style(clip)
                     && let Some(
                         AxisSizing::Fixed(Length::Px(height))
@@ -393,18 +447,34 @@ impl MountedTable {
                     )?;
                     divider_widths.insert(divider, (authored_width, applied_width));
                     self.header_targets.insert(column, geometry.key.clone());
-                    if self
-                        .table
-                        .column(&geometry.key)
-                        .is_some_and(|def| def.min_size < def.max_size)
+                    if divider != column
+                        && self
+                            .table
+                            .column(&geometry.key)
+                            .is_some_and(|def| def.min_size < def.max_size)
                     {
                         self.resize_targets.insert(divider, geometry.key.clone());
                     }
-                    tree.set_control_hidden(divider, !self.resize_targets.contains_key(&divider));
+                    if divider != column {
+                        tree.set_control_hidden(
+                            divider,
+                            !self.resize_targets.contains_key(&divider),
+                        );
+                    }
                 } else {
                     self.hidden_headers.insert(clip);
                 }
-                let interactive = geometry.is_some();
+                // Compound headings delegate activation to their headless Button.
+                // Unadorned host headers retain the original direct interaction.
+                let interactive = geometry.is_some()
+                    && trigger.is_none()
+                    && !matches!(
+                        tree.key(column),
+                        Some("data_table_static_header" | "data_table_sortable_header")
+                    );
+                if interactive && let Some(geometry) = geometry {
+                    self.sort_targets.insert(column, geometry.key.clone());
+                }
                 sem.actions.set(SemanticsActions::ACTIVATE, interactive);
                 tree.set_control_activation(column, interactive);
                 tree.set_control_hit_target(column, interactive);
@@ -477,16 +547,53 @@ impl MountedTable {
             &mut self.slot_order,
         )?;
         self.header_scratch
-            .retain_offsets(tree, self.semantic_root, |node| {
+            .retain_offsets(tree, self.semantic_root, self.root, |node| {
                 self.header_targets.contains_key(&node)
             });
         self.fit_header_to_positioned_clips(tree, header, clip_height)?;
+        // Reorder header rows strictly inside their owning section container (e.g. TableHeader)
+        // when wrapped, without touching non-header siblings such as TableFooter or TableCaption.
+        self.header_scratch.row_parents.clear();
+        for &row in &self.header_scratch.rows {
+            if let Some(parent) = tree.parent(row)
+                && parent != root
+                && !self.header_scratch.row_parents.contains(&parent)
+            {
+                self.header_scratch.row_parents.push(parent);
+            }
+        }
+        for i in 0..self.header_scratch.row_parents.len() {
+            let parent = self.header_scratch.row_parents[i];
+            self.slot_order.clear();
+            self.slot_order.extend(
+                self.header_scratch
+                    .rows
+                    .iter()
+                    .copied()
+                    .filter(|&row| tree.parent(row) == Some(parent)),
+            );
+            reorder_slots(tree, parent, &self.slot_order)?;
+        }
         self.slot_order.clear();
-        self.slot_order.extend_from_slice(&self.header_scratch.rows);
+        for &row in &self.header_scratch.rows {
+            if let Some(anchor) = direct_child_under(tree, root, row)
+                && !self.slot_order.contains(&anchor)
+            {
+                self.slot_order.push(anchor);
+            }
+        }
         if root != self.root {
-            self.slot_order.push(self.root);
+            if let Some(viewport_anchor) = direct_child_under(tree, root, self.root)
+                && !self.slot_order.contains(&viewport_anchor)
+            {
+                self.slot_order.push(viewport_anchor);
+            }
         } else {
-            self.slot_order.extend(self.bands.iter().flatten().copied());
+            for &band in self.bands.iter().flatten() {
+                if !self.slot_order.contains(&band) {
+                    self.slot_order.push(band);
+                }
+            }
         }
         reorder_slots(tree, root, &self.slot_order)?;
         Ok(projected_rows)
@@ -582,6 +689,82 @@ pub(super) fn has_role(tree: &UiTree, node: NodeId, role: SemanticsRole) -> bool
         .is_some_and(|sem| sem.role == role)
 }
 
+fn node_role(tree: &UiTree, node: NodeId) -> SemanticsRole {
+    tree.authored_semantics(node)
+        .map_or(SemanticsRole::Auto, |sem| sem.role)
+}
+
+fn header_belongs_to_table(
+    tree: &UiTree,
+    header: NodeId,
+    table_root: NodeId,
+    viewport_root: NodeId,
+) -> bool {
+    let mut cursor = tree.parent(header);
+    while let Some(node) = cursor {
+        if node == table_root {
+            return true;
+        }
+        if node == viewport_root
+            || !matches!(
+                node_role(tree, node),
+                SemanticsRole::Box | SemanticsRole::Auto
+            )
+        {
+            return false;
+        }
+        cursor = tree.parent(node);
+    }
+    false
+}
+
+fn direct_child_under(tree: &UiTree, root: NodeId, mut node: NodeId) -> Option<NodeId> {
+    while let Some(parent) = tree.parent(node) {
+        if parent == root {
+            return Some(node);
+        }
+        node = parent;
+    }
+    None
+}
+
+fn collect_header_rows(
+    tree: &UiTree,
+    root: NodeId,
+    viewport_root: NodeId,
+    rows: &mut Vec<NodeId>,
+    columns: &mut Vec<NodeId>,
+    pending: &mut Vec<NodeId>,
+    stack: &mut Vec<NodeId>,
+) {
+    stack.clear();
+    stack.extend(tree.children(root).iter().copied().rev());
+    while let Some(node) = stack.pop() {
+        if node == viewport_root {
+            // A raw host may supply a direct header row after its viewport.
+            // A sectioned body, however, ends the header region before the footer.
+            if tree.parent(node) == Some(root) && rows.is_empty() {
+                continue;
+            }
+            break;
+        }
+        match node_role(tree, node) {
+            SemanticsRole::Row => {
+                columns.clear();
+                collect_column_headers(tree, node, columns, pending);
+                if !columns.is_empty() {
+                    rows.push(node);
+                }
+            }
+            SemanticsRole::Box | SemanticsRole::Auto => {
+                stack.extend(tree.children(node).iter().copied().rev());
+            }
+            SemanticsRole::Table | SemanticsRole::Grid => {}
+            _ => {}
+        }
+    }
+}
+
 fn collect_column_headers(
     tree: &UiTree,
     row: NodeId,
@@ -601,6 +784,20 @@ fn collect_column_headers(
             _ => {}
         }
     }
+}
+
+// A non-resizable compound heading is its own clip. It must follow the
+// positioned columns in a mixed row even though it has no resize affordance.
+fn header_geometry_nodes(
+    tree: &UiTree,
+    header: NodeId,
+    column: NodeId,
+) -> Option<(NodeId, NodeId)> {
+    header_divider(tree, header, column).or_else(|| {
+        (tree.parent(column) == Some(header)
+            && tree.find_by_key(column, "data_table_sort").is_some())
+        .then_some((column, column))
+    })
 }
 
 fn header_divider(tree: &UiTree, header: NodeId, column: NodeId) -> Option<(NodeId, NodeId)> {
@@ -629,7 +826,9 @@ pub(super) fn resize_from_left(pin: ColumnPin, direction: Direction) -> bool {
 
 fn authored_divider_width(tree: &UiTree, divider: NodeId, previous: Option<(f64, f32)>) -> f64 {
     let raw_length = tree.style(divider).and_then(|s| match s.w {
-        Some(AxisSizing::Fixed(len) | AxisSizing::Length(len)) => Some(len),
+        Some(
+            AxisSizing::Fixed(len) | AxisSizing::Length(len) | AxisSizing::Clamp { value: len, .. },
+        ) => Some(len),
         _ => (s.width != Length::Auto).then_some(s.width),
     });
     let resolved = raw_length.and_then(|len| match len {
@@ -659,6 +858,10 @@ fn position_header(
 ) -> Result<f32, TreeError> {
     let start = geometry.x.max(region.start);
     let end = (geometry.x + geometry.width).min(region.end);
+    if clip == column {
+        position_inline(tree, column, start, (end - start).max(0.0), true, None)?;
+        return Ok(0.0);
+    }
     let divider_width = authored_divider_width.min(geometry.width).max(0.0);
     let edge = if from_left {
         geometry.x
@@ -666,8 +869,8 @@ fn position_header(
         geometry.x + geometry.width - divider_width
     };
     let clip_align = tree.style(clip).map(|style| style.align_items);
-    position_inline(tree, clip, start, (end - start).max(0.0), false)?;
-    position_inline(tree, column, geometry.x - start, geometry.width, true)?;
+    position_inline(tree, clip, start, (end - start).max(0.0), false, None)?;
+    position_inline(tree, column, geometry.x - start, geometry.width, true, None)?;
     if let Some(vertical) = clip_align.and_then(|align| match align {
         AlignItems::CENTER => Some(TextVerticalAlign::Center),
         AlignItems::END => Some(TextVerticalAlign::Bottom),
@@ -676,7 +879,14 @@ fn position_header(
     }) {
         tree.set_text_vertical_align(column, Some(vertical));
     }
-    position_inline(tree, divider, edge - start, divider_width, false)?;
+    position_inline(
+        tree,
+        divider,
+        edge - start,
+        divider_width,
+        false,
+        Some(authored_divider_width as f32),
+    )?;
     Ok(divider_width as f32)
 }
 
@@ -728,9 +938,11 @@ fn position_inline(
     x: f64,
     width: f64,
     fill_height: bool,
+    preferred: Option<f32>,
 ) -> Result<(), TreeError> {
     let left = Length::Px(0.0);
-    let width = Length::Px(width as f32);
+    let width_px = width as f32;
+    let width = Length::Px(width_px);
     let style = tree.style(node).ok_or(TreeError::MissingNode)?;
     let stretch = fill_height && style.height == Length::Auto && style.h.is_none();
     let inset = EdgeInsets {
@@ -743,7 +955,14 @@ fn position_inline(
         },
         ..Default::default()
     };
-    let w = style.w.map(|_| AxisSizing::Fixed(width));
+    let w = match preferred {
+        Some(px) if px > width_px => Some(AxisSizing::Clamp {
+            min: Length::Px(0.),
+            value: Length::Px(px),
+            max: width,
+        }),
+        _ => style.w.map(|_| AxisSizing::Fixed(width)),
+    };
     if (style.position, style.width, style.w, style.inset) != (Position::Absolute, width, w, inset)
     {
         tree.node_mut(node)?.set_style(style.with(|style| {

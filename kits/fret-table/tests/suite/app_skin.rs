@@ -1000,3 +1000,257 @@ fn mounted_table_resize_divider_keeps_density_width_edge_alignment_and_pressed_s
         }
     }
 }
+
+fn compound_table(root_props: &str, viewport_props: &str) -> (FretTester, Tables) {
+    let source = format!(
+        r#"@fret(1)
+import {{ light, TableRoot, TableHeader, TableRow, TableHead, TableBody, TableViewport, TableFooter }} from "@fret_ui/app"
+extern hide: Bool
+action sorted() = "sorted"
+export component Main() {{
+    col(w: 100%, h: 100%) @theme(apply: light) {{
+        TableRoot(key: "outer", {root_props}) {{
+            TableHeader() {{ TableRow(key: "header") {{
+                TableHead(key: "name", label: "Name", column_key: "name", sortable: true, resizable: true) {{ on sort => emit sorted() }}
+                TableHead(key: "size", label: "Size", column_key: "size", resizable: true)
+                TableHead(key: "state", label: "State", column_key: "state", sortable: true) {{ on sort => emit sorted() }}
+            }} }}
+            data_table(key: "independent", w: 100%, h: 40px) {{
+                row(role: .row) {{ text("Inner", role: .columnheader, item_key: "name", key: "inner_name") }}
+            }}
+            TableBody(key: "body") {{
+                if !hide {{ TableViewport(key: "viewport", viewport_height: 80, {viewport_props}) }}
+            }}
+            TableFooter(key: "footer") {{ TableRow {{ TableHead(key: "total", label: "Total", column_key: "name") }} }}
+        }}
+    }}
+}}"#
+    );
+    let blueprint =
+        MemoryFixtureAssets::new(&[("fret.toml", APP_MANIFEST), ("src/main.fret", &source)])
+            .with_packages(packages())
+            .load("src/main.fret")
+            .unwrap();
+    let mut store = DataStore::new();
+    let hide = store.path("hide");
+    let _ = store.set(hide, UiValue::Bool(false));
+    let mut ui = FretTester::mount_with_options(
+        blueprint,
+        "Main",
+        (630., 510.),
+        &fret_tooling::standard_tags(),
+        store,
+        MountOptions {
+            track_changes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut tables = Tables::default();
+    pump_tables(&mut ui, &mut tables);
+    (ui, tables)
+}
+
+fn pump_tables(ui: &mut FretTester, tables: &mut Tables) {
+    ui.pump_with_mount_deltas(Duration::ZERO, |tree, store, mount, delta| {
+        tables.apply_delta(tree, store, Some(mount), delta, |_, _| {});
+    })
+    .unwrap();
+}
+
+fn place_table(ui: &mut FretTester, table: &mut fret_table::MountedTable) {
+    let window = table.table.window(WindowRequest {
+        viewport: [620., 80.],
+        ..Default::default()
+    });
+    table
+        .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
+        .unwrap();
+    ui.layout();
+}
+
+#[test]
+fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount() {
+    use fret_core::FocusMode;
+    let (mut ui, mut tables) = compound_table("", "");
+    let surface = ui.root();
+    let name = keyed(&ui, "name");
+    let primary = keyed(&ui, "data_table_sortable_header");
+    let static_header = keyed(&ui, "data_table_static_header");
+    let initial = keyed(&ui, "viewport");
+    let hide = ui.store.path("hide");
+    for remount in [false, true] {
+        if remount {
+            for hidden in [true, false] {
+                let _ = ui.store.set(hide, UiValue::Bool(hidden));
+                pump_tables(&mut ui, &mut tables);
+            }
+            assert_ne!(keyed(&ui, "viewport"), initial);
+            assert_eq!(keyed(&ui, "name"), name);
+            assert_eq!(keyed(&ui, "data_table_sortable_header"), primary);
+        }
+        let table = tables.get_mut(keyed(&ui, "viewport")).unwrap();
+        table
+            .table
+            .set_columns(
+                ["name", "size", "state"]
+                    .map(|k| ColumnDef::new(k, 200.))
+                    .into(),
+            )
+            .unwrap();
+        place_table(&mut ui, table);
+        let trigger = ui.tree.find_by_key(name, "data_table_sort").unwrap();
+        assert_eq!(ui.tree.focus_mode(trigger), FocusMode::All);
+        for node in [primary, static_header, keyed(&ui, "total")] {
+            assert_eq!(ui.tree.focus_mode(node), FocusMode::None);
+            assert!(
+                !ui.tree
+                    .semantic_node(node)
+                    .unwrap()
+                    .actions
+                    .contains(SemanticsActions::ACTIVATE)
+            );
+        }
+        assert!(
+            ui.tree.bounds(keyed(&ui, "footer")).unwrap().y
+                >= ui.tree.bounds(keyed(&ui, "body")).unwrap().y + 79.
+        );
+        let divider = ui.tree.find_by_key(name, "data_table_resize").unwrap();
+        assert_eq!(ui.tree.bounds(divider).unwrap().width, 12.);
+        let _ = ui.take_output();
+        for (path, direction) in [
+            SortDirection::Ascending,
+            SortDirection::Descending,
+            SortDirection::Ascending,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut handled = 0;
+            let mut dispatch = |ui: &mut FretTester, event| {
+                ui.dispatch_with(event, |tree, event, response| {
+                    handled += usize::from(table.handle_input(tree, event, response));
+                });
+            };
+            match path {
+                0 => {
+                    let bounds = ui.tree.bounds(trigger).unwrap();
+                    let point = [bounds.x + 20., bounds.y + 12.];
+                    for phase in [
+                        PointerPhase::Down(PointerButton::Primary),
+                        PointerPhase::Up(PointerButton::Primary),
+                    ] {
+                        dispatch(&mut ui, phase.at(PointerId::Mouse, point));
+                    }
+                }
+                1 => {
+                    let _ = ui.tree.set_focus_in(surface, trigger);
+                    let stroke = KeyStroke::logical(KeyCode::Enter, Default::default());
+                    dispatch(
+                        &mut ui,
+                        InputEvent::KeyDown {
+                            stroke: stroke.clone(),
+                            repeat: false,
+                        },
+                    );
+                    dispatch(&mut ui, InputEvent::KeyUp { stroke });
+                }
+                _ => {
+                    let request = SemanticActionRequest {
+                        target: trigger,
+                        semantics_id: ui.tree.semantics_id(trigger),
+                        action: SemanticsActions::ACTIVATE,
+                        numeric: None,
+                    };
+                    assert!(ui.run_semantic_action(request));
+                    handled += usize::from(table.handle_row_action(&ui.tree, surface, request));
+                }
+            }
+            assert_eq!(handled, 1, "path {path}");
+            ui.pump(Duration::ZERO).unwrap();
+            let actions = ui.take_output().actions;
+            assert_eq!(actions.iter().filter(|a| matches!(a, fret_core::UiAction::Trigger{action,..} if ui.store.action_interner().resolve(*action) == Some("sorted"))).count(),1,"path {path}: {actions:?}");
+            place_table(&mut ui, table);
+            assert_eq!(table.table.sort_spec().len(), 1);
+            assert_eq!(table.table.sort_spec()[0].column.as_str(), "name");
+            assert_eq!(
+                ui.tree
+                    .semantic_node(primary)
+                    .unwrap()
+                    .properties
+                    .unwrap()
+                    .sort_direction,
+                Some(direction)
+            );
+            assert_eq!(
+                ui.tree
+                    .semantic_node(keyed(&ui, "total"))
+                    .unwrap()
+                    .properties
+                    .and_then(|p| p.sort_direction),
+                Some(SortDirection::None)
+            );
+        }
+        let state = ui
+            .tree
+            .find_by_key(keyed(&ui, "state"), "data_table_sort")
+            .unwrap();
+        assert!(table.handle_row_action(
+            &ui.tree,
+            surface,
+            SemanticActionRequest {
+                target: state,
+                semantics_id: ui.tree.semantics_id(state),
+                action: SemanticsActions::ACTIVATE,
+                numeric: None
+            }
+        ));
+        assert_eq!(table.table.sort_spec()[0].column.as_str(), "state");
+    }
+    assert!(
+        tables
+            .get(keyed(&ui, "independent"))
+            .unwrap()
+            .table
+            .sort_spec()
+            .is_empty()
+    );
+}
+
+#[test]
+fn compound_viewport_inherits_density_and_restores_scaled_grip_width() {
+    for (root, viewport, height) in [
+        ("", "", 40.),
+        ("row_height: 56", "", 56.),
+        ("row_height: 56", "row_height: 48dp", 48.),
+    ] {
+        let (mut ui, mut tables) = compound_table(root, viewport);
+        let id = keyed(&ui, "viewport");
+        assert_eq!(tables.get(id).unwrap().table.row_height(), height);
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(ui.viewport(), 1., 1.).with(|e| e.font_scale = 2.),
+        );
+        pump_tables(&mut ui, &mut tables);
+        let h = tables.get(id).unwrap().table.row_height();
+        assert!(h >= height && h > 40., "{h}");
+        if !root.is_empty() {
+            continue;
+        }
+        ui.set_environment(
+            fret_data::SurfaceEnvironment::new(ui.viewport(), 1., 1.).with_hud_scale(2.),
+        );
+        pump_tables(&mut ui, &mut tables);
+        let table = tables.get_mut(id).unwrap();
+        let divider = ui
+            .tree
+            .find_by_key(keyed(&ui, "name"), "data_table_resize")
+            .unwrap();
+        for width in [160., 10., 160.] {
+            let mut col = ColumnDef::new("name", width);
+            col.min_size = 4.;
+            table.table.set_columns(vec![col]).unwrap();
+            place_table(&mut ui, table);
+            assert_eq!(ui.tree.bounds(divider).unwrap().width, width.min(24.));
+        }
+    }
+}

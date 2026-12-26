@@ -8,7 +8,7 @@ export import "./support/themes/index.fret"
 
 extern readonly undo_shortcut: String? = "showcase.undo_shortcut"
 
-const commands: List<app::CommandItem> = [
+const commands: List<app::CommandOptionData> = [
     { id: 1u64, label: "Check project diagnostics", detail: "cargo check", shortcut: "Ctrl+K" },
     { id: 2u64, label: "Save draft", detail: "workspace.save", shortcut: "Ctrl+S" },
     { id: 3u64, label: "Export", detail: "fret export", shortcut: "Ctrl+E" },

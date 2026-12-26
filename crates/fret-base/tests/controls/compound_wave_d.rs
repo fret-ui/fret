@@ -162,7 +162,7 @@ fn text_of(tree: &UiTree, id: NodeId) -> Option<String> {
         .map(|content| content.as_str().to_owned())
 }
 
-fn mount_app_source(
+pub(super) fn mount_app_source(
     source: &str,
     store: DataStore,
 ) -> (BaseRuntime, UiTree, DataStore, MountedBlueprint) {

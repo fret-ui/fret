@@ -1489,7 +1489,15 @@ impl BaseRuntime {
             && !confirmed_field_edit
             && !routed
             && let Some(target) = tree.input_activation()
-            && !self.is_authored_palette_option(tree, target)
+            && !self.finish_palette_click(
+                tree,
+                crate::EditOrigin {
+                    target,
+                    surface,
+                    seat,
+                    source,
+                },
+            )
         {
             response.consumed |= self
                 .handle_with_activation_detailed(
