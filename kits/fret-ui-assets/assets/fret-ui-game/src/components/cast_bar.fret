@@ -1,16 +1,20 @@
 @fret(1)
+export { CastTick, CastStatus } from "./compound/cast_bar.fret"
+
+import { HudTypography } from "./primitives.fret"
+
 import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
-import { HudFill, HudLabel, HudPanelSkin, HudSymbols } from "./primitives.fret"
-
-export struct CastTick {
-    id: RowKey
-    fraction: Number
-}
-
-export enum CastStatus { Casting, Interrupted, Failed, Completed }
+import {
+    CastBarFlow,
+    CastBarLabel,
+    CastBarIcon,
+    CastBarTrack,
+    CastBarFill,
+    CastBarStatus,
+} from "./compound/cast_bar.fret"
 
 export component CastBar(
     spell: String = t("fret-ui-game-casting"),
@@ -28,110 +32,55 @@ export component CastBar(
     seconds_unit: String = t("fret-ui-game-aura-short-seconds"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    let casting = status == .Casting
-    let fraction = status == .Completed ? 1.0 : clamp(0.0, progress, 1.0)
-    let state_label = match status {
-        .Casting => interruptible ? interruptible_label : shielded_label,
-        .Interrupted => interrupted_label,
-        .Failed => failed_label,
-        .Completed => completed_label,
-    }
-    let ink = match status {
-        .Casting => interruptible ? $GameTokens.accent : $GameTokens.resource.shield,
-        .Interrupted => $GameTokens.signal.warning,
-        .Failed => $GameTokens.signal.danger,
-        .Completed => $GameTokens.resource.health,
-    }
     let remaining = f"{max(0.0, remaining_seconds):.1} {seconds_unit}"
-    // On short screens the track shares the line with the timer to leave the reticle clear.
     let inline_track = compact && 100vh < 20rem
-    flow &cast(
-        skin: HudPanelSkin,
-        dir: inline_track ? .row : .col,
-        wrap: false,
+    CastBarFlow(
+        spell: spell,
+        status: status,
+        interruptible: interruptible,
+        progress: progress,
+        compact: compact,
+        remaining: remaining,
+        interruptible_label: interruptible_label,
+        shielded_label: shielded_label,
+        interrupted_label: interrupted_label,
+        failed_label: failed_label,
+        completed_label: completed_label,
         align_y: .center,
         border_width: inline_track ? 0px : $GameTokens.outline_width,
         w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
         pad_y: inline_track ? 0dp : compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
         gap: inline_track ? $GameTokens.space_sm : compact ? 2dp : $GameTokens.space_sm * $GameViewportTokens.scale,
-        hit: .none,
-        role: casting ? .progressbar : .group,
-        a11y_label: casting ? f"{spell}, {state_label}, {remaining}" : f"{spell}, {state_label}",
-        aria_valuenow: casting ? fraction * 100.0 : null,
         ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
-        row(
+    ) as export part root = game_cast_bar_root: Skin<Paint, Typography, Motion> {
+        CastBarLabel(
+            skin: HudTypography,
+            remaining: remaining,
+            show_status: compact,
+            compact: compact,
             w: inline_track ? clamp(0dp, 1.25fr, .unbounded) : 100%,
-            align_x: .space_between,
-            align_y: .baseline,
-            gap: $GameTokens.space_sm,
         ) {
-            if !compact {
-                slot icon {
-                    text(
-                        casting ? "◆" : status == .Completed ? "✓" : "×",
-                        font_family: $HudSymbols.font,
-                        color: ink,
-                        selectable: false,
-                        a11y: .decorative,
-                    )
-                }
-            }
-            if compact {
-                text(
-                    spell,
-                    w: 1fr,
-                    font_size: inline_track ? $GameTokens.font_size.radial_value : $GameTokens.label_size,
-                    line_height: inline_track ? 1.0x : 1.2x,
-                    truncate: true,
-                    font_weight: 700,
-                    selectable: false,
-                )
-                text(
-                    casting ? remaining : state_label,
-                    direction: casting || !$view.is_rtl ? .ltr : .rtl,
-                    aria_live: casting ? .off : .polite,
-                    font_size: inline_track ? $GameTokens.font_size.radial_value : $GameTokens.label_size,
-                    line_height: inline_track ? 1.0x : 1.2x,
-                    color: ink,
-                    font_numeric: .tabular,
-                    truncate: true,
-                    selectable: false,
-                )
-            } else {
-                HudLabel(label: spell, w: clamp(0dp, 1fr, .unbounded), font_weight: 700)
-                if casting {
-                    HudLabel(label: remaining, direction: .ltr, font_numeric: .tabular)
-                }
-            }
-        }
-        stack &track(
-            w: inline_track ? 1fr : 100%,
-            h: compact ? 4dp : 10dp * $GameViewportTokens.scale,
-            bg: $GameTokens.track,
-            outline: { width: 1px, color: $GameTokens.outline, offset: 0px },
-            overflow: .clip,
-            a11y: .decorative,
-        ) as export part track: Skin<Paint> {
-            HudFill(fraction: fraction, ink: ink) as export part fill_ink = ink: Skin<Paint>
-            if casting {
-                for tick in channel_ticks key tick.id {
-                    if tick.fraction > 0.0 && tick.fraction < 1.0 {
-                        frame(
-                            w: 3dp,
-                            h: .fill,
-                            anchor: .top_start,
-                            // Stack offsets use the logical start inset, just like the fill.
-                            offset_x: (100% - 3dp) * tick.fraction,
-                            bg: $GameTokens.ink,
-                            border: { width: 1dp, color: $GameTokens.curtain },
+            fill icon {
+                if !compact {
+                    slot icon {
+                        CastBarIcon(
+                            glyph: status == .Casting ? "◆" : status == .Completed ? "✓" : "×",
                         )
                     }
                 }
             }
         }
+        CastBarTrack(
+            ticks: channel_ticks,
+            w: inline_track ? 1fr : 100%,
+            h: compact ? 4dp : 10dp * $GameViewportTokens.scale,
+            outline: { width: 1px, color: $GameTokens.outline, offset: 0px },
+            overflow: .clip,
+        ) as export part track = game_cast_bar_track: Skin<Paint> {
+            CastBarFill() as export part fill_ink = game_cast_bar_fill: Skin<Paint>
+        }
         if !compact {
-            HudLabel(label: state_label, color: ink, aria_live: casting ? .off : .polite)
+            CastBarStatus()
         }
     }
 }

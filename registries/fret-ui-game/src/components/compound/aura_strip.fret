@@ -1,9 +1,36 @@
 @fret(1)
 import { GameTokens, hud_backing } from "../../tokens.fret"
 
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
 import { HudTypography } from "../primitives.fret"
 
-import { AuraEffect } from "../aura_strip.fret"
+export enum AuraPolarity { Buff, Debuff }
+
+skin AuraBadgeSkin(polarity: AuraPolarity, expired: Bool, expiring: Bool) {
+    ...HudTypography
+    let ink = expiring ? $GameTokens.signal.warning : expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
+    bg: expired ? $GameTokens.track : hud_backing($GameTokens.panel)
+    border: { width: $GameTokens.outline_width, color: ink }
+    border_style: expired ? .dashed : .solid
+    radius: $GameTokens.radius
+    when !expired {
+        border_gradient: linear_gradient(
+            135deg,
+            [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
+        )
+    }
+    when .high_contrast { border_gradient: null }
+}
+
+export struct AuraEffect {
+    id: RowKey
+    label: String
+    polarity: AuraPolarity = .Buff
+    stacks: Int = 1
+    remaining_seconds: Number? = null
+    expiring: Bool = false
+}
 
 keyframes badge_in { from { opacity: 0.0; scale: 0.9 } to { opacity: 1.0; scale: 1.0 } }
 
@@ -21,6 +48,7 @@ export component AuraStripRoot(
     effects: List<AuraEffect> = [],
     overflow_count: Int = 0,
     label: String = t("fret-ui-game-active-effects"),
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     row(
@@ -35,7 +63,37 @@ export component AuraStripRoot(
     ) as export part game_aura_strip_root: Skin<Paint> {
         for effect in effects key effect.id {
             slot badge(effect: effect) {
-                AuraStripBadge(effect: effect)
+                AuraStripBadge(effect: effect, compact: compact)
+            }
+        }
+        slot {
+            if overflow_count > 0 {
+                AuraStripOverflow(count: overflow_count)
+            }
+        }
+    }
+}
+
+export(package) component AuraStripFlow(
+    effects: List<AuraEffect> = [],
+    overflow_count: Int = 0,
+    label: String = t("fret-ui-game-active-effects"),
+    compact: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    flow(
+        dir: compact ? .col : .row,
+        skin: HudTypography,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        wrap: !compact,
+        role: .list,
+        a11y_label: label,
+        hit: .none,
+        ...root,
+    ) as export part game_aura_strip_root: Skin<Paint, Typography, Motion> {
+        for effect in effects key effect.id {
+            slot badge(effect: effect) {
+                AuraStripBadge(effect: effect, compact: compact)
             }
         }
         slot {
@@ -50,31 +108,58 @@ export component AuraStripBadge(
     effect: AuraEffect,
     // Retained hosts can publish displayed_tenths / 10 independently of paint ticks.
     accessible_seconds: Number? = null,
+    compact: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    AuraBadgeSurface(
+        effect: effect,
+        accessible_seconds: accessible_seconds,
+        compact: compact,
+        ...root,
+    ) as export part game_aura_strip_badge = game_aura_strip_badge: Skin<Paint, Motion> {
+        fill => slot
+    }
+}
+
+export(package) component AuraBadgeSurface(
+    effect: AuraEffect,
+    // Retained hosts can publish displayed_tenths / 10 independently of paint ticks.
+    accessible_seconds: Number? = null,
+    stack_label: String = t("fret-ui-game-aura-stack"),
+    stacks_label: String = t("fret-ui-game-aura-stacks"),
+    seconds_label: String = t("fret-ui-game-aura-seconds"),
+    short_seconds: String? = null,
+    buff_label: String = t("fret-ui-game-buff"),
+    debuff_label: String = t("fret-ui-game-debuff"),
+    expiring_label: String = t("fret-ui-game-expiring"),
+    expired_label: String = t("fret-ui-game-expired"),
+    compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     let debuff = effect.polarity == .Debuff
     let expired = effect.remaining_seconds != null && (effect.remaining_seconds ?? 0.0) <= 0.0
     let expiring = !expired && effect.expiring && effect.remaining_seconds != null
-    let ink = expired ? $GameTokens.muted : expiring ? $GameTokens.signal.warning : debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
-    let polarity = debuff ? t("fret-ui-game-debuff") : t("fret-ui-game-buff")
-    let status = expired ? t("fret-ui-game-expired") : expiring ? t("fret-ui-game-expiring") : ""
-    let stacks = effect.stacks == 1 ? t("fret-ui-game-aura-stack") : t("fret-ui-game-aura-stacks")
-    let remaining = clamp(0.0, accessible_seconds ?? effect.remaining_seconds ?? 0.0, 999.9)
-    let seconds_label = t("fret-ui-game-aura-seconds")
-    let time_hint = effect.remaining_seconds == null ? "" : f", {remaining:.1} {seconds_label}"
+    let ink = expired ? $GameTokens.muted : debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
+    let polarity = debuff ? debuff_label : buff_label
+    let status = expired ? expired_label : expiring ? expiring_label : ""
+    let stacks = effect.stacks == 1 ? stack_label : stacks_label
+    let remaining = max(0.0, effect.remaining_seconds ?? 0.0)
+    let announced = max(0.0, accessible_seconds ?? remaining)
+    let time_hint = effect.remaining_seconds == null ? "" : f", {announced:.1} {seconds_label}"
     let status_hint = status == "" ? "" : f", {status}"
     // Clear the timer lane before the returning badge reaches full opacity.
-    frame(w: .fit, h: .fit, hit: .none, ...root) @flip(duration: 60ms, curve: .ease_in) {
+    frame(w: compact ? .fill : .fit, h: .fit, hit: .none, ...root)
+        @flip(duration: 60ms, curve: .ease_in) {
         row(
-            w: .fit,
+            w: compact ? 100% : .fit,
+            h: .fit,
+            wrap: !compact,
             align_y: .center,
-            pad_x: $GameTokens.space_sm,
-            pad_y: $GameTokens.space_xs,
-            gap: $GameTokens.space_xs,
-            bg: hud_backing($GameTokens.panel),
-            border: { width: $GameTokens.outline_width, color: ink },
-            border_style: expired ? .dashed : .solid,
-            radius: $GameTokens.radius,
+            pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
+            pad_y: compact ? 3dp : $GameTokens.space_xs * $GameViewportTokens.scale,
+            gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+            skin: AuraBadgeSkin(polarity: effect.polarity, expired: expired, expiring: expiring),
+            font_size: compact ? $GameTokens.label_size : $GameTokens.label_size * $GameViewportTokens.scale,
             role: .listitem,
             hit: .none,
             a11y_label: f"{polarity}: {effect.label}, {effect.stacks} {stacks}{time_hint}{status_hint}",
@@ -93,17 +178,24 @@ export component AuraStripBadge(
                 curve: .ease_out,
                 phase: .exit,
             )
-            as export part game_aura_strip_badge: Skin<Paint, Motion> {
-            provide badge_ink: ink
+            as export part game_aura_strip_badge: Skin<Paint, Typography, Motion> {
+            provide badge_ink: !compact && expiring ? $GameTokens.signal.warning : ink
             provide badge_debuff: debuff
             provide badge_stacks: effect.stacks
             provide badge_seconds: effect.remaining_seconds
             slot {
                 AuraStripIcon()
-                text(effect.label, selectable: false)
+                text(effect.label, truncate: true, selectable: false)
                 AuraStripStacks()
-                if effect.remaining_seconds != null {
-                    AuraStripTimer()
+                if !compact && effect.remaining_seconds != null {
+                    if let unit = short_seconds {
+                        AuraStripTimer(
+                            caption: expired ? expired_label : expiring ? f"{remaining:.1} {unit} · {expiring_label}" : f"{remaining:.1} {unit}",
+                            warning: expiring,
+                        )
+                    } else {
+                        AuraStripTimer()
+                    }
                 }
             }
         }
@@ -129,6 +221,9 @@ export component AuraStripStacks(...root: Props<Layout, Paint, Typography>) {
     consume badge_ink as ink
     text(
         f"×{count}",
+        pad_x: $GameTokens.space_xs,
+        bg: $GameTokens.curtain,
+        radius: $GameTokens.radius / 2,
         display: count > 1 ? .auto : .none,
         direction: .ltr,
         color: ink,
@@ -159,21 +254,35 @@ component CountdownDigit() {
 
 /// Bind AuraTimerMount before first paint in retained mode (0.0 through 999.9 seconds).
 export component AuraStripTimer(
+    caption: String? = null,
+    warning: Bool = false,
     duration: Number? = null,
     retained: Bool = false,
     ...root: Props<Layout, Paint, Typography>,
 ) {
     consume badge_seconds as seconds
     consume badge_ink as ink
-    let remaining = clamp(0.0, seconds ?? 0.0, 999.9)
+    let remaining = max(0.0, seconds ?? 0.0)
     let fraction = retained || duration == null ? 1.0 : clamp(
         0.0,
         max(0.0, seconds ?? 0.0) / max(0.001, duration ?? 1.0),
         1.0,
     )
-    col(w: 3rem, hit: .none, display: seconds == null ? .none : .auto, ...root)
-        as export part game_aura_strip_timer: Skin<Paint> {
-        if retained {
+    col(
+        w: caption == null ? 3rem : .fit,
+        hit: .none,
+        display: seconds == null ? .none : .auto,
+        ...root,
+    ) as export part game_aura_strip_timer: Skin<Paint> {
+        if let value = caption {
+            text(
+                value,
+                color: warning ? $GameTokens.signal.warning : $GameTokens.muted,
+                direction: .ltr,
+                font_numeric: .tabular,
+                selectable: false,
+            )
+        } else if retained {
             row(
                 key: "aura-digits",
                 direction: .ltr,
@@ -206,6 +315,7 @@ export component AuraStripTimer(
         }
         frame(
             key: "aura-sweep",
+            display: caption == null ? .auto : .none,
             w: .fill,
             h: 3dp,
             bg: ink,
@@ -221,10 +331,15 @@ export component AuraStripTimer(
 export component AuraStripOverflow(count: Int, ...root: Props<Layout, Paint, Typography>) {
     text(
         f"+{count}",
+        key: "aura-overflow",
+        font_numeric: .tabular,
+        font_weight: 700,
+        radius: $GameTokens.radius,
         role: .listitem,
         direction: .ltr,
         bg: hud_backing($GameTokens.band),
-        pad: $GameTokens.space_xs,
+        pad_x: $GameTokens.space_sm,
+        pad_y: 3dp,
         hit: .none,
         selectable: false,
         ...root,

@@ -3,39 +3,15 @@ import { GameTokens, hud_backing } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
+export { InventoryRarity, rarity_ink, rarity_symbol } from "./compound/item_slot.fret"
+
+import { ItemSlotCardRoot } from "./compound/item_slot.fret"
+
 import {
-    ActivationReason,
-    SlotActivation,
-    activation_ink,
-    slot_activation_with_labels,
-} from "./slot_activation.fret"
-
-import { HudActionSkin, HudProgress, HudSymbols } from "./primitives.fret"
-
-export enum InventoryRarity { Common, Uncommon, Rare, Epic, Legendary }
-
-export fn rarity_symbol(rarity: InventoryRarity) -> String {
-    match rarity { .Legendary => "★", .Epic => "◆", .Rare => "▲", .Uncommon => "◇", .Common => "●" }
-}
-
-export fn rarity_ink(rarity: InventoryRarity) -> Color {
-    match rarity {
-        .Common => $GameTokens.rarity.common,
-        .Uncommon => $GameTokens.rarity.uncommon,
-        .Rare => $GameTokens.rarity.rare,
-        .Epic => $GameTokens.rarity.epic,
-        .Legendary => $GameTokens.rarity.legendary,
-    }
-}
-
-skin InventorySlotSkin(inline_details: Bool = false) {
-    ...HudActionSkin
-    h: (inline_details ? 6.5rem + 48dp : 5rem + 44dp) * $GameViewportTokens.scale
-    pad: $GameTokens.space_sm * $GameViewportTokens.scale
-    gap: $GameTokens.space_xs * $GameViewportTokens.scale
-    bg: hud_backing($GameTokens.panel)
-    radius: $GameTokens.radius
-}
+    InventoryGridRoot,
+    InventoryGridCells,
+    InventoryGridDetails,
+} from "./compound/inventory_grid.fret"
 
 export struct InventorySlot {
     id: RowKey
@@ -86,190 +62,45 @@ export component InventorySlotCard(
     queued_label: String = t("fret-ui-game-slot-queued"),
     cooldown_label: String = t("fret-ui-game-slot-cooldown"),
     ...root: Props<Layout, Paint, Typography, A11y>,
-) wraps headless::Button {
+) {
     event activate()
 
-    let fraction = clamp(0.0, cooldown, 1.0)
-    let cooldown_name = cooldown_label == "" ? t("fret-ui-game-slot-cooldown") : cooldown_label
-    let activation = slot_activation_with_labels(
-        disabled,
-        insufficient_resource,
-        fraction,
-        allow_cooldown_queue,
-        queued,
-        cooldown_name,
-        resource_shortage_badge,
-        resource_shortage_label,
-        disabled_badge,
-        disabled_label,
-        queue_ready_label,
-        queued_label,
-    )
-    let ink = rarity_ink(rarity)
-    let rarity_glyph = rarity_symbol(rarity)
-    let rarity_name = rarity_label ?? match rarity {
-        .Legendary => t("fret-ui-game-rarity-legendary"),
-        .Epic => t("fret-ui-game-rarity-epic"),
-        .Rare => t("fret-ui-game-rarity-rare"),
-        .Uncommon => t("fret-ui-game-rarity-uncommon"),
-        .Common => t("fret-ui-game-rarity-common"),
-    }
-    let rarity_text = f"{rarity_glyph} {rarity_name}"
-    let name = show_rarity ? f"{label}, {rarity_text}" : label
-    let stack_description = quantity > 0 ? t(
-        "fret-ui-game-inventory-quantity",
-        args: { count: quantity },
-    ) : null
-    col &trigger(
-        skin: InventorySlotSkin(inline_details: details != ""),
+    ItemSlotCardRoot(
+        rarity: rarity,
+        show_rarity: show_rarity,
+        icon: icon,
+        icon_ready: icon_ready,
+        details: details,
+        id: id,
+        label: label,
+        quantity: quantity,
+        rarity_label: rarity_label,
+        selected: selected,
+        disabled: disabled,
+        insufficient_resource: insufficient_resource,
+        cooldown: cooldown,
+        queued: queued,
+        allow_cooldown_queue: allow_cooldown_queue,
+        resource_shortage_badge: resource_shortage_badge,
+        resource_shortage_label: resource_shortage_label,
+        disabled_badge: disabled_badge,
+        disabled_label: disabled_label,
+        queue_ready_label: queue_ready_label,
+        queued_label: queued_label,
+        cooldown_label: cooldown_label,
+        h: (details != "" ? 6.5rem + 48dp : 5rem + 44dp) * $GameViewportTokens.scale,
+        pad: $GameTokens.space_sm * $GameViewportTokens.scale,
+        bg: hud_backing($GameTokens.panel),
+        radius: $GameTokens.radius,
         w: clamp(0dp, max(152dp, 9rem) * $GameViewportTokens.scale, 100%),
         align_y: details == "" ? .center : .start,
-        selected: selected,
-        disabled: !activation.enabled,
-        arg: id,
-        a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",
-        a11y_description: stack_description,
         ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
-        on press => emit self::activate()
-        stack(w: 100%, h: 100%, hit: .none) {
-            // Rarity lives inside the content box. The outer edge belongs to interaction.
-            frame(
-                key: "rarity-strip",
-                w: .fill,
-                h: 2dp,
-                anchor: .bottom,
-                bg: ink,
-                a11y: .decorative,
-            )
-            slot face(
-                item: {
-                    id: id,
-                    label: label,
-                    quantity: quantity,
-                    rarity: rarity,
-                    disabled: disabled,
-                },
-                activation: activation,
-                selected: selected,
-            ) {
-                col(
-                    w: .fill,
-                    h: .fill,
-                    gap: $GameTokens.space_xs,
-                    pad_bottom: 6dp,
-                    align_y: .space_between,
-                ) {
-                    slot content(id: id, label: label) {
-                        if let picture = icon_ready ? icon : null {
-                            image(
-                                picture,
-                                key: "slot-art",
-                                w: .fill,
-                                h: 2.5rem * $GameViewportTokens.scale,
-                                fit: .contain,
-                                a11y: .decorative,
-                                hit: .none,
-                            ) as export part art: Skin<Paint>
-                        } else {
-                            frame(
-                                w: .fill,
-                                h: (show_rarity ? 2.5rem : 3.75rem) * $GameViewportTokens.scale,
-                                align_y: .center,
-                            ) {
-                                text(
-                                    label,
-                                    key: "slot-label",
-                                    w: .fill,
-                                    max_lines: show_rarity ? 2 : 3,
-                                    line_height: 1.2x,
-                                    overflow_wrap: .anywhere,
-                                    truncate: true,
-                                    font_weight: 600,
-                                    selectable: false,
-                                ) as export part label: Skin<Paint, Typography>
-                            }
-                        }
-                    }
-                    if show_rarity {
-                        frame(w: .fill, h: 1.25rem * $GameViewportTokens.scale, align_y: .center) {
-                            text(
-                                rarity_text,
-                                key: "slot-rarity",
-                                font_family: $HudSymbols.font,
-                                w: .fill,
-                                truncate: true,
-                                color: activation.enabled ? ink : $GameTokens.muted,
-                                font_weight: 700,
-                                selectable: false,
-                            ) as export part rarity_badge: Skin<Paint, Typography>
-                        }
-                    }
-                    if details != "" {
-                        frame(w: .fill, h: 1.5rem * $GameViewportTokens.scale, align_y: .center) {
-                            text(
-                                selected ? details : "",
-                                w: .fill,
-                                truncate: true,
-                                max_lines: 1,
-                                color: $GameTokens.muted,
-                                selectable: false,
-                            ) as export part details: Skin<Paint, Typography>
-                        }
-                    }
-                    row(
-                        w: .fill,
-                        h: 1.25rem * $GameViewportTokens.scale,
-                        align_x: .space_between,
-                        gap: $GameTokens.space_xs,
-                        align_y: .center,
-                    ) {
-                        if quantity > 1 {
-                            text(
-                                f"×{quantity}",
-                                truncate: true,
-                                direction: .ltr,
-                                font_numeric: .tabular,
-                                color: $GameTokens.muted,
-                                selectable: false,
-                            )
-                        }
-                        text(
-                            activation.badge,
-                            w: 1fr,
-                            text_align: .end,
-                            truncate: true,
-                            color: activation.enabled ? activation_ink(activation.reason) : mix_color(
-                                activation_ink(activation.reason),
-                                $GameTokens.muted,
-                                0.55,
-                            ),
-                            font_numeric: .tabular,
-                            selectable: false,
-                        ) as export part status: Skin<Paint, Typography>
-                    }
-                    if activation.reason == ActivationReason::Cooldown {
-                        HudProgress(
-                            label: cooldown_name,
-                            progress: fraction,
-                            ink: $GameTokens.signal.warning,
-                            h: 3dp,
-                        ) as export part cooldown = track: Skin<Paint>
-                    }
-                }
-            }
-            slot overlay(
-                item: {
-                    id: id,
-                    label: label,
-                    quantity: quantity,
-                    rarity: rarity,
-                    disabled: disabled,
-                },
-                activation: activation,
-                selected: selected,
-            ) {}
-        }
+    ) as export part root = game_item_slot_root: Skin<Paint, Typography, Motion> {
+        on activate => emit self::activate()
+        fill face => slot face
+        fill content => slot content
+        fill overlay => slot overlay
+        export part { art, label, rarity_badge, details, status, cooldown }
     }
 }
 
@@ -320,15 +151,16 @@ export component InventoryGrid(
 
     let card_width = max(56dp, 4.5rem) * $GameViewportTokens.scale
     let gap = $GameTokens.space_sm * $GameViewportTokens.scale
-    col &inventory(
+    InventoryGridRoot(
+        label: label,
+        pad: 0dp,
+        border_width: 0dp,
+        bg: null,
         w: clamp(0dp, 6 * card_width + 5 * gap, 100%),
         gap: gap,
-        role: .group,
-        a11y_label: label,
-        hit: .passthrough,
         ...root,
-    ) as export part root: Skin<Paint> {
-        flow(dir: .row, wrap: true, w: .fill, gap: gap, role: .list) {
+    ) as export part root = game_inventory_grid_root: Skin<Paint> {
+        InventoryGridCells(gap: gap, role: .list) {
             if let views = slot_views {
                 for view, index in views key view.item.id {
                     InventoryGridCard(
@@ -338,17 +170,7 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
-                        fill overlay(
-                            item: card_view,
-                            activation: card_activation,
-                            selected: card_selected,
-                        ) {
-                            slot overlay(
-                                item: card_view,
-                                activation: card_activation,
-                                selected: card_selected,
-                            ) {}
-                        }
+                        fill overlay => slot overlay
                     }
                 }
             } else {
@@ -360,17 +182,7 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
-                        fill overlay(
-                            item: card_view,
-                            activation: card_activation,
-                            selected: card_selected,
-                        ) {
-                            slot overlay(
-                                item: card_view,
-                                activation: card_activation,
-                                selected: card_selected,
-                            ) {}
-                        }
+                        fill overlay => slot overlay
                     }
                 }
             }
@@ -379,13 +191,11 @@ export component InventoryGrid(
             scroll_view(w: .fill, h: 2.5rem * $GameViewportTokens.scale, axis: .y) {
                 for view in views key view.item.id {
                     if selected == view.item.id && view.details != "" {
-                        text(
-                            view.details,
-                            w: .fill,
-                            overflow_wrap: .anywhere,
-                            color: $GameTokens.muted,
-                            selectable: false,
-                        ) as export part details: Skin<Paint, Typography>
+                        InventoryGridDetails(h: .fit, label: view.details, color: $GameTokens.muted)
+                            as export part details = game_inventory_grid_details: Skin<
+                                Paint,
+                                Typography,
+                            >
                     }
                 }
             }

@@ -5,7 +5,7 @@ import { GameViewportTokens } from "../../themes/desktop.fret"
 
 import { HudTypography } from "../primitives.fret"
 
-import { Faction, faction_ink } from "../scoreboard.fret"
+import { Faction, faction_ink } from "./scoreboard.fret"
 
 context pin_label: String = ""
 
@@ -16,6 +16,28 @@ context pin_angle: Angle = 0deg
 context pin_offscreen: Bool = false
 
 export component WorldMarkerPinRoot(
+    label: String = t("fret-ui-game-objective"),
+    distance: String = "",
+    faction: Faction = .Neutral,
+    offscreen: Bool = false,
+    bearing: Angle = 0deg,
+    occluded: Bool = false,
+    ...root: Props<Layout, Paint, Transform, Typography, A11y>,
+) {
+    WorldMarkerSurface(
+        label: label,
+        distance: distance,
+        faction: faction,
+        offscreen: offscreen,
+        bearing: bearing,
+        occluded: occluded,
+        ...root,
+    ) as export part game_world_marker_pin_root = game_world_marker_pin_root: Skin<Paint, Motion> {
+        fill => slot
+    }
+}
+
+export(package) component WorldMarkerSurface(
     label: String = t("fret-ui-game-objective"),
     distance: String = "",
     faction: Faction = .Neutral,
@@ -42,15 +64,23 @@ export component WorldMarkerPinRoot(
         role: .group,
         a11y_label: offscreen ? t("fret-ui-game-offscreen", args: { caption: caption }) : caption,
         ...root,
-    ) as export part game_world_marker_pin_root: Skin<Paint, Motion> {
+    ) as export part game_world_marker_pin_root: Skin<Paint, Typography, Motion> {
         provide pin_label: label
         provide pin_distance: distance
         provide pin_angle: bearing
         provide pin_offscreen: offscreen
         slot {
-            WorldMarkerPinGlyph()
+            slot glyph {
+                WorldMarkerPinGlyph()
+            }
             WorldMarkerPinLabel()
-            WorldMarkerPinDistance()
+            if distance != "" {
+                WorldMarkerPinDistance()
+                    as export part game_world_marker_pin_distance = game_world_marker_pin_distance: Skin<
+                        Paint,
+                        Typography,
+                    >
+            }
         }
     }
 }

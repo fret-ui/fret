@@ -5,7 +5,34 @@ import { GameViewportTokens } from "../../themes/desktop.fret"
 
 import { HudLabel, HudPanelSkin } from "../primitives.fret"
 
-import { ScoreboardTeam, ScoreboardPlayer, faction_ink } from "../scoreboard.fret"
+export enum Faction { Friendly, Enemy, Neutral, Squad }
+
+export struct ScoreboardPlayer {
+    id: RowKey
+    rank: Int
+    callsign: String
+    kills: Int
+    deaths: Int
+    assists: Int
+    ping_ms: Int
+}
+
+export struct ScoreboardTeam {
+    id: RowKey
+    label: String
+    faction: Faction
+    affiliation: String
+    players: List<ScoreboardPlayer>
+}
+
+export(package) fn faction_ink(faction: Faction) -> Color {
+    match faction {
+        .Friendly => $GameTokens.faction.friendly,
+        .Enemy => $GameTokens.faction.enemy,
+        .Neutral => $GameTokens.faction.neutral,
+        .Squad => $GameTokens.faction.squad,
+    }
+}
 
 context board_header: Bool = false
 
@@ -14,6 +41,18 @@ context board_local: RowKey? = null
 // A host can replace the eager body with a bounded virtual window. Adapter keys
 // stay with that window, independent of the local player highlight.
 export component ScoreboardRoot(
+    title: String = t("fret-ui-game-scoreboard"),
+    teams: List<ScoreboardTeam> = [],
+    local_player: RowKey? = null,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    ScoreboardTable(title: title, teams: teams, local_player: local_player, ...root)
+        as export part game_scoreboard_root = game_scoreboard_root: Skin<Paint> {
+        fill => slot
+    }
+}
+
+export(package) component ScoreboardTable(
     title: String = t("fret-ui-game-scoreboard"),
     teams: List<ScoreboardTeam> = [],
     local_player: RowKey? = null,
@@ -31,7 +70,7 @@ export component ScoreboardRoot(
         role: .table,
         a11y_label: title,
         ...root,
-    ) as export part game_scoreboard_root: Skin<Paint> {
+    ) as export part game_scoreboard_root: Skin<Paint, Typography, Motion> {
 
         provide board_local: local_player
         slot {
@@ -49,6 +88,7 @@ export component ScoreboardHeading(
 ) {
     col(w: .fill, ...root) as export part game_scoreboard_heading: Skin<Paint, Typography> {
         HudLabel(label: label, color: $GameTokens.ink, heading: true, role: .heading)
+            as export part game_scoreboard_title: Skin<Paint, Typography>
         slot {
             ScoreboardRow(header: true) {
                 ScoreboardCell(label: t("fret-ui-game-scoreboard-rank"), column: .Rank)
@@ -64,8 +104,7 @@ export component ScoreboardTeamSection(
     team: ScoreboardTeam,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: .fill, role: .group, key: team.id, ...root)
-        as export part game_scoreboard_team_section: Skin<Paint> {
+    col(w: .fill, role: .group, ...root) as export part game_scoreboard_team_section: Skin<Paint> {
         row &team_header(
             w: .fill,
             bg: $GameTokens.band,
@@ -73,11 +112,12 @@ export component ScoreboardTeamSection(
             border_color: faction_ink(team.faction),
             pad_x: $GameTokens.space_sm,
             pad_y: $GameTokens.space_xs,
-        ) {
+            role: .row,
+        ) as export part game_scoreboard_team: Skin<Paint, Typography> {
             HudLabel(
                 label: f"{team.affiliation} · {team.label}",
                 w: 1fr,
-                role: .heading,
+                role: .cell,
                 color: faction_ink(team.faction),
                 font_weight: 700,
             )
@@ -91,10 +131,12 @@ export component ScoreboardTeamSection(
     }
 }
 
-component ScoreboardPlayerLine(player: ScoreboardPlayer) {
+export(package) component ScoreboardPlayerLine(
+    player: ScoreboardPlayer,
+    you: String = t("fret-ui-game-scoreboard-you"),
+) {
     consume board_local as local
-    let you = t("fret-ui-game-scoreboard-you")
-    ScoreboardRow(id: player.id) {
+    ScoreboardRow(id: player.id) as export part row_ink: Skin<Paint, Typography> {
         ScoreboardCell(label: f"{player.rank}", column: .Rank)
         ScoreboardCell(label: player.id == local ? f"{you} · {player.callsign}" : player.callsign)
         ScoreboardCell(

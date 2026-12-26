@@ -632,6 +632,225 @@ export component Scene() {
 }
 
 #[test]
+fn aura_defaults_keep_the_sweep_and_distinguish_visible_and_announced_time() {
+    replay(
+        r#"@fret(1)
+import "@fret_ui/game" as g
+export component Scene() {
+    col(w: 500dp) {
+        frame(key: "reference", w: 3rem, h: 1dp)
+        g::AuraStripRoot(key: "default", effects: [{id: 1u64, label: "Regen", remaining_seconds: 8.5}])
+        g::AuraStripBadge(key: "override", effect: {id: 2u64, label: "Guard", remaining_seconds: 7.5}, accessible_seconds: 1.2)
+        g::AuraStripRoot(key: "compact", compact: true, effects: [{id: 3u64, label: "Quick", remaining_seconds: 3.5}])
+        g::AuraStrip(short_seconds: "s", seconds_label: "seconds", effects: [{id: 4u64, label: "Ward", remaining_seconds: 1800.0}])
+    }
+}"#,
+        DataStore::new,
+        |ui| {
+            let width = ui.tree.bounds(key(ui, "reference")).unwrap().width;
+            for (root, value) in [("default", "8.5"), ("override", "7.5")] {
+                let badge = key(ui, root);
+                let countdown = ui.tree.find_unique_by_key(badge, "aura-countdown").unwrap();
+                assert_eq!(countdown, text(ui, value));
+                let sweep = ui.tree.find_unique_by_key(badge, "aura-sweep").unwrap();
+                assert!(ui.tree.is_painted(sweep));
+                for id in [countdown, sweep, ui.tree.parent(countdown).unwrap()] {
+                    assert_eq!(ui.tree.bounds(id).unwrap().width, width);
+                }
+            }
+            text(ui, "Quick");
+            assert!(
+                ui.tree
+                    .find_by_key(key(ui, "compact"), "aura-countdown")
+                    .is_none()
+            );
+            text(ui, "1800.0 s");
+            for (name, seconds) in [("Guard", "1.2"), ("Ward", "1800.0 seconds")] {
+                assert!(
+                    ui.tree
+                        .node_ids()
+                        .any(|id| ui
+                            .tree
+                            .semantic_node(id)
+                            .is_some_and(|s| s.label.as_deref().is_some_and(|label| label
+                                .contains(name)
+                                && label.contains(seconds))))
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn compact_cast_defaults_and_terminal_announcements_fit_the_track() {
+    replay(
+        r#"@fret(1)
+import "@fret_ui/game" as g
+export component Scene() {
+    col(w: 240dp) {
+        g::CastBarRoot(key: "cast", compact: true, remaining: "2.1 s", w: .fill)
+        g::CastBar(compact: true, status: .Interrupted, interrupted_label: "Interrupted by another spell in the middle of casting")
+        g::CastBar(compact: true, status: .Failed, failed_label: "Failed because there was no available target")
+        g::CastBar(compact: true, status: .Completed, completed_label: "Completed casting the spell successfully")
+    }
+}"#,
+        DataStore::new,
+        |ui| {
+            text(ui, "2.1 s");
+            assert!(!ui.tree.node_ids().any(|id| ui.tree.is_painted(id)
+                && ui.tree.text_content(id).is_some_and(|s| s.as_str() == "◆")));
+            let track = *ui.tree.children(key(ui, "cast")).last().unwrap();
+            assert_eq!(ui.tree.bounds(track).unwrap().height, 4.0);
+            for label in [
+                "Interrupted by another spell in the middle of casting",
+                "Failed because there was no available target",
+                "Completed casting the spell successfully",
+            ] {
+                let id = text(ui, label);
+                let (tree, cache) = ui.tree_and_text_cache();
+                assert_eq!(
+                    tree.semantic_node(id).unwrap().live,
+                    Some(fret_core::semantics::LiveRegion::Polite)
+                );
+                let parent = tree.bounds(tree.parent(id).unwrap()).unwrap();
+                let bounds = tree.bounds(id).unwrap();
+                assert!(
+                    bounds.width > 0.0 && bounds.width <= parent.width * 0.6 + 1.0,
+                    "{bounds:?} in {parent:?}"
+                );
+                assert!(cache.truncated_display_text(tree, id).is_some());
+                assert_eq!(cache.semantic_lines(tree, id).count(), 1);
+            }
+        },
+    );
+}
+
+#[test]
+fn scoreboard_team_and_player_can_share_an_id() {
+    replay(
+        r#"@fret(1)
+import "@fret_ui/game" as g
+const teams: List<g::ScoreboardTeam> = [{id: 7u64, label: "Blue", faction: .Friendly, affiliation: "Allies", players: [{ id: 7u64, rank: 1, callsign: "Pine", kills: 1, deaths: 2, assists: 3, ping_ms: 24 }]}]
+export component Scene() {
+    col(size: .fill) {
+        g::Scoreboard(key: "facade", teams: teams)
+        g::ScoreboardRoot(key: "compound", teams: teams)
+    }
+}"#,
+        DataStore::new,
+        |ui| {
+            let id = fret_core::value::NodeKey::Unsigned(7).encode();
+            for root in ["facade", "compound"] {
+                let table = key(ui, root);
+                let player = ui.tree.find_unique_by_key(table, &id).unwrap();
+                assert_eq!(ui.tree.find_by_key(table, &id), Some(player));
+                assert!(ui.tree.children(player).iter().any(|&cell| {
+                    ui.tree
+                        .text_content(cell)
+                        .is_some_and(|v| v.as_str() == "Pine")
+                }));
+            }
+        },
+    );
+}
+
+#[test]
+fn custom_stat_cells_align_with_the_heading() {
+    replay(
+        r#"@fret(1)
+import "@fret_ui/game" as g
+const stat: g::StatDiff = { id: 8u64, label: "Armor", equipped: 2.0, candidate: 5.0 }
+export component Scene() {
+    g::StatDiffCardRoot(w: 556dp) {
+        g::StatDiffCardHeading(equipped_label: "Worn")
+        g::StatDiffCardRow(stat: stat) {
+            g::StatDiffCardValue(readout: "2 kg")
+            g::StatDiffCardValue(readout: "5 kg")
+            g::StatDiffCardDelta(stat: stat)
+        }
+    }
+}"#,
+        DataStore::new,
+        |ui| {
+            let cells = |s| ui.tree.children(ui.tree.parent(text(ui, s)).unwrap());
+            assert_eq!(
+                ui.tree.node_foreground(text(ui, "2 kg")),
+                ui.tree.node_foreground(text(ui, "Armor"))
+            );
+            let headers = cells("Worn");
+            let values = cells("2 kg");
+            assert_eq!(headers.len(), 4);
+            assert_eq!(values.len(), 4);
+            for (&header, &value) in headers.iter().zip(values) {
+                let a = ui.tree.bounds(header).unwrap();
+                let b = ui.tree.bounds(value).unwrap();
+                assert_eq!((a.x, a.width), (b.x, b.width));
+            }
+        },
+    );
+}
+
+#[test]
+fn party_graphics_complement_localized_status_and_stay_decorative() {
+    replay(
+        r#"@fret(1)
+import "@fret_ui/game" as g
+export component Scene() {
+    g::PartyFrame(leader_label: "Chef", downed_label: "Au sol", members: [{ id: 1u64, name: "Ash", role_label: "Mage", leader: true, downed: true }])
+}"#,
+        DataStore::new,
+        |ui| {
+            for label in ["Chef", "Au sol"] {
+                text(ui, label);
+            }
+            for symbol in ["★", "×"] {
+                let id = text(ui, symbol);
+                assert!(!ui.tree.eligibility(id).is_a11y_projected());
+            }
+        },
+    );
+}
+
+#[test]
+fn compound_text_inherits_custom_typography_and_disabled_slot_ink() {
+    replay(
+        r##"@fret(1)
+import "@fret_ui/game" as g
+export component Scene() {
+    col(w: 480dp) {
+        g::CastBarRoot(key: "cast", spell: "Storm", font_size: 21dp, color: #ef1080)
+        g::PartyFrameMember(key: "ally", member: {id: 1u64, name: "Finch", role_label: "Scout"}, font_size: 21dp, color: #ef1080)
+        row(key: "stats", w: .fill, font_size: 21dp, color: #ef1080) { g::StatDiffCardValue(readout: "12 kg") }
+        g::ItemSlotRoot(key: "slot", label: "Axe", font_size: 21dp, color: #ef1080)
+        g::InventorySlotCard(key: "card", disabled: true, label: "Disabled bow", font_size: 21dp)
+        g::InventorySlotCard(key: "ready", label: "Ready bow")
+    }
+}"##,
+        DataStore::new,
+        |ui| {
+            let ink = |id| ui.tree.node_foreground(id);
+            assert_ne!(ink(key(ui, "ready")), ink(key(ui, "card")));
+            for (parent, label) in [
+                ("cast", "Storm"),
+                ("ally", "Finch"),
+                ("stats", "12 kg"),
+                ("slot", "Axe"),
+                ("card", "Disabled bow"),
+            ] {
+                let ancestor = key(ui, parent);
+                let child = text(ui, label);
+                assert_eq!(
+                    ui.tree.effective_font_size(child),
+                    ui.tree.effective_font_size(ancestor),
+                    "{parent}"
+                );
+                assert_eq!(ink(child), ink(ancestor), "{parent}");
+            }
+        },
+    );
+}
+
+#[test]
 fn tactical_rows_keep_identity_and_separate_numeric_direction_from_quality() {
     replay(
         r#"@fret(1)

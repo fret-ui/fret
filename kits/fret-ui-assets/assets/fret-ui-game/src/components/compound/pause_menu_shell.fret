@@ -12,6 +12,7 @@ export component PauseMenuShellRoot(
     title: String = t("fret-ui-game-paused"),
     dismiss_on_escape: Bool = true,
     open: Bool = true,
+    reduced_transparency: Bool = $env.prefers_reduced_transparency,
     host_width: Size = .fill,
     host_height: Size = .fill,
     ...root: Props<Layout, Paint, Typography, A11y>,
@@ -32,6 +33,7 @@ export component PauseMenuShellRoot(
             col &pause(
                 key: "game-pause",
                 size: .fill,
+                bg: reduced_transparency ? $GameTokens.curtain : null,
                 hit: .opaque,
                 layer: .modal,
                 open: true,
@@ -81,14 +83,24 @@ export component PauseMenuShellScrim(
 }
 
 export component PauseMenuShellPanel(...root: Props<Layout, Paint, Typography, A11y>) {
+    PauseMenuSurface(...root)
+        as export part game_pause_menu_shell_panel = game_pause_menu_shell_panel: Skin<Paint> {
+        fill => slot
+    }
+}
+
+export(package) component PauseMenuSurface(...root: Props<Layout, Paint, Typography, A11y>) {
     scroll_view(
+        key: "game-pause-panel",
         skin: [HudPanelSkin, HudFocusSkin],
         axis: .y,
         w: clamp(0dp, 100%, $GameTokens.menu_width * $GameViewportTokens.scale),
         h: clamp(0dp, .fit, 100%),
         ...root,
-    ) @focus(remember: true) as export part game_pause_menu_shell_panel: Skin<Paint> {
-        col(w: .fill, h: .fit, gap: $GameTokens.space_md * $GameViewportTokens.scale) {
+    )
+        @focus(remember: true)
+        as export part game_pause_menu_shell_panel: Skin<Paint, Typography, Motion> {
+        col(w: .fill, h: .fit, gap: $GameTokens.space_xs * $GameViewportTokens.scale) {
             slot {}
         }
     }
@@ -120,13 +132,17 @@ export component PauseMenuShellStatus(
 }
 
 export component PauseMenuShellActions(...root: Props<Layout, Paint>) {
-    col(w: .fill, gap: $GameTokens.space_sm * $GameViewportTokens.scale, ...root)
+    col(w: .fill, gap: $GameTokens.space_xs * $GameViewportTokens.scale, ...root)
         as export part game_pause_menu_shell_actions: Skin<Paint> {
         slot {}
     }
 }
 
-export component PauseMenuShellHints(...root: Props<Layout, Paint, Typography, A11y>) {
+export component PauseMenuShellHints(
+    controller_hint: String = "",
+    keyboard_hint: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
     col(
         w: .fill,
         gap: $GameTokens.space_xs,
@@ -136,6 +152,18 @@ export component PauseMenuShellHints(...root: Props<Layout, Paint, Typography, A
         color: $GameTokens.muted,
         ...root,
     ) as export part game_pause_menu_shell_hints: Skin<Paint, Typography> {
-        slot {}
+        slot {
+            if controller_hint != "" {
+                HudLabel(
+                    label: controller_hint,
+                    w: .fill,
+                    truncate: false,
+                    color: $GameTokens.muted,
+                )
+            }
+            if keyboard_hint != "" {
+                HudLabel(label: keyboard_hint, w: .fill, truncate: false, color: $GameTokens.muted)
+            }
+        }
     }
 }

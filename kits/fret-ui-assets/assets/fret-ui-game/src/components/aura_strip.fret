@@ -1,43 +1,7 @@
 @fret(1)
-import { GameTokens, hud_backing } from "../tokens.fret"
+export { AuraPolarity, AuraEffect } from "./compound/aura_strip.fret"
 
-import { GameViewportTokens } from "../themes/desktop.fret"
-
-import { HudTypography } from "./primitives.fret"
-
-export enum AuraPolarity { Buff, Debuff }
-
-fn aura_ink(polarity: AuraPolarity, expired: Bool) -> Color {
-    expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
-}
-
-keyframes aura_enter { from { opacity: 0.0; scale: 0.9 } to { opacity: 1.0; scale: 1.0 } }
-
-keyframes aura_exit { from { opacity: 1.0; scale: 1.0 } to { opacity: 0.0; scale: 0.88 } }
-
-skin AuraBadgeSkin(polarity: AuraPolarity, expired: Bool, expiring: Bool) {
-    let ink = expiring ? $GameTokens.signal.warning : aura_ink(polarity, expired)
-    bg: expired ? $GameTokens.track : hud_backing($GameTokens.panel)
-    border: { width: $GameTokens.outline_width, color: ink }
-    border_style: expired ? .dashed : .solid
-    radius: $GameTokens.radius
-    when !expired {
-        border_gradient: linear_gradient(
-            135deg,
-            [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
-        )
-    }
-    when .high_contrast { border_gradient: null }
-}
-
-export struct AuraEffect {
-    id: RowKey
-    label: String
-    polarity: AuraPolarity = .Buff
-    stacks: Int = 1
-    remaining_seconds: Number? = null
-    expiring: Bool = false
-}
+import { AuraStripFlow, AuraBadgeSurface } from "./compound/aura_strip.fret"
 
 export component AuraStrip(
     effects: List<AuraEffect> = [],
@@ -54,114 +18,26 @@ export component AuraStrip(
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    flow &auras(
-        dir: compact ? .col : .row,
-        wrap: !compact,
-        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-        skin: HudTypography,
-        hit: .none,
-        role: .list,
-        a11y_label: label,
+    AuraStripFlow(
+        effects: effects,
+        label: label,
+        overflow_count: overflow_count,
+        compact: compact,
         ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
-        for aura in effects key aura.id {
-            let debuff = aura.polarity == .Debuff
-            let remaining = max(0.0, aura.remaining_seconds ?? 0.0)
-            let expired = aura.remaining_seconds != null && remaining == 0.0
-            let expiring = aura.remaining_seconds != null && !expired && aura.expiring
-            let ink = aura_ink(aura.polarity, expired)
-            let status = expired ? expired_label : expiring ? expiring_label : ""
-            let time_hint = aura.remaining_seconds == null ? "" : f", {remaining:.1} {seconds_label}"
-            let status_hint = status == "" ? "" : f", {status}"
-            frame(w: compact ? .fill : .fit, h: .fit)
-                @flip(
-                    duration: $GameTokens.motion.normal,
-                    curve: .spring(
-                        $GameTokens.motion.spring_snappy_response,
-                        $GameTokens.motion.spring_snappy_damping,
-                    ),
-                ) {
-                row &badge(
-                    wrap: !compact,
-                    w: compact ? 100% : .fit,
-                    h: .fit,
-                    align_y: .center,
-                    gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-                    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
-                    pad_y: compact ? 3dp : $GameTokens.space_xs * $GameViewportTokens.scale,
-                    skin: AuraBadgeSkin(
-                        polarity: aura.polarity,
-                        expired: expired,
-                        expiring: expiring,
-                    ),
-                    role: .listitem,
-                    a11y_label: f"{debuff ? debuff_label : buff_label}: {aura.label}, {aura.stacks} {aura.stacks == 1 ? stack_label : stacks_label}{time_hint}{status_hint}",
-                )
-                    @animation(
-                        frames: aura_enter,
-                        duration: $GameTokens.motion.fast,
-                        track: "aura.enter",
-                        curve: .spring(
-                            $GameTokens.motion.spring_bouncy_response,
-                            $GameTokens.motion.spring_bouncy_damping,
-                        ),
-                        phase: .enter,
-                    )
-                    @animation(
-                        frames: aura_exit,
-                        duration: $GameTokens.motion.fast,
-                        track: "aura.exit",
-                        curve: .ease_out,
-                        phase: .exit,
-                    )
-                    as export part badge: Skin<Paint, Typography, Motion> {
-                    text(
-                        debuff ? "−" : "+",
-                        color: ink,
-                        font_weight: 700,
-                        selectable: false,
-                        a11y: .decorative,
-                    )
-                    text(aura.label, truncate: true, selectable: false)
-                    if aura.stacks > 1 {
-                        text(
-                            f"×{aura.stacks}",
-                            pad_x: $GameTokens.space_xs,
-                            bg: $GameTokens.curtain,
-                            radius: $GameTokens.radius / 2,
-                            color: ink,
-                            direction: .ltr,
-                            font_numeric: .tabular,
-                            selectable: false,
-                        )
-                    }
-                    if !compact && aura.remaining_seconds != null {
-                        text(
-                            expired ? expired_label : expiring ? f"{remaining:.1} {short_seconds} · {expiring_label}" : f"{remaining:.1} {short_seconds}",
-                            color: expiring ? $GameTokens.signal.warning : $GameTokens.muted,
-                            direction: .ltr,
-                            font_numeric: .tabular,
-                            selectable: false,
-                        )
-                    }
-                }
-            }
-        }
-
-        if overflow_count > 0 {
-            text(
-                f"+{overflow_count}",
-                key: "aura-overflow",
-                role: .listitem,
-                direction: .ltr,
-                font_numeric: .tabular,
-                font_weight: 700,
-                bg: hud_backing($GameTokens.band),
-                radius: $GameTokens.radius,
-                pad_x: $GameTokens.space_sm,
-                pad_y: 3dp,
-                selectable: false,
-            )
+    ) as export part root = game_aura_strip_root: Skin<Paint, Typography, Motion> {
+        fill badge(effect: effect) {
+            AuraBadgeSurface(
+                effect: effect,
+                compact: compact,
+                stack_label: stack_label,
+                stacks_label: stacks_label,
+                seconds_label: seconds_label,
+                short_seconds: short_seconds,
+                buff_label: buff_label,
+                debuff_label: debuff_label,
+                expiring_label: expiring_label,
+                expired_label: expired_label,
+            ) as export part badge = game_aura_strip_badge: Skin<Paint, Typography, Motion>
         }
     }
 }

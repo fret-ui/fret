@@ -1,17 +1,16 @@
 @fret(1)
-import { GameTokens, hud_backing } from "../tokens.fret"
+export { TurnUnit } from "./compound/turn_timeline.fret"
 
-import { GameViewportTokens } from "../themes/desktop.fret"
+import { GameTokens } from "../tokens.fret"
 
-import { HudLabel, HudTypography } from "./primitives.fret"
+import { HudLabel } from "./primitives.fret"
 
-import { Faction, faction_ink } from "./scoreboard.fret"
-
-export struct TurnUnit {
-    id: RowKey
-    label: String
-    faction: Faction = .Neutral
-}
+import {
+    TurnTimelineList,
+    TurnTimelineEntry,
+    TurnTimelinePortrait,
+    TurnTimelineIndicator,
+} from "./compound/turn_timeline.fret"
 
 export component TurnTimeline(
     units: List<TurnUnit> = [],
@@ -23,49 +22,25 @@ export component TurnTimeline(
     neutral_label: String = t("fret-ui-game-neutral"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    flow &timeline(
-        dir: .row,
-        wrap: true,
-        skin: HudTypography,
-        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-        role: .list,
-        a11y_label: label,
-        hit: .none,
-        ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
+    TurnTimelineList(active: active, label: label, ...root)
+        as export part root = game_turn_timeline_root: Skin<Paint, Typography, Motion> {
         for unit, index in units key unit.id {
-            let current = unit.id == active
-            let side = match unit.faction {
-                .Enemy => enemy_label,
-                .Neutral => neutral_label,
-                _ => ally_label,
-            }
-            let ink = faction_ink(unit.faction)
-            col &turn(
-                w: clamp(106dp * $GameViewportTokens.scale, .fit, .unbounded),
-                pad: $GameTokens.space_sm * $GameViewportTokens.scale,
-                gap: $GameTokens.space_xs,
-                bg: current ? $GameTokens.local_row : hud_backing($GameTokens.panel),
-                border: {
-                    width: $GameTokens.outline_width,
-                    color: current ? $GameTokens.accent : ink,
-                },
-                border_top_width: current ? 3dp : $GameTokens.outline_width,
-                radius: $GameTokens.radius,
-                role: .listitem,
-                aria_current: current,
-            ) as export part turn: Skin<Paint, Typography, Motion> {
-                row(align_y: .baseline, gap: $GameTokens.space_xs) {
+            TurnTimelineEntry(
+                unit: unit,
+                ally_label: ally_label,
+                enemy_label: enemy_label,
+                neutral_label: neutral_label,
+            ) as export part turn = game_turn_timeline_unit: Skin<Paint, Typography, Motion> {
+                fill ordinal {
                     HudLabel(
                         label: f"{index + 1}",
                         color: $GameTokens.muted,
                         font_numeric: .tabular,
                     )
-                    HudLabel(label: side, color: ink)
                 }
-                HudLabel(label: unit.label, font_weight: 700)
-                if current {
-                    HudLabel(label: current_label, color: $GameTokens.accent)
+                fill {
+                    TurnTimelinePortrait()
+                    TurnTimelineIndicator(label: current_label)
                 }
             }
         }

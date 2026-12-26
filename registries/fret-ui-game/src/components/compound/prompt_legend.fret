@@ -5,7 +5,72 @@ import { GameViewportTokens } from "../../themes/desktop.fret"
 
 import { HudPanelSkin, HudTypography } from "../primitives.fret"
 
-import { PromptBinding, PromptDevice, prompt_glyph } from "../prompt_legend.fret"
+export enum PromptDevice {
+    Keyboard,
+    Gamepad,
+    Xbox,
+    PlayStation,
+    Nintendo,
+    SteamDeck,
+    Generic,
+    Touch,
+}
+
+export struct PromptBinding {
+    id: RowKey
+    action_label: String
+    keyboard: String
+    gamepad: String = ""
+    active_glyph: String? = null
+}
+
+/// Map physical buttons from Xbox notation, preserving custom binding names.
+export fn prompt_glyph(device: PromptDevice, keyboard: String, gamepad: String) -> String {
+    match device {
+        .Keyboard => keyboard,
+        .Touch => "●",
+        .Xbox => gamepad,
+        .PlayStation => match gamepad {
+            "Y" => "△",
+            "A" => "×",
+            "B" => "○",
+            "X" => "□",
+            "LT" => "L2",
+            "RT" => "R2",
+            "LB" => "L1",
+            "RB" => "R1",
+            _ => gamepad,
+        },
+        .Nintendo => match gamepad {
+            "Y" => "X",
+            "A" => "B",
+            "B" => "A",
+            "X" => "Y",
+            "LT" => "ZL",
+            "RT" => "ZR",
+            "LB" => "L",
+            "RB" => "R",
+            _ => gamepad,
+        },
+        .SteamDeck => match gamepad {
+            "LT" => "L2",
+            "RT" => "R2",
+            "LB" => "L1",
+            "RB" => "R1",
+            _ => gamepad,
+        },
+        .Generic => match gamepad {
+            "LT" => "←",
+            "RT" => "→",
+            "Y" => "↑",
+            "A" => "↓",
+            "B" => "→",
+            "X" => "←",
+            _ => gamepad,
+        },
+        .Gamepad => gamepad,
+    }
+}
 
 context legend_device: PromptDevice = .Keyboard
 
@@ -117,7 +182,14 @@ export component PromptLegendKeycap(...root: Props<Layout, Paint, Typography, A1
         hit: .none,
         ...root,
     ) as export part game_prompt_legend_keycap: Skin<Paint, Typography> {
-        text(glyph, selectable: false, a11y: .decorative, hit: .none)
+        text(
+            glyph,
+            w: face ? 1.55rem * scale - 2px : .fit,
+            text_align: .center,
+            selectable: false,
+            a11y: .decorative,
+            hit: .none,
+        )
     }
 }
 

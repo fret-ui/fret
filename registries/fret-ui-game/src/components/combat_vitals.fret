@@ -3,70 +3,17 @@ import { GameTokens } from "../tokens.fret"
 
 import { GameViewportTokens } from "../themes/desktop.fret"
 
-import { HudFill, HudPanelSkin, HudReadoutSkin } from "./primitives.fret"
+export { ResourceKind, resource_ink } from "./primitives.fret"
 
-export enum ResourceKind { Health, Mana, Stamina, Shield }
+import {
+    HudPanelSkin,
+    CombatVitalsMeter,
+    CombatVitalsTrack,
+    CombatVitalsTrail,
+    CombatVitalsFill,
+} from "./primitives.fret"
 
 export enum PromptTone { Default, Primary, Danger }
-
-export fn resource_ink(kind: ResourceKind) -> Color {
-    match kind {
-        .Health => $GameTokens.resource.health,
-        .Mana => $GameTokens.resource.mana,
-        .Stamina => $GameTokens.resource.stamina,
-        .Shield => $GameTokens.resource.shield,
-    }
-}
-
-keyframes danger_pulse { from { opacity: 1.0 } to { opacity: 0.72 } }
-
-component VitalTrack(
-    current: Number,
-    ghost: Number,
-    shield: Number,
-    ink: Color,
-    critical: Bool,
-    ...root: Props<Layout, Paint>,
-) {
-    stack &track(
-        h: 12dp * $GameViewportTokens.scale,
-        bg: $GameTokens.track,
-        border: {
-            width: $GameTokens.outline_width,
-            color: critical ? $GameTokens.signal.danger : $GameTokens.outline,
-        },
-        border_style: critical ? .dashed : .solid,
-        radius: $GameTokens.radius / 2,
-        overflow: .clip,
-        ...root,
-    ) as export part segment: Skin<Paint> {
-        when critical && current > 0.0 && !.reduced_motion && !.high_contrast {
-            @animation(
-                frames: danger_pulse,
-                duration: $GameTokens.motion.hold_confirm,
-                iterations: .infinite,
-                direction: .alternate,
-                track: "critical-health",
-                curve: .ease_in_out,
-            )
-        }
-        HudFill(fraction: ghost, ink: $GameTokens.damage_ghost)
-            as export part trail = ink: Skin<Paint>
-        HudFill(
-            fraction: current,
-            ink: ink,
-            edge: current > 0.0 && current < 1.0 && ghost > current,
-        ) as export part current = ink: Skin<Paint>
-        if shield > 0.0 {
-            HudFill(
-                fraction: shield,
-                ink: $GameTokens.resource.shield,
-                h: 3dp * $GameViewportTokens.scale + 1px,
-                shield: true,
-            )
-        }
-    }
-}
 
 /// Set `backing` to false when the readout already sits on an opaque HUD panel.
 export component VitalBar(
@@ -81,82 +28,35 @@ export component VitalBar(
     backing: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    // Cache localized copy independently of the fraction and the trailing fill.
-    computed name: String = label ?? match kind {
-        .Health => t("fret-ui-game-vital-health"),
-        .Mana => t("fret-ui-game-vital-mana"),
-        .Stamina => t("fret-ui-game-vital-stamina"),
-        .Shield => t("fret-ui-game-vital-shield"),
-    }
-    computed critical_name: String = f"{name}, {critical_label}"
-    let fraction = clamp(0.0, current, 1.0)
-    let trail = max(fraction, clamp(0.0, ghost ?? fraction, 1.0))
-    computed critical: Bool = kind == .Health && fraction <= 0.25
-    let ink = critical ? $GameTokens.signal.danger : resource_ink(kind)
-    col &vital(
-        skin: HudReadoutSkin(backing: backing),
+    CombatVitalsMeter(
+        kind: kind,
+        label: label,
+        critical_label: critical_label,
+        current: current,
+        ghost: ghost,
+        shield: shield,
+        readout: readout,
+        backing: backing,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-        hit: .none,
-        role: .progressbar,
-        a11y_label: critical ? critical_name : name,
-        aria_valuenow: fraction * 100.0,
-        aria_valuetext: readout,
         ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
-        row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_sm) {
-            // Keep the resource name beside four-digit values in a narrow party lane.
-            when !backing && 100vh < 20rem { font_size: $GameTokens.font_size.radial_label }
-            text(
-                name,
-                w: 1fr,
-                color: critical ? ink : $GameTokens.ink,
-                font_weight: 600,
-                truncate: true,
-                selectable: false,
-            )
-            if readout != "" {
-                text(
-                    readout,
-                    font_numeric: .tabular,
-                    direction: .ltr,
-                    color: $GameTokens.ink,
-                    font_weight: 600,
-                    selectable: false,
-                ) as export part readout: Skin<Paint, Typography>
-            }
-        }
-        row &track(
-            w: .fill,
-            gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-            a11y: .decorative,
-        ) as export part track: Skin<Paint> {
-            if segmented {
-                for segment in [0, 1, 2, 3] key segment {
-                    VitalTrack(
+    ) as export part root = game_combat_vitals_resource: Skin<Paint, Typography, Motion> {
+        export part readout = game_combat_vitals_value: Skin<Paint, Typography>
+        fill track {
+            row(w: .fill, gap: $GameTokens.space_xs * $GameViewportTokens.scale, a11y: .decorative)
+                as export part track: Skin<Paint> {
+                for index in (segmented ? [0, 1, 2, 3] : [0]) key index {
+                    CombatVitalsTrack(
+                        segment: index,
+                        segmented: segmented,
                         w: 1fr,
-                        current: fraction * 4 - segment,
-                        ghost: trail * 4 - segment,
-                        shield: shield * 4 - segment,
-                        ink: ink,
-                        critical: critical,
-                    ) {
-                        export part segment = segment: Skin<Paint>
-                        export part current = current: Skin<Paint>
-                        export part trail = trail: Skin<Paint>
+                        h: 12dp * $GameViewportTokens.scale,
+                        radius: $GameTokens.radius / 2,
+                    ) as export part segment = game_combat_vitals_track: Skin<Paint> {
+                        CombatVitalsTrail()
+                            as export part trail = game_combat_vitals_trail: Skin<Paint>
+                        CombatVitalsFill()
+                            as export part current = game_combat_vitals_fill: Skin<Paint>
                     }
-                }
-            } else {
-                VitalTrack(
-                    w: 1fr,
-                    current: fraction,
-                    ghost: trail,
-                    shield: shield,
-                    ink: ink,
-                    critical: critical,
-                ) {
-                    export part segment = segment: Skin<Paint>
-                    export part current = current: Skin<Paint>
-                    export part trail = trail: Skin<Paint>
                 }
             }
         }

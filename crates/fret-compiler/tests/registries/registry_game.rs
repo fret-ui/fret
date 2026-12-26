@@ -321,6 +321,110 @@ fn game_and_hud_libraries_compile_cleanly() {
 }
 
 #[test]
+fn game_compound_parts_and_facade_payloads_keep_their_public_contracts() {
+    use fret_compiler::LibrarySymbol;
+
+    let snapshot = compile_clean(&registry_fs(), GAME)
+        .library_api_snapshot
+        .unwrap();
+    let component = |name: &str| {
+        let LibrarySymbol::Component {
+            parts,
+            slots,
+            forwarded_root_tag,
+            ..
+        } = &snapshot.exports["."][name]
+        else {
+            panic!("{name} is not a component");
+        };
+        (parts, slots, forwarded_root_tag.as_deref())
+    };
+    for (name, tag) in [
+        ("AuraStripRoot", "row"),
+        ("AuraStrip", "flow"),
+        ("CastBarRoot", "col"),
+        ("CastBar", "flow"),
+        ("PartyFrameBadges", "row"),
+        ("ItemSlotRoot", "row"),
+        ("InventorySlotCard", "col"),
+    ] {
+        assert_eq!(component(name).2, Some(tag), "{name}");
+    }
+    assert!(!component("ItemSlotRoot").1.contains_key("card_face"));
+    let LibrarySymbol::Nominal { id: rarity } = &snapshot.exports["."]["InventoryRarity"] else {
+        panic!("InventoryRarity must be a named type");
+    };
+    let LibrarySymbol::Nominal { id: activation } = &snapshot.exports["."]["SlotActivation"] else {
+        panic!("SlotActivation must be a named type");
+    };
+    for slot in ["face", "overlay"] {
+        let [item, state, selected] = component("InventorySlotCard").1[slot].fields.as_slice()
+        else {
+            panic!("unexpected fields in {slot}");
+        };
+        assert_eq!(item.name, "item");
+        assert_eq!(state.name, "activation");
+        assert_eq!(&state.ty, activation);
+        assert_eq!(selected.name, "selected");
+        assert_eq!(selected.ty, "Bool");
+        let Some(fret_compiler::PublicType::Record(fields)) = snapshot.type_graph.get(&item.ty)
+        else {
+            panic!("expected a structural item in {slot}");
+        };
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(name, ty)| (name.as_str(), ty.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("disabled", "Bool"),
+                ("id", "u64"),
+                ("label", "String"),
+                ("quantity", "Int"),
+                ("rarity", rarity.as_str()),
+            ],
+            "{slot}"
+        );
+    }
+    for (name, part, expected) in [
+        ("AuraStripBadge", "game_aura_strip_badge", PAINT | MOTION),
+        ("AuraStripRoot", "game_aura_strip_root", PAINT),
+        ("CastBarRoot", "game_cast_bar_root", PAINT),
+        ("CombatVitalsResource", "game_combat_vitals_resource", PAINT),
+        (
+            "DeathRecapRespawn",
+            "game_death_recap_respawn",
+            PAINT | TYPOGRAPHY,
+        ),
+        ("DeathRecapRoot", "game_death_recap_root", PAINT),
+        ("ItemSlotRoot", "game_item_slot_root", PAINT),
+        (
+            "ObjectiveBannerRoot",
+            "game_objective_banner_root",
+            PAINT | MOTION,
+        ),
+        ("PartyFrameMember", "game_party_frame_member", PAINT),
+        ("PartyFrameRoot", "game_party_frame_root", PAINT),
+        ("PauseMenuShellPanel", "game_pause_menu_shell_panel", PAINT),
+        ("ScoreboardRoot", "game_scoreboard_root", PAINT),
+        ("StatDiffCardRoot", "game_stat_diff_card_root", PAINT),
+        ("TurnTimelineRoot", "game_turn_timeline_root", PAINT),
+        (
+            "TurnTimelineUnit",
+            "game_turn_timeline_unit",
+            PAINT | MOTION,
+        ),
+        (
+            "WorldMarkerPinRoot",
+            "game_world_marker_pin_root",
+            PAINT | MOTION,
+        ),
+    ] {
+        assert_eq!(component(name).0[part], expected, "{name}.{part}");
+    }
+}
+
+#[test]
 fn linked_game_hud_app_emits_a_host_bound_bundle() {
     let output = compile_clean(&linked_app_fs(), "hud_app");
     let snapshot = output.abi_snapshot.expect("Game HUD App ABI snapshot");

@@ -5,9 +5,13 @@ import { GameViewportTokens } from "../../themes/desktop.fret"
 
 import { HudLabel, HudTypography } from "../primitives.fret"
 
-import { Faction, faction_ink } from "../scoreboard.fret"
+import { Faction, faction_ink } from "./scoreboard.fret"
 
-import { TurnUnit } from "../turn_timeline.fret"
+export struct TurnUnit {
+    id: RowKey
+    label: String
+    faction: Faction = .Neutral
+}
 
 context turn_active: RowKey? = null
 
@@ -16,6 +20,18 @@ context turn_current: Bool = false
 context turn_name: String = ""
 
 export component TurnTimelineRoot(
+    units: List<TurnUnit> = [],
+    active: RowKey? = null,
+    label: String = t("fret-ui-game-turn-order"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    TurnTimelineList(units: units, active: active, label: label, ...root)
+        as export part game_turn_timeline_root = game_turn_timeline_root: Skin<Paint> {
+        fill => slot
+    }
+}
+
+export(package) component TurnTimelineList(
     units: List<TurnUnit> = [],
     active: RowKey? = null,
     label: String = t("fret-ui-game-turn-order"),
@@ -30,7 +46,7 @@ export component TurnTimelineRoot(
         a11y_label: label,
         hit: .none,
         ...root,
-    ) as export part game_turn_timeline_root: Skin<Paint> {
+    ) as export part game_turn_timeline_root: Skin<Paint, Typography, Motion> {
         provide turn_active: active
         slot {
             for unit in units key unit.id {
@@ -41,6 +57,24 @@ export component TurnTimelineRoot(
 }
 
 export component TurnTimelineUnit(
+    unit: TurnUnit,
+    ally_label: String = t("fret-ui-game-ally"),
+    enemy_label: String = t("fret-ui-game-enemy"),
+    neutral_label: String = t("fret-ui-game-neutral"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    TurnTimelineEntry(
+        unit: unit,
+        ally_label: ally_label,
+        enemy_label: enemy_label,
+        neutral_label: neutral_label,
+        ...root,
+    ) as export part game_turn_timeline_unit = game_turn_timeline_unit: Skin<Paint, Motion> {
+        fill => slot
+    }
+}
+
+export(package) component TurnTimelineEntry(
     unit: TurnUnit,
     ally_label: String = t("fret-ui-game-ally"),
     enemy_label: String = t("fret-ui-game-enemy"),
@@ -69,11 +103,14 @@ export component TurnTimelineUnit(
         ...root,
     )
         @flip(duration: $GameTokens.motion.spring_smooth_response, curve: .ease_out)
-        as export part game_turn_timeline_unit: Skin<Paint, Motion> {
+        as export part game_turn_timeline_unit: Skin<Paint, Typography, Motion> {
 
         provide turn_current: current
         provide turn_name: unit.label
-        HudLabel(label: side, color: ink)
+        row(align_y: .baseline, gap: $GameTokens.space_xs) {
+            slot ordinal {}
+            HudLabel(label: side, color: ink)
+        }
         slot {
             TurnTimelinePortrait()
             TurnTimelineIndicator()

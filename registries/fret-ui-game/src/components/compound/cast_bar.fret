@@ -1,9 +1,16 @@
 @fret(1)
 import { GameTokens } from "../../tokens.fret"
 
-import { HudFill, HudPanelSkin, HudSymbols } from "../primitives.fret"
+import { GameViewportTokens } from "../../themes/desktop.fret"
 
-import { CastStatus, CastTick } from "../cast_bar.fret"
+import { HudFill, HudPanelSkin, HudSymbols, HudLabel } from "../primitives.fret"
+
+export struct CastTick {
+    id: RowKey
+    fraction: Number
+}
+
+export enum CastStatus { Casting, Interrupted, Failed, Completed }
 
 context cast_fraction: Number = 0.0
 
@@ -15,20 +22,33 @@ context cast_name: String = ""
 
 context cast_state: String = ""
 
-export component CastBarRoot(
-    spell: String = t("fret-ui-game-casting"),
-    status: CastStatus = .Casting,
-    interruptible: Bool = true,
-    progress: Number = 0.0,
-    ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+struct CastPresentation {
+    casting: Bool
+    fraction: Number
+    description: String
+    ink: Color
+    label: String
+}
+
+fn cast_presentation(
+    spell: String,
+    status: CastStatus,
+    interruptible: Bool,
+    progress: Number,
+    remaining: String,
+    interruptible_label: String,
+    shielded_label: String,
+    interrupted_label: String,
+    failed_label: String,
+    completed_label: String,
+) -> CastPresentation {
     let casting = status == .Casting
     let fraction = status == .Completed ? 1.0 : clamp(0.0, progress, 1.0)
-    computed description: String = match status {
-        .Casting => interruptible ? t("fret-ui-game-interruptible") : t("fret-ui-game-shielded"),
-        .Interrupted => t("fret-ui-game-interrupted"),
-        .Failed => t("fret-ui-game-cast-failed"),
-        .Completed => t("fret-ui-game-cast-completed"),
+    let description = match status {
+        .Casting => interruptible ? interruptible_label : shielded_label,
+        .Interrupted => interrupted_label,
+        .Failed => failed_label,
+        .Completed => completed_label,
     }
     let ink = match status {
         .Casting => interruptible ? $GameTokens.accent : $GameTokens.resource.shield,
@@ -36,27 +56,111 @@ export component CastBarRoot(
         .Failed => $GameTokens.signal.danger,
         .Completed => $GameTokens.resource.health,
     }
+    {
+        casting: casting,
+        fraction: fraction,
+        description: description,
+        ink: ink,
+        label: casting && remaining != "" ? f"{spell}, {description}, {remaining}" : f"{spell}, {description}",
+    }
+}
+
+export component CastBarRoot(
+    spell: String = t("fret-ui-game-casting"),
+    status: CastStatus = .Casting,
+    interruptible: Bool = true,
+    progress: Number = 0.0,
+    compact: Bool = false,
+    remaining: String = "",
+    interruptible_label: String = t("fret-ui-game-interruptible"),
+    shielded_label: String = t("fret-ui-game-shielded"),
+    interrupted_label: String = t("fret-ui-game-interrupted"),
+    failed_label: String = t("fret-ui-game-cast-failed"),
+    completed_label: String = t("fret-ui-game-cast-completed"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let view = cast_presentation(
+        spell,
+        status,
+        interruptible,
+        progress,
+        remaining,
+        interruptible_label,
+        shielded_label,
+        interrupted_label,
+        failed_label,
+        completed_label,
+    )
     col(
         skin: HudPanelSkin,
         w: 320dp,
         hit: .none,
-        role: casting ? .progressbar : .group,
-        aria_valuenow: casting ? fraction * 100.0 : null,
-        a11y_label: f"{spell}, {description}",
+        role: view.casting ? .progressbar : .group,
+        aria_valuenow: view.casting ? view.fraction * 100.0 : null,
+        a11y_label: view.label,
         ...root,
     ) as export part game_cast_bar_root: Skin<Paint> {
-        provide cast_fraction: fraction
-        provide cast_active: casting
-        provide cast_ink: ink
+        provide cast_fraction: view.fraction
+        provide cast_active: view.casting
+        provide cast_ink: view.ink
         provide cast_name: spell
-        provide cast_state: description
+        provide cast_state: view.description
         slot {
             row(w: .fill, gap: $GameTokens.space_sm) {
-                CastBarIcon()
-                CastBarLabel()
+                if !compact {
+                    CastBarIcon()
+                }
+                CastBarLabel(compact: compact, remaining: remaining)
             }
-            CastBarTrack()
+            CastBarTrack(h: compact ? 4dp : 10dp)
         }
+    }
+}
+
+export(package) component CastBarFlow(
+    spell: String = t("fret-ui-game-casting"),
+    status: CastStatus = .Casting,
+    interruptible: Bool = true,
+    progress: Number = 0.0,
+    compact: Bool = false,
+    remaining: String = "",
+    interruptible_label: String = t("fret-ui-game-interruptible"),
+    shielded_label: String = t("fret-ui-game-shielded"),
+    interrupted_label: String = t("fret-ui-game-interrupted"),
+    failed_label: String = t("fret-ui-game-cast-failed"),
+    completed_label: String = t("fret-ui-game-cast-completed"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    let view = cast_presentation(
+        spell,
+        status,
+        interruptible,
+        progress,
+        remaining,
+        interruptible_label,
+        shielded_label,
+        interrupted_label,
+        failed_label,
+        completed_label,
+    )
+    let inline_track = compact && 100vh < 20rem
+    flow(
+        dir: inline_track ? .row : .col,
+        wrap: false,
+        skin: HudPanelSkin,
+        w: 320dp,
+        hit: .none,
+        role: view.casting ? .progressbar : .group,
+        aria_valuenow: view.casting ? view.fraction * 100.0 : null,
+        a11y_label: view.label,
+        ...root,
+    ) as export part game_cast_bar_root: Skin<Paint, Typography, Motion> {
+        provide cast_fraction: view.fraction
+        provide cast_active: view.casting
+        provide cast_ink: view.ink
+        provide cast_name: spell
+        provide cast_state: view.description
+        slot {}
     }
 }
 
@@ -74,20 +178,51 @@ export component CastBarIcon(glyph: String = "◆", ...root: Props<Layout, Paint
 }
 
 /// Supply preformatted time at display cadence, independently of progress.
-export component CastBarLabel(remaining: String = "", ...root: Props<Layout, Paint, Typography>) {
+export component CastBarLabel(
+    remaining: String = "",
+    compact: Bool = false,
+    show_status: Bool = true,
+    ...root: Props<Layout, Paint, Typography>,
+) {
     consume cast_name as spell
     consume cast_state as description
     consume cast_active as casting
     consume cast_ink as ink
-    row(w: 1fr, gap: $GameTokens.space_sm, hit: .none, ...root)
+    let inline_track = compact && 100vh < 20rem
+    row(w: 1fr, gap: $GameTokens.space_sm, align_y: .baseline, hit: .none, ...root)
         as export part game_cast_bar_label: Skin<Paint, Typography> {
+        when compact {
+            font_size: inline_track ? $GameTokens.font_size.radial_value : $GameTokens.label_size
+            line_height: inline_track ? 1.0x : 1.2x
+        }
+        slot icon {}
         text(spell, w: 1fr, truncate: true, font_weight: 700, selectable: false)
         if casting && remaining != "" {
-            text(remaining, color: ink, direction: .ltr, font_numeric: .tabular, selectable: false)
-        } else {
-            text(description, color: ink, aria_live: casting ? .off : .polite, selectable: false)
+            text(
+                remaining,
+                color: ink,
+                direction: .ltr,
+                font_numeric: .tabular,
+                truncate: true,
+                selectable: false,
+            )
+        } else if show_status {
+            text(description, color: ink, aria_live: casting ? .off : .polite, selectable: false) {
+                when compact {
+                    w: clamp(0dp, .fit, 60%)
+                    truncate: true
+                    max_lines: 1
+                }
+            }
         }
     }
+}
+
+export(package) component CastBarStatus() {
+    consume cast_active as casting
+    consume cast_ink as ink
+    consume cast_state as description
+    HudLabel(label: description, color: ink, aria_live: casting ? .off : .polite)
 }
 
 export component CastBarTrack(ticks: List<CastTick> = [], ...root: Props<Layout, Paint>) {

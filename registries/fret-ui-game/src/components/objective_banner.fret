@@ -1,11 +1,11 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+export { ObjectiveUrgency } from "./primitives.fret"
 
-import { GameViewportTokens } from "../themes/desktop.fret"
-
-import { HudLabel, HudPanelSkin, HudProgress, hud_fade_in, hud_fade_out } from "./primitives.fret"
-
-export enum ObjectiveUrgency { Normal, Urgent, Complete }
+import {
+    ObjectiveBannerSurface,
+    ObjectiveBannerHeading,
+    ObjectiveBannerProgress,
+} from "./primitives.fret"
 
 export component ObjectiveBanner(
     title: String = t("fret-ui-game-objective"),
@@ -18,79 +18,20 @@ export component ObjectiveBanner(
     compact: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    // Reserve the central sightline when two scaled title lines share the HUD with subtitles.
-    let dense = compact && 100vh < 20rem
-    let status = match urgency {
-        .Normal => normal_label,
-        .Urgent => urgent_label,
-        .Complete => complete_label,
-    }
-    let ink = match urgency {
-        .Normal => $GameTokens.ink,
-        .Urgent => $GameTokens.signal.warning,
-        .Complete => $GameTokens.resource.health,
-    }
-    col &objective(
-        w: clamp(0dp, 100%, $GameTokens.banner_width * $GameViewportTokens.scale),
-        hit: .none,
+    ObjectiveBannerSurface(
+        title: title,
+        urgency: urgency,
+        normal_label: normal_label,
+        urgent_label: urgent_label,
+        complete_label: complete_label,
+        shown: shown,
+        compact: compact,
         ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
-        if shown {
-            col &banner(
-                key: "game-objective",
-                skin: HudPanelSkin,
-                w: .fill,
-                pad_y: compact ? 2dp : $GameTokens.space_md * $GameViewportTokens.scale,
-                gap: dense ? 2dp : compact ? 4dp : $GameTokens.space_sm * $GameViewportTokens.scale,
-                border_top_width: compact ? $GameTokens.outline_width : $GameTokens.track_height,
-                border_color: $GameTokens.outline,
-                border_top_color: ink,
-                role: .group,
-                a11y_label: title,
-            )
-                @animation(
-                    frames: hud_fade_in,
-                    track: "arrival",
-                    duration: $GameTokens.motion.popup_enter,
-                    phase: .enter,
-                )
-                @animation(
-                    frames: hud_fade_out,
-                    track: "departure",
-                    duration: $GameTokens.motion.normal,
-                    curve: .ease_out,
-                    phase: .exit,
-                )
-                as export part banner: Skin<Paint, Typography, Motion> {
-                row(w: .fill, align_y: .center, gap: $GameTokens.space_sm) {
-                    if compact {
-                        text(
-                            title,
-                            role: .heading,
-                            w: 1fr,
-                            font_size: dense ? $GameTokens.font_size.caption : $GameTokens.font_size.body,
-                            line_height: dense ? 1.1x : 1.2x,
-                            font_weight: 700,
-                            overflow_wrap: .anywhere,
-                            max_lines: 2,
-                            truncate: true,
-                            selectable: false,
-                        )
-                    } else {
-                        HudLabel(label: title, heading: true, role: .heading, w: 1fr)
-                    }
-                    HudLabel(
-                        label: status,
-                        role: .status,
-                        aria_live: .polite,
-                        color: ink,
-                        font_size: compact ? $GameTokens.label_size : $GameTokens.label_size * $GameViewportTokens.scale,
-                        font_weight: 700,
-                        w: clamp(0dp, .fit, 40%),
-                    )
-                }
-                HudProgress(label: title, progress: urgency == .Complete ? 1.0 : progress, ink: ink)
-            }
+    ) as export part root = game_objective_banner_host: Skin<Paint, Typography, Motion> {
+        export part banner = game_objective_banner_root: Skin<Paint, Typography, Motion>
+        fill {
+            ObjectiveBannerHeading()
+            ObjectiveBannerProgress(progress: progress)
         }
     }
 }

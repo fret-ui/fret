@@ -1,11 +1,7 @@
 @fret(1)
-import { GameTokens, hud_backing } from "../tokens.fret"
+import { Faction } from "./scoreboard.fret"
 
-import { GameViewportTokens } from "../themes/desktop.fret"
-
-import { HudTypography } from "./primitives.fret"
-
-import { Faction, faction_ink } from "./scoreboard.fret"
+import { WorldMarkerSurface, WorldMarkerPinGlyph } from "./compound/world_marker_pin.fret"
 
 export component WorldMarkerPin(
     label: String = t("fret-ui-game-objective"),
@@ -16,49 +12,20 @@ export component WorldMarkerPin(
     occluded: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    let caption = distance == "" ? label : f"{label} {distance}"
-    col &pin(
-        skin: HudTypography,
-        pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
-        pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
-        gap: 2dp * $GameViewportTokens.scale,
-        align_x: .center,
-        bg: hud_backing($GameTokens.panel),
-        border: {
-            width: $GameTokens.outline_width,
-            color: offscreen ? $GameTokens.accent : faction_ink(faction),
-        },
-        border_style: occluded ? .dashed : .solid,
-        radius: $GameTokens.radius,
-        hit: .none,
-        role: .group,
-        a11y_label: offscreen ? t("fret-ui-game-offscreen", args: { caption: caption }) : caption,
+    WorldMarkerSurface(
+        label: label,
+        distance: distance,
+        faction: faction,
+        offscreen: offscreen,
+        bearing: bearing,
+        occluded: occluded,
         ...root,
-    ) as export part root: Skin<Paint, Typography, Motion> {
-        if offscreen {
-            text(
-                "→",
-                direction: .ltr,
-                transform: { rotate: bearing },
-                selectable: false,
-                a11y: .decorative,
-            )
-        }
-        text(
-            label,
-            text_outline: { width: $GameTokens.high_contrast ? 0px : 1px, color: $GameTokens.halo },
-            truncate: true,
-            font_weight: 600,
-            selectable: false,
-        )
-        if distance != "" {
-            text(
-                distance,
-                color: $GameTokens.muted,
-                direction: .ltr,
-                font_numeric: .tabular,
-                selectable: false,
-            ) as export part distance: Skin<Paint, Typography>
+    ) as export part root = game_world_marker_pin_root: Skin<Paint, Typography, Motion> {
+        export part distance = game_world_marker_pin_distance: Skin<Paint, Typography>
+        fill glyph {
+            if offscreen {
+                WorldMarkerPinGlyph()
+            }
         }
     }
 }

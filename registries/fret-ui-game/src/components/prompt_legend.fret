@@ -1,76 +1,12 @@
 @fret(1)
-import { GameTokens } from "../tokens.fret"
+export { PromptDevice, PromptBinding, prompt_glyph } from "./compound/prompt_legend.fret"
 
-import { GameViewportTokens } from "../themes/desktop.fret"
-
-import { ActionPromptChip } from "./combat_vitals.fret"
-
-export enum PromptDevice {
-    Keyboard,
-    Gamepad,
-    Xbox,
-    PlayStation,
-    Nintendo,
-    SteamDeck,
-    Generic,
-    Touch,
-}
-
-export struct PromptBinding {
-    id: RowKey
-    action_label: String
-    keyboard: String
-    gamepad: String = ""
-    active_glyph: String? = null
-}
-
-/// Map physical buttons from Xbox notation, preserving custom binding names.
-export fn prompt_glyph(device: PromptDevice, keyboard: String, gamepad: String) -> String {
-    match device {
-        .Keyboard => keyboard,
-        .Touch => "●",
-        .Xbox => gamepad,
-        .PlayStation => match gamepad {
-            "Y" => "△",
-            "A" => "×",
-            "B" => "○",
-            "X" => "□",
-            "LT" => "L2",
-            "RT" => "R2",
-            "LB" => "L1",
-            "RB" => "R1",
-            _ => gamepad,
-        },
-        .Nintendo => match gamepad {
-            "Y" => "X",
-            "A" => "B",
-            "B" => "A",
-            "X" => "Y",
-            "LT" => "ZL",
-            "RT" => "ZR",
-            "LB" => "L",
-            "RB" => "R",
-            _ => gamepad,
-        },
-        .SteamDeck => match gamepad {
-            "LT" => "L2",
-            "RT" => "R2",
-            "LB" => "L1",
-            "RB" => "R1",
-            _ => gamepad,
-        },
-        .Generic => match gamepad {
-            "LT" => "←",
-            "RT" => "→",
-            "Y" => "↑",
-            "A" => "↓",
-            "B" => "→",
-            "X" => "←",
-            _ => gamepad,
-        },
-        .Gamepad => gamepad,
-    }
-}
+import {
+    PromptLegendRoot,
+    PromptLegendBinding,
+    PromptLegendKeycap,
+    PromptLegendLabel,
+} from "./compound/prompt_legend.fret"
 
 export component PromptLegend(
     prompts: List<PromptBinding> = [],
@@ -78,52 +14,12 @@ export component PromptLegend(
     device: PromptDevice = .Keyboard,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    flow &legend(
-        dir: .row,
-        wrap: true,
-        w: .fill,
-        distribute: .center,
-        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
-        pad: $GameTokens.space_xs * $GameViewportTokens.scale,
-        hit: .none,
-        role: .group,
-        a11y_label: label,
-        ...root,
-    ) as export part root: Skin<Paint> {
+    PromptLegendRoot(label: label, device: device, ...root)
+        as export part root = game_prompt_legend_root: Skin<Paint> {
         for prompt in prompts key prompt.id {
-            if let custom = prompt.active_glyph {
-                if custom != "" {
-                    ActionPromptChip(glyph: custom, action_label: prompt.action_label)
-                }
-            } else if device == PromptDevice::Touch {
-                ActionPromptChip(
-                    glyph: t("fret-ui-game-prompt-tap"),
-                    action_label: prompt.action_label,
-                )
-            } else if device == PromptDevice::Generic {
-                let direction_name = match prompt.gamepad {
-                    "LT" => t("fret-ui-game-prompt-left"),
-                    "RT" => t("fret-ui-game-prompt-right"),
-                    "Y" => t("fret-ui-game-prompt-north"),
-                    "A" => t("fret-ui-game-prompt-south"),
-                    "B" => t("fret-ui-game-prompt-east"),
-                    "X" => t("fret-ui-game-prompt-west"),
-                    _ => prompt.gamepad,
-                }
-                if direction_name != "" {
-                    ActionPromptChip(glyph: direction_name, action_label: prompt.action_label)
-                }
-            } else {
-                let glyph = prompt_glyph(device, prompt.keyboard, prompt.gamepad)
-                if glyph != "" {
-                    ActionPromptChip(
-                        glyph: glyph,
-                        action_label: prompt.action_label,
-                        face_button: device != .Keyboard && (
-                            prompt.gamepad == "A" || prompt.gamepad == "B" || prompt.gamepad == "X" || prompt.gamepad == "Y"
-                        ),
-                    )
-                }
+            PromptLegendBinding(prompt: prompt) {
+                PromptLegendKeycap(align_y: .start)
+                PromptLegendLabel()
             }
         }
     }

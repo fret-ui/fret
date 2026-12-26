@@ -195,6 +195,67 @@ fn aura_strip() -> AuraStrip<u64> {
 }
 
 #[test]
+fn retained_party_health_publishes_the_projected_value_without_stale_text() {
+    use fret_a11y::{Accessibility, GraftTarget, accesskit};
+    use fret_core::text::TextLayoutCache;
+
+    for binary in [false, true] {
+        let mut ui = mount_source(
+            binary,
+            r#"@fret(1)
+import "@fret_ui/game" as g
+export component Scene() {
+    g::PartyFrameMember(member: { id: 1u64, name: "Pine", role_label: "Scout", health: 1.0 }) {
+        g::PartyFrameVitals(retained: true)
+    }
+}"#,
+            DataStore::new(),
+        );
+        let mut bars = resources(&mut ui);
+        assert_eq!(bars.len(), 1);
+        let (bar, fill) = bars.pop().unwrap();
+        let node = ui.tree.parent(fill).unwrap();
+        let mut bridge = Accessibility::default();
+        bridge.set_active(true);
+        let mut text = TextLayoutCache::new();
+        let graft = GraftTarget {
+            tree_id: accesskit::TreeId::ROOT,
+            scale: 1.0,
+        };
+        let _ = bridge.update(&ui.tree, ui.root(), &mut text, graft);
+        let id = bridge.published_id(node).unwrap();
+        let mut sample = ResourceBarProjection::default();
+        // Pre-fill the bounded accessibility history while the bridge is subscribed.
+        // The first wrap forces a snapshot. Subsequent updates must be incremental.
+        for frame in 0..4096 {
+            sample.current = if frame % 2 == 0 { 0.5 } else { 1.0 };
+            assert!(bar.project_resource(&mut ui.tree, sample));
+        }
+        let _ = bridge.update(&ui.tree, ui.root(), &mut text, graft);
+        for current in [0.75, 0.25] {
+            sample.current = current;
+            let (updated, allocations) =
+                measure_allocations(|| bar.project_resource(&mut ui.tree, sample));
+            assert!(updated);
+            assert_eq!(allocations, 0);
+            let updates = bridge.update(&ui.tree, ui.root(), &mut text, graft);
+            let (_, meter) = updates
+                .iter()
+                .flat_map(|update| &update.nodes)
+                .find(|(key, _)| *key == id)
+                .unwrap();
+            assert_eq!(meter.numeric_value(), Some(f64::from(current) * 100.0));
+            assert!(
+                meter.value().is_none_or(str::is_empty),
+                "stale value {:?}",
+                meter.value()
+            );
+        }
+        settle(&mut ui);
+    }
+}
+
+#[test]
 fn recycled_parts_reject_the_entire_sample() {
     for binary in [false, true] {
         let mut ui = mount(binary);
@@ -404,7 +465,7 @@ fn projection_only_parks_at_frame_end() {
 }
 
 #[test]
-fn decimal_projection_matches_standard_countdown() {
+fn only_the_four_digit_retained_countdown_saturates() {
     let source = r#"@fret(1)
 import "@fret_ui/game" as g
 extern readonly seconds: Number
@@ -421,16 +482,17 @@ export component Scene() {
         let mut ui = mount_source(binary, source, store);
         let node = key(&ui, "timer");
         let mut timer = AuraTimerMount::bind(&mut ui.tree, node, 7).unwrap();
-        for (seconds, expected) in [
-            (1.25_f32, 12),
-            (1.05, 10),
-            (9.95, 99),
-            (0.0, 0),
-            (-1.0, 0),
-            (999.9, 9999),
-            (1000.0, 9999),
+        for (seconds, expected, caption) in [
+            (1.25_f32, 12, "1.2"),
+            (1.05, 10, "1.0"),
+            (9.95, 99, "9.9"),
+            (0.0, 0, "0.0"),
+            (-1.0, 0, "0.0"),
+            (999.9, 9999, "999.9"),
+            (1000.0, 9999, "1000.0"),
+            (1800.0, 9999, "1800.0"),
             // Invalid samples leave the previous finite display intact.
-            (f32::NAN, 9999),
+            (f32::NAN, 9999, "1800.0"),
         ] {
             let aura = Aura {
                 key: 7,
@@ -451,11 +513,7 @@ export component Scene() {
                 ui.pump(Duration::ZERO).unwrap();
             }
             let text = ui.tree.text_content(key(&ui, "aura-countdown")).unwrap();
-            assert_eq!(
-                text.as_str(),
-                format!("{}.{}", expected / 10, expected % 10),
-                "{seconds}"
-            );
+            assert_eq!(text.as_str(), caption, "{seconds}");
             assert_digits(
                 &ui,
                 [1000, 100, 10, 1].map(|div| {

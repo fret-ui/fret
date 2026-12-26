@@ -5,9 +5,33 @@ import { GameViewportTokens } from "../../themes/desktop.fret"
 
 import { HudLabel, HudPanelSkin, HudProgress } from "../primitives.fret"
 
-import { DamageShare } from "../death_recap.fret"
+export struct DamageShare {
+    id: RowKey
+    label: String
+    share: Number
+}
 
 export component DeathRecapRoot(
+    title: String = t("fret-ui-game-death-recap"),
+    killer: String = "",
+    lethal_source: String = "",
+    killer_label: String = t("fret-ui-game-eliminated-by"),
+    source_label: String = t("fret-ui-game-lethal-source"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    DeathRecapPanel(
+        title: title,
+        killer: killer,
+        lethal_source: lethal_source,
+        killer_label: killer_label,
+        source_label: source_label,
+        ...root,
+    ) as export part game_death_recap_root = game_death_recap_root: Skin<Paint> {
+        fill => slot
+    }
+}
+
+export(package) component DeathRecapPanel(
     title: String = t("fret-ui-game-death-recap"),
     killer: String = "",
     lethal_source: String = "",
@@ -26,7 +50,7 @@ export component DeathRecapRoot(
         role: .group,
         a11y_label: title,
         ...root,
-    ) as export part game_death_recap_root: Skin<Paint> {
+    ) as export part game_death_recap_root: Skin<Paint, Typography, Motion> {
         HudLabel(label: title, heading: true, role: .heading)
         if killer != "" {
             HudLabel(
@@ -91,6 +115,14 @@ export component DeathRecapRespawn(
     respawn_countdown: String,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    DeathRecapCountdown(respawn_countdown: respawn_countdown, ...root)
+        as export part game_death_recap_respawn = game_death_recap_respawn: Skin<Paint, Typography>
+}
+
+export(package) component DeathRecapCountdown(
+    respawn_countdown: String,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
     row &respawn(
         w: .fill,
         pad_x: $GameTokens.space_sm,
@@ -99,7 +131,7 @@ export component DeathRecapRespawn(
         border_top_width: $GameTokens.outline_width,
         border_color: $GameTokens.signal.warning,
         ...root,
-    ) as export part game_death_recap_respawn: Skin<Paint, Typography> {
+    ) as export part game_death_recap_respawn: Skin<Paint, Typography, Motion> {
         HudLabel(
             label: respawn_countdown,
             color: $GameTokens.signal.warning,

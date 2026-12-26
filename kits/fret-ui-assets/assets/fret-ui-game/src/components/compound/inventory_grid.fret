@@ -12,13 +12,13 @@ export component InventoryGridRoot(
     label: String = t("fret-ui-game-inventory"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(skin: HudPanelSkin, role: .group, a11y_label: label, ...root)
+    col(skin: HudPanelSkin, hit: .passthrough, role: .group, a11y_label: label, ...root)
         as export part game_inventory_grid_root: Skin<Paint> {
         slot {}
     }
 }
 
-export component InventoryGridCells(...root: Props<Layout, Paint>) {
+export component InventoryGridCells(...root: Props<Layout, Paint, A11y>) {
     row(w: .fill, wrap: true, gap: $GameTokens.space_sm, ...root)
         as export part game_inventory_grid_cells: Skin<Paint> {
         slot {}
@@ -32,7 +32,7 @@ export component InventoryGridDetails(
     col(w: .fill, gap: $GameTokens.space_xs, ...root)
         as export part game_inventory_grid_details: Skin<Paint, Typography> {
         slot {
-            text(label, truncate: true, selectable: false)
+            text(label, w: .fill, overflow_wrap: .anywhere, selectable: false)
         }
     }
 }
