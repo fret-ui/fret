@@ -63,5 +63,6 @@ mod compound_studio_s1;
 mod compound_studio_s2;
 mod game_menu;
 mod scroll_feedback;
+mod universal_ux_sweep;
 
 mod enterprise_dashboard;

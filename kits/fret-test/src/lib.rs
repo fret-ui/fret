@@ -52,6 +52,7 @@ pub mod stateful;
 mod tape;
 #[doc(hidden)]
 pub mod test_support;
+pub mod ux_oracles;
 
 impl std::fmt::Debug for test_support::drag_number::CapturedInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -99,6 +100,16 @@ pub use semantics::{Finder, check_a11y_invariants};
 pub use semantics::{VisualRange, check_range_ratio_parity};
 #[cfg(feature = "cpu-golden")]
 pub use tape::{DeterministicTape, TapeDelta, TapeEntry, TapeError, TapeRecorder, TapeReplay};
+#[cfg(feature = "allocations")]
+pub use ux_oracles::measure_warmed_paint_allocations;
+pub use ux_oracles::{
+    AppearanceColorSample, AppearanceSnapReport, DEFAULT_MAX_SNAP_CHANNEL_DELTA,
+    DEFAULT_MIN_OVERLAY_OPACITY, DEFAULT_TEMPORAL_SAMPLES_MS, FocusRingHit, FocusRingKind,
+    InteractiveStorySweep, OpacitySample, OpaqueOverlayReport, SingleFocusOracle,
+    SingleFocusReport, StorySweepConfig, StorySweepReport, SweepDefect, SweepDefectKind,
+    TemporalCraftOracle, assert_atomic_appearance_snap, assert_opaque_overlay_enter,
+    effective_node_opacity,
+};
 
 type MountReceiver<'a> = dyn FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta) + 'a;
 

@@ -28,6 +28,7 @@ mod stress_citadel_stash;
 mod stress_phantom_stage;
 mod stress_pie_chaos;
 mod tape;
+mod ux_oracles;
 mod zag_matrix_app;
 mod zag_matrix_game_hud;
 mod zag_matrix_studio;

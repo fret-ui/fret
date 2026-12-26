@@ -29,6 +29,8 @@ mod dsl_format;
 #[cfg(all(feature = "external-driver", not(target_arch = "wasm32")))]
 mod external_driver;
 #[cfg(not(target_arch = "wasm32"))]
+mod host_input_oracle;
+#[cfg(not(target_arch = "wasm32"))]
 mod hot_reload;
 #[cfg(not(target_arch = "wasm32"))]
 mod input_layout;
