@@ -9,6 +9,7 @@ use super::{
     FileId, Manifest, MemoKey, PackageId, PackageSpec, QueryDb, QueryError, QueryKind as Q, Value,
     extract,
 };
+use crate::sema::component::canonical_nominal_id;
 use crate::{
     Blake3Hasher, CompilerDiagnostic, DependencySpec, MANIFEST_FILENAME, PackageFs,
     PackageManifest, PackageRole, PublicTypeGraph, Severity, SlotContract, Taint,
@@ -458,6 +459,20 @@ impl QueryDb {
             components.insert(owner, summary);
         }
 
+        // Port types may originate in a third module behind a re-export.
+        let mut pending: Vec<_> = components.keys().map(|o| o.file).collect();
+        let mut visited = BTreeSet::new();
+        while let Some(file) = pending.pop() {
+            if !visited.insert(file) {
+                continue;
+            }
+            let scope = self.module_scope_inner(file)?;
+            pending.extend(scope.direct_imports.values().copied());
+            if let std::collections::btree_map::Entry::Vacant(entry) = pkg_tables.entry(file) {
+                entry.insert(self.module_item_table_inner(file)?);
+                edges.push(MemoKey::File(Q::ModuleItemTable, file));
+            }
+        }
         let mut precomputed = None;
         if self.needs_compute(key, &edges)? {
             let inputs = LibraryInputs {
@@ -493,7 +508,32 @@ impl QueryDb {
         let mut exports = BTreeMap::new();
         let mut namespaces = BTreeMap::new();
         let mut nominal_types = BTreeMap::new();
-        let type_graph = PublicTypeGraph::default();
+        let mut type_graph = PublicTypeGraph::default();
+        for component in components.values() {
+            type_graph.nodes.extend(component.type_graph.nodes.clone());
+        }
+        let referenced: BTreeSet<_> = type_graph
+            .nodes
+            .values()
+            .filter_map(|node| match node {
+                crate::PublicType::Nominal { declaration, .. } => Some(declaration.as_str()),
+                _ => None,
+            })
+            .collect();
+        for table in tables.values() {
+            for (&owner, def) in &table.structs {
+                let id = canonical_nominal_id(table.package, owner, &def.name);
+                if referenced.contains(id.as_str()) {
+                    nominal_types.insert(id, PublicNominalDef::Struct(def.clone()));
+                }
+            }
+            for (&owner, def) in &table.enums {
+                let id = canonical_nominal_id(table.package, owner, &def.name);
+                if referenced.contains(id.as_str()) {
+                    nominal_types.insert(id, PublicNominalDef::Enum(def.clone()));
+                }
+            }
+        }
         let mut visited_ns = BTreeSet::new();
 
         for (export_path, &root_file) in facade_roots {
@@ -829,21 +869,6 @@ impl QueryDb {
     }
 }
 
-fn canonical_nominal_id(package: PackageId, owner: OwnerId, name: &str) -> String {
-    let mut h = Blake3Hasher::new();
-    h.update(&package.raw().to_le_bytes());
-    h.update(&owner.file.raw().to_le_bytes());
-    h.update(&owner.local.canonical_name.to_le_bytes());
-    h.update(name.as_bytes());
-    let bytes = h.finalize();
-    let mut out = String::from("@");
-    for b in bytes.iter().take(16) {
-        use std::fmt::Write;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
 struct LibraryInputs<'a> {
     package: PackageId,
     spec: &'a PackageSpec,
@@ -854,7 +879,7 @@ struct LibraryInputs<'a> {
     components: &'a BTreeMap<OwnerId, Arc<ComponentSummary>>,
 }
 
-fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
+pub(super) fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
     let mut h = Blake3Hasher::new();
     h.update(b"fret.compiled_library.v1\0");
     h.update(&lib.package_id.raw().to_le_bytes());
@@ -877,6 +902,9 @@ fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
             hash_export_symbol(&mut h, name, sym);
         }
     }
+    for id in lib.type_graph.nodes.keys() {
+        h.update(id.as_bytes());
+    }
     for (id, def) in &lib.nominal_types {
         h.update(b"T:");
         h.update(id.as_bytes());
@@ -890,7 +918,11 @@ fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
                     h.update(f.name.as_bytes());
                     h.update(&[0]);
                     h.update(f.ty_label.as_bytes());
-                    h.update(&[f.taint as u8, u8::from(f.has_default)]);
+                    h.update(&[
+                        f.taint as u8,
+                        u8::from(f.has_default),
+                        u8::from(f.non_percent),
+                    ]);
                 }
             }
             PublicNominalDef::Enum(e) => {
@@ -1105,8 +1137,6 @@ struct PackageGraphLoader<'a> {
     db: &'a mut QueryDb,
     fs: &'a dyn PackageFs,
     workspace: Option<&'a WorkspaceManifest>,
-    next_pkg: u32,
-    next_file: u32,
     pkgs_by_root: BTreeMap<String, PackageId>,
     pkgs: BTreeMap<PackageId, LoadedPkgRecord>,
     files_by_path: BTreeMap<String, FileId>,
@@ -1125,8 +1155,6 @@ impl<'a> PackageGraphLoader<'a> {
             db,
             fs,
             workspace,
-            next_pkg: 0,
-            next_file: 0,
             pkgs_by_root: BTreeMap::new(),
             pkgs: BTreeMap::new(),
             files_by_path: BTreeMap::new(),
@@ -1244,8 +1272,26 @@ impl<'a> PackageGraphLoader<'a> {
         self.diagnostics.extend(diags);
         let manifest =
             manifest_opt.ok_or_else(|| QueryError::PackageLoad(self.diagnostics.clone()))?;
-        let id = PackageId::new(self.next_pkg);
-        self.next_pkg += 1;
+        let id = if let Some(&id) = self.db.package_ids.get(root) {
+            id
+        } else {
+            while self
+                .db
+                .packages
+                .contains_key(&PackageId::new(self.db.next_pkg))
+                || self
+                    .db
+                    .manifests
+                    .values()
+                    .any(|m| m.package().raw() == self.db.next_pkg)
+            {
+                self.db.next_pkg += 1;
+            }
+            let id = PackageId::new(self.db.next_pkg);
+            self.db.next_pkg += 1;
+            self.db.package_ids.insert(root.to_owned(), id);
+            id
+        };
         self.pkgs_by_root.insert(root.to_owned(), id);
 
         let dep_specs = manifest.dependencies.clone();
@@ -1330,8 +1376,29 @@ impl<'a> PackageGraphLoader<'a> {
                 format!("source module `{full_path}` is missing"),
             )]));
         };
-        let fid = FileId::new(self.next_file);
-        self.next_file += 1;
+        let fid = if let Some(&id) = self.db.file_ids.get(&full_path) {
+            id
+        } else {
+            while self
+                .db
+                .sources
+                .contains_key(&FileId::new(self.db.next_file))
+                || self
+                    .db
+                    .manifests
+                    .contains_key(&FileId::new(self.db.next_file))
+                || self
+                    .db
+                    .file_paths
+                    .contains_key(&FileId::new(self.db.next_file))
+            {
+                self.db.next_file += 1;
+            }
+            let id = FileId::new(self.db.next_file);
+            self.db.next_file += 1;
+            self.db.file_ids.insert(full_path.clone(), id);
+            id
+        };
         self.files_by_path.insert(full_path.clone(), fid);
         self.file_owner.insert(fid, pkg_id);
         if let Some(rec) = self.pkgs.get_mut(&pkg_id) {

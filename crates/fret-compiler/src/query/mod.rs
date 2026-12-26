@@ -1,4 +1,5 @@
 //! Session-local query graph with request-scoped topological evaluation.
+mod anchors;
 mod frontend;
 mod library;
 mod summary;
@@ -253,6 +254,7 @@ enum Value {
 
 #[derive(Debug)]
 struct Memo {
+    anchors: Box<[anchors::DiagnosticAnchor]>,
     changed_at: Revision,
     verified_at: Revision,
     used: u64,
@@ -268,6 +270,10 @@ pub struct QueryDb {
     manifests: BTreeMap<FileId, Manifest>,
     packages: BTreeMap<PackageId, (PackageSpec, Revision)>,
     file_paths: BTreeMap<FileId, String>,
+    package_ids: BTreeMap<String, PackageId>,
+    file_ids: BTreeMap<String, FileId>,
+    next_pkg: u32,
+    next_file: u32,
     memos: BTreeMap<MemoKey, Memo>,
     lru: BTreeSet<(u64, MemoKey)>,
     clock: u64,
@@ -301,6 +307,10 @@ impl QueryDb {
             manifests: BTreeMap::new(),
             packages: BTreeMap::new(),
             file_paths: BTreeMap::new(),
+            package_ids: BTreeMap::new(),
+            file_ids: BTreeMap::new(),
+            next_pkg: 0,
+            next_file: 0,
             memos: BTreeMap::new(),
             lru: BTreeSet::new(),
             clock: 0,
@@ -341,7 +351,7 @@ impl QueryDb {
     /// Register or replace a package specification in this session.
     pub fn set_package(&mut self, package: PackageId, spec: PackageSpec) {
         for (&file, path) in &spec.files {
-            self.file_paths.insert(file, path.clone());
+            self.set_file_path(file, path.clone());
         }
         if self.packages.get(&package).is_none_or(|(p, _)| *p != spec) {
             self.revision += 1;
@@ -365,6 +375,7 @@ impl QueryDb {
     pub fn set_file_path(&mut self, file: FileId, path: impl Into<String>) {
         let path = path.into();
         if self.file_paths.get(&file).map(String::as_str) != Some(path.as_str()) {
+            self.revision += 1;
             self.file_paths.insert(file, path);
         }
     }
@@ -510,9 +521,19 @@ impl QueryDb {
             }
         };
         let used = old.map_or(0, |m| m.used);
+        let (value, anchors) = if let Some(m) = old
+            && m.changed_at == changed_at
+            && !m.anchors.is_empty()
+        {
+            self.reproject(value, &m.anchors)
+        } else {
+            let anchors = self.diagnostic_anchors(&value);
+            (value, anchors)
+        };
         self.memos.insert(
             key,
             Memo {
+                anchors,
                 value: value.clone(),
                 changed_at,
                 verified_at: self.revision,

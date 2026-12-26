@@ -1365,11 +1365,11 @@ export component App(status: Status, label: Int = 0) {
     app_spec.files.insert(app_file, "app/src/main.fret".into());
     db.set_package(app_pkg, app_spec);
 
-    // Cross-package enum without `_ =>` must emit E206, while `label(label)` resolves fn without shadowing!
+    // Cross-package enum without `_ =>` must emit E213, while `label(label)` resolves fn without shadowing!
     let err_lib = db.compiled_library(app_pkg).expect("cross-pkg match");
     assert!(
-        error_codes(&err_lib.diagnostics).contains("E206"),
-        "expected E206 for non-exhaustive cross-package enum match: {:#?}",
+        error_codes(&err_lib.diagnostics).contains("E213"),
+        "expected E213 for non-exhaustive cross-package enum match: {:#?}",
         err_lib.diagnostics
     );
 
@@ -1637,5 +1637,528 @@ export component MatchHost(mode: Mode = .Compact) {
             .iter()
             .all(|b| matches!(b.conditions.first(), Some(BranchCondition::MatchArm { .. }))),
         "expected MatchArm conditions, got {branches:#?}"
+    );
+}
+
+// Review regressions exercise the query boundary directly, including malformed
+// semantic inputs which must never reach code generation.
+const MAIN: FileId = FileId::new(41);
+const PKG: PackageId = PackageId::new(41);
+
+fn fixture(body: &str) -> QueryDb {
+    let mut db = QueryDb::new(512);
+    db.set_manifest(MAIN, Manifest::new(PKG, BTreeMap::new()));
+    let mut spec = PackageSpec::default();
+    spec.role = PackageRole::App;
+    spec.entry = Some(MAIN);
+    spec.exports.insert(".".into(), MAIN);
+    spec.files.insert(MAIN, "main.fret".into());
+    db.set_package(PKG, spec);
+    replace_main(&mut db, body);
+    db
+}
+
+fn replace_main(db: &mut QueryDb, body: &str) {
+    let source = format!("@fret(1)\n{body}\n");
+    let parsed = fret_syntax::parse(&source);
+    assert!(parsed.is_ok(), "{source}\n{:?}", parsed.diagnostics());
+    db.set_source(MAIN, source.into());
+}
+
+fn library(body: &str) -> Arc<CompiledLibrary> {
+    fixture(body).compiled_library(PKG).unwrap()
+}
+fn rejects(body: &str, code: &str) {
+    let lib = library(body);
+    assert!(
+        error_codes(&lib.diagnostics).contains(code),
+        "{body}: expected {code}, got {:?}",
+        lib.diagnostics
+    );
+}
+fn accepts(body: &str) {
+    let lib = library(body);
+    assert!(!lib.has_errors(), "{body}: {:?}", lib.diagnostics);
+}
+
+#[test]
+fn growing_nominal_instances_fail_without_poisoning_reuse() {
+    rejects(
+        "struct Grow<T> { next: Grow<List<T>> }\nexport component App(a: Grow<Int>, b: Grow<Int>) { row }",
+        "E216",
+    );
+    rejects("enum Grow<T> { Next(Grow<List<T>>) }", "E216");
+    accepts("struct Node { children: List<Node> }\nexport component App(node: Node) { row }");
+}
+
+#[test]
+fn checked_integer_const_calls_preserve_call_span() {
+    let body =
+        "const bad: Int = clamp(8, 3, 2)\nconst overflow: Int = abs(-9223372036854775807 - 1)";
+    let lib = library(body);
+    let (a, b) = lib
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E215")
+        .unwrap()
+        .span
+        .unwrap();
+    assert_eq!(
+        &format!("@fret(1)\n{body}")[a as usize..b as usize],
+        "clamp(8, 3, 2)"
+    );
+    let table = fixture(body).module_item_table(MAIN).unwrap();
+    assert!(table.consts.values().all(|c| c.value.is_none()));
+}
+
+fn check_instantiation_edit(before: &str, after: &str) {
+    let mut db = fixture(before);
+    assert!(!db.compiled_library(PKG).unwrap().has_errors());
+    replace_main(&mut db, after);
+    let updated = db.compiled_library(PKG).unwrap();
+    let app = updated.entry(".", "App").unwrap();
+    assert!(
+        error_codes(&app.diagnostics).contains("E501"),
+        "{:?}",
+        app.diagnostics
+    );
+    assert_eq!(updated, library(after));
+    assert_eq!(updated, db.compiled_library(PKG).unwrap());
+    db.evict_derived_caches();
+    assert_eq!(updated, db.compiled_library(PKG).unwrap());
+}
+
+#[test]
+fn private_function_reads_survive_transitive_early_cutoff() {
+    let before = "fn leaf<T>(x: T) -> Bool = true\nfn mid<T>(x: T) -> Bool = leaf(x)\nexport component App(x: Secret<Bool>) { row(wrap: mid(x)) }";
+    check_instantiation_edit(before, &before.replace("= true", "= x ? true : false"));
+    let before = "fn step(n: Int) -> Int = n + 1\nfn twice(n: Int) -> Int = step(step(n))\nexport component App(n: Int = twice(1)) { row }";
+    let mut db = fixture(before);
+    let cold = db.compiled_library(PKG).unwrap();
+    replace_main(&mut db, &before.replace("n + 1", "n + 2"));
+    assert_ne!(cold.digest, db.compiled_library(PKG).unwrap().digest);
+}
+
+#[test]
+fn generic_instantiation_tracks_grandchild_body() {
+    let before = "component Leaf<T>(x: T) { row }\ncomponent Mid<T>(x: T) { Leaf(x: x) }\nexport component App(x: Secret<Bool>) { Mid(x: x) }";
+    check_instantiation_edit(before, &before.replace("{ row }", "{ if x { row } }"));
+}
+
+#[test]
+fn recursive_component_worklist_reaches_three_members() {
+    let lib = library(
+        r#"
+export component A() @max_depth(3, remaining as rem) { if rem > 0 { B() { fill middle => slot outer; export on changed = middle_event } } }
+component B() @max_depth(3, remaining as rem) { if rem > 0 { C() { fill inner => slot middle; export on middle_event = edited } } }
+component C() @max_depth(3, remaining as rem) { event edited(Bool)
+    row(w: 120dp, h: 60dp) { slot inner(value: true); if rem > 0 { A() } }
+}
+"#,
+    );
+    assert!(!lib.has_errors(), "{:?}", lib.diagnostics);
+    let contract = &lib.entry(".", "A").unwrap().contract;
+    assert_eq!(contract.events["changed"][0].ty_label, "Bool");
+    assert_eq!(contract.slots["outer"].fields[0].1, "Bool");
+    assert!(contract.slot_parent_axes.contains_key("outer"));
+}
+
+#[test]
+fn lists_check_late_values_and_spreads() {
+    rejects("export component App() { let xs = []; row }", "E205");
+    rejects(
+        "export component App(xs: List<Int>) { let ys: List<Number> = [...xs]; row }",
+        "E205",
+    );
+    rejects(
+        "export component App(xs: List<Secret<Bool>>) { let ys: List<Bool> = [...xs]; row }",
+        "E501",
+    );
+    for value in ["[true, 1]", "[true, ...[1]]", "[...false]"] {
+        for ann in ["", ": List<Bool>"] {
+            rejects(
+                &format!("export component App() {{ let xs{ann} = {value}; row }}"),
+                "E205",
+            );
+        }
+    }
+    rejects(
+        "export component App(s: Secret<Bool>) { let xs: List<Bool> = [true, s]; row }",
+        "E501",
+    );
+    accepts("export component App() { let xs: List<Bool> = [false, ...[true]]; row }");
+}
+
+#[test]
+fn branch_join_is_symmetric_and_incompatible_arms_fail() {
+    for value in [
+        "flag ? true : s",
+        "flag ? s : false",
+        "match flag { true => false, false => s }",
+        "match flag { true => s, false => false }",
+        "maybe ?? s",
+    ] {
+        rejects(
+            &format!(
+                "export component App(flag: Bool, s: Secret<Bool>, maybe: Bool?) {{ let v = {value}; if v {{ row }} }}"
+            ),
+            "E501",
+        );
+    }
+    for value in [
+        "flag ? true : 1",
+        "match flag { true => true, false => 1 }",
+        "maybe ?? 1",
+    ] {
+        rejects(
+            &format!("export component App(flag: Bool, maybe: Bool?) {{ let v = {value}; row }}"),
+            "E205",
+        );
+    }
+}
+
+#[test]
+fn format_slot_fields_merge_by_name_across_branches() {
+    let lib = library(
+        r#"export component App(flag: Bool, s: Secret<String>) {
+        if flag { slot title(value: f"{s}", ok: true) } else { slot title(ok: false, value: "public") }
+    }"#,
+    );
+    let fields = &lib.entry(".", "App").unwrap().contract.slots["title"].fields;
+    assert!(
+        fields
+            .iter()
+            .any(|(n, t, a)| n == "value" && t == "Secret<String>" && *a == Taint::OuterSecret),
+        "{fields:?}"
+    );
+}
+
+#[test]
+fn delegated_generic_slot_preserves_axes_and_concrete_payload() {
+    let lib = library(
+        "component Leaf<T>(v: T) { row(w: 140dp, h: 80dp) { slot inner(value: v) } }\nexport component App(s: Secret<String>) { Leaf(v: s) { fill inner => slot outer } }",
+    );
+    let app = &lib.entry(".", "App").unwrap().contract;
+    let leaf = &lib
+        .components
+        .values()
+        .find(|c| c.name() == "Leaf")
+        .unwrap()
+        .contract;
+    assert_eq!(
+        app.slot_parent_axes["outer"],
+        leaf.slot_parent_axes["inner"]
+    );
+    assert_eq!(app.slots["outer"].fields[0].1, "Secret<String>");
+    let explicit = library(
+        "component Leaf<T>(v: T) { slot inner(value: v) }\nexport component App(s: Secret<String>) { Leaf(v: s) { fill inner(value: item) => slot outer(renamed: item) } }",
+    );
+    let fields = &explicit.entry(".", "App").unwrap().contract.slots["outer"].fields;
+    assert_eq!(
+        fields[0],
+        (
+            "renamed".into(),
+            "Secret<String>".into(),
+            Taint::OuterSecret
+        )
+    );
+}
+
+#[test]
+fn forwarded_event_renames_preserve_instantiated_handlers() {
+    rejects(
+        "component Leaf() { event edit(Secret<Bool>)\n row }\ncomponent Mid() { Leaf() { export on { changed = edit } } }\nexport component App() { event report(Bool)\n Mid() { on changed(v) => emit report(v) } }",
+        "E501",
+    );
+    rejects(
+        r#"component Leaf<T>(x: T) { event edit(T)
+        row }
+    component Mid<T>(x: T) { Leaf(x: x) { export on changed = edit } }
+    export component App(x: Secret<Bool>) { event report(Bool)
+        Mid(x: x) { on changed(v) => emit report(v) } }"#,
+        "E501",
+    );
+}
+
+#[test]
+fn assignment_rejects_unrelated_plain_and_nominal_types() {
+    rejects("export component App() { let x: Bool = 1; row }", "E205");
+    rejects(
+        "struct A { x: Int }\nstruct B { x: Int }\nexport component App(a: A) { let b: B = a; row }",
+        "E205",
+    );
+    accepts("export component App() { let n: Number = 1; let s: Secret<Bool> = true; row }");
+}
+
+#[test]
+fn inherited_theme_errors_point_to_overrides() {
+    for value in ["50%", "true", "secret(2dp)", "private_pad"] {
+        let body = format!(
+            "const private_pad: Secret<Length> = 2dp\ntokens Scale {{ pad: Length = 2dp }}\ntheme bad for Scale {{ pad = {value} }}\ntheme child for Scale extends bad {{}}"
+        );
+        let lib = library(&body);
+        let (a, b) = lib
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E413")
+            .unwrap()
+            .span
+            .unwrap();
+        assert_eq!(&format!("@fret(1)\n{body}")[a as usize..b as usize], value);
+        assert!(
+            lib.themes
+                .values()
+                .all(|theme| !theme.values.contains_key(".pad"))
+        );
+    }
+}
+
+#[test]
+fn reexported_ports_resolve_through_canonical_type_graph() {
+    use fret_compiler::{PublicType, query::PublicNominalDef};
+    let dep = FileId::new(42);
+    let mut db = fixture("export { Panel as App } from \"@ext/ui\"");
+    db.set_manifest(
+        MAIN,
+        Manifest::new(PKG, BTreeMap::from([("@ext/ui".into(), dep)])),
+    );
+    db.set_manifest(dep, Manifest::new(PackageId::new(42), BTreeMap::new()));
+    db.set_source(dep,"@fret(1)\nexport struct Boxed<T> { value: T }\nexport component Panel(items: List<Boxed<Secret<String>>>) { event edit(Secret<String>)\n row }".into());
+    let lib = db.compiled_library(PKG).unwrap();
+    let app = &lib.entry(".", "App").unwrap().contract;
+    let graph = &lib.type_graph;
+    let Some(PublicType::List(elem)) = graph.get(&app.parameters["items"].public_type) else {
+        panic!("{graph:?}")
+    };
+    let Some(PublicType::Nominal {
+        declaration,
+        arguments,
+        ..
+    }) = graph.get(elem)
+    else {
+        panic!("{graph:?}")
+    };
+    assert!(matches!(
+        lib.nominal_types.get(declaration),
+        Some(PublicNominalDef::Struct(_))
+    ));
+    assert_eq!(app.events["edit"][0].public_type, arguments[0]);
+    let Some(PublicType::Secret(leaf)) = graph.get(&arguments[0]) else {
+        panic!("{graph:?}")
+    };
+    assert!(matches!(graph.get(leaf),Some(PublicType::Atom(n)) if n=="String"));
+}
+
+#[test]
+fn empty_and_import_only_modules_stage_hir_before_semantics() {
+    for source in ["", "import { Item } from \"./item.fret\""] {
+        let mut db = fixture(source);
+        let dep = FileId::new(42);
+        db.set_source(dep, "@fret(1)\nexport struct Item { x: Int }".into());
+        db.set_manifest(dep, Manifest::new(PKG, BTreeMap::new()));
+        db.set_manifest(
+            MAIN,
+            Manifest::new(PKG, BTreeMap::from([("./item.fret".into(), dep)])),
+        );
+        let sema = db.module_semantics(MAIN).unwrap();
+        assert!(sema.bodies.is_empty());
+        assert_eq!(sema, db.module_semantics(MAIN).unwrap());
+    }
+}
+
+#[test]
+fn trivia_and_renames_reproject_diagnostics_without_rechecking() {
+    let before = "export component App(s: Secret<Bool>) { if s { row } }";
+    let after = before.replace("if s", "// guard\n if     s");
+    let mut db = fixture(before);
+    let lib = db.compiled_library(PKG).unwrap();
+    let owner = lib.entry(".", "App").unwrap().owner();
+    db.reset_stats();
+    replace_main(&mut db, &after);
+    let current = db.compiled_library(PKG).unwrap();
+    assert_eq!(current, library(&after));
+    let prev = db.revision();
+    db.set_file_path(MAIN, "renamed.fret");
+    assert!(db.revision() > prev);
+    let summary = db.component_summary(owner).unwrap();
+    assert_eq!(summary.diagnostics[0].path, "renamed.fret");
+    let lib = db.compiled_library(PKG).unwrap();
+    assert_eq!(lib.diagnostics, summary.diagnostics);
+    assert_eq!(db.stats(Q::ComponentSummary).recomputes, 0);
+    db.evict_derived_caches();
+    assert_eq!(lib, db.compiled_library(PKG).unwrap());
+}
+
+#[test]
+fn independent_projects_keep_stable_session_identities() {
+    let mut fs = MemoryPackageFs::new();
+    let mut db = QueryDb::new(256);
+    for (root, name) in [("first", "One"), ("second", "Two")] {
+        fs.insert_text(
+            format!("{root}/fret.toml"),
+            format!(
+                "[package]\nname = '{root}'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n"
+            ),
+        );
+        fs.insert_text(
+            format!("{root}/main.fret"),
+            format!("@fret(1)\nexport component {name}() {{ row }}"),
+        );
+    }
+    let first = db.load_package_graph(&fs, "first", None).unwrap().root;
+    let second = db.load_package_graph(&fs, "second", None).unwrap().root;
+    assert_ne!(first, second);
+    let one = db.compiled_library(first).unwrap();
+    let two = db.compiled_library(second).unwrap();
+    assert_ne!(
+        one.entry(".", "One").unwrap().owner().file,
+        two.entry(".", "Two").unwrap().owner().file
+    );
+    assert_eq!(
+        first,
+        db.load_package_graph(&fs, "first", None).unwrap().root
+    );
+    assert_eq!(one, db.compiled_library(first).unwrap());
+}
+
+#[test]
+fn digests_include_axes_constraints_and_resets() {
+    let source = "export component App(x: Length) { row(w: 120dp) { slot title } }";
+    let first = library(source);
+    for changed in [
+        source.replace("120dp", ".fit"),
+        source.replace("Length", "NonPercentLength"),
+        source.replace("120dp", "120dp, typography_boundary: .reset"),
+    ] {
+        let next = library(&changed);
+        assert_ne!(
+            first.entry(".", "App").unwrap().digest,
+            next.entry(".", "App").unwrap().digest,
+            "{changed}"
+        );
+        assert_ne!(first.digest, next.digest, "{changed}");
+    }
+}
+
+#[test]
+fn pattern_coverage_specializes_payloads_tuples_and_null() {
+    let src = "enum E { A(Bool), B }\nexport component App(x: (E?, Bool)) { let y = match x { (null, _) => 0, (.B, _) => 1, (.A(true | false), true) => 2, (.A(_), false) => 3 }; row }";
+    accepts(src);
+    rejects(&src.replace("true | false", "true"), "E213");
+    rejects(&src.replace("(null, _) => 0,", ""), "E213");
+    rejects(
+        "export component App(x: Bool) { let y = match x { true => 0 }; row }",
+        "E213",
+    );
+    rejects(
+        "export component App(x: Int) { let y = match x { 1 => 0 }; row }",
+        "E213",
+    );
+    rejects(
+        "export component App(x: Bool) { if let y = x { row } }",
+        "E206",
+    );
+    accepts("export component App(x: Bool?) { if let y = x { row } }");
+}
+
+#[test]
+fn optional_chaining_and_integral_indexes_are_required() {
+    accepts(
+        "struct Inner { x: Int }\nstruct Outer { item: Inner }\nexport component App(v: Outer?) { let x = v?.item.x; row }",
+    );
+    for expr in ["item.x", "hidden.x", "items[0]", "xs[true]"] {
+        rejects(
+            &format!(
+                "struct Item {{ x: Int }}\nexport component App(item: Item?, hidden: Secret<Item?>, items: List<Int>?, xs: List<Int>) {{ let v = {expr}; row }}"
+            ),
+            "E205",
+        );
+    }
+    accepts(
+        "struct Item { x: Int }\nexport component App(item: Item?, items: List<Int>?, i: u64) { let x = item?.x; let y = items?.[i]; row }",
+    );
+}
+
+#[test]
+fn writable_channel_types_must_match_beyond_taint() {
+    for stmt in [
+        "provide count <=> flag",
+        "provide count <=>? flag",
+        "consume count as v: Bool = false",
+        "row { on press => emit write_intent(n ?? flag, 1) }",
+    ] {
+        rejects(
+            &format!(
+                "context count: Int\nexport component App(inout n: Int, inout flag: Bool) {{ {stmt} }}"
+            ),
+            "E407",
+        );
+    }
+    rejects(
+        "context count: Int\nexport component App(inout n: Secret<Int>) { provide count <=> n }",
+        "E501",
+    );
+}
+
+#[test]
+fn function_cycles_follow_resolved_owners() {
+    for fns in [
+        "fn a(x: Int) -> Int = a(x)",
+        "fn a(x: Int) -> Int = b(x)\nfn b(x: Int) -> Int = a(x)",
+        "fn a<T>(x: T) -> T = a(x)",
+    ] {
+        rejects(fns, "E216");
+    }
+    let mut db = fixture("import { a } from \"./dep.fret\"\nfn call(x: Int) -> Int = a(x)");
+    let dep = FileId::new(55);
+    db.set_manifest(
+        MAIN,
+        Manifest::new(PKG, BTreeMap::from([("./dep.fret".into(), dep)])),
+    );
+    db.set_manifest(dep, Manifest::new(PKG, BTreeMap::new()));
+    db.set_source(
+        dep,
+        "@fret(1)\nexport fn a(x: Int) -> Int = b(x)\nfn b(x: Int) -> Int = a(x)".into(),
+    );
+    assert!(error_codes(&db.module_semantics(MAIN).unwrap().diagnostics).contains("E216"));
+    replace_main(
+        &mut db,
+        r#"import { a } from "./dep.fret"
+export fn call(x: Int) -> Int = a(x)"#,
+    );
+    db.set_manifest(
+        dep,
+        Manifest::new(PKG, BTreeMap::from([("./main.fret".into(), MAIN)])),
+    );
+    db.set_source(
+        dep,
+        r#"@fret(1)
+import { call } from "./main.fret"
+export fn a(x: Int) -> Int = call(x)"#
+            .into(),
+    );
+    let sema = db.module_semantics(MAIN).unwrap();
+    assert!(
+        error_codes(&sema.diagnostics).contains("E216"),
+        "{:?}",
+        sema.diagnostics
+    );
+    assert!(error_codes(&sema.diagnostics).contains("E602"));
+    assert!(error_codes(&db.compiled_library(PKG).unwrap().diagnostics).contains("E216"));
+}
+
+#[test]
+fn non_percent_length_survives_aliases_and_field_context() {
+    for src in [
+        "export component App() { let x: NonPercentLength = 20%; row }",
+        "type Id<T> = T\nexport component App(x: Id<NonPercentLength> = 20%) { row }",
+        "struct Measure { len: NonPercentLength }\nexport component App() { let m: Measure = { len: 20% }; row }",
+        "struct Measure { len: NonPercentLength = 20% }",
+        "export component App() { text(\"hi\", letter_spacing: 20%) }",
+    ] {
+        rejects(src, "E205");
+    }
+    accepts(
+        "type Id<T> = T\nexport component App(x: Id<NonPercentLength> = 2dp) { let y: Length = x; row }",
     );
 }

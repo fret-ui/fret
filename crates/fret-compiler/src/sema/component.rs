@@ -283,6 +283,7 @@ pub struct ComponentTaintSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ComponentContract {
+    pub(super) payloads: Option<Arc<super::expr::ContractPayloads>>,
     /// Owning declaration identity.
     pub owner: OwnerId,
     /// Owning package identity.
@@ -332,6 +333,8 @@ pub struct ComponentContract {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ComponentSummary {
+    /// Canonical nodes referenced by this component’s public ports.
+    pub type_graph: PublicTypeGraph,
     /// Body-fingerprint-independent contract (parameters, outputs, events, slots, parts, flow roots, wraps, taint).
     pub contract: ComponentContract,
     /// Rendered-host slot projections keyed by slot name (`""` for default slot).
@@ -558,21 +561,8 @@ pub fn compute_component_summary(
 
     let mut resolver = HirResolver::new(universe);
     let mut public_graph = PublicTypeGraph::default();
-    let nominal_id_fn = |origin: NominalOrigin, n: &str| -> String {
-        let mut h = crate::Blake3Hasher::new();
-        h.update(&origin.package.raw().to_le_bytes());
-        h.update(&origin.owner.file.raw().to_le_bytes());
-        h.update(&origin.owner.local.canonical_name.to_le_bytes());
-        h.update(n.as_bytes());
-        let bytes = h.finalize();
-        let mut s = String::from("@");
-        for b in bytes.iter().take(16) {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-        }
-        s
-    };
-
+    let nominal_id_fn =
+        |origin: NominalOrigin, n: &str| canonical_nominal_id(origin.package, origin.owner, n);
     let type_parameters = extract_type_params(body);
     let subst = schema_subst(&mut resolver.types, owner, &type_parameters);
 
@@ -901,6 +891,38 @@ pub fn compute_component_summary(
         );
     }
 
+    // 6. Run typed expression & taint check for this component to obtain exact
+    // `secret_layout_requirements` and refined slot payload types.
+    let mut diags = resolver.diagnostics;
+    let body_out = crate::sema::expr::check_component_body(
+        universe,
+        owner,
+        &param_types,
+        wraps.as_ref(),
+        verified_root_node,
+    );
+    taint_surface.secret_layout_requirements = body_out.taint.layout_requirements;
+    if let Some(payloads) = &body_out.payloads {
+        for (name, fields) in &payloads.fields.events {
+            events.insert(
+                name.clone(),
+                fields
+                    .iter()
+                    .map(|(name, ty)| EventFieldSummary {
+                        name: name.clone(),
+                        ty_label: payloads.types.label(*ty),
+                        taint: payloads.types.taint(*ty),
+                        public_type: payloads.types.project_public_type(
+                            *ty,
+                            false,
+                            nominal_id_fn,
+                            &mut public_graph,
+                        ),
+                    })
+                    .collect(),
+            );
+        }
+    }
     // Update event taint map with any forwarded events too.
     for (ename, efields) in &events {
         let max_taint = efields.iter().fold(Taint::Public, |acc, f| {
@@ -915,26 +937,9 @@ pub fn compute_component_summary(
             .or_insert(max_taint);
     }
 
-    // 6. Run typed expression & taint check for this component to obtain exact
-    // `secret_layout_requirements` and refined slot payload types.
-    let mut diags = resolver.diagnostics;
-    let body_out = crate::sema::expr::check_component_body(
-        universe,
-        owner,
-        &param_types,
-        wraps.as_ref(),
-        verified_root_node,
-    );
-    taint_surface.secret_layout_requirements = body_out.taint.layout_requirements;
-    // Refine any `<unresolved>` slot field types with typed body results.
     for (sname, typed_fields) in &body_out.slot_payload_types {
         if let Some(slot) = slots.get_mut(sname) {
-            for (slot_field, (_, ty_label, taint)) in slot.fields.iter_mut().zip(typed_fields) {
-                if slot_field.1 == "<unresolved>" || slot_field.1.is_empty() {
-                    slot_field.1 = ty_label.clone();
-                    slot_field.2 = *taint;
-                }
-            }
+            slot.fields.clone_from(typed_fields);
             let payload_taint = slot.fields.iter().fold(Taint::Public, |acc, (_, _, t)| {
                 crate::sema::taint::TaintFirewall::join(acc, *t)
             });
@@ -948,6 +953,7 @@ pub fn compute_component_summary(
     diags.extend(body_out.diagnostics);
 
     let contract = ComponentContract {
+        payloads: body_out.payloads,
         owner,
         package: scope.package,
         name,
@@ -973,12 +979,29 @@ pub fn compute_component_summary(
 
     let digest = digest_component_summary(&contract, &slot_host_projections);
     Some(ComponentSummary {
+        type_graph: public_graph,
         contract,
         slot_host_projections,
         slot_surface_contracts,
         diagnostics: diags,
         digest,
     })
+}
+
+pub(crate) fn canonical_nominal_id(package: PackageId, owner: OwnerId, name: &str) -> String {
+    let mut h = crate::Blake3Hasher::new();
+    h.update(&package.raw().to_le_bytes());
+    h.update(&owner.file.raw().to_le_bytes());
+    h.update(&owner.local.canonical_name.to_le_bytes());
+    h.update(&owner.local.disambiguator.to_le_bytes());
+    h.update(name.as_bytes());
+    let bytes = h.finalize();
+    let mut out = String::from("@");
+    for b in bytes.iter().take(16) {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 fn digest_component_summary(
@@ -1018,10 +1041,16 @@ fn digest_component_summary(
     } else {
         bytes.push(0);
     }
+    for (name, (w, h)) in &contract.slot_parent_axes {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&[0, *w as u8, *h as u8]);
+    }
     for (k, p) in &contract.parameters {
         bytes.extend_from_slice(k.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(p.ty_label.as_bytes());
+        bytes.extend_from_slice(p.public_type.as_bytes());
+        bytes.push(u8::from(p.non_percent));
         bytes.push(p.direction as u8);
         bytes.push(u8::from(p.has_default));
         bytes.push(p.taint as u8);
@@ -1032,6 +1061,8 @@ fn digest_component_summary(
     for (k, o) in &contract.outputs {
         bytes.extend_from_slice(k.as_bytes());
         bytes.extend_from_slice(o.ty_label.as_bytes());
+        bytes.extend_from_slice(o.public_type.as_bytes());
+        bytes.push(u8::from(o.non_percent));
         bytes.push(o.taint as u8);
     }
     for (k, ev) in &contract.events {
@@ -1041,6 +1072,7 @@ fn digest_component_summary(
                 bytes.extend_from_slice(n.as_bytes());
             }
             bytes.extend_from_slice(f.ty_label.as_bytes());
+            bytes.extend_from_slice(f.public_type.as_bytes());
             bytes.push(f.taint as u8);
         }
     }
@@ -1050,6 +1082,13 @@ fn digest_component_summary(
     }
     for (k, s) in &contract.slots {
         bytes.extend_from_slice(k.as_bytes());
+        let host = &s.host_semantics;
+        bytes.extend_from_slice(&host.branch_count.to_le_bytes());
+        bytes.extend_from_slice(&[
+            host.is_uniform as u8,
+            host.any_typography_reset as u8,
+            host.any_backdrop_reset as u8,
+        ]);
         bytes.push(u8::from(s.required));
         bytes.push(u8::from(s.has_fallback));
         bytes.push(u8::from(s.cardinality == SlotCardinality::ExactOne));
@@ -1794,7 +1833,6 @@ impl SlotWalkCtx<'_, '_> {
             HirExpr::Literal(crate::hir::Literal::U64(_)) => ("u64".to_owned(), Taint::Public),
             HirExpr::Literal(crate::hir::Literal::Float(_)) => ("Number".to_owned(), Taint::Public),
             HirExpr::Literal(crate::hir::Literal::Color(_)) => ("Color".to_owned(), Taint::Public),
-            HirExpr::FmtString(_) => ("String".to_owned(), Taint::Public),
             _ => ("<unresolved>".to_owned(), Taint::Public),
         }
     }

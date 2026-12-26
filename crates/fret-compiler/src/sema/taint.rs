@@ -174,7 +174,7 @@ impl TaintFirewall {
         false
     }
 
-    /// Verifies that a writable channel's actual and expected taint match (`E501`).
+    /// Verifies that a writable channel matches its declared type exactly.
     pub fn check_channel_taint(
         types: &TypeArena,
         actual: TypeId,
@@ -183,15 +183,21 @@ impl TaintFirewall {
         span: Option<(u32, u32)>,
         diagnostics: &mut Vec<CompilerDiagnostic>,
     ) -> bool {
-        if types.taint(actual) == types.taint(expected) {
+        if actual == expected || types.is_unknown(actual) || types.is_unknown(expected) {
             return true;
         }
-        diagnostics.push(CompilerDiagnostic::error(
-            "E501",
-            path,
-            span,
-            "a writable channel must match the exact declared type. Bind it to a channel with the same type, including every `Secret<T>` wrapper.",
-        ));
+        let (code, message) = if types.taint(actual) == types.taint(expected) {
+            (
+                "E407",
+                "a writable channel must match the exact declared type",
+            )
+        } else {
+            (
+                "E501",
+                "a writable channel must match the exact declared type, including every Secret wrapper",
+            )
+        };
+        diagnostics.push(CompilerDiagnostic::error(code, path, span, message));
         false
     }
 
@@ -314,7 +320,7 @@ impl TaintFirewall {
         let stripped = types.strip_option(ty);
         let inner = types.secret_inner(stripped).unwrap_or(stripped);
         match types.as_primitive(inner) {
-            Some(PrimitiveType::Length) => Axis::Extrinsic,
+            Some(PrimitiveType::Length | PrimitiveType::NonPercentLength) => Axis::Extrinsic,
             Some(PrimitiveType::Size) => parent,
             _ => Axis::Intrinsic,
         }

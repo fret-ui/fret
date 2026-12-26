@@ -94,6 +94,32 @@ impl SourceMap {
             base.checked_add(end)?,
         ))
     }
+    /// Locate an exact diagnostic range in a shareable body, independent of trivia.
+    pub(crate) fn diagnostic_index(
+        &self,
+        item: ItemId,
+        span: (u32, u32),
+    ) -> Option<(usize, usize)> {
+        for column in 0..COLUMNS + ANCHORS {
+            for (index, offset) in self.column(item, column)?.enumerate() {
+                let range = self.decode(item, offset)?;
+                if (range.start, range.end) == span {
+                    return Some((column, index));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn diagnostic_span(
+        &self,
+        item: ItemId,
+        (column, index): (usize, usize),
+    ) -> Option<(u32, u32)> {
+        let range = self.decode(item, self.column(item, column)?.nth(index)?)?;
+        Some((range.start, range.end))
+    }
+
     /// Resolve an argument by its item-local index including named and repeated arguments.
     pub fn argument(&self, item: ItemId, index: usize) -> Option<TextRange> {
         let col = self.column(item, COLUMNS + Anchor::Argument as usize)?;

@@ -58,6 +58,8 @@ pub enum PrimitiveType {
     RatioScale,
     /// `Length`.
     Length,
+    /// Length constrained to absolute units.
+    NonPercentLength,
     /// `Angle`.
     Angle,
     /// `Duration`.
@@ -101,6 +103,7 @@ impl PrimitiveType {
             Self::Ratio => "Ratio",
             Self::RatioScale => "RatioScale",
             Self::Length => "Length",
+            Self::NonPercentLength => "NonPercentLength",
             Self::Angle => "Angle",
             Self::Duration => "Duration",
             Self::Color => "Color",
@@ -128,7 +131,8 @@ impl PrimitiveType {
             "Number" => Self::Number,
             "Ratio" => Self::Ratio,
             "RatioScale" => Self::RatioScale,
-            "Length" | "NonPercentLength" => Self::Length,
+            "Length" => Self::Length,
+            "NonPercentLength" => Self::NonPercentLength,
             "Angle" => Self::Angle,
             "Duration" => Self::Duration,
             "Color" => Self::Color,
@@ -149,7 +153,10 @@ impl PrimitiveType {
 
     /// True for `Length`, `Angle`, and `Duration`.
     pub const fn is_dimensional(self) -> bool {
-        matches!(self, Self::Length | Self::Angle | Self::Duration)
+        matches!(
+            self,
+            Self::Length | Self::NonPercentLength | Self::Angle | Self::Duration
+        )
     }
 }
 
@@ -528,6 +535,14 @@ impl TypeArena {
         (id, true)
     }
 
+    // A failed expansion can leave completed instances pointing to its placeholder.
+    pub(super) fn rollback_nominal(&mut self, first: TypeId) {
+        self.types.truncate(first.index());
+        self.intern.retain(|_, id| id.index() < first.index());
+        self.nominal_by_key
+            .retain(|_, id| id.index() < first.index());
+    }
+
     /// Completes the member list of an in-progress nominal instantiation.
     pub fn finish_nominal(&mut self, id: TypeId, members: Vec<(String, Option<TypeId>)>) {
         if let Some(TypeKind::Nominal(def)) = self.types.get_mut(id.index()) {
@@ -659,7 +674,37 @@ impl TypeArena {
         if self.strip_option(a) == self.strip_option(b) {
             return Some(self.option(self.strip_option(a)));
         }
-        None
+        let (x, y) = (self.strip_option(a), self.strip_option(b));
+        let (u, v) = (
+            self.secret_inner(x).unwrap_or(x),
+            self.secret_inner(y).unwrap_or(y),
+        );
+        use PrimitiveType::*;
+        let base = if u == v {
+            u
+        } else {
+            match (self.as_primitive(u)?, self.as_primitive(v)?) {
+                (Int | Ratio, Number) | (Number, Int | Ratio) => self.primitive(Number),
+                (Size, Length | NonPercentLength) | (Length | NonPercentLength, Size) => {
+                    self.primitive(Size)
+                }
+                (TrackSize, Length | NonPercentLength) | (Length | NonPercentLength, TrackSize) => {
+                    self.primitive(TrackSize)
+                }
+                (Length, NonPercentLength) | (NonPercentLength, Length) => self.primitive(Length),
+                _ => return None,
+            }
+        };
+        let lifted = if x != u || y != v {
+            self.lift_secret(base).ok()?
+        } else {
+            base
+        };
+        Some(if a != x || b != y {
+            self.option(lifted)
+        } else {
+            lifted
+        })
     }
 
     /// Formats a human-readable source spelling for `ty`.

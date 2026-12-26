@@ -697,6 +697,7 @@ pub struct ModuleSemantics {
 /// Read-only view over pre-fetched module snapshots and scopes for HIR resolution.
 #[derive(Debug)]
 pub struct SemaUniverse<'a> {
+    pub(crate) function_reads: std::cell::RefCell<BTreeSet<OwnerId>>,
     /// Module snapshots indexed by `FileId`.
     pub(crate) snapshots: &'a BTreeMap<FileId, ModuleSnapshot>,
     /// Module scopes indexed by `FileId`.
@@ -728,6 +729,9 @@ impl<'a> SemaUniverse<'a> {
 
     /// Resolves `owner` to its current `(snapshot, item_id, body)` tuple.
     pub fn body(&self, owner: OwnerId) -> Option<(&'a ModuleSnapshot, ItemId, &'a BodyHir)> {
+        if owner.local.kind == ItemKind::Fn {
+            self.function_reads.borrow_mut().insert(owner);
+        }
         let snap = self.snapshots.get(&owner.file)?;
         let item_id = snap.item_id(owner.local)?;
         let body = snap.hir().body(item_id)?;
@@ -751,13 +755,14 @@ pub struct HirResolver<'a> {
     pub types: TypeArena,
     /// Diagnostics accumulated during resolution.
     pub diagnostics: Vec<CompilerDiagnostic>,
+    active_nominals: BTreeSet<OwnerId>,
     active_aliases: BTreeSet<OwnerId>,
     active_consts: BTreeSet<OwnerId>,
     active_tokens: BTreeSet<(OwnerId, String)>,
     const_cache: BTreeMap<OwnerId, Option<ConstValue>>,
     token_cache: BTreeMap<(OwnerId, String), Option<ConstValue>>,
     token_overlay: Option<TokenOverlay>,
-    fn_depth: usize,
+    active_functions: BTreeSet<OwnerId>,
 }
 
 impl<'a> HirResolver<'a> {
@@ -767,13 +772,14 @@ impl<'a> HirResolver<'a> {
             universe,
             types: TypeArena::new(),
             diagnostics: Vec::new(),
+            active_nominals: BTreeSet::new(),
             active_aliases: BTreeSet::new(),
             active_consts: BTreeSet::new(),
             active_tokens: BTreeSet::new(),
             const_cache: BTreeMap::new(),
             token_cache: BTreeMap::new(),
             token_overlay: None,
-            fn_depth: 0,
+            active_functions: BTreeSet::new(),
         }
     }
 
@@ -1157,74 +1163,77 @@ impl<'a> HirResolver<'a> {
                 self.active_aliases.remove(&sym.owner);
                 result
             }
-            ItemKind::Struct => {
+            ItemKind::Struct | ItemKind::Enum => {
                 let origin = NominalOrigin::new(sym.owner, sym.package);
-                let (id, fresh) = self.types.begin_nominal(
-                    origin,
-                    args.to_vec(),
-                    NominalKind::Struct,
-                    sym.name.clone(),
-                );
-                if fresh {
+                let kind = if sym.kind == ItemKind::Struct {
+                    NominalKind::Struct
+                } else {
+                    NominalKind::Enum
+                };
+                let (id, fresh) =
+                    self.types
+                        .begin_nominal(origin, args.to_vec(), kind, sym.name.clone());
+                if !fresh {
+                    return Ok(id);
+                }
+                if self.active_nominals.len() >= 64 || !self.active_nominals.insert(sym.owner) {
+                    self.types.rollback_nominal(id);
+                    return Err(TypeError::Cycle);
+                }
+                let result = (|| {
                     let mut members = Vec::new();
-                    for stmt in body.block(body.root().fields).unwrap_or_default() {
-                        if let HirStmt::Declare(Declaration::Field, field_block) = *stmt {
-                            let field_stmts = body.block(field_block).unwrap_or_default();
-                            let field_name = field_stmts
-                                .iter()
-                                .find_map(|s| match *s {
-                                    HirStmt::Label(n) | HirStmt::Binder(n) => {
-                                        body.text(n).map(str::to_owned)
-                                    }
-                                    _ => None,
-                                })
-                                .unwrap_or_default();
-                            let field_ty = field_stmts
-                                .iter()
-                                .find_map(|s| match *s {
-                                    HirStmt::Type(t) => Some(t),
-                                    _ => None,
-                                })
-                                .map(|t| self.resolve_hir_type(sym.owner, body, t, &subst))
-                                .transpose()?
-                                .unwrap_or_else(|| self.types.unknown());
-                            members.push((field_name, Some(field_ty)));
+                    if kind == NominalKind::Struct {
+                        for stmt in body.block(body.root().fields).unwrap_or_default() {
+                            if let HirStmt::Declare(Declaration::Field, field_block) = *stmt {
+                                let field_stmts = body.block(field_block).unwrap_or_default();
+                                let field_name = field_stmts
+                                    .iter()
+                                    .find_map(|s| match *s {
+                                        HirStmt::Label(n) | HirStmt::Binder(n) => {
+                                            body.text(n).map(str::to_owned)
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or_default();
+                                let field_ty = field_stmts
+                                    .iter()
+                                    .find_map(|s| match *s {
+                                        HirStmt::Type(t) => Some(t),
+                                        _ => None,
+                                    })
+                                    .map(|t| self.resolve_hir_type(sym.owner, body, t, &subst))
+                                    .transpose()?
+                                    .unwrap_or_else(|| self.types.unknown());
+                                members.push((field_name, Some(field_ty)));
+                            }
+                        }
+                    } else {
+                        for stmt in body.block(body.root().fields).unwrap_or_default() {
+                            if let HirStmt::Declare(Declaration::EnumCase, case_block) = *stmt {
+                                let case_stmts = body.block(case_block).unwrap_or_default();
+                                let case_name = case_stmts
+                                    .iter()
+                                    .find_map(|s| match *s {
+                                        HirStmt::Binder(n) | HirStmt::Label(n) => {
+                                            body.text(n).map(str::to_owned)
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or_default();
+                                let payload =
+                                    self.resolve_payload_type(sym.owner, body, case_stmts, &subst)?;
+                                members.push((case_name, payload));
+                            }
                         }
                     }
                     self.types.finish_nominal(id, members);
+                    Ok(id)
+                })();
+                self.active_nominals.remove(&sym.owner);
+                if result.is_err() {
+                    self.types.rollback_nominal(id);
                 }
-                Ok(id)
-            }
-            ItemKind::Enum => {
-                let origin = NominalOrigin::new(sym.owner, sym.package);
-                let (id, fresh) = self.types.begin_nominal(
-                    origin,
-                    args.to_vec(),
-                    NominalKind::Enum,
-                    sym.name.clone(),
-                );
-                if fresh {
-                    let mut members = Vec::new();
-                    for stmt in body.block(body.root().fields).unwrap_or_default() {
-                        if let HirStmt::Declare(Declaration::EnumCase, case_block) = *stmt {
-                            let case_stmts = body.block(case_block).unwrap_or_default();
-                            let case_name = case_stmts
-                                .iter()
-                                .find_map(|s| match *s {
-                                    HirStmt::Binder(n) | HirStmt::Label(n) => {
-                                        body.text(n).map(str::to_owned)
-                                    }
-                                    _ => None,
-                                })
-                                .unwrap_or_default();
-                            let payload =
-                                self.resolve_payload_type(sym.owner, body, case_stmts, &subst)?;
-                            members.push((case_name, payload));
-                        }
-                    }
-                    self.types.finish_nominal(id, members);
-                }
-                Ok(id)
+                result
             }
             _ => Err(TypeError::Unknown),
         }
@@ -1567,7 +1576,7 @@ impl<'a> HirResolver<'a> {
                         _ => return None,
                     }
                 }
-                self.eval_const_call(owner.file, &name, &evaluated)
+                self.eval_const_call(owner, expr_id, &name, &evaluated)
             }
             HirExpr::Group(inner) => self.eval_const_expr(owner, body, inner, locals, want),
             HirExpr::FmtString(args) => {
@@ -1632,7 +1641,10 @@ impl<'a> HirResolver<'a> {
                     && matches!(
                         want_prim,
                         Some(
-                            PrimitiveType::Length | PrimitiveType::Size | PrimitiveType::TrackSize
+                            PrimitiveType::Length
+                                | PrimitiveType::NonPercentLength
+                                | PrimitiveType::Size
+                                | PrimitiveType::TrackSize
                         )
                     )
                 {
@@ -1770,13 +1782,14 @@ impl<'a> HirResolver<'a> {
 
     fn eval_const_call(
         &mut self,
-        file: FileId,
+        owner: OwnerId,
+        site: ExprId,
         name: &str,
         args: &[ConstValue],
     ) -> Option<ConstValue> {
         // Built-in pure math helpers.
         match (name, args) {
-            ("abs", [ConstValue::Int(v)]) => return Some(ConstValue::Int(v.abs())),
+            ("abs", [ConstValue::Int(v)]) => return v.checked_abs().map(ConstValue::Int),
             ("abs", [ConstValue::FloatBits(b)]) => {
                 return Some(ConstValue::float(f64::from_bits(*b).abs()));
             }
@@ -1787,6 +1800,10 @@ impl<'a> HirResolver<'a> {
                 return Some(ConstValue::Int((*a).max(*b)));
             }
             ("clamp", [ConstValue::Int(lo), ConstValue::Int(v), ConstValue::Int(hi)]) => {
+                if lo > hi {
+                    self.error_at(owner, site, "E215", "clamp minimum exceeds maximum");
+                    return None;
+                }
                 return Some(ConstValue::Int((*v).clamp(*lo, *hi)));
             }
             ("len", [ConstValue::List(items)]) => {
@@ -1795,37 +1812,40 @@ impl<'a> HirResolver<'a> {
             ("ratio", [v]) => return v.as_f64().map(ConstValue::float),
             _ => {}
         }
-        let sym = self.universe.resolve(file, name)?;
-        if sym.kind != ItemKind::Fn || self.fn_depth >= 32 {
+        let sym = self.universe.resolve(owner.file, name)?;
+        if sym.kind != ItemKind::Fn {
             return None;
         }
-        let (_, _, body) = self.universe.body(sym.owner)?;
-        let params = extract_fn_params(body);
-        let mut locals = BTreeMap::new();
-        for (i, param) in params.iter().enumerate() {
-            let pname = body.text(param.name)?.to_owned();
-            if let Some(arg) = args.get(i) {
-                locals.insert(pname, arg.clone());
-            } else {
-                let def = param.default?;
-                self.fn_depth += 1;
-                let v = self.eval_const_expr(sym.owner, body, def, &locals, None);
-                self.fn_depth -= 1;
-                locals.insert(pname, v?);
-            }
+        if self.active_functions.len() >= 32 || !self.active_functions.insert(sym.owner) {
+            self.error_at(owner, site, "E216", "recursive constant function call");
+            return None;
         }
-        let body_expr = body
-            .block(body.root().fields)
-            .unwrap_or_default()
-            .iter()
-            .find_map(|s| match *s {
-                HirStmt::Expr(e) => Some(e),
-                _ => None,
-            })?;
-        self.fn_depth += 1;
-        let out = self.eval_const_expr(sym.owner, body, body_expr, &locals, None);
-        self.fn_depth -= 1;
-        out
+        let result = (|| {
+            let (_, _, body) = self.universe.body(sym.owner)?;
+            let params = extract_fn_params(body);
+            let mut locals = BTreeMap::new();
+            for (i, param) in params.iter().enumerate() {
+                let pname = body.text(param.name)?.to_owned();
+                if let Some(arg) = args.get(i) {
+                    locals.insert(pname, arg.clone());
+                } else {
+                    let def = param.default?;
+                    let v = self.eval_const_expr(sym.owner, body, def, &locals, None);
+                    locals.insert(pname, v?);
+                }
+            }
+            let body_expr = body
+                .block(body.root().fields)
+                .unwrap_or_default()
+                .iter()
+                .find_map(|s| match *s {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                })?;
+            self.eval_const_expr(sym.owner, body, body_expr, &locals, None)
+        })();
+        self.active_functions.remove(&sym.owner);
+        result
     }
 
     fn eval_token_ref(
@@ -1908,27 +1928,9 @@ impl<'a> HirResolver<'a> {
 
         let slot_entry = self.find_token_slot_in_schema(schema_owner, key);
         let result = match (overlay_expr, slot_entry) {
-            (Some((ov_owner, ov_expr)), Some((slot_ty, _))) => {
-                if let Some((_, _, ov_body)) = self.universe.body(ov_owner) {
-                    let expected = self.resolve_slot_type_hint(schema_owner, slot_ty);
-                    self.eval_const_expr(ov_owner, ov_body, ov_expr, &BTreeMap::new(), expected)
-                } else {
-                    None
-                }
-            }
-            (None, Some((slot_ty, slot_expr))) => {
-                if let Some((_, _, schema_body)) = self.universe.body(schema_owner) {
-                    let expected = self.resolve_slot_type_hint(schema_owner, slot_ty);
-                    self.eval_const_expr(
-                        schema_owner,
-                        schema_body,
-                        slot_expr,
-                        &BTreeMap::new(),
-                        expected,
-                    )
-                } else {
-                    None
-                }
+            (overlay, Some((slot_ty, default))) => {
+                let (owner, expr) = overlay.unwrap_or((schema_owner, default));
+                self.eval_slot_value(schema_owner, slot_ty, owner, expr)
             }
             _ => {
                 if let Some((site_owner, site_expr)) = call_site {
@@ -1948,6 +1950,64 @@ impl<'a> HirResolver<'a> {
             self.token_cache.insert(cache_key, result.clone());
         }
         result
+    }
+
+    fn eval_slot_value(
+        &mut self,
+        schema: OwnerId,
+        slot: Handle<HirType>,
+        owner: OwnerId,
+        expr: ExprId,
+    ) -> Option<ConstValue> {
+        use ConstValue as V;
+        use PrimitiveType as P;
+        let expected = self.resolve_slot_type_hint(schema, slot)?;
+        let (_, _, body) = self.universe.body(owner)?;
+        let value = self.eval_const_expr(owner, body, expr, &BTreeMap::new(), Some(expected));
+        let valid = match (self.types.get(expected), &value) {
+            (TypeKind::Primitive(p), Some(v)) => {
+                matches!(
+                    (p, v),
+                    (P::Bool, V::Bool(_))
+                        | (P::Int, V::Int(_))
+                        | (P::U64, V::U64(_))
+                        | (P::Number, V::Int(_))
+                        | (
+                            P::Number | P::Ratio | P::RatioScale | P::Angle | P::Duration,
+                            V::FloatBits(_)
+                        )
+                        | (P::Color, V::Color(_))
+                        | (
+                            P::String
+                                | P::AssetIcon
+                                | P::AssetImage
+                                | P::AssetCue
+                                | P::AssetFont
+                                | P::AssetCursor,
+                            V::String(_)
+                        )
+                        | (P::Size, V::Length { .. } | V::Enum { .. })
+                        | (P::Length | P::NonPercentLength, V::Length { .. })
+                ) && (!matches!(p, P::Length | P::NonPercentLength) || !v.contains_percent_length())
+            }
+            (TypeKind::Nominal(def), Some(V::Enum { name, .. })) => {
+                def.members.iter().any(|(n, _)| n == name)
+            }
+            (TypeKind::Nominal(def), Some(V::Record(_))) => def.name == "TextStyle",
+            _ => false,
+        };
+        if !valid
+            || !super::expr::valid_token_expr(self.universe, owner, expr, &self.types, expected)
+        {
+            self.error_at(
+                owner,
+                expr,
+                "E413",
+                format!("invalid token value for {}", self.types.label(expected)),
+            );
+            return None;
+        }
+        value
     }
 
     fn resolve_slot_type_hint(
@@ -2381,18 +2441,6 @@ impl<'a> HirResolver<'a> {
                 continue;
             }
             let value = self.eval_token_slot(owner, &path, Some((owner, expr_id)));
-            if self.types.as_primitive(ty) == Some(PrimitiveType::Length)
-                && value
-                    .as_ref()
-                    .is_some_and(ConstValue::contains_percent_length)
-            {
-                self.error_at(
-                    owner,
-                    expr_id,
-                    "E413",
-                    "length tokens cannot use parent-relative percent units",
-                );
-            }
             slots.insert(
                 path.clone(),
                 TokenSlotSummary {
@@ -2427,6 +2475,7 @@ impl<'a> HirResolver<'a> {
                 | PrimitiveType::Ratio
                 | PrimitiveType::RatioScale
                 | PrimitiveType::Length
+                | PrimitiveType::NonPercentLength
                 | PrimitiveType::Angle
                 | PrimitiveType::Duration
                 | PrimitiveType::Color

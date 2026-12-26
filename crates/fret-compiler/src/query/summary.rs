@@ -27,6 +27,74 @@ type UniverseFiles = (
 );
 
 impl QueryDb {
+    // Replay reads from the last successful evaluation before checking stamps.
+    // A recomputation replaces this suffix, including when a call disappeared.
+    fn previous_functions(
+        &mut self,
+        key: MemoKey,
+        edges: &mut Vec<MemoKey>,
+    ) -> Result<(), QueryError> {
+        let reads = self
+            .memos
+            .get(&key)
+            .into_iter()
+            .flat_map(|m| &m.deps)
+            .filter_map(|&(k, _)| match k {
+                MemoKey::Item(Q::ItemBody, o) if o.local.kind == ItemKind::Fn => Some(o),
+                _ => None,
+            })
+            .collect();
+        self.function_edges(edges, reads)
+    }
+
+    fn function_edges(
+        &mut self,
+        edges: &mut Vec<MemoKey>,
+        reads: BTreeSet<OwnerId>,
+    ) -> Result<(), QueryError> {
+        for owner in reads {
+            let edge = MemoKey::Item(Q::ItemBody, owner);
+            if edges.contains(&edge)
+                || !self.sources.contains_key(&owner.file)
+                || self.items(owner.file)?.item_id(owner.local).is_none()
+            {
+                continue;
+            }
+            self.item_body_inner(owner)?;
+            edges.push(edge);
+        }
+        Ok(())
+    }
+
+    // A concrete instantiation checks the generic body and reads its direct
+    // contracts. Only generic descendants continue the traversal.
+    fn instantiation_edges(
+        &mut self,
+        contracts: &mut BTreeMap<OwnerId, Arc<ComponentContract>>,
+        edges: &mut Vec<MemoKey>,
+    ) -> Result<(), QueryError> {
+        let mut pending: Vec<_> = contracts.keys().copied().collect();
+        while let Some(owner) = pending.pop() {
+            let contract = &contracts[&owner];
+            if contract.type_parameters.is_empty() {
+                continue;
+            }
+            self.item_body_inner(owner)?;
+            edges.push(MemoKey::Item(Q::ItemBody, owner));
+            let children = contract.callees.clone();
+            for child in children {
+                if let std::collections::btree_map::Entry::Vacant(entry) = contracts.entry(child) {
+                    let key = MemoKey::Item(Q::ComponentContract, child);
+                    let value = self.current(key).ok_or(QueryError::InconsistentValue)?;
+                    entry.insert(extract!(value, CompContract));
+                    edges.push(key);
+                    pending.push(child);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Computes the content fingerprint of a single declaration `owner`, enabling
     /// item-level early cutoff when sibling declarations in the same file change.
     pub fn item_body_fingerprint(&mut self, owner: OwnerId) -> Result<u64, QueryError> {
@@ -72,6 +140,7 @@ impl QueryDb {
             Finish(FileId, Arc<crate::hir::ItemTree>, Arc<[FileId]>),
         }
         let mut done: BTreeMap<FileId, Arc<ModuleScope>> = BTreeMap::new();
+        let mut cyclic = BTreeSet::new();
         let mut active: BTreeMap<FileId, usize> = BTreeMap::new();
         let mut path: Vec<(Q, FileId)> = Vec::new();
         let mut work = vec![Task::Visit(root)];
@@ -87,8 +156,29 @@ impl QueryDb {
                         continue;
                     }
                     if let Some(&start) = active.get(&f) {
-                        path.push((Q::ModuleScope, f));
-                        return Err(QueryError::Cycle(path[start..].to_vec()));
+                        // Recover the declaration surface at an import back edge so
+                        // the function graph can still diagnose cross-file recursion.
+                        let snapshot = ModuleSnapshot::new(f, self.lower(f)?);
+                        if !snapshot
+                            .items()
+                            .items()
+                            .iter()
+                            .any(|(_, h)| h.key.kind == ItemKind::Fn)
+                        {
+                            path.push((Q::ModuleScope, f));
+                            return Err(QueryError::Cycle(path[start..].to_vec()));
+                        }
+                        cyclic.extend(path[start..].iter().map(|&(_, file)| file));
+                        let local = build_module_scope(
+                            f,
+                            self.package(f),
+                            &self.file_path(f),
+                            &snapshot,
+                            &BTreeMap::new(),
+                            &BTreeMap::new(),
+                        );
+                        done.insert(f, Arc::new(local));
+                        continue;
                     }
                     active.insert(f, path.len());
                     path.push((Q::ModuleScope, f));
@@ -112,7 +202,12 @@ impl QueryDb {
                         }
                     }
                     for &dep in targets.iter() {
-                        edges.push(MemoKey::File(Q::ModuleScope, dep));
+                        if active.contains_key(&dep) || dep == f {
+                            edges.push(MemoKey::File(Q::ItemTree, dep));
+                            edges.push(MemoKey::File(Q::Manifest, dep));
+                        } else {
+                            edges.push(MemoKey::File(Q::ModuleScope, dep));
+                        }
                     }
                     let key = MemoKey::File(Q::ModuleScope, f);
                     let mut precomputed = None;
@@ -129,14 +224,23 @@ impl QueryDb {
                         }
                         let pkg = self.package(f);
                         let path_label = self.file_path(f);
-                        precomputed = Some(Arc::new(build_module_scope(
+                        let mut scope = build_module_scope(
                             f,
                             pkg,
                             &path_label,
                             &snap,
                             &direct_imports,
                             &upstream,
-                        )));
+                        );
+                        if cyclic.contains(&f) {
+                            scope.diagnostics.push(CompilerDiagnostic::error(
+                                "E602",
+                                path_label,
+                                None,
+                                "cyclic import",
+                            ));
+                        }
+                        precomputed = Some(Arc::new(scope));
                     }
                     let scope = extract!(
                         self.stage(key, &edges, |_| {
@@ -167,8 +271,7 @@ impl QueryDb {
             Finish(FileId, Arc<crate::hir::ItemTree>, Arc<[FileId]>),
         }
         let mut done: BTreeMap<FileId, Arc<ModuleItemTable>> = BTreeMap::new();
-        let mut active: BTreeMap<FileId, usize> = BTreeMap::new();
-        let mut path: Vec<(Q, FileId)> = Vec::new();
+        let mut active = BTreeSet::new();
         let mut work = vec![Task::Visit(root)];
 
         while let Some(task) = work.pop() {
@@ -181,12 +284,9 @@ impl QueryDb {
                         done.insert(f, extract!(v, ModuleItemTable));
                         continue;
                     }
-                    if let Some(&start) = active.get(&f) {
-                        path.push((Q::ModuleItemTable, f));
-                        return Err(QueryError::Cycle(path[start..].to_vec()));
+                    if !active.insert(f) {
+                        continue;
                     }
-                    active.insert(f, path.len());
-                    path.push((Q::ModuleItemTable, f));
                     let tree = self.items(f)?;
                     let _ = self.module_scope_inner(f)?;
                     let (_, targets) = self.manifest_bindings(f)?;
@@ -195,7 +295,6 @@ impl QueryDb {
                 }
                 Task::Finish(f, tree, targets) => {
                     active.remove(&f);
-                    path.pop();
                     let mut edges = vec![
                         MemoKey::File(Q::ItemTree, f),
                         MemoKey::File(Q::ModuleScope, f),
@@ -220,15 +319,24 @@ impl QueryDb {
                         edges.push(MemoKey::Item(Q::ItemBody, owner));
                     }
                     for &dep in targets.iter() {
-                        edges.push(MemoKey::File(Q::ModuleItemTable, dep));
+                        if active.contains(&dep) || dep == f {
+                            self.bodies(dep)?;
+                            edges.push(MemoKey::File(Q::Hir, dep));
+                            edges.push(MemoKey::File(Q::ModuleScope, dep));
+                        } else {
+                            edges.push(MemoKey::File(Q::ModuleItemTable, dep));
+                        }
                     }
                     let key = MemoKey::File(Q::ModuleItemTable, f);
                     let mut precomputed = None;
+                    let fixed = edges.len();
+                    self.previous_functions(key, &mut edges)?;
                     if self.needs_compute(key, &edges)? {
                         let (snapshots, scopes, paths, _) = self.collect_reachable_files(f)?;
                         let empty_contracts = BTreeMap::new();
                         let empty_skins = BTreeMap::new();
                         let universe = SemaUniverse {
+                            function_reads: Default::default(),
                             snapshots: &snapshots,
                             scopes: &scopes,
                             paths: &paths,
@@ -238,6 +346,8 @@ impl QueryDb {
                         let mut resolver = HirResolver::new(&universe);
                         let mut table = resolver.build_module_item_table(f, self.package(f));
                         table.exported_fn_digests = exported_fn_digests;
+                        edges.truncate(fixed);
+                        self.function_edges(&mut edges, universe.function_reads.into_inner())?;
                         precomputed = Some(Arc::new(table));
                     }
                     let table = extract!(
@@ -286,10 +396,13 @@ impl QueryDb {
             owners.push(owner);
         }
         let mut precomputed = None;
+        let fixed = edges.len();
+        self.previous_functions(key, &mut edges)?;
         if self.needs_compute(key, &edges)? {
             let (snapshots, scopes, paths, skins) = self.collect_reachable_files(file)?;
             let empty_contracts = BTreeMap::new();
             let universe = SemaUniverse {
+                function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
                 paths: &paths,
@@ -302,6 +415,8 @@ impl QueryDb {
                 diags.extend(out.diagnostics);
             }
             sort_dedup_diagnostics(&mut diags);
+            edges.truncate(fixed);
+            self.function_edges(&mut edges, universe.function_reads.into_inner())?;
             precomputed = Some(Arc::<[CompilerDiagnostic]>::from(diags));
         }
         Ok(extract!(
@@ -367,6 +482,7 @@ impl QueryDb {
             return Ok(extract!(v, ModuleSema));
         }
         let tree = self.items(file)?;
+        self.bodies(file)?;
         let scope = self.module_scope_inner(file)?;
         let items = self.module_item_table_inner(file)?;
         let mut edges = vec![
@@ -393,6 +509,8 @@ impl QueryDb {
             }
         }
         let mut precomputed = None;
+        let fixed = edges.len();
+        self.previous_functions(key, &mut edges)?;
         if self.needs_compute(key, &edges)? {
             let (snapshots, scopes, paths, skins) = self.collect_reachable_files(file)?;
             let mut contracts = BTreeMap::new();
@@ -405,6 +523,7 @@ impl QueryDb {
                 }
             }
             let universe = SemaUniverse {
+                function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
                 paths: &paths,
@@ -434,6 +553,8 @@ impl QueryDb {
                 }
             }
             sort_dedup_diagnostics(&mut diagnostics);
+            edges.truncate(fixed);
+            self.function_edges(&mut edges, universe.function_reads.into_inner())?;
             precomputed = Some(Arc::new(ModuleSemantics {
                 file,
                 package: self.package(file),
@@ -587,13 +708,9 @@ impl QueryDb {
                 .ok_or(QueryError::InconsistentValue)?;
             let cc = extract!(cc, CompContract);
             contract_edges.push(MemoKey::Item(Q::ComponentContract, callee));
-            // Generic callees re-check their body during instantiation, so depend on their body too.
-            if !cc.type_parameters.is_empty() {
-                let _ = self.item_body_inner(callee)?;
-                contract_edges.push(MemoKey::Item(Q::ItemBody, callee));
-            }
             callee_contracts.insert(callee, cc);
         }
+        self.instantiation_edges(&mut callee_contracts, &mut contract_edges)?;
         let mut summary_edges = contract_edges.clone();
         if want_summary {
             for &del in delegated {
@@ -606,6 +723,12 @@ impl QueryDb {
             }
         }
 
+        let contract_fixed = contract_edges.len();
+        let summary_fixed = summary_edges.len();
+        self.previous_functions(contract_key, &mut contract_edges)?;
+        if want_summary {
+            self.previous_functions(summary_key, &mut summary_edges)?;
+        }
         let contract_stale = self.needs_compute(contract_key, &contract_edges)?;
         let summary_stale = want_summary && self.needs_compute(summary_key, &summary_edges)?;
 
@@ -616,6 +739,7 @@ impl QueryDb {
             let (snapshots, scopes, paths, skins) =
                 self.collect_component_universe_files(owner, callees)?;
             let universe = SemaUniverse {
+                function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
                 paths: &paths,
@@ -624,6 +748,11 @@ impl QueryDb {
             };
             let summary = compute_component_summary(&universe, owner, &callee_summaries)
                 .ok_or(QueryError::InconsistentValue)?;
+            let reads = universe.function_reads.into_inner();
+            contract_edges.truncate(contract_fixed);
+            summary_edges.truncate(summary_fixed);
+            self.function_edges(&mut contract_edges, reads.clone())?;
+            self.function_edges(&mut summary_edges, reads)?;
             computed_contract = Some(Arc::new(summary.contract.clone()));
             computed_summary = Some(Arc::new(summary));
         }
@@ -676,10 +805,6 @@ impl QueryDb {
                             .ok_or(QueryError::InconsistentValue)?;
                         let cc = extract!(cc, CompContract);
                         shared_edges.push(MemoKey::Item(Q::ComponentContract, callee));
-                        if !cc.type_parameters.is_empty() {
-                            let _ = self.item_body_inner(callee)?;
-                            shared_edges.push(MemoKey::Item(Q::ItemBody, callee));
-                        }
                         ext_contracts.insert(callee, cc);
                     }
                 }
@@ -700,6 +825,12 @@ impl QueryDb {
             }
         }
 
+        self.instantiation_edges(&mut ext_contracts, &mut shared_edges)?;
+        let fixed = shared_edges.len();
+        self.previous_functions(
+            MemoKey::Item(Q::ComponentContract, group[0]),
+            &mut shared_edges,
+        )?;
         let mut any_stale = false;
         for &member in group {
             if self.needs_compute(MemoKey::Item(Q::ComponentContract, member), &shared_edges)? {
@@ -739,12 +870,13 @@ impl QueryDb {
                 scc_graph.insert(member, intra);
             }
 
-            // Two-pass fixed point over the cyclic SCC.
+            // Revisit callers whenever a downstream recursive contract changes.
             let mut contracts = ext_contracts.clone();
             let mut summaries_arc = ext_summaries.clone();
             let mut scc_diags: BTreeMap<OwnerId, Vec<CompilerDiagnostic>> = BTreeMap::new();
             {
                 let universe = SemaUniverse {
+                    function_reads: Default::default(),
                     snapshots: &snapshots,
                     scopes: &scopes,
                     paths: &paths,
@@ -764,35 +896,48 @@ impl QueryDb {
                     scc_diags.entry(target).or_default().push(diag);
                 }
             }
-            for pass in 0..2 {
-                let mut next_contracts = ext_contracts.clone();
-                let mut next_summaries = ext_summaries.clone();
+            let mut pending = std::collections::VecDeque::from(group.to_vec());
+            let mut queued = group_set.clone();
+            let mut reads = BTreeSet::new();
+            // Bound malformed or oscillating recursive projections by the frozen
+            // specialization budget (32 clones per SCC member).
+            let mut remaining = group.len().saturating_mul(32);
+            while let Some(member) = pending.pop_front() {
+                queued.remove(&member);
                 let universe = SemaUniverse {
+                    function_reads: Default::default(),
                     snapshots: &snapshots,
                     scopes: &scopes,
                     paths: &paths,
                     component_contracts: &contracts,
                     skins: &skins,
                 };
-                for &member in group {
-                    let mut sum = compute_component_summary(&universe, member, &summaries_arc)
-                        .ok_or(QueryError::InconsistentValue)?;
-                    if pass == 1
-                        && let Some(extra) = scc_diags.get(&member)
-                    {
-                        sum.diagnostics.extend(extra.iter().cloned());
-                        sort_dedup_diagnostics(&mut sum.diagnostics);
-                        sum.digest = recompute_summary_digest(&sum);
-                    }
-                    next_contracts.insert(member, Arc::new(sum.contract.clone()));
-                    next_summaries.insert(member, Arc::new(sum.clone()));
-                    if pass == 1 {
-                        final_summaries.insert(member, sum);
+                let mut sum = compute_component_summary(&universe, member, &summaries_arc)
+                    .ok_or(QueryError::InconsistentValue)?;
+                reads.extend(universe.function_reads.into_inner());
+                if let Some(extra) = scc_diags.get(&member) {
+                    sum.diagnostics.extend(extra.iter().cloned());
+                    sort_dedup_diagnostics(&mut sum.diagnostics);
+                    sum.digest = recompute_summary_digest(&sum);
+                }
+                if final_summaries.get(&member) == Some(&sum) {
+                    continue;
+                }
+                contracts.insert(member, Arc::new(sum.contract.clone()));
+                summaries_arc.insert(member, Arc::new(sum.clone()));
+                final_summaries.insert(member, sum);
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+                for (&caller, targets) in &scc_graph {
+                    if targets.contains(&member) && queued.insert(caller) {
+                        pending.push_back(caller);
                     }
                 }
-                contracts = next_contracts;
-                summaries_arc = next_summaries;
             }
+            shared_edges.truncate(fixed);
+            self.function_edges(&mut shared_edges, reads)?;
         }
 
         for &member in group {
@@ -948,8 +1093,6 @@ fn recompute_summary_digest(summary: &ComponentSummary) -> u64 {
     hasher.update(&summary.digest.to_le_bytes());
     for diag in &summary.diagnostics {
         hasher.update(diag.code.as_bytes());
-        hasher.update(&[0]);
-        hasher.update(diag.path.as_bytes());
         hasher.update(&[0]);
         hasher.update(diag.message.as_bytes());
         hasher.update(&[0]);
