@@ -416,11 +416,11 @@ impl<'a> ControllerCandidate<'a> {
                 .flatten()
         })
         .take_while(|&id| id != root.id)
-        .any(|id| self.bundle.mount().part(id) == Some(part))
+        .any(|id| self.bundle.mount().controller_part(id) == Some(part))
     }
 
     fn part(&self) -> Option<&str> {
-        self.bundle.mount().part(self.id)
+        self.bundle.mount().controller_part(self.id)
     }
 
     /// Authored parts in presentation order, stopping at nested controller and host boundaries.

@@ -828,6 +828,7 @@ impl<'a> Build<'a> {
         mount.scopes = self.scopes;
         mount.branches = self.branches;
         mount.loop_dags = self.loop_dags;
+        mount.bind_attachments()?;
         mount.link_structure()?;
         let mut selectors = mount
             .nodes
@@ -1861,11 +1862,16 @@ impl<'a> Build<'a> {
             )
             .then_some((site.instance, index))
         }));
-        let projects_theme = root_directives[inherited_directives..]
-            .iter()
-            .any(|&(_, index)| {
-                self.mount.bundle.string(owner.records[index].symbol) == Some("theme")
-            });
+        let metadata = self.mount.rom.attachments.get(owner.id, index);
+        if metadata.is_some() {
+            root_directives.push((site.instance, index));
+        }
+        let projects_theme = metadata.is_some_and(|m| m.patch.is_some())
+            || root_directives[inherited_directives..]
+                .iter()
+                .any(|&(_, index)| {
+                    self.mount.bundle.string(owner.records[index].symbol) == Some("theme")
+                });
         let projects_directives = !root_directives.is_empty();
         let ports = super::ports::decode(self.mount, callee, ports)?;
         let instance = self.instance(
@@ -2100,8 +2106,19 @@ impl<'a> Build<'a> {
             );
             body = Some(child);
         }
+        let mut metadata = self
+            .mount
+            .rom
+            .attachments
+            .get(owner.id, index)
+            .cloned()
+            .unwrap_or_default();
         for &(instance, directive) in site.root_directives.iter().rev() {
             let owner = &self.mount.rom.owners[&self.mount.instances[instance].owner];
+            if let Some(outer) = self.mount.rom.attachments.get(owner.id, directive) {
+                metadata.merge(outer)?;
+                continue;
+            }
             collect_directive(
                 owner,
                 directive,
@@ -2164,9 +2181,10 @@ impl<'a> Build<'a> {
                 |parent| self.mount.nodes[parent].input_role.clone(),
             ),
         };
-        let has_theme = props
-            .iter()
-            .any(|p| self.mount.bundle.string(p.binding.name) == Some("@theme:apply"));
+        let has_theme = metadata.patch.is_some()
+            || props
+                .iter()
+                .any(|p| self.mount.bundle.string(p.binding.name) == Some("@theme:apply"));
         let visual_sources = style::visual_sources(&self.mount.bundle, &props);
         let defaults = self.defaults.entry(defaults_key).or_insert_with(|| {
             let (mut kind, mut style) = style::primitive(symbol, defaults_key.1);
@@ -2196,6 +2214,9 @@ impl<'a> Build<'a> {
             Some(site.parent_node),
             node_key.as_ref().and_then(UiValue::as_str),
         )?;
+        if metadata.group {
+            self.tree.set_item_group(node, true);
+        }
         if site.theme_parent != site.parent {
             let parent = site
                 .theme_parent
@@ -2240,7 +2261,12 @@ impl<'a> Build<'a> {
                 native: None,
             });
         }
+        let wire = metadata.wire;
+        if metadata.has_bindings() {
+            self.mount.attachments.sites.insert(parent, metadata);
+        }
         self.mount.nodes.push(Retained {
+            wire,
             record: node_record,
             tag,
             wrapped_symbol: site.wrapped_symbol,

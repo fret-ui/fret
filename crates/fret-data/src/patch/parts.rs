@@ -2,6 +2,21 @@ use super::MountedBlueprint;
 use fret_core::{NodeId, UiTree};
 
 impl MountedBlueprint {
+    /// Canonical nominal controller endpoint on a live mounted node.
+    pub fn wire_attachment(&self, node: NodeId) -> Option<fret_loader::WireAttachment> {
+        self.is_live_node(node).then_some(())?;
+        self.mounted_bundle()?.wire_attachment(node)
+    }
+    /// Live owner for a nominal endpoint.
+    pub fn wire_owner(&self, node: NodeId) -> Option<NodeId> {
+        self.is_live_node(node).then_some(())?;
+        self.mounted_bundle()?.wire_owner(node)
+    }
+    /// Behavioral role after structural binding and controller-local fallback.
+    pub fn controller_part(&self, node: NodeId) -> Option<&str> {
+        self.mounted_bundle()?.live_part(node)
+    }
+
     /// Checks membership through the live authored subtree, stopping at attachment boundaries.
     pub fn owns_live_node(&self, tree: &UiTree, node: NodeId) -> bool {
         if self.tree_id() != tree.id() || tree.kind(node).is_none() {

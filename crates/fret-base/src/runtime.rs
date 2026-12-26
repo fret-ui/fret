@@ -344,6 +344,13 @@ impl<'mount> ControlMount<'mount> {
     }
 
     fn boundary(self, tree: &UiTree, node: NodeId) -> Option<NodeId> {
+        let owner = match self {
+            Self::Source(m) => m.wire_owner(node),
+            Self::Bundle(m) => m.wire_owner(node),
+        };
+        if let Some(owner) = owner.filter(|&id| id != node) {
+            return Some(owner);
+        }
         match self {
             Self::Source(mount) => boundary(tree, mount, node),
             Self::Bundle(mount) => std::iter::successors(tree.parent(node), |&id| tree.parent(id))
@@ -373,9 +380,12 @@ impl<'mount> ControlMount<'mount> {
             .filter(move |&child| self.is_live_node(child))
     }
 
-    fn part(self, node: NodeId) -> Option<&'mount str> {
+    fn controller_part(self, node: NodeId) -> Option<&'mount str> {
         match self {
-            Self::Source(mount) => mount.is_live_node(node).then(|| mount.part(node)).flatten(),
+            Self::Source(mount) => mount
+                .is_live_node(node)
+                .then(|| mount.controller_part(node))
+                .flatten(),
             Self::Bundle(mount) => mount.live_part(node),
         }
     }
@@ -1448,7 +1458,7 @@ impl BaseRuntime {
             if previous.is_some_and(|owner| !self.control_owned_by(owner.control, instance)) {
                 continue;
             }
-            let part = mount.part(node);
+            let part = mount.controller_part(node);
             self.delta.part_nodes_visited += 1;
             if part.is_none() && previous.is_none() {
                 continue;

@@ -1,6 +1,7 @@
 //! Retained App mounting and frame-boundary Mod publication.
 
 mod anatomy;
+mod attachments;
 mod build;
 pub(crate) mod choreography;
 mod controls;
@@ -1007,6 +1008,7 @@ struct Property {
 
 #[derive(Debug)]
 struct Retained {
+    wire: fret_loader::WireAttachment,
     node: NodeId,
     identity: build::SiteIdentity,
     record: u32,
@@ -1186,6 +1188,7 @@ pub struct MountedBundle {
     lifetime: Arc<()>,
     bus: HostBus,
     nodes: Vec<Retained>,
+    attachments: attachments::Mounted,
     tables: tables::MountNodeTables,
     row_exits: Vec<reload::RowExit>,
     exit_removals: Vec<NodeId>,
@@ -1719,6 +1722,7 @@ impl FretBundle {
             lifetime: Arc::new(()),
             bus,
             nodes: Vec::new(),
+            attachments: Default::default(),
             tables: Default::default(),
             row_exits: Vec::new(),
             exit_removals: Vec::new(),
@@ -2538,7 +2542,12 @@ impl MountedBundle {
 
     /// Returns the authored part name of a mounted node.
     pub fn part(&self, node: NodeId) -> Option<&str> {
-        self.nodes[self.node_index(node)?].part_name.as_deref()
+        let i = self.node_index(node)?;
+        self.attachments
+            .visual
+            .get(&i)
+            .unwrap_or(&self.nodes[i].part_name)
+            .as_deref()
     }
 
     /// Returns the part role a `wraps headless::*` control root declares for itself.

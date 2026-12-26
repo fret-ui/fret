@@ -336,9 +336,22 @@ impl ControlSpec {
         }
     }
 
+    /// Stable one-based index in the built-in protocol catalog.
+    pub const fn wire_id(&self) -> u8 {
+        let mut i = 0;
+        while i < crate::CONTROL_SPECS.len() {
+            if crate::CONTROL_SPECS[i].kind as u8 == self.kind as u8 {
+                return (i + 1) as u8;
+            }
+            i += 1;
+        }
+        0
+    }
+
     /// Builds the descriptor used by the compiler and mount validator.
     pub const fn to_custom_tag_spec(&self) -> CustomTagSpec {
         let tag = CustomTagSpec::new(self.tag, &[])
+            .with_wire_id(self.wire_id())
             .with_sandbox_tag(self.sandbox_tag)
             .with_parts(self.schema_parts)
             .with_properties(self.properties)

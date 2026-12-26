@@ -1098,7 +1098,7 @@ fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &Scratch<'_>) -> VmResult
     let token = source.opcode == OP_LOAD_TOKEN;
     x.shape(
         0,
-        if token || source.opcode == OP_IS_PROVIDED {
+        if token || matches!(source.opcode, OP_IS_PROVIDED | OP_LOAD_PSEUDO_STATE) {
             4
         } else {
             6
@@ -1108,7 +1108,8 @@ fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &Scratch<'_>) -> VmResult
         x.exact(TY_BOOL_ID)?;
     }
     let scope = x.read.scope;
-    if (source.opcode == OP_LOAD_PSEUDO_STATE && source.a > 0x7fff)
+    if (source.opcode == OP_LOAD_PSEUDO_STATE
+        && fret_loader::PseudoStateMask::from_split_u16(source.a, source.b).is_err())
         || (token
             && scope.is_mod
             && (source.a == 0 || (source.a == 1 && (!scope.mod_hdr || source.b > 1))))

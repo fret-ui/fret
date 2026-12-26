@@ -70,7 +70,7 @@ pub(super) struct Inputs<'a> {
     instance: Option<usize>,
     node: Option<usize>,
     pub(super) layer: Option<&'a ModLayer>,
-    pseudo: u16,
+    pseudo: PseudoBits,
     rtl: bool,
     environment: Option<crate::SurfaceEnvironment>,
     reduced_motion: bool,
@@ -111,9 +111,11 @@ impl<'a> Inputs<'a> {
         let rtl = tree.is_some_and(|tree| {
             layout_direction(tree, retained.map_or(mount.root, |node| node.node)).is_rtl()
         });
-        let pseudo = tree.zip(retained).map_or(0, |(tree, retained)| {
-            projected_pseudo(mount, tree, retained, false)
-        });
+        let pseudo = tree
+            .zip(retained)
+            .map_or_else(PseudoBits::default, |(tree, retained)| {
+                projected_pseudo(mount, tree, retained, false)
+            });
         let reduced_motion = tree.is_some_and(UiTree::reduced_motion);
         Self {
             mount,
@@ -182,6 +184,24 @@ impl<'a> Inputs<'a> {
 
     /// Replays previously evaluated public values in scroll-only publication.
     pub(super) fn evaluate_style<R>(
+        &self,
+        bundle: &FretBundle,
+        id: u32,
+        tree: &mut vm::Scratch<'_>,
+        apply: impl FnOnce(vm::ValueRef<'_>, &mut vm::Scratch<'_>) -> R,
+    ) -> vm::VmResult<R> {
+        let mut scoped = *self;
+        if let Some(index) = self.node
+            && self.layer.is_none()
+            && self.skin.is_none()
+        {
+            scoped.pseudo.state = self
+                .mount
+                .scope_bits(index, id, tree.tree(), self.pseudo.state);
+        }
+        scoped.evaluate_projected(bundle, id, tree, apply)
+    }
+    fn evaluate_projected<R>(
         &self,
         bundle: &FretBundle,
         id: u32,
@@ -532,7 +552,11 @@ impl vm::VmInputs for Inputs<'_> {
                     _ => vm::Input::Bits(token.bits()),
                 }
             }
-            OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo & a == a)),
+            OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo.test(
+                a,
+                b,
+                self.image().0.wide_pseudo(),
+            ))),
             OP_LOAD_CONTAINER => super::queries::extent_input(self.container, a)?,
             OP_LOAD_SCROLL_PROGRESS => {
                 vm::Input::Bits(f64::from(*self.scroll.progress.get(usize::from(a))?).to_bits())
@@ -678,7 +702,33 @@ fn visual_state_bits(mask: u16) -> PseudoState {
     states
 }
 
-fn projected_pseudo(mount: &MountedBundle, tree: &UiTree, node: &Retained, preview: bool) -> u16 {
+/// Freeze A selector ordinals differ from the canonical core flags.
+/// Keep both views at the evaluation site, never on retained tree nodes.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(in crate::runtime::mount) struct PseudoBits {
+    pub(super) packed: u16,
+    pub(super) state: PseudoState,
+}
+impl PseudoBits {
+    pub(super) fn bits(self, wide: bool) -> u32 {
+        if wide {
+            self.state.bits()
+        } else {
+            u32::from(self.packed)
+        }
+    }
+    pub(super) fn test(self, a: u16, b: u16, wide: bool) -> bool {
+        let mask = u32::from(a) | (u32::from(b) << 16);
+        self.bits(wide || mask >= 1 << 15) & mask == mask
+    }
+}
+
+fn projected_pseudo(
+    mount: &MountedBundle,
+    tree: &UiTree,
+    node: &Retained,
+    preview: bool,
+) -> PseudoBits {
     projected_pseudo_from(
         mount,
         tree,
@@ -696,7 +746,7 @@ fn projected_pseudo_from(
     preview: bool,
     local: PseudoState,
     direction_override: LayoutDirection,
-) -> u16 {
+) -> PseudoBits {
     let force = |id| {
         if preview {
             mount.preview_pseudo(tree, id)
@@ -714,6 +764,7 @@ fn projected_pseudo_from(
         LayoutDirection::Ltr => pseudo &= !(1 << 6),
         LayoutDirection::Inherit => {}
     }
+    let mut canonical = local | force(node.node);
     for source in &node.visual_sources {
         if let Some(target) = mount
             .scoped_handle(source.instance, source.target)
@@ -735,13 +786,18 @@ fn projected_pseudo_from(
                     LayoutDirection::Inherit => {}
                 }
             }
+            canonical = (canonical - visual_state_bits(source.mask))
+                | visual_state_bits(bits & source.mask);
             pseudo = (pseudo & !source.mask) | (bits & source.mask);
         }
     }
     if preview {
         pseudo |= pseudo_mask(mount.preview_pseudo(tree, node.node));
     }
-    pseudo
+    PseudoBits {
+        packed: pseudo,
+        state: canonical,
+    }
 }
 
 fn resolve_authored_pseudo(

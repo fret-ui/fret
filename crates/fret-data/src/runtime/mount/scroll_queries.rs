@@ -58,7 +58,7 @@ pub(super) struct Site {
     pub(super) instance: Option<usize>,
     pub(super) node: Option<usize>,
     pub(super) dag: u32,
-    pub(super) pseudo: u16,
+    pub(super) pseudo: super::style::PseudoBits,
     pub(super) rtl: bool,
 }
 

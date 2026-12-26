@@ -1270,6 +1270,14 @@ impl MountedBundle {
                 themes = result?;
             }
         }
+        if let Some(id) = self.attachments.patch(index) {
+            let ctx = self
+                .bundle
+                .theme_patches()
+                .get(id.patch_index().ok_or(rom::INVALID)?)
+                .ok_or(rom::INVALID)?;
+            themes.push(ctx.canonical_hash);
+        }
         if themes == node.themes
             && node.theme_scope.is_some_and(|scope| {
                 tree.theme_contrast_sources(scope) == self.pools.theme_contrast(&themes)

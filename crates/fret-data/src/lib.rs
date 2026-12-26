@@ -26,6 +26,7 @@ mod lowering;
 mod macros;
 mod motion;
 pub mod patch;
+pub use fret_loader::{CONTROLLER_ROLE_COUNTS, WireAttachment};
 pub mod reflect;
 pub mod runtime;
 /// Admission policies and resource quotas for mounted UI.

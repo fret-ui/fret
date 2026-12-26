@@ -823,6 +823,12 @@ fn controller_schema_matches_runtime() {
     for (i, spec) in CONTROLLERS.iter().enumerate() {
         let runtime = &CONTROL_SPECS[i];
         assert_eq!(spec.id.0 as usize, i + 1);
+        assert_eq!(CONTROL_TAGS[i].wire_id(), spec.id.0);
+        assert_eq!(runtime.wire_id(), spec.id.0);
+        assert_eq!(
+            usize::from(fret_data::CONTROLLER_ROLE_COUNTS[i]),
+            runtime.parts.len()
+        );
         assert_eq!(spec.tag, CONTROL_TAGS[i].tag);
         assert_eq!(spec.tag, runtime.tag);
         assert_eq!(spec.roles.len(), runtime.parts.len());
@@ -831,6 +837,8 @@ fn controller_schema_matches_runtime() {
         for (j, (role, part)) in spec.roles.iter().zip(runtime.parts).enumerate() {
             let wire = WireRole::from_ids(spec.id.0, (j + 1) as u8).unwrap();
             assert_eq!(wire, role.wire);
+            let endpoint = fret_data::WireAttachment::from_present(spec.id.0, wire.role.0).unwrap();
+            assert_eq!(CONTROL_TAGS[i].wire_role(endpoint), Some(role.name));
             assert_eq!(WireRole::lookup(spec.name, role.nominal), Some(wire));
             let constraint = &constraints[j];
             assert_eq!(role.name, constraint.name);

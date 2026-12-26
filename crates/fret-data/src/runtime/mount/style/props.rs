@@ -49,6 +49,10 @@ pub(in crate::runtime::mount) fn primitive(symbol: &str, flags: u16) -> (NodeKin
     ) {
         style.pointer_filter = fret_core::PointerFilter::IgnoreSelf;
     }
+    if matches!(symbol, "icon" | "image") {
+        style.hit_mode = fret_core::HitMode::Auto;
+        style.pointer_filter = fret_core::PointerFilter::Pass;
+    }
     if flags & rom::NODE_SECRET != 0 {
         style.overflow_x = Overflow::Clip;
         style.overflow_y = Overflow::Clip;
@@ -603,13 +607,29 @@ impl Projection<'_> {
             }
             Color => {
                 let flag = fret_core::runtime::LayoutNodeFlags::OVERRIDE_COLOR;
-                if let Some(color) = value.as_color() {
+                let sentinel = binding
+                    .filter(|b| b.pool == 3)
+                    .and_then(|b| fret_loader::InkSlotId(b.handle).as_sentinel());
+                let spec = match sentinel {
+                    Some(fret_loader::RomInkSentinel::Inherit) => {
+                        Some(fret_core::TextColorSpec::Inherit)
+                    }
+                    Some(fret_loader::RomInkSentinel::Transparent) => {
+                        Some(fret_core::TextColorSpec::Transparent)
+                    }
+                    None if variant(value, "inherit") => Some(fret_core::TextColorSpec::Inherit),
+                    None if variant(value, "transparent") => {
+                        Some(fret_core::TextColorSpec::Transparent)
+                    }
+                    None => value.as_color().map(fret_core::TextColorSpec::Explicit),
+                };
+                if let Some(color) = spec.and_then(fret_core::TextColorSpec::explicit_color) {
                     self.style.text_color = color;
                     if node.tag == "icon" {
                         self.style.tint = color;
                     }
                     self.typography.overrides.insert(flag);
-                } else if value.is_null() == Ok(true) {
+                } else if spec.is_some() || value.is_null() == Ok(true) {
                     self.style.text_color = node.defaults.style.text_color;
                     if node.tag == "icon" {
                         self.style.tint = node.defaults.style.tint;
@@ -744,6 +764,13 @@ impl Projection<'_> {
                 self.selectable = value.as_bool().unwrap_or(false);
             }
             Hit => {
+                self.style.hit_mode = if variant(value, "none") {
+                    fret_core::HitMode::None
+                } else if variant(value, "auto") {
+                    fret_core::HitMode::Auto
+                } else {
+                    fret_core::HitMode::Solid
+                };
                 use fret_core::PointerFilter as P;
                 self.hit = enum_value(
                     value,
@@ -1136,10 +1163,32 @@ impl Projection<'_> {
                     .unwrap_or(defaults.opacity)
             }
             Radius => {
-                self.style.corners = self
-                    .pixels(value)
-                    .map(|n| fret_render::Corners::all(n.max(0.0)))
-                    .unwrap_or(defaults.corners)
+                use fret_core::CornerRadiusMode as M;
+                use fret_loader::RomCornerRadiusSpec as R;
+                let spec = binding
+                    .and_then(|b| input.image().1.attachments.radius(b.dag))
+                    .unwrap_or_else(|| {
+                        if variant(value, "concentric") {
+                            R::Concentric
+                        } else if variant(value, "parent_radius") {
+                            R::ParentRadius
+                        } else {
+                            R::Explicit([self.pixels(value).unwrap_or_default().max(0.0); 4])
+                        }
+                    });
+                self.style.corner_radius_mode = match spec {
+                    R::Explicit([top_left, top_right, bottom_right, bottom_left]) => {
+                        self.style.corners = fret_render::Corners {
+                            top_left,
+                            top_right,
+                            bottom_right,
+                            bottom_left,
+                        };
+                        M::Explicit
+                    }
+                    R::Concentric => M::Concentric,
+                    R::ParentRadius => M::ParentRadius,
+                };
             }
             CornerSmoothing => {
                 self.style.corner_smoothing = number(value)

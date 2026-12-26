@@ -616,6 +616,18 @@ impl FretBundle {
                 );
                 pending[start..].reverse();
             }
+            // A wire can target a slot or a component root. Defer only the
+            // affected controller protocols to the fully expanded graph.
+            if templates.attachments.has_wires() {
+                for site in &mut anatomy.nodes {
+                    if site
+                        .control
+                        .is_some_and(|tag| templates.attachments.has_controller(tag.wire_id()))
+                    {
+                        site.control = None;
+                    }
+                }
+            }
             anatomy.validate().map_err(BundleError::ControlPart)?;
             anatomy
                 .validate_keys(

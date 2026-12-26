@@ -20,7 +20,11 @@ impl Retained {
         {
             return Ok(());
         }
-        let context = ThemeContextId(self.theme_context.wrapping_add(1).max(1));
+        let patch = themes
+            .last()
+            .and_then(|key| pools.themes.get(key)?.patch_id);
+        let context =
+            ThemeContextId(patch.unwrap_or_else(|| self.theme_context.wrapping_add(1).max(1)));
         let mut diff = ThemeScopeDiff::default();
         for name in themes.iter().chain(&self.themes) {
             if let Some(theme) = pools.themes.get(name) {

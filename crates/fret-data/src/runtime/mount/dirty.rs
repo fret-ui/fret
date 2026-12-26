@@ -528,6 +528,9 @@ impl Link<'_> {
                 continue;
             }
             matched = true;
+            if skin.watches_state() {
+                self.pseudo(subject, target, true);
+            }
             for binding in owner
                 .bindings
                 .iter()
@@ -601,11 +604,7 @@ impl Link<'_> {
                             self.readers.add_units(DENSITY, target);
                         }
                     }
-                    if entry
-                        .guards
-                        .values()
-                        .any(|guard| !guard.matches(0) || !guard.matches(u16::MAX))
-                    {
+                    if entry.guards.values().any(|guard| guard.watches_state()) {
                         self.pseudo(index, target, true);
                         self.direction(scope, target);
                     }
@@ -668,6 +667,15 @@ impl Link<'_> {
     }
 
     fn pseudo(&mut self, node: usize, target: Target, projected: bool) {
+        for anchor in self.mount.attachments.watches(node) {
+            push(
+                self.readers
+                    .pseudo
+                    .entry(self.mount.nodes[anchor].node)
+                    .or_default(),
+                target,
+            );
+        }
         let node = &self.mount.nodes[node];
         push(self.readers.pseudo.entry(node.node).or_default(), target);
         if projected {

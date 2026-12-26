@@ -56,6 +56,7 @@ pub(super) type Address = (u16, u16);
 
 #[derive(Debug, Clone)]
 pub(super) struct Theme {
+    pub(super) patch_id: Option<u16>,
     pub(super) name: u32,
     pub(super) schema: u16,
     pub(super) values: BTreeMap<u16, Token>,
@@ -283,7 +284,7 @@ impl Pools {
                         .as_chunks::<8>()
                         .0
                         .iter()
-                        .any(|op| op[0] == fret_loader::OP_LOAD_PSEUDO_STATE && op[2..4] == [0, 0])
+                        .any(|op| op[0] == fret_loader::OP_LOAD_PSEUDO_STATE && op[2..6] == [0; 4])
                     && dag.sources().any(|source| {
                         source.opcode == fret_loader::OP_LOAD_TOKEN
                             && (source.a, source.b) == (1, 3)
@@ -308,6 +309,7 @@ impl Pools {
             }
         }
         let Some(bytes) = bundle.section(SectionKind::RawTokenTables) else {
+            pools.link_patches(bundle)?;
             return Ok(pools);
         };
         let mut r = Reader::new(bytes);
@@ -361,6 +363,7 @@ impl Pools {
                 .insert(
                     blake3_64(name.as_bytes()),
                     Theme {
+                        patch_id: None,
                         name: name_id,
                         schema,
                         is_high_contrast: theme.byte(7)? & THEME_HIGH_CONTRAST != 0,
@@ -374,7 +377,65 @@ impl Pools {
             }
         }
         r.done()?;
+        pools.link_patches(bundle)?;
         Ok(pools)
+    }
+
+    fn link_patches(&mut self, bundle: &FretBundle) -> Result<(), LoadError> {
+        use fret_loader::ThemePatchValueKind as Kind;
+        for context in bundle.theme_patches() {
+            let schema = context.schema_id;
+            if !(2..=255).contains(&schema) {
+                return Err(TOKEN_ABI);
+            }
+            let mut theme = Theme {
+                name: rom::NO_REF,
+                patch_id: Some(context.context_id.raw()),
+                schema,
+                values: BTreeMap::new(),
+                diff: context.diff_mask,
+                is_high_contrast: context.flags & fret_loader::THEME_PATCH_FLAG_HIGH_CONTRAST != 0,
+            };
+            for entry in bundle.theme_patch(context.context_id).ok_or(INVALID)? {
+                let tag = entry.slot_type_tag;
+                let raw = entry.payload[0];
+                let token = match entry.value_kind {
+                    Kind::ConstScalar => Token {
+                        tag,
+                        words: entry.payload,
+                    },
+                    Kind::StaticUserTokenRef => *self
+                        .tokens
+                        .get(&(raw as u16, (raw >> 16) as u16))
+                        .ok_or(TOKEN_ABI)?,
+                    Kind::StaticInkSlot => {
+                        let ink = fret_loader::InkSlotId(raw);
+                        if let Some((schema, slot)) = ink.as_token() {
+                            *self.tokens.get(&(schema.into(), slot)).ok_or(TOKEN_ABI)?
+                        } else if ink.as_sentinel().is_some() {
+                            Token { tag, words: [0; 4] }
+                        } else {
+                            Token {
+                                tag,
+                                words: bundle.solid_ink(raw).ok_or(TOKEN_ABI)?.map(f32::to_bits),
+                            }
+                        }
+                    }
+                };
+                if token.tag != tag
+                    || self.tokens.get(&(schema, entry.target_slot)).map(|t| t.tag) != Some(tag)
+                    || (tag == 9 && bundle.string(token.words[0]).is_none())
+                {
+                    return Err(TOKEN_ABI);
+                }
+                theme.diff |= token.theme_diff(bundle);
+                theme.values.insert(entry.target_slot, token);
+            }
+            if self.themes.insert(context.canonical_hash, theme).is_some() {
+                return Err(TOKEN_ABI);
+            }
+        }
+        Ok(())
     }
 
     fn read_schema(&mut self, bundle: &FretBundle, names: &[&str]) -> Result<(), LoadError> {

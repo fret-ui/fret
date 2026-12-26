@@ -1099,12 +1099,9 @@ fn outer_layout(name: &str) -> bool {
 
 fn verify_pure(dag: Dag<'_>) -> Result<(), BundleError> {
     let impure = dag.taint != TAINT_PUBLIC
-        || dag
-            .ops
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .any(|op| op[0] == OP_LOAD_PSEUDO_STATE && operand(op, 0) != 1 << 6);
+        || dag.ops.as_chunks::<8>().0.iter().any(|op| {
+            op[0] == OP_LOAD_PSEUDO_STATE && (operand(op, 0) != 1 << 6 || operand(op, 1) != 0)
+        });
     if impure {
         return Err(mount_error(
             "E308",

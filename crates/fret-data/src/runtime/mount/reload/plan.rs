@@ -385,6 +385,7 @@ impl MountedBundle {
             let prior = identity_match.filter(|&index| {
                 let old = &self.nodes[index];
                 !node_key_changed
+                    && self.compatible_attachments(index, candidate, next, &previous)
                     && old.tag == node.tag
                     && old.defaults.semantics == node.defaults.semantics
                     && old.secret == node.secret

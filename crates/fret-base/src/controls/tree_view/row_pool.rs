@@ -134,7 +134,7 @@ impl RowParts {
         let part = |role: PartId| {
             let mut nodes = mount
                 .live_nodes()
-                .filter(|&node| mount.part(node) == Some(role.0));
+                .filter(|&node| mount.controller_part(node) == Some(role.0));
             let node = nodes.next();
             if nodes.next().is_some() {
                 return Err(TreeViewError::RowPart {

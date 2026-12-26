@@ -338,7 +338,8 @@ impl MountedBundle {
     }
 
     fn scoped_linkage(&self) -> bool {
-        self.sandbox.is_none()
+        self.rom.attachments.is_empty()
+            && self.sandbox.is_none()
             && self.port_schedule.is_empty()
             && self.virtual_windows.is_empty()
             && self.choreography.is_empty()

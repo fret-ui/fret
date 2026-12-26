@@ -100,6 +100,29 @@ impl MountedParts {
             })
     }
 
+    /// Return the nominal role only if this instance owns the endpoint.
+    pub fn wire_attachment(
+        &self,
+        mount: &MountedBlueprint,
+        node: NodeId,
+    ) -> Option<fret_data::WireAttachment> {
+        if mount.tree_id() != self.tree || mount.wire_owner(node) != Some(self.root) {
+            return None;
+        }
+        mount.wire_attachment(node)
+    }
+
+    /// Enumerate nominal endpoints without treating Freeze A names as wires.
+    pub fn wire_nodes<'a>(
+        &'a self,
+        mount: &'a MountedBlueprint,
+        wire: fret_data::WireAttachment,
+    ) -> impl Iterator<Item = NodeId> + 'a {
+        std::iter::once(self.root)
+            .chain(self.bindings.iter().map(|(_, o)| o.node))
+            .filter(move |&n| self.wire_attachment(mount, n) == Some(wire))
+    }
+
     /// Returns the first node bound to a role. Use [`Self::nodes`] for repeating parts.
     pub fn part(&self, part: PartId) -> Option<NodeId> {
         self.nodes(part).next()
@@ -154,7 +177,7 @@ impl MountedParts {
             self.bindings.retain(|&mut (part, occupant)| {
                 let node = occupant.node;
                 let keep = mount.is_live_node(node)
-                    && mount.part(node) == Some(part.0)
+                    && mount.controller_part(node) == Some(part.0)
                     && boundary(tree, mount, node) == Some(self.root);
                 if !keep {
                     released.push(occupant);
@@ -217,7 +240,7 @@ impl MountedParts {
             .position(|&(_, bound)| bound.node == node);
         let next = if mount.is_live_node(node) && boundary(tree, mount, node) == Some(self.root) {
             mount
-                .part(node)
+                .controller_part(node)
                 .and_then(|name| self.spec.iter().find(|spec| spec.name == name))
                 .map(|spec| PartId(spec.name))
                 .zip(tree.occupant_id(node))
@@ -305,6 +328,9 @@ pub(crate) fn mounted_spec(mount: &MountedBlueprint, node: NodeId) -> Option<&'s
 }
 
 pub(crate) fn boundary(tree: &UiTree, mount: &MountedBlueprint, node: NodeId) -> Option<NodeId> {
+    if let Some(root) = mount.wire_owner(node).filter(|&id| id != node) {
+        return Some(root);
+    }
     std::iter::successors(tree.parent(node), |&parent| tree.parent(parent))
         .take_while(|&parent| mount.is_live_node(parent))
         .find(|&parent| is_boundary(mount, parent))

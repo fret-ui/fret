@@ -3,6 +3,7 @@
 #![deny(clippy::indexing_slicing)]
 
 mod archive;
+mod attachments;
 mod catalog;
 mod dag;
 mod pools;
@@ -311,6 +312,7 @@ impl FretBundle {
 }
 
 struct VerifiedBundle {
+    attachments: attachments::Tables,
     header: FretbHeader,
     directory: [Option<SectionEntry>; MAX_SECTIONS],
     admission: StaticAdmissionSummary,
@@ -674,6 +676,7 @@ impl VerifiedBundle {
             let entry = find_section(&directory, kind)?;
             Some((entry.slice(bytes)?, entry.elem_count))
         };
+        let attachments = attachments::Tables::decode(section, header, profile)?;
         let raw_bus = section(SectionKind::HostBusBindings);
         if let Some((bus, _)) = raw_bus
             && blake3_128_domain(DOMAIN_HOSTABI, &[], bus) != header.binding_hash
@@ -752,6 +755,7 @@ impl VerifiedBundle {
         )?;
         let requires_hdr = header.uses_hdr_color || hdr_ink || hdr_constants || dags.reads_hdr_env;
         Ok(Self {
+            attachments,
             header,
             directory,
             admission,

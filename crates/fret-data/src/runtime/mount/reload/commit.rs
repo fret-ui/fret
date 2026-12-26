@@ -129,6 +129,7 @@ impl MountedBundle {
                 None,
                 staging.key(staged),
             )?;
+            tree.set_item_group(node.node, staging.is_item_group(staged));
             ids.insert(staged, node.node);
         }
         for (staged, anchor) in anchors

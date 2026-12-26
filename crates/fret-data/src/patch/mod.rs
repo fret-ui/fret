@@ -352,6 +352,7 @@ data_records! {
         pub sandbox_tag: SandboxTags,
         properties: &'static [PropSpec], parts: Option<&'static [PartSpec]>,
         ports: &'static [ControlPortSpec], projections: &'static [ProjectionSpec],
+        wire_id:u8,
         control_metadata: ControlMetadata,
         default_kind: Option<fn() -> NodeKind>, default_focusable: Option<bool>,
         default_semantics: Option<fn() -> SemanticsNode>, default_overflow: Option<[Overflow; 2]>,
@@ -487,6 +488,27 @@ pub enum EnvironmentScope {
 pub type CustomTagSpec = TagSpec;
 
 impl TagSpec {
+    /// Assign the canonical built-in controller number. Roles follow descriptor order.
+    pub const fn with_wire_id(mut self, id: u8) -> Self {
+        self.wire_id = id;
+        self
+    }
+    /// Canonical controller number, or zero for non-controller tags.
+    pub const fn wire_id(&self) -> u8 {
+        self.wire_id
+    }
+    /// Resolve a verified endpoint only within its declaring protocol.
+    pub fn wire_role(&self, wire: fret_loader::WireAttachment) -> Option<&'static str> {
+        if wire.controller_id() != self.wire_id {
+            return None;
+        }
+        Some(
+            self.parts()
+                .get(usize::from(wire.sub_role_id().checked_sub(1)?))?
+                .name,
+        )
+    }
+
     /// Reports whether the environment scopes can share retained state during reload.
     pub fn is_compatible_with(&self, other: &Self) -> bool {
         fn same_factory<Output>(
@@ -500,6 +522,7 @@ impl TagSpec {
             }
         }
         self.tag == other.tag
+            && self.wire_id == other.wire_id
             && self.props == other.props
             && self.sandbox_tag == other.sandbox_tag
             && self.properties == other.properties
@@ -537,6 +560,7 @@ impl TagSpec {
             parts: None,
             ports: &[],
             projections: &[],
+            wire_id: 0,
             control_metadata: ControlMetadata::EMPTY,
             default_kind: None,
             default_focusable: None,

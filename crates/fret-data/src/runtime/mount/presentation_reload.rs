@@ -512,6 +512,9 @@ impl MountedBundle {
         }
         let before = parse_solid_inks(old_ink)?;
         let after = parse_solid_inks(new_ink)?;
+        if inks_changed && !bundle.theme_patches().is_empty() {
+            return None;
+        }
         let resized = before.rgba.len() != after.rgba.len();
         // Active Mods were relocated against the old static pool size.
         if resized && !self.mods.is_empty() {
@@ -687,6 +690,9 @@ impl MountedBundle {
                 HostBusBindings,
                 I18nCatalog,
                 ModOverrides,
+                ControllerWireTable,
+                StateScopeTable,
+                ThemePatchTable,
             ]
             .into_iter()
             .all(|section| old.section(section) == bundle.section(section))

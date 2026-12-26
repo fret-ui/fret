@@ -2430,7 +2430,9 @@ impl<'a> Script<'a> {
         }
         let pseudo = self
             .node
-            .map_or(0, |node| event_pseudo_bits(self.tree, node));
+            .map_or_else(super::style::PseudoBits::default, |node| {
+                event_pseudo_bits(self.tree, node)
+            });
         let input = Inputs {
             image: self.image,
             snapshot: self.snapshot,
@@ -2665,7 +2667,7 @@ struct Inputs<'a> {
     theme_scope: Option<usize>,
     environment: Option<SurfaceEnvironment>,
     rtl: bool,
-    pseudo: u16,
+    pseudo: super::style::PseudoBits,
     container: [Option<f32>; 2],
     index: usize,
     captures: &'a Values,
@@ -2806,7 +2808,11 @@ impl vm::VmInputs for Inputs<'_> {
                         _ => vm::Input::Bits(token.bits()),
                     }
                 }
-                OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo & a == a)),
+                OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo.test(
+                    a,
+                    b,
+                    self.image.bundle.wide_pseudo(),
+                ))),
                 OP_LOAD_CONTAINER => super::queries::extent_input(self.container, a)?,
                 _ => return None,
             }
@@ -2859,8 +2865,11 @@ impl vm::VmInputs for Inputs<'_> {
     }
 }
 
-fn event_pseudo_bits(tree: &UiTree, id: NodeId) -> u16 {
-    super::style::pseudo_bits_for_node(tree, id, PseudoState::empty())
+fn event_pseudo_bits(tree: &UiTree, id: NodeId) -> super::style::PseudoBits {
+    super::style::PseudoBits {
+        packed: super::style::pseudo_bits_for_node(tree, id, PseudoState::empty()),
+        state: tree.pseudo_state(id),
+    }
 }
 
 #[cfg(all(test, feature = "source"))]

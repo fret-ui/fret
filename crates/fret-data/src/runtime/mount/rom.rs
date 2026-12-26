@@ -183,7 +183,14 @@ impl Owner {
                 row_sites.pop();
             }
             let record = tree.read_record()?;
-            for string in [record.symbol, record.handle] {
+            let metadata = matches!(
+                record.tag,
+                RomRecordTag::WireAttach | RomRecordTag::StateScope | RomRecordTag::ThemePatch
+            );
+            for string in [record.symbol, record.handle]
+                .into_iter()
+                .filter(|_| !metadata)
+            {
                 if string != NO_REF && bundle.string(string).is_none() {
                     return Err(INVALID);
                 }
@@ -982,7 +989,8 @@ pub(super) struct KeyframePoint {
 pub(super) struct Skin {
     pub(super) owner: u16,
     pub(super) parameters: Vec<SkinParameter>,
-    pseudo_mask: u16,
+    pseudo_mask: u32,
+    wide: bool,
     rows: Vec<BTreeMap<u32, bool>>,
     entries: Vec<u16>,
 }
@@ -996,10 +1004,13 @@ pub(super) struct SkinParameter {
 }
 
 impl Skin {
+    pub(super) fn watches_state(&self) -> bool {
+        self.pseudo_mask != 0
+    }
     pub(super) fn row(
         &self,
         values: &[(u16, crate::UiValue)],
-        pseudo: u16,
+        pseudo: super::style::PseudoBits,
     ) -> Option<&BTreeMap<u32, bool>> {
         let mut variant = 0;
         let mut stride = 1;
@@ -1019,6 +1030,7 @@ impl Skin {
             variant += usize::from(ordinal) * stride;
             stride *= usize::from(parameter.cases);
         }
+        let pseudo = pseudo.bits(self.wide);
         let mut mask = self.pseudo_mask;
         let mut state = 0;
         let mut bit = 1;
@@ -1053,6 +1065,7 @@ type GlobalIndex = FxHashMap<SmolStr, FxHashMap<(u64, u64), GlobalTarget>>;
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Templates {
+    pub(super) attachments: super::attachments::Index,
     pub(super) symbol_limit: u32,
     pub(super) owners: BTreeMap<u16, Owner>,
     pub(super) entries: BTreeMap<SmolStr, u16>,
@@ -1127,6 +1140,7 @@ impl Templates {
 
     pub(super) fn read(bundle: &FretBundle) -> Result<Self, LoadError> {
         let mut rom = Self {
+            attachments: Default::default(),
             symbol_limit: 0,
             owners: BTreeMap::new(),
             entries: BTreeMap::new(),
@@ -1327,22 +1341,46 @@ impl Templates {
                     }
                 }
             }
-            rom.skin_luts = header.word(12)?;
+            let word = header.word(12)?;
+            let wide = word & fret_loader::SKIN_AND_KEYFRAME_WIDE_LUT_BIT != 0;
+            rom.skin_luts = word & !fret_loader::SKIN_AND_KEYFRAME_WIDE_LUT_BIT;
             for _ in 0..rom.skin_luts {
-                let lut = reader.record(16)?;
-                let variants = lut.short(4)?;
-                let pseudo_mask = lut.short(2)?;
-                let entry_count = usize::from(lut.short(10)?);
-                let row_count = usize::from(lut.short(8)?);
+                let (owner, variants, params, rows, entries, pseudo_mask, id) = if wide {
+                    let lut = fret_loader::SkinLutHeader::decode_20b(
+                        reader.record(fret_loader::SKIN_LUT_WIDE_HEADER_LEN)?.0,
+                    )?;
+                    (
+                        lut.owner,
+                        lut.variants,
+                        lut.param_count,
+                        lut.row_count,
+                        lut.entry_count,
+                        lut.pseudo_mask.bits(),
+                        lut.id,
+                    )
+                } else {
+                    let lut = reader.record(16)?;
+                    (
+                        lut.short(0)?,
+                        lut.short(4)?,
+                        lut.short(6)?,
+                        lut.short(8)?,
+                        lut.short(10)?,
+                        u32::from(lut.short(2)?),
+                        lut.word(12)?,
+                    )
+                };
+                let entry_count = usize::from(entries);
+                let row_count = usize::from(rows);
                 if !(1..=64).contains(&variants)
-                    || pseudo_mask >= (1 << 15)
+                    || (!wide && pseudo_mask >= (1 << 15))
                     || entry_count > 512
                     || entry_count != usize::from(variants) << pseudo_mask.count_ones()
                     || row_count > entry_count
                 {
                     return Err(INVALID);
                 }
-                let owner = lut.short(0)?;
+
                 if rom
                     .owners
                     .get(&owner)
@@ -1353,12 +1391,7 @@ impl Templates {
                 }
                 let mut product = 1u16;
                 let mut parameters = Vec::new();
-                for raw in reader
-                    .take(usize::from(lut.short(6)?), 8)?
-                    .0
-                    .as_chunks::<8>()
-                    .0
-                {
+                for raw in reader.take(usize::from(params), 8)?.0.as_chunks::<8>().0 {
                     let parameter = SafeBytes(raw);
                     let slot = parameter.short(0)?;
                     let ty = parameter.short(2)?;
@@ -1424,8 +1457,9 @@ impl Templates {
                 if rom
                     .skins
                     .insert(
-                        lut.word(12)?,
+                        id,
                         Skin {
+                            wide,
                             owner,
                             parameters,
                             pseudo_mask,
@@ -1472,6 +1506,7 @@ impl Templates {
                 .max()
                 .map_or(limit, |id| limit.max(id + 1))
         });
+        rom.attachments = super::attachments::Index::read(bundle, &rom)?;
         Ok(rom)
     }
 
@@ -1494,12 +1529,17 @@ pub(super) struct Override {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct OverrideGuard {
-    required: u16,
-    forbidden: u16,
+    required: u32,
+    forbidden: u32,
+    wide: bool,
 }
 
 impl OverrideGuard {
-    pub(super) fn matches(self, pseudo: u16) -> bool {
+    pub(super) fn watches_state(self) -> bool {
+        self.required | self.forbidden != 0
+    }
+    pub(super) fn matches(self, pseudo: super::style::PseudoBits) -> bool {
+        let pseudo = pseudo.bits(self.wide);
         pseudo & self.required == self.required && pseudo & self.forbidden == 0
     }
 }
@@ -1518,12 +1558,18 @@ pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError>
             return Err(LoadError::ModPolicyOrBoundsViolation);
         }
         let mut guards = BTreeMap::new();
-        for b in reader.take(r.count(20)?, 8)?.0.as_chunks::<8>().0 {
-            let b = SafeBytes(b);
-            let required = b.short(0)?;
-            let forbidden = b.short(2)?;
-            let dag = b.word(4)?;
-            if (required | forbidden) >= (1 << 15)
+        let wide = header.word(4)? & fret_loader::MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK != 0;
+        for _ in 0..r.count(20)? {
+            let (required, forbidden, dag) = if wide {
+                let b = fret_loader::ModOverrideGuard::decode_12b(
+                    reader.record(fret_loader::MOD_OVERRIDE_GUARD_WIDE_LEN)?.0,
+                )?;
+                (b.required.bits(), b.forbidden.bits(), b.dag)
+            } else {
+                let b = reader.record(8)?;
+                (u32::from(b.short(0)?), u32::from(b.short(2)?), b.word(4)?)
+            };
+            if (!wide && (required | forbidden) >= (1 << 15))
                 || bundle.dag(dag).is_none_or(|dag| {
                     dag.owner != owner_id || dag.result_ty != fret_loader::TY_BOOL_ID
                 })
@@ -1533,6 +1579,7 @@ pub(super) fn overrides(bundle: &FretBundle) -> Result<Vec<Override>, LoadError>
             guards.insert(
                 dag,
                 OverrideGuard {
+                    wide,
                     required,
                     forbidden,
                 },
