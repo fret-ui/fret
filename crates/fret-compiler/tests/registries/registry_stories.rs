@@ -831,7 +831,7 @@ const STORIES: [Story; 42] = [
             "InventorySlotCard",
             "WorldMarkerPin",
         ],
-        viewport: [800, 680],
+        viewport: [960, 760],
         fixture: None,
     },
     Story {
