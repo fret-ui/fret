@@ -63,12 +63,7 @@ component ShowcaseButton(
     }
 }
 
-component CustomizerChip(
-    label: String,
-    active: Bool,
-    test_id: String,
-    a11y_label: String? = null,
-) {
+component CustomizerChip(label: String, active: Bool, test_id: String, a11y_label: String? = null) {
     event activate()
     Button(
         label: label,
@@ -145,12 +140,7 @@ export component ShowcaseBar(view: String) {
             role: .group,
             a11y_label: "Appearance",
         ) {
-            Button(
-                label: "Search",
-                size: .Sm,
-                variant: .Outline,
-                test_id: "nav-palette",
-            ) {
+            Button(label: "Search", size: .Sm, variant: .Outline, test_id: "nav-palette") {
                 on activate => emit chrome_open_palette()
                 fill prefix {
                     Icon(
@@ -164,12 +154,7 @@ export component ShowcaseBar(view: String) {
                     Kbd(label: chrome_palette_shortcut ?? "Ctrl+Shift+P")
                 }
             }
-            PopoverRoot(
-                open <=> customizer_open,
-                side: .Bottom,
-                align: .End,
-                placement_gap: 6,
-            ) {
+            PopoverRoot(open <=> customizer_open, side: .Bottom, align: .End, placement_gap: 6) {
                 PopoverTrigger(
                     label: "Customize",
                     size: .Sm,

@@ -85,9 +85,21 @@ export component StudioShowcase() {
             role: .group,
             a11y_label: "Studio density",
         ) {
-            StudioDensityChip(label: "Compact", value: "compact", active: active_density == "compact")
-            StudioDensityChip(label: "Regular", value: "regular", active: active_density == "regular")
-            StudioDensityChip(label: "Comfortable", value: "comfortable", active: active_density == "comfortable")
+            StudioDensityChip(
+                label: "Compact",
+                value: "compact",
+                active: active_density == "compact",
+            )
+            StudioDensityChip(
+                label: "Regular",
+                value: "regular",
+                active: active_density == "regular",
+            )
+            StudioDensityChip(
+                label: "Comfortable",
+                value: "comfortable",
+                active: active_density == "comfortable",
+            )
             StudioDensityChip(label: "Touch", value: "touch", active: active_density == "touch")
         }
         col(w: .fill, h: 1fr, pad: 8dp) {

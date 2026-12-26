@@ -17,12 +17,17 @@ import {
 } from "./chrome.fret"
 
 extern code_query: String = "showcase.inspector.query"
+
 extern readonly code_position: String? = "showcase.inspector.position"
+
 extern readonly code_format: String? = "showcase.inspector.format"
+
 extern readonly code_error: String? = "showcase.inspector.error"
 
 action find_next() = "showcase.inspector.next"
+
 action find_previous() = "showcase.inspector.previous"
+
 action copy_story_code() = "showcase.inspector.copy_code"
 
 const inspector_tab_items: List<ChoiceItem> = [
@@ -81,10 +86,7 @@ export component StoryInspectorBar(
             )
         }
         row(align_y: .center, gap: $AppTokens.space.sm) {
-            Badge(
-                label: f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}",
-                tone: .Success,
-            )
+            Badge(label: f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}", tone: .Success)
             SegmentedControl(
                 items: inspector_tab_items,
                 selected <=>? tab,
@@ -221,13 +223,7 @@ component PerfMetricCard(label: String, value: String, note: String) {
 }
 
 export component StoryPerfPanel(story_id: String, viewport_label: String) {
-    scroll_view(
-        key: "story_perf_panel",
-        w: .fill,
-        h: 1fr,
-        axis: .y,
-        bg: $AppTokens.surface.base,
-    ) {
+    scroll_view(key: "story_perf_panel", w: .fill, h: 1fr, axis: .y, bg: $AppTokens.surface.base) {
         col(w: .fill, h: .fit, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
             col(
                 w: 100%,

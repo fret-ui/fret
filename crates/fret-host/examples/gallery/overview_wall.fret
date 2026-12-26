@@ -76,7 +76,8 @@ export component StoryCard(
     viewport_label: String,
     summary: String,
 ) wraps headless::Button {
-    col(skin: StoryCardSkin, a11y_label: f"Open story {title}") as export part trigger: Skin<Paint> {
+    col(skin: StoryCardSkin, a11y_label: f"Open story {title}")
+        as export part trigger: Skin<Paint> {
         on press => emit open_story(story_id)
         row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
             Badge(label: category, tone: .Neutral)
@@ -302,11 +303,7 @@ export component OverviewBentoWall(total_stories: String, category_summary: Stri
             }
         }
         flow(dir: .row, wrap: true, w: 100%, align_y: .stretch, gap: $AppTokens.space.md) {
-            OverviewKpi(
-                label: "LIVE STORIES",
-                value: total_stories,
-                note: category_summary,
-            )
+            OverviewKpi(label: "LIVE STORIES", value: total_stories, note: category_summary)
             OverviewKpi(
                 label: "STEADY-STATE ALLOC",
                 value: perf_alloc ?? "0 B target",
