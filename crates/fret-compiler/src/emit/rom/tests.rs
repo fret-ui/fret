@@ -232,3 +232,64 @@ export component Screen() {
     );
     Ok(())
 }
+
+#[test]
+fn green_digests_match_rom_hashes_and_sibling_correspondence() -> Result<(), LoadError> {
+    use crate::hir::{self, DigestSite, ExactDigest};
+    use fret_syntax::SyntaxKind as K;
+    for content in [
+        r#"if active { if ready { for x in xs key x { text(f"{{{x}}}") } } else { for x in xs key x { row } } }"#,
+        "match state { .Ready => { for x in xs key x { row } } .Idle => { for x in xs key x { frame } } }",
+        "slot item(value: active) { for x in xs key x { row }; for x in xs key x { frame } }",
+        "Child { fill item { for x in xs key x { row }; for x in xs key x { frame } } }",
+        "for x in @virtual(xs, extent: 24dp) { row }; for x in @virtual(xs, extent: 24dp) { frame }",
+    ] {
+        let src = format!(
+            r#"@fret(1)
+export component Panel(title: String = (("a\nb"))) {{ {content} }}"#
+        );
+        let parsed = fret_syntax::parse(&src);
+        assert!(parsed.is_ok(), "{content} {:?}", parsed.diagnostics());
+        let lowered = hir::lower(parsed.cursor()).map_err(|_| INVALID)?;
+        let b = lowered.hir.bodies().first().ok_or(INVALID)?.as_ref();
+        let root = parsed.root();
+        for (kind, site) in [
+            (K::ForSource, DigestSite::LoopHeader),
+            (K::ForNode, DigestSite::Loop),
+            (K::ParenExpr, DigestSite::Default),
+        ] {
+            let mut actual = b.digests().iter().filter(|d| d.site == site);
+            for node in root
+                .descendants()
+                .filter(|n| n.kind() == kind && n.parent().is_none_or(|p| p.kind() != K::ParenExpr))
+            {
+                let mut hash = crate::Blake3Hasher::new();
+                super::hash_syntax(&node, &mut hash)?;
+                assert_eq!(
+                    hash.finalize().get(..8),
+                    Some(
+                        actual
+                            .next()
+                            .ok_or(INVALID)?
+                            .digest
+                            .0
+                            .to_le_bytes()
+                            .as_slice()
+                    )
+                );
+            }
+            assert!(actual.next().is_none());
+        }
+        let mut group = crate::Blake3Hasher::new();
+        for d in b.exact() {
+            if let ExactDigest::Correspondence(_, value) = d {
+                group.update(value);
+            }
+        }
+        let expected = format!("loop-group:{}", crate::public_interface::digest_hex(group));
+        let symbols = super::loop_group_symbols(&root)?;
+        assert_eq!(symbols.len(), 2, "{content}");
+        assert!(symbols.values().all(|s| *s == expected), "{content}");
+    }
+    Ok(())
+}

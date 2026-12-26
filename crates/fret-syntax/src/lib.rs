@@ -8,6 +8,7 @@
 
 pub mod ast;
 mod cst;
+mod cursor;
 mod diagnostic;
 mod kind;
 pub mod lexer;
@@ -19,6 +20,7 @@ pub mod streaming;
 mod string_literal;
 
 pub use cst::*;
+pub use cursor::*;
 pub use diagnostic::*;
 pub use kind::*;
 use parser::Entry;

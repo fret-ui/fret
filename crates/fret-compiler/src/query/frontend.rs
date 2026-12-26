@@ -1,0 +1,64 @@
+//! Parse snapshots live exclusively on the frontend side of the database.
+use super::*;
+use fret_syntax::{Diagnostic, DiagnosticCode as D, Parse};
+/// Strict consumers must check this projection before using recovered headers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontendStatus {
+    /// Complete revision-one module.
+    Valid,
+    /// Parse recovery produced diagnostics.
+    Recovered,
+    /// Unsupported grammar revision.
+    UnsupportedVersion,
+    /// Parser resource limits stopped parsing.
+    BudgetExceeded,
+}
+#[derive(Clone, Debug)]
+pub(super) struct Snapshot(pub Arc<Parse>);
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.source() == other.0.source() && self.0.diagnostics() == other.0.diagnostics()
+    }
+}
+impl Snapshot {
+    pub fn parse(source: Arc<str>) -> Self {
+        Self(Arc::new(fret_syntax::parse_shared(source)))
+    }
+    pub fn lower(&self, previous: Option<(&Lowered, &str)>) -> Result<Lowered, QueryError> {
+        hir::lower_incremental(self.0.cursor(), previous).map_err(QueryError::Arena)
+    }
+    pub fn status(&self) -> FrontendStatus {
+        let ds = self.0.diagnostics();
+        if ds.iter().any(|d| {
+            matches!(
+                d.code,
+                D::ByteLimitExceeded
+                    | D::TokenLimitExceeded
+                    | D::DepthLimitExceeded
+                    | D::ErrorLimitExceeded
+            )
+        }) {
+            FrontendStatus::BudgetExceeded
+        } else if ds.iter().any(|d| d.code == D::UnsupportedGrammarRevision) {
+            FrontendStatus::UnsupportedVersion
+        } else if !ds.is_empty() {
+            FrontendStatus::Recovered
+        } else {
+            FrontendStatus::Valid
+        }
+    }
+}
+impl QueryDb {
+    /// Borrowable lossless parse snapshot, including recovery diagnostics.
+    pub fn parse_file(&mut self, file: FileId) -> Result<Arc<Parse>, QueryError> {
+        self.request(|db| Ok(db.snapshot(file)?.0))
+    }
+    /// Frontend status of this exact input revision.
+    pub fn frontend_status(&mut self, file: FileId) -> Result<FrontendStatus, QueryError> {
+        self.request(|db| Ok(db.snapshot(file)?.status()))
+    }
+    /// Parser diagnostics remain available even when strict queries fail.
+    pub fn diagnostics(&mut self, file: FileId) -> Result<Arc<[Diagnostic]>, QueryError> {
+        Ok(self.parse_file(file)?.diagnostics().into())
+    }
+}

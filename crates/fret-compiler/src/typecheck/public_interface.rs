@@ -1383,6 +1383,49 @@ mod tests {
     use crate::{MemoryPackageFs, linker};
 
     #[test]
+    fn green_default_digests_match_the_ungrouped_public_syntax() -> Result<(), &'static str> {
+        use crate::hir::{self, ExactDigest};
+        use fret_syntax::SyntaxKind as K;
+        for expr in [
+            r#"(("a\nb"))"#,
+            r##"r#"plain"#"##,
+            r#"(f"{{x}} {value}")"#,
+            "([1, 2,])",
+        ] {
+            let parsed = fret_syntax::parse(&format!(
+                "@fret(1)\nexport fn show(value: Int, title: String = {expr}) -> String = title"
+            ));
+            assert!(parsed.is_ok(), "{expr} {:?}", parsed.diagnostics());
+            let root = parsed.root();
+            let default = root
+                .descendants()
+                .find(|n| matches!(n.kind(), K::LiteralExpr | K::FmtString | K::ListExpr))
+                .ok_or("missing expression")?;
+            let lower = hir::lower(parsed.cursor()).map_err(|_| "lowering")?;
+            let digest = lower
+                .hir
+                .bodies()
+                .first()
+                .ok_or("missing body")?
+                .as_ref()
+                .exact()
+                .iter()
+                .find_map(|d| match d {
+                    ExactDigest::PublicDefault(_, bytes) => Some(bytes),
+                    _ => None,
+                })
+                .ok_or("missing default")?;
+            let actual = digest
+                .iter()
+                .take(16)
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            assert_eq!(super::syntax_digest(&default), actual, "{expr}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn dependency_facade_budget_is_monotone_across_namespace_edges() -> Result<(), &'static str> {
         let mut fs = MemoryPackageFs::new();
         for (name, deps, source) in [

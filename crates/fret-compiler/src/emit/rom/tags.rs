@@ -247,7 +247,13 @@ pub(super) fn record_tag(kind: K) -> Option<RomRecordTag> {
 // Only non-trivia tokens enter the hash. The numbers below are the original v1
 // token IDs hashed alongside their exact UTF-8 byte lengths and spellings.
 pub(super) fn hash_token_tag(kind: K) -> Option<u16> {
-    Some(match kind {
+    let tag = frozen_token_tag(kind);
+    (tag != u16::MAX).then_some(tag)
+}
+
+// u16::MAX is reserved for nodes. Both consumers reject this sentinel.
+pub(crate) const fn frozen_token_tag(kind: K) -> u16 {
+    match kind {
         K::Bom => 0,
         K::Whitespace => 1,
         K::Newline => 2,
@@ -313,6 +319,6 @@ pub(super) fn hash_token_tag(kind: K) -> Option<u16> {
         K::Missing => 62,
         K::ErrorToken => 63,
         K::Eof => 64,
-        _ => return None,
-    })
+        _ => u16::MAX,
+    }
 }

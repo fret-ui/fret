@@ -7,11 +7,13 @@ mod cache;
 pub mod catalog;
 pub mod diagnostics;
 pub mod fmt;
+pub mod hir;
 mod json;
 mod library_api;
 pub mod manifest;
 mod material;
 mod public_interface;
+pub mod query;
 pub mod streaming;
 
 pub use cache::{CacheStats, CompiledPackageCache};

@@ -13,6 +13,7 @@ pub(crate) mod dag;
 pub(crate) mod host_bus;
 mod pools;
 mod rom;
+pub(crate) use rom::frozen_token_tag;
 
 use std::collections::BTreeMap;
 

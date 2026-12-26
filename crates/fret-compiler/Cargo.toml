@@ -20,3 +20,7 @@ fret-syntax = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
+
+[dev-dependencies]
+allocation-counter.workspace = true
+fret-base.workspace = true
