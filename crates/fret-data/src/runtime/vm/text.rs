@@ -441,6 +441,11 @@ pub(super) fn key_chord<'a>(x: Operands<'_, 'a>, tree: &mut Scratch<'_>) -> VmRe
     if hint.len() > MAX_HINT_BYTES {
         return Ok(Payload::Null);
     }
+    // ARIA describes a single simultaneous shortcut. A sequence has no
+    // representation here, so skip parsing and allocating its strokes.
+    if !spoken && mode == KEY_CHORD_ARIA && hint.split_whitespace().nth(1).is_some() {
+        return Ok(Payload::Null);
+    }
     let Some(chord) = KeyChord::from_hint(hint) else {
         return Ok(Payload::Null);
     };

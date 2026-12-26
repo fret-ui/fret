@@ -769,7 +769,7 @@ impl ModelInspectorParts {
             (&route.path, channel),
             occupant,
             &proposal,
-            (reason == ChangeReason::Drag, rgb_only),
+            (reason == ChangeReason::Drag, rgb_only.into()),
             sink,
         ))
     }

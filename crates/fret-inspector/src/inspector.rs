@@ -143,11 +143,27 @@ struct EditOrigin {
     tx: TransactionId,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ColorOperation {
+    #[default]
+    Replace,
+    PreserveAlpha,
+    Map(fret_render::color::Gamut),
+}
+impl From<bool> for ColorOperation {
+    fn from(operation: bool) -> Self {
+        if operation {
+            Self::PreserveAlpha
+        } else {
+            Self::Replace
+        }
+    }
+}
 #[derive(Debug)]
 struct DraftSession {
     baseline: Arc<FieldBaseline>,
     origin: Option<EditOrigin>,
-    rgb_only: bool,
+    operation: ColorOperation,
     committed: bool,
     draft: FieldDraft,
 }
@@ -707,6 +723,25 @@ impl InspectorController {
             .find_map(|sample| sample.value.as_ref().ok()?.as_color())
     }
 
+    pub(crate) fn other_outside(&self, path: &str) -> [bool; 2] {
+        use fret_render::color::Gamut;
+        let mut outside = [false; 2];
+        if let Some(field) = self.fields.get(path) {
+            for color in field
+                .samples
+                .iter()
+                .filter_map(|s| s.value.as_ref().ok()?.as_color())
+                .skip(1)
+            {
+                if let Ok(picker) = crate::color::ColorPicker::new_oklch(color) {
+                    let view = picker.wide_view();
+                    outside[0] |= !view.in_gamut(Gamut::Srgb);
+                    outside[1] |= !view.in_gamut(Gamut::DisplayP3);
+                }
+            }
+        }
+        outside
+    }
     /// Retires the target and its preview before closing or replacing the picker.
     pub fn retire_color_target(&mut self, target: ColorEditTarget) {
         if self.active_color_picker.as_ref().is_some_and(|active| {
@@ -774,14 +809,15 @@ impl InspectorController {
             ColorEditKind::Session | ColorEditKind::Eyedropper => {
                 (None, EditMode::Absolute(UiValue::Color(edit.after)), true)
             }
-            ColorEditKind::OneShot | ColorEditKind::RgbOnly => {
+            ColorEditKind::MapGamut(_) | ColorEditKind::OneShot | ColorEditKind::RgbOnly => {
                 (None, EditMode::Absolute(UiValue::Color(edit.after)), false)
             }
         };
-        let rgb_only = matches!(
-            edit.kind,
-            ColorEditKind::Eyedropper | ColorEditKind::RgbOnly
-        );
+        let operation = match edit.kind {
+            ColorEditKind::MapGamut(gamut) => ColorOperation::Map(gamut),
+            ColorEditKind::Eyedropper | ColorEditKind::RgbOnly => ColorOperation::PreserveAlpha,
+            _ => ColorOperation::Replace,
+        };
         let proposal = CoreEditProposal::new(
             edit.tx,
             edit.phase,
@@ -794,7 +830,7 @@ impl InspectorController {
             (path, channel),
             source,
             &proposal,
-            (session, rgb_only),
+            (session, operation),
             sink,
         )
     }
@@ -804,7 +840,7 @@ impl InspectorController {
         address: (&str, Option<VectorChannel>),
         source: OccupantId,
         proposal: &CoreEditProposal,
-        (session, rgb_only): (bool, bool),
+        (session, operation): (bool, ColorOperation),
         sink: &mut DocumentEditSink<'_>,
     ) -> Result<Option<EditReceipt>, WriteRejection> {
         let key = (address.0.into(), address.1);
@@ -829,15 +865,15 @@ impl InspectorController {
                     sink,
                 )
                 .and_then(|_| {
-                    self.route_field_edit_with_channels(address, source, proposal, rgb_only, sink)
+                    self.route_field_edit_with_channels(address, source, proposal, operation, sink)
                 })
             }
             (false, EditPhase::Commit) | (true, EditPhase::Begin) if active.is_none() => {
-                self.route_field_edit_with_channels(address, source, proposal, rgb_only, sink)
+                self.route_field_edit_with_channels(address, source, proposal, operation, sink)
             }
             (true, _)
                 if active == Some(owner)
-                    && self.drafts[&key].rgb_only == rgb_only
+                    && self.drafts[&key].operation == operation
                     && std::mem::discriminant(&self.drafts[&key].draft.mode)
                         == std::mem::discriminant(&proposal.mode) =>
             {
@@ -897,7 +933,7 @@ impl InspectorController {
                 channel,
                 &draft.baseline,
                 &draft.draft.mode,
-                draft.rgb_only,
+                draft.operation,
             )
             .and_then(|edit| sink.apply(edit));
         match &result {
@@ -921,7 +957,13 @@ impl InspectorController {
         proposal: &CoreEditProposal,
         sink: &mut DocumentEditSink<'_>,
     ) -> Result<Option<EditReceipt>, WriteRejection> {
-        self.route_field_edit_with_channels(address, source, proposal, false, sink)
+        self.route_field_edit_with_channels(
+            address,
+            source,
+            proposal,
+            ColorOperation::Replace,
+            sink,
+        )
     }
 
     fn route_field_edit_with_channels(
@@ -929,7 +971,7 @@ impl InspectorController {
         (path, channel): (&str, Option<VectorChannel>),
         source: OccupantId,
         proposal: &CoreEditProposal,
-        rgb_only: bool,
+        operation: ColorOperation,
         sink: &mut DocumentEditSink<'_>,
     ) -> Result<Option<EditReceipt>, WriteRejection> {
         let key = (path.into(), channel);
@@ -958,7 +1000,7 @@ impl InspectorController {
             self.writable_field(path)?;
             self.field_transactions.insert(key.clone(), owner.tx);
             let mut draft = self.new_draft(path, Some(owner), mode.clone());
-            draft.rgb_only = rgb_only;
+            draft.operation = operation;
             self.drafts.insert(key.clone(), draft);
         }
         match phase {
@@ -1111,7 +1153,7 @@ impl InspectorController {
         DraftSession {
             baseline: shared.unwrap_or_else(|| Arc::new(self.field_baseline(path))),
             origin,
-            rgb_only: false,
+            operation: ColorOperation::Replace,
             committed: false,
             draft: FieldDraft { mode, issue: None },
         }
@@ -1140,7 +1182,7 @@ impl InspectorController {
         channel: Option<VectorChannel>,
         baseline: &FieldBaseline,
         mode: &EditMode,
-        rgb_only: bool,
+        operation: ColorOperation,
     ) -> Result<DocumentEdit, WriteRejection> {
         let field = self.writable_field(path)?;
         if baseline.generation != self.row_generation(path)
@@ -1179,7 +1221,18 @@ impl InspectorController {
                         if !unchanged {
                             return Err(edit_conflict());
                         }
-                        if rgb_only && matches!(kind, FieldKind::Color) {
+                        if let ColorOperation::Map(gamut) = operation
+                            && sample.id != field.samples[0].id
+                        {
+                            let mut picker = crate::color::ColorPicker::new_oklch(
+                                current.as_color().ok_or_else(invalid_value)?,
+                            )
+                            .map_err(|_| invalid_value())?;
+                            picker.map_gamut(gamut).map_err(|_| invalid_value())?;
+                            picker.linear().into()
+                        } else if operation == ColorOperation::PreserveAlpha
+                            && matches!(kind, FieldKind::Color)
+                        {
                             let alpha = current.as_color().ok_or_else(invalid_value)?.a;
                             let rgb = value.as_color().ok_or_else(invalid_value)?;
                             UiValue::Color(fret_render::Color { a: alpha, ..rgb })
@@ -1247,7 +1300,15 @@ impl InspectorController {
             .filter(|(began, _)| *began == gesture)
             .ok_or_else(widget_gesture_conflict)?;
         changed
-            .then(|| self.field_edit(path, None, baseline, &EditMode::Absolute(encode()), false))
+            .then(|| {
+                self.field_edit(
+                    path,
+                    None,
+                    baseline,
+                    &EditMode::Absolute(encode()),
+                    ColorOperation::Replace,
+                )
+            })
             .transpose()
     }
 
@@ -1629,17 +1690,16 @@ fn fuzzy_matches(haystack: &str, query_lower: &str) -> bool {
 pub(crate) fn apply_color_exposure(mode: &EditMode, value: &UiValue) -> Option<UiValue> {
     let color = value.as_color()?;
     let gain = match *mode {
-        EditMode::RelativeDelta(ev) if ev.is_finite() => 2.0_f64.powf(ev.clamp(-24.0, 24.0)) as f32,
-        EditMode::ScaleRatio(ratio) if ratio.is_finite() && ratio >= 0.0 => ratio as f32,
+        EditMode::RelativeDelta(ev) if ev.is_finite() => 2.0_f64.powf(ev),
+        EditMode::ScaleRatio(ratio) if ratio.is_finite() && ratio >= 0.0 => ratio,
         _ => return None,
     };
-    let next = fret_render::Color {
-        r: (color.r * gain).max(0.0),
-        g: (color.g * gain).max(0.0),
-        b: (color.b * gain).max(0.0),
-        a: color.a,
+    let [r, g, b] = if matches!(mode, EditMode::ScaleRatio(0.)) {
+        [0.; 3]
+    } else {
+        crate::color::checked_scale([color.r, color.g, color.b].map(f64::from), gain).ok()?
     };
-    (next.r.is_finite() && next.g.is_finite() && next.b.is_finite()).then_some(UiValue::Color(next))
+    Some(Color::from_linear(r, g, b, color.a).into())
 }
 
 #[cfg(test)]

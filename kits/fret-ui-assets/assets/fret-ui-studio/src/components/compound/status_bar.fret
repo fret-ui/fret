@@ -1,0 +1,96 @@
+@fret(1)
+import { Kbd } from "@fret_ui/app/core"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
+
+import { StatusTone } from "../status_bar.fret"
+
+fn status_ink(tone: StatusTone) -> Color {
+    match tone {
+        .Info => $StudioTokens.status.info,
+        .Success => $StudioTokens.status.success,
+        .Warning => $StudioTokens.status.warning,
+        .Danger => $StudioTokens.status.danger,
+        _ => $StudioTokens.text.secondary,
+    }
+}
+
+skin StatusBarSkin(tone: StatusTone = .Neutral) {
+    h: clamp($StudioDensityTokens.density.status, .fit, 56dp)
+    gap: $StudioTokens.space.md
+    pad_start: $StudioTokens.space.md
+    pad_end: $StudioTokens.space.md
+    bg: $StudioTokens.surface.frame
+    border_top_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.separator
+    color: status_ink(tone)
+    text_style: $StudioTokens.font.body
+    font_size: $StudioTokens.font.size_sm
+}
+
+export component StatusBarRoot(tone: StatusTone = .Neutral, ...root: Props<Layout, Paint, A11y>) {
+    row &status_bar(w: 100%, skin: StatusBarSkin(tone: tone), align_y: .center, ...root)
+        as export part studio_status_bar_root: Skin<Paint, Typography> {
+        slot
+    }
+}
+
+export component StatusBarLabel(label: String, tone: StatusTone = .Neutral) {
+    text(
+        label,
+        w: 1fr,
+        truncate: true,
+        color: status_ink(tone),
+        selectable: true,
+        a11y_role: .status,
+        a11y_live: .polite,
+    ) as export part studio_status_bar_label: Skin<Paint, Typography>
+}
+
+export component StatusBarMetric(metric: String, ...root: Props<Layout, Paint, A11y>) {
+    text(
+        metric,
+        ...root,
+        font_numeric: .tabular,
+        direction: .ltr,
+        color: $StudioTokens.text.secondary,
+        truncate: true,
+        selectable: true,
+    ) as export part studio_status_bar_metric: Skin<Paint, Typography>
+}
+
+export component StatusBarChord(pending_chord: String? = null, chord_feedback: String? = null) {
+    let has_pending_chord = (pending_chord ?? "") != ""
+    let has_chord_feedback = (chord_feedback ?? "") != ""
+    if has_pending_chord || has_chord_feedback {
+        row(
+            w: .fit,
+            direction: .ltr,
+            align_y: .center,
+            gap: $StudioTokens.space.sm,
+            a11y_role: .status,
+            a11y_live: .polite,
+        ) as export part studio_status_bar_chord: Skin<Paint, Typography> {
+            if has_pending_chord {
+                Kbd(chord: pending_chord, active: true, h: max(18dp, 1.2rem), pad_y: 0dp)
+            }
+            if has_chord_feedback {
+                text(
+                    chord_feedback ?? "",
+                    color: has_pending_chord ? $StudioTokens.accent.text : $StudioTokens.status.warning,
+                    truncate: true,
+                    selectable: true,
+                ) as export part studio_status_bar_chord_feedback: Skin<Paint, Typography>
+            }
+        }
+    }
+}
+
+export component StatusBarTrailing() {
+    row(w: .fit, gap: $StudioTokens.space.md, align_y: .center)
+        as export part studio_status_bar_trailing: Skin<Paint> {
+        slot
+    }
+}

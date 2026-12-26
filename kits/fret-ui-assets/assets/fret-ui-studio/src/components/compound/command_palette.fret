@@ -1,0 +1,511 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "../scroll_area.fret"
+
+import { StudioDensityTokens, stream_height } from "../../themes/density.fret"
+
+import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "../icon_button.fret"
+
+import { StudioPopupSkin } from "../asset_picker_popover.fret"
+
+import { CommandItem, CommandGroupSection } from "../command_palette.fret"
+
+import { KbdSequence, active_chord_prefix } from "@fret_ui/app/core"
+
+// Structured sequences are keyed separately to preserve the CommandItem adapter ABI.
+export struct CommandStrokes {
+    id: RowKey
+    strokes: List<String>
+}
+
+const no_strokes: List<String> = []
+
+context command_sequences: List<CommandStrokes> = []
+
+skin CommandOptionSkin {
+    ...StudioSelectionSkin
+    gap: $StudioTokens.space.sm
+    cursor: .default
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    when (.active || .selected) && !.disabled {
+        bg: $StudioTokens.surface.hover
+        color: $StudioTokens.text.primary
+        when .high_contrast { border_color: $StudioTokens.border.strong }
+    }
+    when .pressed && !.disabled {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+}
+
+skin StudioCommandSearchSkin {
+    h: clamp(
+        max($StudioDensityTokens.density.input, $StudioTokens.font.size_md * 1.4 + 2px),
+        .fit,
+        60dp,
+    )
+    pad_start: 0dp
+    pad_end: 0dp
+    bg: #00000000
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+    when .focus_visible {
+        when .high_contrast {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
+skin StudioCommandPanelSkin {
+    ...StudioPopupSkin
+    pad: 0dp
+    gap: 0dp
+    overflow: .clip
+}
+
+keyframes command_palette_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
+
+keyframes command_palette_enter { from { opacity: 0.0 } to { opacity: 1.0 } }
+
+export component CommandPaletteRoot(
+    palette_label: String = t("fret-ui-studio-command-palette"),
+    search_label: String = t("fret-ui-studio-command-search"),
+    back_label: String = t("fret-ui-studio-previous-page"),
+    inout open: Bool,
+    inout query: String = "",
+    commands: List<CommandItem>? = null,
+    sequences: List<CommandStrokes> = [],
+    groups: List<CommandGroupSection>? = null,
+    pages: List<String> = [],
+    loading: Bool = false,
+    loading_label: String = t("fret-ui-studio-loading"),
+    error: String = "",
+    results_revision: Int? = null,
+    virtualized: Bool = false,
+    adapter: VirtualAdapter<CommandItem>? = null,
+    wrap_navigation: Bool = true,
+    local_filter: Bool = true,
+    embedded: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::CommandPalette {
+    event open()
+    event close()
+    event select(key: RowKey)
+    event submit()
+    event back()
+
+    let empty_commands: List<CommandItem> = []
+    let flat_commands = commands ?? empty_commands
+
+    col(
+        w: embedded ? 1fr : .fit,
+        gap: 4dp,
+        ...root,
+        open <=>? open,
+        query: query,
+        authored_results: true,
+        loading: loading,
+        error: error != "" && !loading,
+        wrap_navigation: wrap_navigation,
+        local_filter: local_filter,
+        has_parent_page: len(pages) > 0,
+        placement_inset: 24dp,
+        scrim_color: $StudioTokens.scrim.modal,
+        presentation: embedded ? "embedded" : "modal",
+    ) as export part studio_command_palette_root: Skin<Paint> {
+        provide command_sequences: sequences
+        when results_revision != null { results_revision: results_revision }
+        when groups != null { item_metadata: groups }
+        when groups == null { item_metadata: flat_commands }
+        on select(key: next) => {
+            if let key = next {
+                emit self::select(key)
+            }
+        }
+        on back => emit self::back()
+        CommandPaletteTrigger(
+            palette_label: palette_label,
+            hidden: embedded && (is_provided(open) ? open : false),
+        ) {
+            on open => emit self::open()
+            fill => slot trigger
+        }
+        CommandPaletteContent(palette_label: palette_label, embedded: embedded) {
+            on close => emit self::close()
+            fill {
+                CommandPaletteInput(
+                    query <=>? query,
+                    search_label: search_label,
+                    back_label: back_label,
+                    pages: pages,
+                ) {
+                    on submit => emit self::submit()
+                    on back => emit self::back()
+                }
+                text(
+                    loading_label,
+                    pad_x: $StudioTokens.space.md,
+                    pad_y: $StudioTokens.space.sm,
+                    role: .status,
+                    a11y_live: .polite,
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                ) as part loading
+                text(
+                    error,
+                    pad_x: $StudioTokens.space.md,
+                    pad_y: $StudioTokens.space.sm,
+                    role: .alert,
+                    color: $StudioTokens.status.danger,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                ) as part failure
+                text(
+                    t("fret-ui-studio-command-empty"),
+                    pad_x: $StudioTokens.space.md,
+                    pad_y: $StudioTokens.space.md,
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                    a11y_role: .status,
+                ) as part empty
+                CommandPaletteResults(
+                    palette_label: palette_label,
+                    virtualized: virtualized,
+                    adapter: adapter,
+                ) {
+                    slot results {
+                        if let sections = groups {
+                            for section in sections key section.id {
+                                CommandPaletteGroup(heading: section.heading) {
+                                    for entry in section.items key entry.id @bounded(max: 256) {
+                                        CommandPaletteOption(command: entry, item_key: entry.id)
+                                            as part option = option
+                                    }
+                                }
+                            }
+                        } else {
+                            for entry in flat_commands key entry.id {
+                                CommandPaletteOption(command: entry, item_key: entry.id)
+                                    as part option = option
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CommandPaletteTrigger(
+    hidden: Bool = false,
+    palette_label: String = t("fret-ui-studio-command-palette"),
+) {
+    event open()
+    row(
+        display: hidden ? .none : .auto,
+        skin: StudioButtonSkin,
+        align_y: .center,
+        a11y_label: palette_label,
+    ) as part trigger {
+        on click => emit self::open()
+        slot {
+            text(t("fret-ui-studio-commands"), color: $StudioTokens.text.primary, selectable: false)
+                as export part studio_command_palette_trigger: Skin<Paint, Typography> {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+        }
+    }
+}
+
+export component CommandPaletteContent(
+    embedded: Bool = false,
+    palette_label: String = t("fret-ui-studio-command-palette"),
+) {
+    event close()
+    col(
+        key: "studio_command_palette_panel",
+        w: embedded ? 1fr : clamp(0dp, 460dp, max(0dp, 100vw - 24dp)),
+        h: clamp(0dp, .fit, min(90vh, 26rem)),
+        skin: StudioCommandPanelSkin,
+        font_family: $StudioTokens.font.ui,
+        a11y_label: palette_label,
+    )
+        as part content
+        @animation(
+            frames: command_palette_enter,
+            duration: $StudioTokens.motion.popup_enter,
+            track: "studio.command_palette.enter",
+            curve: .ease_out,
+            phase: .enter,
+        )
+        @animation(
+            frames: command_palette_exit,
+            duration: $StudioTokens.motion.popup_exit,
+            track: "studio.command_palette.exit",
+            curve: .ease_out,
+            phase: .exit,
+        ) {
+        on dismiss => emit self::close()
+        col(w: 1fr, h: .fit) as export part studio_command_palette_content: Skin<Paint, Motion> {
+            slot
+        }
+    }
+}
+
+export component CommandPaletteInput(
+    inout query: String = "",
+    search_label: String = t("fret-ui-studio-command-search"),
+    back_label: String = t("fret-ui-studio-previous-page"),
+    pages: List<String> = [],
+) {
+    event submit()
+    event back()
+    row(
+        w: 100%,
+        pad_x: $StudioTokens.space.md,
+        pad_y: $StudioTokens.space.xs,
+        gap: $StudioTokens.space.sm,
+        align_y: .center,
+        border_bottom: { width: 1px, color: $StudioTokens.border.subtle },
+    ) as export part studio_command_palette_input: Skin<Paint> {
+        if len(pages) > 0 {
+            IconButton(
+                label: back_label,
+                icon: $Icons.chevron_left,
+                mirror_rtl: true,
+                tab_index: -1,
+                focusable: false,
+            ) {
+                on activate => emit self::back()
+            }
+            for page in pages key page {
+                text(
+                    page,
+                    w: clamp(0dp, .fit, 112dp),
+                    pad_x: 6dp,
+                    pad_y: 2dp,
+                    radius: $StudioTokens.radius.sm,
+                    bg: $StudioTokens.surface.hover,
+                    border: { width: 1px, color: $StudioTokens.border.subtle },
+                    color: $StudioTokens.text.secondary,
+                    font_size: $StudioTokens.font.size_sm,
+                    font_weight: 600,
+                    truncate: true,
+                    selectable: false,
+                )
+            }
+        } else {
+            Icon(
+                glyph: $Icons.search,
+                size: 14dp,
+                color: $StudioTokens.text.secondary,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+        text_input(
+            key: "studio_command_palette_search",
+            w: 1fr,
+            skin: StudioCommandSearchSkin,
+            value <=>? query using .change,
+            a11y_label: search_label,
+            placeholder: t("fret-ui-studio-command-placeholder"),
+        ) as part input {
+            on submit => emit self::submit()
+        }
+    }
+}
+
+export component CommandPaletteResults(
+    palette_label: String = t("fret-ui-studio-command-palette"),
+    virtualized: Bool = false,
+    adapter: VirtualAdapter<CommandItem>? = null,
+) {
+    consume command_sequences as sequences
+    consume active_chord_prefix as pending
+    let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
+        adapter,
+    ] : []
+    scroll_view &results(
+        skin: StudioScrollViewportSkin,
+        w: 1fr,
+        h: virtualized ? 176dp : clamp($StudioTokens.control.minimum_hit_extent, .fit, 176dp),
+        axis: .y,
+        overscroll: .contain,
+        focusable: false,
+    ) as part results @portal_host(space: .local, clip: .surface, modal: .surface) {
+        for candidate in active_adapters key 0 {
+            if let window = candidate {
+                for command in @virtual(
+                    window,
+                    extent: max(stream_height($env.pointer_coarse), 1.05rem + 2px),
+                    capacity: 64,
+                    overscan: 4,
+                ) {
+                    let pair = len((find_key(sequences, .id, command.id)?.strokes ?? no_strokes)) > 1
+                    // Keep the recyclable window body in one frame, including the keycaps.
+                    row(
+                        w: 1fr,
+                        h: max(stream_height($env.pointer_coarse), 1.05rem + 2px),
+                        align_y: .center,
+                        pad_x: $StudioTokens.space.sm,
+                        gap: $StudioTokens.space.sm,
+                        item_key: command.id,
+                        disabled: command.disabled,
+                        a11y_label: command.label,
+                        aria_keyshortcuts: pair ? null : key_chord_aria(
+                            command.shortcut ?? "",
+                            $env.shortcut_uses_command,
+                        ),
+                        a11y_description: pair ? command.shortcut : null,
+                        focusable: false,
+                    ) as part option {
+                        when .active || .selected { bg: $StudioTokens.surface.hover }
+                        text(
+                            command.label,
+                            w: 1fr,
+                            truncate: true,
+                            hit: .none,
+                            selectable: false,
+                            color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                        ) as part option_label
+                        text(
+                            pair ? (find_key(sequences, .id, command.id)?.strokes ?? no_strokes)[0] : command.shortcut ?? "",
+                            direction: .ltr,
+                            hit: .none,
+                            selectable: false,
+                            color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                            bg: pair && pending == (
+                                find_key(sequences, .id, command.id)?.strokes ?? no_strokes
+                            )[0] ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
+                        ) as part shortcut
+                        text(
+                            pair ? (find_key(sequences, .id, command.id)?.strokes ?? no_strokes)[1] : "",
+                            direction: .ltr,
+                            hit: .none,
+                            selectable: false,
+                            color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                        )
+                    }
+                }
+            }
+        }
+        if !virtualized {
+            slot
+        }
+        stack(size: 100%, hit: .passthrough)
+            as export part studio_command_palette_results: Skin<Paint>
+            @portal(to: &results) {
+            StudioCollectionScrollBar(label: palette_label)
+        }
+    }
+}
+
+export component CommandPaletteGroup(
+    heading: String,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    col(w: 100%, h: .fit, gap: 2dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
+        as part group {
+        if heading != "" {
+            text(
+                heading,
+                w: 100%,
+                pad_x: $StudioTokens.space.sm,
+                pad_top: 2dp,
+                pad_bottom: 2dp,
+                color: $StudioTokens.text.secondary,
+                font_size: $StudioTokens.font.size_sm,
+                font_weight: 600,
+                truncate: true,
+                selectable: false,
+            ) as part group_label
+        }
+        col(w: 1fr, h: .fit, gap: 2dp) as export part studio_command_palette_group: Skin<Paint> {
+            slot
+        }
+    }
+}
+
+export component CommandPaletteOption(command: CommandItem, ...root: Props<Layout, Paint, A11y>) {
+    consume command_sequences as sequences
+    let strokes: List<String> = find_key(sequences, .id, command.id)?.strokes ?? no_strokes
+    row &option(
+        w: 1fr,
+        align_y: .center,
+        skin: CommandOptionSkin,
+        ...root,
+        item_key: command.id,
+        a11y_label: command.label,
+        aria_keyshortcuts: len(strokes) > 1 ? null : key_chord_aria(
+            command.shortcut ?? "",
+            $env.shortcut_uses_command,
+        ),
+        a11y_description: len(strokes) > 1 ? command.shortcut : null,
+        disabled: command.disabled,
+    ) as export part option: Skin<Paint> {
+        if let glyph = command.icon {
+            Icon(
+                glyph: glyph,
+                size: 14dp,
+                color: $StudioTokens.text.secondary,
+                hit: .none,
+                a11y: .decorative,
+            ) @visual_from(&option, .active, .selected, .disabled) {
+                when .active || .selected { color: $StudioTokens.text.primary }
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+        }
+        text(
+            command.label,
+            w: 1fr,
+            hit: .none,
+            truncate: true,
+            color: $StudioTokens.text.primary,
+            selectable: false,
+        ) as part option_label @visual_from(&option, .disabled) {
+            when .disabled { color: $StudioTokens.text.disabled }
+        }
+        row(w: .fit, hit: .none, align_y: .center)
+            as export part studio_command_palette_option: Skin<Paint> {
+            slot {
+                if let chord = command.shortcut {
+                    CommandPaletteShortcut(chord: chord, strokes: strokes)
+                }
+            }
+        }
+        if command.has_submenu == true {
+            Icon(
+                glyph: $Icons.chevron_right,
+                size: 13dp,
+                mirror_rtl: true,
+                color: $StudioTokens.text.secondary,
+                hit: .none,
+                a11y: .decorative,
+            ) @visual_from(&option, .active, .disabled) {
+                when .active && !.disabled { color: $StudioTokens.text.primary }
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
+        }
+    }
+}
+
+export component CommandPaletteShortcut(
+    chord: String? = null,
+    strokes: List<String> = [],
+    active_prefix: String? = null,
+) {
+    row(w: .fit, align_y: .center, direction: .ltr, hit: .none) as part shortcut {
+        KbdSequence(chord: chord, strokes: strokes, active_prefix: active_prefix)
+            as export part studio_command_palette_shortcut = root: Skin<Paint>
+    }
+}

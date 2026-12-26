@@ -1,0 +1,436 @@
+@fret(1)
+import { AssetItem } from "../asset_grid.fret"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import {
+    studio_grid_option,
+    AssetTileRoot,
+    AssetTilePreview,
+    AssetTileCaption,
+} from "./asset_tile.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
+
+component GridOptions(
+    assets: List<AssetItem>,
+    tile_width: Length,
+    tile_height: Length,
+    truncate_caption: Bool = false,
+) {
+    if len(assets) == 0 {
+        col(w: 1fr, hit: .passthrough) as part empty {
+            slot empty
+        }
+    }
+    for asset in assets key asset.id {
+        col(
+            w: clamp(0dp, tile_width, 100%),
+            h: clamp(tile_height, .fit, .unbounded),
+            overflow: .clip,
+            border: { width: 1px, color: $StudioTokens.border.default },
+            radius: $StudioTokens.radius.md,
+            item_key: asset.id,
+            key: asset.id,
+            a11y_label: asset.label,
+            disabled: asset.disabled,
+        ) as part option {
+            when .selected || .active {
+                bg: $StudioTokens.accent.subtle
+                border_color: $StudioTokens.accent.text
+            }
+            when .hover && !.disabled && !.selected { bg: $StudioTokens.surface.hover }
+            AssetTilePreview(
+                disabled: asset.disabled,
+                kind_label: asset.kind_label,
+                glyph: asset.icon,
+            )
+            AssetTileCaption(
+                label: asset.label,
+                disabled: asset.disabled,
+                truncate_caption: truncate_caption,
+            )
+        }
+    }
+}
+
+component AssetTileGrid<Selection>(
+    label: String,
+    tile_width: Length,
+    tile_height: Length,
+    multiple: Bool,
+    initial: Selection,
+    inout selection: Selection = initial,
+    truncate_caption: Bool = false,
+) wraps headless::DataGrid {
+    event select(value: Selection)
+
+    flow(
+        w: 1fr,
+        h: .fit,
+        dir: .row,
+        wrap: true,
+        gap: $StudioTokens.space.sm,
+        pad: $StudioTokens.space.sm,
+        key: "grid",
+        tile_width: tile_width,
+        tile_height: tile_height,
+        focusable: true,
+        selection <=>? selection,
+        multiple: multiple,
+        a11y_label: label,
+    ) as export part studio_asset_grid_grid: Skin<Paint> {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        slot(truncate_caption: truncate_caption)
+    }
+}
+
+component StaticTiles<Selection>(
+    label: String,
+    multiple: Bool,
+    view_height: Size,
+    initial: Selection,
+    inout selection: Selection = initial,
+) wraps headless::Listbox {
+    event change(value: Selection)
+    col(
+        w: 1fr,
+        key: "grid",
+        click_replaces: multiple,
+        value <=>? selection,
+        multiple: multiple,
+        a11y_label: label,
+    ) {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        scroll_view(
+            w: 1fr,
+            h: view_height,
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+            bg: $StudioTokens.surface.track,
+        ) as export part content: Skin<Paint> {
+            flow(
+                w: 1fr,
+                h: .fit,
+                dir: .row,
+                wrap: true,
+                gap: $StudioTokens.space.sm,
+                pad: $StudioTokens.space.sm,
+            ) as export part studio_asset_grid_grid: Skin<Paint> {
+                provide studio_grid_option: true
+                slot
+            }
+        }
+    }
+}
+
+component AssetListbox<Selection>(
+    label: String,
+    view_height: Size,
+    content_height: Size,
+    multiple: Bool,
+    initial: Selection,
+    inout selection: Selection = initial,
+) wraps headless::Listbox {
+    event change(value: Selection)
+
+    col(
+        w: 1fr,
+        key: "assets-listbox",
+        click_replaces: multiple,
+        value <=>? selection,
+        multiple: multiple,
+        a11y_label: label,
+    ) {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        scroll_view(
+            w: 1fr,
+            h: view_height,
+            key: "assets-scroll",
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+            bg: $StudioTokens.surface.track,
+        ) as export part content: Skin<Paint> {
+            host_slot &assets_content(w: 1fr, h: content_height, key: "assets-content")
+                as export part studio_asset_grid_grid: Skin<Paint> {
+                slot
+            }
+        }
+    }
+}
+
+component AssetGridViewport<Selection>(
+    label: String,
+    view_height: Size,
+    tile_width: Length,
+    tile_height: Length,
+    multiple: Bool,
+    host_pool: Bool,
+    virtualized: Bool,
+    content_height: Size,
+    initial: Selection,
+    inout selection: Selection = initial,
+    truncate_caption: Bool = false,
+) {
+    event change(selection: Selection)
+    event context_menu()
+
+    col(w: 1fr, h: view_height) {
+        on context_menu => emit self::context_menu()
+        if virtualized {
+            AssetListbox(
+                label: label,
+                view_height: view_height,
+                content_height: content_height,
+                multiple: multiple,
+                initial: initial,
+                selection <=>? selection,
+            ) as export part studio_asset_grid_viewport = content: Skin<Paint> {
+                export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint>
+                on change(next) => emit self::change(next)
+                fill {
+                    slot virtual_rows(truncate_caption: truncate_caption)
+                }
+            }
+        } else if !host_pool {
+            StaticTiles(
+                label: label,
+                multiple: multiple,
+                initial: initial,
+                selection <=>? selection,
+                view_height: view_height,
+            ) as export part studio_asset_grid_viewport = content: Skin<Paint> {
+                export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint>
+                on change(next) => emit self::change(next)
+                fill {
+                    slot tiles(truncate_caption: truncate_caption)
+                }
+            }
+        } else {
+            scroll_view(
+                w: 1fr,
+                h: view_height,
+                axis: .y,
+                overscroll: .contain,
+                focusable: false,
+                bg: $StudioTokens.surface.track,
+            ) as export part studio_asset_grid_viewport: Skin<Paint> {
+                AssetTileGrid(
+                    label: label,
+                    tile_width: tile_width,
+                    tile_height: tile_height,
+                    truncate_caption: truncate_caption,
+                    multiple: multiple,
+                    initial: initial,
+                    selection <=>? selection,
+                ) as export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint> {
+                    on select(next) => emit self::change(next)
+                    fill(truncate_caption: single_line) {
+                        slot tiles(truncate_caption: single_line)
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AssetGridRoot(
+    label: String = t("fret-ui-studio-assets"),
+    assets: List<AssetItem> = [],
+    tile_width: Length = 112dp,
+    tile_height: Length = 74dp,
+    view_height: Size = 156dp,
+    multiple: Bool = false,
+    host_pool: Bool = false,
+    virtualized: Bool = false,
+    content_height: Size = .fit,
+    inout selection: RowKey? = null,
+    inout selected_keys: List<RowKey> = [],
+    empty: Bool = false,
+    empty_label: String = t("fret-ui-studio-no-assets"),
+    truncate_caption: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(key: RowKey?)
+    event select_multiple(keys: List<RowKey>)
+    event context_menu()
+
+    col(
+        w: 1fr,
+        bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        ...root,
+    ) as export part studio_asset_grid_root: Skin<Paint> {
+        row(
+            w: 1fr,
+            h: clamp($StudioDensityTokens.density.section, .fit, 64dp),
+            key: "header",
+            pad_x: $StudioTokens.control.padding_x,
+            gap: $StudioTokens.space.sm,
+            align_y: .center,
+            bg: $StudioTokens.surface.section,
+            border_bottom_width: $StudioTokens.border.divider_width,
+            border_color: $StudioTokens.border.default,
+        ) as export part studio_asset_grid_header: Skin<Paint> {
+            text(
+                label,
+                key: "title",
+                w: 1fr,
+                color: $StudioTokens.text.primary,
+                font_weight: 600,
+                truncate: true,
+                selectable: false,
+            ) as export part studio_asset_grid_title: Skin<Paint, Typography>
+            slot tools
+        }
+        if empty {
+            slot empty {
+                AssetGridEmpty(label: empty_label)
+            }
+        } else if multiple {
+            AssetGridViewport(
+                label: label,
+                view_height: view_height,
+                tile_width: tile_width,
+                tile_height: tile_height,
+                multiple: true,
+                truncate_caption: truncate_caption,
+                host_pool: host_pool,
+                virtualized: virtualized,
+                content_height: content_height,
+                selection <=>? selected_keys,
+                initial: selected_keys,
+            ) as export part studio_asset_grid_viewport = studio_asset_grid_viewport: Skin<Paint> {
+                export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint>
+                on change(keys) => emit self::select_multiple(keys)
+                on context_menu => emit self::context_menu()
+                fill virtual_rows(truncate_caption: single_line) {
+                    slot virtual_rows(truncate_caption: single_line)
+                }
+                fill tiles(truncate_caption: single_line) {
+                    slot {
+                        GridOptions(
+                            assets: assets,
+                            tile_width: tile_width,
+                            tile_height: tile_height,
+                            truncate_caption: single_line,
+                        ) {
+                            fill empty {
+                                slot empty {
+                                    AssetGridEmpty(label: empty_label)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            AssetGridViewport(
+                label: label,
+                view_height: view_height,
+                tile_width: tile_width,
+                tile_height: tile_height,
+                multiple: false,
+                truncate_caption: truncate_caption,
+                host_pool: host_pool,
+                virtualized: virtualized,
+                content_height: content_height,
+                selection <=>? selection,
+                initial: selection,
+            ) as export part studio_asset_grid_viewport = studio_asset_grid_viewport: Skin<Paint> {
+                export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint>
+                on change(key) => emit self::select(key)
+                on context_menu => emit self::context_menu()
+                fill virtual_rows(truncate_caption: single_line) {
+                    slot virtual_rows(truncate_caption: single_line)
+                }
+                fill tiles(truncate_caption: single_line) {
+                    slot {
+                        GridOptions(
+                            assets: assets,
+                            tile_width: tile_width,
+                            tile_height: tile_height,
+                            truncate_caption: single_line,
+                        ) {
+                            fill empty {
+                                slot empty {
+                                    AssetGridEmpty(label: empty_label)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AssetGridScroller(view_height: Size = 156dp, ...root: Props<Layout, Paint, A11y>) {
+    scroll_view(
+        w: 1fr,
+        h: view_height,
+        axis: .y,
+        overscroll: .contain,
+        bg: $StudioTokens.surface.track,
+        ...root,
+    ) as export part studio_asset_grid_scroller: Skin<Paint> {
+        slot
+    }
+}
+
+export component AssetGridItems(
+    assets: List<AssetItem> = [],
+    tile_width: Length = 112dp,
+    truncate_caption: Bool = false,
+) {
+    event select(key: RowKey)
+    flow(w: 1fr, h: .fit, wrap: true, dir: .row, gap: $StudioTokens.space.sm)
+        as export part studio_asset_grid_items: Skin<Paint> {
+        slot {
+            for asset in assets key asset.id {
+                AssetTileRoot(
+                    asset_key: asset.id,
+                    label: asset.label,
+                    glyph: asset.icon,
+                    kind_label: asset.kind_label,
+                    disabled: asset.disabled,
+                    w: tile_width,
+                    truncate_caption: truncate_caption,
+                ) {
+                    on select(key) => emit self::select(key)
+                }
+            }
+        }
+    }
+}
+
+export component AssetGridEmpty(label: String = t("fret-ui-studio-no-assets")) {
+    text(
+        label,
+        pad: $StudioTokens.space.md,
+        color: $StudioTokens.text.secondary,
+        selectable: false,
+        a11y_role: .status,
+    ) as export part studio_asset_grid_empty: Skin<Paint, Typography>
+}

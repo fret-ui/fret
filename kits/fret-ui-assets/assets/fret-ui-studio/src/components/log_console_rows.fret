@@ -42,7 +42,7 @@ export struct LogMetadata {
     icon_name: String? = null
 }
 
-fn level_ink(level: LogSeverity) -> Color {
+export(package) fn level_ink(level: LogSeverity) -> Color {
     match level {
         .Info => $StudioTokens.status.info,
         .Warning => $StudioTokens.status.warning,

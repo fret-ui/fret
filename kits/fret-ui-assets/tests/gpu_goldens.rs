@@ -30,6 +30,8 @@ mod compound_popovers;
 mod compound_sortable;
 #[path = "gpu_goldens/compound_studio_s1.rs"]
 mod compound_studio_s1;
+#[path = "gpu_goldens/compound_studio_s2.rs"]
+mod compound_studio_s2;
 #[path = "gpu_goldens/compound_wave_d.rs"]
 mod compound_wave_d;
 #[path = "gpu_goldens/compound_wave_e1.rs"]

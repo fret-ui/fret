@@ -1,0 +1,465 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioScrollArea } from "../scroll_area.fret"
+
+import { StudioDensityTokens, stream_height } from "../../themes/density.fret"
+
+import { IconButton, StudioAction } from "../icon_button.fret"
+
+import { StudioInputSkin } from "../scrub_number.fret"
+
+import {
+    LogDetails,
+    LogTimeSkin,
+    level_ink,
+    LogSelection,
+    LogEntry,
+    VirtualLogEntry,
+    LogMetadata,
+    LogRow,
+    LogSeverityCounts,
+} from "../log_console_rows.fret"
+
+import { LogFilter, LogPanes, LogDetailsToggle } from "../log_console_chrome.fret"
+
+import { LogLevels, log_visible } from "../log_console_scan.fret"
+
+/// For fixed-height streams (`wrap_rows: false`) the host publishes filtered, collapsed entries
+/// with stable IDs and `VirtualRowSize::Fixed`. When `wrap_rows: true`, supply
+/// `VirtualRowSize::Estimated` so multi-line messages and details measure intrinsically.
+/// The details slot can supply a host selection outside the current window.
+export component LogConsoleRoot(
+    rows: List<LogEntry> = [],
+    // The host can resolve a selected stable key outside the mounted window.
+    selected_entry: VirtualLogEntry? = null,
+    metadata: LogMetadata = {},
+    view_height: Size = 120dp,
+    filters: Bool = true,
+    severity_counts: LogSeverityCounts = {},
+    new_count: Int = 0,
+    inout search: String = "",
+    inout info: Bool = true,
+    inout warning: Bool = true,
+    inout error: Bool = true,
+    inout success: Bool = true,
+    inout selected: RowKey? = null,
+    inout details_open: Bool = false,
+    adapter: VirtualAdapter<LogEntry>? = null,
+    virtual_rows: VirtualAdapter<VirtualLogEntry>? = null,
+    wrap_rows: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(key: RowKey)
+    event details_change(open: Bool)
+    event clear()
+    event latest()
+    event search(query: String)
+    event filters_change()
+    state snapshot: VirtualLogEntry? = null
+    let levels: LogLevels = {
+        info: !filters || info,
+        warning: !filters || warning,
+        error: !filters || error,
+        success: !filters || success,
+    }
+    col(
+        w: 1fr,
+        h: .fit,
+        bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        ...root,
+    ) as export part studio_log_console_root: Skin<Paint> {
+        LogConsoleToolbar(search <=>? search, details_open: details_open, new_count: new_count) {
+            on search(q) => emit self::search(q)
+            on clear => emit self::clear()
+            on latest => emit self::latest()
+            on details_change(next) => {
+                emit write_intent(details_open, next)
+                emit self::details_change(next)
+            }
+            fill {
+                if filters {
+                    LogConsoleFilters(
+                        info <=>? info,
+                        warning <=>? warning,
+                        error <=>? error,
+                        success <=>? success,
+                        severity_counts: severity_counts,
+                    ) {
+                        on filters_change => emit self::filters_change()
+                    }
+                }
+                slot tools
+            }
+        }
+        LogPanes(
+            resize_label: t("fret-ui-studio-resize-log"),
+            inline_rows: true,
+            open: details_open && selected != null,
+            height: view_height,
+        ) {
+            fill list(view_size) {
+                LogConsoleViewport(
+                    view_height: view_size,
+                    rows: rows,
+                    adapter: adapter,
+                    virtual_rows: virtual_rows,
+                    wrap_rows: wrap_rows,
+                    selected: selected,
+                    info: levels.info,
+                    warning: levels.warning,
+                    error: levels.error,
+                    success: levels.success,
+                ) {
+                    on select(item) => {
+                        set snapshot = item
+                        emit write_intent(selected, item.entry.id)
+                        emit write_intent(details_open, true)
+                        emit self::select(item.entry.id)
+                        emit self::details_change(true)
+                    }
+                    fill => slot
+                }
+            }
+            fill details {
+                col(w: 1fr, h: 1fr, pad_top: 5dp, hit: .passthrough) {
+                    StudioScrollArea(label: t("fret-ui-studio-log-details"), h: 1fr) {
+                        slot details {
+                            if let key = selected {
+                                if selected_entry?.entry.id == key {
+                                    if let item = selected_entry {
+                                        LogConsoleDetails(
+                                            entry: item.entry,
+                                            metadata: item.metadata,
+                                        )
+                                    }
+                                } else if let live = find_key(rows, .id, key) {
+                                    LogConsoleDetails(entry: live, metadata: metadata)
+                                } else if let item = snapshot {
+                                    if key == item.entry.id {
+                                        LogConsoleDetails(
+                                            entry: item.entry,
+                                            metadata: item.metadata,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component LogConsoleToolbar(
+    inout search: String = "",
+    details_open: Bool = false,
+    new_count: Int = 0,
+) {
+    event details_change(open: Bool)
+    event clear()
+    event latest()
+    event search(query: String)
+    flow(
+        w: 1fr,
+        h: .fit,
+        dir: .row,
+        wrap: true,
+        gap: $StudioTokens.space.sm,
+        pad: $StudioTokens.space.sm,
+        align_y: .center,
+        bg: $StudioTokens.surface.section,
+    ) as export part studio_log_console_toolbar: Skin<Paint> {
+        text(
+            t("fret-ui-studio-output"),
+            font_weight: 600,
+            color: $StudioTokens.text.primary,
+            selectable: false,
+        )
+        text_input(
+            w: clamp(96dp, 1fr, 280dp),
+            skin: StudioInputSkin,
+            value <=>? search using .change,
+            a11y_label: t("fret-ui-studio-search-log"),
+            placeholder: t("fret-ui-studio-search-log-placeholder"),
+        ) {
+            on change(q) => emit self::search(q)
+        }
+        slot
+        if new_count > 0 {
+            StudioAction(label: f"+{new_count}") {
+                on activate => emit self::latest()
+            }
+        }
+        LogDetailsToggle(
+            open: details_open,
+            label: details_open ? t("fret-ui-studio-hide-details") : t(
+                "fret-ui-studio-show-details",
+            ),
+            height: max($StudioDensityTokens.density.input, 1.4rem),
+        ) {
+            on toggle(next) => emit self::details_change(next)
+        }
+        IconButton(label: t("fret-ui-studio-clear"), icon: $Icons.close) {
+            on activate => emit self::clear()
+        }
+    }
+}
+
+export component LogConsoleFilters(
+    info_label: String = t("fret-ui-studio-info"),
+    warnings_label: String = t("fret-ui-studio-warnings"),
+    errors_label: String = t("fret-ui-studio-errors"),
+    success_label: String = t("fret-ui-studio-success"),
+    show_prefix: String? = null,
+    severity_counts: LogSeverityCounts = {},
+    inout info: Bool = true,
+    inout warning: Bool = true,
+    inout error: Bool = true,
+    inout success: Bool = true,
+    collapse: Bool = false,
+) {
+    event filters_change()
+    flow(w: .fit, h: .fit, dir: .row, wrap: true, gap: $StudioTokens.space.xs, align_y: .center)
+        as export part studio_log_console_filters: Skin<Paint> {
+        LogFilter(
+            show_prefix: show_prefix,
+            label: info_label,
+            checked <=>? info,
+            counts: severity_counts.info,
+            collapse: collapse,
+        ) {
+            on change => emit self::filters_change()
+        }
+        LogFilter(
+            show_prefix: show_prefix,
+            label: warnings_label,
+            checked <=>? warning,
+            counts: severity_counts.warning,
+            collapse: collapse,
+        ) {
+            on change => emit self::filters_change()
+        }
+        LogFilter(
+            show_prefix: show_prefix,
+            label: errors_label,
+            checked <=>? error,
+            counts: severity_counts.error,
+            collapse: collapse,
+        ) {
+            on change => emit self::filters_change()
+        }
+        LogFilter(
+            show_prefix: show_prefix,
+            label: success_label,
+            checked <=>? success,
+            counts: severity_counts.success,
+            collapse: collapse,
+        ) {
+            on change => emit self::filters_change()
+        }
+    }
+}
+
+export component LogConsoleViewport(
+    rows: List<LogEntry> = [],
+    selected: RowKey? = null,
+    view_height: Size = 156dp,
+    info: Bool = true,
+    warning: Bool = true,
+    error: Bool = true,
+    success: Bool = true,
+    adapter: VirtualAdapter<LogEntry>? = null,
+    virtual_rows: VirtualAdapter<VirtualLogEntry>? = null,
+    wrap_rows: Bool = false,
+) wraps headless::Listbox {
+    event select(item: VirtualLogEntry)
+    let levels: LogLevels = { info: info, warning: warning, error: error, success: success }
+    col(w: 1fr, h: view_height, value: selected, a11y_label: t("fret-ui-studio-output"))
+        as export part studio_log_console_viewport: Skin<Paint> {
+        scroll_view(
+            w: 1fr,
+            h: view_height,
+            axis: .y,
+            overscroll: .contain,
+            bg: $StudioTokens.surface.input,
+            a11y_label: t("fret-ui-studio-output"),
+        ) as part content {
+            if let window = virtual_rows {
+                for item in @virtual(
+                    window,
+                    extent: max(stream_height($env.pointer_coarse), 1.4rem),
+                    capacity: 128,
+                    overscan: 4,
+                ) {
+                    // No nested components or structural branches in a recyclable row.
+                    row(
+                        w: 100%,
+                        h: wrap_rows ? clamp(
+                            max(stream_height($env.pointer_coarse), 1.4rem),
+                            .fit,
+                            .unbounded,
+                        ) : max(stream_height($env.pointer_coarse), 1.4rem),
+                        align_y: .center,
+                        gap: $StudioTokens.space.sm,
+                        pad_x: $StudioTokens.space.sm,
+                        hit: .opaque,
+                        focusable: false,
+                        a11y_label: item.entry.message,
+                        item_key: item.entry.id,
+                        bg: selected == item.entry.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
+                    ) as part option {
+                        when .hover { bg: $StudioTokens.surface.hover }
+                        when .focus_visible {
+                            outline: {
+                                width: $StudioTokens.focus.width,
+                                offset: -$StudioTokens.focus.width,
+                                color: $StudioTokens.focus.color,
+                            }
+                        }
+                        on click => emit self::select(item)
+                        row(w: .fit, skin: LogTimeSkin) {
+                            text(
+                                item.entry.time,
+                                selectable: true,
+                                color: $StudioTokens.text.secondary,
+                            )
+                        }
+                        text(
+                            item.entry.level_label ?? match item.entry.level {
+                                .Info => t("fret-ui-studio-info"),
+                                .Warning => t("fret-ui-studio-warn"),
+                                .Error => t("fret-ui-studio-error"),
+                                .Success => t("fret-ui-studio-success"),
+                            },
+                            color: level_ink(item.entry.level),
+                            selectable: false,
+                        )
+                        text(
+                            item.entry.message,
+                            w: 1fr,
+                            direction: .ltr,
+                            selectable: true,
+                            truncate: !wrap_rows,
+                            overflow_wrap: .anywhere,
+                            color: $StudioTokens.text.primary,
+                        ) as export part studio_log_console_message: Skin<Paint, Typography>
+                    }
+                }
+            } else if let window = adapter {
+                for entry in @virtual(
+                    window,
+                    extent: max(stream_height($env.pointer_coarse), 1.4rem),
+                    capacity: 128,
+                    overscan: 4,
+                ) {
+                    // No nested components or structural branches in a recyclable row.
+                    row(
+                        w: 100%,
+                        h: wrap_rows ? clamp(
+                            max(stream_height($env.pointer_coarse), 1.4rem),
+                            .fit,
+                            .unbounded,
+                        ) : max(stream_height($env.pointer_coarse), 1.4rem),
+                        align_y: .center,
+                        gap: $StudioTokens.space.sm,
+                        pad_x: $StudioTokens.space.sm,
+                        hit: .opaque,
+                        focusable: false,
+                        a11y_label: entry.message,
+                        item_key: entry.id,
+                        bg: selected == entry.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
+                    ) as part option {
+                        when .hover { bg: $StudioTokens.surface.hover }
+                        when .focus_visible {
+                            outline: {
+                                width: $StudioTokens.focus.width,
+                                offset: -$StudioTokens.focus.width,
+                                color: $StudioTokens.focus.color,
+                            }
+                        }
+                        on click => emit self::select({ entry: entry })
+                        row(w: .fit, skin: LogTimeSkin) {
+                            text(entry.time, selectable: true, color: $StudioTokens.text.secondary)
+                        }
+                        text(
+                            entry.level_label ?? match entry.level {
+                                .Info => t("fret-ui-studio-info"),
+                                .Warning => t("fret-ui-studio-warn"),
+                                .Error => t("fret-ui-studio-error"),
+                                .Success => t("fret-ui-studio-success"),
+                            },
+                            color: level_ink(entry.level),
+                            selectable: false,
+                        )
+                        text(
+                            entry.message,
+                            w: 1fr,
+                            direction: .ltr,
+                            selectable: true,
+                            truncate: !wrap_rows,
+                            overflow_wrap: .anywhere,
+                            color: $StudioTokens.text.primary,
+                        ) as export part studio_log_console_message: Skin<Paint, Typography>
+                    }
+                }
+            } else {
+                col(w: 1fr, h: .fit) {
+                    slot {
+                        for entry in rows key entry.id {
+                            if log_visible(entry.level, levels) {
+                                LogConsoleRow(
+                                    entry: entry,
+                                    selected: selected == entry.id,
+                                    wrap_rows: wrap_rows,
+                                ) {
+                                    on select => emit self::select({ entry: entry })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component LogConsoleRow(entry: LogEntry, selected: Bool = false, wrap_rows: Bool = false) {
+    event select()
+    LogSelection(
+        entry: entry,
+        selected: selected,
+        w: 100%,
+        h: wrap_rows ? clamp(max(stream_height($env.pointer_coarse), 1.4rem), .fit, .unbounded) : max(
+            stream_height($env.pointer_coarse),
+            1.4rem,
+        ),
+        align_y: wrap_rows ? .start : .center,
+        overflow: wrap_rows ? .visible : .clip,
+    ) {
+        on select => emit self::select()
+        fill {
+            LogRow(
+                entry: entry,
+                single_line: !wrap_rows,
+                selectable: true,
+                w: 1fr,
+                pad_start: $StudioTokens.space.sm,
+                repeat_label: entry.repeats > 1 ? f"×{entry.repeats}" : "",
+            ) as export part studio_log_console_row = message: Skin<Paint, Typography>
+        }
+    }
+}
+
+export component LogConsoleDetails(entry: LogEntry, metadata: LogMetadata = {}) {
+    col(w: 1fr, h: .fit, color: $StudioTokens.text.primary)
+        as export part studio_log_console_details: Skin<Paint, Typography> {
+        LogDetails(entry: entry, metadata: metadata)
+        slot
+    }
+}

@@ -1,0 +1,304 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
+
+skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
+    bg: $StudioTokens.surface.panel
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.default }
+    radius: $StudioTokens.radius.lg
+    corner_smoothing: $StudioTokens.radius.smoothing
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .hover && !.selected && !.disabled && !.drop_target { bg: $StudioTokens.surface.hover }
+    when .selected && !.drop_target {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+    }
+    when .pressed && !.disabled && !.drop_target {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .active && !.disabled && !.drop_target {
+        box_shadow: {
+            inset: true,
+            spread: $StudioTokens.border.hairline_width,
+            color: $StudioTokens.border.strong,
+        }
+    }
+    when lifting && !.pressed && !.drop_target {
+        bg: $StudioTokens.accent.subtle
+        border_color: $StudioTokens.accent.text
+        border_style: .dashed
+    }
+    when drop_rejected && !.pressed && !.drop_target {
+        bg: $StudioTokens.status.danger_tint
+        border_color: $StudioTokens.status.danger
+        border_style: .dashed
+    }
+    when .drop_target {
+        bg: $StudioTokens.status.success_tint
+        border_color: $StudioTokens.status.success
+        border_style: .solid
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
+skin AssetCaptionSkin(truncate_caption: Bool = false) {
+    when !truncate_caption { overflow_wrap: .anywhere }
+    when truncate_caption {
+        truncate: true
+        max_lines: 1
+    }
+}
+
+export(package) context studio_grid_option: Bool = false
+
+export component AssetTileRoot(
+    asset_key: RowKey = 0u64,
+    label: String = t("fret-ui-studio-untitled"),
+    kind_label: String = "",
+    glyph: AssetRef<Icon> = $Icons.mesh,
+    selected: Bool = false,
+    disabled: Bool = false,
+    draggable: Bool = false,
+    drag_kind: Int? = null,
+    drag_handle: RowKey? = null,
+    drag_preview: String? = null,
+    drop_rejected: Bool = false,
+    truncate_caption: Bool = false,
+    caption_suffix: String = "",
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    consume studio_grid_option as option_mode
+    event select(key: RowKey)
+    state lifting: Bool = false
+    let kind = kind_label == "" ? t("fret-ui-studio-asset") : kind_label
+    col(w: clamp(0dp, 112dp, 100%), h: .fit, ...root)
+        as export part studio_asset_tile_root: Skin<Paint> {
+        if option_mode {
+            col &tile(
+                align_y: .center,
+                w: 1fr,
+                h: clamp(74dp, .fit, .unbounded),
+                overflow: .clip,
+                skin: AssetTileSkin(lifting: lifting, drop_rejected: drop_rejected),
+                key: "tile",
+                item_key: asset_key,
+                a11y_label: f"{label}{caption_suffix}",
+                disabled: disabled,
+                draggable: draggable,
+                drag_kind: drag_kind,
+                drag_handle: drag_handle,
+                drag_preview: drag_preview != null ? &ghost : null,
+            ) as part option {
+                on drag_start => set lifting = true
+                on drag_end => set lifting = false
+                on drag_cancel => set lifting = false
+                stack(w: 1fr, h: 0dp, opacity: 0.0, hit: .none, a11y: .decorative) {
+                    text &ghost(
+                        drag_preview ?? "",
+                        key: "tile-preview",
+                        anchor: .top_start,
+                        display: drag_preview != null ? .auto : .none,
+                        color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                        bg: $StudioTokens.surface.panel,
+                        pad: $StudioTokens.space.sm,
+                        selectable: false,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                }
+                slot {
+                    AssetTilePreview(disabled: disabled, kind_label: kind, glyph: glyph)
+                    AssetTileCaption(
+                        label: label,
+                        caption_suffix: caption_suffix,
+                        truncate_caption: truncate_caption,
+                        disabled: disabled,
+                    )
+                }
+            }
+        } else {
+            TileButton(
+                asset_key: asset_key,
+                label: label,
+                kind_label: kind,
+                glyph: glyph,
+                selected: selected,
+                disabled: disabled,
+                draggable: draggable,
+                drag_kind: drag_kind,
+                drag_handle: drag_handle,
+                drag_preview: drag_preview,
+                drop_rejected: drop_rejected,
+                truncate_caption: truncate_caption,
+                caption_suffix: caption_suffix,
+            ) {
+                on select(key) => emit self::select(key)
+                fill => slot
+            }
+        }
+    }
+
+}
+
+component TileButton(
+    asset_key: RowKey = 0u64,
+    label: String = t("fret-ui-studio-untitled"),
+    kind_label: String = "",
+    glyph: AssetRef<Icon> = $Icons.mesh,
+    selected: Bool = false,
+    disabled: Bool = false,
+    draggable: Bool = false,
+    drag_kind: Int? = null,
+    drag_handle: RowKey? = null,
+    drag_preview: String? = null,
+    drop_rejected: Bool = false,
+    truncate_caption: Bool = false,
+    caption_suffix: String = "",
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Button {
+    event select(key: RowKey)
+    state lifting: Bool = false
+    let kind = kind_label == "" ? t("fret-ui-studio-asset") : kind_label
+
+    col &tile(
+        align_y: .center,
+        w: 1fr,
+        h: clamp(74dp, .fit, .unbounded),
+        overflow: .clip,
+        skin: AssetTileSkin(lifting: lifting, drop_rejected: drop_rejected),
+        ...root,
+        key: "tile",
+        item_key: asset_key,
+        selected: selected,
+        a11y_label: f"{label}{caption_suffix}",
+        disabled: disabled,
+        draggable: draggable,
+        drag_kind: drag_kind,
+        drag_handle: drag_handle,
+        drag_preview: drag_preview != null ? &ghost : null,
+    ) as export part studio_asset_tile_root: Skin<Paint> {
+        on press => emit self::select(asset_key)
+        on drag_start => set lifting = true
+        on drag_end => set lifting = false
+        on drag_cancel => set lifting = false
+        stack(w: 1fr, h: 0dp, opacity: 0.0, hit: .none, a11y: .decorative) {
+            text &ghost(
+                drag_preview ?? "",
+                key: "tile-preview",
+                anchor: .top_start,
+                display: drag_preview != null ? .auto : .none,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                bg: $StudioTokens.surface.panel,
+                pad: $StudioTokens.space.sm,
+                selectable: false,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+        slot {
+            AssetTilePreview(disabled: disabled, kind_label: kind, glyph: glyph)
+            AssetTileCaption(
+                label: label,
+                caption_suffix: caption_suffix,
+                truncate_caption: truncate_caption,
+                disabled: disabled,
+            )
+        }
+    }
+}
+
+export component AssetTilePreview(
+    disabled: Bool = false,
+    kind_label: String = "",
+    glyph: AssetRef<Icon> = $Icons.mesh,
+    ...root: Props<Layout, Paint>,
+) {
+    row(
+        w: 1fr,
+        h: clamp(48dp, .fit, 72dp),
+        align_x: .center,
+        align_y: .center,
+        gap: $StudioTokens.space.sm,
+        pad_x: $StudioTokens.space.xs,
+        bg: $StudioTokens.surface.input,
+        ...root,
+        hit: .none,
+    ) as export part studio_asset_tile_preview: Skin<Paint> {
+        slot {
+            Icon(
+                glyph: glyph,
+                size: 18dp,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                a11y: .decorative,
+                hit: .none,
+            )
+            text(
+                kind_label,
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                selectable: false,
+            )
+        }
+    }
+}
+
+export component AssetTileCaption(
+    label: String,
+    caption_suffix: String = "",
+    truncate_caption: Bool = true,
+    disabled: Bool = false,
+) {
+    row(
+        w: 1fr,
+        h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+        // Treat the filename and its protected suffix as one text block.
+        role: .group,
+        direction: .ltr,
+        pad_x: $StudioTokens.space.sm,
+        pad_y: 2dp,
+        align_y: .center,
+    ) {
+        text(
+            label,
+            w: caption_suffix == "" ? 1fr : flex_fit(0),
+            skin: AssetCaptionSkin(truncate_caption: truncate_caption || caption_suffix != ""),
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        ) as export part studio_asset_tile_caption: Skin<Paint, Typography>
+        text(
+            caption_suffix,
+            display: caption_suffix == "" ? .none : .auto,
+            w: .fit,
+            max_lines: 1,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+            a11y: .decorative,
+        )
+    }
+}
+
+export component AssetTileBadges() {
+    row(
+        w: 1fr,
+        h: .fit,
+        pad_x: $StudioTokens.space.sm,
+        pad_y: 2dp,
+        gap: $StudioTokens.space.sm,
+        align_y: .center,
+        hit: .none,
+    ) as export part studio_asset_tile_badges: Skin<Paint, Typography> {
+        slot
+    }
+}

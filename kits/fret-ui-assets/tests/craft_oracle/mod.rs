@@ -58,6 +58,7 @@ mod app_shell;
 mod button_geometry;
 mod collection_feedback;
 mod compound_studio_s1;
+mod compound_studio_s2;
 mod game_menu;
 mod scroll_feedback;
 

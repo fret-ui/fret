@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 61] = [
+const STUDIO_MODULES: [&str; 70] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -21,14 +21,23 @@ const STUDIO_MODULES: [&str; 61] = [
     "src/components/canvas_editors.fret",
     "src/components/color_picker_popover.fret",
     "src/components/command_palette.fret",
+    "src/components/compound/asset_grid.fret",
+    "src/components/compound/asset_picker_popover.fret",
+    "src/components/compound/asset_tile.fret",
+    "src/components/compound/color_picker_popover.fret",
+    "src/components/compound/command_palette.fret",
     "src/components/compound/context_menu.fret",
     "src/components/compound/dock_tab_bar.fret",
     "src/components/compound/inspector_section.fret",
+    "src/components/compound/log_console.fret",
     "src/components/compound/menu_bar.fret",
     "src/components/compound/property_row.fret",
     "src/components/compound/s1.fret",
+    "src/components/compound/s2.fret",
+    "src/components/compound/status_bar.fret",
     "src/components/compound/tool_strip.fret",
     "src/components/compound/tree_outliner.fret",
+    "src/components/compound/workbench_titlebar.fret",
     "src/components/context_menu.fret",
     "src/components/data_table.fret",
     "src/components/devtools.fret",
@@ -93,6 +102,52 @@ const APP_SOURCE: &str = r##"@fret(1)
 import { Icons } from "@fret_ui/icons"
 import { GalleryTint } from "@fret_ui/studio/gallery"
 import {
+    AssetGridRoot,
+    AssetGridScroller,
+    AssetGridItems,
+    AssetGridEmpty,
+    AssetPickerPopoverRoot,
+    AssetPickerPopoverTrigger,
+    AssetPickerPopoverContent,
+    AssetPickerPopoverSearch,
+    AssetPickerPopoverResults,
+    AssetPickerPopoverOption,
+    AssetTileRoot,
+    AssetTilePreview,
+    AssetTileCaption,
+    AssetTileBadges,
+    ColorPickerPopoverRoot,
+    ColorPickerPopoverTrigger,
+    ColorPickerPopoverContent,
+    ColorPickerPopoverControls,
+    ColorPickerPopoverPlane,
+    ColorPickerPopoverContrast,
+    ColorPickerPopoverChannels,
+    ColorPickerPopoverSwatches,
+    CommandPaletteRoot,
+    CommandPaletteTrigger,
+    CommandPaletteContent,
+    CommandPaletteInput,
+    CommandPaletteResults,
+    CommandPaletteGroup,
+    CommandPaletteOption,
+    CommandPaletteShortcut,
+    LogConsoleRoot,
+    LogConsoleToolbar,
+    LogConsoleFilters,
+    LogConsoleViewport,
+    LogConsoleRow,
+    LogConsoleDetails,
+    StatusBarRoot,
+    StatusBarLabel,
+    StatusBarMetric,
+    StatusBarChord,
+    StatusBarTrailing,
+    WorkbenchTitlebarRoot,
+    WorkbenchTitlebarDragRegion,
+    WorkbenchTitlebarDocument,
+    WorkbenchTitlebarTools,
+    WorkbenchTitlebarActions,
     AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
@@ -165,6 +220,52 @@ export component RegistryStudio() {
             TreeOutlinerEntry(item: { id: 1u64, label: "Root" })
             TreeOutlinerColumns()
             TreeOutlinerAccessories()
+            AssetGridRoot()
+            AssetGridScroller()
+            AssetGridItems()
+            AssetGridEmpty()
+            AssetPickerPopoverRoot()
+            AssetPickerPopoverTrigger()
+            AssetPickerPopoverContent()
+            AssetPickerPopoverSearch()
+            AssetPickerPopoverResults()
+            AssetPickerPopoverOption(row_key:1u64,label:"Clay")
+            AssetTileRoot()
+            AssetTilePreview()
+            AssetTileCaption(label:"Clay")
+            AssetTileBadges()
+            ColorPickerPopoverRoot()
+            ColorPickerPopoverTrigger()
+            ColorPickerPopoverContent()
+            ColorPickerPopoverControls()
+            ColorPickerPopoverPlane()
+            ColorPickerPopoverContrast()
+            ColorPickerPopoverChannels()
+            ColorPickerPopoverSwatches()
+            CommandPaletteRoot(open <=> picker_open)
+            CommandPaletteTrigger()
+            CommandPaletteContent()
+            CommandPaletteInput()
+            CommandPaletteResults()
+            CommandPaletteGroup(heading:"Project")
+            CommandPaletteOption(command:{id:1u64,label:"Open"})
+            CommandPaletteShortcut(chord:"Ctrl+K Ctrl+O")
+            LogConsoleRoot()
+            LogConsoleToolbar()
+            LogConsoleFilters()
+            LogConsoleViewport()
+            LogConsoleRow(entry:{id:1u64,message:"Build"})
+            LogConsoleDetails(entry:{id:1u64,message:"Build"})
+            StatusBarRoot()
+            StatusBarLabel(label:"Ready")
+            StatusBarMetric(metric:"60 FPS")
+            StatusBarChord()
+            StatusBarTrailing()
+            WorkbenchTitlebarRoot()
+            WorkbenchTitlebarDragRegion()
+            WorkbenchTitlebarDocument(title:"Kiln")
+            WorkbenchTitlebarTools()
+            WorkbenchTitlebarActions()
             StudioScrollArea(h: 80dp) { fill { frame(h: 160dp) } }
             MenuBar(menus: [{ id: 1u64, label: "File", items: [{ id: 2u64, label: "Open scene" }] }])
             Breadcrumb(items: [{ id: 1u64, label: "Scenes" }, { id: 2u64, label: "Observatory" }])

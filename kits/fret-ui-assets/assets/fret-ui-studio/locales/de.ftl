@@ -329,3 +329,7 @@ fret-ui-studio-gallery-observatory = Observatorium
 
 fret-ui-studio-previous-sample = Vorherige Messung
 fret-ui-studio-next-sample = Nächste Messung
+fret-ui-studio-color-hdr = HDR · Basis, EV bleibt
+fret-ui-studio-color-outside = Außer P3
+fret-ui-studio-color-p3 = P3-Basis
+fret-ui-studio-color-srgb = sRGB-Basis

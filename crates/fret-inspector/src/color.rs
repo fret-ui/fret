@@ -9,8 +9,63 @@ pub use skin::{
 };
 pub(crate) use skin::{studio_picker_view, studio_view_if_open};
 
-use fret_render::Color;
+use fret_render::{
+    Color,
+    color::{
+        ContrastReport, Gamut, Oklch, convert_linear_rgb, gamut_cusp, map_to_gamut, max_chroma,
+        measure_contrast, suggest_contrast_lightness,
+    },
+};
 use space::{decode_srgb, encode_srgb, from_hsv, from_okhsl, to_hsv, to_okhsl};
+
+/// Normalized plane x spans the full chroma of both sRGB and Display P3.
+pub const PLANE_CHROMA: f64 = 0.4;
+
+/// Gamut geometry uses the exposure-normalized base. Contrast composites the
+/// actual, unclipped foreground against the reference.
+#[derive(Clone, Copy, Debug)]
+pub struct WideColorView {
+    base: Oklch,
+    base_rgb: [f64; 3],
+    linear: Color,
+    background: Option<Color>,
+}
+
+impl WideColorView {
+    pub fn oklch(self) -> Oklch {
+        self.base
+    }
+    pub fn in_gamut(self, gamut: Gamut) -> bool {
+        let rgb = convert_linear_rgb(Gamut::Srgb, gamut, self.base_rgb);
+        fret_render::color::in_gamut(rgb)
+    }
+    pub fn contrast(self) -> Option<ContrastReport> {
+        measure_contrast(self.linear, self.background?, None)
+    }
+    pub fn suggest_lightness(self, gamut: Gamut, wcag: f64, apca: Option<f64>) -> Option<Oklch> {
+        suggest_contrast_lightness(self.linear, self.background?, None, gamut, wcag, apca)
+    }
+    pub fn display_swatch(self) -> Color {
+        let [r, g, b] = rgb(self.linear).map(|v| v.clamp(0., 1.) as f32);
+        Color::from_linear(r, g, b, self.linear.a)
+    }
+    fn position(l: f64, c: f64, rtl: bool) -> [f64; 2] {
+        let x = (c / PLANE_CHROMA).clamp(0., 1.);
+        [if rtl { 1. - x } else { x }, 1. - l.clamp(0., 1.)]
+    }
+    pub fn marker(self, rtl: bool) -> [f64; 2] {
+        Self::position(self.base.l, self.base.c, rtl)
+    }
+    pub fn cusp(self, gamut: Gamut, rtl: bool) -> [f64; 2] {
+        let (sin, cos) = self.base.hue_radians().sin_cos();
+        let cusp = gamut_cusp(gamut, cos, sin);
+        Self::position(cusp.l, cusp.c, rtl)
+    }
+    pub fn boundary(self, gamut: Gamut, lightness: f64, rtl: bool) -> [f64; 2] {
+        let (sin, cos) = self.base.hue_radians().sin_cos();
+        Self::position(lightness, max_chroma(gamut, lightness, cos, sin), rtl)
+    }
+}
 
 /// Suggested limits for graphical exposure controls. Numeric entry can exceed them.
 pub const EV_SOFT_RANGE: [f64; 2] = [-8.0, 8.0];
@@ -77,7 +132,7 @@ impl Exposure {
 #[non_exhaustive]
 pub enum ColorValueError {
     /// The input color has invalid linear channels or alpha.
-    #[error("color requires finite nonnegative RGB and alpha between 0 and 1")]
+    #[error("color requires finite RGB (nonnegative in legacy mode) and alpha between 0 and 1")]
     InvalidColor,
     /// A numeric edit is nonfinite or cannot be parsed.
     #[error("expected a finite numeric color value")]
@@ -95,6 +150,7 @@ struct WorkingColor {
     linear: Color,
     exposure: Exposure,
     hints: [[f64; 2]; 2],
+    wide_hue: f64,
 }
 
 impl WorkingColor {
@@ -107,11 +163,12 @@ impl WorkingColor {
             linear,
             exposure: Exposure { base_rgb, ev },
             hints,
+            wide_hue: Oklch::from_linear_rgb(Gamut::Srgb, base_rgb).h,
         }
     }
 
     fn coordinates(self, plane: ColorPlane) -> [f64; 3] {
-        let base = self.exposure.base_rgb;
+        let base = self.exposure.base_rgb.map(|v| v.clamp(0., 1.));
         match plane {
             ColorPlane::Sv => to_hsv(base, self.hints[0]),
             ColorPlane::Okhsl => to_okhsl(base, self.hints[1]),
@@ -120,11 +177,7 @@ impl WorkingColor {
 
     fn apply_exposure(&mut self, exposure: Exposure) -> Result<(), ColorValueError> {
         let intensity = exposure.intensity();
-        let [r, g, b] = exposure.linear_rgb();
-        if !(intensity > 0.0 && intensity.is_finite()) || ![r, g, b].into_iter().all(f32::is_finite)
-        {
-            return Err(ColorValueError::InvalidExposure);
-        }
+        let [r, g, b] = checked_scale(exposure.base_rgb, intensity)?;
         self.exposure = exposure;
         self.linear = Color::from_linear(r, g, b, self.linear.a);
         Ok(())
@@ -136,6 +189,10 @@ impl WorkingColor {
 pub struct ColorPicker {
     working: WorkingColor,
     plane: ColorPlane,
+    oklch: bool,
+    extended: bool,
+    other_outside: [bool; 2],
+    background: Option<Color>,
     readout: ColorReadout,
     saved: Vec<Color>,
     recent: Vec<Color>,
@@ -143,10 +200,25 @@ pub struct ColorPicker {
 
 impl ColorPicker {
     pub fn new(linear: Color) -> Result<Self, ColorValueError> {
-        validate_color(linear)?;
+        Self::import(linear, false)
+    }
+
+    /// Accept extended linear sRGB coordinates, including negative primaries
+    /// produced by a Display P3 conversion. Legacy construction stays strict.
+    pub fn new_oklch(linear: Color) -> Result<Self, ColorValueError> {
+        Self::import(linear, true)
+    }
+
+    fn import(linear: Color, extended: bool) -> Result<Self, ColorValueError> {
+        validate_color(linear, extended)?;
+        let working = WorkingColor::import(linear, 0.0, [[0.0; 2]; 2]);
         Ok(Self {
-            working: WorkingColor::import(linear, 0.0, [[0.0; 2]; 2]),
+            working,
             plane: ColorPlane::default(),
+            oklch: extended,
+            other_outside: [false; 2],
+            extended,
+            background: None,
             readout: ColorReadout::default(),
             saved: Vec::new(),
             recent: Vec::new(),
@@ -156,7 +228,7 @@ impl ColorPicker {
     /// Imports another committed value and derives its initial exposure. The UI preferences
     /// and palettes survive binding to a different value.
     pub fn replace_color(&mut self, linear: Color) -> Result<(), ColorValueError> {
-        validate_color(linear)?;
+        validate_color(linear, self.extended)?;
         self.working = WorkingColor::import(linear, 0.0, [[0.0; 2]; 2]);
         Ok(())
     }
@@ -174,7 +246,47 @@ impl ColorPicker {
     }
 
     pub fn set_plane(&mut self, plane: ColorPlane) {
+        self.oklch = false;
         self.plane = plane;
+    }
+
+    /// Opt into the extended plane without changing the legacy plane discriminant.
+    pub fn set_oklch(&mut self, enabled: bool) {
+        self.extended |= enabled;
+        self.oklch = enabled;
+    }
+    fn chroma_max(&self) -> f64 {
+        if self.oklch { PLANE_CHROMA } else { 1. }
+    }
+    pub fn is_oklch(&self) -> bool {
+        self.oklch
+    }
+    pub fn set_reference_background(&mut self, background: Option<Color>) {
+        self.background = background;
+    }
+    pub fn wide_view(&self) -> WideColorView {
+        let base_rgb = self.exposure().base_rgb();
+        let mut base = Oklch::from_linear_rgb(Gamut::Srgb, base_rgb);
+        base.h = self.working.wide_hue;
+        WideColorView {
+            base,
+            base_rgb,
+            linear: self.linear(),
+            background: self.background,
+        }
+    }
+    /// Explicitly map the base. Keep extended sRGB coordinates for P3 primaries.
+    pub fn map_gamut(&mut self, gamut: Gamut) -> Result<(), ColorValueError> {
+        let view = self.wide_view();
+        if view.in_gamut(gamut) {
+            return Ok(());
+        }
+        let mapped = map_to_gamut(view.base, gamut);
+        let target = mapped.to_linear_rgb(gamut).map(|v| v.clamp(0., 1.));
+        self.working.apply_exposure(Exposure {
+            base_rgb: convert_linear_rgb(gamut, Gamut::Srgb, target),
+            ..self.exposure()
+        })
     }
 
     pub fn readout(&self) -> ColorReadout {
@@ -187,6 +299,14 @@ impl ColorPicker {
 
     /// Hue in degrees and the active plane's saturation and value or lightness in `0..=1`.
     pub fn coordinates(&self) -> [f64; 3] {
+        if self.oklch {
+            let base = self.wide_view().base;
+            return [
+                base.h,
+                (base.c / PLANE_CHROMA).clamp(0., 1.),
+                base.l.clamp(0., 1.),
+            ];
+        }
         self.working.coordinates(self.plane)
     }
 
@@ -204,6 +324,17 @@ impl ColorPicker {
         if coordinates == self.coordinates() {
             return Ok(());
         }
+        if self.oklch {
+            let [h, s, l] = coordinates;
+            let base_rgb = Oklch::new(l, s * PLANE_CHROMA, h).to_linear_rgb(Gamut::Srgb);
+            self.working.apply_exposure(Exposure {
+                base_rgb,
+                ..self.exposure()
+            })?;
+            self.working.wide_hue = h;
+            self.working.hints[1] = [h, s];
+            return Ok(());
+        }
         let (hint, base_rgb) = match self.plane {
             ColorPlane::Sv => (0, from_hsv(coordinates)),
             ColorPlane::Okhsl => (1, from_okhsl(coordinates)),
@@ -212,6 +343,7 @@ impl ColorPicker {
             base_rgb,
             ..self.exposure()
         })?;
+        self.working.wide_hue = Oklch::from_linear_rgb(Gamut::Srgb, base_rgb).h;
         self.working.hints[hint] = [coordinates[0], coordinates[1]];
         Ok(())
     }
@@ -230,7 +362,14 @@ impl ColorPicker {
     pub fn number(&self, field: ColorNumber) -> f64 {
         match field {
             ColorNumber::Hue => self.coordinates()[0],
-            ColorNumber::Saturation => self.coordinates()[1],
+            ColorNumber::Saturation => {
+                let value = self.coordinates()[1];
+                if self.oklch {
+                    value * PLANE_CHROMA
+                } else {
+                    value
+                }
+            }
             ColorNumber::Tone => self.coordinates()[2],
             ColorNumber::Red => self.rgb_readout()[0],
             ColorNumber::Green => self.rgb_readout()[1],
@@ -249,7 +388,15 @@ impl ColorPicker {
                 let [h, s, tone] = self.coordinates();
                 let coordinates = match field {
                     ColorNumber::Hue => [value, s, tone],
-                    ColorNumber::Saturation => [h, value, tone],
+                    ColorNumber::Saturation => [
+                        h,
+                        if self.oklch {
+                            value / PLANE_CHROMA
+                        } else {
+                            value
+                        },
+                        tone,
+                    ],
                     _ => [h, s, value],
                 };
                 self.set_coordinates(coordinates)
@@ -269,13 +416,13 @@ impl ColorPicker {
                     ColorNumber::Green => &mut color.g,
                     _ => &mut color.b,
                 };
-                let value = value.max(0.0);
+                let value = if self.extended { value } else { value.max(0.0) };
                 *channel = if self.readout == ColorReadout::Srgb {
                     decode_srgb(value)
                 } else {
                     value
                 } as f32;
-                validate_color(color)?;
+                validate_color(color, self.extended)?;
                 if color != self.linear() {
                     self.working =
                         WorkingColor::import(color, self.exposure().ev(), self.working.hints);
@@ -290,7 +437,9 @@ impl ColorPicker {
     }
 
     pub fn hex_is_sdr_preview(&self) -> bool {
-        rgb(self.linear()).into_iter().any(|channel| channel > 1.0)
+        rgb(self.linear())
+            .into_iter()
+            .any(|channel| !(0.0..=1.0).contains(&channel))
     }
 
     /// A changed hex submission replaces RGB with an SDR value. Six- and three-digit forms
@@ -321,7 +470,7 @@ impl ColorPicker {
     ) -> Result<(), ColorValueError> {
         let mut saved = Vec::new();
         for color in colors {
-            validate_color(color)?;
+            validate_color(color, self.extended)?;
             if !saved.contains(&color) {
                 saved.push(color);
             }
@@ -362,14 +511,28 @@ enum HexChannels {
     Rgba,
 }
 
+pub(crate) fn checked_scale(rgb: [f64; 3], gain: f64) -> Result<[f32; 3], ColorValueError> {
+    let scaled = rgb.map(|v| (v * gain) as f32);
+    if gain > 0.
+        && gain.is_finite()
+        && scaled
+            .iter()
+            .zip(rgb)
+            .all(|(&v, base)| v.is_finite() && (base == 0. || v != 0.))
+    {
+        Ok(scaled)
+    } else {
+        Err(ColorValueError::InvalidExposure)
+    }
+}
 fn rgb(color: Color) -> [f64; 3] {
     [color.r, color.g, color.b].map(f64::from)
 }
 
-fn validate_color(color: Color) -> Result<(), ColorValueError> {
+fn validate_color(color: Color, extended: bool) -> Result<(), ColorValueError> {
     if rgb(color)
         .into_iter()
-        .all(|channel| channel.is_finite() && channel >= 0.0)
+        .all(|channel| channel.is_finite() && (extended || channel >= 0.0))
         && (0.0..=1.0).contains(&color.a)
     {
         Ok(())

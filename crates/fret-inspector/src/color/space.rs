@@ -3,18 +3,22 @@
 use std::f64::consts::TAU;
 
 pub(super) fn encode_srgb(linear: f64) -> f64 {
-    if linear <= 0.003_130_8 {
-        linear * 12.92
+    let sign = linear.signum();
+    let magnitude = linear.abs();
+    if magnitude <= 0.003_130_8 {
+        sign * magnitude * 12.92
     } else {
-        1.055 * linear.powf(1.0 / 2.4) - 0.055
+        sign * (1.055 * magnitude.powf(1.0 / 2.4) - 0.055)
     }
 }
 
 pub(super) fn decode_srgb(encoded: f64) -> f64 {
-    if encoded <= 0.04045 {
-        encoded / 12.92
+    let sign = encoded.signum();
+    let magnitude = encoded.abs();
+    if magnitude <= 0.04045 {
+        sign * magnitude / 12.92
     } else {
-        ((encoded + 0.055) / 1.055).powf(2.4)
+        sign * ((magnitude + 0.055) / 1.055).powf(2.4)
     }
 }
 

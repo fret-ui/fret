@@ -1,0 +1,902 @@
+@fret(1)
+import { StudioTokens, PerceptualHue } from "../../themes/dark.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
+
+import {
+    StudioPopupSkin,
+    studio_popup_enter,
+    studio_popup_exit,
+} from "../asset_picker_popover.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioIconButtonSkin, StudioButtonSkin } from "../icon_button.fret"
+
+import { ScrubField, StudioInputSkin } from "../scrub_number.fret"
+
+import {
+    AlphaRamp,
+    ColorChannel,
+    ColorChip,
+    ColorPickerView,
+    ColorPickerSwatches,
+    ColorPickerPalette,
+    PickerButton,
+} from "../color_picker_popover.fret"
+
+export struct ColorPlaneSlice {
+    id: RowKey
+    a: Color
+    b: Color
+    c: Color
+    d: Color
+    e: Color
+    srgb: Length
+    p3: Length
+}
+
+export struct WideColorView {
+    linear: Color? = null
+    linear_rgba: (Number, Number, Number, Number) = (0.0, 0.0, 0.0, 1.0)
+    ev: Number = 0.0
+    extended: Bool = false
+    hdr: Bool = false
+    other_srgb: Bool = false
+    other_p3: Bool = false
+    active: Bool = false
+    rtl: Bool = false
+    x: Length = 0%
+    y: Length = 0%
+    srgb_x: Length = 0%
+    srgb_y: Length = 0%
+    p3_x: Length = 0%
+    p3_y: Length = 0%
+    l: Number = 0.0
+    c: Number = 0.0
+    h: Number = 0.0
+    srgb: Bool = true
+    p3: Bool = true
+    swatch: Color = #0000
+    wcag: Number? = null
+    apca: Number? = null
+    rows: List<ColorPlaneSlice> = []
+}
+
+action picker_mode() = "studio.picker.mode"
+
+action picker_map() = "studio.picker.map"
+
+fn hue_ramp() -> Gradient {
+    linear_gradient(
+        0deg,
+        [
+            ($StudioTokens.picker.hue_red, 0.0),
+            ($StudioTokens.picker.hue_yellow, 0.166667),
+            ($StudioTokens.picker.hue_green, 0.333333),
+            ($StudioTokens.picker.hue_cyan, 0.5),
+            ($StudioTokens.picker.hue_blue, 0.666667),
+            ($StudioTokens.picker.hue_magenta, 0.833333),
+            ($StudioTokens.picker.hue_red, 1.0),
+        ],
+    )
+}
+
+skin ColorMarkerSkin {
+    border: { width: 2px, color: $StudioTokens.picker.marker_light }
+    outline: { width: $StudioTokens.border.divider_width, color: $StudioTokens.picker.marker_dark }
+    radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill)
+}
+
+component ColorChannelField(
+    label: String,
+    accessible_name: String,
+    channel: ColorChannel,
+    value: Number,
+    maximum: Number? = 1.0,
+    minimum: Number? = 0.0,
+    soft_min: Number? = minimum,
+    soft_max: Number? = maximum,
+    step: Number = 0.01,
+    disabled: Bool,
+    read_only: Bool,
+) {
+    event change(channel: ColorChannel, value: Number)
+
+    ScrubField(
+        value: value,
+        allow_empty: false,
+        settings: {
+            dense: true,
+            label: label,
+            accessible_name: accessible_name,
+            min: minimum,
+            max: maximum,
+            soft_min: soft_min,
+            soft_max: soft_max,
+            step: step,
+            drag_speed: step,
+            precision: step == 1.0 ? 0 : 2,
+            disabled: disabled,
+            read_only: read_only,
+        },
+        w: clamp(5.1rem, 1fr, .unbounded),
+    ) {
+        on change(value) => {
+            if let number = value {
+                emit self::change(channel, number)
+            }
+        }
+    }
+}
+
+export component ColorPickerPopoverRoot(
+    hue_label: String = t("fret-ui-studio-hue"),
+    opacity_label: String = t("fret-ui-studio-opacity"),
+    plane_label: String = t("fret-ui-studio-saturation-value"),
+    exposure_label: String = t("fret-ui-studio-exposure"),
+    hex_label: String = t("fret-ui-studio-hex-color"),
+    inout wide_view: WideColorView = {},
+    inout open: Bool = false,
+    inout hex: String,
+    request_open: Bool = false,
+    label: String = t("fret-ui-studio-color"),
+    reason: String = "",
+    inout picker_view: ColorPickerView = {},
+    confirmed_view: ColorPickerView? = null,
+    confirmed_wide: WideColorView? = null,
+    inout swatches: ColorPickerSwatches = {},
+    sample_scope: String? = null,
+    read_only: Bool = false,
+    disabled: Bool = false,
+    mixed: Bool = false,
+    hdr: Bool = false,
+    has_alpha: Bool = true,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Popover {
+    event open()
+    event dismiss()
+    event preview(color: Color)
+    event commit(color: Color)
+    event cancel()
+    event channel_change(channel: ColorChannel, value: Number)
+    event hex_change(hex: String)
+    event save_swatch()
+    event eyedropper()
+    event cancel_eyedropper()
+    event saved_swatch(color: Color)
+    event recent_swatch(color: Color)
+
+    state previewing: Bool = false
+    let locked = disabled || read_only
+    let use_controller_view = open && picker_view.open && (
+        previewing || confirmed_view == null || (
+            picker_view.linear == confirmed_view?.linear && picker_view.linear_rgba == confirmed_view?.linear_rgba && picker_view.ev == confirmed_view?.ev
+        )
+    )
+    let view = use_controller_view ? picker_view : confirmed_view ?? picker_view
+    let candidate = use_controller_view ? wide_view : confirmed_wide ?? wide_view
+    let projection: WideColorView = candidate.linear != null && candidate.linear == view.linear && candidate.linear_rgba == view.linear_rgba && candidate.ev == view.ev ? candidate : {}
+    col(
+        w: 1fr,
+        ...root,
+        key: "color-picker",
+        open <=>? open,
+        delegate_open: request_open,
+        delegate_close: true,
+        trigger_wrapper: attached,
+    ) as export part studio_color_picker_popover_root: Skin<Paint> {
+        if attached {
+            row(w: 1fr, hit: .passthrough) as part trigger {
+                slot trigger
+            }
+        } else {
+            row(
+                w: 1fr,
+                align_y: .center,
+                skin: StudioButtonSkin,
+                a11y_label: label,
+                a11y_description: reason,
+                disabled: locked && !open,
+            ) as part trigger {
+                on click => {
+                    if !open && !locked {
+                        emit self::open()
+                    }
+                }
+                slot trigger {
+                    ColorPickerPopoverTrigger(
+                        label: label,
+                        swatch: projection.active ? projection.swatch : view.linear ?? view.plane_color,
+                    )
+                }
+            }
+        }
+        scroll_view(
+            w: clamp(0dp, 352dp, 100vw),
+            h: clamp(0px, .fit, 624dp),
+            axis: .y,
+            overscroll: .contain,
+            skin: StudioPopupSkin,
+            key: "color-picker-panel",
+            a11y_label: label,
+        )
+            as part content
+            @animation(
+                frames: studio_popup_enter,
+                duration: $StudioTokens.motion.popup_enter,
+                track: "studio.color_picker.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: $StudioTokens.motion.popup_exit,
+                track: "studio.color_picker.exit",
+                curve: .ease_out,
+                phase: .exit,
+            ) {
+            on dismiss => {
+                set previewing = false
+                emit self::dismiss()
+            }
+            ColorPickerPopoverContent() {
+                ColorPickerPopoverControls(
+                    wide_view <=>? wide_view,
+                    picker_view <=>? picker_view,
+                    swatches <=>? swatches,
+                    read_only: locked,
+                ) {
+                    on preview(color) => {
+                        set previewing = true
+                        emit self::preview(color)
+                    }
+                    on commit(color) => {
+                        set previewing = false
+                        emit self::commit(color)
+                    }
+                    on cancel => {
+                        set previewing = false
+                        emit self::cancel()
+                    }
+                    fill {
+                        row(w: 1fr, align_y: .center, gap: 4dp) {
+                            col(w: 1fr, h: .fit) {
+                                slot tools(view: view)
+                            }
+                            button &close_picker(
+                                skin: StudioIconButtonSkin,
+                                align_x: .center,
+                                align_y: .center,
+                                a11y_label: t("fret-ui-studio-close-picker"),
+                            ) as part close {
+                                on click => {
+                                    set previewing = false
+                                    emit write_intent(open, false)
+                                    emit self::dismiss()
+                                }
+                                Icon(
+                                    glyph: $Icons.close,
+                                    size: 16dp,
+                                    color: $StudioTokens.text.secondary,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                ) @visual_from(&close_picker, .disabled) {
+                                    when .disabled { color: $StudioTokens.text.disabled }
+                                }
+                            }
+                        }
+                        ColorPickerPopoverPlane(
+                            view: view,
+                            wide: projection,
+                            locked: locked,
+                            plane_label: plane_label,
+                        )
+                        ColorPickerPopoverContrast(wide: projection)
+                        ColorPickerPopoverChannels(
+                            view: view,
+                            wide: projection,
+                            hdr: hdr,
+                            has_alpha: has_alpha,
+                            disabled: disabled,
+                            read_only: read_only,
+                            hex <=>? hex,
+                            opacity_label: opacity_label,
+                            hue_label: hue_label,
+                            exposure_label: exposure_label,
+                            hex_label: hex_label,
+                            mixed: mixed,
+                        ) {
+                            on channel_change(channel, value) => emit self::channel_change(
+                                channel,
+                                value,
+                            )
+                            on hex_change(value) => emit self::hex_change(value)
+                        }
+                        ColorPickerPopoverSwatches(
+                            picker_view: view,
+                            swatches: swatches,
+                            sample_scope: sample_scope,
+                            disabled: locked,
+                        ) {
+                            on save_swatch => emit self::save_swatch()
+                            on eyedropper => emit self::eyedropper()
+                            on cancel_eyedropper => emit self::cancel_eyedropper()
+                            on saved_swatch(color) => emit self::saved_swatch(color)
+                            on recent_swatch(color) => emit self::recent_swatch(color)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ColorPickerPopoverTrigger(
+    label: String = t("fret-ui-studio-color"),
+    swatch: Color = #0000,
+) {
+    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.sm, hit: .none)
+        as export part studio_color_picker_popover_trigger: Skin<Paint> {
+        ColorChip(color: swatch)
+        slot {
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                color: $StudioTokens.text.primary,
+                selectable: false,
+            )
+        }
+    }
+}
+
+export component ColorPickerPopoverContent() {
+    col(w: 1fr, h: .fit, gap: $StudioTokens.space.sm)
+        as export part studio_color_picker_popover_content: Skin<Paint, Motion> {
+        slot
+    }
+}
+
+export component ColorPickerPopoverControls(
+    inout wide_view: WideColorView = {},
+    inout picker_view: ColorPickerView = {},
+    inout swatches: ColorPickerSwatches = {},
+    read_only: Bool = false,
+) wraps headless::ColorPicker {
+    event preview(color: Color)
+    event commit(color: Color)
+    event cancel()
+
+    col(
+        w: 1fr,
+        h: .fit,
+        gap: $StudioTokens.space.md,
+        key: "color-picker-controls",
+        picker_view <=>? picker_view,
+        picker_swatches <=>? swatches,
+        readonly: read_only,
+        wide_view <=>? wide_view,
+    ) as export part studio_color_picker_popover_controls: Skin<Paint> {
+        slot
+    }
+}
+
+component GamutSlice(slice: ColorPlaneSlice) {
+    stack(
+        w: 1fr,
+        h: 1fr,
+        hit: .none,
+        a11y: .decorative,
+        bg: linear_gradient(
+            0deg,
+            [(slice.a, 0.0), (slice.b, 0.25), (slice.c, 0.5), (slice.d, 0.75), (slice.e, 1.0)],
+        ),
+    ) {
+        frame(
+            w: 2px,
+            h: 1fr,
+            bg: $StudioTokens.picker.marker_light,
+            anchor: .top_start,
+            offset_x: slice.srgb,
+            hit: .none,
+        ) {}
+        frame(
+            w: 2px,
+            h: 1fr,
+            bg: $StudioTokens.picker.marker_dark,
+            anchor: .top_start,
+            offset_x: slice.p3,
+            hit: .none,
+        ) {}
+    }
+}
+
+export component ColorPickerPopoverPlane(
+    view: ColorPickerView = {},
+    wide: WideColorView = {},
+    locked: Bool = false,
+    plane_label: String = t("fret-ui-studio-saturation-value"),
+) {
+    col(w: 1fr, h: .fit, gap: $StudioTokens.space.sm)
+        as export part studio_color_picker_popover_plane: Skin<Paint> {
+        flow(w: 1fr, wrap: true, gap: 4dp) {
+            PickerButton(
+                label: "HSV",
+                selected: !wide.active && view.plane_mode == 0.0,
+                disabled: locked,
+            ) as part sv_tab = action {
+                on activate => emit picker_mode()
+            }
+            PickerButton(
+                label: "OKHSL",
+                selected: !wide.active && view.plane_mode == 1.0,
+                disabled: locked,
+            ) as part okhsl_tab = action {
+                on activate => emit picker_mode()
+            }
+            PickerButton(label: "OKLCH", selected: wide.active, disabled: locked)
+                as part oklch_tab = action {
+                on activate => emit picker_mode()
+            }
+        }
+        stack &plane(
+            w: 1fr,
+            h: 160dp,
+            focusable: !locked,
+            hit: locked ? .none : .opaque,
+            cursor: .crosshair,
+            key: "color-picker-sv",
+            a11y_label: wide.active ? "OKLCH" : plane_label,
+        ) as part plane {
+            when .focus_visible {
+                outline: { width: 2dp, offset: -2dp, color: $StudioTokens.focus.color }
+            }
+            stack(
+                w: 1fr,
+                h: 1fr,
+                direction: .ltr,
+                hit: .none,
+                a11y: .decorative,
+                overflow: .clip,
+                radius: $StudioTokens.radius.sm,
+            ) {
+                if wide.active {
+                    col(w: 1fr, h: 1fr, hit: .none) {
+                        for slice in wide.rows key slice.id {
+                            GamutSlice(slice: slice)
+                        }
+                    }
+                    frame(
+                        size: 6dp,
+                        radius: $StudioTokens.radius.pill,
+                        bg: $StudioTokens.picker.marker_light,
+                        offset_x: wide.srgb_x - 3dp,
+                        offset_y: wide.srgb_y - 3dp,
+                        anchor: .top_start,
+                        hit: .none,
+                    ) {}
+                    frame(
+                        size: 6dp,
+                        radius: $StudioTokens.radius.pill,
+                        bg: $StudioTokens.picker.marker_dark,
+                        offset_x: wide.p3_x - 3dp,
+                        offset_y: wide.p3_y - 3dp,
+                        anchor: .top_start,
+                        hit: .none,
+                    ) {}
+                } else {
+                    frame(
+                        w: 1fr,
+                        h: 1fr,
+                        radius: $StudioTokens.radius.sm,
+                        bg: linear_gradient(
+                            0deg,
+                            [($StudioTokens.picker.marker_light, 0.0), (view.plane_color, 1.0)],
+                        ),
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {}
+                    frame(
+                        w: 1fr,
+                        h: 1fr,
+                        radius: $StudioTokens.radius.sm,
+                        bg: linear_gradient(
+                            90deg,
+                            [(#0000, 0.0), ($StudioTokens.picker.marker_dark, 1.0)],
+                        ),
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {}
+                }
+                slot
+                frame(
+                    size: 12dp,
+                    anchor: .top_start,
+                    offset_x: (wide.active ? wide.x : view.plane_x) - 6dp,
+                    offset_y: (wide.active ? wide.y : view.plane_y) - 6dp,
+                    skin: ColorMarkerSkin,
+                    hit: .none,
+                ) {}
+            }
+            frame(w: 1fr, h: 50%, anchor: .top_start, hit: .none) as part plane_saturation {}
+            frame(w: 1fr, h: 50%, anchor: .bottom_start, hit: .none) as part plane_tone {}
+        }
+        if wide.active {
+            if wide.hdr {
+                text(
+                    t("fret-ui-studio-color-hdr"),
+                    color: $StudioTokens.text.primary,
+                    selectable: false,
+                )
+            }
+            text(
+                f"L {wide.l:.3}    C {wide.c:.3}    H {wide.h:.1}°",
+                direction: .ltr,
+                font_numeric: .tabular,
+                color: $StudioTokens.text.primary,
+                selectable: true,
+            )
+            flow(w: 1fr, wrap: true, gap: 4dp, align_y: .center) {
+                text(
+                    !wide.p3 ? t("fret-ui-studio-color-outside") : !wide.srgb ? t(
+                        "fret-ui-studio-color-p3",
+                    ) : t("fret-ui-studio-color-srgb"),
+                    color: wide.srgb ? $StudioTokens.text.primary : $StudioTokens.status.warning,
+                    selectable: false,
+                )
+                PickerButton(
+                    label: t("fret-ui-studio-map", args: { label: "sRGB" }),
+                    disabled: locked || (wide.srgb && !wide.other_srgb),
+                ) as part map_srgb = action {
+                    on activate => emit picker_map()
+                }
+                PickerButton(
+                    label: t("fret-ui-studio-map", args: { label: "P3" }),
+                    disabled: locked || (wide.p3 && !wide.other_p3),
+                ) as part map_p3 = action {
+                    on activate => emit picker_map()
+                }
+            }
+        }
+    }
+}
+
+export component ColorPickerPopoverContrast(wide: WideColorView = {}) {
+    flow(
+        w: 1fr,
+        wrap: true,
+        align_y: .center,
+        gap: $StudioTokens.space.md,
+        pad: 6dp,
+        bg: $StudioTokens.surface.input,
+        radius: $StudioTokens.radius.md,
+        direction: .ltr,
+        font_numeric: .tabular,
+        color: $StudioTokens.text.primary,
+        a11y_role: .status,
+        a11y_live: .polite,
+    ) as export part studio_color_picker_popover_contrast: Skin<Paint, Typography> {
+        if let wcag = wide.wcag {
+            if let apca = wide.apca {
+                text(f"WCAG {wcag:.2}:1", selectable: true)
+                text(apca > 0.0 ? f"APCA +{apca:.1} Lc" : f"APCA {apca:.1} Lc", selectable: true)
+            }
+        } else {
+            text(t("fret-ui-studio-unavailable"), selectable: false)
+        }
+    }
+}
+
+export component ColorPickerPopoverChannels(
+    view: ColorPickerView = {},
+    wide: WideColorView = {},
+    hdr: Bool = true,
+    has_alpha: Bool = true,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    inout hex: String,
+    mixed: Bool = false,
+    hue_label: String = t("fret-ui-studio-hue"),
+    opacity_label: String = t("fret-ui-studio-opacity"),
+    exposure_label: String = t("fret-ui-studio-exposure"),
+    hex_label: String = t("fret-ui-studio-hex-color"),
+) {
+    event channel_change(channel: ColorChannel, value: Number)
+    event hex_change(hex: String)
+    state controller_hex: String = ""
+    let hex_error = t("fret-ui-studio-hex-error")
+    let locked = disabled || read_only
+    col(w: 1fr, h: .fit, gap: $StudioTokens.space.md)
+        as export part studio_color_picker_popover_channels: Skin<Paint> {
+        stack(w: 1fr, h: 12dp, direction: .ltr) {
+            frame(
+                w: 1fr,
+                h: 12dp,
+                direction: .ltr,
+                bg: wide.active ? linear_gradient(
+                    0deg,
+                    [
+                        ($PerceptualHue.oklch_0, 0.0),
+                        ($PerceptualHue.oklch_60, 0.166667),
+                        ($PerceptualHue.oklch_120, 0.333333),
+                        ($PerceptualHue.oklch_180, 0.5),
+                        ($PerceptualHue.oklch_240, 0.666667),
+                        ($PerceptualHue.oklch_300, 0.833333),
+                        ($PerceptualHue.oklch_0, 1.0),
+                    ],
+                ) : hue_ramp(),
+                radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
+                focusable: !locked,
+                hit: locked ? .none : .opaque,
+                a11y_label: hue_label,
+                aria_valuetext: f"{round(view.hue):.0}°",
+            ) as export part hue_track: Skin<Paint> {
+                when .focus_visible {
+                    outline: {
+                        width: $StudioTokens.focus.width,
+                        offset: -$StudioTokens.focus.width,
+                        color: $StudioTokens.focus.color,
+                    }
+                }
+            }
+            frame(
+                w: 12dp,
+                h: 12dp,
+                offset_x: view.hue_x - 6dp,
+                anchor: .top_start,
+                skin: ColorMarkerSkin,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
+        }
+        stack(
+            w: 1fr,
+            h: 12dp,
+            display: has_alpha ? .auto : .none,
+            direction: .ltr,
+            radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
+            focusable: !locked,
+            hit: locked ? .none : .opaque,
+            a11y_label: opacity_label,
+        ) as export part alpha_track: Skin<Paint> {
+            when .focus_visible {
+                outline: {
+                    width: $StudioTokens.focus.width,
+                    offset: -$StudioTokens.focus.width,
+                    color: $StudioTokens.focus.color,
+                }
+            }
+            AlphaRamp(color: wide.extended ? wide.swatch : view.linear ?? view.plane_color)
+            frame(
+                w: 12dp,
+                h: 12dp,
+                offset_x: view.alpha_x - 6dp,
+                anchor: .top_start,
+                skin: ColorMarkerSkin,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
+        }
+        if hdr {
+            stack(
+                w: 1fr,
+                h: 12dp,
+                direction: .ltr,
+                radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
+                bg: linear_gradient(
+                    0deg,
+                    [($StudioTokens.surface.input, 0.0), ($StudioTokens.signal.hdr.accent, 1.0)],
+                ),
+                focusable: !locked,
+                hit: locked ? .none : .opaque,
+                a11y_label: exposure_label,
+            ) as export part exposure_track: Skin<Paint> {
+                when .focus_visible {
+                    outline: {
+                        width: $StudioTokens.focus.width,
+                        offset: -$StudioTokens.focus.width,
+                        color: $StudioTokens.focus.color,
+                    }
+                }
+                slot exposure_track
+                frame(
+                    w: 12dp,
+                    h: 12dp,
+                    offset_x: view.ev_x - 6dp,
+                    anchor: .top_start,
+                    skin: ColorMarkerSkin,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            }
+        }
+        flow(w: 1fr, wrap: true, gap: 4dp) {
+            PickerButton(
+                label: t("fret-ui-studio-linear"),
+                selected: view.readout == "linear",
+                disabled: locked,
+            ) as part linear_tab = action {
+                on activate => emit picker_mode()
+            }
+            PickerButton(label: "sRGB", selected: view.readout == "srgb", disabled: locked)
+                as part srgb_tab = action {
+                on activate => emit picker_mode()
+            }
+            PickerButton(
+                label: t("fret-ui-studio-hex"),
+                selected: view.readout == "hex",
+                disabled: locked,
+            ) as part hex_tab = action {
+                on activate => emit picker_mode()
+            }
+        }
+        row(w: 1fr, gap: $StudioTokens.space.sm, align_y: .center) {
+            text(
+                view.hex_sdr_preview ? "Hex · SDR" : "Hex",
+                color: $StudioTokens.text.secondary,
+                selectable: false,
+            )
+            text_input(
+                w: 1fr,
+                value <=>? hex ?? controller_hex using .enter,
+                skin: StudioInputSkin,
+                direction: .ltr,
+                font_numeric: .tabular,
+                font_family: $StudioTokens.font.mono,
+                a11y_label: hex_label,
+                a11y_invalid: view.invalid_part == "hex",
+                aria_errormessage: view.invalid_part == "hex" ? &hex_feedback : null,
+                disabled: disabled,
+                readonly: read_only,
+                placeholder: mixed ? t("fret-ui-studio-mixed-colors") : "#RRGGBB",
+            ) as export part hex: Skin<Paint, Typography> {
+                on change(value) => emit self::hex_change(value)
+            }
+        }
+        if view.invalid_part == "hex" {
+            text &hex_feedback(
+                hex_error,
+                w: 1fr,
+                color: $StudioTokens.status.danger,
+                overflow_wrap: .anywhere,
+                selectable: true,
+                a11y_role: .status,
+                aria_valuetext: hex_error,
+            )
+        }
+        flow(
+            w: 1fr,
+            wrap: true,
+            gap: $StudioTokens.space.xs,
+            direction: .ltr,
+            font_numeric: .tabular,
+        ) {
+            if view.readout != "hex" {
+                ColorChannelField(
+                    label: "H",
+                    accessible_name: t("fret-ui-studio-hue-degrees"),
+                    channel: .Hue,
+                    value: view.hue,
+                    maximum: 360.0,
+                    step: 1.0,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+                ColorChannelField(
+                    label: wide.active ? "C" : "S",
+                    accessible_name: wide.active ? "OKLCH C" : t("fret-ui-studio-saturation"),
+                    channel: .Saturation,
+                    value: wide.active ? wide.c : view.saturation,
+                    maximum: wide.active ? 0.4 : 1.0,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+                ColorChannelField(
+                    label: wide.active || view.plane_mode == 1.0 ? "L" : "V",
+                    accessible_name: wide.active || view.plane_mode == 1.0 ? t(
+                        "fret-ui-studio-lightness",
+                    ) : t("fret-ui-studio-value"),
+                    channel: .Tone,
+                    value: view.tone,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+                ColorChannelField(
+                    label: "R",
+                    accessible_name: t("fret-ui-studio-red"),
+                    channel: .Red,
+                    value: view.red,
+                    minimum: wide.extended ? null : 0.0,
+                    maximum: hdr || wide.extended ? null : 1.0,
+                    soft_min: 0.0,
+                    soft_max: 1.0,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+                ColorChannelField(
+                    label: "G",
+                    accessible_name: t("fret-ui-studio-green"),
+                    channel: .Green,
+                    value: view.green,
+                    minimum: wide.extended ? null : 0.0,
+                    maximum: hdr || wide.extended ? null : 1.0,
+                    soft_min: 0.0,
+                    soft_max: 1.0,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+                ColorChannelField(
+                    label: "B",
+                    accessible_name: t("fret-ui-studio-blue"),
+                    channel: .Blue,
+                    value: view.blue,
+                    minimum: wide.extended ? null : 0.0,
+                    maximum: hdr || wide.extended ? null : 1.0,
+                    soft_min: 0.0,
+                    soft_max: 1.0,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+            }
+            if has_alpha {
+                ColorChannelField(
+                    label: "A",
+                    accessible_name: opacity_label,
+                    channel: .Alpha,
+                    value: view.alpha,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+            }
+            if hdr {
+                ColorChannelField(
+                    label: "EV",
+                    accessible_name: t("fret-ui-studio-exposure-stops"),
+                    channel: .Exposure,
+                    value: view.ev,
+                    minimum: null,
+                    maximum: null,
+                    soft_min: view.ev_min,
+                    soft_max: view.ev_max,
+                    step: view.ev_step,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    on change(channel, value) => emit self::channel_change(channel, value)
+                }
+            }
+        }
+    }
+}
+
+export component ColorPickerPopoverSwatches(
+    picker_view: ColorPickerView = {},
+    swatches: ColorPickerSwatches = {},
+    sample_scope: String? = null,
+    disabled: Bool = false,
+) {
+    ColorPickerPalette(
+        picker_view: picker_view,
+        swatches: swatches,
+        sample_scope: sample_scope,
+        disabled: disabled,
+    ) as export part studio_color_picker_popover_swatches = palette: Skin<Paint> {
+        export on { save_swatch, eyedropper, cancel_eyedropper, saved_swatch, recent_swatch }
+    }
+}

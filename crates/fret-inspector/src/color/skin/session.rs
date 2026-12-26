@@ -51,6 +51,7 @@ impl ColorPickerPopover {
 pub struct ColorPickerSession<T = PathId> {
     active: Option<OpenPicker<T>>,
     previous: Option<ColorPicker>,
+    reference: Option<Color>,
     saved_swatches: Vec<Color>,
     sampling: Option<(PointerLease, EyedropperRequest)>,
     value_binding: Option<ValueBinding>,
@@ -87,6 +88,7 @@ impl<T> Default for ColorPickerSession<T> {
         Self {
             active: None,
             previous: None,
+            reference: None,
             saved_swatches: Vec::new(),
             sampling: None,
             value_binding: None,
@@ -99,6 +101,27 @@ impl<T> ColorPickerSession<T> {
     pub fn with_saved_swatches(mut self, swatches: impl IntoIterator<Item = Color>) -> Self {
         self.saved_swatches = swatches.into_iter().collect();
         self
+    }
+
+    /// Change the reference without replacing a gesture draft or committing it.
+    pub fn set_reference_background(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        background: Option<Color>,
+    ) -> Result<(), ColorSkinError> {
+        if let Some(active) = &mut self.active {
+            if !active.belongs_to(tree, store) {
+                return Err(ColorSkinError::Attachment);
+            }
+            active
+                .controller
+                .picker
+                .set_reference_background(background);
+            active.controller.publish_view(tree, store)?;
+        }
+        self.reference = background;
+        Ok(())
     }
 
     pub fn popover(&self) -> Option<&ColorPickerPopover> {
@@ -132,17 +155,27 @@ impl<T> ColorPickerSession<T> {
             .occupant_id(popover.panel)
             .ok_or(ColorSkinError::Attachment)?;
         let parts = ColorPickerParts::resolve(tree, store, mount, popover.controls)?;
-        validate_color(color)?;
-        let picker = if let Some(mut previous) = self.previous.take() {
+        let extended = parts.wide.is_some();
+        validate_color(color, extended)?;
+        let mut picker = if let Some(mut previous) = self.previous.take() {
+            if extended && !previous.extended {
+                previous.set_oklch(true);
+            }
+            previous.extended = extended;
+            previous.other_outside = [false; 2];
             if previous.linear() != color {
                 previous.replace_color(color)?;
             }
             previous
         } else {
-            let mut picker = ColorPicker::new(color)?;
+            let mut picker = ColorPicker::import(color, extended)?;
             picker.set_saved_swatches(self.saved_swatches.iter().copied())?;
             picker
         };
+        picker.set_reference_background(self.reference);
+        if parts.wide.is_none() {
+            picker.set_oklch(false);
+        }
         let controller = ColorPickerController::bind_parts(tree, store, mount, parts, picker);
         if let Err(error) = controller.publish_attachment(tree, store) {
             self.previous = Some(controller.detach(tree));
@@ -498,10 +531,15 @@ impl ColorPickerSession<ColorEditTarget> {
             && let Some(color) = inspector.controller().selected_color(target.path())
         {
             self.close_inspector_internal(tree, store, inspector, document.as_deref_mut());
-            if let Some(previous) = &mut self.previous {
-                previous.replace_color(color)?;
-            }
             self.attach(tree, store, inspector.mount(), popover, (target, color))?;
+            if let Some(active) = &mut self.active {
+                active.controller.sync_gamuts(
+                    tree,
+                    store,
+                    inspector.controller(),
+                    active.target.path(),
+                )?;
+            }
             if !store.set(popover.open, true.into())
                 && store.get(popover.open) != Some(&UiValue::Bool(true))
             {
@@ -594,6 +632,12 @@ impl ColorPickerSession<ColorEditTarget> {
             && let Some(color) = inspector.controller().selected_color(active.target.path())
         {
             active.controller.sync_confirmed_color(tree, store, color)?;
+            active.controller.sync_gamuts(
+                tree,
+                store,
+                inspector.controller(),
+                active.target.path(),
+            )?;
         }
         Ok(())
     }
@@ -720,19 +764,9 @@ impl ColorPickerSession<PathId> {
                 Ok(())
             };
             let settled = self.value_binding.take().map_or(Ok(()), |mut binding| {
-                let result = binding.cancel_preview(store, active.target);
-                let color = bound_color(store, active.target).unwrap_or(binding.confirmed);
-                if color != active.controller.picker.linear() {
-                    result.and(
-                        active
-                            .controller
-                            .picker
-                            .replace_color(color)
-                            .map_err(Into::into),
-                    )
-                } else {
-                    result
-                }
+                // Import authoritative replacements only after the next widget has
+                // resolved its color capabilities. The retiring widget may be SDR-only.
+                binding.cancel_preview(store, active.target)
             });
             self.previous = Some(active.controller.detach(tree));
             closed.and(settled)?;

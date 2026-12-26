@@ -33,6 +33,9 @@ use fret_inspector::{
 };
 use fret_render::{Color, DrawCmd, DrawList, MaterialId};
 
+#[path = "compound_color_picker.rs"]
+mod compound_color_picker;
+
 const SKIN: &str = include_str!("../fixtures/color_picker.fret");
 const HDR: Color = Color::from_linear(2.0, 0.5, 0.25, 0.4);
 const TAGS: &[fret_data::patch::CustomTagSpec] = &[ColorPickerParts::tag("ink_console")];

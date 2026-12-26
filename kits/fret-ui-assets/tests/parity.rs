@@ -315,6 +315,14 @@ export component Main() {
         (
             "@fret_ui/stories",
             "Story",
+            blueprint(&project(
+                "@fret_ui/stories/src/studio/compound_s2.fret",
+                |_| None,
+            )),
+        ),
+        (
+            "@fret_ui/stories",
+            "Story",
             blueprint(&project("@fret_ui/stories/src/studio/tools.fret", |_| None)),
         ),
     ] {
@@ -393,7 +401,7 @@ fn story_sources_are_executable_embedded_documents() {
             .map(|entry| entry.uri.as_str()),
     );
     assert_eq!(sources, expected);
-    assert_eq!(sources.len(), 40);
+    assert_eq!(sources.len(), 41);
 }
 
 fn check_story_batch(batch: usize, batches: usize) {

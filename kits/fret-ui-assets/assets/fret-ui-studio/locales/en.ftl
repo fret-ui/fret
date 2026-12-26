@@ -316,3 +316,7 @@ fret-ui-studio-gallery-observatory = Observatory
 
 fret-ui-studio-previous-sample = Previous sample
 fret-ui-studio-next-sample = Next sample
+fret-ui-studio-color-hdr = HDR · map base, keep EV
+fret-ui-studio-color-outside = Out of P3
+fret-ui-studio-color-p3 = P3 base
+fret-ui-studio-color-srgb = sRGB base

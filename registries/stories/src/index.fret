@@ -72,6 +72,8 @@ export { Story as StudioCanvasWorkspace } from "./studio/canvas_workspace.fret"
 
 export { Story as StudioCompoundS1 } from "./studio/compound_s1.fret"
 
+export { Story as StudioCompoundS2 } from "./studio/compound_s2.fret"
+
 export { Story as StudioEditors } from "./studio/editors.fret"
 
 export { Story as StudioInspectorScale } from "./studio/inspector_scale.fret"

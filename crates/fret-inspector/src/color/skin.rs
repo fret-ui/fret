@@ -22,19 +22,23 @@ use fret_core::{
     },
 };
 use fret_data::{
-    DataStore, PathId, PathOrigin, UiValue, ValueKind,
+    DataStore, PathId, PathOrigin, UiValue, ValueKind, ValueStep,
     frame::{AuthoredEdit, SettlementOutcome},
     patch::{CustomPropSpec, CustomTagSpec, EventRoute, MountDelta, MountedBlueprint},
     schema::{ControlPortSpec, PartSpec, PortKind, PortPhase, PropSpec, PropType},
     store::StoreId,
 };
-use fret_render::Color;
+use fret_render::{
+    Color,
+    color::{Gamut, Oklch},
+};
 
 use super::{
     ColorNumber, ColorPicker, ColorPlane, ColorReadout, ColorValueError, EV_SOFT_RANGE, EV_STEP,
     HexChannels, WorkingColor, validate_color,
 };
 
+const WIDE: &str = "wide-view";
 const VIEW: &str = "picker-view";
 const SWATCHES: &str = "picker-swatches";
 const LAYER_PROPS: &[PropSpec] = &[
@@ -42,6 +46,11 @@ const LAYER_PROPS: &[PropSpec] = &[
     PropSpec::new("readonly", PropType::Bool),
 ];
 const PROPS: &[CustomPropSpec] = &[
+    CustomPropSpec {
+        name: WIDE,
+        kind: ValueKind::Object,
+        required: false,
+    },
     CustomPropSpec {
         name: VIEW,
         kind: ValueKind::Object,
@@ -54,6 +63,13 @@ const PROPS: &[CustomPropSpec] = &[
     },
 ];
 const PORTS: &[ControlPortSpec] = &[
+    ControlPortSpec {
+        phase: PortPhase::Value,
+        name: WIDE,
+        kind: PortKind::Value,
+        default_prop: None,
+        request_action: None,
+    },
     ControlPortSpec {
         phase: PortPhase::Value,
         name: VIEW,
@@ -113,6 +129,7 @@ pub struct ColorPickerParts {
     root: NodeId,
     studio: bool,
     view: PathId,
+    wide: Option<PathId>,
     swatches: Option<PathId>,
     tracks: Vec<(Track, NodeId)>,
     plane_axes: [Option<NodeId>; 2],
@@ -141,6 +158,9 @@ impl ColorPickerParts {
         optional("alpha_number"),
         optional("exposure_number"),
         optional("hex"),
+        optional("oklch_tab"),
+        optional("map_srgb"),
+        optional("map_p3"),
         optional("sv_tab"),
         optional("okhsl_tab"),
         optional("linear_tab"),
@@ -198,6 +218,13 @@ impl ColorPickerParts {
         };
         if swatches == Some(view) {
             return Err(ColorSkinError::Port(SWATCHES));
+        }
+        let wide = (mount.write_binding(root, WIDE).is_some()
+            || mount.property_source(root, WIDE).is_some())
+        .then(|| port(WIDE))
+        .transpose()?;
+        if wide.is_some_and(|path| path == view || Some(path) == swatches) {
+            return Err(ColorSkinError::Port(WIDE));
         }
         let mut tracks = Vec::new();
         let mut plane_axes = [None; 2];
@@ -283,6 +310,7 @@ impl ColorPickerParts {
             root,
             studio: mount.tag(root) == Some(Self::STUDIO_TAG.tag),
             view,
+            wide,
             swatches,
             tracks,
             plane_axes,
@@ -316,6 +344,7 @@ impl ColorPickerParts {
             && self.store == store.id()
             && tree.kind(self.root).is_some()
             && store.public_value(self.view).is_some()
+            && self.wide.is_none_or(|path| local_record(store, path))
     }
 
     fn owns(&self, tree: &UiTree, mount: &MountedBlueprint, source: NodeId) -> bool {
@@ -458,6 +487,8 @@ pub enum ColorEditKind {
     Session,
     Eyedropper,
     OneShot,
+    /// Maps each selected color on its own exposure-normalized base.
+    MapGamut(Gamut),
     /// Sets RGB in a single commit while preserving each target's alpha.
     RgbOnly,
     /// Sets only alpha. `session` is true for a continuous track edit.
@@ -590,6 +621,12 @@ impl Gesture {
         self.track
             .edit_kind(true, picker.exposure().ev() - self.before.exposure.ev())
     }
+}
+
+// Frozen Color slots carry non-negative paint channels. Signed and HDR
+// working values travel losslessly in the numeric linear_rgba tuple.
+fn paint_linear(color: Color) -> Color {
+    Color::from_linear(color.r.max(0.), color.g.max(0.), color.b.max(0.), color.a)
 }
 
 impl ColorPickerController {
@@ -741,6 +778,7 @@ impl ColorPickerController {
                 .unwrap_or(edit.before);
             match receipt {
                 Ok(Some(receipt)) => {
+                    self.sync_gamuts(tree, store, controller, target.path())?;
                     result.changed |= !receipt.applied.changes.is_empty();
                     if self.accept_edit(tree, store, edit.tx, canonical)? {
                         result.issue = None;
@@ -895,7 +933,8 @@ impl ColorPickerController {
             .any(relevant)
             || delta.props_changed.contains(&self.parts.root())
                 && mount.tag(self.parts.root()) != Some("popover")
-                && picker_port(mount, self.parts.root(), VIEW) != Some(self.parts.view)
+                && (picker_port(mount, self.parts.root(), VIEW) != Some(self.parts.view)
+                    || picker_port(mount, self.parts.root(), WIDE) != self.parts.wide)
             || delta
                 .spawned
                 .iter()
@@ -909,11 +948,21 @@ impl ColorPickerController {
                             || Command::mode_button(part).is_some()
                     }) && self.parts.owns(tree, mount, node)
                 });
+        let flipped = self
+            .parts
+            .wide
+            .and_then(|id| store.public_value(id))
+            .and_then(UiValue::as_object)
+            .and_then(|obj| obj.get("rtl"))
+            .is_some_and(|v| {
+                *v != UiValue::Bool(tree.resolved_layout_direction(self.parts.root).is_rtl())
+            });
         if changed {
             self.rebind(tree, store, mount, self.parts.root())?;
-        } else if self
-            .gesture
-            .is_some_and(|gesture| !gesture.eligible(tree, self.parts.root))
+        } else if flipped
+            || self
+                .gesture
+                .is_some_and(|gesture| !gesture.eligible(tree, self.parts.root))
         {
             self.cancel_gesture(tree);
             self.publish(tree, store)?;
@@ -949,9 +998,24 @@ impl ColorPickerController {
         Ok(())
     }
 
+    pub(super) fn sync_gamuts(
+        &mut self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        controller: &crate::InspectorController,
+        path: &str,
+    ) -> Result<(), ColorSkinError> {
+        if self.parts.wide.is_some() {
+            let next = controller.other_outside(path);
+            if self.picker.other_outside != next {
+                self.picker.other_outside = next;
+                self.publish_view(tree, store)?;
+            }
+        }
+        Ok(())
+    }
     /// Synchronizes a routine document refresh without interrupting an in-flight edit.
-    /// Returns false while the picker owns an active or rejected draft. Use
-    /// [`Self::replace_color`] to explicitly discard a draft.
+    /// Returns false while the picker owns an active or rejected draft.
     pub fn sync_confirmed_color(
         &mut self,
         tree: &mut UiTree,
@@ -959,7 +1023,7 @@ impl ColorPickerController {
         color: Color,
     ) -> Result<bool, ColorSkinError> {
         self.require_live(tree, store)?;
-        validate_color(color)?;
+        validate_color(color, self.picker.extended)?;
         if self.is_previewing()
             || self.pending_commit.is_some()
             || self.rejected_commit.is_some()
@@ -1136,7 +1200,7 @@ impl ColorPickerController {
         color: Color,
     ) -> Result<(), ColorSkinError> {
         self.require_live(tree, store)?;
-        validate_color(color)?;
+        validate_color(color, self.picker.extended)?;
         self.retire_input(tree);
         self.picker.replace_color(color)?;
         self.publish(tree, store)
@@ -1159,7 +1223,7 @@ impl ColorPickerController {
         {
             return Ok(false);
         }
-        validate_color(canonical)?;
+        validate_color(canonical, self.picker.extended)?;
         if !self.has_active_edit() && self.picker.linear() != canonical {
             self.picker.replace_color(canonical)?;
             self.publish(tree, store)?;
@@ -1329,14 +1393,15 @@ impl ColorPickerController {
                     role: SemanticsRole::SpinButton,
                     actions: A::INCREMENT | A::DECREMENT | A::SET_VALUE,
                     numeric: Some(axis.numeric(&self.picker)),
-                    label: Some(axis.label(self.picker.plane()).into()),
+                    label: Some(axis.label(&self.picker).into()),
                     ..Default::default()
                 }),
             );
         }
         for &(command, node) in &self.parts.mode_buttons {
             let pressed = match command {
-                Command::Plane(plane) => plane == self.picker.plane(),
+                Command::Oklch => self.picker.is_oklch(),
+                Command::Plane(plane) => !self.picker.is_oklch() && plane == self.picker.plane(),
                 Command::Readout(readout) => readout == self.picker.readout(),
                 _ => continue,
             };
@@ -1606,11 +1671,12 @@ impl ColorPickerController {
                 if self.open
                     && tx.0 > self.action_floor
                     && match command {
-                        Command::Swatch(_) | Command::Sample => {
+                        Command::Map(_) | Command::Swatch(_) | Command::Sample => {
                             self.can_edit(tree, surface.root, *seat, *source)
                         }
                         Command::Close
                         | Command::CancelSample
+                        | Command::Oklch
                         | Command::Plane(_)
                         | Command::Readout(_)
                         | Command::Save => tree.can_interact_for_seat(
@@ -1669,7 +1735,13 @@ impl ColorPickerController {
                 )
             {
                 if let Some([x, y]) = track_position(tree, gesture.press.owner().node, point) {
-                    let _ = gesture.track.apply_point(&mut self.picker, x, y);
+                    let _ = gesture.track.apply_point(
+                        &mut self.picker,
+                        x,
+                        y,
+                        tree.resolved_layout_direction(gesture.press.owner().node)
+                            .is_rtl(),
+                    );
                 }
                 self.gesture = None;
                 let kind = gesture.edit_kind(&self.picker);
@@ -1759,7 +1831,12 @@ impl ColorPickerController {
         {
             let before = self.picker.working;
             if track
-                .apply_key(&mut self.picker, &stroke.key, stroke.modifiers.shift)
+                .apply_key(
+                    &mut self.picker,
+                    &stroke.key,
+                    stroke.modifiers.shift,
+                    tree.resolved_layout_direction(node).is_rtl(),
+                )
                 .is_ok()
             {
                 self.finish_track_edit(tree, store, before, track)?;
@@ -1864,6 +1941,21 @@ impl ColorPickerController {
             Command::Close => return self.close(tree, store),
             Command::CancelSample => self.cancel_sample(),
             _ if self.has_active_edit() => return Ok(()),
+            Command::Oklch => {
+                self.cancel_text(tree);
+                self.picker.set_oklch(true);
+            }
+            Command::Map(gamut) => {
+                self.cancel_text(tree);
+                self.cancel_sample();
+                let before = self.picker.linear();
+                self.picker.map_gamut(gamut)?;
+                if self.picker.linear() != before
+                    || self.picker.other_outside[usize::from(gamut == Gamut::DisplayP3)]
+                {
+                    self.commit(tree, ColorEditKind::MapGamut(gamut), tx, before);
+                }
+            }
             Command::Plane(plane) => {
                 self.cancel_text(tree);
                 self.picker.set_plane(plane);
@@ -1966,7 +2058,16 @@ impl ColorPickerController {
     ) -> Result<(), ColorSkinError> {
         let before = self.picker.working;
         if let Some([x, y]) = track_position(tree, gesture.press.owner().node, point)
-            && gesture.track.apply_point(&mut self.picker, x, y).is_ok()
+            && gesture
+                .track
+                .apply_point(
+                    &mut self.picker,
+                    x,
+                    y,
+                    tree.resolved_layout_direction(gesture.press.owner().node)
+                        .is_rtl(),
+                )
+                .is_ok()
             && self.color_changed(
                 before,
                 gesture
@@ -2074,7 +2175,103 @@ impl ColorPickerController {
         Ok(())
     }
 
+    // During capture the numeric projection drives the live skin. Text editors get a
+    // single canonical string on release/cancellation, outside the pointer hot path.
+    fn publish_drag(&self, tree: &UiTree, store: &mut DataStore) -> Result<(), ColorSkinError> {
+        use ValueStep::{Field, Index};
+        let picker = &self.picker;
+        let view = self.parts.view;
+        let color = picker.linear();
+        let [h, s, t] = picker.coordinates();
+        let ev = picker.exposure().ev();
+        let [low, high] = EV_SOFT_RANGE;
+        let percent = |v: f64| UiValue::from(Length::Percent((v.clamp(0., 1.) * 100.) as f32));
+        // Claim the local writer before touching any leaves. No edits can interleave
+        // between this check and publication to the mounted tree.
+        for path in [Some(view), self.parts.wide].into_iter().flatten() {
+            let current = store
+                .public_value(path)
+                .ok_or(ColorSkinError::Port(VIEW))?
+                .clone();
+            store
+                .commit_local_value(path, current)
+                .ok_or(ColorSkinError::Port(VIEW))?;
+        }
+        for (key, value) in [
+            ("linear", paint_linear(color).into()),
+            ("hue", h.into()),
+            ("saturation", s.into()),
+            ("tone", t.into()),
+            ("alpha", color.a.into()),
+            ("ev", ev.into()),
+            ("plane_x", percent(s)),
+            ("plane_y", percent(1. - t)),
+            ("hue_x", percent(h / 360.)),
+            ("ev_x", percent((ev - low) / (high - low))),
+            ("alpha_x", percent(color.a.into())),
+            ("hex_sdr_preview", picker.hex_is_sdr_preview().into()),
+        ] {
+            let _ = store.set_object_field(view, key, value);
+        }
+        let (tuple, rgba) = if self.parts.studio {
+            for (name, value) in ["red", "green", "blue"]
+                .into_iter()
+                .zip(picker.rgb_readout())
+            {
+                let _ = store.set_object_field(view, name, value.into());
+            }
+            let [r, g, b] = match picker.plane() {
+                ColorPlane::Sv => super::space::from_hsv([h, 1., 1.]),
+                ColorPlane::Okhsl => super::space::from_okhsl([h, 1., 0.5]),
+            }
+            .map(|v| v as f32);
+            let _ =
+                store.set_object_field(view, "plane_color", Color::from_linear(r, g, b, 1.).into());
+            ("linear_rgba", color.to_array())
+        } else {
+            let [r, g, b] = picker.exposure().base_rgb().map(|v| v as f32);
+            ("base_rgba", [r, g, b, color.a])
+        };
+        for (i, v) in rgba.into_iter().enumerate() {
+            let _ = store.update_in_place(view, &[Field(tuple), Index(i)], v.into());
+        }
+        if let Some(path) = self.parts.wide {
+            let rtl = tree.resolved_layout_direction(self.parts.root).is_rtl();
+            let cached = store
+                .public_value(path)
+                .and_then(UiValue::as_object)
+                .is_some_and(|old| picker.same_geometry(old, rtl));
+            if !cached {
+                for (key, v) in picker.cusps(rtl) {
+                    let _ = store.set_object_field(path, key, v);
+                }
+                if picker.oklch {
+                    for i in 0..80 {
+                        for (key, v) in picker.wide_slice(i, rtl) {
+                            let _ = store.update_in_place(
+                                path,
+                                &[Field("rows"), Index(i as usize), Field(key)],
+                                v,
+                            );
+                        }
+                    }
+                }
+            }
+            for (i, value) in color.to_array().into_iter().enumerate() {
+                let _ =
+                    store.update_in_place(path, &[Field("linear_rgba"), Index(i)], value.into());
+            }
+            for (key, v) in picker.wide_fields(rtl) {
+                let _ = store.set_object_field(path, key, v);
+            }
+        }
+        Ok(())
+    }
+
     fn publish_view(&self, tree: &UiTree, store: &mut DataStore) -> Result<(), ColorSkinError> {
+        if self.gesture.is_some() && self.parts.wide.is_some() {
+            return self.publish_drag(tree, store);
+        }
         let picker = &self.picker;
         let [hue, saturation, tone] = picker.coordinates();
         let [r, g, b] = picker.exposure().base_rgb().map(|channel| channel as f32);
@@ -2087,10 +2284,16 @@ impl ColorPickerController {
             ColorReadout::Srgb => "srgb",
             ColorReadout::Hex => "hex",
         };
+        if let Some(path) = self.parts.wide {
+            let rtl = tree.resolved_layout_direction(self.parts.root).is_rtl();
+            store
+                .commit_local_value(path, picker.project_wide(rtl, store.public_value(path)))
+                .ok_or(ColorSkinError::Port(WIDE))?;
+        }
         let hex = picker.hex_preview();
         let mut view = [
             ("open", self.open.into()),
-            ("linear", color.into()),
+            ("linear", paint_linear(color).into()),
             (
                 "base_rgba",
                 UiValue::List([r.into(), g.into(), b.into(), color.a.into()].into()),
@@ -2165,7 +2368,7 @@ impl ColorPickerController {
                 TextField::Number(field) => {
                     let value = match field {
                         ColorNumber::Hue => hue,
-                        ColorNumber::Saturation => saturation,
+                        ColorNumber::Saturation => picker.number(field),
                         ColorNumber::Tone => tone,
                         ColorNumber::Red => rgb[0],
                         ColorNumber::Green => rgb[1],
@@ -2206,9 +2409,9 @@ impl ColorPickerController {
                                 (
                                     "display",
                                     Color::from_linear(
-                                        color.r.min(1.0),
-                                        color.g.min(1.0),
-                                        color.b.min(1.0),
+                                        color.r.clamp(0.0, 1.0),
+                                        color.g.clamp(0.0, 1.0),
+                                        color.b.clamp(0.0, 1.0),
                                         color.a,
                                     )
                                     .into(),
@@ -2290,8 +2493,14 @@ impl PlaneAxis {
         }
     }
 
-    fn label(self, plane: ColorPlane) -> &'static str {
-        match (self, plane) {
+    fn label(self, picker: &ColorPicker) -> &'static str {
+        if picker.is_oklch() {
+            return match self {
+                Self::Saturation => "Chroma",
+                Self::Tone => "Lightness",
+            };
+        }
+        match (self, picker.plane()) {
             (Self::Saturation, _) => "Saturation",
             (Self::Tone, ColorPlane::Sv) => "Value",
             (Self::Tone, ColorPlane::Okhsl) => "Lightness",
@@ -2299,10 +2508,15 @@ impl PlaneAxis {
     }
 
     fn numeric(self, picker: &ColorPicker) -> SemanticsNumeric {
+        let (min, max) = if matches!(self, Self::Saturation) && picker.is_oklch() {
+            (0.0, super::PLANE_CHROMA)
+        } else {
+            (0.0, 1.0)
+        };
         SemanticsNumeric {
             value: picker.number(self.field()),
-            min: 0.0,
-            max: 1.0,
+            min,
+            max,
             step: 0.01,
         }
     }
@@ -2341,9 +2555,17 @@ impl Track {
         }
     }
 
-    fn apply_point(self, picker: &mut ColorPicker, x: f64, y: f64) -> Result<(), ColorValueError> {
+    fn apply_point(
+        self,
+        picker: &mut ColorPicker,
+        x: f64,
+        y: f64,
+        rtl: bool,
+    ) -> Result<(), ColorValueError> {
         match self {
-            Self::Plane => picker.set_plane_point(x, 1.0 - y),
+            Self::Plane => {
+                picker.set_plane_point(if rtl && picker.is_oklch() { 1. - x } else { x }, 1.0 - y)
+            }
             Self::Hue => picker.set_number(ColorNumber::Hue, x * 360.0),
             Self::Alpha => picker.set_number(ColorNumber::Alpha, x),
             Self::Exposure => {
@@ -2382,14 +2604,39 @@ impl Track {
         picker: &mut ColorPicker,
         key: &KeyCode,
         fine: bool,
+        rtl: bool,
     ) -> Result<(), ColorValueError> {
+        let key = match key {
+            KeyCode::Arrow(NavDirection::Left)
+                if rtl && self == Self::Plane && picker.is_oklch() =>
+            {
+                &KeyCode::Arrow(NavDirection::Right)
+            }
+            KeyCode::Arrow(NavDirection::Right)
+                if rtl && self == Self::Plane && picker.is_oklch() =>
+            {
+                &KeyCode::Arrow(NavDirection::Left)
+            }
+            _ => key,
+        };
         let (field, [min, max], step) = self.slider_range().unwrap_or_else(|| {
             let field = if matches!(key, KeyCode::Arrow(NavDirection::Up | NavDirection::Down)) {
                 ColorNumber::Tone
             } else {
                 ColorNumber::Saturation
             };
-            (field, [0.0, 1.0], 0.01)
+            (
+                field,
+                [
+                    0.0,
+                    if field == ColorNumber::Saturation {
+                        picker.chroma_max()
+                    } else {
+                        1.
+                    },
+                ],
+                0.01,
+            )
         });
         let step = if fine { step * 0.1 } else { step };
         let value = picker.number(field);
@@ -2505,6 +2752,8 @@ impl TextField {
 
 #[derive(Debug, Clone, Copy)]
 enum Command {
+    Oklch,
+    Map(Gamut),
     Plane(ColorPlane),
     Readout(ColorReadout),
     Swatch(bool),
@@ -2516,11 +2765,15 @@ enum Command {
 
 impl Command {
     fn mode_button(part: &str) -> Option<Self> {
-        Self::named(part).filter(|command| matches!(command, Self::Plane(_) | Self::Readout(_)))
+        Self::named(part)
+            .filter(|command| matches!(command, Self::Oklch | Self::Plane(_) | Self::Readout(_)))
     }
 
     fn named(part: &str) -> Option<Self> {
         Some(match part {
+            "oklch_tab" => Self::Oklch,
+            "map_srgb" => Self::Map(Gamut::Srgb),
+            "map_p3" => Self::Map(Gamut::DisplayP3),
             "sv_tab" => Self::Plane(ColorPlane::Sv),
             "okhsl_tab" => Self::Plane(ColorPlane::Okhsl),
             "linear_tab" => Self::Readout(ColorReadout::Linear),
@@ -2534,5 +2787,124 @@ impl Command {
             "close" => Self::Close,
             _ => return None,
         })
+    }
+}
+
+impl ColorPicker {
+    /// Studio snapshot for hosts that publish the projection without a mounted controller.
+    pub fn studio_wide_view(&self, rtl: bool) -> UiValue {
+        self.project_wide(rtl, None)
+    }
+
+    fn wide_slice(&self, i: u32, rtl: bool) -> [(&'static str, UiValue); 8] {
+        let view = self.wide_view();
+        let base = view.oklch();
+        let percent = |v: f64| UiValue::from(Length::Percent((v * 100.) as f32));
+        let l = 1. - (f64::from(i) + 0.5) / 80.;
+        let sample = |fraction: f64| {
+            let c = if rtl { 1. - fraction } else { fraction } * super::PLANE_CHROMA;
+            let [r, g, b] = Oklch::new(l, c, base.h)
+                .to_linear_rgb(Gamut::Srgb)
+                .map(|v| v.clamp(0., 1.) as f32);
+            UiValue::from(Color::from_linear(r, g, b, 1.))
+        };
+        [
+            ("id", UiValue::from(i as u64)),
+            ("a", sample(0.)),
+            ("b", sample(0.25)),
+            ("c", sample(0.5)),
+            ("d", sample(0.75)),
+            ("e", sample(1.)),
+            ("srgb", percent(view.boundary(Gamut::Srgb, l, rtl)[0])),
+            ("p3", percent(view.boundary(Gamut::DisplayP3, l, rtl)[0])),
+        ]
+    }
+
+    fn wide_fields(&self, rtl: bool) -> [(&'static str, UiValue); 18] {
+        let view = self.wide_view();
+        let base = view.oklch();
+        let [x, y] = view.marker(rtl);
+        let contrast = view.contrast();
+        let percent = |v: f64| UiValue::from(Length::Percent((v * 100.) as f32));
+        [
+            ("linear", paint_linear(self.linear()).into()),
+            ("ev", self.exposure().ev().into()),
+            ("extended", self.extended.into()),
+            (
+                "hdr",
+                self.linear().to_array()[..3].iter().any(|&v| v > 1.).into(),
+            ),
+            ("other_srgb", self.other_outside[0].into()),
+            ("other_p3", self.other_outside[1].into()),
+            ("active", self.is_oklch().into()),
+            ("x", percent(x)),
+            ("y", percent(y)),
+            ("l", base.l.into()),
+            ("c", base.c.into()),
+            ("h", base.h.into()),
+            ("srgb", view.in_gamut(Gamut::Srgb).into()),
+            ("p3", view.in_gamut(Gamut::DisplayP3).into()),
+            ("swatch", view.display_swatch().into()),
+            (
+                "wcag",
+                contrast.map_or(UiValue::Null, |r| r.wcag_ratio.into()),
+            ),
+            ("apca", contrast.map_or(UiValue::Null, |r| r.apca_lc.into())),
+            ("rtl", rtl.into()),
+        ]
+    }
+
+    fn cusps(&self, rtl: bool) -> [(&'static str, UiValue); 4] {
+        let view = self.wide_view();
+        let [sx, sy] = view.cusp(Gamut::Srgb, rtl);
+        let [px, py] = view.cusp(Gamut::DisplayP3, rtl);
+        let percent = |v: f64| UiValue::from(Length::Percent((v * 100.) as f32));
+        [
+            ("srgb_x", percent(sx)),
+            ("srgb_y", percent(sy)),
+            ("p3_x", percent(px)),
+            ("p3_y", percent(py)),
+        ]
+    }
+
+    fn same_geometry(&self, old: &BTreeMap<smol_str::SmolStr, UiValue>, rtl: bool) -> bool {
+        old.get("active") == Some(&self.oklch.into())
+            && old.get("rtl") == Some(&rtl.into())
+            && old.get("h").and_then(UiValue::as_f64) == Some(self.working.wide_hue)
+            && old
+                .get("rows")
+                .and_then(UiValue::as_list)
+                .is_some_and(|rows| rows.len() == if self.oklch { 80 } else { 0 })
+    }
+
+    fn project_wide(&self, rtl: bool, previous: Option<&UiValue>) -> UiValue {
+        let old = previous
+            .and_then(UiValue::as_object)
+            .filter(|old| self.same_geometry(old, rtl));
+        let rows = if let Some(old) = old {
+            old["rows"].clone()
+        } else {
+            (0..if self.oklch { 80 } else { 0 })
+                .map(|i| object(self.wide_slice(i, rtl)))
+                .collect::<Vec<_>>()
+                .into()
+        };
+        let cusps = old.map_or_else(
+            || self.cusps(rtl),
+            |old| ["srgb_x", "srgb_y", "p3_x", "p3_y"].map(|name| (name, old[name].clone())),
+        );
+        self.wide_fields(rtl)
+            .into_iter()
+            .chain(cusps)
+            .chain([
+                ("rows", rows),
+                (
+                    "linear_rgba",
+                    UiValue::List(self.linear().to_array().map(UiValue::from).into()),
+                ),
+            ])
+            .map(|(key, value)| (key.into(), value))
+            .collect::<BTreeMap<_, _>>()
+            .into()
     }
 }

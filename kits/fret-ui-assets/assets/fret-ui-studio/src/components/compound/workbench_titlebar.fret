@@ -1,0 +1,189 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../../themes/density.fret"
+
+import { IconButton } from "../icon_button.fret"
+
+import { MenuItem, MenuCheckRequest } from "../context_menu.fret"
+
+import { MenuBar } from "../menu_bar.fret"
+
+import { Breadcrumb, BreadcrumbItem } from "../breadcrumb.fret"
+
+import { StatusBarChord } from "./status_bar.fret"
+
+export component WorkbenchTitlebarRoot(
+    title: String = t("fret-ui-studio-workbench"),
+    menus: List<MenuItem> = [],
+    breadcrumbs: List<BreadcrumbItem> = [],
+    macos: Bool = false,
+    safe_leading: Length = macos && !$view.is_rtl ? 78dp : 0dp,
+    safe_trailing: Length = macos && $view.is_rtl ? 78dp : 0dp,
+    controls: Bool = !macos,
+    maximized: Bool = false,
+    minimize_label: String = t("fret-ui-studio-minimize"),
+    restore_label: String = t("fret-ui-studio-restore"),
+    maximize_label: String = t("fret-ui-studio-maximize"),
+    close_label: String = t("fret-ui-studio-close-window"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event command(key: RowKey)
+    event check(request: MenuCheckRequest)
+    event navigate(key: RowKey)
+    event minimize()
+    event maximize()
+    event close()
+    event restore()
+    let chrome_min = controls ? studio_target($env.pointer_coarse, 32dp) : 32dp
+
+    row(
+        w: 1fr,
+        h: max(chrome_min, max($StudioDensityTokens.density.chrome, 1.75rem)),
+        pad_start: safe_leading,
+        pad_end: safe_trailing,
+        align_y: .center,
+        bg: $StudioTokens.surface.frame,
+        box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.border.subtle },
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        ...root,
+    ) as export part studio_workbench_titlebar_root: Skin<Paint> @container(axis: .inline) {
+        if len(menus) > 0 {
+            MenuBar(menus: menus, w: .fit, h: 1fr, wrap: false, border_bottom_width: 0px) {
+                on select(key) => emit self::command(key)
+                on check(request) => emit self::check(request)
+            }
+        }
+        if len(breadcrumbs) > 0 {
+            row(w: .fit, h: 1fr, align_y: .center) {
+                when container.w < 30rem { display: .none }
+                Breadcrumb(items: breadcrumbs, w: .fit, wrap: false) {
+                    on select(key) => emit self::navigate(key)
+                }
+            }
+        }
+        slot {
+            WorkbenchTitlebarDragRegion() {
+                WorkbenchTitlebarDocument(title: title)
+            }
+        }
+        slot tools
+        if controls {
+            WorkbenchTitlebarActions(
+                maximized: maximized,
+                minimize_label: minimize_label,
+                restore_label: restore_label,
+                maximize_label: maximize_label,
+                close_label: close_label,
+            ) {
+                on minimize => emit self::minimize()
+                on maximize => emit self::maximize()
+                on restore => emit self::restore()
+                on close => emit self::close()
+            }
+        }
+    }
+}
+
+export component WorkbenchTitlebarDragRegion() {
+    row(key: "titlebar-drag", w: 1fr, h: 1fr, align_y: .center, hit: .passthrough)
+        as export part studio_workbench_titlebar_drag_region: Skin<Paint> {
+        slot
+    }
+}
+
+export component WorkbenchTitlebarDocument(title: String) {
+    text(
+        title,
+        w: 1fr,
+        text_align: .center,
+        truncate: true,
+        color: $StudioTokens.text.secondary,
+        hit: .none,
+        selectable: false,
+    ) as export part studio_workbench_titlebar_document: Skin<Paint, Typography>
+}
+
+export component WorkbenchTitlebarTools(
+    pending_chord: String? = null,
+    chord_feedback: String? = null,
+) {
+    row(w: .fit, align_y: .center, gap: $StudioTokens.space.md, pad_x: $StudioTokens.space.sm)
+        as export part studio_workbench_titlebar_tools: Skin<Paint> {
+        slot
+        slot chord {
+            StatusBarChord(pending_chord: pending_chord, chord_feedback: chord_feedback)
+        }
+    }
+}
+
+export component WorkbenchTitlebarActions(
+    maximized: Bool = false,
+    minimize_label: String = t("fret-ui-studio-minimize"),
+    restore_label: String = t("fret-ui-studio-restore"),
+    maximize_label: String = t("fret-ui-studio-maximize"),
+    close_label: String = t("fret-ui-studio-close-window"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event minimize()
+    event maximize()
+    event close()
+    let control_width = studio_target($env.pointer_coarse, 40dp)
+    event restore()
+    row(w: .fit, h: 1fr, ...root) as export part studio_workbench_titlebar_actions: Skin<Paint> {
+        IconButton(
+            key: "titlebar-minimize",
+            label: minimize_label,
+            icon: $Icons.minus,
+            w: control_width,
+            h: 1fr,
+        ) {
+            on activate => emit self::minimize()
+        }
+        IconButton(
+            key: "titlebar-maximize",
+            label: maximized ? restore_label : maximize_label,
+            icon: $Icons.copy,
+            w: control_width,
+            h: 1fr,
+        ) {
+            on activate => {
+                if maximized {
+                    emit self::restore()
+                } else {
+                    emit self::maximize()
+                }
+            }
+            fill {
+                if maximized {
+                    icon(
+                        $Icons.copy,
+                        size: 16dp,
+                        color: $StudioTokens.text.primary,
+                        hit: .none,
+                        a11y: .decorative,
+                    )
+                } else {
+                    frame(
+                        size: 11dp,
+                        border: { width: 1px, color: $StudioTokens.text.primary },
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {}
+                }
+            }
+        }
+        IconButton(
+            key: "titlebar-close",
+            label: close_label,
+            icon: $Icons.close,
+            w: control_width,
+            h: 1fr,
+        ) {
+            on activate => emit self::close()
+        }
+    }
+}

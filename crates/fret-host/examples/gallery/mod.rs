@@ -666,6 +666,17 @@ impl GalleryApp {
             &mut ui.tree,
             ui.root,
         );
+        if let Some(path) = ui.store.find_path("studio.s2.chord") {
+            let prefix = ui
+                .tree
+                .pending_key_chords()
+                .find(|chord| chord.seat == fret_core::SeatId::PRIMARY)
+                .map(|chord| chord.label(ui.tree.shortcut_platform()))
+                .unwrap_or_default();
+            if ui.store.get(path).and_then(UiValue::as_str) != Some(&prefix) {
+                let _ = ui.store.set(path, prefix.into());
+            }
+        }
         if let Some(selection) = ui.store.find_path(OUTLINER_SELECTION) {
             let selected = ui
                 .store
@@ -1777,6 +1788,21 @@ fn mount_story_blueprint(
         },
     )?;
     ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
+    if story.header.id == "studio.compound-s2" {
+        for (hint, name) in [
+            ("Ctrl+K Ctrl+B", "studio.s2.bake"),
+            ("Ctrl+K Ctrl+R", "studio.s2.reveal"),
+        ] {
+            let action = ui.store.action_interner_mut().intern(name);
+            let chord = fret_core::KeyChord::from_hint(hint).ok_or("invalid material shortcut")?;
+            ui.tree
+                .commands_mut()
+                .register(fret_core::CommandDescriptor::new(action, name));
+            let mut binding = fret_core::KeyBinding::new(chord, action);
+            binding.allow_in_text_input = true;
+            ui.tree.keymap_mut().bind(binding);
+        }
+    }
     if studio_workspace {
         attach_outliner_rows(&mut ui, &mount)?;
     }
@@ -3671,6 +3697,72 @@ mod tests {
             step_headless(&mut gallery, id, &mut ui, screen)?;
             assert_eq!(verification::text_node(&ui, "Meridian").is_ok(), visible);
             verification::text_node(&ui, "Key light")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compound_s2_refreshes_inline_assets_without_a_tree_pool() -> Result<()> {
+        let (mut gallery, id, mut ui) = headless_story("studio.compound-s2")?;
+        let screen = UiSurface::Offscreen {
+            width: 1440.,
+            height: 960.,
+            scale_factor: 1.,
+        };
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        let list = verification::required(&ui, "studio_asset_picker_list")?;
+        let option = verification::descendant_with_label(&ui, list, "Celadon")?;
+        click_node(&mut gallery, id, &mut ui, option, screen)?;
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        let selected = gallery
+            .app
+            .local_path(id, &ui, "selected")
+            .ok_or("missing selection")?;
+        assert_eq!(ui.store.get(selected).and_then(UiValue::as_u64), Some(1));
+        let open = gallery
+            .app
+            .local_path(id, &ui, "assets")
+            .ok_or("missing picker state")?;
+        assert_eq!(ui.store.get(open).and_then(UiValue::as_bool), Some(false));
+        let prefix = ui
+            .store
+            .find_path("studio.s2.chord")
+            .ok_or("missing prefix")?;
+        let search = verification::required(&ui, "studio_command_palette_search")?;
+        assert!(ui.tree.set_focus_in(ui.root, search));
+        let modifiers = ui.tree.shortcut_platform().primary_modifiers();
+        let stroke = |key: &str, gallery: &mut HeadlessGallery, ui: &mut HostedSurface| {
+            let stroke = KeyStroke::logical(KeyCode::Character(key.into()), modifiers);
+            dispatch_gallery_event(
+                gallery,
+                id,
+                ui,
+                InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false,
+                },
+            );
+            dispatch_gallery_event(gallery, id, ui, InputEvent::KeyUp { stroke });
+        };
+        for terminal in [Some("b"), Some("x"), None] {
+            stroke("k", &mut gallery, &mut ui);
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            assert!(
+                ui.store
+                    .get(prefix)
+                    .and_then(UiValue::as_str)
+                    .is_some_and(|v| v.ends_with('K')),
+                "{terminal:?} {:?} pending={}",
+                ui.store.get(prefix),
+                ui.tree.pending_key_chords().count()
+            );
+            if let Some(key) = terminal {
+                stroke(key, &mut gallery, &mut ui);
+            } else {
+                let _ = ui.tree.advance_keymap_clock(std::time::Duration::MAX);
+            }
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            assert_eq!(ui.store.get(prefix).and_then(UiValue::as_str), Some(""));
         }
         Ok(())
     }

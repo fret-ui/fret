@@ -211,3 +211,13 @@ export(package) skin StudioPaneTypography {
 }
 
 export theme studio_dark for StudioTokens {}
+
+export(package) tokens PerceptualHue {
+    // OKLCH L=0.70, C=0.14, clipped for SDR presentation.
+    oklch_0: Color = #e3769b
+    oklch_60: Color = #dd8736
+    oklch_120: Color = #94ab39
+    oklch_180: Color = #00baa2
+    oklch_240: Color = #37a8ec
+    oklch_300: Color = #ac89e8
+}

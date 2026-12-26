@@ -1,0 +1,400 @@
+@fret(1)
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
+
+import { IconButton, StudioButtonSkin } from "../icon_button.fret"
+
+import { StudioInputSkin } from "../scrub_number.fret"
+
+import {
+    AssetPickerItem,
+    AssetPickerRow,
+    AssetPickerPoolRow,
+    StudioPopupSkin,
+    studio_popup_enter,
+    studio_popup_exit,
+} from "../asset_picker_popover.fret"
+
+fn option_height(density: Length, text_scale: Number, hud_scale: Number) -> Number {
+    max(density / 1dp, 1.4 * 16 * text_scale + 6) * hud_scale
+}
+
+skin AssetTriggerIconSkin {
+    color: $StudioTokens.text.secondary
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
+component AssetPickerResults(
+    matches_label: String = t("fret-ui-studio-matching-assets"),
+    hidden: Bool,
+    disabled: Bool = false,
+) wraps headless::TreeView {
+    event activate(key: RowKey)
+
+    col &asset_picker_results(
+        w: 1fr,
+        key: "asset_picker_results",
+        display: hidden ? .none : .auto,
+        disabled: disabled,
+        row_template: "AssetPickerPoolRow",
+        row_height: option_height(
+            $StudioDensityTokens.density.row,
+            $view.text_a11y_scale,
+            $view.hud_scale,
+        ),
+        indentation: 0,
+        selection_mode: .single,
+        activate_on_click: true,
+        a11y_label: matches_label,
+    ) {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        scroll_view(
+            w: 1fr,
+            h: clamp(32dp, .fit, 168dp),
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+        ) as export part studio_asset_picker_popover_viewport: Skin<Paint> {
+            host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
+                as part content {
+                slot
+            }
+        }
+    }
+}
+
+component InlinePickerResults(
+    matches_label: String = t("fret-ui-studio-matching-assets"),
+    hidden: Bool,
+    selected: RowKey?,
+    adapter: VirtualAdapter<AssetPickerItem>?,
+    expanded: Bool,
+    disabled: Bool = false,
+) wraps headless::Listbox {
+    event pick(key: RowKey)
+    let windows: List<VirtualAdapter<AssetPickerItem>?> = expanded && adapter != null ? [adapter] : []
+
+    col(
+        w: 1fr,
+        key: "studio_asset_picker_list",
+        display: hidden ? .none : .auto,
+        disabled: disabled,
+        autofocus: !disabled,
+        value: selected,
+        a11y_label: matches_label,
+    ) {
+        on change(key: next) => {
+            if let picked = next {
+                emit self::pick(picked)
+            }
+        }
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
+            }
+        }
+        scroll_view(
+            w: 1fr,
+            h: adapter != null ? 168dp : clamp(32dp, .fit, 168dp),
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+        ) as part content {
+            if adapter != null {
+                text(
+                    t("fret-ui-studio-no-matching-assets"),
+                    color: $StudioTokens.text.secondary,
+                    selectable: false,
+                    role: .status,
+                    a11y_live: .polite,
+                ) as part empty
+            }
+            for candidate in windows key 0 {
+                if let window = candidate {
+                    for item in @virtual(
+                        window,
+                        extent: option_height(
+                            $StudioDensityTokens.density.row,
+                            $view.text_a11y_scale,
+                            $view.hud_scale,
+                        ) * 1px,
+                        capacity: 64,
+                        overscan: 4,
+                    ) {
+                        AssetPickerPopoverOption(
+                            row_key: item.id,
+                            label: item.label,
+                            disabled: disabled || item.disabled,
+                        )
+                    }
+                }
+            }
+            if adapter == null {
+                col(w: 1fr, h: .fit) {
+                    slot
+                }
+            }
+        }
+    }
+}
+
+export component AssetPickerPopoverRoot(
+    matches_label: String = t("fret-ui-studio-matching-assets"),
+    choose_label: String? = null,
+    search_label: String = t("fret-ui-studio-search-assets"),
+    inout open: Bool = false,
+    delegate_open: Bool? = null,
+    delegate_dismiss: Bool = false,
+    inout query: String = "",
+    host_tree: Bool = false,
+    items: List<AssetPickerItem>? = null,
+    empty: Bool? = null,
+    label: String = t("fret-ui-studio-asset"),
+    reference: String = "",
+    can_clear: Bool = true,
+    adapter: VirtualAdapter<AssetPickerItem>? = null,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Popover {
+    event open()
+    event dismiss()
+    event pick(key: RowKey)
+    event clear()
+    event search(query: String)
+
+    state last_pick: RowKey? = null
+    let is_empty = empty ?? (adapter == null && items != null && len(items ?? []) == 0)
+
+    col &host(
+        w: 1fr,
+        ...root,
+        open <=>? open,
+        delegate_open: delegate_open ?? is_provided(open),
+        delegate_dismiss: delegate_dismiss,
+        disabled: disabled,
+    )
+        as export part studio_asset_picker_popover_root: Skin<Paint>
+        @portal_host(space: .local, clip: .surface, modal: .surface) {
+        row &trigger(
+            w: 1fr,
+            align_y: .center,
+            skin: StudioButtonSkin,
+            disabled: disabled,
+            aria_expanded: open,
+            a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
+        ) as part trigger {
+            on click => {
+                if !disabled && !open {
+                    emit self::open()
+                }
+            }
+            slot trigger {
+                AssetPickerPopoverTrigger(reference: reference, label: label)
+            }
+        }
+        col(
+            w: clamp(0dp, 288dp, 100vw),
+            h: clamp(0dp, .fit, min(22rem, 90vh)),
+            skin: StudioPopupSkin,
+            a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
+            key: "asset-picker-panel",
+        )
+            as part content
+            @animation(
+                frames: studio_popup_enter,
+                duration: $StudioTokens.motion.popup_enter,
+                track: "studio.asset_picker.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: $StudioTokens.motion.popup_exit,
+                track: "studio.asset_picker.exit",
+                curve: .ease_out,
+                phase: .exit,
+            )
+            @portal(to: &host)
+            @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
+            on dismiss => emit self::dismiss()
+            AssetPickerPopoverContent() {
+                AssetPickerPopoverSearch(
+                    query <=>? query,
+                    label: label,
+                    search_label: search_label,
+                    autofocus: host_tree || is_empty,
+                    disabled: disabled,
+                    can_clear: can_clear,
+                ) {
+                    on search(value) => emit self::search(value)
+                    on clear => emit self::clear()
+                }
+                slot tools
+                AssetPickerPopoverResults(
+                    host_tree: host_tree,
+                    items: items,
+                    adapter: adapter,
+                    expanded: open,
+                    selected: open ? null : last_pick,
+                    disabled: disabled,
+                    is_empty: is_empty,
+                    matches_label: matches_label,
+                ) {
+                    on pick(key) => {
+                        if !disabled {
+                            // Acknowledge the listbox request on close. Each open starts unselected.
+                            set last_pick = key
+                            emit write_intent(open, false)
+                            emit self::pick(key)
+                        }
+                    }
+                    fill => slot results
+                }
+            }
+        }
+    }
+}
+
+export component AssetPickerPopoverTrigger(
+    label: String = t("fret-ui-studio-asset"),
+    reference: String = "",
+) {
+    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.sm, hit: .none)
+        as export part studio_asset_picker_popover_trigger: Skin<Paint> {
+        slot {
+            Icon(
+                glyph: $Icons.folder,
+                size: $StudioTokens.control.icon_size,
+                color: null,
+                skin: AssetTriggerIconSkin,
+                hit: .none,
+                a11y: .decorative,
+            )
+            text(
+                reference == "" ? t("fret-ui-studio-choose-placeholder", args: { label: label }) : reference,
+                w: 1fr,
+                truncate: true,
+                color: $StudioTokens.text.primary,
+                selectable: false,
+            )
+        }
+    }
+}
+
+export component AssetPickerPopoverContent() {
+    col(w: 1fr, h: .fit, gap: $StudioTokens.space.sm)
+        as export part studio_asset_picker_popover_content: Skin<Paint, Motion> {
+        slot
+    }
+}
+
+export component AssetPickerPopoverSearch(
+    autofocus: Bool = true,
+    inout query: String = "",
+    label: String = t("fret-ui-studio-asset"),
+    search_label: String = t("fret-ui-studio-search-assets"),
+    disabled: Bool = false,
+    can_clear: Bool = true,
+) {
+    event search(query: String)
+    event clear()
+    row(w: 1fr, gap: $StudioTokens.space.sm, align_y: .center)
+        as export part studio_asset_picker_popover_search: Skin<Paint> {
+        text_input(
+            w: 1fr,
+            skin: StudioInputSkin,
+            value <=>? query using .change,
+            disabled: disabled,
+            a11y_label: search_label,
+            placeholder: t("fret-ui-studio-search-assets-placeholder"),
+            autofocus: !disabled && autofocus,
+        ) {
+            on change(value) => emit self::search(value)
+        }
+        IconButton(
+            label: t("fret-ui-studio-clear-label", args: { label: label }),
+            icon: $Icons.close,
+            disabled: disabled || !can_clear,
+        ) {
+            on activate => emit self::clear()
+        }
+    }
+}
+
+export component AssetPickerPopoverResults(
+    host_tree: Bool = false,
+    items: List<AssetPickerItem>? = null,
+    adapter: VirtualAdapter<AssetPickerItem>? = null,
+    expanded: Bool = true,
+    selected: RowKey? = null,
+    disabled: Bool = false,
+    is_empty: Bool = false,
+    matches_label: String = t("fret-ui-studio-matching-assets"),
+) {
+    event pick(key: RowKey)
+    col(w: 1fr, h: .fit) as export part studio_asset_picker_popover_results: Skin<Paint> {
+        if is_empty {
+            text(
+                t("fret-ui-studio-no-matching-assets"),
+                color: $StudioTokens.text.secondary,
+                selectable: false,
+                a11y_role: .status,
+                a11y_live: .polite,
+            )
+        }
+        if !host_tree {
+            InlinePickerResults(
+                matches_label: matches_label,
+                hidden: is_empty,
+                adapter: adapter,
+                expanded: expanded,
+                selected: selected,
+                disabled: disabled,
+            ) {
+                on pick(key) => emit self::pick(key)
+                fill {
+                    if expanded {
+                        slot {
+                            for item in (items ?? []) key item.id {
+                                AssetPickerPopoverOption(
+                                    row_key: item.id,
+                                    label: item.label,
+                                    disabled: disabled || item.disabled,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            AssetPickerResults(matches_label: matches_label, hidden: is_empty, disabled: disabled) {
+                on activate(key) => emit self::pick(key)
+                fill => slot
+            }
+        }
+    }
+}
+
+export component AssetPickerPopoverOption(
+    row_key: RowKey,
+    label: String,
+    metadata: String = "",
+    disabled: Bool = false,
+) {
+    AssetPickerRow(row_key: row_key, label: label, metadata: metadata, disabled: disabled)
+        as part option = item {
+        export part studio_asset_picker_popover_option = label: Skin<Paint, Typography>
+        fill thumbnail => slot
+    }
+}

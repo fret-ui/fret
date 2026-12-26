@@ -327,7 +327,7 @@ export(package) component ColorChip(color: Color) {
     }
 }
 
-component AlphaRamp(color: Color) {
+export(package) component AlphaRamp(color: Color) {
     let dark = $StudioTokens.surface.input
     let light = mix_color(dark, $StudioTokens.text.primary, 0.18)
     stack(

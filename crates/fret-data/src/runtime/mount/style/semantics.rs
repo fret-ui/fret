@@ -122,8 +122,17 @@ impl Projection {
         macro_rules! property {
             ($field:ident, $value:expr, $member:ident) => {
                 if let Some(value) = sample!($field, $value) {
-                    edit!().properties_mut().$member =
+                    let next =
                         value.or_else(|| baseline.properties.as_ref()?.$member.as_ref().cloned());
+                    let target = edit!();
+                    if target
+                        .properties
+                        .as_ref()
+                        .and_then(|props| props.$member.as_ref())
+                        != next.as_ref()
+                    {
+                        target.properties_mut().$member = next;
+                    }
                 }
             };
         }

@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 40] = [
+const STORIES: [Story; 41] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -933,6 +933,62 @@ const STORIES: [Story; 40] = [
         fixture: None,
     },
     Story {
+        path: "studio/compound_s2.fret",
+        id: "studio.compound-s2",
+        alias: "StudioCompoundS2",
+        title: "Studio material and asset workbench",
+        symbols: &[
+            "AssetGridRoot",
+            "AssetGridScroller",
+            "AssetGridItems",
+            "AssetGridEmpty",
+            "AssetPickerPopoverRoot",
+            "AssetPickerPopoverTrigger",
+            "AssetPickerPopoverContent",
+            "AssetPickerPopoverSearch",
+            "AssetPickerPopoverResults",
+            "AssetPickerPopoverOption",
+            "AssetTileRoot",
+            "AssetTilePreview",
+            "AssetTileCaption",
+            "AssetTileBadges",
+            "ColorPickerPopoverRoot",
+            "ColorPickerPopoverTrigger",
+            "ColorPickerPopoverContent",
+            "ColorPickerPopoverControls",
+            "ColorPickerPopoverPlane",
+            "ColorPickerPopoverContrast",
+            "ColorPickerPopoverChannels",
+            "ColorPickerPopoverSwatches",
+            "CommandPaletteRoot",
+            "CommandPaletteTrigger",
+            "CommandPaletteContent",
+            "CommandPaletteInput",
+            "CommandPaletteResults",
+            "CommandPaletteGroup",
+            "CommandPaletteOption",
+            "CommandPaletteShortcut",
+            "LogConsoleRoot",
+            "LogConsoleToolbar",
+            "LogConsoleFilters",
+            "LogConsoleViewport",
+            "LogConsoleRow",
+            "LogConsoleDetails",
+            "StatusBarRoot",
+            "StatusBarLabel",
+            "StatusBarMetric",
+            "StatusBarChord",
+            "StatusBarTrailing",
+            "WorkbenchTitlebarRoot",
+            "WorkbenchTitlebarDragRegion",
+            "WorkbenchTitlebarDocument",
+            "WorkbenchTitlebarTools",
+            "WorkbenchTitlebarActions",
+        ],
+        viewport: [1440, 960],
+        fixture: None,
+    },
+    Story {
         path: "studio/editors.fret",
         id: "studio.editors",
         alias: "StudioEditors",
@@ -1323,7 +1379,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 47);
+    assert_eq!(sources.len(), 48);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

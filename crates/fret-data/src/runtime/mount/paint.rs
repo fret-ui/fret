@@ -342,8 +342,21 @@ pub(super) fn set_text(
                 let (hash, changed) =
                     secret_editor_text_changed(tree, node, resolved, previous_hash);
                 if changed {
-                    let owned = zeroize::Zeroizing::new(resolved.to_owned());
-                    if set_secret_editor_text(tree, node, &owned)? {
+                    // Adapter strings live outside tree scratch. Borrow them directly
+                    // when rebinding a selectable label to its next occupant.
+                    let accepted = match text {
+                        vm::Text::Shared(s) | vm::Text::InlineShared { text: s, .. } => {
+                            set_secret_editor_text(tree, node, s)?
+                        }
+                        vm::Text::Borrowed(s) | vm::Text::InlineBorrowed { text: s, .. } => {
+                            set_secret_editor_text(tree, node, s)?
+                        }
+                        vm::Text::Ref(_) | vm::Text::InlineRef { .. } => {
+                            let owned = zeroize::Zeroizing::new(resolved.to_owned());
+                            set_secret_editor_text(tree, node, &owned)?
+                        }
+                    };
+                    if accepted {
                         *projected_hash = Some(hash);
                     }
                 } else {

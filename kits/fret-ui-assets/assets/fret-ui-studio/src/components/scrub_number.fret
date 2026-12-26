@@ -126,6 +126,7 @@ skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
 }
 
 export(package) struct ScrubSettings {
+    dense: Bool = false
     label: String = ""
     axis: ScrubAxis = .None
     disabled: Bool = false
@@ -271,13 +272,20 @@ export(package) component ScrubField<Value>(
                             as part fill {
                             frame(
                                 w: 1fr,
-                                h: $StudioTokens.high_contrast ? 2px : 1fr,
+                                h: settings.dense || $StudioTokens.high_contrast ? 2px : 1fr,
                                 anchor: .bottom_start,
                                 radius: $StudioTokens.radius.xs,
                                 bg: $StudioTokens.scrub.range,
-                                opacity: $StudioTokens.high_contrast ? 1.0 : 0.055,
+                                opacity: settings.dense || $StudioTokens.high_contrast ? 1.0 : 0.055,
                             )
-                            frame(w: 2dp, h: 1fr, anchor: .top_end, bg: $StudioTokens.scrub.range)
+                            if !settings.dense {
+                                frame(
+                                    w: 2dp,
+                                    h: 1fr,
+                                    anchor: .top_end,
+                                    bg: $StudioTokens.scrub.range,
+                                )
+                            }
                         }
                     }
                 }

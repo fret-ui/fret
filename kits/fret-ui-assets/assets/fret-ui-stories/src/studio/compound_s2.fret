@@ -1,0 +1,457 @@
+// fret-story {"schema":1,"title":"Studio material and asset workbench","symbols":["AssetGridRoot","AssetGridScroller","AssetGridItems","AssetGridEmpty","AssetPickerPopoverRoot","AssetPickerPopoverTrigger","AssetPickerPopoverContent","AssetPickerPopoverSearch","AssetPickerPopoverResults","AssetPickerPopoverOption","AssetTileRoot","AssetTilePreview","AssetTileCaption","AssetTileBadges","ColorPickerPopoverRoot","ColorPickerPopoverTrigger","ColorPickerPopoverContent","ColorPickerPopoverControls","ColorPickerPopoverPlane","ColorPickerPopoverContrast","ColorPickerPopoverChannels","ColorPickerPopoverSwatches","CommandPaletteRoot","CommandPaletteTrigger","CommandPaletteContent","CommandPaletteInput","CommandPaletteResults","CommandPaletteGroup","CommandPaletteOption","CommandPaletteShortcut","LogConsoleRoot","LogConsoleToolbar","LogConsoleFilters","LogConsoleViewport","LogConsoleRow","LogConsoleDetails","StatusBarRoot","StatusBarLabel","StatusBarMetric","StatusBarChord","StatusBarTrailing","WorkbenchTitlebarRoot","WorkbenchTitlebarDragRegion","WorkbenchTitlebarDocument","WorkbenchTitlebarTools","WorkbenchTitlebarActions"],"viewport":[1440,960]}
+@fret(1)
+import { active_chord_prefix } from "@fret_ui/app/core"
+
+@story("studio.compound-s2")
+
+import "@fret_ui/studio" as studio
+
+import { Icons } from "@fret_ui/icons"
+
+export {
+    studio_dark as dark,
+    studio_light as light,
+    studio_high_contrast as high_contrast,
+} from "@fret_ui/studio"
+
+extern readonly logs: VirtualAdapter<studio::LogEntry>? = "studio.s2.logs"
+
+// The host publishes the same bounded rows as the virtual window and can
+// resolve a controlled selection outside it without scanning the full log.
+extern readonly log_window: List<studio::LogEntry>? = "studio.s2.log_window"
+
+extern readonly log_selection: studio::VirtualLogEntry? = "studio.s2.log_selection"
+
+extern readonly prefix: String? = "studio.s2.chord"
+
+tokens Glazes {
+    celadon: Color = #3fb79f
+    ember: Color = #ff7541
+    cobalt: Color = #558afe
+    porcelain: Color = #ebd6ae
+    shine: Color = #fff
+    shade: Color = #11121b
+}
+
+const events: List<studio::LogEntry> = [
+    { id: 1u64, time: "10:42:01", level: .Success, message: "Compiled 18 material variants" },
+    {
+        id: 2u64,
+        time: "10:42:02",
+        level: .Warning,
+        message: "Coat roughness uses the fallback texture",
+    },
+    { id: 3u64, time: "10:42:03", level: .Info, message: "Preview ready at 2048 × 2048" },
+]
+
+const commands: List<studio::CommandItem> = [
+    { id: 1u64, label: "Bake material", shortcut: "Ctrl+K Ctrl+B", icon: $Icons.mesh },
+    { id: 2u64, label: "Reveal in library", shortcut: "Ctrl+K Ctrl+R", icon: $Icons.folder },
+    { id: 3u64, label: "Capture preview", shortcut: "Ctrl+Shift+P", icon: $Icons.camera },
+]
+
+component MaterialTile(id: RowKey, label: String, tint: Color, selected: RowKey?) {
+    studio::AssetTileRoot(
+        asset_key: id,
+        label: label,
+        selected: selected == id,
+        draggable: true,
+        drag_kind: 1,
+        drag_handle: id,
+        drag_preview: label,
+        w: clamp(112dp, 1fr, 182dp),
+    ) {
+        fill {
+            studio::AssetTilePreview(h: 96dp) {
+                frame(
+                    size: 72dp,
+                    radius: $studio::StudioTokens.radius.pill,
+                    bg: linear_gradient(
+                        55deg,
+                        [($Glazes.shine, 0.0), (tint, 0.38), ($Glazes.shade, 1.0)],
+                    ),
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+            }
+            studio::AssetTileCaption(label: label, caption_suffix: ".mat")
+            studio::AssetTileBadges() {
+                text(
+                    selected == id ? "Active" : "PBR",
+                    font_size: $studio::StudioTokens.font.size_sm,
+                    color: $studio::StudioTokens.text.secondary,
+                    selectable: false,
+                )
+            }
+        }
+    }
+}
+
+const plane_rows: List<studio::ColorPlaneSlice> = [
+    {
+        id: 0u64,
+        a: #eaeaea,
+        b: #ffd3bd,
+        c: #ffb389,
+        d: #ff843c,
+        e: #ff0000,
+        srgb: 8.040%,
+        p3: 10.409%,
+    },
+    {
+        id: 1u64,
+        a: #c2c2c2,
+        b: #fbab95,
+        c: #ff8a61,
+        d: #ff4f00,
+        e: #ff0000,
+        srgb: 26.990%,
+        p3: 34.606%,
+    },
+    {
+        id: 2u64,
+        a: #9a9a9a,
+        b: #d08470,
+        c: #fd6037,
+        d: #ff0000,
+        e: #ff0000,
+        srgb: 51.158%,
+        p3: 64.699%,
+    },
+    {
+        id: 3u64,
+        a: #757575,
+        b: #a75e4b,
+        c: #d03300,
+        d: #f40000,
+        e: #ff0000,
+        srgb: 48.880%,
+        p3: 54.986%,
+    },
+    {
+        id: 4u64,
+        a: #525252,
+        b: #7f3a29,
+        c: #a40000,
+        d: #c40000,
+        e: #e20000,
+        srgb: 38.018%,
+        p3: 42.767%,
+    },
+    {
+        id: 5u64,
+        a: #313131,
+        b: #591706,
+        c: #780000,
+        d: #940000,
+        e: #ae0000,
+        srgb: 27.155%,
+        p3: 30.548%,
+    },
+    {
+        id: 6u64,
+        a: #131313,
+        b: #330000,
+        c: #4c0000,
+        d: #630000,
+        e: #790000,
+        srgb: 16.293%,
+        p3: 18.329%,
+    },
+    {
+        id: 7u64,
+        a: #010101,
+        b: #0f0000,
+        c: #1f0000,
+        d: #300000,
+        e: #410000,
+        srgb: 5.431%,
+        p3: 6.110%,
+    },
+]
+
+component MaterialCommands(pending: String) {
+    state palette: Bool = true
+    state command_query: String = ""
+    col(w: 1fr, h: .fit) {
+        provide active_chord_prefix: pending
+        studio::CommandPaletteRoot(
+            open <=> palette,
+            embedded: true,
+            query <=> command_query,
+            commands: commands,
+            sequences: [
+                { id: 1u64, strokes: ["Ctrl+K", "Ctrl+B"] },
+                { id: 2u64, strokes: ["Ctrl+K", "Ctrl+R"] },
+            ],
+        ) {
+            on open => set palette = true
+            on close => set palette = false
+            on select(_) => set palette = false
+            fill results {
+                studio::CommandPaletteGroup(heading: "Material tools") {
+                    for cmd in commands key cmd.id {
+                        studio::CommandPaletteOption(command: cmd)
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Story() {
+    state assets: Bool = true
+    state color: Bool = true
+    state query: String = ""
+
+    state selected: RowKey? = 2u64
+    state log_key: RowKey? = 2u64
+    state details: Bool = true
+    state view: studio::ColorPickerView = {
+        open: true,
+        readout: "linear",
+        linear: #ff864fcc,
+        linear_rgba: (2.0, 0.24, 0.08, 0.8),
+        hue: 35.380386,
+        saturation: 0.500662,
+        tone: 0.692495,
+        alpha: 0.8,
+        red: 2.0,
+        green: 0.24,
+        blue: 0.08,
+        ev: 1.0,
+        ev_x: 56.25%,
+        hue_x: 9.828%,
+        alpha_x: 80%,
+        hex_sdr_preview: true,
+        plane_color: #ff6138,
+    }
+    // Plan 85 reference snapshot for hosts without Inspector. Linear foreground
+    // (2, 0.24, 0.08, 0.8) over opaque (0.01, 0.01, 0.01), at +1 EV.
+    // An attached ColorPickerController replaces the entire projection.
+    state wide: studio::WideColorView = {
+        active: true,
+        linear: #ff864fcc,
+        ev: 1.0,
+        extended: true,
+        hdr: true,
+        swatch: #ff864fcc,
+        x: 50.0662%,
+        y: 30.7505%,
+        l: 0.6924951,
+        c: 0.2002650,
+        h: 35.3803860,
+        wcag: 8.9016534,
+        apca: -50.7607675,
+        srgb_x: 57.36022%,
+        srgb_y: 33.99068%,
+        p3_x: 66.54144%,
+        p3_y: 31.92931%,
+        rows: plane_rows,
+    }
+    state hex: String = "#FF8650CC"
+    let pending = prefix ?? studio::format_shortcut(
+        "K",
+        $env.shortcut_uses_command,
+        true,
+        false,
+        false,
+    )
+    col(
+        w: 100%,
+        h: 100%,
+        gap: 1dp,
+        bg: $studio::StudioTokens.border.separator,
+        color: $studio::StudioTokens.text.primary,
+        text_style: $studio::StudioTokens.font.body,
+    ) {
+        studio::WorkbenchTitlebarRoot() {
+            fill {
+                studio::WorkbenchTitlebarDragRegion() {
+                    studio::WorkbenchTitlebarDocument(
+                        title: "Ember   /   Materials   /   Kiln.scene",
+                    )
+                }
+            }
+            fill tools {
+                studio::WorkbenchTitlebarTools(pending_chord: pending)
+            }
+        }
+        row(w: 1fr, h: 1fr, gap: 1dp) {
+            col(w: 23%, h: 1fr, pad: 12dp, gap: 12dp, bg: $studio::StudioTokens.surface.panel) {
+                text("Library", font_weight: 600, selectable: false)
+                studio::AssetPickerPopoverRoot(
+                    open <=> assets,
+                    query <=> query,
+                    reference: "Materials / Ceramics",
+                    items: [
+                        { id: 1u64, label: "Celadon" },
+                        { id: 2u64, label: "Ember" },
+                        { id: 3u64, label: "Cobalt" },
+                        { id: 4u64, label: "Porcelain" },
+                    ],
+                ) {
+                    on open => set assets = true
+                    on dismiss => set assets = false
+                    on clear => set query = ""
+                    on pick(key) => set selected = key
+                }
+                frame(
+                    h: $view.text_a11y_scale > 1.0 ? 226dp : 152dp,
+                    hit: .none,
+                    a11y: .decorative,
+                ) {}
+                studio::AssetGridScroller(view_height: 1fr) {
+                    col(w: 1fr, h: .fit, pad: 8dp, gap: 12dp) {
+                        text("Collections", font_weight: 600, selectable: false)
+                        text(
+                            "Ceramics    /    04",
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: true,
+                        )
+                        text(
+                            "Metals         /    12",
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: true,
+                        )
+                        text(
+                            "Textiles       /    08",
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            selectable: true,
+                        )
+                        studio::AssetGridEmpty(label: "No missing references")
+                    }
+                }
+            }
+            col(w: 1fr, h: 1fr, pad: 12dp, gap: 12dp, bg: $studio::StudioTokens.surface.panel) {
+                MaterialCommands(pending: pending)
+                studio::AssetGridRoot(
+                    label: "Ceramics",
+                    selection <=> selected,
+                    view_height: $view.text_a11y_scale > 1.0 ? 188dp : 154dp,
+                ) {
+                    studio::AssetGridItems() {
+                        MaterialTile(
+                            id: 1u64,
+                            label: "Celadon",
+                            tint: $Glazes.celadon,
+                            selected: selected,
+                        )
+                        MaterialTile(
+                            id: 2u64,
+                            label: "Ember",
+                            tint: $Glazes.ember,
+                            selected: selected,
+                        )
+                        MaterialTile(
+                            id: 3u64,
+                            label: "Cobalt",
+                            tint: $Glazes.cobalt,
+                            selected: selected,
+                        )
+                        MaterialTile(
+                            id: 4u64,
+                            label: "Porcelain",
+                            tint: $Glazes.porcelain,
+                            selected: selected,
+                        )
+                    }
+                }
+                scroll_view(
+                    w: 1fr,
+                    h: 1fr,
+                    axis: .y,
+                    overscroll: .contain,
+                    bg: $studio::StudioTokens.surface.input,
+                ) {
+                    col(w: 1fr, h: .fit, pad: 12dp, gap: 8dp) {
+                        text("Shader parameters", font_weight: 600, selectable: false)
+                        for name in [
+                            "Base color",
+                            "Metallic",
+                            "Roughness",
+                            "Coat weight",
+                            "Transmission",
+                        ] key name {
+                            row(w: 1fr, h: clamp(28dp, .fit, 64dp), align_y: .center, gap: 12dp) {
+                                text(name, w: 38%, truncate: true, selectable: false)
+                                stack(
+                                    w: 1fr,
+                                    h: 8dp,
+                                    radius: $studio::StudioTokens.radius.sm,
+                                    bg: $studio::StudioTokens.surface.hover,
+                                ) {
+                                    frame(
+                                        w: name == "Base color" ? 85% : name == "Roughness" ? 48% : 12%,
+                                        h: 1fr,
+                                        radius: $studio::StudioTokens.radius.sm,
+                                        bg: $studio::StudioTokens.accent.text,
+                                        anchor: .top_start,
+                                        hit: .none,
+                                    ) {}
+                                }
+                            }
+                        }
+                        text(
+                            "materials/ceramics/ember.mat",
+                            direction: .ltr,
+                            selectable: true,
+                            truncate: true,
+                        )
+                    }
+                }
+            }
+            col(w: 27%, h: 1fr, pad: 12dp, gap: 12dp, bg: $studio::StudioTokens.surface.panel) {
+                text("Emission", font_weight: 600, selectable: false)
+                studio::ColorPickerPopoverRoot(
+                    open <=> color,
+                    picker_view <=> view,
+                    wide_view <=> wide,
+                    hex <=> hex,
+                    hdr: true,
+                    label: "Ember   /   HDR",
+                    sample_scope: "Viewport",
+                ) {
+                    on open => set color = true
+                    on dismiss => set color = false
+                    fill tools {
+                        text(
+                            "OKLCH    /    sRGB + Display P3",
+                            direction: .ltr,
+                            font_weight: 600,
+                            selectable: false,
+                        )
+                    }
+                }
+            }
+        }
+        studio::LogConsoleRoot(
+            rows: log_window ?? events,
+            selected_entry: log_selection,
+            adapter: logs,
+            selected <=> log_key,
+            details_open <=> details,
+            view_height: $view.text_a11y_scale > 1.0 ? 270dp : 194dp,
+            new_count: 3,
+            metadata: {
+                category: "Material compiler",
+                stack_trace: "textures/ceramics/ember_coat.png",
+            },
+        )
+        studio::StatusBarRoot() {
+            studio::StatusBarLabel(label: "Preview ready", tone: .Success)
+            studio::StatusBarChord(
+                pending_chord: pending,
+                chord_feedback: pending != "" ? "Waiting for next key" : null,
+            )
+            studio::StatusBarTrailing() {
+                studio::StatusBarMetric(metric: "60.0 FPS")
+                studio::StatusBarMetric(metric: "16.67 ms")
+                studio::StatusBarMetric(metric: "Frame 0248")
+            }
+        }
+    }
+}
