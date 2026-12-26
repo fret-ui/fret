@@ -78,7 +78,14 @@ impl Walk<'_> {
         conditional: bool,
         budget: &mut usize,
     ) {
-        let spec = &self.inputs.specs[&self.inputs.scopes[&self.owner.file].package];
+        let Some(spec) = self
+            .inputs
+            .scopes
+            .get(&self.owner.file)
+            .and_then(|scope| self.inputs.specs.get(&scope.package))
+        else {
+            return;
+        };
         if *budget == 0
             || spec.role != PackageRole::Library
             || spec.manifest.as_ref().is_none_or(|m| m.i18n.is_none())

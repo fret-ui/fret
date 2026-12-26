@@ -42,6 +42,18 @@ impl Walk<'_> {
             }
         }
         for (id, &e) in b.exprs().iter() {
+            if let HirExpr::Literal(Literal::Int(value) | Literal::U64(value)) = e
+                && b.text(value)
+                    .and_then(|text| text.replace('_', "").parse::<u64>().ok())
+                    .is_some_and(|value| value > (1u64 << 53))
+                && label(id) == Some("Number")
+            {
+                self.lint(
+                    id,
+                    "int_to_number_precision_loss",
+                    "integer outside the exact range of Number (±2^53) may round during promotion",
+                );
+            }
             let redundant = match e {
                 HirExpr::Binary {
                     op: BinaryOp::Coalesce,
@@ -92,6 +104,7 @@ impl Walk<'_> {
     fn arms(&mut self, arms: Block) {
         let b = self.b;
         let mut seen = std::collections::HashSet::new();
+        let mut seen_variants = std::collections::BTreeSet::new();
         let mut complete = false;
         for &stmt in b.block(arms).unwrap_or_default() {
             let (HirStmt::Control(Control::Arm, arm) | HirStmt::ValueArm(arm)) = stmt else {
@@ -102,7 +115,9 @@ impl Walk<'_> {
                 let Some(pattern) = b.patterns().get(p) else {
                     continue;
                 };
-                if complete || matches!(pattern, HirPattern::Literal(..)) && !seen.insert(*pattern)
+                if complete
+                    || !matches!(pattern, HirPattern::Bind(_) | HirPattern::Error)
+                        && !seen.insert(*pattern)
                 {
                     self.lint(
                         p,
@@ -110,10 +125,19 @@ impl Walk<'_> {
                         "an earlier pattern already covers this arm",
                     );
                 }
-                complete |= matches!(pattern, HirPattern::Bind(_))
-                    || [false, true]
-                        .into_iter()
-                        .all(|v| seen.contains(&HirPattern::Literal(Literal::Bool(v), false)));
+                complete |= matches!(pattern, HirPattern::Bind(_));
+                if let HirPattern::Variant(path, _, _) = *pattern {
+                    let name = sema::dot_member_name(b, path)
+                        .map(str::to_owned)
+                        .or_else(|| sema::body_path_string(b, path));
+                    if name.is_some_and(|name| !seen_variants.insert(name)) {
+                        self.lint(
+                            p,
+                            "unreachable_match_arm",
+                            "an earlier pattern already covers this arm",
+                        );
+                    }
+                }
             }
         }
     }

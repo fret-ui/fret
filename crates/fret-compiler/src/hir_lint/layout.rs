@@ -59,7 +59,12 @@ impl Walk<'_> {
             self.lint(id,"truncate_with_inline_margin","inline margin reduces the content width available for ellipsis truncation");
         }
         if implicit
-            && (0..2).any(|i| scroll[i] && (fits[i] || sizes[i].is_none() && parent.fits[i]))
+            && (0..2).any(|i| {
+                scroll.get(i).copied().unwrap_or(false)
+                    && (fits.get(i).copied().unwrap_or(false)
+                        || sizes.get(i).is_none_or(Option::is_none)
+                            && parent.fits.get(i).copied().unwrap_or(false))
+            })
         {
             self.lint(
                 id,
@@ -81,7 +86,10 @@ impl Walk<'_> {
                     | "scroll_view"
             )
             && !matches!(dot("display"), Some("contents" | "none"))
-            && (0..2).any(|i| parent.scroll[i] && sizes[i].is_none())
+            && (0..2).any(|i| {
+                parent.scroll.get(i).copied().unwrap_or(false)
+                    && sizes.get(i).is_none_or(Option::is_none)
+            })
         {
             self.lint(
                 id,

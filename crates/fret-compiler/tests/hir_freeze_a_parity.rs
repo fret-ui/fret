@@ -129,9 +129,88 @@ fn identities_and_dynamic_backdrop() {
     );
 }
 #[test]
+fn p0_7_contrast_prover_never_false_proved() {
+    for body in [
+        "skin WhiteBg { bg: #eee } skin Panel { color: #fff; bg: #000; ...WhiteBg } export component App() { row(skin: Panel) }",
+        "export component App() { text(\"Hi\", color: #fff, bg: #000) { when .hover { bg: #eee } } }",
+        "export component App() { row(color: #fff, bg: #000, gradient: linear(0deg, #000, #fff)) }",
+        "export component App() { row(color: #fff, bg: #000, bg_image: image(\"x\")) }",
+        "export component App() { row(color: #fff, bg: #000, material: blur(4dp)) }",
+        "tokens T { fg: Color = #fff; bg: Color = #000 } theme broken for T { bg = #eee } export component App() { text(\"Hi\", color: $T.fg, bg: $T.bg) }",
+    ] {
+        let mut db = QueryDb::default();
+        let package = db.load_package_graph(&app(body), "host", None).unwrap();
+        let report = db.lint_package(package.root).unwrap();
+        assert!(
+            report
+                .proofs()
+                .iter()
+                .all(|proof| proof.status() != ProofStatus::Proved),
+            "{body}: {report:?}"
+        );
+    }
+}
+#[test]
+fn p2_8_duplicate_property_preserves_diagnostics() {
+    let mut db = QueryDb::default();
+    let package = db
+        .load_package_graph(
+            &app("export component App() { row(src: \"a\", src: \"b\") }"),
+            "host",
+            None,
+        )
+        .unwrap();
+    let report = db.lint_package(package.root).unwrap();
+    assert_eq!(
+        report
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "E205")
+            .count(),
+        2,
+        "{report:?}"
+    );
+}
+#[test]
+fn p1_8_hir_lint_full_parity() {
+    let fs = app(
+        "export component App() { row(direction: .ltr) { when .hover { when .pressed { unknown_property: 1 } } } }",
+    );
+    let mut db = QueryDb::default();
+    let package = db.load_package_graph(&fs, "host", None).unwrap();
+    let report = db.lint_package(package.root).unwrap();
+    assert!(
+        report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "E205"),
+        "{report:?}"
+    );
+    assert!(
+        !report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "physical_edge_in_rtl_project"),
+        "{report:?}"
+    );
+    let nullable = app(
+        "export component App(value: Bool?) { match value { true => { text(\"yes\") } false => { text(\"no\") } null => { text(\"unset\") } } }",
+    );
+    let mut db = QueryDb::default();
+    let package = db.load_package_graph(&nullable, "host", None).unwrap();
+    let report = db.lint_package(package.root).unwrap();
+    assert!(
+        !report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "unreachable_match_arm"),
+        "{report:?}"
+    );
+}
+#[test]
 fn zero_cst_leak_gate() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = ["sema", "query", "hir_emit", "hir_lint"]
+    let mut stack = ["sema", "query", "hir_emit", "hir_lint", "hir"]
         .map(|d| src.join(d))
         .to_vec();
     while let Some(dir) = stack.pop() {
@@ -141,7 +220,10 @@ fn zero_cst_leak_gate() {
                 stack.push(p);
                 continue;
             }
-            if p.extension().is_none_or(|x| x != "rs") || p == src.join("query/frontend.rs") {
+            if p.extension().is_none_or(|x| x != "rs")
+                || p == src.join("query/frontend.rs")
+                || p == src.join("hir/lower.rs")
+            {
                 continue;
             }
             let s = fs::read_to_string(&p).unwrap();
@@ -156,10 +238,26 @@ fn zero_cst_leak_gate() {
                 "skip_heavy_lints",
                 "compile_package(",
                 "typecheck::check(",
+                "crate::linker",
+                "CompiledPackageCache",
+                "emit::rom",
+                "crate::emit::encode(",
+                "typecheck::projection",
+                "typecheck::skin",
+                "typecheck::lints",
             ] {
                 assert!(!s.contains(banned), "{p:?} leaks {banned}");
             }
         }
+    }
+    let facts = fs::read_to_string(src.join("lint_facts.rs")).unwrap();
+    for banned in [
+        "SyntaxNode",
+        "SyntaxKind",
+        "SyntaxToken",
+        "fret_syntax::ast",
+    ] {
+        assert!(!facts.contains(banned), "lint_facts.rs leaks {banned}");
     }
 }
 struct Disk;

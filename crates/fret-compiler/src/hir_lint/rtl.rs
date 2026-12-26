@@ -16,10 +16,11 @@ const RTL: u64 = AXES[0];
 struct Cascade {
     axes: BTreeMap<String, usize>,
     mirrored: bool,
+    uncertain: bool,
     resting: bool,
     responses: Vec<(u64, bool)>,
 }
-fn directional(b: &BodyHir, expr: ExprId) -> bool {
+fn directional(r: &mut HirResolver<'_>, owner: OwnerId, b: &BodyHir, expr: ExprId) -> Option<bool> {
     let mut e = sema::unwrap_group(b, expr);
     if let Some(HirExpr::Unary {
         op: UnaryOp::Negate,
@@ -29,7 +30,10 @@ fn directional(b: &BodyHir, expr: ExprId) -> bool {
         e = *expr;
     }
     let Some(&HirExpr::Literal(Literal::Length(k))) = b.exprs().get(e) else {
-        return false;
+        return r
+            .eval_const_expr(owner, b, e, &BTreeMap::new(), None)
+            .and_then(|value| value.as_f64())
+            .map(|value| value != 0.0 && value.abs() != 0.5);
     };
     let text = b.text(k).unwrap_or_default();
     [("deg", 180.0), ("rad", std::f64::consts::PI), ("turn", 0.5)]
@@ -39,6 +43,7 @@ fn directional(b: &BodyHir, expr: ExprId) -> bool {
                 .and_then(|s| s.replace('_', "").parse::<f64>().ok())
                 .is_some_and(|v| v != 0.0 && v.abs() != half)
         })
+        .into()
 }
 impl Cascade {
     fn guard(&mut self, b: &BodyHir, e: ExprId, scope: OwnerId) -> Option<u64> {
@@ -69,7 +74,7 @@ impl Cascade {
     }
     fn read(
         &mut self,
-        r: &HirResolver<'_>,
+        r: &mut HirResolver<'_>,
         owner: OwnerId,
         b: &BodyHir,
         block: Block,
@@ -85,10 +90,16 @@ impl Cascade {
                     };
                     let angle = match b.text(k)? {
                         "mirror_rtl" if guard == u64::MAX => {
-                            self.mirrored = matches!(
-                                b.exprs().get(e),
-                                Some(HirExpr::Literal(Literal::Bool(true)))
-                            );
+                            match b.exprs().get(e) {
+                                Some(HirExpr::Literal(Literal::Bool(value))) => {
+                                    self.mirrored = *value
+                                }
+                                _ => self.uncertain = true,
+                            }
+                            continue;
+                        }
+                        "mirror_rtl" => {
+                            self.uncertain = true;
                             continue;
                         }
                         "rotate" => e,
@@ -100,7 +111,7 @@ impl Cascade {
                         }
                         _ => continue,
                     };
-                    let rotate = directional(b, angle);
+                    let rotate = directional(r, owner, b, angle)?;
                     if guard == u64::MAX {
                         self.resting = rotate;
                     } else {
@@ -133,7 +144,7 @@ impl Cascade {
     }
     fn skin(
         &mut self,
-        r: &HirResolver<'_>,
+        r: &mut HirResolver<'_>,
         caller: OwnerId,
         name: &str,
         guard: u64,
@@ -162,7 +173,7 @@ impl Walk<'_> {
         &mut self,
         id: NodeId,
         node: &HirNode,
-        r: &HirResolver<'_>,
+        r: &mut HirResolver<'_>,
         skin: Option<ExprId>,
         mirror: Option<ExprId>,
     ) {
@@ -176,6 +187,7 @@ impl Walk<'_> {
         }) || cascade
             .read(r, self.owner, self.b, node.children, u64::MAX, &mut budget)
             .is_none()
+            || cascade.uncertain
         {
             self.report.proofs.push(Proof {
                 owner: self.owner,

@@ -112,17 +112,45 @@ impl Collector<'_> {
         let saved = self.lets.len();
         for &stmt in b.block(block).unwrap_or_default() {
             match stmt {
-                HirStmt::Attr(a) => {
-                    if let Some(&HirAttr::Property(Some(name), expr)) = b.attrs().get(a) {
+                HirStmt::Attr(a) => match b.attrs().get(a) {
+                    Some(HirAttr::Property(Some(name), expr)) => {
+                        let name = b.text(*name).unwrap_or_default();
+                        if matches!(name, "gradient" | "bg_image" | "material" | "skin")
+                            || name == "opacity"
+                                && !matches!(
+                                    b.exprs().get(*expr),
+                                    Some(HirExpr::Literal(Literal::Float(_) | Literal::Int(_)))
+                                )
+                        {
+                            self.out.push(Style {
+                                part: part.map(str::to_owned),
+                                name: "__contrast_unknown".into(),
+                                expr: *expr,
+                                guard: parent,
+                                value: None,
+                            });
+                        }
                         self.out.push(Style {
                             part: part.map(str::to_owned),
-                            name: b.text(name).unwrap_or_default().into(),
-                            expr,
+                            name: name.into(),
+                            expr: *expr,
                             guard: parent,
                             value: None,
                         });
                     }
-                }
+                    Some(HirAttr::Spread(_)) => {
+                        if let Some((expression, _)) = b.exprs().iter().next() {
+                            self.out.push(Style {
+                                part: part.map(str::to_owned),
+                                name: "__contrast_unknown".into(),
+                                expr: expression,
+                                guard: parent,
+                                value: None,
+                            });
+                        }
+                    }
+                    _ => {}
+                },
                 HirStmt::Declare(Declaration::Let, binding) => {
                     if let Some(entry) = let_binding(b, binding) {
                         self.lets.push(entry);
@@ -142,6 +170,20 @@ impl Collector<'_> {
                 }
                 HirStmt::Control(Control::Override, fields) => {
                     let name = target_name(b, fields);
+                    if let Some(expression) = b.block(fields).and_then(|items| {
+                        items.iter().find_map(|item| match *item {
+                            HirStmt::Expr(expr) => Some(expr),
+                            _ => None,
+                        })
+                    }) {
+                        self.out.push(Style {
+                            part: name.clone().or_else(|| part.map(str::to_owned)),
+                            name: "__contrast_unknown".into(),
+                            expr: expression,
+                            guard: parent,
+                            value: None,
+                        });
+                    }
                     for &inner in b.block(fields).unwrap_or_default() {
                         if let HirStmt::Control(Control::Scope, scope) = inner {
                             self.collect(b, scope, name.as_deref(), parent);
@@ -150,6 +192,22 @@ impl Collector<'_> {
                 }
                 HirStmt::Control(Control::Scope, inner) => {
                     self.collect(b, inner, part, parent);
+                }
+                HirStmt::Control(Control::Spread(_), spread) => {
+                    if let Some(expression) = b.block(spread).and_then(|items| {
+                        items.iter().find_map(|item| match *item {
+                            HirStmt::Expr(expr) => Some(expr),
+                            _ => None,
+                        })
+                    }) {
+                        self.out.push(Style {
+                            part: part.map(str::to_owned),
+                            name: "__contrast_unknown".into(),
+                            expr: expression,
+                            guard: parent,
+                            value: None,
+                        });
+                    }
                 }
                 HirStmt::Skin(id) => {
                     if let Some(skin) = b.skins().get(id) {

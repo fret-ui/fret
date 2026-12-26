@@ -118,6 +118,7 @@ struct Walk<'a> {
     wrapped: bool,
     wrapped_controller: Option<crate::typecheck::nodes::RootController>,
     report: &'a mut LintReport,
+    themed_tokens: bool,
 }
 impl Walk<'_> {
     fn lint<T: BodyRecord + Mapped>(&mut self, id: Handle<T>, code: &str, msg: &str) {
@@ -184,7 +185,7 @@ impl Walk<'_> {
             Some(HirExpr::Literal(Literal::Color(s)))
                 if b.text(*s)
                     .and_then(sema::parse_color_literal)
-                    .is_some_and(|c| c[3] != 0) =>
+                    .is_some_and(|c| c.get(3).is_some_and(|alpha| *alpha != 0)) =>
             {
                 self.lint(
                     id,
@@ -229,12 +230,14 @@ impl Walk<'_> {
     ) -> layout::Context {
         let b = self.b;
         let tag = sema::nominal_name(b, node.tag).unwrap_or_default();
+        let package_rtl = self.rtl;
         let callee = resolver
             .universe
             .resolve(self.owner.file, &tag)
             .and_then(|s| resolver.universe.component_contract(s.owner));
-        let package_rtl = self.rtl;
         let mut props = BTreeMap::new();
+        let mut property_occurrences = Vec::new();
+        let mut rule_property_occurrences = Vec::new();
         let mut click = false;
         let mut pointer = false;
         let mut children = 0;
@@ -281,6 +284,7 @@ impl Walk<'_> {
                                     actual_value = Some(a);
                                 }
                                 props.insert(name, (a, e));
+                                property_occurrences.push((name, a, e));
                             }
                         }
                     }
@@ -297,11 +301,26 @@ impl Walk<'_> {
                     HirStmt::Rule(r) => {
                         if let Some(rule) = b.rules().get(r) {
                             predicates.push(rule.condition);
-                            for stmt in b.block(rule.effects).unwrap_or_default() {
-                                if let HirStmt::Attr(a) = *stmt
-                                    && let Some(&HirAttr::Property(Some(k), e)) = b.attrs().get(a)
-                                {
-                                    self.property(a, b.text(k).unwrap_or_default(), e);
+                            let mut rules = vec![rule.effects];
+                            while let Some(effects) = rules.pop() {
+                                for stmt in b.block(effects).unwrap_or_default() {
+                                    match *stmt {
+                                        HirStmt::Rule(nested) => {
+                                            if let Some(nested) = b.rules().get(nested) {
+                                                rules.push(nested.effects);
+                                            }
+                                        }
+                                        HirStmt::Attr(a) => {
+                                            if let Some(&HirAttr::Property(Some(k), e)) =
+                                                b.attrs().get(a)
+                                            {
+                                                let name = b.text(k).unwrap_or_default();
+                                                self.property(a, name, e);
+                                                rule_property_occurrences.push((a, name));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
@@ -328,6 +347,10 @@ impl Walk<'_> {
                 }
             }
         }
+        self.rtl = package_rtl
+            && !props
+                .get("direction")
+                .is_some_and(|(_, expr)| sema::dot_member_name(b, *expr) == Some("ltr"));
         if matches!(tag.as_str(), "row" | "frame" | "col" | "stack")
             && let Some((_, e)) = props.get("skin")
             && let Some(name) = sema::body_path_string(b, *e)
@@ -376,7 +399,35 @@ impl Walk<'_> {
             None
         };
         let native = callee.is_none() && (!spread || self.wrapped_controller.is_some());
-        for (&name, &(a, e)) in &props {
+        if native {
+            for (attribute, name) in rule_property_occurrences {
+                if crate::typecheck::nodes::native_property_allowed_for(&tag, node_wrapped, name)
+                    == Some(false)
+                {
+                    self.report.diagnostics.push(Diagnostic::error(
+                        "E205",
+                        self.path,
+                        sema::checked_span(self.snapshot, self.owner, attribute),
+                        format!("unknown built-in property `{name}`"),
+                    ));
+                }
+            }
+        }
+        let mut uncertain_contrast = spread
+            || props.keys().any(|name| {
+                matches!(
+                    *name,
+                    "gradient" | "bg_image" | "material" | "skin" | "opacity"
+                )
+            })
+            || self.themed_tokens;
+        for &(name, a, e) in &property_occurrences {
+            uncertain_contrast |= matches!(name, "gradient" | "bg_image" | "material" | "skin")
+                || name == "opacity"
+                    && !matches!(
+                        b.exprs().get(e),
+                        Some(HirExpr::Literal(Literal::Float(_) | Literal::Int(_)))
+                    );
             self.property(a, name, e);
             if native {
                 if matches!(
@@ -412,7 +463,9 @@ impl Walk<'_> {
                 }
             }
         }
-        self.rtl = package_rtl;
+        if !b.rules().is_empty() {
+            uncertain_contrast = true;
+        }
         self.control(id, &tag, &props, &mut context);
         if context.disabled_ink.is_some()
             && matches!(tag.as_str(), "text" | "icon")
@@ -540,7 +593,11 @@ impl Walk<'_> {
             .or_else(|| props.get("bg"))
             .or_else(|| props.get("gradient"))
         {
-            let status = contrast(fg.as_ref(), bg.as_ref());
+            let status = if uncertain_contrast {
+                ProofStatus::Unknown
+            } else {
+                contrast(fg.as_ref(), bg.as_ref())
+            };
             self.report.proofs.push(Proof {
                 owner: self.owner,
                 expression,
@@ -551,6 +608,17 @@ impl Walk<'_> {
     }
     fn run(&mut self, resolver: &mut HirResolver<'_>) {
         self.security(resolver);
+        if matches!(
+            self.owner.local.kind,
+            ItemKind::Fn
+                | ItemKind::Const
+                | ItemKind::State
+                | ItemKind::Computed
+                | ItemKind::Extern
+                | ItemKind::Struct
+        ) {
+            return;
+        }
         self.component_events();
         self.structure();
         let b = self.b;
@@ -607,10 +675,12 @@ impl Walk<'_> {
                 }
             }
         }
-        if self.inputs.specs[&self.inputs.scopes[&self.owner.file].package].role == PackageRole::Mod
-        {
-            return;
-        }
+        let is_mod = self
+            .inputs
+            .scopes
+            .get(&self.owner.file)
+            .and_then(|scope| self.inputs.specs.get(&scope.package))
+            .is_some_and(|package| package.role == PackageRole::Mod);
         for (id, a) in b.attachments().iter() {
             use fret_syntax::BuiltinDirective::{Animation, Transition};
             if !matches!(a.kind, AttachmentKind::Directive(Transition | Animation)) {
@@ -626,6 +696,7 @@ impl Walk<'_> {
                     && let Some(V::FloatBits(ms)) =
                         resolver.eval_const_expr(self.owner, b, e, &BTreeMap::new(), None)
                     && f64::from_bits(ms) > 0.0
+                    && !is_mod
                 {
                     self.lint(
                         e,
@@ -643,7 +714,9 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
     let mut order = VisualOrder::new();
     let u = i.universe();
     let mut resolver = HirResolver::new(&u);
-    let spec = &i.specs[&root];
+    let Some(spec) = i.specs.get(&root) else {
+        return report;
+    };
     let levels = spec
         .manifest
         .as_ref()
@@ -653,16 +726,27 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
         .manifest
         .as_deref()
         .is_some_and(crate::lint_facts::rtl_package);
-    report
-        .diagnostics
-        .extend_from_slice(&i.libraries[&root].diagnostics);
+    if let Some(library) = i.libraries.get(&root) {
+        report.diagnostics.extend_from_slice(&library.diagnostics);
+    }
     for (&file, spec_path) in &spec.files {
         let path = i.paths.get(&file).map(String::as_str).unwrap_or(spec_path);
-        let snapshot = &i.snapshots[&file];
+        let Some(snapshot) = i.snapshots.get(&file) else {
+            continue;
+        };
         for (id, h) in snapshot.items().items().iter() {
             if !matches!(
                 h.key.kind,
-                ItemKind::Component | ItemKind::Skin | ItemKind::Keyframes
+                ItemKind::Component
+                    | ItemKind::Skin
+                    | ItemKind::Keyframes
+                    | ItemKind::ModOverride
+                    | ItemKind::Fn
+                    | ItemKind::Const
+                    | ItemKind::State
+                    | ItemKind::Computed
+                    | ItemKind::Extern
+                    | ItemKind::Struct
             ) {
                 continue;
             }
@@ -693,6 +777,7 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
                 wrapped: wrapped_controller.is_some(),
                 wrapped_controller,
                 report: &mut report,
+                themed_tokens: lut.tokens.keys().any(|(theme, _)| theme.is_some()),
             }
             .run(&mut resolver);
         }
@@ -701,7 +786,9 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
         if !spec.files.contains_key(&owner.file) {
             continue;
         }
-        let table = &lut.states[&owner];
+        let Some(table) = lut.states.get(&owner) else {
+            continue;
+        };
         // The strict contrast oracle partitions at most sixteen independent guard regions.
         const MAX_PARTITIONS: usize = 16;
         if table.rows.len() > MAX_PARTITIONS
@@ -716,31 +803,40 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
         }
         for row in &table.rows {
             for &(g, residual) in row {
-                if residual {
+                if residual && let Some(&(expression, _)) = table.guards.get(g) {
                     report.proofs.push(Proof {
                         owner,
-                        expression: table.guards[g].0,
+                        expression,
                         status: ProofStatus::Unknown,
                     });
                 }
             }
             let mut parts = BTreeMap::new();
+            let mut uncertain_parts = std::collections::BTreeSet::new();
             for style in styles {
                 let live = style.guard().map(|g| {
                     row.binary_search_by_key(&g, |&(n, _)| n)
                         .ok()
-                        .map(|idx| row[idx].1)
+                        .and_then(|idx| row.get(idx).map(|entry| entry.1))
                 });
                 if live == Some(None) {
                     continue;
                 }
                 let (fg, bg) = parts.entry(style.part()).or_insert((None, None));
+                if style.name() == "__contrast_unknown" {
+                    uncertain_parts.insert(style.part());
+                    *fg = None;
+                    *bg = None;
+                    continue;
+                }
                 let value = if live == Some(Some(true))
                     || style.guard().is_some_and(|mut g| {
-                        while let Some(p) = table.guards[g].1 {
+                        while let Some(p) = table.guards.get(g).and_then(|guard| guard.1) {
                             if row
                                 .binary_search_by_key(&p, |&(n, _)| n)
-                                .is_ok_and(|idx| row[idx].1)
+                                .ok()
+                                .and_then(|idx| row.get(idx).map(|entry| entry.1))
+                                .unwrap_or(false)
                             {
                                 return true;
                             }
@@ -758,12 +854,21 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
                     _ => {}
                 }
             }
-            for (fg, bg) in parts.into_values() {
-                if let Some((expression, _)) = fg.or(bg) {
+            for (part, (fg, bg)) in parts {
+                if let Some((expression, _)) = fg.or(bg).or_else(|| {
+                    styles
+                        .iter()
+                        .find(|style| style.name() == "__contrast_unknown" && style.part() == part)
+                        .map(|style| (style.expression(), None))
+                }) {
                     report.proofs.push(Proof {
                         owner,
                         expression,
-                        status: contrast(fg.and_then(|v| v.1), bg.and_then(|v| v.1)),
+                        status: if uncertain_parts.contains(&part) {
+                            ProofStatus::Unknown
+                        } else {
+                            contrast(fg.and_then(|v| v.1), bg.and_then(|v| v.1))
+                        },
                     });
                 }
             }
@@ -807,7 +912,7 @@ fn raw_color(b: &BodyHir, root: ExprId) -> bool {
             Some(HirExpr::Literal(Literal::Color(k)))
                 if b.text(*k)
                     .and_then(sema::parse_color_literal)
-                    .is_some_and(|c| c[3] != 0) =>
+                    .is_some_and(|c| c.get(3).is_some_and(|alpha| *alpha != 0)) =>
             {
                 return true;
             }

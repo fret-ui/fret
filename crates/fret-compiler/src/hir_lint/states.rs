@@ -28,7 +28,7 @@ impl Walk<'_> {
         tag: &str,
         node: &HirNode,
         props: &BTreeMap<&str, (Handle<HirAttr>, ExprId)>,
-        r: &HirResolver<'_>,
+        r: &mut HirResolver<'_>,
     ) {
         let b = self.b;
         let dot = |k: &str| sema::dot_member_name(b, props.get(k)?.1);
@@ -140,14 +140,15 @@ impl Walk<'_> {
     }
     pub(super) fn state_rules(&mut self, root: Block, icon: bool) {
         let b = self.b;
-        let mut work = vec![(root, None)];
+        let mut work = vec![(root, Vec::<String>::new())];
         let mut props = Vec::new();
         let mut transitions = Vec::new();
-        while let Some((block, guard)) = work.pop() {
+        while let Some((block, guards)) = work.pop() {
+            let guard = (!guards.is_empty()).then(|| guards.join("&&"));
             for s in b.block(block).unwrap_or_default().iter().rev() {
                 match *s {
                     HirStmt::Control(Control::Actuals | Control::Scope, inner) => {
-                        work.push((inner, guard))
+                        work.push((inner, guards.clone()))
                     }
                     HirStmt::Attach(id) => {
                         if let Some(a) = b.attachments().get(id)
@@ -175,39 +176,42 @@ impl Walk<'_> {
                     }
                     HirStmt::Skin(id) => {
                         if let Some(s) = b.skins().get(id) {
-                            work.push((s.effects, guard));
+                            work.push((s.effects, guards.clone()));
                         }
                     }
                     HirStmt::Rule(id) => {
                         if let Some(rule) = b.rules().get(id) {
-                            work.push((
-                                rule.effects,
-                                sema::dot_member_name(b, rule.condition).or(Some("other")),
+                            let mut nested = guards.clone();
+                            nested.push(sema::dot_member_name(b, rule.condition).map_or_else(
+                                || format!("expr:{}", rule.condition.index()),
+                                str::to_owned,
                             ));
+                            work.push((rule.effects, nested));
                         }
                     }
                     HirStmt::Attr(id) => {
                         if let Some(&HirAttr::Property(Some(k), e)) = b.attrs().get(id) {
-                            props.push((id, b.text(k).unwrap_or_default(), e, guard));
+                            props.push((id, b.text(k).unwrap_or_default(), e, guard.clone()));
                         }
                     }
                     _ => {}
                 }
             }
         }
-        if props.iter().any(|&(_, key, _, g)| {
-            key == "bg"
+        if props.iter().any(|(_, key, _, g)| {
+            *key == "bg"
                 && g.is_some()
                 && props
                     .iter()
-                    .any(|&(_, name, _, guard)| name == "color" && guard == g)
+                    .any(|(_, name, _, guard)| *name == "color" && guard == g)
         }) && let Some(&transition) = transitions.first()
         {
             self.lint(transition,"desynced_bg_color_transition","this non-zero `.bg` transition lags behind a simultaneous conditional `bg` and `color` change; remove the `.bg` transition or override it unconditionally to `0ms` so background and foreground switch on the same frame");
         }
         props.sort_by_key(|(id, ..)| id.index());
-        for (i, &(id, k, e, g)) in props.iter().enumerate() {
-            let Some(g) = g else { continue };
+        for (i, item) in props.iter().enumerate() {
+            let (id, k, e) = (item.0, item.1, item.2);
+            let Some(g) = item.3.as_deref() else { continue };
             let member = |name: &str| {
                 if k == "border" {
                     field(b, e, name)
@@ -217,7 +221,9 @@ impl Walk<'_> {
                     None
                 }
             };
-            if g == "disabled"
+            let state = g.rsplit("&&").next().unwrap_or(g);
+            if state == "disabled"
+                && !guards_are_high_contrast(g)
                 && member("style").and_then(|v| sema::dot_member_name(b, v)) == Some("dashed")
             {
                 self.lint(
@@ -227,7 +233,7 @@ impl Walk<'_> {
                 );
             }
             if icon
-                && g == "rtl"
+                && state == "rtl"
                 && k == "transform"
                 && field(b, e, "scale_x").is_some_and(|v| {
                     matches!(
@@ -246,7 +252,7 @@ impl Walk<'_> {
                 );
             }
             if !matches!(
-                g,
+                state,
                 "pressed"
                     | "checked"
                     | "disabled"
@@ -262,21 +268,21 @@ impl Walk<'_> {
             if let Some(w) = member("width")
                 && let Some(HirExpr::Literal(Literal::Length(n))) = b.exprs().get(w)
                 && b.text(*n).is_some_and(|s| !is_identity(s))
-                && !props.iter().any(|&(_, k, _, g)| {
-                    g.is_none() && matches!(k, "border" | "border_width" | "skin")
+                && !props.iter().any(|(_, k, _, g)| {
+                    g.is_none() && matches!(*k, "border" | "border_width" | "skin")
                 })
             {
                 self.lint(id,"state_border_width_shift","changing border width shifts layout. Reserve the width at rest and vary border_color or use an outline");
             }
             if member("color").is_some()
-                && props.iter().any(|&(_, k, e, g)| {
+                && props.iter().any(|(_, k, e, g)| {
                     g.is_none()
-                        && k == "border_gradient"
-                        && matches!(b.exprs().get(e), Some(HirExpr::Call { .. }))
+                        && *k == "border_gradient"
+                        && matches!(b.exprs().get(*e), Some(HirExpr::Call { .. }))
                 })
                 && !props
                     .iter()
-                    .any(|&(_, k, _, state)| k == "border_gradient" && state == Some(g))
+                    .any(|(_, k, _, state)| *k == "border_gradient" && state.as_deref() == Some(g))
             {
                 self.lint(id,"border_color_masked_by_gradient","the resting border_gradient takes precedence over this state border color. Clear it with border_gradient: null or supply a state gradient");
             }
@@ -284,15 +290,12 @@ impl Walk<'_> {
             if !matches!(paint, "bg" | "color" | "border_color" | "gradient") {
                 continue;
             }
-            for &(_, prev, v, prior) in &props[..i] {
-                if key(b, prev, v) != paint
-                    || props[i + 1..]
-                        .iter()
-                        .any(|&(_, name, _, state)| name == k && state == Some("other"))
-                {
+            for previous in props.get(..i).unwrap_or_default() {
+                let (_, prev, v, prior) = previous;
+                if key(b, prev, *v) != paint {
                     continue;
                 }
-                let code = match (prior, g) {
+                let code = match (prior.as_deref(), state) {
                     (Some("selected" | "checked"), "hover")
                     | (Some("hover"), "selected" | "checked") => "hover_overrides_selection_state",
                     (Some("pressed"), "selected" | "checked") => "pressed_shadowed_by_selection",
@@ -309,4 +312,8 @@ impl Walk<'_> {
             }
         }
     }
+}
+
+fn guards_are_high_contrast(guard: &str) -> bool {
+    guard.split("&&").any(|state| state == "high_contrast")
 }
