@@ -179,7 +179,7 @@ export component DialogContent(
         key: "dialog_panel",
         w: clamp(0dp, 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
         h: clamp(0dp, .fit, max(0px, 100vh - 2 * $AppTokens.space.sm)),
-        pad: 0dp,
+        pad: $AppTokens.space.xl,
         radius: $AppTokens.radius.lg,
         skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
         anchor: .center,
@@ -191,7 +191,6 @@ export component DialogContent(
         scroll_view(
             w: 100%,
             h: clamp(0dp, .fit, 1fr),
-            pad: $AppTokens.space.xl,
             gap: $AppTokens.space.md,
             axis: .y,
             overscroll: .contain,
@@ -202,8 +201,8 @@ export component DialogContent(
             button &dialog_close(
                 key: "dialog_close",
                 anchor: .top_end,
-                margin_top: $env.pointer_coarse ? $AppTokens.space.xl : $AppTokens.space.xl - 8dp,
-                margin_end: $env.pointer_coarse ? $AppTokens.space.xl : $AppTokens.space.xl - 8dp,
+                margin_top: $env.pointer_coarse ? 0dp : -8dp,
+                margin_end: $env.pointer_coarse ? 0dp : -8dp,
                 skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                 a11y_label: close_label,
             ) as export part close: Skin<Paint> {

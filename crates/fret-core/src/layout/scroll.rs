@@ -67,6 +67,37 @@ pub(crate) fn effective_scroll_overflow(raw: f32, scale_factor: f32) -> f32 {
     }
 }
 
+/// Returns Taffy's signed reachable scroll overflow along `[x, y]`:
+/// positive for normal scroll origins (`scroll_width()` / `scroll_height()`),
+/// negative for reversed origins (`RowReverse` / `ColumnReverse` / RTL horizontal).
+#[inline]
+pub(crate) fn layout_signed_raw_scroll_overflow(layout: &taffy::Layout) -> [f32; 2] {
+    let reversed = layout.scrollable_overflow_rect.is_reversed();
+    [
+        if reversed.x {
+            -layout.scroll_width()
+        } else {
+            layout.scroll_width()
+        },
+        if reversed.y {
+            -layout.scroll_height()
+        } else {
+            layout.scroll_height()
+        },
+    ]
+}
+
+/// Normalizes a solved Taffy layout's signed reachable scroll overflow through
+/// [`effective_scroll_overflow`].
+#[inline]
+pub(crate) fn layout_scroll_limit(layout: &taffy::Layout, scale_factor: f32) -> [f32; 2] {
+    let raw = layout_signed_raw_scroll_overflow(layout);
+    [
+        effective_scroll_overflow(raw[0], scale_factor),
+        effective_scroll_overflow(raw[1], scale_factor),
+    ]
+}
+
 // Mounts can publish independently. Keep enough history for the frame path and
 // let a lagging mount resample its own subscribed hosts.
 const SCROLL_CHANGE_HISTORY: usize = 256;
@@ -751,6 +782,10 @@ impl ScrollMotion {
         })
     }
 
+    pub(crate) fn has_track(&self, id: NodeId) -> bool {
+        self.tracks.contains_key(&id) || self.resting.contains_key(&id)
+    }
+
     pub(crate) fn has_overshoot(&self) -> bool {
         self.tracks
             .values()
@@ -1306,15 +1341,17 @@ impl UiTree {
         Some(history.range(start..).copied())
     }
 
-    pub(crate) fn publish_scroll_limit(&mut self, id: NodeId) {
+    pub(crate) fn publish_scroll_limit(&mut self, id: NodeId) -> bool {
         let limit = self.scroll_limit(id);
-        if update_sparse(
+        let changed = update_sparse(
             &mut self.scroll_progress_limits,
             id,
             (limit != [0.0; 2]).then_some(limit),
-        ) {
+        );
+        if changed {
             self.scroll_changes.record(id);
         }
+        changed
     }
 
     /// Sets the origin used by caller-positioned content in this viewport. Lay out
@@ -1398,7 +1435,11 @@ impl UiTree {
     }
 
     pub(crate) fn scroll_overflow_scale(&self, id: NodeId) -> f32 {
-        self.screen_snap(id).map_or(1.0, |(scale, _)| scale)
+        let surface = self.presented_layout(id);
+        surface
+            .overflow_scale
+            .or_else(|| surface.snap.map(|(scale, _)| scale))
+            .unwrap_or(1.0)
     }
 
     fn measured_scroll_limit(&self, id: NodeId) -> Option<[f32; 2]> {

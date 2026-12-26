@@ -1618,10 +1618,18 @@ struct PlacementWork {
     external: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MeasuredScrollOverflow {
+    pub(crate) rect: [f32; 4],
+    pub(crate) reversed: [bool; 2],
+    pub(crate) raw_signed: [f32; 2],
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct SurfaceLayout {
     viewport: Option<ViewportMetrics>,
     snap: Option<(f32, [f32; 2])>,
+    overflow_scale: Option<f32>,
     mapping: Option<SurfaceMapping>,
     text_input: Option<(FontScope, f32, Option<f32>)>,
     direction: Direction,
@@ -1816,7 +1824,7 @@ impl LayoutState {
                 pending.stable_measure = false;
             }
         };
-        pub(crate) fn measured_scroll_overflow(&self, id: NodeId, bounds: Rect) -> Option<([f32; 2], [f32; 4], [bool; 2])> = {
+        pub(crate) fn measured_scroll_overflow(&self, id: NodeId, bounds: Rect) -> Option<MeasuredScrollOverflow> = {
             let layout = self.nodes.get(id)?.measured;
             if (layout.size.width, layout.size.height) != (bounds.width, bounds.height) {
                 return None;
@@ -1824,26 +1832,17 @@ impl LayoutState {
             let overflow = layout.scrollable_overflow_rect;
             let rect = overflow.rect();
             let reversed = overflow.is_reversed();
-            let client = [
-                layout.size.width - layout.scrollbar_size.width - layout.border.left - layout.border.right,
-                layout.size.height - layout.scrollbar_size.height - layout.border.top - layout.border.bottom,
-            ];
-            Some((
-                client,
-                [rect.left, rect.right, rect.top, rect.bottom],
-                [reversed.x, reversed.y],
-            ))
+            let raw_signed = scroll::layout_signed_raw_scroll_overflow(&layout);
+            Some(MeasuredScrollOverflow {
+                rect: [rect.left, rect.right, rect.top, rect.bottom],
+                reversed: [reversed.x, reversed.y],
+                raw_signed,
+            })
         };
         pub(crate) fn scroll_limit(&self, id: NodeId, bounds: Rect, scale_factor: f32) -> Option<[f32; 2]> = {
             let layout = self.nodes.get(id)?.measured;
             if (layout.size.width, layout.size.height) != (bounds.width, bounds.height) { return None; }
-            let reversed = layout.scrollable_overflow_rect.is_reversed();
-            let raw_x = if reversed.x { -layout.scroll_width() } else { layout.scroll_width() };
-            let raw_y = if reversed.y { -layout.scroll_height() } else { layout.scroll_height() };
-            Some([
-                scroll::effective_scroll_overflow(raw_x, scale_factor),
-                scroll::effective_scroll_overflow(raw_y, scale_factor),
-            ])
+            Some(scroll::layout_scroll_limit(&layout, scale_factor))
         };
     }
 
@@ -2298,11 +2297,18 @@ impl LayoutState {
                     .unwrap_or_default();
                 let entry = &mut nodes[node];
                 let direction = entry.direction.unwrap_or(root_direction);
+                let reset_auto_gutters = entry.flags.contains(LayoutFlags::RESET_AUTO_GUTTERS);
+                entry.flags.remove(LayoutFlags::RESET_AUTO_GUTTERS);
+                let active_gutters = if reset_auto_gutters {
+                    [false; 2]
+                } else {
+                    gutters(entry.measured)
+                };
                 let (mut style, mut units, shared_tracks) = styles.to_taffy(
                     (node, resolved.style(entry.style)),
                     direction,
                     viewport,
-                    gutters(entry.measured),
+                    active_gutters,
                     parent,
                     self.queries.value(node),
                 );
@@ -2647,7 +2653,12 @@ impl UiTree {
             surface: Some(surface),
             all_roots: false,
         };
-        self.set_layout_mapping(&scope, Some((scale, origin)), self.surface_mapping(surface));
+        self.set_layout_mapping(
+            &scope,
+            Some((scale, origin)),
+            self.surface_mapping(surface),
+            layout_scale(scale),
+        );
         self.mark_dirty(surface, DirtyFlags::PAINT | DirtyFlags::HIT);
         true
     }
@@ -2872,6 +2883,7 @@ pub struct LayoutPass<'a> {
     direction: Option<Direction>,
     text: Option<(&'a mut TextLayoutCache, f32)>,
     snap: LayoutSnap,
+    overflow_scale: LayoutOverflowScale,
     mapping: Option<SurfaceMapping>,
     root: Option<(NodeId, RootSizing)>,
     measure: Option<&'a mut MeasureLeaf<'a>>,
@@ -2880,6 +2892,12 @@ pub struct LayoutPass<'a> {
 enum LayoutSnap {
     TextScale,
     Surface(Option<f32>),
+}
+
+#[derive(Clone, Copy)]
+enum LayoutOverflowScale {
+    TextScale,
+    Explicit(f32),
 }
 
 impl std::fmt::Debug for LayoutPass<'_> {
@@ -2901,6 +2919,7 @@ impl<'a> LayoutPass<'a> {
             direction: None,
             text: None,
             snap: LayoutSnap::TextScale,
+            overflow_scale: LayoutOverflowScale::TextScale,
             mapping: None,
             root: None,
             measure: None,
@@ -2916,13 +2935,29 @@ impl<'a> LayoutPass<'a> {
 
     /// Match the surface's geometric pixel snapping independently of the text raster scale.
     /// Without a surface, layout assumes a screen overlay with the scale passed to `with_text`.
+    ///
+    /// Scroll overflow normalization uses the surface's density:
+    /// - [`UiSurface::ScreenOverlay`] and [`UiSurface::Offscreen`] use their `scale_factor`
+    ///   (while keeping geometric pixel snapping disabled for offscreen surfaces).
+    /// - [`UiSurface::WorldSpace3D`] uses `1.0` logical unit density because perspective
+    ///   projection has no uniform screen pixel grid.
     #[must_use]
     pub fn for_surface(mut self, surface: UiSurface) -> Self {
         self.mapping = None;
-        self.snap = LayoutSnap::Surface(match surface {
-            UiSurface::ScreenOverlay { scale_factor, .. } => Some(scale_factor),
-            _ => None,
-        });
+        match surface {
+            UiSurface::ScreenOverlay { scale_factor, .. } => {
+                self.snap = LayoutSnap::Surface(Some(scale_factor));
+                self.overflow_scale = LayoutOverflowScale::Explicit(scale_factor);
+            }
+            UiSurface::Offscreen { scale_factor, .. } => {
+                self.snap = LayoutSnap::Surface(None);
+                self.overflow_scale = LayoutOverflowScale::Explicit(scale_factor);
+            }
+            UiSurface::WorldSpace3D { .. } => {
+                self.snap = LayoutSnap::Surface(None);
+                self.overflow_scale = LayoutOverflowScale::Explicit(1.0);
+            }
+        }
         self
     }
 
@@ -2930,6 +2965,7 @@ impl<'a> LayoutPass<'a> {
     #[must_use]
     pub fn with_mapping(mut self, mapping: SurfaceMapping) -> Self {
         self.snap = LayoutSnap::Surface(Some(mapping.scale()));
+        self.overflow_scale = LayoutOverflowScale::Explicit(mapping.scale());
         self.metrics = ViewportMetrics {
             root_font_size: self.metrics.root_font_size,
             ..mapping.into()
@@ -2972,6 +3008,14 @@ impl<'a> LayoutPass<'a> {
                     .map_or([0.0; 2], |mapping| mapping.physical_point([0.0; 2])),
             )
         })
+    }
+
+    fn overflow_scale(&self) -> f32 {
+        let scale = match self.overflow_scale {
+            LayoutOverflowScale::TextScale => self.text.as_ref().map_or(1.0, |(_, scale)| *scale),
+            LayoutOverflowScale::Explicit(scale) => scale,
+        };
+        layout_scale(scale)
     }
 }
 
@@ -3058,6 +3102,7 @@ impl UiTree {
             }
         }
         let snap = pass.pixel_snap();
+        let overflow_scale = Some(pass.overflow_scale());
         let text_input = pass.text.as_ref().map(|(cache, scale)| {
             (
                 cache.font_scope(),
@@ -3071,8 +3116,12 @@ impl UiTree {
             previous.viewport != viewport
                 || previous.direction_override != pass.direction
                 || previous.direction != direction
-                || (previous.snap, previous.mapping, previous.text_input)
-                    != (snap, pass.mapping, text_input)
+                || (
+                    previous.snap,
+                    previous.overflow_scale,
+                    previous.mapping,
+                    previous.text_input,
+                ) != (snap, overflow_scale, pass.mapping, text_input)
         };
         differs(layout.surface(scope.surface))
             || scope.all_roots && layout.surfaces.iter().any(|(_, surface)| differs(surface))
@@ -3253,6 +3302,7 @@ impl UiTree {
 
     fn layout_pass(&mut self, pass: LayoutPass<'_>) {
         let snap = pass.pixel_snap();
+        let overflow_scale = pass.overflow_scale();
         let LayoutPass {
             metrics,
             direction,
@@ -3277,7 +3327,7 @@ impl UiTree {
             finished: false,
         };
         let tree = &mut *guard.tree;
-        tree.set_layout_mapping(&scope, snap, mapping);
+        tree.set_layout_mapping(&scope, snap, mapping, overflow_scale);
         let measure = |id,
                        kind: &NodeKind,
                        style: ResolvedTextStyle<'_>,
@@ -3329,21 +3379,39 @@ impl UiTree {
         scope: &LayoutScope,
         snap: Option<(f32, [f32; 2])>,
         mapping: Option<SurfaceMapping>,
+        overflow_scale: f32,
     ) {
-        let update = |surface: &mut SurfaceLayout| {
-            if (surface.snap, surface.mapping) == (snap, mapping) {
-                return false;
+        let overflow_scale = layout_scale(overflow_scale);
+        let next_overflow = Some(overflow_scale);
+        let mut changed = false;
+        let mut overflow_scale_changed = false;
+        let mut update = |surface: &mut SurfaceLayout| {
+            let prev_scale = surface
+                .overflow_scale
+                .or_else(|| surface.snap.map(|(scale, _)| scale));
+            let had_layout = surface.viewport.is_some() || prev_scale.is_some();
+            if (surface.snap, surface.mapping, surface.overflow_scale)
+                == (snap, mapping, next_overflow)
+            {
+                return;
+            }
+            if had_layout && prev_scale.unwrap_or(1.0) != overflow_scale {
+                overflow_scale_changed = true;
             }
             surface.snap = snap;
             surface.mapping = mapping;
+            surface.overflow_scale = next_overflow;
             surface.dirty_visuals = true;
-            true
+            changed = true;
         };
-        let mut changed = update(self.layout.surface_mut(scope));
+        update(self.layout.surface_mut(scope));
         if scope.all_roots {
             for (_, surface) in &mut self.layout.surfaces {
-                changed |= update(surface);
+                update(surface);
             }
+        }
+        if overflow_scale_changed {
+            self.sync_scroll_overflow_for_scale_change(scope);
         }
         if changed {
             self.dirty_visuals = true;
@@ -3357,6 +3425,46 @@ impl UiTree {
                     work.refresh = true;
                     work.external |= !self.layout.applying_feedback;
                 }
+            }
+        }
+    }
+
+    /// Re-evaluates `Overflow::Auto` containers and re-publishes scroll limits, committed
+    /// scroll offsets, and scroll motion leases when a surface's effective overflow scale
+    /// changes (even when logical viewport dimensions and text measurements stay identical).
+    fn sync_scroll_overflow_for_scale_change(&mut self, scope: &LayoutScope) {
+        let scroll_nodes: Vec<NodeId> = self
+            .links
+            .keys()
+            .filter(|&id| {
+                self.layout.nodes.get(id).is_some()
+                    && !self.layout.is_exiting(id)
+                    && scope.includes(&self.layout.nodes, &self.layers, id)
+                    && (self.node_scrolls(id)
+                        || self.scroll_progress_limits.contains_key(id)
+                        || self.scroll_offsets.contains_key(id)
+                        || self.scroll_motion.has_track(id))
+            })
+            .collect();
+        for id in scroll_nodes {
+            if self
+                .styles
+                .flags
+                .get(id)
+                .is_some_and(|flags| flags.auto_scroll_axes().contains(&true))
+            {
+                if let Some(entry) = self.layout.nodes.get_mut(id) {
+                    entry.flags.insert(LayoutFlags::RESET_AUTO_GUTTERS);
+                }
+                self.layout
+                    .invalidate(id, DirtyFlags::LAYOUT | DirtyFlags::STYLE);
+            }
+            if self.publish_scroll_limit(id) {
+                self.mark_semantic_geometry(id);
+                self.mark_subtree_paint(id);
+            }
+            if self.scroll_offsets.contains_key(id) || self.scroll_motion.has_track(id) {
+                self.reclamp_scroll(id);
             }
         }
     }
@@ -4328,9 +4436,9 @@ fn publish_layout(
         }
         on_layout(tree, id);
         if tree.node_scrolls(id) || tree.scroll_progress_limits.contains_key(id) {
-            tree.publish_scroll_limit(id);
+            let _ = tree.publish_scroll_limit(id);
         }
-        if tree.scroll_offsets.contains_key(id) {
+        if tree.scroll_offsets.contains_key(id) || tree.scroll_motion.has_track(id) {
             tree.reclamp_scroll(id);
         }
     }

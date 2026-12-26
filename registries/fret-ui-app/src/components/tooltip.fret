@@ -155,33 +155,19 @@ component TooltipMessageContent(message: String, show_arrow: Bool = true) {
         w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
         h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
         skin: [TooltipContentSkin, PopupMotionSkin(tooltip: true)],
-        pad: 0dp,
+        pad_x: $AppTokens.space.md,
+        pad_y: 6dp,
         a11y_label: message,
         hit: interactive ? .opaque : .none,
     ) as export part content: Skin<Paint, Typography> {
         provide inverted_surface: true
         on dismiss => emit self::dismiss()
         if interactive {
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 1fr),
-                pad_x: $AppTokens.space.md,
-                pad_y: 6dp,
-                axis: .y,
-                overscroll: .contain,
-            ) {
+            scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
                 text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
             }
         } else {
-            text(
-                message,
-                w: 100%,
-                pad_x: $AppTokens.space.md,
-                pad_y: 6dp,
-                overflow_wrap: .anywhere,
-                selectable: false,
-                hit: .none,
-            )
+            text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
         }
         if show_arrow {
             PopupArrow(inverted: true) as export part arrow = arrow
@@ -201,7 +187,8 @@ export component TooltipContent(
         w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
         h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
         skin: [TooltipContentSkin, PopupMotionSkin(tooltip: true)],
-        pad: 0dp,
+        pad_x: $AppTokens.space.md,
+        pad_y: 6dp,
         a11y_label: message != "" ? message : null,
         hit: interactive ? .opaque : .none,
         ...root,
@@ -209,14 +196,7 @@ export component TooltipContent(
         provide inverted_surface: true
         on dismiss => emit self::dismiss()
         if interactive {
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 1fr),
-                pad_x: $AppTokens.space.md,
-                pad_y: 6dp,
-                axis: .y,
-                overscroll: .contain,
-            ) {
+            scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
                 row(
                     w: clamp(0dp, .fit, 100%),
                     h: .fit,
@@ -236,14 +216,7 @@ export component TooltipContent(
                 }
             }
         } else {
-            row(
-                w: clamp(0dp, .fit, 100%),
-                h: .fit,
-                pad_x: $AppTokens.space.md,
-                pad_y: 6dp,
-                gap: $AppTokens.space.sm,
-                align_y: .center,
-            ) {
+            row(w: clamp(0dp, .fit, 100%), h: .fit, gap: $AppTokens.space.sm, align_y: .center) {
                 if message != "" {
                     text(
                         message,
@@ -416,17 +389,11 @@ export component HoverCardContent(
         w: clamp(0dp, 256dp, max(0dp, 100vw - 16dp)),
         h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp))),
         skin: PopupPanelSkin,
-        pad: 0dp,
+        pad: 16dp,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
-        scroll_view(
-            w: 100%,
-            h: clamp(0dp, .fit, 1fr),
-            pad: 16dp,
-            axis: .y,
-            overscroll: .contain,
-        ) {
+        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
             col(w: 100%, h: .fit, gap: $AppTokens.space.sm) {
                 slot
             }

@@ -597,6 +597,7 @@ bitflags::bitflags! {
         const EXTRINSIC_HEIGHT = 512;
         const IN_CHANGED_PASS = 1024;
         const PROVISIONAL_LAYOUT = 2048;
+        const RESET_AUTO_GUTTERS = 4096;
     }
 }
 
@@ -980,31 +981,45 @@ pub(super) fn gutters(layout: Layout) -> [bool; 2] {
 
 fn auto_gutters(layout: Layout, axes: [bool; 2], scale_factor: f32) -> [bool; 2] {
     let active = gutters(layout);
+    let limit = super::scroll::layout_scroll_limit(&layout, scale_factor);
     let overflow = layout.scrollable_overflow_rect;
     let rect = overflow.rect();
     let reversed = overflow.is_reversed();
-    let fit = [
-        if reversed.x {
-            rect.right - rect.left
-        } else {
-            rect.right
-        } - (layout.size.width
-            - layout.scrollbar_size.width
+    let client = [
+        layout.size.width
+            - layout.scrollbar_size.width.min(layout.size.width)
             - layout.border.left
-            - layout.border.right),
-        if reversed.y {
-            rect.bottom - rect.top
-        } else {
-            rect.bottom
-        } - (layout.size.height
-            - layout.scrollbar_size.height
+            - layout.border.right,
+        layout.size.height
+            - layout.scrollbar_size.height.min(layout.size.height)
             - layout.border.top
-            - layout.border.bottom),
+            - layout.border.bottom,
+    ];
+    // Signed headroom for deactivation hysteresis only: matches Taffy's reachable
+    // overflow when overflowing, and preserves negative headroom when content fits
+    // inside the client box so auto gutters do not oscillate across the 1px boundary.
+    let headroom = [
+        if reversed.x {
+            if rect.left < 0.0 {
+                -rect.left
+            } else {
+                (rect.right - rect.left) - client[0]
+            }
+        } else {
+            rect.right - client[0]
+        },
+        if reversed.y {
+            if rect.top < 0.0 {
+                -rect.top
+            } else {
+                (rect.bottom - rect.top) - client[1]
+            }
+        } else {
+            rect.bottom - client[1]
+        },
     ];
     std::array::from_fn(|axis| {
-        axes[axis]
-            && (super::scroll::effective_scroll_overflow(fit[axis].max(0.0), scale_factor) > 0.0
-                || active[axis] && fit[axis] >= -1.0)
+        axes[axis] && (limit[axis] != 0.0 || active[axis] && headroom[axis] >= -1.0)
     })
 }
 

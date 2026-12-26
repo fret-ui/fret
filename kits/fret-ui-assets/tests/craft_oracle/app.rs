@@ -1575,13 +1575,9 @@ export component Scene() {{
                     let _ = ui.tree.set_scroll_offset(scroll, [0.0, y]);
                     ui.pump(Duration::ZERO).unwrap();
                     let last = required_bounds(&ui, tail);
-                    let scroll_box = ui.tree.layout_box_model(scroll).unwrap();
-                    let pad_bottom = (scroll_box.border.y + scroll_box.border.height)
-                        - (scroll_box.content.y + scroll_box.content.height);
                     assert!(
-                        (last.y + last.height - (viewport.y + viewport.height - pad_bottom)).abs()
-                            < 1.0,
-                        "{last:?} vs {viewport:?} (pad_bottom={pad_bottom})"
+                        (last.y + last.height - viewport.y - viewport.height).abs() < 1.0,
+                        "{last:?} vs {viewport:?}"
                     );
                 }
             }

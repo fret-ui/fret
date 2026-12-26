@@ -259,7 +259,7 @@ export component SelectContent(
         key: "select_options",
         w: clamp(0dp, .fit, 100vw),
         skin: PopupPanelSkin(menu: true),
-        pad: 0dp,
+        pad: $AppTokens.space.xs,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
@@ -267,7 +267,6 @@ export component SelectContent(
             key: "scroll_area_viewport",
             w: 100%,
             h: clamp(0dp, .fit, 480dp),
-            pad: $AppTokens.space.xs,
             axis: .y,
             overscroll: .contain,
             focusable: false,

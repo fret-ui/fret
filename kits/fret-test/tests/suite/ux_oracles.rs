@@ -1553,6 +1553,421 @@ export component Scene() {
     assert!(
         bad_scroll.violations()[0]
             .target_identity()
-            .contains("flush_card:y@1.25x")
+            .starts_with("flush_card(")
+            && bad_scroll.violations()[0]
+                .target_identity()
+                .ends_with(":y@1.25x"),
+        "unexpected identity: {}",
+        bad_scroll.violations()[0].target_identity()
     );
+}
+
+#[test]
+fn zero_spurious_scroll_skips_parent_sibling_and_horizontal_shrink_constrained_containers() {
+    use fret_test::ZeroSpuriousScrollOracle;
+
+    // 1) Parent-constrained: max_height 480dp inside a fixed 240dp parent legitimately scrolls.
+    const PARENT_CONSTRAINED: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 300dp, h: 240dp, bg: #141416) {
+        scroll_view(key: "sv", w: 100%, h: clamp(0dp, .fit, 480dp), axis: .y) {
+            frame(w: 100%, h: 360dp, bg: #27272A) {}
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(PARENT_CONSTRAINED).unwrap(),
+        "Scene",
+        (400.0, 400.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let report = ZeroSpuriousScrollOracle::new().assert_clean(&mut ui);
+    assert_eq!(report.candidates(), 0);
+
+    // 2) Sibling-occupied: fixed 240dp parent holds an 80dp header + 160dp adaptive scroll_view.
+    const SIBLING_OCCUPIED: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 300dp, h: 240dp, bg: #141416) {
+        frame(w: 100%, h: 80dp, bg: #1E1E22) {}
+        scroll_view(key: "sv", w: 100%, h: clamp(0dp, .fit, 480dp), axis: .y) {
+            frame(w: 100%, h: 360dp, bg: #27272A) {}
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(SIBLING_OCCUPIED).unwrap(),
+        "Scene",
+        (400.0, 400.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let report = ZeroSpuriousScrollOracle::new().assert_clean(&mut ui);
+    assert_eq!(report.candidates(), 0);
+
+    // 3) Horizontal shrink: fixed 240dp row holds a 120dp sibling + 120dp horizontal scroll_view.
+    const HORIZONTAL_SHRINK: &str = r##"@fret(1)
+export component Scene() {
+    row(w: 240dp, h: 120dp, bg: #141416) {
+        frame(w: 120dp, h: 100%, bg: #1E1E22) {}
+        scroll_view(key: "sv", w: clamp(0dp, .fit, 480dp), h: 100%, axis: .x) {
+            frame(w: 300dp, h: 100%, bg: #27272A) {}
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(HORIZONTAL_SHRINK).unwrap(),
+        "Scene",
+        (400.0, 200.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let report = ZeroSpuriousScrollOracle::new().assert_clean(&mut ui);
+    assert_eq!(report.candidates(), 0);
+}
+
+#[test]
+fn zero_spurious_scroll_probes_occluded_center_trackpad_and_restores_all_scroll_nodes() {
+    use fret_test::ZeroSpuriousScrollOracle;
+
+    // Center of scroll_view is occluded by an opaque sibling overlay badge, while side points are
+    // unobstructed; an outer scrollable ancestor starts scrolled to y = 40dp and must not drift.
+    const OCCLUDED_CENTER: &str = r##"@fret(1)
+export component Scene() {
+    scroll_view(key: "outer_sv", w: 360dp, h: 260dp, axis: .y) {
+        col(w: 100%, h: 600dp, pad: 12dp, bg: #141416) {
+            stack(key: "adaptive_card", w: 280dp, h: clamp(0dp, .fit, 400dp), bg: #1E1E22) {
+                scroll_view(key: "inner_sv", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) {
+                    frame(w: 100%, h: 120dp, bg: #27272A) {}
+                }
+                frame(
+                    key: "center_blocker",
+                    align_x: .center,
+                    align_y: .center,
+                    w: 80dp,
+                    h: 60dp,
+                    bg: #3F3F46,
+                    hit: .opaque,
+                ) {}
+            }
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(OCCLUDED_CENTER).unwrap(),
+        "Scene",
+        (400.0, 320.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let outer = ui.tree.find_by_key(ui.root(), "outer_sv").unwrap();
+    assert!(ui.tree.set_scroll_offset(outer, [0.0, 40.0]));
+    ui.pump(Duration::ZERO).unwrap();
+
+    let report = ZeroSpuriousScrollOracle::new()
+        .with_scales(vec![1.0, 1.25])
+        .assert_clean(&mut ui);
+    assert_eq!(report.candidates(), 2);
+    assert_eq!(report.probed(), 2);
+    assert_eq!(report.skipped(), 0);
+    assert!(
+        (ui.tree.scroll_offset(outer)[1] - 40.0).abs() < 1e-3,
+        "outer scroll node must be restored cleanly after probe, got {:?}",
+        ui.tree.scroll_offset(outer)
+    );
+
+    // Fully occluded scroll_view increments `skipped` (not `probed`).
+    const FULLY_OCCLUDED: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 360dp, h: 360dp, pad: 12dp, bg: #141416) {
+        stack(key: "card", w: 200dp, h: clamp(0dp, .fit, 300dp), bg: #1E1E22) {
+            scroll_view(key: "hidden_sv", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) {
+                frame(w: 100%, h: 80dp, bg: #27272A) {}
+            }
+            frame(
+                w: 100%,
+                h: 100%,
+                bg: #3F3F46,
+                hit: .opaque,
+            ) {}
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(FULLY_OCCLUDED).unwrap(),
+        "Scene",
+        (360.0, 360.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let occluded = ZeroSpuriousScrollOracle::new()
+        .with_scales(vec![1.25])
+        .assert_clean(&mut ui);
+    assert_eq!(occluded.candidates(), 1);
+    assert_eq!(occluded.probed(), 0);
+    assert_eq!(occluded.skipped(), 1);
+}
+
+#[test]
+fn zero_flush_clip_tracks_axes_independently_across_single_axis_scroll_rtl_and_nested_clips() {
+    use fret_core::layout::Direction;
+    use fret_test::ZeroFlushClipOracle;
+
+    // 1) Dual-axis scroll_view actively scrolling on Y (limit[1] > 0) while X fits (limit[0] == 0):
+    //    must still inspect X across LTR and RTL.
+    const DUAL_AXIS_ONE_SCROLLING: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 360dp, h: 360dp, pad: 12dp, bg: #141416) {
+        scroll_view(key: "dual_sv", w: 200dp, h: 120dp, axis: .both) {
+            col(w: 100%, h: 280dp, bg: #27272A) {
+                frame(
+                    key: "row_card",
+                    w: 100%,
+                    h: 40dp,
+                    bg: #3F3F46,
+                    border: { width: 1px, color: #E4E4E7 },
+                ) {}
+            }
+        }
+    }
+}
+"##;
+    for dir in [Direction::Ltr, Direction::Rtl] {
+        let mut ui = FretTester::mount(
+            parse_blueprint(DUAL_AXIS_ONE_SCROLLING).unwrap(),
+            "Scene",
+            (360.0, 360.0),
+            fret_base::CONTROL_TAGS,
+        )
+        .unwrap();
+        ui.store
+            .set_system_locale(Some(if dir == Direction::Rtl { "ar" } else { "en" }), dir);
+        ui.pump(Duration::ZERO).unwrap();
+        let sv = ui.tree.find_by_key(ui.root(), "dual_sv").unwrap();
+        assert_eq!(ui.tree.scroll_limit(sv)[0], 0.0);
+        assert!(ui.tree.scroll_limit(sv)[1] > 0.0);
+        let report = ZeroFlushClipOracle::new().assert_clean(&mut ui);
+        assert!(
+            report.scroll_views_checked() >= 3 && report.children_checked() >= 3,
+            "dir={dir:?}: non-scrolling X axis must still be audited when Y scrolls, got {report:?}"
+        );
+    }
+
+    // 2) Intermediate single-axis horizontal clip (`overflow_x: .clip`) inside a vertical
+    //    scroll_view must NOT blind vertical checking of descendants inside that wrapper.
+    const NESTED_SINGLE_AXIS_CLIP: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 360dp, h: 360dp, pad: 12dp, bg: #141416) {
+        scroll_view(key: "outer_y_sv", w: 220dp, h: clamp(0dp, .fit, 300dp), axis: .y) {
+            col(key: "x_clip_wrapper", w: 100%, h: .fit, overflow_x: .clip) {
+                frame(
+                    key: "deep_badge",
+                    w: 100%,
+                    h: 32dp,
+                    bg: #3F3F46,
+                    border: { width: 1px, color: #E4E4E7 },
+                ) {}
+            }
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(NESTED_SINGLE_AXIS_CLIP).unwrap(),
+        "Scene",
+        (360.0, 360.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let report = ZeroFlushClipOracle::new()
+        .with_scales(vec![1.25])
+        .assert_clean(&mut ui);
+    assert_eq!(report.scroll_views_checked(), 1);
+    assert!(
+        report.children_checked() >= 1,
+        "descendant inside overflow_x: .clip wrapper must still be checked on Y axis, got {report:?}"
+    );
+}
+
+#[test]
+fn interactive_sweep_runs_multiscale_on_nested_overlays_and_separates_same_keyed_defects() {
+    // 1) Nested overlay opened from inside an outer overlay with 0.375dp overflow:
+    //    at 1.0x (deadzone 0.5dp) limit is 0.0; only multi-scale probing at 1.5x (deadzone 0.333dp)
+    //    catches the spurious scroll inside the nested overlay.
+    const NESTED_OVERLAY: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 16dp, bg: #141416) {
+        popover(key: "outer_pop") {
+            button(key: "open_outer", w: 140dp, h: 32dp, bg: #27272A, a11y_label: "Open Outer") as part trigger {
+                text("Open Outer", color: #FAFAFA)
+            }
+            col(key: "outer_panel", w: 220dp, h: 120dp, pad: 12dp, bg: #1E1E22) as part content {
+                popover(key: "inner_pop") {
+                    button(key: "open_inner", w: 140dp, h: 32dp, bg: #3F3F46, a11y_label: "Open Inner") as part trigger {
+                        text("Open Inner", color: #FAFAFA)
+                    }
+                    col(key: "inner_panel", w: 200dp, h: clamp(0dp, .fit, 320dp), pad: 8dp, bg: #27272A) as part content {
+                        scroll_view(key: "inner_sv", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) {
+                            frame(w: 100%, h: 60dp, bg: #3F3F46) {
+                                text("Nested", color: #FAFAFA)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(NESTED_OVERLAY).unwrap(),
+        "Scene",
+        (480.0, 420.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+
+    // Inject a 0.375dp overflow on inner_sv as soon as inner_sv mounts (invisible at 1.0x, caught at 1.5x).
+    let mut injected = false;
+    let mut cfg = StorySweepConfig::default();
+    cfg.check_text_contrast = false;
+    let report = InteractiveStorySweep::new(cfg).sweep_with_hook(&mut ui, |ui, _| {
+        if !injected && let Some(sv) = ui.tree.find_by_key(ui.root(), "inner_sv") {
+            let _ = ui
+                .tree
+                .node_mut(sv)
+                .unwrap()
+                .set_scroll_content_extent([0.0, 60.375]);
+            injected = true;
+        }
+    });
+    assert!(
+        injected,
+        "sweep must open nested popover and mount inner_sv"
+    );
+    assert!(
+        report.defects().iter().any(|d| matches!(
+            d.kind(),
+            SweepDefectKind::SpuriousScroll { violation }
+                if violation.scroll_key() == Some("inner_sv")
+                    && (violation.scale_factor() - 1.5).abs() < 1e-3
+        )),
+        "nested overlay must be audited across fractional scales including 1.5x, got {:?}",
+        report.defects()
+    );
+
+    // 2) Two sibling widgets sharing identical component keys must emit 2 distinct defects
+    //    rather than collapsing into one deduplicated entry.
+    const DUPLICATE_KEYS: &str = r##"@fret(1)
+export component Scene() {
+    row(w: 100%, h: 100%, pad: 12dp, gap: 12dp, align_y: .start, bg: #141416) {
+        col(key: "dup_card", w: 180dp, h: clamp(0dp, .fit, 300dp), bg: #1E1E22) {
+            scroll_view(key: "dup_sv", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) {
+                frame(w: 100%, h: 80dp, bg: #27272A) {}
+            }
+        }
+        col(key: "dup_card", w: 180dp, h: clamp(0dp, .fit, 300dp), bg: #1E1E22) {
+            scroll_view(key: "dup_sv", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) {
+                frame(w: 100%, h: 80dp, bg: #27272A) {}
+            }
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(DUPLICATE_KEYS).unwrap(),
+        "Scene",
+        (420.0, 360.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let dup_svs: Vec<_> = ui
+        .tree
+        .node_ids()
+        .filter(|&n| ui.tree.key(n) == Some("dup_sv"))
+        .collect();
+    assert_eq!(dup_svs.len(), 2);
+    for sv in dup_svs {
+        ui.tree
+            .node_mut(sv)
+            .unwrap()
+            .set_scroll_content_extent([0.0, 120.0])
+            .unwrap();
+    }
+    ui.set_scale_factor(1.25).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+
+    let mut cfg = StorySweepConfig::default();
+    cfg.check_text_contrast = false;
+    cfg.scroll_clip_scales = vec![1.25];
+    let report = InteractiveStorySweep::new(cfg).sweep(&mut ui);
+    let spurious: Vec<_> = report
+        .defects()
+        .iter()
+        .filter_map(|d| match d.kind() {
+            SweepDefectKind::SpuriousScroll { violation } => Some(violation),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        spurious.len(),
+        2,
+        "two distinct same-keyed widgets must produce 2 separate defects, got {spurious:?}"
+    );
+    assert_ne!(spurious[0].scroll_path(), spurious[1].scroll_path());
+    assert_ne!(spurious[0].target_identity(), spurious[1].target_identity());
+}
+
+#[test]
+fn multiscale_oracles_restore_surface_and_propagate_scale_errors() {
+    use fret_test::{ZeroFlushClipOracle, ZeroSpuriousScrollOracle};
+
+    const SIMPLE: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 240dp, h: 240dp, bg: #141416) {
+        scroll_view(key: "sv", w: 100%, h: clamp(0dp, .fit, 200dp), axis: .y) {
+            frame(w: 100%, h: 60dp, bg: #27272A) {}
+        }
+    }
+}
+"##;
+    let mut ui = FretTester::mount(
+        parse_blueprint(SIMPLE).unwrap(),
+        "Scene",
+        (240.0, 240.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.set_screen_overlay(false);
+    ui.set_scale_factor(1.75).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+
+    let scroll_err = ZeroSpuriousScrollOracle::new()
+        .with_scales(vec![1.25, 0.0])
+        .inspect(&mut ui)
+        .unwrap_err();
+    assert!(scroll_err.contains("scale=0"));
+    assert_eq!(ui.scale_factor(), 1.75);
+    assert!(!ui.screen_overlay());
+
+    let clip_err = ZeroFlushClipOracle::new()
+        .with_scales(vec![1.25, f32::NAN])
+        .inspect(&mut ui)
+        .unwrap_err();
+    assert!(clip_err.contains("scale=NaN"));
+    assert_eq!(ui.scale_factor(), 1.75);
+    assert!(!ui.screen_overlay());
 }

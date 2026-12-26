@@ -1074,7 +1074,8 @@ fn non_overflowing_scroll_view_clip_covers_flush_child_across_fractional_dpi() {
                         style.inset.start = Length::Px(16.0);
                         style.inset.top = Length::Px(offset_y);
                         style.width = Length::Px(304.0);
-                        style.height = Length::Px(308.59998);
+                        style.height = Length::Auto;
+                        style.max_height = Length::Px(448.0);
                         style.flex_direction = FlexDirection::Column;
                         style.overflow_y = Overflow::Auto;
                     }),
@@ -1116,9 +1117,17 @@ fn non_overflowing_scroll_view_clip_covers_flush_child_across_fractional_dpi() {
                 "scale={scale} offset_y={offset_y}"
             );
 
+            let outer = tree.snapped_paint_bounds(sv).unwrap();
             let clip = tree.snapped_child_clip_rect(sv).unwrap();
             let child = tree.snapped_paint_bounds(badge).unwrap();
             let eps = 1e-4 / scale;
+            assert!(
+                clip.x + eps >= outer.x
+                    && clip.y + eps >= outer.y
+                    && clip.x + clip.width <= outer.x + outer.width + eps
+                    && clip.y + clip.height <= outer.y + outer.height + eps,
+                "scale={scale} offset_y={offset_y}: clip={clip:?} exceeded container outer={outer:?}"
+            );
             assert!(
                 clip.x <= child.x + eps
                     && clip.y <= child.y + eps
@@ -1128,6 +1137,476 @@ fn non_overflowing_scroll_view_clip_covers_flush_child_across_fractional_dpi() {
             );
         }
     }
+}
+
+#[test]
+fn non_overflowing_scroll_clip_never_exceeds_snapped_container_bounds() {
+    use fret_core::layout::{Overflow, Position};
+    use fret_render::UiSurface;
+
+    // Exact 1.25x counterexample: 100.25dp borderless container (snaps to 125px = 100.0dp)
+    // hosting a 100.5dp child (0.25dp < 0.4dp deadzone, snaps to 126px = 100.8dp).
+    // Clip MUST NOT expand to 126px or leak hit testing outside the container's 125px box.
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed(200.0, 200.0));
+    let sv = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.25);
+                style.flex_direction = FlexDirection::Column;
+                style.overflow_y = Overflow::Auto;
+            }),
+        )
+        .unwrap();
+    let child = tree
+        .spawn_child(
+            sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.5);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let surface = UiSurface::ScreenOverlay {
+        width: 200.0,
+        height: 200.0,
+        scale_factor: 1.25,
+    };
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(surface));
+    assert_eq!(tree.scroll_limit(sv), [0.0, 0.0]);
+    let outer = tree.snapped_paint_bounds(sv).unwrap();
+    let clip = tree.snapped_child_clip_rect(sv).unwrap();
+    assert_eq!(outer.height, 100.0, "100.25dp at 1.25x snaps to 125px");
+    assert!(
+        clip.y + clip.height <= outer.y + outer.height + 1e-5,
+        "clip {clip:?} must never exceed snapped container outer box {outer:?}"
+    );
+    assert!(
+        !tree.point_passes_clips(child, [50.0, 100.4]),
+        "clip must not leak hit testing past the container's bottom edge"
+    );
+
+    // Zero-height axis must never become positive.
+    let mut zero_tree = UiTree::new();
+    let zero_root = zero_tree.spawn(NodeKind::Box, fixed(200.0, 200.0));
+    let zero_sv = zero_tree
+        .spawn_child(
+            zero_root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(0.0);
+                style.overflow_y = Overflow::Auto;
+            }),
+        )
+        .unwrap();
+    let zero_child = zero_tree
+        .spawn_child(
+            zero_sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(0.00005);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    zero_tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(surface));
+    assert!(
+        zero_tree
+            .snapped_child_clip_rect(zero_sv)
+            .is_none_or(|clip| clip.height == 0.0),
+        "zero-height scroll clip must stay empty"
+    );
+    assert!(!zero_tree.point_passes_clips(zero_child, [50.0, 0.00001]));
+
+    // Dual-axis scroll: X actively scrolls while Y fits; each axis stays bounded independently.
+    let mut dual_tree = UiTree::new();
+    let dual_root = dual_tree.spawn(NodeKind::Box, fixed(200.0, 200.0));
+    let dual_sv = dual_tree
+        .spawn_child(
+            dual_root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.25);
+                style.overflow_x = Overflow::Auto;
+                style.overflow_y = Overflow::Auto;
+            }),
+        )
+        .unwrap();
+    dual_tree
+        .spawn_child(
+            dual_sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(160.0);
+                style.height = Length::Px(100.5);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    dual_tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(surface));
+    assert!(dual_tree.scroll_limit(dual_sv)[0] > 0.0);
+    let dual_outer = dual_tree.snapped_paint_bounds(dual_sv).unwrap();
+    let dual_clip = dual_tree.snapped_child_clip_rect(dual_sv).unwrap();
+    assert!(dual_clip.x + dual_clip.width <= dual_outer.x + dual_outer.width + 1e-5);
+    assert!(dual_clip.y + dual_clip.height <= dual_outer.y + dual_outer.height + 1e-5);
+
+    // Large coordinates (100_000.0) must never allow unbounded f32 ULP slack past the snapped box.
+    let mut far_tree = UiTree::new();
+    let far_root = far_tree.spawn(NodeKind::Box, fixed(200_000.0, 200_000.0));
+    let far_sv = far_tree
+        .spawn_child(
+            far_root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.position = Position::Absolute;
+                style.inset.start = Length::Px(100_000.0);
+                style.inset.top = Length::Px(100_000.0);
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.25);
+                style.overflow_y = Overflow::Auto;
+            }),
+        )
+        .unwrap();
+    far_tree
+        .spawn_child(
+            far_sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.5);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let far_surface = UiSurface::ScreenOverlay {
+        width: 200_000.0,
+        height: 200_000.0,
+        scale_factor: 1.25,
+    };
+    far_tree.layout(
+        LayoutPass::new(ViewportMetrics::new([200_000.0, 200_000.0])).for_surface(far_surface),
+    );
+    let far_outer = far_tree.snapped_paint_bounds(far_sv).unwrap();
+    let far_clip = far_tree.snapped_child_clip_rect(far_sv).unwrap();
+    assert!(
+        far_clip.y + far_clip.height <= far_outer.y + far_outer.height + 1e-4,
+        "large-coord clip {far_clip:?} exceeded outer {far_outer:?}"
+    );
+}
+
+#[test]
+fn dynamic_dpi_switch_syncs_auto_gutters_scroll_limits_offsets_and_leases() {
+    use fret_core::layout::{Overflow, ScrollMode};
+    use fret_render::UiSurface;
+
+    let surface_at = |scale: f32| UiSurface::ScreenOverlay {
+        width: 200.0,
+        height: 200.0,
+        scale_factor: scale,
+    };
+
+    // 1) Same-logical-size 1x -> 2x -> 1x with zero text nodes and 0.375dp overflow:
+    //    deadzone is 0.5dp at 1x (inactive) and 0.25dp at 2x (active).
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed(200.0, 200.0));
+    let auto_sv = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.0);
+                style.flex_direction = FlexDirection::Column;
+                style.overflow_y = Overflow::Auto;
+            }),
+        )
+        .unwrap();
+    tree.spawn_child(
+        auto_sv,
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Percent(100.0);
+            style.height = Length::Px(100.375);
+            style.flex_shrink = 0.0;
+        }),
+    )
+    .unwrap();
+    let overlay_sv = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.0);
+                style.flex_direction = FlexDirection::Column;
+                style.overflow_y = Overflow::Scroll;
+                style.scroll_mode = ScrollMode::Auto;
+            }),
+        )
+        .unwrap();
+    tree.spawn_child(
+        overlay_sv,
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Percent(100.0);
+            style.height = Length::Px(100.375);
+            style.flex_shrink = 0.0;
+        }),
+    )
+    .unwrap();
+
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(surface_at(1.0)));
+    assert_eq!(tree.scroll_limit(auto_sv), [0.0, 0.0]);
+    assert_eq!(tree.content_bounds(auto_sv).unwrap().width, 100.0);
+    assert_eq!(tree.scroll_limit(overlay_sv), [0.0, 0.0]);
+
+    let pass_2x =
+        LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(surface_at(2.0));
+    assert!(tree.needs_layout(&pass_2x));
+    let rev_before = tree.scroll_revision();
+    tree.layout(pass_2x);
+    assert_eq!(tree.scroll_limit(auto_sv), [0.0, 0.375]);
+    assert!(
+        tree.content_bounds(auto_sv).unwrap().width < 100.0,
+        "2x scale must activate auto gutter for 0.375dp overflow"
+    );
+    assert_eq!(tree.scroll_limit(overlay_sv), [0.0, 0.375]);
+    assert!(tree.scroll_revision() > rev_before);
+
+    // Commit scroll offset and hold active leases (including a lease at offset 0 on overlay_sv).
+    assert!(tree.set_scroll_offset(auto_sv, [0.0, 0.375]));
+    let auto_lease = tree.acquire_scroll_write_lease(root, auto_sv, 1).unwrap();
+    let overlay_lease = tree
+        .acquire_scroll_write_lease(root, overlay_sv, 1)
+        .unwrap();
+
+    // Switch 2x -> 1x at identical logical size: must reclamp offsets, deactivate auto gutter,
+    // re-publish scroll limits, and retire both leases.
+    let pass_1x =
+        LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(surface_at(1.0));
+    assert!(tree.needs_layout(&pass_1x));
+    let rev_2x = tree.scroll_revision();
+    tree.layout(pass_1x);
+    assert_eq!(tree.scroll_limit(auto_sv), [0.0, 0.0]);
+    assert_eq!(tree.scroll_offset(auto_sv), [0.0, 0.0]);
+    assert_eq!(tree.content_bounds(auto_sv).unwrap().width, 100.0);
+    assert_eq!(tree.scroll_limit(overlay_sv), [0.0, 0.0]);
+    assert!(tree.scroll_revision() > rev_2x);
+    assert!(!tree.write_leased_scroll(auto_lease, 0.25));
+    assert!(!tree.write_leased_scroll(overlay_lease, 0.25));
+
+    // 2) Reversed (ColumnReverse) negative extent + set_screen_pixel_grid without relayout.
+    let mut rev_tree = UiTree::new();
+    let rev_root = rev_tree.spawn(NodeKind::Box, fixed(200.0, 200.0));
+    let rev_sv = rev_tree
+        .spawn_child(
+            rev_root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.0);
+                style.flex_direction = FlexDirection::ColumnReverse;
+                style.overflow_y = Overflow::Scroll;
+                style.scroll_mode = ScrollMode::Auto;
+            }),
+        )
+        .unwrap();
+    rev_tree
+        .spawn_child(
+            rev_sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.0);
+                style.height = Length::Px(100.375);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    rev_tree
+        .layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(surface_at(2.0)));
+    assert_eq!(rev_tree.scroll_limit(rev_sv), [0.0, -0.375]);
+    assert!(rev_tree.set_scroll_offset(rev_sv, [0.0, -0.375]));
+    let rev_lease = rev_tree
+        .acquire_scroll_write_lease(rev_root, rev_sv, 1)
+        .unwrap();
+
+    // Update grid density directly via set_screen_pixel_grid -> 1.0x (no layout call needed).
+    assert!(rev_tree.set_screen_pixel_grid(rev_root, 1.0, [0.0; 2]));
+    assert_eq!(rev_tree.scroll_limit(rev_sv), [0.0, 0.0]);
+    assert_eq!(rev_tree.scroll_offset(rev_sv), [0.0, 0.0]);
+    assert!(!rev_tree.write_leased_scroll(rev_lease, -0.2));
+}
+
+#[test]
+fn reversed_scroll_axes_unify_scroll_limit_and_auto_gutters_including_non_flush_start() {
+    use fret_core::layout::{Overflow, Position};
+    use fret_render::UiSurface;
+
+    let surface = UiSurface::ScreenOverlay {
+        width: 240.0,
+        height: 240.0,
+        scale_factor: 1.25,
+    };
+
+    // ColumnReverse sub-deadzone (-0.2dp < 0.4dp) vs genuine overflow (-10dp).
+    for (child_h, expect_overflow) in [(100.2_f32, false), (110.0_f32, true)] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, fixed(240.0, 240.0));
+        let sv = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(100.0);
+                    style.height = Length::Px(100.0);
+                    style.flex_direction = FlexDirection::ColumnReverse;
+                    style.overflow_y = Overflow::Auto;
+                }),
+            )
+            .unwrap();
+        tree.spawn_child(
+            sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.0);
+                style.height = Length::Px(child_h);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 240.0])).for_surface(surface));
+        if expect_overflow {
+            assert!(tree.scroll_limit(sv)[1] < -9.0);
+            assert!(tree.content_bounds(sv).unwrap().width < 100.0);
+        } else {
+            assert_eq!(tree.scroll_limit(sv), [0.0, 0.0]);
+            assert_eq!(tree.content_bounds(sv).unwrap().width, 100.0);
+        }
+    }
+
+    // RowReverse with non-flush start: child is only 80dp wide (< 100dp viewport) but
+    // positioned at x = -10dp..70dp so Taffy's scrollable_overflow_rect.left() == -10dp
+    // while (rect.right - rect.left) == 80dp < 100dp. Both scroll_limit and auto_gutters
+    // must agree that horizontal overflow is active.
+    let mut row_tree = UiTree::new();
+    let row_root = row_tree.spawn(NodeKind::Box, fixed(240.0, 240.0));
+    let row_sv = row_tree
+        .spawn_child(
+            row_root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(100.0);
+                style.height = Length::Px(100.0);
+                style.flex_direction = FlexDirection::RowReverse;
+                style.overflow_x = Overflow::Auto;
+            }),
+        )
+        .unwrap();
+    row_tree
+        .spawn_child(
+            row_sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.position = Position::Absolute;
+                style.inset.start = Length::Px(-10.0);
+                style.inset.top = Length::Px(0.0);
+                style.width = Length::Px(80.0);
+                style.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    row_tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 240.0])).for_surface(surface));
+    assert_eq!(row_tree.scroll_limit(row_sv)[0], -10.0);
+    assert!(
+        row_tree.content_bounds(row_sv).unwrap().height < 100.0,
+        "RowReverse non-flush-start negative overflow must activate horizontal auto gutter"
+    );
+}
+
+#[test]
+fn offscreen_and_world_space_surfaces_use_explicit_scroll_overflow_scale_policy() {
+    use fret_core::layout::{Overflow, ScrollMode};
+    use fret_render::UiSurface;
+
+    let build_scene = |child_h: f32| {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, fixed(200.0, 200.0));
+        let sv = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(100.0);
+                    style.height = Length::Px(100.0);
+                    style.flex_direction = FlexDirection::Column;
+                    style.overflow_y = Overflow::Scroll;
+                    style.scroll_mode = ScrollMode::Auto;
+                }),
+            )
+            .unwrap();
+        tree.spawn_child(
+            sv,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Percent(100.0);
+                style.height = Length::Px(child_h);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+        (tree, sv)
+    };
+
+    // Offscreen { scale_factor: 4.0 } has deadzone 0.5 / 4.0 = 0.125dp, matching ScreenOverlay 4x
+    // without enabling screen geometric pixel snapping.
+    let (mut offscreen, sv) = build_scene(100.2);
+    let off_1x = UiSurface::Offscreen {
+        width: 200.0,
+        height: 200.0,
+        scale_factor: 1.0,
+    };
+    let off_4x = UiSurface::Offscreen {
+        width: 200.0,
+        height: 200.0,
+        scale_factor: 4.0,
+    };
+    offscreen.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(off_1x));
+    assert_eq!(offscreen.scroll_limit(sv), [0.0, 0.0]);
+    let pass_4x = LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(off_4x);
+    assert!(offscreen.needs_layout(&pass_4x));
+    offscreen.layout(pass_4x);
+    assert!((offscreen.scroll_limit(sv)[1] - 0.2).abs() < 1e-4);
+
+    // WorldSpace3D uses 1.0 logical unit density (0.5dp deadzone).
+    let (mut world_sub, world_sub_sv) = build_scene(100.2);
+    let world_surface = UiSurface::WorldSpace3D {
+        width: 200.0,
+        height: 200.0,
+        pixels_per_unit: 100.0,
+        raster_scale: 1.0,
+        model_matrix: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    };
+    world_sub
+        .layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(world_surface));
+    assert_eq!(world_sub.scroll_limit(world_sub_sv), [0.0, 0.0]);
+
+    let (mut world_real, world_real_sv) = build_scene(100.6);
+    world_real
+        .layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])).for_surface(world_surface));
+    assert!((world_real.scroll_limit(world_real_sv)[1] - 0.6).abs() < 1e-4);
 }
 
 #[test]

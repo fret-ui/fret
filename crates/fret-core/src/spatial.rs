@@ -1756,10 +1756,10 @@ impl UiTree {
         )
     }
 
-    /// Aligns the clip box of a non-overflowing, un-scrolled scroll container so a flush child
-    /// cannot lose a 1px border row to 1-ULP layout residue or fractional-DPI half-pixel snap
-    /// divergence, while leaving `overflow: .clip` / `.hidden` and scrolled containers strictly
-    /// untouched.
+    /// Aligns the clip box of a non-overflowing, un-scrolled scroll container for sub-pixel
+    /// `f32` accumulation residue without ever expanding past the container's own snapped
+    /// padding box, turning a zero-area axis positive, or relaxing `overflow: .clip` / `.hidden`
+    /// or scrolled containers.
     fn align_non_overflowing_scroll_clip(
         &self,
         id: NodeId,
@@ -1767,23 +1767,30 @@ impl UiTree {
         axes: [bool; 2],
         border: BorderWidths,
     ) -> Rect {
+        const MAX_ULP_SLACK_DP: f32 = 1.0e-4;
+
         let Some(&flags) = self.styles.flags.get(id) else {
             return bounds;
         };
         if !flags.scrolls() || flags.clip_children() {
             return bounds;
         }
-        let Some((client, rect, reversed)) = self.layout.measured_scroll_overflow(id, bounds)
-        else {
+        let Some(measured) = self.layout.measured_scroll_overflow(id, bounds) else {
             return bounds;
         };
+        let rect = measured.rect;
+        let reversed = measured.reversed;
+        let raw_signed = measured.raw_signed;
         let scale = self.scroll_overflow_scale(id);
-        let deadzone = crate::layout::scroll::scroll_overflow_deadzone(scale);
+        let max_slack = (0.125 / scale).min(MAX_ULP_SLACK_DP);
         let limit = self.scroll_limit(id);
         let offset = self.visual_scroll_offset(id);
-        let has_snap = self.screen_snap(id).is_some();
         let overflow_policy = [flags.overflow_x, flags.overflow_y];
         let border = border.sanitized().0;
+        let snap = self
+            .world_space(id)
+            .and_then(|world| self.space_snap(id, world));
+        let orig_snapped = snap.map(|snap| snap.rect(bounds));
 
         for axis in 0..2 {
             if !axes[axis]
@@ -1798,52 +1805,70 @@ impl UiTree {
             } else {
                 (bounds.y, bounds.height)
             };
-            let coord_mag = (origin.abs() + length.abs()).max(1.0);
-            let ulp_slack = coord_mag * (8.0 * f32::EPSILON);
-            let snap_ulp = if has_snap { ulp_slack } else { 0.0 };
-            let is_rev = reversed[axis];
-            let (rect_start, rect_end) = if axis == 0 {
-                (rect[0], rect[1])
-            } else {
-                (rect[2], rect[3])
-            };
-            let raw_overflow = if is_rev {
-                (rect_end - rect_start) - client[axis]
-            } else {
-                rect_end - client[axis]
-            };
-            if !raw_overflow.is_finite() || raw_overflow >= deadzone {
-                continue;
-            }
             let (start_border, end_border) = if axis == 0 {
                 (border[0], border[1])
             } else {
                 (border[2], border[3])
             };
-            let mut pad_start = 0.0_f32;
-            let mut pad_end = 0.0_f32;
+            // Never expand a zero-area or degenerate padding axis into a positive clip.
+            if !origin.is_finite()
+                || !length.is_finite()
+                || length <= 0.0
+                || length - (start_border + end_border) <= 0.0
+            {
+                continue;
+            }
+            let raw_overflow = raw_signed[axis].abs();
+            if !raw_overflow.is_finite() || raw_overflow > max_slack {
+                continue;
+            }
+            let is_rev = reversed[axis];
+            let (mut pad_start, mut pad_end) = (0.0_f32, 0.0_f32);
             if is_rev {
-                if start_border == 0.0 && raw_overflow >= -ulp_slack {
-                    pad_start = raw_overflow.max(0.0) + snap_ulp;
-                }
-                if end_border == 0.0 && (client[axis] - rect_end).abs() <= ulp_slack {
-                    pad_end = snap_ulp;
+                if start_border == 0.0 && raw_signed[axis] < 0.0 {
+                    pad_start = raw_overflow;
                 }
             } else {
-                if end_border == 0.0 && raw_overflow >= -ulp_slack {
-                    pad_end = raw_overflow.max(0.0) + snap_ulp;
+                if end_border == 0.0 && raw_signed[axis] > 0.0 {
+                    pad_end = raw_overflow;
                 }
-                if start_border == 0.0 && rect_start < 0.0 && rect_start > -deadzone {
-                    pad_start = -rect_start + snap_ulp;
+                let rect_start = if axis == 0 { rect[0] } else { rect[2] };
+                if start_border == 0.0 && rect_start < 0.0 && -rect_start <= max_slack {
+                    pad_start = -rect_start;
                 }
             }
+            if pad_start == 0.0 && pad_end == 0.0 {
+                continue;
+            }
+
+            let mut candidate = bounds;
             if axis == 0 {
-                bounds.x -= pad_start;
-                bounds.width += pad_start + pad_end;
+                candidate.x -= pad_start;
+                candidate.width += pad_start + pad_end;
             } else {
-                bounds.y -= pad_start;
-                bounds.height += pad_start + pad_end;
+                candidate.y -= pad_start;
+                candidate.height += pad_start + pad_end;
             }
+
+            // Hard containment invariant: never expand the clip past the scroll container's
+            // own snapped outer/padding box.
+            if let (Some(snap), Some(orig_snapped)) = (snap, orig_snapped) {
+                let cand_snapped = snap.rect(candidate);
+                let eps = (1.0e-5 / scale).min(1.0e-5);
+                let within_snapped = if axis == 0 {
+                    cand_snapped.x + eps >= orig_snapped.x
+                        && cand_snapped.x + cand_snapped.width
+                            <= orig_snapped.x + orig_snapped.width + eps
+                } else {
+                    cand_snapped.y + eps >= orig_snapped.y
+                        && cand_snapped.y + cand_snapped.height
+                            <= orig_snapped.y + orig_snapped.height + eps
+                };
+                if !within_snapped {
+                    continue;
+                }
+            }
+            bounds = candidate;
         }
         bounds
     }
