@@ -100,15 +100,19 @@ pub use semantics::{Finder, check_a11y_invariants};
 pub use semantics::{VisualRange, check_range_ratio_parity};
 #[cfg(feature = "cpu-golden")]
 pub use tape::{DeterministicTape, TapeDelta, TapeEntry, TapeError, TapeRecorder, TapeReplay};
-#[cfg(feature = "allocations")]
-pub use ux_oracles::measure_warmed_paint_allocations;
 pub use ux_oracles::{
     AppearanceColorSample, AppearanceSnapReport, DEFAULT_MAX_SNAP_CHANNEL_DELTA,
     DEFAULT_MIN_OVERLAY_OPACITY, DEFAULT_TEMPORAL_SAMPLES_MS, FocusRingHit, FocusRingKind,
-    InteractiveStorySweep, OpacitySample, OpaqueOverlayReport, SingleFocusOracle,
-    SingleFocusReport, StorySweepConfig, StorySweepReport, SweepDefect, SweepDefectKind,
-    TemporalCraftOracle, assert_atomic_appearance_snap, assert_opaque_overlay_enter,
-    effective_node_opacity,
+    InteractiveStorySweep, OpacitySample, OpaqueOverlayReport, SeatFocusSnapshot,
+    SingleFocusOracle, SingleFocusReport, StoryControlInventory, StorySweepConfig,
+    StorySweepReport, SweepDefect, SweepDefectKind, TemporalCraftOracle, TextContrastViolation,
+    assert_atomic_appearance_snap, assert_atomic_appearance_snap_against_reference,
+    assert_opaque_overlay_enter, effective_node_opacity, effective_visible_rect,
+};
+#[cfg(feature = "allocations")]
+pub use ux_oracles::{
+    measure_warmed_interaction_allocations, measure_warmed_paint_allocations,
+    measure_warmed_pump_allocations,
 };
 
 type MountReceiver<'a> = dyn FnMut(&mut UiTree, &DataStore, &MountedBlueprint, &MountDelta) + 'a;
@@ -546,6 +550,33 @@ impl FretTester {
     pub fn tree_and_text_cache(&mut self) -> (&UiTree, &mut TextLayoutCache) {
         self.force_extract = true;
         (&self.tree, &mut self.text)
+    }
+
+    pub(crate) fn tree_text_and_draw_list(&mut self) -> (&UiTree, &mut TextLayoutCache, &DrawList) {
+        (&self.tree, &mut self.text, &self.list)
+    }
+
+    pub(crate) fn environment(&self) -> SurfaceEnvironment {
+        self.environment
+    }
+
+    pub(crate) fn mounted_part(&self, node: NodeId) -> Option<&str> {
+        self.mounted.as_ref().and_then(|mounted| mounted.part(node))
+    }
+
+    #[cfg(feature = "allocations")]
+    pub(crate) fn with_test_observer_disabled<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.tree.set_observer(None);
+        struct Restore<'a>(&'a mut FretTester);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .tree
+                    .set_observer(Some(Arc::new(Observer(Arc::clone(&self.0.observed)))));
+            }
+        }
+        let guard = Restore(self);
+        f(guard.0)
     }
     /// Overrides the initial geometry, safe area and root font size while preserving host preferences.
     /// Updates the logical viewport and its `$env` dimensions, insets, and breakpoint.

@@ -1,5 +1,5 @@
 //! Universal UX craft oracles for temporal mid-frame fidelity, global focus uniqueness,
-//! and deterministic interactive story sweeps (Plan 94 Part 1).
+//! post-interaction WCAG text contrast, and deterministic interactive story sweeps (Plan 94 Part 1).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,17 +14,17 @@ use fret_core::{
     SeatId, UiTree, WakeDemand, WakeReason,
     behaviors::LayerKind,
     input::{NavDirection, PointerPhase},
-    layout::{ContainerTopology, Display, Position},
-    observe::SnapshotNode,
+    layout::{ContainerTopology, Display},
+    observe::{SnapshotNode, UiSnapshot},
     semantics::{SemanticsFlags, SemanticsRole},
 };
 use fret_data::store::EvaluationFaultCounts;
-use fret_render::{Color, Rect};
-
-use crate::{
-    Finder, FretTester, Output,
-    semantics::{has_area, visible_in},
+use fret_render::{Color, Gradient, QuadDecoration, Rect};
+use fret_tooling::oracle::{
+    Measurements, OracleVerdict, TextContrastInput, TextContrastPaint, inspect_text_contrast,
 };
+
+use crate::{Finder, FretTester, Output, TestError, semantics::has_area};
 
 /// Default non-settled timestamps (milliseconds since action) sampled by [`TemporalCraftOracle`].
 pub const DEFAULT_TEMPORAL_SAMPLES_MS: &[u64] = &[0, 16, 40, 120];
@@ -41,28 +41,95 @@ pub const DEFAULT_MAX_SNAP_CHANNEL_DELTA: f32 = 0.0;
 
 /// One opacity measurement captured during an overlay enter sequence.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct OpacitySample {
-    pub elapsed_ms: u64,
-    pub settled: bool,
-    pub node: NodeId,
-    pub key: Option<String>,
-    pub label: Option<String>,
-    pub local_opacity: f32,
-    pub effective_opacity: f32,
-    pub painted: bool,
+    elapsed_ms: u64,
+    settled: bool,
+    node: NodeId,
+    key: Option<String>,
+    label: Option<String>,
+    local_opacity: f32,
+    wrapper_opacity: f32,
+    panel_opacity: f32,
+    effective_opacity: f32,
+    painted: bool,
+}
+
+impl OpacitySample {
+    /// Cumulative milliseconds elapsed since the trigger action.
+    pub fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+
+    /// Returns `true` when this sample was captured after settling.
+    pub fn is_settled(&self) -> bool {
+        self.settled
+    }
+
+    /// Resolved occluding panel node inspected for this sample.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Authored node key on the inspected panel, if present.
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// Semantic or text label on the inspected panel, if present.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    /// Local style opacity on the resolved panel node.
+    pub fn local_opacity(&self) -> f32 {
+        self.local_opacity
+    }
+
+    /// Effective opacity on the presentation/layer wrapper node.
+    pub fn wrapper_opacity(&self) -> f32 {
+        self.wrapper_opacity
+    }
+
+    /// Effective opacity on the resolved occluding panel node.
+    pub fn panel_opacity(&self) -> f32 {
+        self.panel_opacity
+    }
+
+    /// Minimum effective painted opacity across both wrapper and occluding panel.
+    pub fn effective_opacity(&self) -> f32 {
+        self.effective_opacity
+    }
+
+    /// Returns `true` when the panel was actively painted and not hidden by placement.
+    pub fn is_painted(&self) -> bool {
+        self.painted
+    }
 }
 
 /// Summary of an overlay enter opacity sweep across intermediate and settled frames.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct OpaqueOverlayReport {
-    pub samples: Vec<OpacitySample>,
-    pub min_opacity: f32,
-    pub violations: Vec<OpacitySample>,
+    samples: Vec<OpacitySample>,
+    min_opacity: f32,
+    violations: Vec<OpacitySample>,
 }
 
 impl OpaqueOverlayReport {
+    /// All captured samples in chronological order.
+    pub fn samples(&self) -> &[OpacitySample] {
+        &self.samples
+    }
+
+    /// Minimum effective opacity observed across all samples.
+    pub fn min_opacity(&self) -> f32 {
+        self.min_opacity
+    }
+
+    /// Samples that failed the opacity floor or were unpainted.
+    pub fn violations(&self) -> &[OpacitySample] {
+        &self.violations
+    }
+
     /// Returns `true` when at least one sample was captured and every sample met the opacity floor.
     pub fn is_clean(&self) -> bool {
         !self.samples.is_empty() && self.violations.is_empty()
@@ -84,12 +151,13 @@ impl OpaqueOverlayReport {
             };
             let _ = writeln!(
                 out,
-                "  - {phase}: node={:?} key={:?} label={:?} painted={} local_opacity={:.4} effective_opacity={:.4}",
+                "  - {phase}: node={:?} key={:?} label={:?} painted={} wrapper={:.4} panel={:.4} effective={:.4}",
                 sample.node,
                 sample.key,
                 sample.label,
                 sample.painted,
-                sample.local_opacity,
+                sample.wrapper_opacity,
+                sample.panel_opacity,
                 sample.effective_opacity,
             );
         }
@@ -97,59 +165,161 @@ impl OpaqueOverlayReport {
     }
 }
 
-/// Per-node color comparison between Frame 0 (`t = 0ms`) and later / settled frames.
+/// Per-node color comparison between Frame 0 (`t = 0ms`), intermediate frames, and settled /
+/// target reference colors.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct AppearanceColorSample {
-    pub node: NodeId,
-    pub key: Option<String>,
-    pub label: Option<String>,
-    pub frame0_bg: Color,
-    pub settled_bg: Color,
-    pub frame0_text: Color,
-    pub settled_text: Color,
-    pub frame0_border: Color,
-    pub settled_border: Color,
-    pub max_channel_delta: f32,
+    node: NodeId,
+    key: Option<String>,
+    label: Option<String>,
+    frame0_bg: Color,
+    expected_bg: Color,
+    frame0_text: Color,
+    expected_text: Color,
+    frame0_border: Color,
+    expected_border: Color,
+    decoration_delta: f32,
+    max_channel_delta: f32,
+    changed_from_initial: bool,
+}
+
+impl AppearanceColorSample {
+    /// Target node inspected on the live surface.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Authored node key, if present.
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// Semantic or text label, if present.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    /// Background color sampled on Frame 0 (`t = 0ms`).
+    pub fn frame0_bg(&self) -> Color {
+        self.frame0_bg
+    }
+
+    /// Expected settled or target-reference background color.
+    pub fn expected_bg(&self) -> Color {
+        self.expected_bg
+    }
+
+    /// Resolved foreground color (`UiTree::node_foreground`) sampled on Frame 0.
+    pub fn frame0_text(&self) -> Color {
+        self.frame0_text
+    }
+
+    /// Expected settled or target-reference foreground color.
+    pub fn expected_text(&self) -> Color {
+        self.expected_text
+    }
+
+    /// Border color sampled on Frame 0.
+    pub fn frame0_border(&self) -> Color {
+        self.frame0_border
+    }
+
+    /// Expected settled or target-reference border color.
+    pub fn expected_border(&self) -> Color {
+        self.expected_border
+    }
+
+    /// Maximum decoration channel delta (ring, shadows, border sides, gradients).
+    pub fn decoration_delta(&self) -> f32 {
+        self.decoration_delta
+    }
+
+    /// Maximum RGBA channel delta observed across Frame 0, intermediate frames, and settled state.
+    pub fn max_channel_delta(&self) -> f32 {
+        self.max_channel_delta
+    }
+
+    /// Returns `true` when this node's final palette actually differed from its pre-trigger state.
+    pub fn changed_from_initial(&self) -> bool {
+        self.changed_from_initial
+    }
 }
 
 /// Summary of an atomic appearance-snap verification across target nodes.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct AppearanceSnapReport {
-    pub samples: Vec<AppearanceColorSample>,
-    pub max_channel_delta: f32,
-    pub violations: Vec<AppearanceColorSample>,
+    samples: Vec<AppearanceColorSample>,
+    max_channel_delta: f32,
+    changed_nodes: usize,
+    reference_verified: bool,
+    require_color_change: bool,
+    violations: Vec<AppearanceColorSample>,
 }
 
 impl AppearanceSnapReport {
-    /// Returns `true` when every target node snapped to its final settled palette on Frame 0.
-    pub fn is_clean(&self) -> bool {
-        self.violations.is_empty()
+    /// Per-node appearance comparison samples.
+    pub fn samples(&self) -> &[AppearanceColorSample] {
+        &self.samples
     }
 
-    /// Formats per-node Frame 0 vs settled color deltas for failure output.
+    /// Largest channel delta observed across all inspected nodes and timestamps.
+    pub fn max_channel_delta(&self) -> f32 {
+        self.max_channel_delta
+    }
+
+    /// Number of target nodes whose settled palette actually changed from the pre-trigger state.
+    pub fn changed_nodes(&self) -> usize {
+        self.changed_nodes
+    }
+
+    /// Returns `true` when targets were verified against an independently mounted reference scene.
+    pub fn is_reference_verified(&self) -> bool {
+        self.reference_verified
+    }
+
+    /// Nodes whose Frame 0 or intermediate colors diverged from the expected target palette.
+    pub fn violations(&self) -> &[AppearanceColorSample] {
+        &self.violations
+    }
+
+    /// Returns `true` when every target node snapped to its expected target palette on Frame 0
+    /// and (when required) at least one node actually transitioned from the initial theme.
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty() && (!self.require_color_change || self.changed_nodes > 0)
+    }
+
+    /// Formats per-node Frame 0 vs expected color deltas for failure output.
     pub fn format_diagnostics(&self) -> String {
         let mut out = format!(
-            "AppearanceSnapReport (max_channel_delta={:.6}, nodes={}, violations={}):\n",
+            "AppearanceSnapReport (max_channel_delta={:.6}, nodes={}, changed_nodes={}, reference_verified={}, violations={}):\n",
             self.max_channel_delta,
             self.samples.len(),
+            self.changed_nodes,
+            self.reference_verified,
             self.violations.len()
         );
+        if self.require_color_change && self.changed_nodes == 0 {
+            let _ = writeln!(
+                out,
+                "  - NO-OP APPEARANCE TRIGGER: 0 of {} target nodes changed color from the pre-trigger state",
+                self.samples.len()
+            );
+        }
         for sample in &self.violations {
             let _ = writeln!(
                 out,
-                "  - node={:?} key={:?} label={:?} delta={:.6}\n      bg:     frame0={:?} vs settled={:?}\n      text:   frame0={:?} vs settled={:?}\n      border: frame0={:?} vs settled={:?}",
+                "  - node={:?} key={:?} label={:?} delta={:.6} deco_delta={:.6}\n      bg:     frame0={:?} vs expected={:?}\n      text:   frame0={:?} vs expected={:?}\n      border: frame0={:?} vs expected={:?}",
                 sample.node,
                 sample.key,
                 sample.label,
                 sample.max_channel_delta,
+                sample.decoration_delta,
                 sample.frame0_bg,
-                sample.settled_bg,
+                sample.expected_bg,
                 sample.frame0_text,
-                sample.settled_text,
+                sample.expected_text,
                 sample.frame0_border,
-                sample.settled_border,
+                sample.expected_border,
             );
         }
         out
@@ -165,8 +335,10 @@ pub struct TemporalCraftOracle {
     pub samples_ms: Vec<u64>,
     /// Minimum required effective opacity for opaque floating overlay panels.
     pub min_overlay_opacity: f32,
-    /// Maximum allowed RGBA channel delta between `t = 0ms` and intermediate/settled frames.
+    /// Maximum allowed RGBA channel delta between `t = 0ms` and intermediate/settled/reference frames.
     pub max_snap_channel_delta: f32,
+    /// Require at least one inspected node to actually change color after the appearance trigger.
+    pub require_color_change: bool,
     /// Frame cap passed to [`FretTester::settle`] when settling after intermediate samples.
     pub max_settle_frames: usize,
 }
@@ -177,6 +349,7 @@ impl Default for TemporalCraftOracle {
             samples_ms: DEFAULT_TEMPORAL_SAMPLES_MS.to_vec(),
             min_overlay_opacity: DEFAULT_MIN_OVERLAY_OPACITY,
             max_snap_channel_delta: DEFAULT_MAX_SNAP_CHANNEL_DELTA,
+            require_color_change: true,
             max_settle_frames: 240,
         }
     }
@@ -202,8 +375,14 @@ impl TemporalCraftOracle {
         self
     }
 
+    pub fn with_require_color_change(mut self, require_color_change: bool) -> Self {
+        self.require_color_change = require_color_change;
+        self
+    }
+
     /// Samples an overlay panel resolved through `panel_finder` at every configured timestamp
-    /// plus `settled`, returning a structured report without panicking.
+    /// plus `settled`, inspecting BOTH the matched presentation wrapper and any inner occluding
+    /// surface panel without being fooled by transparent border wrappers or decorative icons.
     pub fn sample_overlay_enter(
         &self,
         ui: &mut FretTester,
@@ -220,8 +399,9 @@ impl TemporalCraftOracle {
             prev_ms = target_ms;
             ui.pump(Duration::from_millis(delta_ms))
                 .map_err(|err| format!("pump at t={target_ms}ms failed: {err}"))?;
-            let node = resolve_single_panel(ui, panel_finder, target_ms)?;
-            let sample = capture_opacity_sample(ui, node, target_ms, false);
+            let wrapper = resolve_single_panel(ui, panel_finder, target_ms)?;
+            let panel = resolve_overlay_panel(ui, wrapper);
+            let sample = capture_overlay_opacity_sample(ui, wrapper, panel, target_ms, false);
             min_opacity = min_opacity.min(sample.effective_opacity);
             if !sample.painted || sample.effective_opacity < self.min_overlay_opacity {
                 violations.push(sample.clone());
@@ -231,9 +411,10 @@ impl TemporalCraftOracle {
 
         let settled_frame = settle_bounded(ui, self.max_settle_frames)
             .map_err(|err| format!("settle failed after overlay enter: {err}"))?;
-        let node = resolve_single_panel(ui, panel_finder, prev_ms)?;
+        let wrapper = resolve_single_panel(ui, panel_finder, prev_ms)?;
+        let panel = resolve_overlay_panel(ui, wrapper);
         let settled_ms = u64::try_from(settled_frame.elapsed.as_millis()).unwrap_or(u64::MAX);
-        let settled_sample = capture_opacity_sample(ui, node, settled_ms, true);
+        let settled_sample = capture_overlay_opacity_sample(ui, wrapper, panel, settled_ms, true);
         min_opacity = min_opacity.min(settled_sample.effective_opacity);
         if !settled_sample.painted || settled_sample.effective_opacity < self.min_overlay_opacity {
             violations.push(settled_sample.clone());
@@ -247,11 +428,11 @@ impl TemporalCraftOracle {
         })
     }
 
-    /// Samples a known panel [`NodeId`] across every configured timestamp plus `settled`.
+    /// Samples a known wrapper/layer [`NodeId`] across every configured timestamp plus `settled`.
     pub fn sample_overlay_enter_node(
         &self,
         ui: &mut FretTester,
-        panel: NodeId,
+        wrapper: NodeId,
     ) -> Result<OpaqueOverlayReport, String> {
         let schedule = normalized_schedule(&self.samples_ms);
         let mut samples = Vec::with_capacity(schedule.len() + 1);
@@ -264,7 +445,8 @@ impl TemporalCraftOracle {
             prev_ms = target_ms;
             ui.pump(Duration::from_millis(delta_ms))
                 .map_err(|err| format!("pump at t={target_ms}ms failed: {err}"))?;
-            let sample = capture_opacity_sample(ui, panel, target_ms, false);
+            let panel = resolve_overlay_panel(ui, wrapper);
+            let sample = capture_overlay_opacity_sample(ui, wrapper, panel, target_ms, false);
             min_opacity = min_opacity.min(sample.effective_opacity);
             if !sample.painted || sample.effective_opacity < self.min_overlay_opacity {
                 violations.push(sample.clone());
@@ -274,8 +456,9 @@ impl TemporalCraftOracle {
 
         let settled_frame = settle_bounded(ui, self.max_settle_frames)
             .map_err(|err| format!("settle failed after overlay enter: {err}"))?;
+        let panel = resolve_overlay_panel(ui, wrapper);
         let settled_ms = u64::try_from(settled_frame.elapsed.as_millis()).unwrap_or(u64::MAX);
-        let settled_sample = capture_opacity_sample(ui, panel, settled_ms, true);
+        let settled_sample = capture_overlay_opacity_sample(ui, wrapper, panel, settled_ms, true);
         min_opacity = min_opacity.min(settled_sample.effective_opacity);
         if !settled_sample.painted || settled_sample.effective_opacity < self.min_overlay_opacity {
             violations.push(settled_sample.clone());
@@ -289,33 +472,73 @@ impl TemporalCraftOracle {
         })
     }
 
-    /// Triggers an appearance change, captures Frame 0 (`t = 0ms`) colors on `target_nodes`,
-    /// steps intermediate frames plus `settled`, and reports any mid-transition interpolation.
+    /// Triggers an appearance change, captures Frame 0 (`t = 0ms`) palette colors (background,
+    /// resolved `node_foreground`, border, and decoration) on `target_nodes`, steps intermediate
+    /// frames plus `settled`, and verifies that at least one target node actually changed color
+    /// with zero mid-transition interpolation.
     pub fn sample_atomic_appearance_snap(
         &self,
         ui: &mut FretTester,
         target_nodes: &[NodeId],
         trigger: impl FnOnce(&mut FretTester),
     ) -> Result<AppearanceSnapReport, String> {
+        self.sample_appearance_snap_internal(ui, None, target_nodes, trigger)
+    }
+
+    /// Triggers an appearance change and verifies Frame 0, intermediate frames, and settled colors
+    /// directly against an independently mounted `reference` scene in the target theme.
+    pub fn sample_atomic_appearance_snap_against_reference(
+        &self,
+        ui: &mut FretTester,
+        reference: &FretTester,
+        node_pairs: &[(NodeId, NodeId)],
+        trigger: impl FnOnce(&mut FretTester),
+    ) -> Result<AppearanceSnapReport, String> {
+        let live_nodes: Vec<NodeId> = node_pairs.iter().map(|&(live, _)| live).collect();
+        let ref_palettes: Vec<NodePalette> = node_pairs
+            .iter()
+            .map(|&(_, ref_node)| {
+                capture_node_palette(&reference.tree, ref_node).ok_or_else(|| {
+                    format!("reference node {ref_node:?} missing style in target theme")
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.sample_appearance_snap_internal(ui, Some(&ref_palettes), &live_nodes, trigger)
+    }
+
+    fn sample_appearance_snap_internal(
+        &self,
+        ui: &mut FretTester,
+        reference_palettes: Option<&[NodePalette]>,
+        target_nodes: &[NodeId],
+        trigger: impl FnOnce(&mut FretTester),
+    ) -> Result<AppearanceSnapReport, String> {
         if target_nodes.is_empty() {
             return Err("assert_atomic_appearance_snap requires at least one target node".into());
         }
+
+        let initial_palettes: Vec<NodePalette> = target_nodes
+            .iter()
+            .map(|&node| {
+                capture_node_palette(&ui.tree, node).ok_or_else(|| {
+                    format!("target node {node:?} missing style before appearance trigger")
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+
         trigger(ui);
         ui.pump(Duration::ZERO)
             .map_err(|err| format!("pump at t=0ms failed: {err}"))?;
 
-        let frame0: Vec<(NodeId, Color, Color, Color)> = target_nodes
+        let frame0_palettes: Vec<NodePalette> = target_nodes
             .iter()
             .map(|&node| {
-                let style = ui
-                    .tree
-                    .style(node)
-                    .ok_or_else(|| format!("target node {node:?} missing style at t=0ms"))?;
-                Ok((node, style.background, style.text_color, style.border_color))
+                capture_node_palette(&ui.tree, node)
+                    .ok_or_else(|| format!("target node {node:?} missing style at t=0ms"))
             })
             .collect::<Result<Vec<_>, String>>()?;
 
-        let mut peak_deltas = vec![0.0_f32; frame0.len()];
+        let mut intermediate_snapshots: Vec<Vec<NodePalette>> = Vec::new();
         let schedule = normalized_schedule(&self.samples_ms);
         let mut prev_ms = 0u64;
         for target_ms in schedule {
@@ -326,46 +549,64 @@ impl TemporalCraftOracle {
             prev_ms = target_ms;
             ui.pump(Duration::from_millis(delta_ms))
                 .map_err(|err| format!("pump at t={target_ms}ms failed: {err}"))?;
-            for (index, &(node, bg0, text0, border0)) in frame0.iter().enumerate() {
-                if let Some(style) = ui.tree.style(node) {
-                    let delta = max_palette_delta(
-                        (bg0, text0, border0),
-                        (style.background, style.text_color, style.border_color),
-                    );
-                    peak_deltas[index] = peak_deltas[index].max(delta);
-                }
+            let mut step_palettes = Vec::with_capacity(target_nodes.len());
+            for &node in target_nodes {
+                let palette = capture_node_palette(&ui.tree, node).ok_or_else(|| {
+                    format!("target node {node:?} missing style at t={target_ms}ms")
+                })?;
+                step_palettes.push(palette);
             }
+            intermediate_snapshots.push(step_palettes);
         }
 
         let _ = settle_bounded(ui, self.max_settle_frames)
             .map_err(|err| format!("settle failed after appearance trigger: {err}"))?;
 
-        let mut samples = Vec::with_capacity(frame0.len());
+        let mut samples = Vec::with_capacity(target_nodes.len());
         let mut violations = Vec::new();
         let mut max_channel_delta = 0.0_f32;
-        for (index, (node, frame0_bg, frame0_text, frame0_border)) in frame0.into_iter().enumerate()
-        {
-            let style = ui
-                .tree
-                .style(node)
+        let mut changed_nodes = 0usize;
+
+        for (index, &node) in target_nodes.iter().enumerate() {
+            let settled = capture_node_palette(&ui.tree, node)
                 .ok_or_else(|| format!("target node {node:?} missing style after settle"))?;
-            let settled_delta = max_palette_delta(
-                (frame0_bg, frame0_text, frame0_border),
-                (style.background, style.text_color, style.border_color),
-            );
-            let node_delta = peak_deltas[index].max(settled_delta);
+            let expected = reference_palettes
+                .map(|refs| &refs[index])
+                .unwrap_or(&settled);
+            let frame0 = &frame0_palettes[index];
+            let initial = &initial_palettes[index];
+
+            let (frame0_delta, mut deco_delta) = palette_delta_parts(frame0, expected);
+            let mut node_delta = frame0_delta;
+            for step_palettes in &intermediate_snapshots {
+                let (step_delta, step_deco) = palette_delta_parts(&step_palettes[index], expected);
+                node_delta = node_delta.max(step_delta);
+                deco_delta = deco_delta.max(step_deco);
+            }
+            let (settled_delta, settled_deco) = palette_delta_parts(&settled, expected);
+            node_delta = node_delta.max(settled_delta);
+            deco_delta = deco_delta.max(settled_deco);
+
+            let (initial_delta, _) = palette_delta_parts(initial, &settled);
+            let changed_from_initial = initial_delta > 1e-4;
+            if changed_from_initial {
+                changed_nodes += 1;
+            }
             max_channel_delta = max_channel_delta.max(node_delta);
+
             let sample = AppearanceColorSample {
                 node,
                 key: ui.tree.key(node).map(str::to_owned),
                 label: node_label(&ui.tree, node),
-                frame0_bg,
-                settled_bg: style.background,
-                frame0_text,
-                settled_text: style.text_color,
-                frame0_border,
-                settled_border: style.border_color,
+                frame0_bg: frame0.bg,
+                expected_bg: expected.bg,
+                frame0_text: frame0.foreground,
+                expected_text: expected.foreground,
+                frame0_border: frame0.border,
+                expected_border: expected.border,
+                decoration_delta: deco_delta,
                 max_channel_delta: node_delta,
+                changed_from_initial,
             };
             if node_delta > self.max_snap_channel_delta {
                 violations.push(sample.clone());
@@ -376,6 +617,9 @@ impl TemporalCraftOracle {
         Ok(AppearanceSnapReport {
             samples,
             max_channel_delta,
+            changed_nodes,
+            reference_verified: reference_palettes.is_some(),
+            require_color_change: self.require_color_change,
             violations,
         })
     }
@@ -404,8 +648,9 @@ impl TemporalCraftOracle {
         report
     }
 
-    /// Asserts that `target_nodes` reach their exact settled background/text/border colors on
-    /// Frame 0 (`t = 0ms`) immediately after `trigger` with zero mid-transition interpolation.
+    /// Asserts that `target_nodes` reach their exact settled background/foreground/border/decoration
+    /// colors on Frame 0 (`t = 0ms`) immediately after `trigger` with zero mid-transition
+    /// interpolation and at least one real color transition.
     #[track_caller]
     pub fn assert_atomic_appearance_snap(
         ui: &mut FretTester,
@@ -418,7 +663,28 @@ impl TemporalCraftOracle {
             .unwrap_or_else(|err| panic!("TemporalCraftOracle appearance snap error: {err}"));
         assert!(
             report.is_clean(),
-            "TemporalCraftOracle detected mid-transition appearance interpolation:\n{}",
+            "TemporalCraftOracle detected appearance snap failure:\n{}",
+            report.format_diagnostics()
+        );
+        report
+    }
+
+    /// Asserts that `node_pairs` snap directly to the independently mounted `reference` theme on
+    /// Frame 0 (`t = 0ms`) with zero interpolation and at least one real color transition.
+    #[track_caller]
+    pub fn assert_atomic_appearance_snap_against_reference(
+        ui: &mut FretTester,
+        reference: &FretTester,
+        node_pairs: &[(NodeId, NodeId)],
+        trigger: impl FnOnce(&mut FretTester),
+    ) -> AppearanceSnapReport {
+        let oracle = Self::default();
+        let report = oracle
+            .sample_atomic_appearance_snap_against_reference(ui, reference, node_pairs, trigger)
+            .unwrap_or_else(|err| panic!("TemporalCraftOracle reference snap error: {err}"));
+        assert!(
+            report.is_clean(),
+            "TemporalCraftOracle detected reference appearance snap failure:\n{}",
             report.format_diagnostics()
         );
         report
@@ -445,6 +711,19 @@ pub fn assert_atomic_appearance_snap(
     TemporalCraftOracle::assert_atomic_appearance_snap(ui, target_nodes, trigger)
 }
 
+/// Convenience wrapper for [`TemporalCraftOracle::assert_atomic_appearance_snap_against_reference`].
+#[track_caller]
+pub fn assert_atomic_appearance_snap_against_reference(
+    ui: &mut FretTester,
+    reference: &FretTester,
+    node_pairs: &[(NodeId, NodeId)],
+    trigger: impl FnOnce(&mut FretTester),
+) -> AppearanceSnapReport {
+    TemporalCraftOracle::assert_atomic_appearance_snap_against_reference(
+        ui, reference, node_pairs, trigger,
+    )
+}
+
 /// Computes the effective painted opacity of `id`, multiplying ancestor opacities up to its
 /// enclosing layer root (matching Fret's paint order).
 pub fn effective_node_opacity(tree: &UiTree, id: NodeId) -> f32 {
@@ -461,6 +740,56 @@ pub fn effective_node_opacity(tree: &UiTree, id: NodeId) -> f32 {
         current = tree.parent(node);
     }
     clamp_opacity(opacity)
+}
+
+/// Computes the visible rectangle of `node` clipped against the surface viewport, every clipping
+/// ancestor along its active clip axes, and any enclosing local portal panel surface clip.
+pub fn effective_visible_rect(tree: &UiTree, node: NodeId, viewport: [f32; 2]) -> Option<Rect> {
+    if !tree.is_painted(node) || ancestor_placement_hidden(tree, node) {
+        return None;
+    }
+    let bounds = tree.visual_bounds(node)?;
+    if !has_area(bounds) {
+        return None;
+    }
+    let mut rect = bounds.intersection(Rect::new(0.0, 0.0, viewport[0], viewport[1]))?;
+    let mut current = node;
+    while !tree.layers().is_layer_root(current) {
+        let Some(parent) = tree.parent(current) else {
+            break;
+        };
+        let axes = tree.clip_axes(parent);
+        if axes != [false; 2] {
+            let clip = tree.layout_box_model(parent).and_then(|boxes| {
+                let border = boxes.border;
+                let padding = boxes.padding;
+                tree.visual_rect(
+                    parent,
+                    Rect::new(
+                        padding.x - border.x,
+                        padding.y - border.y,
+                        padding.width,
+                        padding.height,
+                    ),
+                )
+            })?;
+            let mut axis_clip = clip;
+            if !axes[0] {
+                axis_clip.x = rect.x;
+                axis_clip.width = rect.width;
+            }
+            if !axes[1] {
+                axis_clip.y = rect.y;
+                axis_clip.height = rect.height;
+            }
+            rect = rect.intersection(axis_clip)?;
+        }
+        current = parent;
+    }
+    if let Some(portal_clip) = tree.portal_panel_surface_clip(current) {
+        rect = rect.intersection(portal_clip)?;
+    }
+    has_area(rect).then_some(rect)
 }
 
 // ---------------------------------------------------------------------------
@@ -482,54 +811,186 @@ pub enum FocusRingKind {
     },
 }
 
-/// One painted node exhibiting a focus-ring visual on the inspected surface.
+/// One painted focus-ring indicator observed on an inspected node.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct FocusRingHit {
-    pub node: NodeId,
-    pub key: Option<String>,
-    pub label: Option<String>,
-    pub role: SemanticsRole,
-    pub pseudo_state: PseudoState,
-    pub bounds: Rect,
-    pub kind: FocusRingKind,
+    node: NodeId,
+    key: Option<String>,
+    label: Option<String>,
+    role: SemanticsRole,
+    pseudo_state: PseudoState,
+    bounds: Rect,
+    kind: FocusRingKind,
+    layer_root: Option<NodeId>,
+    node_high_contrast: bool,
+}
+
+impl FocusRingHit {
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub fn role(&self) -> SemanticsRole {
+        self.role
+    }
+
+    pub fn pseudo_state(&self) -> PseudoState {
+        self.pseudo_state
+    }
+
+    pub fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    pub fn kind(&self) -> FocusRingKind {
+        self.kind
+    }
+
+    pub fn layer_root(&self) -> Option<NodeId> {
+        self.layer_root
+    }
+
+    pub fn is_node_high_contrast(&self) -> bool {
+        self.node_high_contrast
+    }
+}
+
+/// Per-seat keyboard/gamepad focus ownership captured by [`SingleFocusOracle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatFocusSnapshot {
+    seat: SeatId,
+    focused: Option<NodeId>,
+    focused_nodes: Vec<NodeId>,
+}
+
+impl SeatFocusSnapshot {
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focused
+    }
+
+    pub fn focused_nodes(&self) -> &[NodeId] {
+        &self.focused_nodes
+    }
 }
 
 /// Result of inspecting global keyboard focus and painted focus rings across all active layers.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct SingleFocusReport {
-    pub focused: Option<NodeId>,
-    pub focused_nodes: Vec<NodeId>,
-    pub ring_hits: Vec<FocusRingHit>,
-    pub high_contrast: bool,
+    focused: Option<NodeId>,
+    focused_nodes: Vec<NodeId>,
+    seat_focuses: Vec<SeatFocusSnapshot>,
+    ring_hits: Vec<FocusRingHit>,
+    high_contrast: bool,
     max_focused_nodes: usize,
     allow_multiple_rings_in_high_contrast: bool,
 }
 
 impl SingleFocusReport {
-    /// Returns `true` when keyboard focus count `<= max_focused_nodes` and painted focus rings
-    /// `<= 1` (or high-contrast exemption applies).
-    pub fn is_clean(&self) -> bool {
-        let focus_ok = self.focused_nodes.len() <= self.max_focused_nodes;
-        let rings_ok = (self.high_contrast && self.allow_multiple_rings_in_high_contrast)
-            || self.ring_hits.len() <= 1;
-        focus_ok && rings_ok
+    /// Primary seat (`SeatId::PRIMARY`) focus target, if any.
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focused
     }
 
-    /// Formats a detailed diagnostic enumerating every focused node and painted focus ring.
+    /// Nodes holding `PseudoState::FOCUSED` on the primary seat (or orphaned outside known seats).
+    pub fn focused_nodes(&self) -> &[NodeId] {
+        &self.focused_nodes
+    }
+
+    /// Per-seat focus snapshots across primary and secondary seats.
+    pub fn seat_focuses(&self) -> &[SeatFocusSnapshot] {
+        &self.seat_focuses
+    }
+
+    /// Every painted focus-ring indicator (outline or inset ring) observed across all active layers.
+    pub fn ring_hits(&self) -> &[FocusRingHit] {
+        &self.ring_hits
+    }
+
+    /// Whether the inspected surface was evaluated in High Contrast mode.
+    pub fn is_high_contrast(&self) -> bool {
+        self.high_contrast
+    }
+
+    /// Returns `true` when every seat holds `<= max_focused_nodes` and painted focus rings obey
+    /// single-focus uniqueness across non-High-Contrast nodes (allowing at most 1 ring per active
+    /// focused seat and never >1 ring on the same non-HC node).
+    pub fn is_clean(&self) -> bool {
+        let primary_ok = self.focused_nodes.len() <= self.max_focused_nodes;
+        let seats_ok = self
+            .seat_focuses
+            .iter()
+            .all(|seat| seat.focused_nodes.len() <= self.max_focused_nodes);
+        if !primary_ok || !seats_ok {
+            return false;
+        }
+        let non_hc_hits: Vec<&FocusRingHit> = self
+            .ring_hits
+            .iter()
+            .filter(|hit| {
+                !(self.allow_multiple_rings_in_high_contrast
+                    && (self.high_contrast || hit.node_high_contrast))
+            })
+            .collect();
+        if non_hc_hits.is_empty() {
+            return true;
+        }
+        // A single non-High-Contrast node must never paint multiple focus rings simultaneously
+        // (e.g., both an outline ring and an inset-shadow focus stroke).
+        let mut counts_by_node: BTreeMap<NodeId, usize> = BTreeMap::new();
+        for hit in &non_hc_hits {
+            *counts_by_node.entry(hit.node).or_default() += 1;
+        }
+        if counts_by_node.values().any(|&count| count > 1) {
+            return false;
+        }
+        let active_seats = self
+            .seat_focuses
+            .iter()
+            .filter(|seat| seat.focused.is_some())
+            .count()
+            .max(1);
+        non_hc_hits.len() <= active_seats
+    }
+
+    /// Formats a detailed diagnostic enumerating every focused seat and painted focus ring.
     pub fn format_diagnostics(&self) -> String {
         let mut out = format!(
-            "SingleFocusReport (high_contrast={}, focused={:?}, focused_nodes={}, ring_hits={}):\n",
+            "SingleFocusReport (high_contrast={}, focused={:?}, primary_focused_nodes={}, seats={}, ring_hits={}):\n",
             self.high_contrast,
             self.focused,
             self.focused_nodes.len(),
+            self.seat_focuses.len(),
             self.ring_hits.len()
         );
         if self.focused_nodes.len() > self.max_focused_nodes {
-            let _ = writeln!(out, "  Focused nodes (> {}):", self.max_focused_nodes);
+            let _ = writeln!(
+                out,
+                "  Primary focused nodes (> {}):",
+                self.max_focused_nodes
+            );
             for &node in &self.focused_nodes {
                 let _ = writeln!(out, "    - {node:?}");
+            }
+        }
+        for seat in &self.seat_focuses {
+            if seat.focused_nodes.len() > self.max_focused_nodes {
+                let _ = writeln!(
+                    out,
+                    "  Seat {:?} focused nodes (> {}): {:?}",
+                    seat.seat, self.max_focused_nodes, seat.focused_nodes
+                );
             }
         }
         if !self.ring_hits.is_empty() {
@@ -537,8 +998,16 @@ impl SingleFocusReport {
             for hit in &self.ring_hits {
                 let _ = writeln!(
                     out,
-                    "    - node={:?} key={:?} label={:?} role={:?} state={:?} bounds={:?} kind={:?}",
-                    hit.node, hit.key, hit.label, hit.role, hit.pseudo_state, hit.bounds, hit.kind,
+                    "    - node={:?} key={:?} label={:?} role={:?} state={:?} layer={:?} hc={} bounds={:?} kind={:?}",
+                    hit.node,
+                    hit.key,
+                    hit.label,
+                    hit.role,
+                    hit.pseudo_state,
+                    hit.layer_root,
+                    hit.node_high_contrast,
+                    hit.bounds,
+                    hit.kind,
                 );
             }
         }
@@ -546,8 +1015,8 @@ impl SingleFocusReport {
     }
 }
 
-/// Pillar 2 oracle: enforces at most one keyboard-focused node and at most one simultaneously
-/// painted focus-ring visual across active surfaces and layers in non-High-Contrast themes.
+/// Pillar 2 oracle: enforces per-seat keyboard focus uniqueness and at most one simultaneously
+/// painted focus-ring visual per active seat across all surfaces and layers in non-High-Contrast themes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct SingleFocusOracle {
@@ -556,11 +1025,12 @@ pub struct SingleFocusOracle {
     /// Maximum inset box-shadow blur radius (logical px) treated as a crisp ring stroke.
     pub max_inset_blur: f32,
     /// Minimum alpha required for a ring or inset stroke to count as visible.
+    /// Defaults to `0.15` so valid low-alpha rings (e.g., App Light `0.20` invalid halo) are detected.
     pub min_ring_alpha: f32,
-    /// Minimum sRGB chroma (`max(r,g,b) - min(r,g,b)`) distinguishing focus/accent hues from
-    /// neutral gray dividers when matching inset shadows or 1px decorative outlines.
+    /// Minimum sRGB chroma (`max(r,g,b) - min(r,g,b)`) used to separate chromatic focus/accent
+    /// inset strokes on unfocused nodes from subtle neutral inner dividers.
     pub min_accent_chroma: f32,
-    /// Maximum simultaneously focused nodes allowed across the snapshot (default `1`).
+    /// Maximum simultaneously focused nodes allowed per seat (default `1`).
     pub max_focused_nodes: usize,
     /// When `true`, allows dual focus/active indicators in High Contrast themes.
     pub allow_multiple_rings_in_high_contrast: bool,
@@ -571,7 +1041,7 @@ impl Default for SingleFocusOracle {
         Self {
             min_inset_spread: 1.5,
             max_inset_blur: 1.5,
-            min_ring_alpha: 0.25,
+            min_ring_alpha: 0.15,
             min_accent_chroma: 0.12,
             max_focused_nodes: 1,
             allow_multiple_rings_in_high_contrast: true,
@@ -584,13 +1054,16 @@ impl SingleFocusOracle {
         Self::default()
     }
 
-    /// Inspects every painted node across active surfaces and layers using the surface's own
-    /// high-contrast flag.
+    /// Inspects every painted node across active surfaces and layers using the surface's
+    /// environment and root theme high-contrast flags.
     pub fn inspect(&self, ui: &FretTester) -> SingleFocusReport {
-        self.inspect_with_high_contrast(ui, ui.tree.theme_high_contrast(ui.root()))
+        let high_contrast =
+            ui.environment().high_contrast || ui.tree.theme_high_contrast(ui.root());
+        self.inspect_with_high_contrast(ui, high_contrast)
     }
 
-    /// Inspects every painted node with an explicit `high_contrast` theme flag.
+    /// Inspects every painted node with an explicit `high_contrast` override combined with
+    /// the surface environment and node theme context.
     pub fn inspect_with_high_contrast(
         &self,
         ui: &FretTester,
@@ -603,22 +1076,55 @@ impl SingleFocusOracle {
     fn inspect_snapshot_with_high_contrast(
         &self,
         ui: &FretTester,
-        snapshot: &fret_core::observe::UiSnapshot,
+        snapshot: &UiSnapshot,
         high_contrast: bool,
     ) -> SingleFocusReport {
         let viewport = ui.viewport().size;
-        let focused = ui.tree.focused();
+        let effective_hc = high_contrast
+            || ui.environment().high_contrast
+            || ui.tree.theme_high_contrast(ui.root());
+        let primary_focused = ui.tree.focused_for_seat(SeatId::PRIMARY);
 
-        let mut focused_nodes = Vec::new();
-        for node in &snapshot.nodes {
-            if node.state.contains(PseudoState::FOCUSED) {
-                focused_nodes.push(node.id);
+        // Collect per-seat focus ownership first so secondary seats (e.g. player-two gamepad in
+        // Game HUD stories) are tracked separately from primary keyboard focus.
+        let mut seat_targets: BTreeMap<SeatId, NodeId> = BTreeMap::new();
+        let mut secondary_focused_nodes: BTreeSet<NodeId> = BTreeSet::new();
+        for (seat, target) in ui.tree.focused_seats() {
+            seat_targets.insert(seat, target);
+            if seat != SeatId::PRIMARY {
+                secondary_focused_nodes.insert(target);
             }
         }
-        if let Some(primary) = focused
-            && !focused_nodes.contains(&primary)
+
+        let mut primary_focused_nodes = Vec::new();
+        for node in &snapshot.nodes {
+            if node.state.contains(PseudoState::FOCUSED)
+                && !secondary_focused_nodes.contains(&node.id)
+            {
+                primary_focused_nodes.push(node.id);
+            }
+        }
+        if let Some(primary) = primary_focused
+            && !primary_focused_nodes.contains(&primary)
         {
-            focused_nodes.push(primary);
+            primary_focused_nodes.push(primary);
+        }
+
+        let mut seat_focuses = Vec::new();
+        seat_focuses.push(SeatFocusSnapshot {
+            seat: SeatId::PRIMARY,
+            focused: primary_focused,
+            focused_nodes: primary_focused_nodes.clone(),
+        });
+        for (&seat, &target) in &seat_targets {
+            if seat == SeatId::PRIMARY {
+                continue;
+            }
+            seat_focuses.push(SeatFocusSnapshot {
+                seat,
+                focused: Some(target),
+                focused_nodes: vec![target],
+            });
         }
 
         let mut ring_hits = Vec::new();
@@ -629,12 +1135,9 @@ impl SingleFocusOracle {
             if effective_node_opacity(&ui.tree, id) <= 0.01 {
                 continue;
             }
-            let Some(bounds) = ui.tree.visual_bounds(id) else {
+            let Some(visible_bounds) = effective_visible_rect(&ui.tree, id, viewport) else {
                 continue;
             };
-            if !visible_in(&ui.tree, id, bounds, viewport) {
-                continue;
-            }
             let Some(style) = ui.tree.style(id) else {
                 continue;
             };
@@ -655,62 +1158,85 @@ impl SingleFocusOracle {
                     | PseudoState::FOCUS_VISIBLE_WITHIN
                     | PseudoState::ACTIVE,
             );
+            let layer_root = enclosing_layer_root(&ui.tree, id);
+            let node_high_contrast = effective_hc || ui.tree.theme_high_contrast(id);
+            let key = ui.tree.key(id).map(str::to_owned);
+            let label = node_label(&ui.tree, id);
 
-            let outline_hit =
-                if decoration.ring_width > 0.0 && decoration.ring_color.a >= self.min_ring_alpha {
-                    // Ignore static achromatic cutouts/hairlines on inactive nodes:
-                    // - non-focusable cutouts (e.g., Avatar 2px surface.base cutouts, HUD progress tracks)
-                    // - 1px neutral contrast halos on unfocused markers (e.g., ColorPicker thumb marker)
-                    let static_achromatic_chrome = !focus_or_active
-                        && !is_chromatic_accent(decoration.ring_color, self.min_accent_chroma)
-                        && (!focusable || decoration.ring_width <= 1.0);
-                    (!static_achromatic_chrome).then_some(FocusRingKind::OutlineRing {
+            // 1. Collect visible outline focus ring (never broadly exempting gray/achromatic rings,
+            //    since real App Light/Dark focus rings are neutral gray #A1A1A1 / #737373).
+            if decoration.ring_width > 0.0
+                && decoration.ring_color.a >= self.min_ring_alpha
+                && !is_static_decorative_outline(
+                    ui,
+                    OutlineExemptInput {
+                        id,
+                        role,
+                        focusable,
+                        focus_or_active,
+                        style: &style,
+                        bounds: visible_bounds,
+                        decoration,
+                        min_accent_chroma: self.min_accent_chroma,
+                    },
+                )
+            {
+                ring_hits.push(FocusRingHit {
+                    node: id,
+                    key: key.clone(),
+                    label: label.clone(),
+                    role,
+                    pseudo_state,
+                    bounds: visible_bounds,
+                    kind: FocusRingKind::OutlineRing {
                         width: decoration.ring_width,
                         offset: decoration.ring_offset,
                         color: decoration.ring_color,
-                    })
-                } else {
-                    None
-                };
-
-            let kind = outline_hit.or_else(|| {
-                decoration.shadows.iter().find_map(|shadow| {
-                    let is_ring_shape = shadow.inset
-                        && shadow.spread >= self.min_inset_spread
-                        && shadow.blur <= self.max_inset_blur
-                        && shadow.color.a >= self.min_ring_alpha;
-                    if !is_ring_shape {
-                        return None;
-                    }
-                    let matches_hue_or_focus =
-                        is_chromatic_accent(shadow.color, self.min_accent_chroma)
-                            || focus_or_active;
-                    matches_hue_or_focus.then_some(FocusRingKind::InsetShadowRing {
-                        spread: shadow.spread,
-                        blur: shadow.blur,
-                        color: shadow.color,
-                    })
-                })
-            });
-
-            if let Some(kind) = kind {
-                ring_hits.push(FocusRingHit {
-                    node: id,
-                    key: ui.tree.key(id).map(str::to_owned),
-                    label: node_label(&ui.tree, id),
-                    role,
-                    pseudo_state,
-                    bounds,
-                    kind,
+                    },
+                    layer_root,
+                    node_high_contrast,
                 });
+            }
+
+            // 2. Independently collect ALL visible inset-shadow focus rings on the same node
+            //    (do not collapse an outline + inset shadow on one node via `.or_else`).
+            for shadow in &decoration.shadows {
+                let is_ring_shape = shadow.inset
+                    && shadow.spread >= self.min_inset_spread
+                    && shadow.blur <= self.max_inset_blur
+                    && shadow.color.a >= self.min_ring_alpha;
+                if !is_ring_shape {
+                    continue;
+                }
+                let counts_as_ring = focus_or_active
+                    || is_chromatic_accent(shadow.color, self.min_accent_chroma)
+                    || (focusable && shadow.spread >= 2.0);
+                if counts_as_ring {
+                    ring_hits.push(FocusRingHit {
+                        node: id,
+                        key: key.clone(),
+                        label: label.clone(),
+                        role,
+                        pseudo_state,
+                        bounds: visible_bounds,
+                        kind: FocusRingKind::InsetShadowRing {
+                            spread: shadow.spread,
+                            blur: shadow.blur,
+                            color: shadow.color,
+                        },
+                        layer_root,
+                        node_high_contrast,
+                    });
+                }
             }
         }
 
         SingleFocusReport {
-            focused,
-            focused_nodes,
+            focused: primary_focused,
+            focused_nodes: primary_focused_nodes,
+            seat_focuses,
             ring_hits,
-            high_contrast,
+            high_contrast: effective_hc,
             max_focused_nodes: self.max_focused_nodes,
             allow_multiple_rings_in_high_contrast: self.allow_multiple_rings_in_high_contrast,
         }
@@ -755,22 +1281,28 @@ impl SingleFocusOracle {
 pub struct StorySweepConfig {
     /// Deterministic PRNG seed controlling tie-breaking and control traversal order.
     pub seed: u64,
-    /// Maximum number of interactive control steps executed in one sweep.
+    /// Maximum number of top-level interactive control steps executed in one sweep.
     pub max_steps: usize,
-    /// Explicit high-contrast mode override (combined with `tree.theme_high_contrast(root)`).
+    /// Explicit high-contrast mode override (combined with surface environment & node theme).
     pub high_contrast: bool,
     /// Intermediate timestamps sampled whenever an interactive step opens a floating overlay.
     pub temporal_samples_ms: Vec<u64>,
     /// Minimum required opacity on opened floating overlay panels.
     pub min_overlay_opacity: f32,
-    /// Minimum intersection width & height (logical px) before sibling controls count as overlapping.
+    /// Minimum intersection width & height (logical px) before controls count as overlapping.
     pub overlap_tolerance_px: f32,
-    /// Minimum overlap area (px^2) before sibling controls count as severely overlapping.
+    /// Minimum overlap area (px^2) before controls count as severely overlapping.
     pub min_overlap_area_px2: f32,
-    /// Minimum fraction of the smaller control's area overlapped before reporting a defect.
+    /// Minimum fraction of the smaller control's visible area overlapped before reporting a defect.
     pub min_overlap_ratio: f32,
-    /// Whether to assert `WakeDemand::Parked` after settling once focus is blurred.
+    /// Whether to enforce `WakeDemand::Parked` after settling once PRIMARY focus is cleared.
     pub check_parked_wake: bool,
+    /// Specific wake reasons explicitly expected to remain active on intentionally continuous demos
+    /// (e.g., `WakeReason::Animation` for a pulsing Skeleton/Spinner). Residual `WakeReason::Caret`
+    /// is never silently exempted.
+    pub allowed_continuous_wakes: Vec<WakeReason>,
+    /// Whether to run post-interaction WCAG text contrast checks (`>= 4.5:1` normal / `>= 7.0:1` HC).
+    pub check_text_contrast: bool,
     /// Frame limit used when settling between steps (at 60 Hz).
     pub max_settle_frames: usize,
 }
@@ -787,8 +1319,92 @@ impl Default for StorySweepConfig {
             min_overlap_area_px2: 16.0,
             min_overlap_ratio: 0.15,
             check_parked_wake: true,
+            allowed_continuous_wakes: Vec::new(),
+            check_text_contrast: true,
             max_settle_frames: 180,
         }
+    }
+}
+
+/// Interactive control discovery and execution coverage recorded during a sweep.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StoryControlInventory {
+    discovered: Vec<String>,
+    attempted: Vec<String>,
+    succeeded: Vec<String>,
+    unreachable: Vec<String>,
+    by_role: BTreeMap<String, usize>,
+}
+
+impl StoryControlInventory {
+    /// Unique identities of enabled interactive controls discovered across the sweep.
+    pub fn discovered(&self) -> &[String] {
+        &self.discovered
+    }
+
+    /// Controls selected and attempted during the sweep.
+    pub fn attempted(&self) -> &[String] {
+        &self.attempted
+    }
+
+    /// Controls whose input actually hit and dispatched cleanly.
+    pub fn succeeded(&self) -> &[String] {
+        &self.succeeded
+    }
+
+    /// Discovered controls that were never hittable/reachable during the sweep.
+    pub fn unreachable(&self) -> &[String] {
+        &self.unreachable
+    }
+
+    /// Count of succeeded interactive controls grouped by semantic role name.
+    pub fn by_role(&self) -> &BTreeMap<String, usize> {
+        &self.by_role
+    }
+
+    pub fn discovered_total(&self) -> usize {
+        self.discovered.len()
+    }
+
+    pub fn succeeded_count(&self) -> usize {
+        self.succeeded.len()
+    }
+}
+
+/// One post-interaction WCAG text contrast failure observed during a sweep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextContrastViolation {
+    node: NodeId,
+    key: Option<String>,
+    text: String,
+    ratio: Option<f32>,
+    min_ratio: f32,
+    bounds: Option<Rect>,
+}
+
+impl TextContrastViolation {
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn ratio(&self) -> Option<f32> {
+        self.ratio
+    }
+
+    pub fn min_ratio(&self) -> f32 {
+        self.min_ratio
+    }
+
+    pub fn bounds(&self) -> Option<Rect> {
+        self.bounds
     }
 }
 
@@ -802,15 +1418,30 @@ pub enum SweepDefectKind {
     ControllerPanic {
         message: String,
     },
+    PumpError {
+        message: String,
+    },
+    SettleFailure {
+        message: String,
+    },
     DualFocus {
         report: SingleFocusReport,
     },
     TranslucentOverlayEnter {
         overlay: NodeId,
+        layer_root: NodeId,
         key: Option<String>,
         label: Option<String>,
         min_opacity: f32,
         samples: Vec<OpacitySample>,
+    },
+    OverlayLifecycleViolation {
+        overlay: NodeId,
+        layer_root: NodeId,
+        key: Option<String>,
+        label: Option<String>,
+        phase: String,
+        reason: String,
     },
     SiblingControlOverlap {
         first_key: Option<String>,
@@ -823,40 +1454,92 @@ pub enum SweepDefectKind {
         second_bounds: Rect,
         overlap: Rect,
     },
+    LowTextContrast {
+        violation: TextContrastViolation,
+    },
     UnparkedWake {
         wake: WakeDemand,
         reasons: Vec<String>,
+        wake_reasons: Vec<WakeReason>,
     },
 }
 
-/// One recorded defect with the step context that produced it.
+/// One recorded defect with the exact step and trigger context that produced it.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct SweepDefect {
-    pub step_index: usize,
-    pub step_description: String,
-    pub kind: SweepDefectKind,
+    step_index: usize,
+    step_description: String,
+    trigger_identity: String,
+    kind: SweepDefectKind,
+}
+
+impl SweepDefect {
+    pub fn step_index(&self) -> usize {
+        self.step_index
+    }
+
+    pub fn step_description(&self) -> &str {
+        &self.step_description
+    }
+
+    pub fn trigger_identity(&self) -> &str {
+        &self.trigger_identity
+    }
+
+    pub fn kind(&self) -> &SweepDefectKind {
+        &self.kind
+    }
 }
 
 /// Complete report produced by [`InteractiveStorySweep::sweep`].
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct StorySweepReport {
-    pub steps_executed: usize,
-    pub controls_exercised: Vec<String>,
-    pub overlays_sampled: usize,
-    pub defects: Vec<SweepDefect>,
-    pub final_wake: WakeDemand,
+    steps_executed: usize,
+    controls_exercised: Vec<String>,
+    inventory: StoryControlInventory,
+    overlays_sampled: usize,
+    defects: Vec<SweepDefect>,
+    final_wake: WakeDemand,
+    observed_wake_reasons: Vec<WakeReason>,
 }
 
 impl StorySweepReport {
+    pub fn steps_executed(&self) -> usize {
+        self.steps_executed
+    }
+
+    pub fn controls_exercised(&self) -> &[String] {
+        &self.controls_exercised
+    }
+
+    pub fn inventory(&self) -> &StoryControlInventory {
+        &self.inventory
+    }
+
+    pub fn overlays_sampled(&self) -> usize {
+        self.overlays_sampled
+    }
+
+    pub fn defects(&self) -> &[SweepDefect] {
+        &self.defects
+    }
+
+    pub fn final_wake(&self) -> WakeDemand {
+        self.final_wake
+    }
+
+    pub fn observed_wake_reasons(&self) -> &[WakeReason] {
+        &self.observed_wake_reasons
+    }
+
     pub fn is_clean(&self) -> bool {
         self.defects.is_empty()
     }
 }
 
 /// Pillar 4 harness: deterministic, seeded interactive walker exercising buttons, tabs, toggles,
-/// sliders/spinbuttons, text inputs, and popovers/pickers while asserting all UX craft invariants.
+/// sliders/spinbuttons, splitters, scroll views, text inputs, and popovers/pickers (including
+/// controls inside opened overlays) while asserting all UX craft invariants.
 #[derive(Debug, Clone)]
 pub struct InteractiveStorySweep {
     config: StorySweepConfig,
@@ -886,327 +1569,846 @@ impl InteractiveStorySweep {
         mut on_output: impl FnMut(&mut FretTester, Output),
     ) -> StorySweepReport {
         let mut rng = SplitMix64::new(self.config.seed);
-        let temporal_oracle = TemporalCraftOracle::new()
-            .with_samples_ms(self.config.temporal_samples_ms.clone())
-            .with_min_overlay_opacity(self.config.min_overlay_opacity);
-        let mut defects = Vec::new();
-        let mut controls_exercised = Vec::new();
-        let mut visited_identities = BTreeSet::<String>::new();
-        let mut visited_nodes = BTreeSet::<NodeId>::new();
-        let mut overlays_sampled = 0usize;
-        let mut steps_executed = 0usize;
-        let mut prev_faults = EvaluationFaultCounts::default();
-        let high_contrast = self.config.high_contrast || ui.tree.theme_high_contrast(ui.root());
+        let mut state = SweepState {
+            defects: Vec::new(),
+            controls_exercised: Vec::new(),
+            visited_identities: BTreeSet::new(),
+            visited_nodes: BTreeSet::new(),
+            discovered_all: BTreeSet::new(),
+            reachable_all: BTreeSet::new(),
+            attempted: Vec::new(),
+            succeeded: Vec::new(),
+            by_role: BTreeMap::new(),
+            overlays_sampled: 0,
+            steps_executed: 0,
+            prev_faults: EvaluationFaultCounts::default(),
+            active_overlays: BTreeSet::new(),
+            last_contrast_fingerprint: None,
+            reported_contrast_nodes: BTreeMap::new(),
+            reported_overlap_pairs: BTreeSet::new(),
+            high_contrast: self.config.high_contrast
+                || ui.environment().high_contrast
+                || ui.tree.theme_high_contrast(ui.root()),
+        };
 
-        // Step 0: audit initial settled/mounted frame before any interaction.
-        self.audit_step_state(
-            ui,
-            0,
-            "initial-mount",
-            high_contrast,
-            &mut prev_faults,
-            &mut defects,
-        );
+        // Step 0: audit initial mounted frame and any initially open overlay layers.
+        let initial_overlays = active_overlay_instances(ui);
+        if !initial_overlays.is_empty() {
+            let new_vec: Vec<OverlayInstance> = initial_overlays.iter().copied().collect();
+            self.audit_new_overlays(ui, 0, "initial-mount", "initial-mount", new_vec, &mut state);
+        } else {
+            state.active_overlays = initial_overlays;
+        }
+        self.audit_step_state(ui, 0, "initial-mount", "initial-mount", &mut state);
 
+        let mut aborted = false;
         for step in 1..=self.config.max_steps {
-            let candidates = discover_interactive_controls(ui, &visited_nodes, &visited_identities);
+            let candidates = discover_interactive_controls(
+                ui,
+                &state.visited_nodes,
+                &state.visited_identities,
+                None,
+                &mut state.discovered_all,
+                &mut state.reachable_all,
+            );
             let Some(target) = select_candidate(&candidates, &mut rng) else {
                 break;
             };
-            visited_nodes.insert(target.node);
-            visited_identities.insert(target.identity.clone());
-            controls_exercised.push(target.description.clone());
-            steps_executed += 1;
+            state.visited_nodes.insert(target.node);
+            state.visited_identities.insert(target.identity.clone());
+            state.attempted.push(target.description.clone());
+            state.steps_executed += 1;
 
-            let layers_before = active_overlay_roots(ui);
             let step_desc = target.description.clone();
-            let action_result = catch_unwind(AssertUnwindSafe(|| {
-                exercise_control(ui, &target);
-                let output = ui.take_output();
-                on_output(ui, output);
-                ui.pump(Duration::ZERO)
-            }));
+            let trigger_id = target.trigger_key.clone();
 
-            match action_result {
-                Err(payload) => {
-                    defects.push(SweepDefect {
-                        step_index: step,
-                        step_description: step_desc,
-                        kind: SweepDefectKind::ControllerPanic {
-                            message: panic_message(payload),
-                        },
-                    });
-                    break;
-                }
-                Ok(Err(err)) => {
-                    defects.push(SweepDefect {
-                        step_index: step,
-                        step_description: step_desc,
-                        kind: SweepDefectKind::ControllerPanic {
-                            message: err.to_string(),
-                        },
-                    });
-                    break;
-                }
-                Ok(Ok(_)) => {}
+            let dispatched =
+                run_checked_action(step, &step_desc, &trigger_id, &mut state.defects, || {
+                    let hit = exercise_control(ui, &target);
+                    let output = ui.take_output();
+                    on_output(ui, output);
+                    ui.pump(Duration::ZERO)?;
+                    Ok(hit)
+                });
+            let Some(dispatched) = dispatched else {
+                aborted = true;
+                break;
+            };
+            if dispatched {
+                state.controls_exercised.push(step_desc.clone());
+                state.succeeded.push(step_desc.clone());
+                *state
+                    .by_role
+                    .entry(format!("{:?}", target.role))
+                    .or_default() += 1;
             }
 
-            // Detect any newly opened floating overlay layers and run TemporalCraftOracle on them.
-            let layers_after = active_overlay_roots(ui);
-            let new_overlays: Vec<NodeId> = layers_after
-                .into_iter()
-                .filter(|root| !layers_before.contains(root))
-                .collect();
-
-            if !new_overlays.is_empty() {
-                let mut sampled_panels = Vec::new();
-                for &layer_root in &new_overlays {
-                    let panel = overlay_panel_node(&ui.tree, layer_root);
-                    sampled_panels.push((layer_root, panel));
-                }
-                // Sample all newly opened overlays together along the temporal schedule.
-                let schedule = normalized_schedule(&self.config.temporal_samples_ms);
-                let mut per_panel: BTreeMap<NodeId, Vec<OpacitySample>> = BTreeMap::new();
-                let mut prev_ms = 0u64;
-                for &target_ms in &schedule {
-                    if target_ms > 0 {
-                        let delta = target_ms.saturating_sub(prev_ms);
-                        prev_ms = target_ms;
-                        let _ = ui.pump(Duration::from_millis(delta));
-                    }
-                    for &(_, panel) in &sampled_panels {
-                        if ui.tree.kind(panel).is_some() {
-                            per_panel
-                                .entry(panel)
-                                .or_default()
-                                .push(capture_opacity_sample(ui, panel, target_ms, false));
-                        }
-                    }
-                }
-                let settled_ms = settle_bounded(ui, self.config.max_settle_frames)
-                    .map(|frame| u64::try_from(frame.elapsed.as_millis()).unwrap_or(u64::MAX))
-                    .unwrap_or(prev_ms);
-                for &(_, panel) in &sampled_panels {
-                    if ui.tree.kind(panel).is_some() {
-                        per_panel
-                            .entry(panel)
-                            .or_default()
-                            .push(capture_opacity_sample(ui, panel, settled_ms, true));
-                    }
-                }
-                for (layer_root, panel) in sampled_panels {
-                    if let Some(samples) = per_panel.remove(&panel) {
-                        overlays_sampled += 1;
-                        let min_opacity = samples
-                            .iter()
-                            .map(|s| s.effective_opacity)
-                            .fold(1.0_f32, f32::min);
-                        let has_translucent = samples.iter().any(|sample| {
-                            !sample.painted
-                                || sample.effective_opacity < temporal_oracle.min_overlay_opacity
-                        });
-                        if has_translucent {
-                            defects.push(SweepDefect {
-                                step_index: step,
-                                step_description: format!("{step_desc} -> overlay"),
-                                kind: SweepDefectKind::TranslucentOverlayEnter {
-                                    overlay: panel,
-                                    key: ui
-                                        .tree
-                                        .key(panel)
-                                        .or_else(|| ui.tree.key(layer_root))
-                                        .map(str::to_owned),
-                                    label: node_label(&ui.tree, panel)
-                                        .or_else(|| node_label(&ui.tree, layer_root)),
-                                    min_opacity,
-                                    samples,
-                                },
-                            });
-                        }
-                    }
-                }
-            } else if self.config.check_parked_wake {
-                // Advance briefly so fast transitions/state settle before inspecting.
-                let _ = ui.pump(Duration::from_millis(16));
-                let _ = settle_bounded(ui, 12);
-            } else {
-                // Intentionally continuous story: advance one frame without spinning on settle.
-                let _ = ui.pump(Duration::from_millis(16));
-            }
-
-            self.audit_step_state(
+            // Detect newly opened or replaced overlays immediately at t=0ms AND after a 16ms probe
+            // so delayed overlay mounts (e.g., t=16ms) never slip past temporal auditing.
+            let mut opened_layers = self.detect_and_audit_overlays_after_action(
                 ui,
                 step,
                 &step_desc,
-                high_contrast,
-                &mut prev_faults,
-                &mut defects,
+                &trigger_id,
+                &mut state,
             );
+            if opened_layers.is_none() {
+                aborted = true;
+                break;
+            }
+            let opened_this_step = opened_layers.take().unwrap_or_default();
 
-            // If an overlay opened during this step, also exercise keyboard focus (Tab) inside it
-            // and then dismiss via Escape so remaining controls underneath stay reachable.
-            if !new_overlays.is_empty() {
-                let _ = catch_unwind(AssertUnwindSafe(|| {
-                    send_key(ui, KeyCode::Tab);
-                    let _ = ui.pump(Duration::ZERO);
-                }));
-                self.audit_step_state(
+            if opened_this_step.is_empty() {
+                let settle_ok = self.settle_step(ui, step, &step_desc, &trigger_id, 12, &mut state);
+                if !settle_ok {
+                    aborted = true;
+                    break;
+                }
+            }
+
+            self.audit_step_state(ui, step, &step_desc, &trigger_id, &mut state);
+
+            // If an overlay opened during this step, exercise at least one interactive control
+            // inside the overlay, then send Tab, audit, and dismiss via Escape.
+            if !opened_this_step.is_empty() {
+                let overlay_roots: BTreeSet<NodeId> =
+                    opened_this_step.iter().map(|o| o.layer_root).collect();
+                let interior_candidates = discover_interactive_controls(
                     ui,
-                    step,
-                    &format!("{step_desc} -> Tab"),
-                    high_contrast,
-                    &mut prev_faults,
-                    &mut defects,
+                    &state.visited_nodes,
+                    &state.visited_identities,
+                    Some(&overlay_roots),
+                    &mut state.discovered_all,
+                    &mut state.reachable_all,
                 );
-                let _ = catch_unwind(AssertUnwindSafe(|| {
+                if let Some(inner) = select_candidate(&interior_candidates, &mut rng) {
+                    state.visited_nodes.insert(inner.node);
+                    state.visited_identities.insert(inner.identity.clone());
+                    state.attempted.push(inner.description.clone());
+                    let inner_desc = format!("{step_desc} -> {}", inner.description);
+                    let inner_trigger = format!("{trigger_id} -> {}", inner.trigger_key);
+                    let inner_ok = run_checked_action(
+                        step,
+                        &inner_desc,
+                        &inner_trigger,
+                        &mut state.defects,
+                        || {
+                            let hit = exercise_control(ui, &inner);
+                            let output = ui.take_output();
+                            on_output(ui, output);
+                            ui.pump(Duration::ZERO)?;
+                            Ok(hit)
+                        },
+                    );
+                    let Some(inner_hit) = inner_ok else {
+                        aborted = true;
+                        break;
+                    };
+                    if inner_hit {
+                        state.controls_exercised.push(inner_desc.clone());
+                        state.succeeded.push(inner_desc.clone());
+                        *state
+                            .by_role
+                            .entry(format!("{:?}", inner.role))
+                            .or_default() += 1;
+                    }
+                    if self
+                        .detect_and_audit_overlays_after_action(
+                            ui,
+                            step,
+                            &inner_desc,
+                            &inner_trigger,
+                            &mut state,
+                        )
+                        .is_none()
+                    {
+                        aborted = true;
+                        break;
+                    }
+                    self.audit_step_state(ui, step, &inner_desc, &inner_trigger, &mut state);
+                }
+
+                let tab_desc = format!("{step_desc} -> Tab");
+                let tab_trigger = format!("{trigger_id} -> Tab");
+                if run_checked_action(step, &tab_desc, &tab_trigger, &mut state.defects, || {
+                    send_key(ui, KeyCode::Tab);
+                    let output = ui.take_output();
+                    on_output(ui, output);
+                    ui.pump(Duration::ZERO)
+                })
+                .is_none()
+                {
+                    aborted = true;
+                    break;
+                }
+                if self
+                    .detect_and_audit_overlays_after_action(
+                        ui,
+                        step,
+                        &tab_desc,
+                        &tab_trigger,
+                        &mut state,
+                    )
+                    .is_none()
+                {
+                    aborted = true;
+                    break;
+                }
+                self.audit_step_state(ui, step, &tab_desc, &tab_trigger, &mut state);
+
+                let esc_desc = format!("{step_desc} -> Escape");
+                let esc_trigger = format!("{trigger_id} -> Escape");
+                if run_checked_action(step, &esc_desc, &esc_trigger, &mut state.defects, || {
                     send_key(ui, KeyCode::Escape);
                     let output = ui.take_output();
                     on_output(ui, output);
-                    let _ = settle_bounded(ui, 45);
-                }));
+                    ui.pump(Duration::ZERO)
+                })
+                .is_none()
+                {
+                    aborted = true;
+                    break;
+                }
+                if !self.settle_step(ui, step, &esc_desc, &esc_trigger, 45, &mut state) {
+                    aborted = true;
+                    break;
+                }
+                state.active_overlays = active_overlay_instances(ui);
             }
         }
 
-        // Keyboard Tab sweep (3 hops) to catch focus-visible dual rings across keyboard navigation.
-        for hop in 1..=3 {
-            let step_desc = format!("keyboard-tab-{hop}");
-            let tab_result = catch_unwind(AssertUnwindSafe(|| {
-                send_key(ui, KeyCode::Tab);
-                let output = ui.take_output();
-                on_output(ui, output);
-                ui.pump(Duration::ZERO)
-            }));
-            if let Err(payload) = tab_result {
-                defects.push(SweepDefect {
-                    step_index: steps_executed + hop,
-                    step_description: step_desc,
+        // Keyboard Tab sweep (3 hops) to catch focus-visible dual rings and Tab-triggered overlays.
+        if !aborted {
+            for hop in 1..=3 {
+                let step_desc = format!("keyboard-tab-{hop}");
+                let step_index = state.steps_executed + hop;
+                if run_checked_action(
+                    step_index,
+                    &step_desc,
+                    &step_desc,
+                    &mut state.defects,
+                    || {
+                        send_key(ui, KeyCode::Tab);
+                        let output = ui.take_output();
+                        on_output(ui, output);
+                        ui.pump(Duration::ZERO)
+                    },
+                )
+                .is_none()
+                {
+                    aborted = true;
+                    break;
+                }
+                if self
+                    .detect_and_audit_overlays_after_action(
+                        ui, step_index, &step_desc, &step_desc, &mut state,
+                    )
+                    .is_none()
+                {
+                    aborted = true;
+                    break;
+                }
+                self.audit_step_state(ui, step_index, &step_desc, &step_desc, &mut state);
+            }
+        }
+
+        // Dismiss lingering overlays and clear PRIMARY focus before checking WakeDemand::Parked.
+        let final_step = state.steps_executed + 4;
+        if !aborted {
+            let dismiss_ok = run_checked_action(
+                final_step,
+                "final-dismiss-and-blur",
+                "final-dismiss-and-blur",
+                &mut state.defects,
+                || {
+                    send_key(ui, KeyCode::Escape);
+                    let output = ui.take_output();
+                    on_output(ui, output);
+                    ui.tree.clear_focus_for_seat(SeatId::PRIMARY);
+                    ui.pump(Duration::ZERO)
+                },
+            );
+            if dismiss_ok.is_none() {
+                aborted = true;
+            }
+        }
+
+        let mut observed_wake_reasons = Vec::new();
+        let final_wake = if aborted {
+            WakeDemand::ContinuousFrame
+        } else if self.config.check_parked_wake {
+            match settle_respecting_continuous(
+                ui,
+                self.config.max_settle_frames,
+                &self.config.allowed_continuous_wakes,
+            ) {
+                Ok(frame) => {
+                    observed_wake_reasons = collect_wake_reasons(ui);
+                    frame.wake
+                }
+                Err(TestError::Unsettled(frames)) => {
+                    observed_wake_reasons = collect_wake_reasons(ui);
+                    let reasons = describe_wake_sources(ui);
+                    state.defects.push(SweepDefect {
+                        step_index: final_step,
+                        step_description: "final-settle-wake".into(),
+                        trigger_identity: "final-settle-wake".into(),
+                        kind: SweepDefectKind::SettleFailure {
+                            message: format!(
+                                "final settle did not converge within {frames} frames (reasons={reasons:?})"
+                            ),
+                        },
+                    });
+                    WakeDemand::ContinuousFrame
+                }
+                Err(err) => {
+                    state.defects.push(SweepDefect {
+                        step_index: final_step,
+                        step_description: "final-settle-wake".into(),
+                        trigger_identity: "final-settle-wake".into(),
+                        kind: SweepDefectKind::PumpError {
+                            message: err.to_string(),
+                        },
+                    });
+                    WakeDemand::ContinuousFrame
+                }
+            }
+        } else {
+            match run_checked_action(
+                final_step,
+                "final-pump",
+                "final-pump",
+                &mut state.defects,
+                || ui.pump(Duration::from_millis(16)),
+            ) {
+                Some(frame) => {
+                    observed_wake_reasons = collect_wake_reasons(ui);
+                    frame.wake
+                }
+                None => WakeDemand::ContinuousFrame,
+            }
+        };
+
+        // Enforce WakeDemand::Parked (never silently exempting residual WakeReason::Caret).
+        if !aborted && self.config.check_parked_wake && final_wake != WakeDemand::Parked {
+            let reasons = describe_wake_sources(ui);
+            let allowed = !self.config.allowed_continuous_wakes.is_empty()
+                && !observed_wake_reasons.is_empty()
+                && observed_wake_reasons
+                    .iter()
+                    .all(|reason| self.config.allowed_continuous_wakes.contains(reason));
+            if !allowed {
+                state.defects.push(SweepDefect {
+                    step_index: final_step,
+                    step_description: "final-settle-wake".into(),
+                    trigger_identity: "final-settle-wake".into(),
+                    kind: SweepDefectKind::UnparkedWake {
+                        wake: final_wake,
+                        reasons,
+                        wake_reasons: observed_wake_reasons.clone(),
+                    },
+                });
+            }
+        }
+
+        let unreachable: Vec<String> = state
+            .discovered_all
+            .difference(&state.reachable_all)
+            .cloned()
+            .collect();
+        let inventory = StoryControlInventory {
+            discovered: state.discovered_all.into_iter().collect(),
+            attempted: state.attempted,
+            succeeded: state.succeeded,
+            unreachable,
+            by_role: state.by_role,
+        };
+
+        StorySweepReport {
+            steps_executed: state.steps_executed,
+            controls_exercised: state.controls_exercised,
+            inventory,
+            overlays_sampled: state.overlays_sampled,
+            defects: state.defects,
+            final_wake,
+            observed_wake_reasons,
+        }
+    }
+
+    fn settle_step(
+        &self,
+        ui: &mut FretTester,
+        step_index: usize,
+        step_desc: &str,
+        trigger_id: &str,
+        max_frames: usize,
+        state: &mut SweepState,
+    ) -> bool {
+        if !self.config.check_parked_wake {
+            return run_checked_action(
+                step_index,
+                step_desc,
+                trigger_id,
+                &mut state.defects,
+                || ui.pump(Duration::from_millis(16)),
+            )
+            .is_some();
+        }
+        // Bounded step settle: pump once and converge short micro-transitions without failing on
+        // longer ambient animations until final settle, while NEVER swallowing pump errors/panics.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            match settle_respecting_continuous(
+                ui,
+                max_frames,
+                &self.config.allowed_continuous_wakes,
+            ) {
+                Ok(_) | Err(TestError::Unsettled(_)) => Ok(()),
+                Err(err) => Err(err),
+            }
+        }));
+        match result {
+            Ok(Ok(())) => true,
+            Ok(Err(err)) => {
+                state.defects.push(SweepDefect {
+                    step_index,
+                    step_description: step_desc.to_owned(),
+                    trigger_identity: trigger_id.to_owned(),
+                    kind: SweepDefectKind::PumpError {
+                        message: err.to_string(),
+                    },
+                });
+                false
+            }
+            Err(payload) => {
+                state.defects.push(SweepDefect {
+                    step_index,
+                    step_description: step_desc.to_owned(),
+                    trigger_identity: trigger_id.to_owned(),
                     kind: SweepDefectKind::ControllerPanic {
                         message: panic_message(payload),
                     },
                 });
-                break;
+                false
             }
-            self.audit_step_state(
-                ui,
-                steps_executed + hop,
-                &step_desc,
-                high_contrast,
-                &mut prev_faults,
-                &mut defects,
-            );
+        }
+    }
+
+    /// Checks for overlays opened/replaced immediately at `t = 0ms` and also probes one `16ms`
+    /// tick to catch delayed mounts. Returns `None` if an unrecoverable panic or pump error aborts.
+    fn detect_and_audit_overlays_after_action(
+        &self,
+        ui: &mut FretTester,
+        step_index: usize,
+        step_desc: &str,
+        trigger_id: &str,
+        state: &mut SweepState,
+    ) -> Option<Vec<OverlayInstance>> {
+        let mut all_opened = Vec::new();
+        let immediate_after = active_overlay_instances(ui);
+        let immediate_new: Vec<OverlayInstance> = immediate_after
+            .difference(&state.active_overlays)
+            .copied()
+            .collect();
+
+        if !immediate_new.is_empty() {
+            all_opened.extend(immediate_new.iter().copied());
+            if !self.audit_new_overlays(ui, step_index, step_desc, trigger_id, immediate_new, state)
+            {
+                return None;
+            }
+            return Some(all_opened);
         }
 
-        // Dismiss any lingering overlays and clear text-caret focus before checking WakeDemand::Parked.
-        let _ = catch_unwind(AssertUnwindSafe(|| {
-            send_key(ui, KeyCode::Escape);
-            let output = ui.take_output();
-            on_output(ui, output);
-            ui.tree.clear_focus_for_seat(SeatId::PRIMARY);
-            let _ = ui.pump(Duration::ZERO);
-        }));
+        // Update active set in case an existing overlay closed at t=0ms.
+        state.active_overlays = immediate_after;
 
-        let final_wake = if self.config.check_parked_wake {
-            match settle_bounded(ui, self.config.max_settle_frames) {
-                Ok(frame) => frame.wake,
-                Err(_) => ui
-                    .pump(Duration::from_millis(16))
-                    .map_or(WakeDemand::ContinuousFrame, |frame| frame.wake),
+        // Probe one 16ms frame to catch delayed overlay mounts (e.g., async/deferred open).
+        run_checked_action(
+            step_index,
+            step_desc,
+            trigger_id,
+            &mut state.defects,
+            || ui.pump(Duration::from_millis(16)),
+        )?;
+        let delayed_after = active_overlay_instances(ui);
+        let delayed_new: Vec<OverlayInstance> = delayed_after
+            .difference(&state.active_overlays)
+            .copied()
+            .collect();
+        if !delayed_new.is_empty() {
+            all_opened.extend(delayed_new.iter().copied());
+            if !self.audit_new_overlays(ui, step_index, step_desc, trigger_id, delayed_new, state) {
+                return None;
             }
         } else {
-            ui.pump(Duration::from_millis(16))
-                .map_or(WakeDemand::ContinuousFrame, |frame| frame.wake)
-        };
+            state.active_overlays = delayed_after;
+        }
+        Some(all_opened)
+    }
 
-        if self.config.check_parked_wake && final_wake != WakeDemand::Parked {
-            let reasons = describe_wake_sources(ui);
-            let only_caret = !reasons.is_empty()
-                && reasons
-                    .iter()
-                    .all(|reason| reason.starts_with("Caret(") || reason == "Caret");
-            if !only_caret {
-                defects.push(SweepDefect {
-                    step_index: steps_executed + 4,
-                    step_description: "final-settle-wake".into(),
-                    kind: SweepDefectKind::UnparkedWake {
-                        wake: final_wake,
-                        reasons,
-                    },
-                });
+    /// Samples every newly opened/replaced overlay across `[0, 16, 40, 120, settled]`, tracking
+    /// mid-schedule secondary mounts, premature vanishes, and settle convergence failures.
+    fn audit_new_overlays(
+        &self,
+        ui: &mut FretTester,
+        step_index: usize,
+        step_desc: &str,
+        trigger_id: &str,
+        initial_new: Vec<OverlayInstance>,
+        state: &mut SweepState,
+    ) -> bool {
+        let schedule = normalized_schedule(&self.config.temporal_samples_ms);
+        let overlay_desc = format!("{step_desc} -> overlay");
+        let mut pending_batches: Vec<Vec<OverlayInstance>> = vec![initial_new];
+
+        while let Some(batch) = pending_batches.pop() {
+            let mut tracked: Vec<(OverlayInstance, NodeId, Option<String>, Option<String>)> = batch
+                .iter()
+                .map(|&inst| {
+                    let panel = resolve_overlay_panel(ui, inst.layer_root);
+                    let key = ui
+                        .tree
+                        .key(panel)
+                        .or_else(|| ui.tree.key(inst.layer_root))
+                        .map(str::to_owned);
+                    let label = node_label(&ui.tree, panel)
+                        .or_else(|| node_label(&ui.tree, inst.layer_root));
+                    state.active_overlays.insert(inst);
+                    (inst, panel, key, label)
+                })
+                .collect();
+            let mut per_overlay: BTreeMap<OverlayInstance, Vec<OpacitySample>> = BTreeMap::new();
+            let mut vanished: BTreeSet<OverlayInstance> = BTreeSet::new();
+            let mut prev_ms = 0u64;
+
+            for &target_ms in &schedule {
+                if target_ms > 0 {
+                    let delta = target_ms.saturating_sub(prev_ms);
+                    prev_ms = target_ms;
+                    if run_checked_action(
+                        step_index,
+                        &overlay_desc,
+                        trigger_id,
+                        &mut state.defects,
+                        || ui.pump(Duration::from_millis(delta)),
+                    )
+                    .is_none()
+                    {
+                        return false;
+                    }
+                }
+                let current_active = active_overlay_instances(ui);
+                let secondary_new: Vec<OverlayInstance> = current_active
+                    .difference(&state.active_overlays)
+                    .copied()
+                    .collect();
+                if !secondary_new.is_empty() {
+                    for &sec in &secondary_new {
+                        state.active_overlays.insert(sec);
+                    }
+                    pending_batches.push(secondary_new);
+                }
+
+                for (inst, panel, key, label) in &mut tracked {
+                    if vanished.contains(inst) {
+                        continue;
+                    }
+                    if !current_active.contains(inst) {
+                        vanished.insert(*inst);
+                        state.defects.push(SweepDefect {
+                            step_index,
+                            step_description: overlay_desc.clone(),
+                            trigger_identity: trigger_id.to_owned(),
+                            kind: SweepDefectKind::OverlayLifecycleViolation {
+                                overlay: *panel,
+                                layer_root: inst.layer_root,
+                                key: key.clone(),
+                                label: label.clone(),
+                                phase: format!("t={target_ms}ms"),
+                                reason: "overlay vanished or was replaced prematurely before completing enter schedule".into(),
+                            },
+                        });
+                        continue;
+                    }
+                    let resolved = resolve_overlay_panel(ui, inst.layer_root);
+                    *panel = resolved;
+                    per_overlay
+                        .entry(*inst)
+                        .or_default()
+                        .push(capture_overlay_opacity_sample(
+                            ui,
+                            inst.layer_root,
+                            resolved,
+                            target_ms,
+                            false,
+                        ));
+                }
             }
-        }
 
-        StorySweepReport {
-            steps_executed,
-            controls_exercised,
-            overlays_sampled,
-            defects,
-            final_wake,
+            // Settle without swallowing errors or forging a fake settled sample.
+            let settle_result = catch_unwind(AssertUnwindSafe(|| {
+                settle_respecting_continuous(
+                    ui,
+                    self.config.max_settle_frames,
+                    &self.config.allowed_continuous_wakes,
+                )
+            }));
+            let settled_frame = match settle_result {
+                Ok(Ok(frame)) => Some(frame),
+                Ok(Err(TestError::Unsettled(frames))) => {
+                    state.defects.push(SweepDefect {
+                        step_index,
+                        step_description: overlay_desc.clone(),
+                        trigger_identity: trigger_id.to_owned(),
+                        kind: SweepDefectKind::SettleFailure {
+                            message: format!("overlay did not settle within {frames} frames"),
+                        },
+                    });
+                    for (inst, panel, key, label) in &tracked {
+                        if !vanished.contains(inst) {
+                            state.defects.push(SweepDefect {
+                                step_index,
+                                step_description: overlay_desc.clone(),
+                                trigger_identity: trigger_id.to_owned(),
+                                kind: SweepDefectKind::OverlayLifecycleViolation {
+                                    overlay: *panel,
+                                    layer_root: inst.layer_root,
+                                    key: key.clone(),
+                                    label: label.clone(),
+                                    phase: "settle".into(),
+                                    reason: format!(
+                                        "overlay failed to converge within {frames} frames"
+                                    ),
+                                },
+                            });
+                        }
+                    }
+                    None
+                }
+                Ok(Err(err)) => {
+                    state.defects.push(SweepDefect {
+                        step_index,
+                        step_description: overlay_desc.clone(),
+                        trigger_identity: trigger_id.to_owned(),
+                        kind: SweepDefectKind::PumpError {
+                            message: err.to_string(),
+                        },
+                    });
+                    return false;
+                }
+                Err(payload) => {
+                    state.defects.push(SweepDefect {
+                        step_index,
+                        step_description: overlay_desc.clone(),
+                        trigger_identity: trigger_id.to_owned(),
+                        kind: SweepDefectKind::ControllerPanic {
+                            message: panic_message(payload),
+                        },
+                    });
+                    return false;
+                }
+            };
+
+            let current_active = active_overlay_instances(ui);
+            let secondary_after_settle: Vec<OverlayInstance> = current_active
+                .difference(&state.active_overlays)
+                .copied()
+                .collect();
+            if !secondary_after_settle.is_empty() {
+                for &sec in &secondary_after_settle {
+                    state.active_overlays.insert(sec);
+                }
+                pending_batches.push(secondary_after_settle);
+            }
+
+            for (inst, panel, key, label) in tracked {
+                if let Some(frame) = settled_frame
+                    && !vanished.contains(&inst)
+                {
+                    if !current_active.contains(&inst) {
+                        state.defects.push(SweepDefect {
+                            step_index,
+                            step_description: overlay_desc.clone(),
+                            trigger_identity: trigger_id.to_owned(),
+                            kind: SweepDefectKind::OverlayLifecycleViolation {
+                                overlay: panel,
+                                layer_root: inst.layer_root,
+                                key: key.clone(),
+                                label: label.clone(),
+                                phase: "settled".into(),
+                                reason:
+                                    "overlay vanished during settle before reaching steady state"
+                                        .into(),
+                            },
+                        });
+                    } else {
+                        let resolved = resolve_overlay_panel(ui, inst.layer_root);
+                        let settled_ms =
+                            u64::try_from(frame.elapsed.as_millis()).unwrap_or(u64::MAX);
+                        per_overlay
+                            .entry(inst)
+                            .or_default()
+                            .push(capture_overlay_opacity_sample(
+                                ui,
+                                inst.layer_root,
+                                resolved,
+                                settled_ms,
+                                true,
+                            ));
+                    }
+                }
+
+                if let Some(samples) = per_overlay.remove(&inst) {
+                    state.overlays_sampled += 1;
+                    let min_opacity = samples
+                        .iter()
+                        .map(OpacitySample::effective_opacity)
+                        .fold(1.0_f32, f32::min);
+                    let has_translucent = samples.iter().any(|sample| {
+                        !sample.is_painted()
+                            || sample.effective_opacity() < self.config.min_overlay_opacity
+                    });
+                    if has_translucent {
+                        state.defects.push(SweepDefect {
+                            step_index,
+                            step_description: overlay_desc.clone(),
+                            trigger_identity: trigger_id.to_owned(),
+                            kind: SweepDefectKind::TranslucentOverlayEnter {
+                                overlay: panel,
+                                layer_root: inst.layer_root,
+                                key: key.or_else(|| {
+                                    ui.tree
+                                        .key(panel)
+                                        .or_else(|| ui.tree.key(inst.layer_root))
+                                        .map(str::to_owned)
+                                }),
+                                label: label.or_else(|| {
+                                    node_label(&ui.tree, panel)
+                                        .or_else(|| node_label(&ui.tree, inst.layer_root))
+                                }),
+                                min_opacity,
+                                samples,
+                            },
+                        });
+                    }
+                }
+            }
+            state.active_overlays = current_active;
         }
+        true
     }
 
     fn audit_step_state(
         &self,
-        ui: &FretTester,
+        ui: &mut FretTester,
         step_index: usize,
         step_description: &str,
-        high_contrast: bool,
-        prev_faults: &mut EvaluationFaultCounts,
-        defects: &mut Vec<SweepDefect>,
+        trigger_identity: &str,
+        state: &mut SweepState,
     ) {
         let focus_oracle = SingleFocusOracle::new();
         let current_faults = ui.store.evaluation_faults();
-        if current_faults != *prev_faults {
+        if current_faults != state.prev_faults {
             let delta = EvaluationFaultCounts {
                 zero_divisor: current_faults
                     .zero_divisor
-                    .saturating_sub(prev_faults.zero_divisor),
+                    .saturating_sub(state.prev_faults.zero_divisor),
                 integer_overflow: current_faults
                     .integer_overflow
-                    .saturating_sub(prev_faults.integer_overflow),
+                    .saturating_sub(state.prev_faults.integer_overflow),
                 non_finite: current_faults
                     .non_finite
-                    .saturating_sub(prev_faults.non_finite),
+                    .saturating_sub(state.prev_faults.non_finite),
                 inverted_clamp: current_faults
                     .inverted_clamp
-                    .saturating_sub(prev_faults.inverted_clamp),
+                    .saturating_sub(state.prev_faults.inverted_clamp),
                 animation_delay_out_of_range: current_faults
                     .animation_delay_out_of_range
-                    .saturating_sub(prev_faults.animation_delay_out_of_range),
+                    .saturating_sub(state.prev_faults.animation_delay_out_of_range),
             };
-            *prev_faults = current_faults;
-            defects.push(SweepDefect {
+            state.prev_faults = current_faults;
+            state.defects.push(SweepDefect {
                 step_index,
                 step_description: step_description.to_owned(),
+                trigger_identity: trigger_identity.to_owned(),
                 kind: SweepDefectKind::EvaluationFault { counts: delta },
             });
         }
 
         let snapshot = ui.snapshot();
         let focus_report =
-            focus_oracle.inspect_snapshot_with_high_contrast(ui, &snapshot, high_contrast);
+            focus_oracle.inspect_snapshot_with_high_contrast(ui, &snapshot, state.high_contrast);
         if !focus_report.is_clean() {
-            defects.push(SweepDefect {
+            state.defects.push(SweepDefect {
                 step_index,
                 step_description: step_description.to_owned(),
+                trigger_identity: trigger_identity.to_owned(),
                 kind: SweepDefectKind::DualFocus {
                     report: focus_report,
                 },
             });
         }
 
-        let overlaps = detect_sibling_control_overlaps(
+        let overlaps = detect_control_overlaps(
             ui,
             &snapshot,
             self.config.overlap_tolerance_px,
             self.config.min_overlap_area_px2,
             self.config.min_overlap_ratio,
         );
+        let mut active_pairs = BTreeSet::new();
         for overlap in overlaps {
-            defects.push(SweepDefect {
+            if let SweepDefectKind::SiblingControlOverlap {
+                ref first_key,
+                ref first_label,
+                first_role,
+                ref second_key,
+                ref second_label,
+                second_role,
+                ..
+            } = overlap
+            {
+                let mut pair = [
+                    overlap_identity(first_key.as_deref(), first_label.as_deref(), first_role),
+                    overlap_identity(second_key.as_deref(), second_label.as_deref(), second_role),
+                ];
+                pair.sort();
+                active_pairs.insert(pair.clone());
+                if !state.reported_overlap_pairs.insert(pair) {
+                    continue;
+                }
+            }
+            state.defects.push(SweepDefect {
                 step_index,
                 step_description: step_description.to_owned(),
+                trigger_identity: trigger_identity.to_owned(),
                 kind: overlap,
             });
+        }
+        state
+            .reported_overlap_pairs
+            .retain(|pair| active_pairs.contains(pair));
+
+        if self.config.check_text_contrast {
+            let fingerprint = ui.draw_list().fingerprint();
+            if state.last_contrast_fingerprint != Some(fingerprint) {
+                state.last_contrast_fingerprint = Some(fingerprint);
+                let contrast_violations = inspect_surface_text_contrast(ui, state.high_contrast);
+                for violation in contrast_violations {
+                    let ratio_bits = violation.ratio().map(f32::to_bits);
+                    let sig = (violation.text().to_owned(), ratio_bits);
+                    if state.reported_contrast_nodes.get(&violation.node()) == Some(&sig) {
+                        continue;
+                    }
+                    state.reported_contrast_nodes.insert(violation.node(), sig);
+                    state.defects.push(SweepDefect {
+                        step_index,
+                        step_description: step_description.to_owned(),
+                        trigger_identity: trigger_identity.to_owned(),
+                        kind: SweepDefectKind::LowTextContrast { violation },
+                    });
+                }
+            }
         }
     }
 }
@@ -1236,20 +2438,143 @@ pub fn measure_warmed_paint_allocations(ui: &mut FretTester, frames: usize) -> u
     allocations
 }
 
+/// Measures production `FretTester::pump(16ms)` heap allocations across `measured_frames` steady
+/// frames after running `warmup_frames` warmup pumps (strictly separating warmup from measurement,
+/// and disabling the test-only `UiSnapshot` observer so only production runtime allocations count).
+#[cfg(feature = "allocations")]
+pub fn measure_warmed_pump_allocations(
+    ui: &mut FretTester,
+    warmup_frames: usize,
+    measured_frames: usize,
+) -> Result<u64, TestError> {
+    let dt = Duration::from_millis(16);
+    ui.with_test_observer_disabled(|ui| {
+        for _ in 0..warmup_frames {
+            ui.pump(dt)?;
+        }
+        let (result, allocations) = crate::measure_allocations(|| -> Result<(), TestError> {
+            for _ in 0..measured_frames {
+                ui.pump(dt)?;
+            }
+            Ok(())
+        });
+        result?;
+        Ok(allocations)
+    })
+}
+
+/// Measures heap allocations across a caller-defined steady-state interaction/scroll step after
+/// an explicit pre-measurement warmup phase (never re-warming after the target interaction, and
+/// disabling the test-only `UiSnapshot` observer so only production runtime allocations count).
+#[cfg(feature = "allocations")]
+pub fn measure_warmed_interaction_allocations(
+    ui: &mut FretTester,
+    mut warmup: impl FnMut(&mut FretTester) -> Result<(), TestError>,
+    mut measured: impl FnMut(&mut FretTester) -> Result<(), TestError>,
+) -> Result<u64, TestError> {
+    ui.with_test_observer_disabled(|ui| {
+        warmup(ui)?;
+        let (result, allocations) = crate::measure_allocations(|| measured(ui));
+        result?;
+        Ok(allocations)
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+struct SweepState {
+    defects: Vec<SweepDefect>,
+    controls_exercised: Vec<String>,
+    visited_identities: BTreeSet<String>,
+    visited_nodes: BTreeSet<NodeId>,
+    discovered_all: BTreeSet<String>,
+    reachable_all: BTreeSet<String>,
+    attempted: Vec<String>,
+    succeeded: Vec<String>,
+    by_role: BTreeMap<String, usize>,
+    overlays_sampled: usize,
+    steps_executed: usize,
+    prev_faults: EvaluationFaultCounts,
+    active_overlays: BTreeSet<OverlayInstance>,
+    last_contrast_fingerprint: Option<u64>,
+    reported_contrast_nodes: BTreeMap<NodeId, (String, Option<u32>)>,
+    reported_overlap_pairs: BTreeSet<[String; 2]>,
+    high_contrast: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct OverlayInstance {
+    layer_root: NodeId,
+    generation: u64,
+}
+
+#[derive(Debug, Clone)]
+struct NodePalette {
+    bg: Color,
+    foreground: Color,
+    border: Color,
+    decoration: Option<QuadDecoration>,
+}
 
 #[derive(Debug, Clone)]
 struct ControlCandidate {
     node: NodeId,
     role: SemanticsRole,
     identity: String,
+    trigger_key: String,
     description: String,
     center: [f32; 2],
     bounds: Rect,
     priority: u8,
     has_text_edit: bool,
+    preorder_index: usize,
+}
+
+fn run_checked_action<T>(
+    step_index: usize,
+    step_description: &str,
+    trigger_identity: &str,
+    defects: &mut Vec<SweepDefect>,
+    action: impl FnOnce() -> Result<T, TestError>,
+) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(action)) {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(TestError::Unsettled(frames))) => {
+            defects.push(SweepDefect {
+                step_index,
+                step_description: step_description.to_owned(),
+                trigger_identity: trigger_identity.to_owned(),
+                kind: SweepDefectKind::SettleFailure {
+                    message: format!("UI motion did not settle within {frames} frames"),
+                },
+            });
+            None
+        }
+        Ok(Err(err)) => {
+            defects.push(SweepDefect {
+                step_index,
+                step_description: step_description.to_owned(),
+                trigger_identity: trigger_identity.to_owned(),
+                kind: SweepDefectKind::PumpError {
+                    message: err.to_string(),
+                },
+            });
+            None
+        }
+        Err(payload) => {
+            defects.push(SweepDefect {
+                step_index,
+                step_description: step_description.to_owned(),
+                trigger_identity: trigger_identity.to_owned(),
+                kind: SweepDefectKind::ControllerPanic {
+                    message: panic_message(payload),
+                },
+            });
+            None
+        }
+    }
 }
 
 fn is_interactive_role(role: SemanticsRole) -> bool {
@@ -1262,6 +2587,8 @@ fn is_interactive_role(role: SemanticsRole) -> bool {
             | SemanticsRole::RadioButton
             | SemanticsRole::Slider
             | SemanticsRole::SpinButton
+            | SemanticsRole::Splitter
+            | SemanticsRole::ScrollView
             | SemanticsRole::TextInput
             | SemanticsRole::MultilineTextInput
             | SemanticsRole::SearchBox
@@ -1275,6 +2602,10 @@ fn is_interactive_role(role: SemanticsRole) -> bool {
     )
 }
 
+fn is_overlap_control_role(role: SemanticsRole) -> bool {
+    is_interactive_role(role) && !matches!(role, SemanticsRole::ScrollView)
+}
+
 fn role_priority(role: SemanticsRole, has_popup: bool) -> u8 {
     if has_popup {
         return 0;
@@ -1284,7 +2615,7 @@ fn role_priority(role: SemanticsRole, has_popup: bool) -> u8 {
         SemanticsRole::Button | SemanticsRole::Link => 1,
         SemanticsRole::Tab => 2,
         SemanticsRole::Switch | SemanticsRole::CheckBox | SemanticsRole::RadioButton => 3,
-        SemanticsRole::Slider | SemanticsRole::SpinButton => 4,
+        SemanticsRole::Slider | SemanticsRole::SpinButton | SemanticsRole::Splitter => 4,
         SemanticsRole::TextInput | SemanticsRole::SearchBox | SemanticsRole::MultilineTextInput => {
             5
         }
@@ -1292,7 +2623,8 @@ fn role_priority(role: SemanticsRole, has_popup: bool) -> u8 {
         | SemanticsRole::MenuItemCheckBox
         | SemanticsRole::MenuItemRadio
         | SemanticsRole::Option
-        | SemanticsRole::TreeItem => 6,
+        | SemanticsRole::TreeItem
+        | SemanticsRole::ScrollView => 6,
         _ => 7,
     }
 }
@@ -1301,14 +2633,14 @@ fn discover_interactive_controls(
     ui: &FretTester,
     visited_nodes: &BTreeSet<NodeId>,
     visited_identities: &BTreeSet<String>,
+    restrict_to_layers: Option<&BTreeSet<NodeId>>,
+    discovered_all: &mut BTreeSet<String>,
+    reachable_all: &mut BTreeSet<String>,
 ) -> Vec<ControlCandidate> {
     let snapshot = ui.snapshot();
     let viewport = ui.viewport().size;
     let mut out = Vec::new();
-    for node in &snapshot.nodes {
-        if visited_nodes.contains(&node.id) {
-            continue;
-        }
+    for (preorder_index, node) in snapshot.nodes.iter().enumerate() {
         let sem = &node.semantics;
         if sem.flags.intersects(
             SemanticsFlags::DISABLED
@@ -1326,40 +2658,57 @@ fn discover_interactive_controls(
         if !is_interactive_role(sem.role) && !has_text_edit {
             continue;
         }
-        let Some(bounds) = ui.tree.visual_bounds(node.id) else {
-            continue;
-        };
-        if !visible_in(&ui.tree, node.id, bounds, viewport) {
-            continue;
+        if sem.role == SemanticsRole::ScrollView {
+            let max_scroll = ui.tree.scroll_limit(node.id);
+            if max_scroll[0] <= 1.0 && max_scroll[1] <= 1.0 {
+                continue;
+            }
         }
-        let center = [
-            bounds.x + bounds.width * 0.5,
-            bounds.y + bounds.height * 0.5,
-        ];
-        if !(0.0..viewport[0]).contains(&center[0]) || !(0.0..viewport[1]).contains(&center[1]) {
-            continue;
+        if let Some(allowed_layers) = restrict_to_layers {
+            let Some(layer_root) = enclosing_layer_root(&ui.tree, node.id) else {
+                continue;
+            };
+            if !allowed_layers.contains(&layer_root) {
+                continue;
+            }
         }
-        let hit = ui.tree.hit_test(ui.root(), center);
-        let hittable = successors(hit, |&id| {
-            ui.tree
-                .parent(id)
-                .filter(|_| id != ui.root() && !ui.tree.layers().is_layer_root(id))
-        })
-        .any(|id| id == node.id);
-        if !hittable {
-            continue;
-        }
+
         let key = node.key.as_deref().unwrap_or("");
         let label = sem.label.as_deref().unwrap_or("");
+        let raw_bounds = ui.tree.visual_bounds(node.id).unwrap_or_default();
         let identity = format!(
             "{:?}:{}:{}:{:.0}x{:.0}",
             sem.role,
             key,
             label,
-            bounds.x.round(),
-            bounds.y.round()
+            raw_bounds.x.round(),
+            raw_bounds.y.round()
         );
-        if visited_identities.contains(&identity) {
+        let trigger_key = if !label.is_empty() {
+            format!("{:?}({label:?})", sem.role)
+        } else if !key.is_empty() {
+            format!("{:?}[{key}]", sem.role)
+        } else {
+            format!("{:?}#{}", sem.role, preorder_index)
+        };
+        discovered_all.insert(identity.clone());
+
+        let Some(visible) = effective_visible_rect(&ui.tree, node.id, viewport) else {
+            continue;
+        };
+        let center = [
+            visible.x + visible.width * 0.5,
+            visible.y + visible.height * 0.5,
+        ];
+        if !(0.0..viewport[0]).contains(&center[0]) || !(0.0..viewport[1]).contains(&center[1]) {
+            continue;
+        }
+        if !point_hits_node(ui, center, node.id) {
+            continue;
+        }
+        reachable_all.insert(identity.clone());
+
+        if visited_nodes.contains(&node.id) || visited_identities.contains(&identity) {
             continue;
         }
         let has_popup = !sem.controls.is_empty()
@@ -1380,11 +2729,13 @@ fn discover_interactive_controls(
             node: node.id,
             role: sem.role,
             identity,
+            trigger_key,
             description,
             center,
-            bounds,
+            bounds: visible,
             priority: role_priority(sem.role, has_popup),
             has_text_edit,
+            preorder_index,
         });
     }
     out.sort_by(|a, b| {
@@ -1393,8 +2744,19 @@ fn discover_interactive_controls(
             .then_with(|| a.bounds.y.total_cmp(&b.bounds.y))
             .then_with(|| a.bounds.x.total_cmp(&b.bounds.x))
             .then_with(|| a.identity.cmp(&b.identity))
+            .then_with(|| a.preorder_index.cmp(&b.preorder_index))
     });
     out
+}
+
+fn point_hits_node(ui: &FretTester, point: [f32; 2], target: NodeId) -> bool {
+    let hit = ui.tree.hit_test(ui.root(), point);
+    successors(hit, |&id| {
+        ui.tree
+            .parent(id)
+            .filter(|_| id != ui.root() && !ui.tree.layers().is_layer_root(id))
+    })
+    .any(|id| id == target)
 }
 
 fn select_candidate(
@@ -1406,11 +2768,24 @@ fn select_candidate(
         .iter()
         .take_while(|c| c.priority == min_priority)
         .count();
-    let pick = (rng.next_u64() as usize) % bucket_end;
+    let pick = deterministic_bucket_index(rng, bucket_end);
     Some(candidates[pick].clone())
 }
 
-fn exercise_control(ui: &mut FretTester, target: &ControlCandidate) {
+/// Computes a bucket index strictly in `u64` before casting to `usize` so 32-bit (`wasm32`) and
+/// 64-bit targets pick identical candidates for the same seed.
+fn deterministic_bucket_index(rng: &mut SplitMix64, bucket_len: usize) -> usize {
+    debug_assert!(bucket_len > 0);
+    let idx = rng.next_u64() % (bucket_len as u64);
+    usize::try_from(idx).unwrap_or(0)
+}
+
+/// Exercises `target` and returns `true` only when the target was still live and hittable and
+/// its interaction sequence actually dispatched.
+fn exercise_control(ui: &mut FretTester, target: &ControlCandidate) -> bool {
+    if ui.tree.kind(target.node).is_none() || !point_hits_node(ui, target.center, target.node) {
+        return false;
+    }
     let mouse = PointerId::Mouse;
     let button = PointerButton::Primary;
     let pt = target.center;
@@ -1425,6 +2800,33 @@ fn exercise_control(ui: &mut FretTester, target: &ControlCandidate) {
             ui.dispatch(PointerPhase::Move([-12.0, 0.0]).at(mouse, returned));
             ui.dispatch(PointerPhase::Up(button).at(mouse, returned));
             send_key(ui, KeyCode::Arrow(NavDirection::Right));
+        }
+        SemanticsRole::Splitter => {
+            let horizontal_bar = target.bounds.width > target.bounds.height;
+            let (d1, d2, nav) = if horizontal_bar {
+                ([0.0, 24.0], [0.0, -12.0], NavDirection::Down)
+            } else {
+                ([24.0, 0.0], [-12.0, 0.0], NavDirection::Right)
+            };
+            ui.dispatch(PointerPhase::Move([0.0, 0.0]).at(mouse, pt));
+            ui.dispatch(PointerPhase::Down(button).at(mouse, pt));
+            let p1 = [pt[0] + d1[0], pt[1] + d1[1]];
+            ui.dispatch(PointerPhase::Move(d1).at(mouse, p1));
+            let p2 = [p1[0] + d2[0], p1[1] + d2[1]];
+            ui.dispatch(PointerPhase::Move(d2).at(mouse, p2));
+            ui.dispatch(PointerPhase::Up(button).at(mouse, p2));
+            send_key(ui, KeyCode::Arrow(nav));
+        }
+        SemanticsRole::ScrollView => {
+            let max_scroll = ui.tree.scroll_limit(target.node);
+            let (first_delta, second_delta) = if max_scroll[1] > 1.0 {
+                ([0.0, -48.0], [0.0, 24.0])
+            } else {
+                ([-48.0, 0.0], [24.0, 0.0])
+            };
+            ui.dispatch(PointerPhase::Move([0.0, 0.0]).at(mouse, pt));
+            ui.dispatch(PointerPhase::Wheel(first_delta, Modifiers::default()).at(mouse, pt));
+            ui.dispatch(PointerPhase::Wheel(second_delta, Modifiers::default()).at(mouse, pt));
         }
         SemanticsRole::TextInput | SemanticsRole::SearchBox | SemanticsRole::MultilineTextInput => {
             click_point(ui, pt);
@@ -1445,6 +2847,7 @@ fn exercise_control(ui: &mut FretTester, target: &ControlCandidate) {
             }
         }
     }
+    true
 }
 
 fn click_point(ui: &mut FretTester, point: [f32; 2]) {
@@ -1468,73 +2871,240 @@ fn send_key(ui: &mut FretTester, key: KeyCode) {
     ui.dispatch(InputEvent::KeyUp { stroke });
 }
 
-fn active_overlay_roots(ui: &FretTester) -> BTreeSet<NodeId> {
+fn active_overlay_instances(ui: &FretTester) -> BTreeSet<OverlayInstance> {
     ui.tree
         .surface_layers(ui.root())
         .filter(|layer| {
             layer.root != ui.root()
                 && !matches!(layer.kind, LayerKind::Tooltip)
+                && !(layer.kind == LayerKind::Persistent
+                    && is_scrollbar_overlay_layer(ui, layer.root))
+                && !ui.tree.is_exiting_subtree(layer.root)
                 && ui.tree.is_painted(layer.root)
                 && !ancestor_placement_hidden(&ui.tree, layer.root)
         })
-        .map(|layer| layer.root)
+        .map(|layer| OverlayInstance {
+            layer_root: layer.root,
+            generation: ui.tree.layer_open_generation(layer.root).unwrap_or(0),
+        })
         .collect()
 }
 
-/// Resolves the primary visible surface panel inside an overlay layer: prefers the layer root
-/// itself when it paints a background/border or animates opacity `< 0.99`, otherwise locates the
-/// largest painted child surface box (background alpha >= 0.5) inside the layer.
-fn overlay_panel_node(tree: &UiTree, layer_root: NodeId) -> NodeId {
-    let root_opacity = effective_node_opacity(tree, layer_root);
-    if root_opacity < DEFAULT_MIN_OVERLAY_OPACITY {
-        return layer_root;
-    }
-    if let Some(style) = tree.style(layer_root)
-        && (style.background.a >= 0.5 || style.border_width > 0.0)
-    {
-        return layer_root;
-    }
-    let mut best: Option<(f32, NodeId)> = None;
+fn is_scrollbar_overlay_layer(ui: &FretTester, layer_root: NodeId) -> bool {
     let mut stack = vec![layer_root];
     while let Some(node) = stack.pop() {
-        for &child in tree.children(node) {
-            if !tree.is_painted(child) {
-                continue;
-            }
-            if let Some(style) = tree.style(child) {
-                if style.opacity < DEFAULT_MIN_OVERLAY_OPACITY {
-                    return child;
-                }
-                if (style.background.a >= 0.5 || style.border_width > 0.0)
-                    && let Some(bounds) = tree.visual_bounds(child)
-                    && has_area(bounds)
-                {
-                    let area = bounds.width * bounds.height;
-                    if best.is_none_or(|(best_area, _)| area > best_area) {
-                        best = Some((area, child));
-                    }
-                }
-            }
+        if node != layer_root && ui.tree.layers().is_layer_root(node) {
+            continue;
+        }
+        let key = ui.tree.key(node).unwrap_or("");
+        if key.contains("scroll_bar")
+            || key.contains("scrollbar")
+            || key.contains("scroll_area_track")
+            || key.contains("scroll_area_thumb")
+        {
+            return true;
+        }
+        if matches!(
+            ui.mounted_part(node),
+            Some("vertical_track" | "horizontal_track" | "vertical_thumb" | "horizontal_thumb")
+        ) {
+            return true;
+        }
+        for &child in ui.tree.children(node) {
             stack.push(child);
         }
     }
-    best.map_or(layer_root, |(_, id)| id)
+    false
 }
 
-fn detect_sibling_control_overlaps(
+fn has_occluding_surface(style: &fret_core::NodeStyle) -> bool {
+    style.background.a >= 0.5
+        || style
+            .decoration
+            .as_ref()
+            .is_some_and(|deco| deco.gradient.is_some())
+}
+
+fn is_semantic_panel_candidate(ui: &FretTester, node: NodeId) -> bool {
+    let part = ui.mounted_part(node);
+    if matches!(
+        part,
+        Some(
+            "content"
+                | "panel"
+                | "surface"
+                | "dialog"
+                | "menu"
+                | "listbox"
+                | "sheet"
+                | "drawer"
+                | "popover"
+                | "options"
+        )
+    ) {
+        return true;
+    }
+    if let Some(sem) = ui.tree.semantic_node(node)
+        && matches!(
+            sem.role,
+            SemanticsRole::Dialog
+                | SemanticsRole::AlertDialog
+                | SemanticsRole::Menu
+                | SemanticsRole::ListBox
+        )
+    {
+        return true;
+    }
+    let key = ui.tree.key(node).unwrap_or("");
+    key.ends_with("_panel")
+        || key.ends_with("-panel")
+        || key.ends_with("_content")
+        || key.ends_with("-content")
+        || key.ends_with("_options")
+        || key.ends_with("_menu")
+}
+
+/// Resolves the actual occluding panel inside an overlay wrapper/layer root:
+/// 1. Prefers explicit panel/content parts, dialog/menu/listbox roles, or panel-keyed surfaces
+///    that paint an occluding fill (`background.a >= 0.5` or gradient);
+/// 2. Otherwise selects the largest painted occluding surface box in the layer without stopping
+///    on a transparent border wrapper or picking a small decorative child icon.
+fn resolve_overlay_panel(ui: &FretTester, root: NodeId) -> NodeId {
+    let tree = &ui.tree;
+    let mut best_semantic_surface: Option<(f32, NodeId)> = None;
+    let mut best_any_surface: Option<(f32, NodeId)> = None;
+    let mut best_semantic_any: Option<(f32, NodeId)> = None;
+
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node != root && tree.layers().is_layer_root(node) {
+            continue;
+        }
+        if !tree.is_painted(node) {
+            continue;
+        }
+        let area = tree
+            .visual_bounds(node)
+            .filter(|&b| has_area(b))
+            .map_or(0.0, |b| b.width * b.height);
+        let semantic = is_semantic_panel_candidate(ui, node);
+        let occluding = tree
+            .style(node)
+            .is_some_and(|style| has_occluding_surface(&style));
+
+        if occluding && area > 0.0 {
+            if semantic && best_semantic_surface.is_none_or(|(best, _)| area > best) {
+                best_semantic_surface = Some((area, node));
+            }
+            if best_any_surface.is_none_or(|(best, _)| area > best) {
+                best_any_surface = Some((area, node));
+            }
+        } else if semantic && area > 0.0 && best_semantic_any.is_none_or(|(best, _)| area > best) {
+            best_semantic_any = Some((area, node));
+        }
+
+        for &child in tree.children(node) {
+            stack.push(child);
+        }
+    }
+
+    if let Some((_, id)) = best_semantic_surface {
+        return id;
+    }
+    if let Some((_, id)) = best_any_surface {
+        return id;
+    }
+    if let Some((_, id)) = best_semantic_any {
+        return id;
+    }
+    root
+}
+
+struct OutlineExemptInput<'a> {
+    id: NodeId,
+    role: SemanticsRole,
+    focusable: bool,
+    focus_or_active: bool,
+    style: &'a fret_core::NodeStyle,
+    bounds: Rect,
+    decoration: &'a QuadDecoration,
+    min_accent_chroma: f32,
+}
+
+fn is_static_decorative_outline(ui: &FretTester, input: OutlineExemptInput<'_>) -> bool {
+    let OutlineExemptInput {
+        id,
+        role,
+        focusable,
+        focus_or_active,
+        style,
+        bounds,
+        decoration,
+        min_accent_chroma,
+    } = input;
+    if focus_or_active || decoration.ring_offset.abs() > 0.01 {
+        return false;
+    }
+    let ring_width = decoration.ring_width;
+    let ring_color = decoration.ring_color;
+    let key = ui.tree.key(id).unwrap_or("");
+    let part = ui.mounted_part(id);
+    // 1. Avatar / AvatarBadge cutout ring (surface.base separation on non-focusable avatar chrome).
+    if !focusable
+        && (key == "avatar_root"
+            || key == "avatar_badge"
+            || matches!(part, Some("avatar" | "badge")))
+    {
+        return true;
+    }
+    // 2. Game HUD progress/cast-bar track hairline outline (<= 1px on non-focusable track/meter).
+    if !focusable
+        && ring_width <= 1.0
+        && (matches!(
+            role,
+            SemanticsRole::ProgressIndicator | SemanticsRole::Meter
+        ) || matches!(part, Some("track")))
+    {
+        return true;
+    }
+    // 3. Studio ColorMarkerSkin non-focusable 12dp circular dot: 1px dark contrast halo
+    //    (#111111/#111214) paired with a bright inner border (border_width >= 1.5px).
+    let is_color_dot = !focusable
+        && ring_width <= 1.0
+        && bounds.width <= 20.0
+        && bounds.height <= 20.0
+        && !is_chromatic_accent(ring_color, min_accent_chroma)
+        && relative_luminance(ring_color) < 0.03
+        && style.border_width >= 1.5
+        && relative_luminance(style.border_color) > 0.4;
+    if is_color_dot {
+        return true;
+    }
+    // 4. Unfocused Slider thumb contrast hairline (<= 1px achromatic ring at offset 0).
+    matches!(role, SemanticsRole::Slider)
+        && ring_width <= 1.0
+        && !is_chromatic_accent(ring_color, min_accent_chroma)
+        && (key.contains("color")
+            || key.contains("marker")
+            || key.contains("swatch")
+            || matches!(part, Some("thumb")))
+}
+
+fn detect_control_overlaps(
     ui: &FretTester,
-    snapshot: &fret_core::observe::UiSnapshot,
+    snapshot: &UiSnapshot,
     tolerance_px: f32,
     min_area_px2: f32,
     min_ratio: f32,
 ) -> Vec<SweepDefectKind> {
     let viewport = ui.viewport().size;
 
-    // Group painted, visible, in-flow interactive controls by their immediate parent.
-    let mut by_parent: BTreeMap<NodeId, Vec<(&SnapshotNode, Rect)>> = BTreeMap::new();
+    // Group all visible interactive controls by their enclosing layer root so in-flow, Stack,
+    // Absolute, and Sticky controls in the same layer are checked against clipped visible rects.
+    let mut by_layer: BTreeMap<Option<NodeId>, Vec<(&SnapshotNode, Rect)>> = BTreeMap::new();
     for node in &snapshot.nodes {
         let sem = &node.semantics;
-        if !is_interactive_role(sem.role) {
+        if !is_overlap_control_role(sem.role) {
             continue;
         }
         if sem.flags.intersects(
@@ -1542,49 +3112,34 @@ fn detect_sibling_control_overlaps(
         ) {
             continue;
         }
-        if !ui.tree.is_painted(node.id)
-            || ancestor_placement_hidden(&ui.tree, node.id)
-            || effective_node_opacity(&ui.tree, node.id) <= 0.01
-        {
-            continue;
-        }
-        // Exclude intentionally overlaid / absolute / sticky controls (e.g. dual slider thumbs,
-        // floating badges, positioned handles) and controls with different enclosing layer roots.
-        if let Some(style) = ui.tree.style(node.id)
-            && matches!(style.position, Position::Absolute | Position::Sticky)
-        {
+        if effective_node_opacity(&ui.tree, node.id) <= 0.01 {
             continue;
         }
         let Some(parent) = ui.tree.parent(node.id) else {
             continue;
         };
-        if let Some(parent_style) = ui.tree.style(parent)
-            && (matches!(parent_style.display, Display::None)
-                || parent_style.topology == Some(ContainerTopology::Stack))
+        if ui
+            .tree
+            .style(parent)
+            .is_some_and(|s| matches!(s.display, Display::None))
         {
             continue;
         }
-        let Some(bounds) = ui.tree.visual_bounds(node.id) else {
+        let Some(visible) = effective_visible_rect(&ui.tree, node.id, viewport) else {
             continue;
         };
-        if !visible_in(&ui.tree, node.id, bounds, viewport) {
-            continue;
-        }
-        by_parent.entry(parent).or_default().push((node, bounds));
+        let layer = enclosing_layer_root(&ui.tree, node.id);
+        by_layer.entry(layer).or_default().push((node, visible));
     }
 
     let mut issues = Vec::new();
-    for (_, siblings) in by_parent {
-        if siblings.len() < 2 {
+    for (_, controls) in by_layer {
+        if controls.len() < 2 {
             continue;
         }
-        for i in 0..siblings.len() {
-            let (a, a_bounds) = siblings[i];
-            let a_layer = enclosing_layer_root(&ui.tree, a.id);
-            for &(b, b_bounds) in &siblings[i + 1..] {
-                if enclosing_layer_root(&ui.tree, b.id) != a_layer {
-                    continue;
-                }
+        for i in 0..controls.len() {
+            let (a, a_bounds) = controls[i];
+            for &(b, b_bounds) in &controls[i + 1..] {
                 let Some(overlap) = a_bounds.intersection(b_bounds) else {
                     continue;
                 };
@@ -1592,14 +3147,41 @@ fn detect_sibling_control_overlaps(
                     continue;
                 }
                 let overlap_area = overlap.width * overlap.height;
-                let smaller_area =
-                    (a_bounds.width * a_bounds.height).min(b_bounds.width * b_bounds.height);
+                let a_area = a_bounds.width * a_bounds.height;
+                let b_area = b_bounds.width * b_bounds.height;
+                let smaller_area = a_area.min(b_area);
                 if overlap_area < min_area_px2
                     || smaller_area <= 0.0
                     || (overlap_area / smaller_area) < min_ratio
                 {
                     continue;
                 }
+                // Exempt genuine ancestor/descendant nested controls (e.g., action button inside row).
+                if is_ancestor(&ui.tree, a.id, b.id) || is_ancestor(&ui.tree, b.id, a.id) {
+                    continue;
+                }
+                // Exempt composite sub-parts belonging to the same single controller widget
+                // (e.g., ComboBox input + trigger or dual-thumb RangeSlider thumbs), while still
+                // catching overlapping peer items (Tabs, RadioButtons, Options) in a collection.
+                if is_same_composite_widget(ui, a, b) {
+                    continue;
+                }
+                // Exempt an intentional Stack full-surface backdrop overlaid by a small hittable
+                // accessory button (<= 35% of backdrop area), while still catching peer collisions.
+                if is_intentional_stack_accessory(ui, viewport, a.id, a_bounds, b.id, b_bounds) {
+                    continue;
+                }
+                // Verify real occlusion / hit-test collision at the overlap center.
+                let overlap_center = [
+                    overlap.x + overlap.width * 0.5,
+                    overlap.y + overlap.height * 0.5,
+                ];
+                let hit_conflict = point_hits_node(ui, overlap_center, a.id)
+                    || point_hits_node(ui, overlap_center, b.id);
+                if !hit_conflict {
+                    continue;
+                }
+
                 issues.push(SweepDefectKind::SiblingControlOverlap {
                     first_key: a.key.as_deref().map(str::to_owned),
                     first_label: a.semantics.label.as_deref().map(str::to_owned),
@@ -1615,6 +3197,166 @@ fn detect_sibling_control_overlaps(
         }
     }
     issues
+}
+
+fn overlap_identity(key: Option<&str>, label: Option<&str>, role: SemanticsRole) -> String {
+    if let Some(key) = key.filter(|k| !k.is_empty()) {
+        key.to_owned()
+    } else if let Some(label) = label.filter(|l| !l.is_empty()) {
+        format!("{role:?}:{label:?}")
+    } else {
+        format!("{role:?}")
+    }
+}
+
+fn is_ancestor(tree: &UiTree, ancestor: NodeId, descendant: NodeId) -> bool {
+    successors(tree.parent(descendant), |&n| tree.parent(n)).any(|n| n == ancestor)
+}
+
+fn is_same_composite_widget(ui: &FretTester, a: &SnapshotNode, b: &SnapshotNode) -> bool {
+    let (Some(oa), Some(ob)) = (ui.base.part_owner(a.id), ui.base.part_owner(b.id)) else {
+        return false;
+    };
+    if oa.control != ob.control {
+        return false;
+    }
+    // Distinct parts of one composite control (e.g., input + clear/trigger button) OR two thumbs
+    // of the same RangeSlider intentionally share a bounding box.
+    oa.part != ob.part
+        || (a.semantics.role == SemanticsRole::Slider && b.semantics.role == SemanticsRole::Slider)
+}
+
+fn lowest_common_ancestor_in_layer(tree: &UiTree, a: NodeId, b: NodeId) -> Option<NodeId> {
+    let a_ancestors: BTreeSet<NodeId> = successors(tree.parent(a), |&n| {
+        (!tree.layers().is_layer_root(n))
+            .then(|| tree.parent(n))
+            .flatten()
+    })
+    .collect();
+    successors(tree.parent(b), |&n| {
+        (!tree.layers().is_layer_root(n))
+            .then(|| tree.parent(n))
+            .flatten()
+    })
+    .find(|n| a_ancestors.contains(n))
+}
+
+fn is_intentional_stack_accessory(
+    ui: &FretTester,
+    viewport: [f32; 2],
+    a: NodeId,
+    a_bounds: Rect,
+    b: NodeId,
+    b_bounds: Rect,
+) -> bool {
+    let Some(lca) = lowest_common_ancestor_in_layer(&ui.tree, a, b) else {
+        return false;
+    };
+    let is_stack = ui
+        .tree
+        .style(lca)
+        .is_some_and(|s| s.topology == Some(ContainerTopology::Stack));
+    if !is_stack {
+        return false;
+    }
+    let Some(parent_bounds) =
+        effective_visible_rect(&ui.tree, lca, viewport).or_else(|| ui.tree.visual_bounds(lca))
+    else {
+        return false;
+    };
+    let parent_area = parent_bounds.width * parent_bounds.height;
+    if parent_area <= 0.0 {
+        return false;
+    }
+    let a_area = a_bounds.width * a_bounds.height;
+    let b_area = b_bounds.width * b_bounds.height;
+    let (large_area, small_id, small_bounds, small_area) = if a_area >= b_area {
+        (a_area, b, b_bounds, b_area)
+    } else {
+        (b_area, a, a_bounds, a_area)
+    };
+    if large_area < parent_area * 0.75 || small_area > large_area * 0.35 {
+        return false;
+    }
+    let small_center = [
+        small_bounds.x + small_bounds.width * 0.5,
+        small_bounds.y + small_bounds.height * 0.5,
+    ];
+    point_hits_node(ui, small_center, small_id)
+}
+
+fn inspect_surface_text_contrast(
+    ui: &mut FretTester,
+    high_contrast: bool,
+) -> Vec<TextContrastViolation> {
+    let root = ui.root();
+    let [w, h] = ui.viewport().size;
+    let viewport_rect = Rect::new(0.0, 0.0, w, h);
+    let scale = ui.scale_factor();
+    let root_font_size = 16.0 * ui.environment().font_scale;
+    let backdrop = ui
+        .tree
+        .style(root)
+        .map(|style| style.background)
+        .filter(|color| color.a >= 0.999)
+        .unwrap_or(Color::WHITE);
+    let modal_roots: Vec<NodeId> = ui
+        .tree
+        .surface_layers(root)
+        .filter(|layer| layer.kind == LayerKind::Modal && ui.tree.is_painted(layer.root))
+        .map(|layer| layer.root)
+        .collect();
+
+    let paint = {
+        let (tree, text, draw) = ui.tree_text_and_draw_list();
+        TextContrastPaint::capture(tree, root, text, draw, scale, viewport_rect, backdrop)
+    };
+    let empty_uris = BTreeMap::new();
+    let mut violations = Vec::new();
+    for id in ui.tree.node_ids() {
+        if effective_node_opacity(&ui.tree, id) <= 0.01 || ancestor_placement_hidden(&ui.tree, id) {
+            continue;
+        }
+        // Skip inert background text intentionally dimmed behind an active modal scrim.
+        if !modal_roots.is_empty()
+            && !successors(Some(id), |&n| ui.tree.parent(n)).any(|n| modal_roots.contains(&n))
+        {
+            continue;
+        }
+        let node_hc = high_contrast || ui.tree.theme_high_contrast(id);
+        let Some(finding) = inspect_text_contrast(TextContrastInput {
+            tree: &ui.tree,
+            node: id,
+            source: None,
+            file_uris: &empty_uris,
+            viewport: viewport_rect,
+            paint: &paint,
+            root_font_size,
+            high_contrast: node_hc,
+        }) else {
+            continue;
+        };
+        if finding.verdict == OracleVerdict::Fail {
+            let (ratio, min_ratio) = match finding.measurements {
+                Measurements::Contrast { ratio, min, .. } => (ratio, min),
+                _ => (None, if node_hc { 7.0 } else { 4.5 }),
+            };
+            let text = ui
+                .tree
+                .text_content(id)
+                .map(|t| t.as_str().to_owned())
+                .unwrap_or_default();
+            violations.push(TextContrastViolation {
+                node: id,
+                key: ui.tree.key(id).map(str::to_owned),
+                text,
+                ratio,
+                min_ratio,
+                bounds: finding.visual_bounds,
+            });
+        }
+    }
+    violations
 }
 
 fn enclosing_layer_root(tree: &UiTree, id: NodeId) -> Option<NodeId> {
@@ -1654,29 +3396,45 @@ fn resolve_single_panel(
     }
 }
 
-fn capture_opacity_sample(
+fn capture_overlay_opacity_sample(
     ui: &FretTester,
-    node: NodeId,
+    wrapper: NodeId,
+    panel: NodeId,
     elapsed_ms: u64,
     settled: bool,
 ) -> OpacitySample {
-    let painted = ui.tree.is_painted(node) && !ancestor_placement_hidden(&ui.tree, node);
+    let wrapper_painted =
+        ui.tree.is_painted(wrapper) && !ancestor_placement_hidden(&ui.tree, wrapper);
+    let panel_painted = ui.tree.is_painted(panel) && !ancestor_placement_hidden(&ui.tree, panel);
+    let painted = wrapper_painted && panel_painted;
     let local_opacity = ui
         .tree
-        .style(node)
+        .style(panel)
         .map_or(0.0, |style| clamp_opacity(style.opacity));
-    let effective_opacity = if painted {
-        effective_node_opacity(&ui.tree, node)
+    let wrapper_opacity = if wrapper_painted {
+        effective_node_opacity(&ui.tree, wrapper)
     } else {
         0.0
     };
+    let panel_opacity = if panel_painted {
+        effective_node_opacity(&ui.tree, panel)
+    } else {
+        0.0
+    };
+    let effective_opacity = wrapper_opacity.min(panel_opacity);
     OpacitySample {
         elapsed_ms,
         settled,
-        node,
-        key: ui.tree.key(node).map(str::to_owned),
-        label: node_label(&ui.tree, node),
+        node: panel,
+        key: ui
+            .tree
+            .key(panel)
+            .or_else(|| ui.tree.key(wrapper))
+            .map(str::to_owned),
+        label: node_label(&ui.tree, panel).or_else(|| node_label(&ui.tree, wrapper)),
         local_opacity,
+        wrapper_opacity,
+        panel_opacity,
         effective_opacity,
         painted,
     }
@@ -1693,11 +3451,54 @@ fn normalized_schedule(samples_ms: &[u64]) -> Vec<u64> {
     schedule
 }
 
-fn settle_bounded(
+fn settle_bounded(ui: &mut FretTester, max_frames: usize) -> Result<crate::Frame, TestError> {
+    ui.settle(Duration::from_secs_f64(1.0 / 60.0), max_frames.max(1))
+}
+
+fn settle_respecting_continuous(
     ui: &mut FretTester,
     max_frames: usize,
-) -> Result<crate::Frame, crate::TestError> {
-    ui.settle(Duration::from_secs_f64(1.0 / 60.0), max_frames.max(1))
+    allowed_continuous_wakes: &[WakeReason],
+) -> Result<crate::Frame, TestError> {
+    if allowed_continuous_wakes.is_empty() {
+        return settle_bounded(ui, max_frames);
+    }
+    let step = Duration::from_secs_f64(1.0 / 60.0);
+    let limit = max_frames.max(1);
+    let continuous_window = limit.min(30);
+    for frame_idx in 0..limit {
+        let frame = ui.pump(step)?;
+        let active = collect_wake_reasons(ui);
+        let pending_motion = match frame.wake {
+            WakeDemand::Parked => false,
+            WakeDemand::ContinuousFrame => true,
+            WakeDemand::OneShotDeadline { .. } => active.iter().any(|reason| {
+                matches!(
+                    reason,
+                    WakeReason::Animation
+                        | WakeReason::Transition
+                        | WakeReason::Entrance
+                        | WakeReason::Exit
+                        | WakeReason::Flip
+                        | WakeReason::Scroll
+                )
+            }),
+        };
+        if !frame.motion_busy && !pending_motion {
+            return Ok(frame);
+        }
+        // On intentionally continuous demos (e.g., Skeleton pulse / Spinner / Carousel autoplay),
+        // stop once transient enter/exit/transition motion finishes and only allowed wake reasons remain.
+        if frame_idx + 1 >= continuous_window
+            && !active.is_empty()
+            && active
+                .iter()
+                .all(|reason| allowed_continuous_wakes.contains(reason))
+        {
+            return Ok(frame);
+        }
+    }
+    Err(TestError::Unsettled(limit))
 }
 
 fn clamp_opacity(value: f32) -> f32 {
@@ -1708,6 +3509,16 @@ fn clamp_opacity(value: f32) -> f32 {
     }
 }
 
+fn capture_node_palette(tree: &UiTree, node: NodeId) -> Option<NodePalette> {
+    let style = tree.style(node)?;
+    Some(NodePalette {
+        bg: style.background,
+        foreground: tree.node_foreground(node),
+        border: style.border_color,
+        decoration: style.decoration,
+    })
+}
+
 fn color_delta(a: Color, b: Color) -> f32 {
     (a.r - b.r)
         .abs()
@@ -1716,10 +3527,62 @@ fn color_delta(a: Color, b: Color) -> f32 {
         .max((a.a - b.a).abs())
 }
 
-fn max_palette_delta(a: (Color, Color, Color), b: (Color, Color, Color)) -> f32 {
-    color_delta(a.0, b.0)
-        .max(color_delta(a.1, b.1))
-        .max(color_delta(a.2, b.2))
+fn gradient_delta(a: Option<&Gradient>, b: Option<&Gradient>) -> f32 {
+    match (a, b) {
+        (None, None) => 0.0,
+        (Some(_), None) | (None, Some(_)) => 1.0,
+        (Some(ga), Some(gb)) => {
+            let sa = ga.stops();
+            let sb = gb.stops();
+            let max_len = sa.len().max(sb.len());
+            let mut delta = 0.0_f32;
+            for i in 0..max_len {
+                let ca = sa.get(i).map_or(Color::TRANSPARENT, |s| s.color);
+                let cb = sb.get(i).map_or(Color::TRANSPARENT, |s| s.color);
+                delta = delta.max(color_delta(ca, cb));
+            }
+            delta
+        }
+    }
+}
+
+fn decoration_delta(a: Option<&QuadDecoration>, b: Option<&QuadDecoration>) -> f32 {
+    let default = QuadDecoration::default();
+    let da = a.unwrap_or(&default);
+    let db = b.unwrap_or(&default);
+    let mut delta = 0.0_f32;
+    if da.ring_width > 0.0 || db.ring_width > 0.0 {
+        delta = delta.max(color_delta(da.ring_color, db.ring_color));
+    }
+    let shadow_len = da.shadows.len().max(db.shadows.len());
+    for i in 0..shadow_len {
+        let ca = da.shadows.get(i).map_or(Color::TRANSPARENT, |s| s.color);
+        let cb = db.shadows.get(i).map_or(Color::TRANSPARENT, |s| s.color);
+        delta = delta.max(color_delta(ca, cb));
+    }
+    if let (Some(ba), Some(bb)) = (&da.border_colors, &db.border_colors) {
+        delta = delta
+            .max(color_delta(ba.top, bb.top))
+            .max(color_delta(ba.right, bb.right))
+            .max(color_delta(ba.bottom, bb.bottom))
+            .max(color_delta(ba.left, bb.left));
+    } else if da.border_colors.is_some() != db.border_colors.is_some() {
+        delta = delta.max(1.0);
+    }
+    delta = delta.max(gradient_delta(da.gradient.as_ref(), db.gradient.as_ref()));
+    delta = delta.max(gradient_delta(
+        da.border_gradient.as_deref(),
+        db.border_gradient.as_deref(),
+    ));
+    delta
+}
+
+fn palette_delta_parts(a: &NodePalette, b: &NodePalette) -> (f32, f32) {
+    let base = color_delta(a.bg, b.bg)
+        .max(color_delta(a.foreground, b.foreground))
+        .max(color_delta(a.border, b.border));
+    let deco = decoration_delta(a.decoration.as_ref(), b.decoration.as_ref());
+    (base.max(deco), deco)
 }
 
 fn linear_to_srgb(c: f32) -> f32 {
@@ -1733,6 +3596,12 @@ fn linear_to_srgb(c: f32) -> f32 {
     } else {
         1.055 * clamped.powf(1.0 / 2.4) - 0.055
     }
+}
+
+fn relative_luminance(color: Color) -> f32 {
+    0.2126 * color.r.clamp(0.0, 1.0)
+        + 0.7152 * color.g.clamp(0.0, 1.0)
+        + 0.0722 * color.b.clamp(0.0, 1.0)
 }
 
 fn is_chromatic_accent(color: Color, min_chroma: f32) -> bool {
@@ -1753,17 +3622,33 @@ fn node_label(tree: &UiTree, id: NodeId) -> Option<String> {
         .or_else(|| tree.text_content(id).map(|t| t.as_str().to_owned()))
 }
 
+fn collect_wake_reasons(ui: &FretTester) -> Vec<WakeReason> {
+    let now_ns = ui.tree.frame_monotonic_ns();
+    let mut reasons = Vec::new();
+    if let Some(snapshot) = ui.tree.surface_wake_snapshot(ui.root(), now_ns) {
+        for source in &snapshot.sources {
+            if !reasons.contains(&source.reason) {
+                reasons.push(source.reason);
+            }
+        }
+    }
+    if ui
+        .base
+        .surface_timer_wake_demand(&ui.tree, ui.root(), now_ns)
+        .demand
+        != WakeDemand::Parked
+        && !reasons.contains(&WakeReason::Controller)
+    {
+        reasons.push(WakeReason::Controller);
+    }
+    reasons
+}
+
 fn describe_wake_sources(ui: &FretTester) -> Vec<String> {
-    let Some(snapshot) = ui
-        .tree
-        .surface_wake_snapshot(ui.root(), ui.tree.frame_monotonic_ns())
-    else {
-        return Vec::new();
-    };
-    snapshot
-        .sources
-        .iter()
-        .map(|source| {
+    let now_ns = ui.tree.frame_monotonic_ns();
+    let mut out = Vec::new();
+    if let Some(snapshot) = ui.tree.surface_wake_snapshot(ui.root(), now_ns) {
+        for source in &snapshot.sources {
             let reason = match source.reason {
                 WakeReason::Caret => "Caret",
                 WakeReason::Animation => "Animation",
@@ -1776,18 +3661,32 @@ fn describe_wake_sources(ui: &FretTester) -> Vec<String> {
                 WakeReason::Tooltip => "Tooltip",
                 WakeReason::TextEffect => "TextEffect",
                 WakeReason::Controller => "Controller",
-                other => return format!("{other:?}"),
+                other => {
+                    out.push(format!("{other:?}"));
+                    continue;
+                }
             };
             if let Some(owner) = source.owner {
                 let node = owner.node;
                 let key = ui.tree.key(node).unwrap_or("");
                 let label = node_label(&ui.tree, node).unwrap_or_default();
-                format!("{reason}(node={node:?}, key={key:?}, label={label:?})")
+                out.push(format!(
+                    "{reason}(node={node:?}, key={key:?}, label={label:?})"
+                ));
             } else {
-                reason.to_owned()
+                out.push(reason.to_owned());
             }
-        })
-        .collect()
+        }
+    }
+    if ui
+        .base
+        .surface_timer_wake_demand(&ui.tree, ui.root(), now_ns)
+        .demand
+        != WakeDemand::Parked
+    {
+        out.push("Controller(base_timer)".to_owned());
+    }
+    out
 }
 
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -1814,5 +3713,36 @@ impl SplitMix64 {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SplitMix64, deterministic_bucket_index};
+
+    #[test]
+    fn cross_width_bucket_selection_matches_64bit_modulo_without_32bit_truncation() {
+        let mut rng_a = SplitMix64::new(0x5EED_9401);
+        let mut rng_b = SplitMix64::new(0x5EED_9401);
+        let buckets = [3usize, 5, 7, 11, 13, 17, 19, 23];
+        let mut picked_a = Vec::new();
+        let mut picked_b = Vec::new();
+        let mut differed_from_u32_truncation = false;
+        for &len in &buckets {
+            let idx = deterministic_bucket_index(&mut rng_a, len);
+            let raw = rng_b.next_u64();
+            let expected_u64 = (raw % (len as u64)) as usize;
+            let truncated_u32 = ((raw as u32) as usize) % len;
+            if expected_u64 != truncated_u32 {
+                differed_from_u32_truncation = true;
+            }
+            picked_a.push(idx);
+            picked_b.push(expected_u64);
+        }
+        assert_eq!(picked_a, picked_b);
+        assert!(
+            differed_from_u32_truncation,
+            "test seed/buckets should prove u64 modulo diverges from naive u32 truncation"
+        );
     }
 }
