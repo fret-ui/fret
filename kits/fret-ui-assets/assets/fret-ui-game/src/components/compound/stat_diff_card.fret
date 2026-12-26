@@ -87,8 +87,8 @@ export component StatDiffCardHeading(
                 truncate: false,
                 overflow_wrap: .anywhere,
             )
-            StatDiffCardValue(readout: equipped_label)
-            StatDiffCardValue(readout: candidate_label)
+            StatDiffCardValue(readout: equipped_label, w: clamp(0dp, 1.36fr, .unbounded))
+            StatDiffCardValue(readout: candidate_label, w: clamp(0dp, 0.70fr, .unbounded))
             StatDiffCardValue(readout: delta_label, w: clamp(0dp, 1.12fr, .unbounded))
         }
     }
@@ -115,8 +115,14 @@ export component StatDiffCardRow(stat: StatDiff, ...root: Props<Layout, Paint, T
             overflow_wrap: .anywhere,
         )
         slot {
-            StatDiffCardValue(readout: f"{stat.equipped}{stat.unit}")
-            StatDiffCardValue(readout: f"{stat.candidate}{stat.unit}")
+            StatDiffCardValue(
+                readout: f"{stat.equipped}{stat.unit}",
+                w: clamp(0dp, 1.36fr, .unbounded),
+            )
+            StatDiffCardValue(
+                readout: f"{stat.candidate}{stat.unit}",
+                w: clamp(0dp, 0.70fr, .unbounded),
+            )
             slot delta {
                 StatDiffCardDelta(stat: stat)
             }
