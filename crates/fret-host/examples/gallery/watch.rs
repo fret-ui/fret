@@ -193,6 +193,15 @@ impl GalleryApp {
             mount,
             blueprint,
             |tree, store, mount, delta| {
+                if let Some(source) = self.story_sources.get(&id) {
+                    code_inspector::sync_mount(
+                        self.editors.entry(id),
+                        tree,
+                        delta,
+                        source,
+                        self.theme,
+                    );
+                }
                 if let Some(schedule) = self.date_times.get_mut(&id) {
                     schedule.sync(tree, mount, delta);
                 }

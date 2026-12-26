@@ -46,6 +46,7 @@ use winit::window::Theme;
 
 mod capture;
 mod code_highlight;
+mod code_inspector;
 mod collections;
 mod color;
 mod datetime;
@@ -710,8 +711,6 @@ struct PerfTelemetryState {
     last_frame_us: Option<u64>,
     last_export_query_rev: Option<u64>,
     last_outliner_store_rev: Option<u64>,
-    code_lines_node: Option<(NodeId, Option<NodeId>)>,
-    last_code_lines_store_rev: Option<u64>,
     outliner_paths_root: Option<NodeId>,
     live_sync_path: Option<fret_core::PathId>,
     preview_mesh_path: Option<fret_core::PathId>,
@@ -733,7 +732,7 @@ struct GalleryApp {
     rtl: bool,
     status: String,
     story_sources: BTreeMap<SurfaceId, String>,
-    story_code_theme: BTreeMap<SurfaceId, GalleryTheme>,
+    editors: BTreeMap<SurfaceId, Box<code_inspector::Inspector>>,
     last_frame_us: BTreeMap<SurfaceId, u64>,
     frame_started: BTreeMap<SurfaceId, Instant>,
     telemetry: BTreeMap<SurfaceId, PerfTelemetryState>,
@@ -763,53 +762,6 @@ impl GalleryApp {
             Some(s) if (s - 2.0).abs() < 0.01 => "2x",
             _ => "1x",
         }
-    }
-
-    fn sync_story_code_view(
-        id: SurfaceId,
-        theme: GalleryTheme,
-        story_sources: &BTreeMap<SurfaceId, String>,
-        story_code_theme: &mut BTreeMap<SurfaceId, GalleryTheme>,
-        telemetry: &mut BTreeMap<SurfaceId, PerfTelemetryState>,
-        (tree, store, root): (&mut UiTree, &DataStore, NodeId),
-    ) {
-        let Some(raw) = story_sources.get(&id) else {
-            return;
-        };
-        let store_rev = store.value_revision();
-        let state = telemetry.entry(id).or_default();
-        let container = match state.code_lines_node {
-            Some((cached_root, Some(cached_node)))
-                if cached_root == root
-                    && tree.kind(cached_node).is_some()
-                    && tree.key(cached_node) == Some("story_code_lines") =>
-            {
-                cached_node
-            }
-            Some((cached_root, None))
-                if cached_root == root
-                    && state.last_code_lines_store_rev == Some(store_rev)
-                    && tree.dirty_nodes().is_empty()
-                    && !tree.has_dirty_visuals() =>
-            {
-                return;
-            }
-            _ => {
-                let found = find_node_by_key(tree, root, "story_code_lines");
-                state.code_lines_node = Some((root, found));
-                state.last_code_lines_store_rev = Some(store_rev);
-                let Some(found) = found else {
-                    return;
-                };
-                found
-            }
-        };
-        state.last_code_lines_store_rev = Some(store_rev);
-        if story_code_theme.get(&id) == Some(&theme) && !tree.children(container).is_empty() {
-            return;
-        }
-        code_highlight::sync_story_code_lines(tree, container, raw, theme);
-        story_code_theme.insert(id, theme);
     }
 
     fn sample_wake_status(
@@ -940,14 +892,6 @@ impl GalleryApp {
         changed |= set_str(&mut ui.store, "showcase.density", self.density.name());
         changed |= set_str(&mut ui.store, "showcase.scale", self.scale_label());
         changed |= set_str(&mut ui.store, "showcase.status", &self.status);
-        Self::sync_story_code_view(
-            id,
-            self.theme,
-            &self.story_sources,
-            &mut self.story_code_theme,
-            &mut self.telemetry,
-            (&mut ui.tree, &ui.store, ui.root),
-        );
         if let Some(path) = ui.store.find_path("studio.s2.chord") {
             let chord = ui
                 .tree
@@ -1238,7 +1182,7 @@ impl GalleryApp {
         }
         if let Some(raw) = code_highlight::load_story_source(story.uri.rel_path()) {
             self.story_sources.insert(id, raw);
-            self.story_code_theme.remove(&id);
+            self.editors.remove(&id);
         }
         self.mounts.insert(id, mount);
         self.pending_stories.remove(&id);
@@ -1312,6 +1256,10 @@ impl HostApp for GalleryApp {
         self.mounts.get_mut(&id).into_iter()
     }
 
+    fn paint_overlay(&mut self, id: SurfaceId) -> Option<&mut dyn fret_core::paint::PaintOverlay> {
+        self.editors.get_mut(&id).map(|editor| editor.as_mut() as _)
+    }
+
     fn flush_surface_mounts(
         &mut self,
         id: SurfaceId,
@@ -1381,9 +1329,17 @@ impl HostApp for GalleryApp {
         let Some(mount) = self.mounts.get_mut(&id) else {
             return Ok(());
         };
+        if !runtime.is_layout_feedback()
+            && let Some(editor) = self.editors.get_mut(&id)
+        {
+            editor.tick_drag(runtime, mount.root());
+        }
         let mut collection_error = None;
         let mut schedule = self.date_times.get_mut(&id);
         runtime.flush_with_mount_deltas([&mut *mount], |tree, store, mount, delta| {
+            if let Some(source) = self.story_sources.get(&id) {
+                code_inspector::sync_mount(self.editors.entry(id), tree, delta, source, self.theme);
+            }
             if let Some(schedule) = schedule.as_deref_mut() {
                 schedule.sync(tree, mount, delta);
             }
@@ -1398,14 +1354,6 @@ impl HostApp for GalleryApp {
                 schedule.project(runtime.frame.tree, runtime.frame.store, mount);
             }
             let mount_root = mount.root();
-            Self::sync_story_code_view(
-                id,
-                self.theme,
-                &self.story_sources,
-                &mut self.story_code_theme,
-                &mut self.telemetry,
-                (runtime.frame.tree, runtime.frame.store, mount_root),
-            );
             sync_preview_results(
                 runtime.frame.tree,
                 runtime.frame.store,
@@ -1418,6 +1366,13 @@ impl HostApp for GalleryApp {
         }
         if let Some(error) = collection_error {
             return Err(error);
+        }
+        if let Some(editor) = self.editors.get_mut(&id) {
+            if runtime.is_layout_feedback() {
+                editor.prepare(runtime, mount.root(), self.theme);
+            } else {
+                editor.publish(runtime.frame.tree, runtime.frame.store);
+            }
         }
         if id == APP_SURFACE && runtime.is_layout_feedback() {
             self.collections
@@ -1634,9 +1589,14 @@ impl HostApp for GalleryApp {
         event: Option<&InputEvent>,
         response: &mut InputResponse,
         clipboard: &mut ClipboardService,
-        _text_cache: &mut TextLayoutCache,
+        text_cache: &mut TextLayoutCache,
     ) -> Vec<HostCommand> {
         let mut commands = Vec::new();
+        if let Some(editor) = self.editors.get_mut(&id)
+            && let Some(event) = event
+        {
+            editor.input(ui, event, response, clipboard, text_cache);
+        }
         if id == APP_SURFACE
             && let Some(event) = event
         {
@@ -1697,8 +1657,12 @@ impl HostApp for GalleryApp {
                 channel: None,
                 ..
             } = &action
-                && let Some(name @ (OUTLINER_SELECTION | RENDER_QUALITY | "showcase.export_query")) =
-                    ui.store.resolve_path(*path)
+                && let Some(
+                    name @ (OUTLINER_SELECTION
+                    | RENDER_QUALITY
+                    | "showcase.export_query"
+                    | code_inspector::QUERY),
+                ) = ui.store.resolve_path(*path)
             {
                 let proposed = ui
                     .store
@@ -1707,6 +1671,7 @@ impl HostApp for GalleryApp {
                 let selection = match name {
                     OUTLINER_SELECTION => "Scene object selection",
                     RENDER_QUALITY => "Render quality",
+                    code_inspector::QUERY => "Source search",
                     _ => "Export search",
                 };
                 let outcome = proposed
@@ -1856,6 +1821,11 @@ impl HostApp for GalleryApp {
                     self.text_scale_override = Some(scale);
                     self.status = format!("Scale -> {arg}");
                     commands.extend(self.mounts.keys().copied().map(HostCommand::Redraw));
+                }
+                "showcase.inspector.next" | "showcase.inspector.previous" => {
+                    if let Some(editor) = self.editors.get_mut(&id) {
+                        editor.find(ui, name.ends_with("next"), text_cache);
+                    }
                 }
                 "showcase.inspector.copy_code" => {
                     if let Some(source) = self.story_sources.get(&id) {
@@ -2158,7 +2128,7 @@ fn gallery_app(
         rtl: false,
         status: "Interactive showcase - click any control or switch view/theme/RTL".into(),
         story_sources: BTreeMap::new(),
-        story_code_theme: BTreeMap::new(),
+        editors: BTreeMap::new(),
         last_frame_us: BTreeMap::new(),
         frame_started: BTreeMap::new(),
         telemetry: BTreeMap::new(),
@@ -2335,6 +2305,7 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
     let mut store = DataStore::new();
     seed_showcase_chrome(&mut store);
     story.seed(&mut store)?;
+    set_str(&mut store, code_inspector::QUERY, "");
     if story.header.id == "studio.gallery" {
         store.path("studio.gallery.tint");
     }
@@ -2420,7 +2391,7 @@ fn attach_story_state(
     }
     if let Some(raw) = code_highlight::load_story_source(story.uri.rel_path()) {
         app.story_sources.insert(id, raw);
-        app.story_code_theme.remove(&id);
+        app.editors.remove(&id);
     }
     app.mounts.insert(id, mount);
     Ok(())
@@ -3275,6 +3246,8 @@ fn advance_headless(
     *now += elapsed;
     let now = *now;
     input.delta_seconds = elapsed.as_secs_f32();
+    // Mirror native redraw admission before publication, including one-shot input requests.
+    ui.tree.admit_anim_frame_requests(ui.root);
     prepare_headless_frame(&mut gallery.app, id, ui, input, environment);
     if ui.store.has_pending_publication(&ui.tree) {
         let mut response = InputResponse::default();
@@ -4284,6 +4257,7 @@ fn run_native(watch: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    mod code;
 
     use super::*;
     use fret_core::{
@@ -7575,61 +7549,7 @@ mod tests {
         click_node(&mut gallery, id, &mut ui, code_tab, SCREEN)?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
 
-        let code_lines = verification::required(&ui, "story_code_lines")?;
-        let rows = ui.tree.children(code_lines);
-        assert!(
-            rows.len() >= 20,
-            "expected two-column code line rows, got {}",
-            rows.len()
-        );
-        let mut saw_fret_header = false;
-        let mut total_spans = 0usize;
-        let mut saw_wrapped_row = false;
-        for &row in rows {
-            let cells = ui.tree.children(row);
-            assert_eq!(
-                cells.len(),
-                3,
-                "each code line must have gutter + vertical divider + code cells"
-            );
-            let (gutter, divider, code_cell) = (cells[0], cells[1], cells[2]);
-            let row_rect = ui.tree.bounds(row).ok_or("missing code row bounds")?;
-            let gutter_rect = ui.tree.bounds(gutter).ok_or("missing gutter bounds")?;
-            let divider_rect = ui.tree.bounds(divider).ok_or("missing divider bounds")?;
-            let code_rect = ui
-                .tree
-                .bounds(code_cell)
-                .ok_or("missing code cell bounds")?;
-            assert!(
-                gutter_rect.x + gutter_rect.width <= divider_rect.x + 0.5
-                    && divider_rect.x + divider_rect.width <= code_rect.x + 0.5,
-                "wrapped code cell must stay strictly right of gutter divider (gutter={gutter_rect:?}, divider={divider_rect:?}, code={code_rect:?})"
-            );
-            assert!(
-                divider_rect.width >= 0.9 && (divider_rect.height - row_rect.height).abs() <= 1.0,
-                "gutter divider must render 1px wide and stretch full row height across wrapped lines (divider={divider_rect:?}, row={row_rect:?})"
-            );
-            if row_rect.height > 32.0 {
-                saw_wrapped_row = true;
-            }
-            if let Some(fret_core::NodeKind::RichText(rich)) = ui.tree.kind(code_cell) {
-                if rich.text.contains("@fret(1)") {
-                    saw_fret_header = true;
-                }
-                total_spans += rich.spans.len();
-            } else {
-                return Err("code_text_cell must contain syntax-highlighted RichText".into());
-            }
-        }
-        assert!(saw_fret_header, "expected @fret(1) line in code view");
-        assert!(
-            total_spans >= 10,
-            "expected CST syntax-highlight spans, got {total_spans}"
-        );
-        assert!(
-            saw_wrapped_row,
-            "expected at least one soft-wrapped line (line 1 header) to validate gutter isolation"
-        );
+        code::verify_code_view(&mut gallery, id, &ui)?;
 
         let copy_btn = verification::by_label(&ui, "Copy source")?;
         click_node(&mut gallery, id, &mut ui, copy_btn, SCREEN)?;
@@ -7645,6 +7565,7 @@ mod tests {
         click_node(&mut gallery, id, &mut ui, perf_tab, SCREEN)?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         verification::required(&ui, "story_perf_panel")?;
+        assert!(!gallery.app.editors.contains_key(&id));
         let cmds_path = ui
             .store
             .find_path("showcase.perf.cmds")

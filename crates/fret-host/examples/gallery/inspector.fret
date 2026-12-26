@@ -1,5 +1,5 @@
 @fret(1)
-import { AppTokens, Badge, Button, ChoiceItem, SegmentedControl } from "@fret_ui/app"
+import { AppTokens, Badge, Button, ChoiceItem, SearchInput, SegmentedControl } from "@fret_ui/app"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
@@ -16,6 +16,13 @@ import {
     perf_wake,
 } from "./chrome.fret"
 
+extern code_query: String = "showcase.inspector.query"
+extern readonly code_position: String? = "showcase.inspector.position"
+extern readonly code_format: String? = "showcase.inspector.format"
+extern readonly code_error: String? = "showcase.inspector.error"
+
+action find_next() = "showcase.inspector.next"
+action find_previous() = "showcase.inspector.previous"
 action copy_story_code() = "showcase.inspector.copy_code"
 
 const inspector_tab_items: List<ChoiceItem> = [
@@ -99,7 +106,7 @@ export component StoryCodePanel(uri: String) {
         row(w: .fill, align_y: .center, gap: $AppTokens.space.sm) {
             col(w: 1fr, gap: 2dp) {
                 text(
-                    "Syntax-highlighted @fret(1) source",
+                    "Story source",
                     font_size: $AppTokens.font.size_md,
                     font_weight: 600,
                     color: $AppTokens.text.primary,
@@ -115,7 +122,21 @@ export component StoryCodePanel(uri: String) {
                     selectable: true,
                 )
             }
-            Badge(label: "@fret(1)", tone: .Info)
+            SearchInput(
+                w: 216dp,
+                query <=> code_query,
+                label: "Find regular expression",
+                placeholder: "Find regex",
+                aria_invalid: (code_error ?? "") != "",
+            ) {
+                on submit => emit find_next()
+            }
+            Button(label: "Previous", size: .Sm, variant: .Ghost) {
+                on activate => emit find_previous()
+            }
+            Button(label: "Next", size: .Sm, variant: .Ghost) {
+                on activate => emit find_next()
+            }
             Button(
                 label: "Copy source",
                 size: .Sm,
@@ -133,25 +154,34 @@ export component StoryCodePanel(uri: String) {
                 }
             }
         }
-        scroll_view(
+        render_slot(
+            key: "story_code_viewport",
             w: .fill,
             h: 1fr,
-            axis: .y,
-            pad_y: $AppTokens.space.sm,
+            direction: .ltr,
             bg: $AppTokens.surface.raised,
-            radius: $AppTokens.radius.lg,
-            border: { width: 1px, color: $AppTokens.border.subtle },
+            focusable: true,
+            hit: .opaque,
+            role: .group,
+            a11y_label: "Read-only story source",
+        )
+        row(
+            w: .fill,
+            direction: .ltr,
+            align_y: .center,
+            gap: $AppTokens.space.md,
+            text_style: $AppTokens.font.code,
+            font_size: $AppTokens.font.size_xs,
+            color: $AppTokens.text.secondary,
         ) {
-            col(
-                key: "story_code_lines",
-                w: .fill,
-                h: .fit,
-                direction: .ltr,
-                text_style: $AppTokens.font.code,
-                font_size: $AppTokens.font.size_sm,
-                line_height: 1.55x,
-                color: $AppTokens.text.primary,
+            text(code_error ?? "", w: 1fr, truncate: true, selectable: false)
+            text(
+                code_position ?? "Ln 1, Col 1",
+                key: "story_code_position",
+                role: .status,
+                selectable: false,
             )
+            text(code_format ?? "UTF-8   LF   @fret(1)", selectable: false)
         }
     }
 }
