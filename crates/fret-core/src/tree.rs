@@ -788,7 +788,10 @@ tree_columns! {
         pub(crate) text_edits: SparseSecondaryMap<NodeId, TextEditState>,
         pub(crate) text_decorations: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
         themed_backgrounds: SparseSecondaryMap<NodeId, ThemedBackground>,
+        pub(crate) frozen_corners: SparseSecondaryMap<NodeId, Corners>,
         frozen_backgrounds: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
+        flow_indices: SparseSecondaryMap<NodeId, item_group::FlowIndex>,
+        flow_slots: SparseSecondaryMap<NodeId, usize>,
         pub(crate) item_groups: SparseSecondaryMap<NodeId, item_group::ItemGroupBounds>,
     }
     sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, pub(crate) control_suppress_default_click, pub(crate) control_debug_overlay, anim_frame_requests, }
@@ -1320,41 +1323,36 @@ impl UiTree {
             if !self.links.contains_key(id) {
                 return Corners::default();
             }
-            if self.corner_radius_mode(id) == CornerRadiusMode::Explicit {
-                return self.styles.resolved_corners(id, self.layout.direction(id));
-            }
-            let mut chain = SmallVec::<[NodeId; 8]>::new();
-            let mut cursor = Some(id);
-            while let Some(node) = cursor {
-                chain.push(node);
-                if self.corner_radius_mode(node) == CornerRadiusMode::Explicit {
-                    break;
+            use crate::paint::ConcentricFrame;
+            // Deductions are non-negative, so clamping once at the end is sufficient.
+            let mut deductions = [0.0; 4];
+            let mut node = id;
+            loop {
+                let mode = self.corner_radius_mode(node);
+                if let Some(&corners) = self.frozen_corners.get(node) {
+                    return ConcentricFrame::from_corners(corners).deduct(deductions);
                 }
-                cursor = self.layout_box_parent(node);
-            }
-            let mut frame = crate::paint::ConcentricFrame::ZERO;
-            let mut parent_box: Option<NodeId> = None;
-            for &node in chain.iter().rev() {
-                let corners = match self.corner_radius_mode(node) {
-                    CornerRadiusMode::Explicit => {
-                        self.styles.resolved_corners(node, self.layout.direction(node))
+                if mode == CornerRadiusMode::Explicit {
+                    let corners = self.styles.resolved_corners(node, self.layout.direction(node));
+                    return if node == id { corners } else { ConcentricFrame::from_corners(corners).deduct(deductions) };
+                }
+                let Some(parent) = self.concentric_parent(node) else { return Corners::default() };
+                if mode == CornerRadiusMode::Concentric {
+                    for (sum, amount) in deductions.iter_mut().zip(self.corner_deductions(parent)) {
+                        *sum += amount;
                     }
-                    CornerRadiusMode::ParentRadius => frame.to_corners(),
-                    CornerRadiusMode::Concentric => match parent_box {
-                        Some(parent) => {
-                            let border = self
-                                .styles
-                                .painted_border(parent, self.layout.direction(parent));
-                            let padding = self.resolved_padding_insets(parent);
-                            frame.concentric(border, padding)
-                        }
-                        None => Corners::default(),
-                    },
-                };
-                frame = crate::paint::ConcentricFrame::from_corners(corners);
-                parent_box = Some(node);
+                }
+                node = parent;
             }
-            frame.to_corners()
+        };
+        // Every open layer begins an independent paint stack, even without placement.
+        pub(crate) fn concentric_parent(&self, id: NodeId) -> Option<NodeId> = {
+            if self.layers.contains(id) { return None; }
+            self.layout_box_parent(id)
+        };
+        pub(crate) fn corner_deductions(&self, id: NodeId) -> [f32; 4] = {
+            let border = self.styles.painted_border(id, self.layout.direction(id));
+            crate::paint::ConcentricFrame::deductions(border, self.resolved_padding_insets(id))
         };
         pub(crate) fn set_bounds(&mut self, id: NodeId, rect: Rect) -> () = {
             let local = self.relative_bounds(id, rect);
@@ -1400,7 +1398,10 @@ impl UiTree {
         if parent.is_none() {
             self.surface_paint.insert(id, SurfacePaint::default());
         }
-        self.refresh_typography_node(id);
+        if self.styles.visual[id].text_color != Color::BLACK {
+            self.ensure_projected_foreground_color(id);
+        }
+        self.refresh_typography_node(id, true);
         self.sync_sticky_node(id);
         self.update_focus_candidate(id);
         self.track_observation(|stats| stats.spawned += 1);
@@ -2041,6 +2042,9 @@ impl UiTree {
                     }
                 }
             }
+            if was_text != is_text {
+                self.refresh_typography_node(id, true);
+            }
             if was_text && !is_text {
                 self.kinds.text_leaves.remove(id);
             }
@@ -2228,6 +2232,7 @@ impl UiTree {
             self.publish_scroll_limit(id);
         }
         if old.foreground != new.foreground {
+            self.ensure_projected_foreground_color(id);
             self.invalidate_projected_foreground(id);
         }
         if (old.order.1 == 0) != (new.order.1 == 0)

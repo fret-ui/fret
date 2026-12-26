@@ -968,6 +968,7 @@ impl UiTree {
                 && let Some(rules) = self.focus_rules_mut(id, target.is_some())
             {
                 rules.text_clear_target = target;
+                self.invalidate_auto_hit(id);
                 self.prune_focus_rules(id);
                 self.mark_semantics(id);
             }
@@ -2401,6 +2402,7 @@ impl UiTree {
         if self.focus_mode(id) == previous {
             return;
         }
+        self.invalidate_auto_hit(id);
         self.update_focus_candidate(id);
         self.mark_semantics(id);
         if previous != FocusMode::None && !self.accepts_focus_cause(id, FocusCause::Restored) {

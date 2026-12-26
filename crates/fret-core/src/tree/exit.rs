@@ -607,6 +607,12 @@ impl UiTree {
             if let Some(revoked) = &mut revoked {
                 revoked.insert(node);
             }
+            if tree.corner_radius_mode(node) != crate::CornerRadiusMode::Explicit
+                && !tree.frozen_corners.contains_key(node)
+            {
+                tree.frozen_corners
+                    .insert(node, tree.resolved_corners(node));
+            }
             tree.freeze_typography_for_exit(node);
             tree.exclude_exiting_snapshot_from_layout(node);
             tree.mark_subtree_paint(node);
@@ -646,7 +652,11 @@ impl UiTree {
             }
             tree.exit_snapshots.frozen_flips.remove(node);
             tree.exit_snapshots.layers.remove(node);
+            tree.frozen_corners.remove(node);
             tree.thaw_typography_for_exit(node);
+            if node != root {
+                tree.sync_item_group_for_child(node);
+            }
             tree.restore_exiting_snapshot_to_layout(node);
             tree.mark_subtree_paint(node);
             tree.mark_semantics(node);

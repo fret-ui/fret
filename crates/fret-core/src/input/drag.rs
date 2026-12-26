@@ -1245,6 +1245,7 @@ impl UiTree {
         } else {
             self.input.drag_sources.remove(&id);
         }
+        self.invalidate_auto_hit(id);
     }
 
     pub(super) fn drag_source(&self, id: NodeId) -> Option<&DragSource> {
@@ -1316,6 +1317,7 @@ impl UiTree {
                 .insert(id, DropRegistration { target, owner }),
             None => self.input.drop_targets.remove(&id),
         };
+        self.invalidate_auto_hit(id);
         self.invalidate_drop_destination(id);
         self.clear_transfer_overs(|_, target| target == id);
         if self.input.file_hover.is_some() {

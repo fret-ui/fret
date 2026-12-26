@@ -136,6 +136,8 @@ struct Typography {
     own: NodeTypographySlots,
     effective: NodeTypographySlots,
     reset: bool,
+    // A style-only foreground can later be claimed by a compiled projection.
+    style_color: bool,
 }
 
 #[derive(Debug)]
@@ -169,9 +171,59 @@ pub(crate) struct ThemeScopes {
     locales: FxHashMap<u16, smol_str::SmolStr>,
     walk: Vec<(NodeId, usize)>,
     revisits: Vec<(NodeId, ThemeScopeId)>,
+    // Index token readers by the field's receiver scope, before schema masking.
+    // Switching a schema can then change its provider without rebuilding the index.
+    metric_readers: FxHashMap<ThemeScopeId, FxHashMap<NodeId, [u64; 4]>>,
+    metric_scopes: SparseSecondaryMap<NodeId, SmallVec<[ThemeScopeId; 1]>>,
+    projected_roots: Vec<NodeId>,
 }
 
 impl ThemeScopes {
+    fn forget_metric_reader(&mut self, id: NodeId) {
+        if let Some(scopes) = self.metric_scopes.remove(id) {
+            for scope in scopes {
+                if let Some(readers) = self.metric_readers.get_mut(&scope) {
+                    readers.remove(&id);
+                    if readers.is_empty() {
+                        self.metric_readers.remove(&scope);
+                    }
+                }
+            }
+        }
+    }
+
+    fn index_metric_reader(
+        &mut self,
+        id: NodeId,
+        metrics: TextMetrics,
+        links: &SlotMap<NodeId, NodeLinks>,
+    ) {
+        macro_rules! subscribe {
+            ($(($field:ident, $flag:ident)),+ $(,)?) => { $(
+                if let MetricField::Token(schema, _) = metrics.$field
+                    && let Some(scope) = self.typography_token_scope(id, Flags::$flag, links) {
+                    let mask = self.metric_readers.entry(scope).or_default().entry(id).or_default();
+                    if *mask == [0; 4] {
+                        self.metric_scopes.entry(id).expect("live text").or_default().push(scope);
+                    }
+                    mask[usize::from(schema.0 / 64)] |= 1 << (schema.0 % 64);
+                }
+            )+ };
+        }
+        subscribe!(
+            (font_family, OVERRIDE_FONT_FAMILY),
+            (font_size, OVERRIDE_FONT_SIZE),
+            (font_weight, OVERRIDE_FONT_WEIGHT),
+            (line_height, OVERRIDE_LINE_HEIGHT),
+            (text_align, OVERRIDE_TEXT_ALIGN),
+            (font_style, OVERRIDE_FONT_STYLE),
+            (font_numeric, OVERRIDE_FONT_NUMERIC),
+            (letter_spacing, OVERRIDE_LETTER_SPACING),
+            (lang, OVERRIDE_LANG),
+            (overflow_wrap, OVERRIDE_OVERFLOW_WRAP)
+        );
+    }
+
     // A child shadows only the schemas selected by its own stack.
     fn resolve_contrast(&self, mut scope: ThemeScopeId) -> bool {
         if self.contrast_sources.is_empty() {
@@ -290,29 +342,26 @@ impl ThemeScopes {
         if self.lexical_parents.is_empty() {
             return self.scope(id, links);
         }
-        let mut crossed_projection = false;
+        // A field declared on this side of a slot uses the receiver's lexical
+        // scope. Crossing a slot changes the receiver to its rendered host.
+        let mut receiver = id;
         let mut cursor = Some(id);
-        let mut steps = 0;
-        let limit = links.len();
         while let Some(node) = cursor {
-            if steps >= limit {
+            if self.is_portal_root(node)
+                || self.typography.get(node).is_some_and(|entry| {
+                    entry.reset || self.metrics.present(entry.own.metrics_id).contains(flag)
+                })
+            {
                 break;
             }
-            steps += 1;
-            if let Some(entry) = self.typography.get(node)
-                && (self.metrics.present(entry.own.metrics_id).contains(flag) || entry.reset)
-            {
-                return self.scope(if crossed_projection { node } else { id }, links);
-            }
-            if self.is_portal_root(node) {
-                return self.scope(if crossed_projection { node } else { id }, links);
-            }
-            if self.lexical_parents.contains_key(node) {
-                crossed_projection = true;
-            }
             cursor = self.rendered_parent(node, links);
+            if self.lexical_parents.contains_key(node)
+                && let Some(host) = cursor
+            {
+                receiver = host;
+            }
         }
-        self.scope(id, links)
+        self.scope(receiver, links)
     }
 
     fn inherited(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> NodeTypographySlots {
@@ -656,7 +705,7 @@ impl UiTree {
         self.note_theme_scope_changed(scope);
         self.theme_scopes.remove_anchor(root);
         self.note_subtree_appearance_snap(root);
-        self.refresh_theme_subtree(root);
+        self.refresh_theme_subtree(root, true);
         true
     }
 
@@ -918,10 +967,15 @@ impl UiTree {
             return false;
         };
         let entry = entry.or_default();
+        let claimed = std::mem::take(&mut entry.style_color);
         if entry.own == next {
-            return false;
+            return claimed;
         }
         let previous = entry.own.color_ink;
+        let previous_metrics = entry.own.metrics_id;
+        let geometry = (pool.present(previous_metrics) - Flags::OVERRIDE_COLOR)
+            != (overrides - Flags::OVERRIDE_COLOR)
+            || pool.get(previous_metrics) != Some(&metrics);
         entry.own = next;
         if overrides.is_empty() && !entry.reset {
             self.theme_scopes.typography.remove(id);
@@ -929,7 +983,7 @@ impl UiTree {
         if previous != color_ink {
             self.release_projected_foreground(id, previous);
         }
-        self.refresh_typography_change(id);
+        self.refresh_typography_change(id, geometry);
         true
     }
 
@@ -974,27 +1028,18 @@ impl UiTree {
         if !self.links.contains_key(id) || self.is_exiting_snapshot(id) {
             return;
         }
-        let Some(ink) = self.node_typography_ink(id) else {
-            return;
-        };
-        if self.owns_projected_foreground(id, ink) {
+        if self
+            .node_typography_ink(id)
+            .is_some_and(|ink| self.owns_projected_foreground(id, ink))
+        {
             return;
         }
-        let (metrics, overrides) = self.theme_scopes.typography.get(id).map_or(
-            (TextMetrics::default(), Flags::empty()),
-            |entry| {
-                let id = entry.own.metrics_id;
-                (
-                    self.theme_scopes
-                        .metrics
-                        .get(id)
-                        .copied()
-                        .unwrap_or_default(),
-                    self.theme_scopes.metrics.present(id),
-                )
-            },
-        );
-        let _ = self.project_node_typography(id, metrics, overrides | Flags::OVERRIDE_COLOR);
+        let color = self.styles.visual[id].text_color;
+        if matches!(self.set_node_text_color_spec(id, color.into()), Ok(true))
+            && let Some(entry) = self.theme_scopes.typography.get_mut(id)
+        {
+            entry.style_color = true;
+        }
     }
 
     pub(crate) fn invalidate_projected_foreground(&mut self, id: NodeId) {
@@ -1027,7 +1072,7 @@ impl UiTree {
         if !reset && entry.own == NodeTypographySlots::default() {
             self.theme_scopes.typography.remove(id);
         }
-        self.refresh_typography_change(id);
+        self.refresh_typography_change(id, true);
         true
     }
 
@@ -1066,7 +1111,11 @@ impl UiTree {
         );
         match spec {
             TextColorSpec::Inherit => {
-                let mut changed = false;
+                let mut changed = self.styles.visual[id].text_color != Color::BLACK;
+                if changed {
+                    self.styles.visual[id].text_color = Color::BLACK;
+                    self.mark_dirty(id, DirtyFlags::PAINT);
+                }
                 if overrides.contains(Flags::OVERRIDE_COLOR) {
                     changed |= self.set_node_typography(
                         id,
@@ -1074,11 +1123,6 @@ impl UiTree {
                         InkSlotId::default(),
                         overrides - Flags::OVERRIDE_COLOR,
                     );
-                }
-                if self.styles.visual[id].text_color != Color::BLACK {
-                    self.styles.visual[id].text_color = Color::BLACK;
-                    self.mark_dirty(id, DirtyFlags::PAINT);
-                    changed = true;
                 }
                 Ok(changed)
             }
@@ -1117,7 +1161,7 @@ impl UiTree {
             return TextColorSpec::Inherit;
         }
         let color = self
-            .resolve_ink(id, entry.own.color_ink)
+            .resolve_foreground_ink(id, entry.own.color_ink)
             .unwrap_or(self.styles.visual[id].text_color);
         if color == Color::TRANSPARENT {
             TextColorSpec::Transparent
@@ -1159,7 +1203,7 @@ impl UiTree {
             return frozen.foreground.unwrap_or(fallback);
         }
         self.node_typography_ink(id)
-            .and_then(|ink| self.resolve_ink(id, ink))
+            .and_then(|ink| self.resolve_foreground_ink(id, ink))
             .unwrap_or(fallback)
     }
 
@@ -1396,26 +1440,37 @@ impl UiTree {
             self.layout.dirty_all_surfaces();
         }
         if diff.has_geometry() && !self.theme_scopes.geometry_spines.0.is_empty() {
-            // Frame entries can live in disjoint lexical branches. Each walk stops at the next
-            // explicit frame entry and lets that entry resolve its own exact schema precedence.
-            let mut anchors = std::mem::take(&mut self.theme_scopes.revisits);
-            anchors.extend(
-                self.theme_scopes
-                    .anchors
-                    .iter()
-                    .map(|(root, &scope)| (root, scope)),
-            );
-            for (root, bound) in anchors.drain(..) {
-                let mut applicable = diff;
-                let mut current = Some(bound);
-                while let Some(id) = current.filter(|&id| id != scope) {
-                    let Some(entry) = self.theme_scopes.scopes.get(id) else {
-                        break;
-                    };
-                    applicable.exclude_schemas(entry.schema_mask());
-                    current = entry.parent;
+            if diff.metrics != [0; 4] {
+                let readers = std::mem::take(&mut self.theme_scopes.metric_readers);
+                for (&bound, nodes) in &readers {
+                    let mask = self.applicable_theme_diff(scope, bound, diff).metrics;
+                    if mask == [0; 4] {
+                        continue;
+                    }
+                    self.track_observation(|stats| stats.typography_visits += nodes.len());
+                    for (&id, schemas) in nodes {
+                        if schemas.iter().zip(mask).any(|(a, b)| a & b != 0)
+                            && !self.is_exiting_snapshot(id)
+                        {
+                            self.invalidate_text_geometry(id);
+                        }
+                    }
                 }
-                if current == Some(scope) && applicable.has_geometry() {
+                self.theme_scopes.metric_readers = readers;
+            }
+            if diff.layout != [0; 4] && !self.theme_scopes.layout.is_empty() {
+                let mut anchors = std::mem::take(&mut self.theme_scopes.revisits);
+                anchors.extend(
+                    self.theme_scopes
+                        .anchors
+                        .iter()
+                        .map(|(root, &scope)| (root, scope)),
+                );
+                for (root, bound) in anchors.drain(..) {
+                    let applicable = self.applicable_theme_diff(scope, bound, diff);
+                    if applicable.layout == [0; 4] {
+                        continue;
+                    }
                     self.walk_theme_subtree(root, |tree, id| {
                         if id != root && tree.theme_scopes.anchors.contains_key(id)
                             || !tree.theme_scopes.geometry_spines.contains(id)
@@ -1426,42 +1481,40 @@ impl UiTree {
                         tree.refresh_theme_geometry(id, Some(applicable));
                         true
                     });
-                    if applicable.metrics != [0; 4]
-                        && !self.theme_scopes.lexical_parents.is_empty()
-                        && !self.theme_scopes.typography.is_empty()
-                    {
-                        self.walk_rendered_typography_subtree(root, |tree, id| {
-                            if id != root && tree.theme_scopes.anchors.contains_key(id)
-                                || tree.is_exiting_snapshot(id)
-                            {
-                                return false;
-                            }
-                            if tree.kinds.text_content(id).is_some() {
-                                let slots = tree.theme_scopes.inherited(id, &tree.links);
-                                let metrics = tree
-                                    .theme_scopes
-                                    .metrics
-                                    .get(slots.metrics_id)
-                                    .copied()
-                                    .unwrap_or_default();
-                                if metrics.depends_on(applicable.metrics) {
-                                    if let Some(edit) = tree.text_edits.get_mut(id) {
-                                        edit.invalidate_geometry();
-                                    }
-                                    tree.mark_dirty(
-                                        id,
-                                        DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
-                                    );
-                                }
-                            }
-                            true
-                        });
-                    }
                 }
+                self.theme_scopes.revisits = anchors;
             }
-            self.theme_scopes.revisits = anchors;
         }
         true
+    }
+
+    fn applicable_theme_diff(
+        &self,
+        scope: ThemeScopeId,
+        mut bound: ThemeScopeId,
+        mut diff: ThemeScopeDiff,
+    ) -> ThemeScopeDiff {
+        while bound != scope {
+            let Some(entry) = self.theme_scopes.scopes.get(bound) else {
+                return ThemeScopeDiff::default();
+            };
+            diff.exclude_schemas(entry.schema_mask());
+            let Some(parent) = entry.parent else {
+                return ThemeScopeDiff::default();
+            };
+            bound = parent;
+        }
+        diff
+    }
+
+    fn invalidate_text_geometry(&mut self, id: NodeId) {
+        if let Some(edit) = self.text_edits.get_mut(id) {
+            edit.invalidate_geometry();
+        }
+        self.mark_dirty(
+            id,
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+        );
     }
 
     fn refresh_theme_geometry(&mut self, id: NodeId, diff: Option<ThemeScopeDiff>) {
@@ -1474,23 +1527,8 @@ impl UiTree {
                 }
             }
         }
-        if self.kinds.text_content(id).is_some() {
-            let slots = self.theme_scopes.inherited(id, &self.links);
-            let metrics = self
-                .theme_scopes
-                .metrics
-                .get(slots.metrics_id)
-                .copied()
-                .unwrap_or_default();
-            if diff.is_none_or(|diff| metrics.depends_on(diff.metrics)) {
-                if let Some(edit) = self.text_edits.get_mut(id) {
-                    edit.invalidate_geometry();
-                }
-                self.mark_dirty(
-                    id,
-                    DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
-                );
-            }
+        if diff.is_none() && self.kinds.text_content(id).is_some() {
+            self.invalidate_text_geometry(id);
         }
     }
 
@@ -1559,29 +1597,31 @@ impl UiTree {
         if theme.anchors.is_empty() && theme.typography.is_empty() {
             return;
         }
-        self.refresh_typography_subtree(root);
+        self.refresh_typography_subtree(root, true);
     }
 
-    fn refresh_typography_change(&mut self, root: NodeId) {
+    fn refresh_typography_change(&mut self, root: NodeId, geometry: bool) {
         let is_theme_host = self
             .theme_scopes
             .anchors
             .get(root)
             .is_some_and(|scope| self.theme_scopes.hosts.get(scope) == Some(&root));
         if is_theme_host {
-            self.refresh_theme_subtree(root);
+            self.refresh_theme_subtree(root, geometry);
         } else {
-            self.refresh_typography_subtree(root);
+            self.refresh_typography_subtree(root, geometry);
         }
     }
 
-    fn refresh_typography_subtree(&mut self, root: NodeId) {
+    fn refresh_typography_subtree(&mut self, root: NodeId, geometry: bool) {
         self.walk_rendered_typography_subtree(root, |tree, id| {
             if tree.is_exiting_snapshot(id) {
                 return false;
             }
-            tree.refresh_typography_node(id);
-            tree.refresh_theme_geometry(id, None);
+            tree.refresh_typography_node(id, geometry);
+            if geometry {
+                tree.refresh_theme_geometry(id, None);
+            }
             true
         });
         self.dirty_visuals = true;
@@ -1606,10 +1646,10 @@ impl UiTree {
         {
             return;
         }
-        self.refresh_theme_subtree(root);
+        self.refresh_theme_subtree(root, true);
     }
 
-    fn refresh_theme_subtree(&mut self, root: NodeId) {
+    fn refresh_theme_subtree(&mut self, root: NodeId, geometry: bool) {
         if self.theme_scopes.geometry_spines.contains(root)
             && let Some(parent) = self.theme_scopes.lexical_parent(root, &self.links)
         {
@@ -1619,28 +1659,54 @@ impl UiTree {
             if tree.is_exiting_snapshot(id) {
                 return false;
             }
-            tree.refresh_typography_node(id);
-            tree.refresh_theme_geometry(id, None);
+            tree.refresh_typography_node(id, geometry);
+            if geometry {
+                tree.refresh_theme_geometry(id, None);
+            }
             true
         });
         if !self.theme_scopes.lexical_parents.is_empty()
             && (!self.theme_scopes.typography.is_empty() || !self.theme_scopes.hosts.is_empty())
         {
-            self.walk_rendered_typography_subtree(root, |tree, id| {
-                if tree.is_exiting_snapshot(id) {
-                    return false;
+            // Only the outermost physical projection edges under this root
+            // can lead to descendants missed by the lexical walk.
+            let mut roots = std::mem::take(&mut self.theme_scopes.projected_roots);
+            for (id, _) in &self.theme_scopes.lexical_parents {
+                let mut parent = self.parent(id);
+                while let Some(node) = parent {
+                    if node == root {
+                        roots.push(id);
+                        break;
+                    }
+                    if self.theme_scopes.lexical_parents.contains_key(node) {
+                        break;
+                    }
+                    parent = self.parent(node);
                 }
-                tree.refresh_typography_node(id);
-                tree.refresh_theme_geometry(id, None);
-                true
-            });
+            }
+            for projected in roots.drain(..) {
+                self.walk_rendered_typography_subtree(projected, |tree, id| {
+                    if tree.is_exiting_snapshot(id) {
+                        return false;
+                    }
+                    tree.refresh_typography_node(id, geometry);
+                    if geometry {
+                        tree.refresh_theme_geometry(id, None);
+                    }
+                    true
+                });
+            }
+            self.theme_scopes.projected_roots = roots;
         }
         self.dirty_visuals = true;
         self.layout.dirty_all_surfaces();
         self.invalidate_global_paint();
     }
 
-    pub(super) fn refresh_typography_node(&mut self, id: NodeId) {
+    pub(super) fn refresh_typography_node(&mut self, id: NodeId, geometry: bool) {
+        if geometry {
+            self.theme_scopes.forget_metric_reader(id);
+        }
         if self.theme_scopes.typography.is_empty()
             && self.theme_scopes.hosts.is_empty()
             && self.theme_scopes.contrast_readers.is_empty()
@@ -1716,11 +1782,13 @@ impl UiTree {
         if let Some(host) = host {
             theme.scopes.set_baseline(host, effective);
         }
-        if theme
-            .metrics
-            .get(effective.metrics_id)
-            .is_some_and(|metrics| metrics.depends_on([u64::MAX; 4]))
+        if geometry
+            && let Some(metrics) = theme.metrics.get(effective.metrics_id).copied()
+            && metrics.depends_on([u64::MAX; 4])
         {
+            if self.kinds.text_content(id).is_some() {
+                theme.index_metric_reader(id, metrics, &self.links);
+            }
             self.mark_theme_geometry_spine(id);
         }
         if contrast_geometry_changed {
@@ -1743,6 +1811,7 @@ impl UiTree {
         for &node in &projections {
             theme.lexical_parents.remove(node);
         }
+        theme.forget_metric_reader(id);
         theme.typography.remove(id);
         theme.layout.remove(id);
         theme.frozen.remove(id);

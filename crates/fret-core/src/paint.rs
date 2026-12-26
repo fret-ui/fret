@@ -73,6 +73,10 @@ impl ConcentricFrame {
     /// Computes `.concentric` child corner radii from the enclosing box's borders and padding:
     /// `max(0.0, parent_corner - min(border_h + pad_h, border_v + pad_v))` per corner.
     pub fn concentric(self, border: BorderWidths, padding: Edges<f32>) -> Corners {
+        self.deduct(Self::deductions(border, padding))
+    }
+
+    pub(crate) fn deductions(border: BorderWidths, padding: Edges<f32>) -> [f32; 4] {
         let [bl, br, bt, bb] = border.sanitized().0;
         let clean = |value: f32| {
             if value.is_finite() {
@@ -87,13 +91,19 @@ impl ConcentricFrame {
             clean(padding.top),
             clean(padding.bottom),
         ];
-        let [tl, tr, br_r, bl_r] = self.corners;
-        Corners {
-            top_left: (tl - (bl + pl).min(bt + pt)).max(0.0),
-            top_right: (tr - (br + pr).min(bt + pt)).max(0.0),
-            bottom_right: (br_r - (br + pr).min(bb + pb)).max(0.0),
-            bottom_left: (bl_r - (bl + pl).min(bb + pb)).max(0.0),
+        [
+            (bl + pl).min(bt + pt),
+            (br + pr).min(bt + pt),
+            (br + pr).min(bb + pb),
+            (bl + pl).min(bb + pb),
+        ]
+    }
+
+    pub(crate) fn deduct(mut self, deductions: [f32; 4]) -> Corners {
+        for (corner, deduction) in self.corners.iter_mut().zip(deductions) {
+            *corner = (*corner - deduction).max(0.0);
         }
+        self.to_corners()
     }
 }
 
@@ -102,22 +112,23 @@ fn resolve_concentric_corners(
     id: NodeId,
     parent_frame: Option<ConcentricFrame>,
 ) -> Corners {
-    let direction = tree.layout.direction(id);
-    match tree.corner_radius_mode(id) {
-        CornerRadiusMode::Explicit => tree.styles.resolved_corners(id, direction),
-        CornerRadiusMode::ParentRadius => parent_frame
-            .map(ConcentricFrame::to_corners)
-            .unwrap_or_default(),
-        CornerRadiusMode::Concentric => match (parent_frame, tree.layout_box_parent(id)) {
-            (Some(frame), Some(parent)) => {
-                let border = tree
-                    .styles
-                    .painted_border(parent, tree.layout.direction(parent));
-                let padding = tree.resolved_padding_insets(parent);
-                frame.concentric(border, padding)
-            }
-            _ => Corners::default(),
-        },
+    if let Some(&corners) = tree.frozen_corners.get(id) {
+        return corners;
+    }
+    let mode = tree.corner_radius_mode(id);
+    if mode == CornerRadiusMode::Explicit {
+        return tree.styles.resolved_corners(id, tree.layout.direction(id));
+    }
+    let Some(parent) = tree.concentric_parent(id) else {
+        return Corners::default();
+    };
+    let Some(frame) = parent_frame else {
+        return tree.resolved_corners(id);
+    };
+    if mode == CornerRadiusMode::Concentric {
+        frame.deduct(tree.corner_deductions(parent))
+    } else {
+        frame.to_corners()
     }
 }
 

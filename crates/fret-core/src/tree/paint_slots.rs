@@ -238,7 +238,21 @@ impl UiTree {
             .to_array()
     }
 
-    pub(super) fn resolve_ink(&self, id: NodeId, ink: InkSlotId) -> Option<Color> {
+    pub(super) fn resolve_foreground_ink(&self, id: NodeId, ink: InkSlotId) -> Option<Color> {
+        self.resolve_ink(ink, || {
+            self.typography_token_scope(id, crate::runtime::LayoutNodeFlags::OVERRIDE_COLOR)
+        })
+    }
+
+    pub(super) fn resolve_leaf_ink(&self, id: NodeId, ink: InkSlotId) -> Option<Color> {
+        self.resolve_ink(ink, || self.node_theme_scope(id))
+    }
+
+    fn resolve_ink(
+        &self,
+        ink: InkSlotId,
+        scope: impl FnOnce() -> Option<crate::runtime::ThemeScopeId>,
+    ) -> Option<Color> {
         if ink.is_gradient() {
             return None;
         }
@@ -246,8 +260,7 @@ impl UiTree {
             return self.styles.visual.get(owner).map(|style| style.text_color);
         }
         let theme = ink.as_token().and_then(|(schema, _)| {
-            let scope =
-                self.typography_token_scope(id, crate::runtime::LayoutNodeFlags::OVERRIDE_COLOR)?;
+            let scope = scope()?;
             if schema.0 <= 1 {
                 return None;
             }

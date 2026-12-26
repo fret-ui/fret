@@ -325,7 +325,7 @@ impl UiTree {
             return TextEffects::default();
         };
         let raw = &leaf.payload;
-        let resolve = |ink| self.resolve_ink(id, ink).unwrap_or(Color::TRANSPARENT);
+        let resolve = |ink| self.resolve_leaf_ink(id, ink).unwrap_or(Color::TRANSPARENT);
         TextEffects {
             stroke: leaf.effects.stroke.or_else(|| {
                 raw.text_outline.map(|outline| TextStroke {

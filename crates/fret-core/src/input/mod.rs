@@ -2182,10 +2182,16 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn invalidate_auto_hit(&mut self, id: NodeId) {
+        if self.hit_mode(id) == crate::HitMode::Auto {
+            self.invalidate_pointer_geometry();
+        }
+    }
+
     /// Reports whether `id` has any live pointer-routed handler, action, capture, or drag/drop binding.
     pub fn has_pointer_event_handler(&self, id: NodeId) -> bool {
-        if self.input.drag_sources.contains_key(&id)
-            || self.input.drop_targets.contains_key(&id)
+        if self.drag_source(id).is_some()
+            || self.has_drop_target(id)
             || self.text_clear_target(id).is_some()
         {
             return true;
@@ -2193,7 +2199,10 @@ impl UiTree {
         if let Some(node) = self.input.nodes.get(id)
             && (node.control_hit_target
                 || node.owns_activation
-                || !node.capture.is_empty()
+                || node.capture.iter().any(|rule| {
+                    rule.events
+                        .intersects(CaptureIntercept::POINTER | CaptureIntercept::WHEEL)
+                })
                 || node.actions.iter().any(|(kind, _)| kind.is_pointer_event()))
         {
             return true;
@@ -2550,7 +2559,10 @@ impl UiTree {
         pub fn input_activity(&self) -> u64 = self.input.activity;
         /// Gives a control first claim on activation and pointer gestures over its ancestors.
         pub fn set_control_activation(&mut self, id: NodeId, enabled: bool) -> () = {
-            if let Some(node) = self.input_node(id, enabled) { node.owns_activation = enabled; }
+            if let Some(node) = self.input_node(id, enabled) && node.owns_activation != enabled {
+                node.owns_activation = enabled;
+                self.invalidate_auto_hit(id);
+            }
             if !enabled { self.prune_input_node(id); }
         };
         /// Includes a controller part in pointer picking when its style ignores only itself.

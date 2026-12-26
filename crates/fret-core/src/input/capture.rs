@@ -113,7 +113,11 @@ impl UiTree {
 
     /// Replaces the node's capture rules in evaluation order. Pass an empty slice to clear them.
     pub fn set_capture_rules(&mut self, id: NodeId, rules: &[CaptureRule]) {
+        let before = self.resolve_effective_hit_mode(id);
         self.set_node_list(id, rules, |node| &mut node.capture);
+        if before != self.resolve_effective_hit_mode(id) {
+            self.invalidate_pointer_geometry();
+        }
     }
 
     pub(super) fn capture_route(

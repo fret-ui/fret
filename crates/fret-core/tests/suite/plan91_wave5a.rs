@@ -1128,3 +1128,739 @@ fn hit_mode_auto_skips_decorative_icons_and_sprites_but_hits_interactive_and_exp
     assert_eq!(tree.resolve_effective_hit_mode(auto_box), HitMode::None);
     assert_eq!(tree.hit_test(root, [84.0, 12.0]), Some(button));
 }
+
+use fret_core::PointerId;
+use fret_core::input::{
+    CaptureIntercept, CaptureRule, CursorIcon, DragKindId, DragPayload, DropTarget, DropZones,
+    PointerPhase,
+};
+use fret_core::observe::{CoreFrameStats, UiObserver};
+use fret_core::runtime::{LexicalScopeFrame, TextLeafPayload, TextOutline, TextShadow};
+
+#[derive(Default)]
+struct Visits(std::sync::Mutex<CoreFrameStats>);
+impl UiObserver for Visits {
+    fn on_frame(&self, stats: CoreFrameStats) {
+        *self.0.lock().unwrap() = stats;
+    }
+}
+
+fn child(tree: &mut UiTree, parent: NodeId) -> NodeId {
+    tree.spawn_child(parent, NodeKind::Box, NodeStyle::default())
+        .unwrap()
+}
+fn contents(tree: &mut UiTree, parent: NodeId) -> NodeId {
+    tree.spawn_child(
+        parent,
+        NodeKind::Box,
+        NodeStyle::default().with(|s| s.display = Display::Contents),
+    )
+    .unwrap()
+}
+
+#[test]
+fn nested_contents_group_transfers_exclusive_ownership() {
+    let mut tree = UiTree::new();
+    let outer = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.set_item_group(outer, true);
+    let inner = contents(&mut tree, outer);
+    let a = child(&mut tree, inner);
+    let b = child(&mut tree, inner);
+    let end = child(&mut tree, outer);
+    assert_eq!(tree.item_group_bounds(outer), Some((a, end)));
+    tree.set_item_group(inner, true);
+    assert_eq!(tree.item_group_bounds(outer), Some((end, end)));
+    assert!(tree.pseudo_state(a).contains(PseudoState::FIRST_ITEM));
+    let c = child(&mut tree, inner);
+    tree.reorder_children(inner, &[b, c, a]).unwrap();
+    assert_eq!(tree.item_group_bounds(inner), Some((b, a)));
+    assert!(tree.remove_subtree(a));
+    tree.reorder_children(outer, &[end, inner]).unwrap();
+    assert_eq!(tree.item_group_bounds(outer), Some((end, end)));
+    assert_eq!(tree.item_group_bounds(inner), Some((b, c)));
+    assert!(tree.pseudo_state(c).contains(PseudoState::LAST_ITEM));
+    tree.set_item_group(outer, false);
+    assert!(tree.pseudo_state(b).contains(PseudoState::FIRST_ITEM));
+    tree.set_item_group(outer, true);
+    tree.set_item_group(inner, false);
+    assert_eq!(tree.item_group_bounds(outer), Some((end, c)));
+    assert!(!tree.pseudo_state(b).contains(PseudoState::FIRST_ITEM));
+    assert!(tree.remove_subtree(c));
+    assert_eq!(tree.item_group_bounds(outer), Some((end, b)));
+}
+
+#[test]
+fn deep_contents_boundaries_ignore_long_ineligible_runs_without_allocating() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.set_item_group(root, true);
+    let gap = |tree: &mut UiTree| {
+        for i in 0..1024 {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| match i % 3 {
+                    0 => s.display = Display::None,
+                    1 => s.position = Position::Absolute,
+                    _ => s.display = Display::Contents,
+                }),
+            )
+            .unwrap();
+        }
+    };
+    gap(&mut tree);
+    let mut wrapper = root;
+    for _ in 0..12 {
+        wrapper = contents(&mut tree, wrapper);
+    }
+    let first = child(&mut tree, wrapper);
+    gap(&mut tree);
+    let mid = child(&mut tree, root);
+    gap(&mut tree);
+    let last = child(&mut tree, root);
+    gap(&mut tree);
+    let none = UiValue::from("none");
+    let flex = UiValue::from("flex");
+    let cycle = |tree: &mut UiTree| {
+        for (display, bounds) in [(&none, (mid, mid)), (&flex, (first, last))] {
+            for id in [first, last] {
+                assert!(
+                    tree.node_mut(id)
+                        .unwrap()
+                        .apply_property("display", display)
+                );
+            }
+            assert_eq!(tree.item_group_bounds(root), Some(bounds));
+            tree.clear_dirty();
+            let _ = tree.drain_pseudo_dirty(|_| true).count();
+        }
+    };
+    cycle(&mut tree);
+    let allocs = measure(|| {
+        for _ in 0..12 {
+            cycle(&mut tree);
+        }
+    });
+    assert_eq!(allocs.bytes_total, 0, "{allocs:?}");
+    let visits = Arc::new(Visits::default());
+    tree.set_observer(Some(visits.clone()));
+    cycle(&mut tree);
+    assert!(tree.remove_subtree(last));
+    assert!(tree.remove_subtree(first));
+    assert_eq!(tree.item_group_bounds(root), Some((mid, mid)));
+    tree.observe_frame(&DrawList::new());
+    assert!((1..=42).contains(&visits.0.lock().unwrap().item_group_visits));
+}
+
+#[test]
+fn retired_parked_item_reenters_flow_without_reveal() {
+    let mut tree = UiTree::new();
+    let group = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let a = child(&mut tree, group);
+    let b = child(&mut tree, group);
+    tree.set_item_group(group, true);
+    let owner = tree.occupant_id(a).unwrap();
+    let _ = tree.set_panel_presence(
+        owner,
+        PanelPresence::Park {
+            reserve_layout: true,
+        },
+    );
+    assert_eq!(tree.item_group_bounds(group), Some((b, b)));
+    tree.retire_occupant(a).unwrap();
+    assert_eq!(tree.item_group_bounds(group), Some((a, b)));
+    assert!(tree.pseudo_state(a).contains(PseudoState::FIRST_ITEM));
+}
+
+#[test]
+fn cancelling_ancestor_exit_restores_reordered_inner_group() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed_box(90., 90.));
+    let group = child(&mut tree, root);
+    let wrapper = contents(&mut tree, group);
+    let a = child(&mut tree, wrapper);
+    let b = child(&mut tree, wrapper);
+    tree.set_item_group(group, true);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([90.; 2])));
+    assert!(tree.reserve_exit_snapshots(1));
+    let ticket = tree.begin_exit_snapshot(root, 1).unwrap();
+    tree.reorder_children(wrapper, &[b, a]).unwrap();
+    assert_eq!(tree.item_group_bounds(group), None);
+    assert!(tree.cancel_exit_snapshot(ticket));
+    assert_eq!(tree.item_group_bounds(group), Some((b, a)));
+    assert!(tree.pseudo_state(b).contains(PseudoState::FIRST_ITEM));
+    assert!(tree.pseudo_state(a).contains(PseudoState::LAST_ITEM));
+}
+
+#[test]
+fn exit_watchers_receive_one_final_boundary_state_per_transition() {
+    let mut tree = UiTree::new();
+    let group = tree.spawn(NodeKind::Box, fixed_box(90., 90.));
+    let a = child(&mut tree, group);
+    tree.set_item_group(group, true);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([90.; 2])));
+    tree.watch_pseudo(
+        a,
+        PseudoState::EXITING | PseudoState::FIRST_ITEM | PseudoState::LAST_ITEM,
+    );
+    assert!(tree.reserve_exit_snapshots(1));
+    let ticket = tree.begin_exit_snapshot(a, 1).unwrap();
+    let exiting = tree.pseudo_state(a);
+    assert!(exiting.contains(PseudoState::EXITING));
+    assert!(!exiting.intersects(PseudoState::FIRST_ITEM | PseudoState::LAST_ITEM));
+    assert!(tree.cancel_exit_snapshot(ticket));
+    let final_state = tree.pseudo_state(a);
+    let (_, pending) = tree.drain_pseudo_changes(|&id| id == a).next().unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|change| change.state)
+            .collect::<Vec<_>>(),
+        [exiting, final_state]
+    );
+}
+
+fn draw(tree: &UiTree, root: NodeId) -> DrawList {
+    let mut list = DrawList::new();
+    extract_draw_list(
+        tree,
+        root,
+        &mut TextLayoutCache::new(),
+        &mut PaintCache::new(),
+        1.,
+        &mut list,
+    );
+    list
+}
+
+#[test]
+fn surface_layer_starts_its_own_corner_chain_until_closed() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fixed_box(160., 100.).with(|s| s.corners = Corners::all(24.)),
+    );
+    let panel = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            fixed_box(60., 60.).with(|s| {
+                s.corner_radius_mode = CornerRadiusMode::ParentRadius;
+                s.overflow_x = Overflow::Clip;
+                s.overflow_y = Overflow::Clip;
+                s.decoration = Some(QuadDecoration::default().with(|d| {
+                    d.ring_color = ACCENT_INK;
+                    d.ring_width = 2.;
+                }));
+            }),
+        )
+        .unwrap();
+    let content = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            fixed_box(30., 30.).with(|s| s.hit_mode = HitMode::None),
+        )
+        .unwrap();
+    let other = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            fixed_box(80., 80.).with(|s| s.corners = Corners::all(9.)),
+        )
+        .unwrap();
+    let view = ViewportMetrics::new([160., 100.]);
+    tree.layout(LayoutPass::new(view));
+    assert_eq!(tree.resolved_corners(panel), Corners::all(24.));
+    tree.open_presentation(OpenPresentation::surface(
+        root,
+        Layer::new(panel, LayerKind::Persistent),
+    ))
+    .unwrap();
+    tree.layout(LayoutPass::new(view));
+    assert_eq!(tree.resolved_corners(panel), Corners::default());
+    let bounds = tree.bounds(panel).unwrap();
+    assert_eq!(
+        tree.hit_test(root, [bounds.x + 0.5, bounds.y + 0.5]),
+        Some(panel)
+    );
+    assert!(tree.point_passes_clips(content, [bounds.x + 0.5, bounds.y + 0.5]));
+    let list = draw(&tree, root);
+    let ring = list
+        .commands()
+        .iter()
+        .find_map(|cmd| match cmd {
+            DrawCmd::SdfQuad {
+                paint: Some(id), ..
+            } => list.quad_paint(*id).filter(|p| p.decoration.is_some()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(ring.corners, Corners::default());
+    assert!(list.commands().iter().any(
+        |cmd| matches!(cmd,DrawCmd::PushClip(ClipShape::Box(c)) if c.corners==Corners::default())
+    ));
+    assert!(tree.close_layer(panel));
+    tree.unregister_layer(panel);
+    assert_eq!(tree.resolved_corners(panel), Corners::all(24.));
+    tree.append_child(other, panel).unwrap();
+    tree.layout(LayoutPass::new(view));
+    assert_eq!(tree.resolved_corners(panel), Corners::all(9.));
+    assert_eq!(quad_corners(&draw(&tree, root))[2], Corners::all(9.));
+}
+
+#[test]
+fn deep_concentric_hit_clip_and_isolated_paint_are_heap_free() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fixed_box(160., 160.).with(|s| s.corners = Corners::all(36.)),
+    );
+    let mut leaf = root;
+    for i in 0..12 {
+        let side = 150. - i as f32 * 4.;
+        leaf = tree
+            .spawn_child(
+                leaf,
+                NodeKind::Box,
+                fixed_box(side, side).with(|s| {
+                    s.corner_radius_mode = CornerRadiusMode::Concentric;
+                    s.padding = EdgeInsets::all(Length::Px(1.));
+                    if i == 10 {
+                        s.overflow_x = Overflow::Clip;
+                        s.overflow_y = Overflow::Clip;
+                        s.opacity = 0.6;
+                    }
+                }),
+            )
+            .unwrap();
+    }
+    tree.layout(LayoutPass::new(ViewportMetrics::new([160.; 2])));
+    assert_eq!(tree.resolved_corners(leaf), Corners::all(25.));
+    let mut list = DrawList::new();
+    let mut cache = PaintCache::new();
+    let mut text = TextLayoutCache::new();
+    let mut frame = || {
+        assert!(tree.point_passes_clips(leaf, [50.; 2]));
+        assert_eq!(tree.hit_test(root, [50.; 2]), Some(leaf));
+        extract_draw_list(&tree, root, &mut text, &mut cache, 1., &mut list);
+    };
+    frame();
+    frame();
+    let allocs = measure(|| {
+        for _ in 0..12 {
+            frame();
+        }
+    });
+    assert_eq!(allocs.bytes_total, 0, "{allocs:?}");
+    assert_eq!(quad_corners(&list).last(), Some(&Corners::all(25.)));
+}
+
+#[test]
+fn exit_corners_freeze_against_live_parent_and_thaw_on_cancel() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fixed_box(120., 120.).with(|s| s.corners = Corners::all(24.)),
+    );
+    let panel = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            fixed_box(80., 80.).with(|s| s.corner_radius_mode = CornerRadiusMode::Concentric),
+        )
+        .unwrap();
+    let view = ViewportMetrics::new([120.; 2]);
+    tree.layout(LayoutPass::new(view));
+    assert!(tree.reserve_exit_snapshots(1));
+    let ticket = tree.begin_exit_snapshot(panel, 1).unwrap();
+    tree.node_mut(root)
+        .unwrap()
+        .edit_style(|s| {
+            s.corners = Corners::all(16.);
+            s.padding = EdgeInsets::all(Length::Px(3.));
+            s.border_width = 1.;
+            s.border_color = DARK_INK;
+        })
+        .unwrap();
+    tree.layout(LayoutPass::new(view));
+    assert_eq!(tree.resolved_corners(panel), Corners::all(24.));
+    assert_eq!(
+        quad_corners(&draw(&tree, root)).last(),
+        Some(&Corners::all(24.))
+    );
+    assert!(tree.cancel_exit_snapshot(ticket));
+    tree.layout(LayoutPass::new(view));
+    assert_eq!(tree.resolved_corners(panel), Corners::all(12.));
+    let ticket = tree.begin_exit_snapshot(panel, 1).unwrap();
+    assert!(tree.set_exit_snapshot_remaining_tracks(ticket, 0));
+    tree.begin_frame();
+    assert!(tree.kind(panel).is_none());
+}
+
+#[test]
+fn invalid_radius_edits_preserve_mode_and_dirty_flags() {
+    let mut tree = UiTree::new();
+    for name in [
+        "radius",
+        "radius-top-left",
+        "radius-start",
+        "radius-bottom-right",
+    ] {
+        let mut style =
+            fixed_box(30., 30.).with(|s| s.corner_radius_mode = CornerRadiusMode::Concentric);
+        let bad = UiValue::from("invalid");
+        assert!(!style.apply_property(name, &bad));
+        assert_eq!(style.corner_radius_mode, CornerRadiusMode::Concentric);
+        let id = tree.spawn(NodeKind::Box, style);
+        tree.clear_dirty();
+        assert!(!tree.node_mut(id).unwrap().apply_property(name, &bad));
+        assert_eq!(tree.corner_radius_mode(id), CornerRadiusMode::Concentric);
+        assert!(tree.dirty_flags(id).is_empty());
+    }
+}
+
+const SCHEMA: TokenSchemaId = TokenSchemaId(2);
+const MASK: [u64; 4] = [4, 0, 0, 0];
+fn token_ink() -> InkSlotId {
+    InkSlotId::from_token(SCHEMA, TokenSlotId(0))
+}
+fn token_metrics() -> TextMetrics {
+    TextMetrics {
+        font_size: MetricField::Token(SCHEMA, TokenSlotId(1)),
+        ..Default::default()
+    }
+}
+fn projection() -> (UiTree, NodeId, NodeId, NodeId) {
+    let mut tree = UiTree::new();
+    for (ctx, size, color) in [(1, 12., DARK_INK), (2, 18., WHITE), (3, 26., ACCENT_INK)] {
+        tree.set_themed_paint_ink(Some(ThemeContextId(ctx)), PaintInkRef(token_ink().0), color);
+        assert!(tree.set_theme_metric_token(
+            ThemeContextId(ctx),
+            SCHEMA,
+            TokenSlotId(1),
+            ThemeMetricValue::Length(Length::Px(size))
+        ));
+    }
+    let root = tree.spawn(NodeKind::Box, fixed_box(300., 100.));
+    let outer = tree
+        .mount_theme_scope(root, ThemeContextId(1), MASK)
+        .unwrap();
+    let caller = child(&mut tree, root);
+    let host = child(&mut tree, root);
+    tree.mount_theme_scope(host, ThemeContextId(2), MASK)
+        .unwrap();
+    assert!(tree.set_node_typography(
+        root,
+        token_metrics(),
+        token_ink(),
+        Flags::OVERRIDE_FONT_SIZE | Flags::OVERRIDE_COLOR
+    ));
+    let fill = tree
+        .spawn_child(host, NodeKind::Text("W".into()), NodeStyle::default())
+        .unwrap();
+    assert!(tree.set_node_theme_parent(fill, Some(caller)));
+    assert!(tree.bind_node_theme_frame(fill, &LexicalScopeFrame::new(outer), 0));
+    (tree, root, host, fill)
+}
+fn measured_sizes(tree: &mut UiTree, target: NodeId) -> Vec<f32> {
+    let mut sizes = Vec::new();
+    let mut callback = |id, _: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+        if id == target {
+            sizes.push(style.font_size);
+        }
+        Size::new(style.font_size, style.font_size)
+    };
+    tree.layout(LayoutPass::new(ViewportMetrics::new([300., 100.])).with_measure(&mut callback));
+    sizes
+}
+
+#[test]
+fn projected_fields_use_the_nested_receiver_scope_until_locally_overridden() {
+    let (mut tree, _, host, fill) = projection();
+    assert_eq!(tree.node_foreground(host), WHITE);
+    assert_eq!(tree.node_foreground(fill), tree.node_foreground(host));
+    assert_eq!(tree.effective_font_size(host), Some(Length::Px(18.)));
+    assert_eq!(
+        tree.effective_font_size(fill),
+        tree.effective_font_size(host)
+    );
+    assert_eq!(measured_sizes(&mut tree, fill).last(), Some(&18.));
+    assert!(tree.set_node_typography(
+        fill,
+        token_metrics(),
+        token_ink(),
+        Flags::OVERRIDE_FONT_SIZE | Flags::OVERRIDE_COLOR
+    ));
+    assert_eq!(tree.node_foreground(fill), DARK_INK);
+    assert_eq!(measured_sizes(&mut tree, fill).last(), Some(&12.));
+    tree.clear_dirty();
+    assert!(tree.switch_theme_scope(
+        tree.node_theme_scope(host).unwrap(),
+        ThemeContextId(3),
+        ThemeScopeDiff {
+            metrics: MASK,
+            ..Default::default()
+        }
+    ));
+    assert!(!tree.dirty_flags(fill).contains(DirtyFlags::LAYOUT));
+}
+
+#[test]
+fn anchored_fill_remeasures_only_for_its_rendered_metric_dependency() {
+    let (mut tree, root, host, fill) = projection();
+    assert_eq!(measured_sizes(&mut tree, fill).last(), Some(&18.));
+    let before = tree.bounds(fill).unwrap().width;
+    tree.clear_dirty();
+    let diff = ThemeScopeDiff {
+        metrics: MASK,
+        ..Default::default()
+    };
+    assert!(tree.switch_theme_scope(
+        tree.node_theme_scope(root).unwrap(),
+        ThemeContextId(3),
+        diff
+    ));
+    assert!(!tree.dirty_flags(fill).contains(DirtyFlags::LAYOUT));
+    assert!(tree.switch_theme_scope(
+        tree.node_theme_scope(host).unwrap(),
+        ThemeContextId(3),
+        diff
+    ));
+    assert!(tree.dirty_flags(fill).contains(DirtyFlags::LAYOUT));
+    assert_eq!(measured_sizes(&mut tree, fill).last(), Some(&26.));
+    assert!(tree.bounds(fill).unwrap().width > before);
+}
+
+#[test]
+fn theme_switch_visits_only_indexed_metric_readers() {
+    let (mut tree, _, host, fill) = projection();
+    let unrelated = child(&mut tree, host);
+    for _ in 0..2000 {
+        child(&mut tree, unrelated);
+    }
+    let visits = Arc::new(Visits::default());
+    tree.set_observer(Some(visits.clone()));
+    let scope = tree.node_theme_scope(host).unwrap();
+    let diff = ThemeScopeDiff {
+        metrics: MASK,
+        ..Default::default()
+    };
+    assert!(tree.switch_theme_scope(scope, ThemeContextId(3), diff));
+    tree.observe_frame(&DrawList::new());
+    assert_eq!(visits.0.lock().unwrap().typography_visits, 1);
+    assert!(tree.remove_subtree(fill));
+    assert!(tree.switch_theme_scope(scope, ThemeContextId(2), diff));
+    tree.observe_frame(&DrawList::new());
+    assert_eq!(visits.0.lock().unwrap().typography_visits, 0);
+}
+
+#[test]
+fn projected_outline_and_shadow_keep_the_leaf_theme() {
+    let (mut tree, root, _, fill) = projection();
+    assert!(tree.set_node_text_leaf_options(
+        fill,
+        TextLeafPayload {
+            text_outline: Some(TextOutline {
+                width: 2.,
+                color: token_ink()
+            }),
+            text_shadow: Some(TextShadow {
+                offset: [1., 1.],
+                blur: 0.,
+                color: token_ink()
+            }),
+            ..Default::default()
+        }
+    ));
+    let mut text = TextLayoutCache::new();
+    assert_eq!(text.register_font_bytes(font_test_data::AHEM), 1);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([300., 100.])).with_text(&mut text, 1.));
+    let mut list = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut text,
+        &mut PaintCache::new(),
+        1.,
+        &mut list,
+    );
+    let colors: Vec<_> = list
+        .commands()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::GlyphRun { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(colors, [DARK_INK, DARK_INK, WHITE]);
+}
+
+#[test]
+fn legacy_foregrounds_round_trip_across_late_parent_installation() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let a = child(&mut tree, root);
+    tree.node_mut(a)
+        .unwrap()
+        .set_text_color(ACCENT_INK)
+        .unwrap();
+    let b = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("W".into()),
+            NodeStyle::default().with(|s| s.text_color = ACCENT_INK),
+        )
+        .unwrap();
+    let grandchild = child(&mut tree, a);
+    assert_eq!(tree.node_foreground(grandchild), ACCENT_INK);
+    for id in [a, b] {
+        assert_eq!(
+            tree.node_text_color_spec(id),
+            TextColorSpec::Explicit(ACCENT_INK)
+        );
+    }
+    tree.set_node_text_color_spec(root, TextColorSpec::Explicit(WHITE))
+        .unwrap();
+    for id in [a, b] {
+        assert_eq!(tree.node_foreground(id), ACCENT_INK);
+        assert!(
+            tree.set_node_text_color_spec(id, TextColorSpec::Inherit)
+                .unwrap()
+        );
+        assert_eq!(tree.node_foreground(id), WHITE);
+        tree.node_mut(id)
+            .unwrap()
+            .set_text_color(Color::BLACK)
+            .unwrap();
+        assert_eq!(
+            tree.node_text_color_spec(id),
+            TextColorSpec::Explicit(Color::BLACK)
+        );
+        assert_eq!(tree.node_foreground(id), Color::BLACK);
+    }
+}
+
+#[test]
+fn ink_changes_preserve_measurements_and_layout() {
+    let (mut tree, _, host, fill) = projection();
+    assert!(!measured_sizes(&mut tree, fill).is_empty());
+    let bounds = tree.bounds(fill);
+    for node in [fill, host] {
+        for spec in [TextColorSpec::Transparent, TextColorSpec::Inherit] {
+            tree.clear_dirty();
+            assert!(tree.set_node_text_color_spec(node, spec).unwrap());
+            assert!(!tree.dirty_flags(fill).contains(DirtyFlags::LAYOUT));
+            assert!(!tree.dirty_flags(node).contains(DirtyFlags::LAYOUT));
+            assert!(measured_sizes(&mut tree, fill).is_empty());
+            assert_eq!(tree.bounds(fill), bounds);
+        }
+    }
+}
+
+fn capture(events: CaptureIntercept) -> CaptureRule {
+    CaptureRule {
+        events,
+        action: None,
+        stop: true,
+    }
+}
+fn drop_target() -> DropTarget {
+    DropTarget {
+        accepts: [DragKindId(7)].into_iter().collect(),
+        zones: DropZones::Vertical,
+        allow_ui_descendant: false,
+    }
+}
+fn auto_icon(tree: &mut UiTree, root: NodeId) -> NodeId {
+    tree.spawn_child(
+        root,
+        sample_icon(),
+        fixed_box(24., 24.).with(|s| s.hit_mode = HitMode::Auto),
+    )
+    .unwrap()
+}
+
+#[test]
+fn auto_ignores_key_capture_and_expired_drag_owners() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed_box(90., 90.));
+    let icon = auto_icon(&mut tree, root);
+    tree.set_capture_rules(icon, &[capture(CaptureIntercept::KEY)]);
+    assert!(!tree.has_pointer_event_handler(icon));
+    for source in [true, false] {
+        let owner = Arc::new(());
+        if source {
+            tree.set_owned_drag_source(
+                icon,
+                Some(DragPayload::new(DragKindId(7), 1)),
+                Arc::downgrade(&owner),
+            );
+        } else {
+            tree.set_owned_drop_target(icon, Some(drop_target()), Arc::downgrade(&owner));
+        }
+        assert_eq!(tree.resolve_effective_hit_mode(icon), HitMode::Solid);
+        drop(owner);
+        assert_eq!(tree.resolve_effective_hit_mode(icon), HitMode::None);
+    }
+}
+
+#[test]
+fn stationary_pointer_tracks_auto_registrations_in_both_directions() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed_box(90., 90.));
+    let icon = auto_icon(&mut tree, root);
+    tree.node_mut(icon)
+        .unwrap()
+        .set_cursor(Some(CursorIcon::Pointer))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([90.; 2])));
+    let mouse = PointerId::Mouse;
+    let _ = tree.dispatch(
+        root,
+        PointerPhase::Move([0.; 2]).at(mouse, [10.; 2]),
+        Default::default(),
+    );
+    tree.reconcile_active_pointer_hover();
+    assert_eq!(tree.cursor_icon(mouse), CursorIcon::Default);
+    for route in 0..7 {
+        for enabled in [true, false] {
+            match route {
+                0 => tree.set_control_focus_mode(icon, enabled.then_some(FocusMode::All)),
+                1 => tree.set_control_activation(icon, enabled),
+                2 | 3 => tree.set_capture_rules(
+                    icon,
+                    &[capture(if !enabled {
+                        CaptureIntercept::KEY
+                    } else if route == 2 {
+                        CaptureIntercept::POINTER
+                    } else {
+                        CaptureIntercept::WHEEL
+                    })],
+                ),
+                4 => {
+                    tree.set_drag_source(icon, enabled.then(|| DragPayload::new(DragKindId(7), 1)))
+                }
+                5 => tree.set_drop_target(icon, enabled.then(drop_target)),
+                _ => tree.set_text_clear_target(icon, enabled.then_some(root)),
+            }
+            assert!(
+                tree.has_pending_pointer_hover(),
+                "route {route}, enabled {enabled}"
+            );
+            tree.reconcile_active_pointer_hover();
+            assert_eq!(
+                tree.pseudo_state(icon).contains(PseudoState::HOVERED),
+                enabled
+            );
+            assert_eq!(
+                tree.cursor_icon(mouse),
+                if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                }
+            );
+        }
+    }
+}

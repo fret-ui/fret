@@ -300,8 +300,9 @@ macro_rules! style_columns {
                         if let Some(mode) = read_radius_mode_keyword($value) {
                             self.corner_radius_mode = mode;
                         } else {
+                            let radius = optional_pixels($value)?.unwrap_or_default();
                             self.corner_radius_mode = CornerRadiusMode::Explicit;
-                            self.corners = Corners::all(optional_pixels($value)?.unwrap_or_default());
+                            self.corners = Corners::all(radius);
                             self.logical_corners = [None; 4];
                             self.corner_physical_wins = [0; 2];
                         }
@@ -327,8 +328,9 @@ macro_rules! style_columns {
                     } else if let Some(side) = border_inline_side(name) {
                         self.border_inline_widths[side] = optional_pixels($value)?;
                     } else if let Some((corner, row, phys_mask)) = physical_corner_spec(name) {
+                        let radius = optional_pixels($value)?.unwrap_or_default();
                         self.corner_radius_mode = CornerRadiusMode::Explicit;
-                        *corner(&mut self.corners) = optional_pixels($value)?.unwrap_or_default();
+                        *corner(&mut self.corners) = radius;
                         if has_logical_corner_row(self.logical_corners, row) {
                             self.corner_physical_wins[row] |= phys_mask;
                         }
@@ -556,10 +558,11 @@ macro_rules! style_columns {
                             );
                             (changed, PAINT_HIT)
                         } else {
+                            let radius = optional_pixels($value)?.unwrap_or_default();
                             let mut changed = store_cold!(self, id, corner_radius_modes, None);
                             changed |= update(
                                 &mut self.visual[id].corners,
-                                Corners::all(optional_pixels($value)?.unwrap_or_default()),
+                                Corners::all(radius),
                             );
                             changed |= store_cold!(self, id, logical_corners, None);
                             changed |= store_cold!(self, id, corner_physical_wins, None);
@@ -641,8 +644,9 @@ macro_rules! style_columns {
                         next[side] = optional_pixels($value)?;
                         (store_cold!(self, id, border_inline_widths, (next != [None; 2]).then_some(next)), STYLE_LAYOUT)
                     } else if let Some((corner, row, phys_mask)) = physical_corner_spec(name) {
+                        let radius = optional_pixels($value)?.unwrap_or_default();
                         let mut changed = store_cold!(self, id, corner_radius_modes, None);
-                        changed |= update(corner(&mut self.visual[id].corners), optional_pixels($value)?.unwrap_or_default());
+                        changed |= update(corner(&mut self.visual[id].corners), radius);
                         if let Some(&logical) = self.logical_corners(id)
                             && has_logical_corner_row(logical, row)
                         {

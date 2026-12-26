@@ -16,11 +16,75 @@ pub(crate) struct ItemGroupBounds {
     pub(crate) last: Option<NodeId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ItemChildKind {
-    Skip,
-    Item,
-    Contents,
+/// Each bit selects a nonempty child or a nonempty word on the level below.
+/// The height is bounded by the number of six-bit digits in a node index.
+/// Stable slots avoid renumbering siblings on removal. Append compacts holes
+/// when they outnumber live children, keeping storage proportional to peak use.
+#[derive(Debug, Default)]
+pub(super) struct FlowIndex {
+    slots: Vec<ItemGroupBounds>,
+    levels: Vec<Vec<u64>>,
+}
+
+impl FlowIndex {
+    fn append(&mut self, bounds: ItemGroupBounds) -> usize {
+        let slot = self.slots.len();
+        self.slots.push(ItemGroupBounds::default());
+        let mut word = slot / 64;
+        for level in 0.. {
+            if level == self.levels.len() {
+                // A newly added top level summarizes the previous first word.
+                let first = self.levels.last().is_some_and(|words| words[0] != 0);
+                self.levels.push(vec![u64::from(first)]);
+            }
+            if word == self.levels[level].len() {
+                self.levels[level].push(0);
+            }
+            if word == 0 {
+                break;
+            }
+            word /= 64;
+        }
+        self.set(slot, bounds);
+        slot
+    }
+
+    fn set(&mut self, mut index: usize, bounds: ItemGroupBounds) {
+        self.slots[index] = bounds;
+        let present = bounds.first.is_some();
+        for level in &mut self.levels {
+            let mask = 1 << (index % 64);
+            index /= 64;
+            let word = &mut level[index];
+            let empty = *word == 0;
+            if present {
+                *word |= mask;
+            } else {
+                *word &= !mask;
+            }
+            if empty == (*word == 0) {
+                break;
+            }
+        }
+    }
+
+    fn bounds(&self) -> ItemGroupBounds {
+        let (mut first, mut last) = (0usize, 0usize);
+        for level in self.levels.iter().rev() {
+            if level[first] == 0 {
+                return ItemGroupBounds::default();
+            }
+            first = first * 64 + level[first].trailing_zeros() as usize;
+            last = last * 64 + 63 - level[last].leading_zeros() as usize;
+        }
+        if self.slots.is_empty() {
+            return ItemGroupBounds::default();
+        }
+        ItemGroupBounds {
+            first: self.slots[first].first,
+            last: self.slots[last].last,
+        }
+    }
 }
 
 impl UiTree {
@@ -44,10 +108,14 @@ impl UiTree {
         if enabled {
             self.item_groups
                 .insert(container, ItemGroupBounds::default());
-            self.sync_item_group(container, None);
+            // Release outer ownership before publishing the inner endpoints.
+            self.sync_item_group_for_child(container);
+            self.ensure_flow_index(container);
+            self.publish_flow(container, None);
         } else {
             self.apply_item_group_bounds(container, ItemGroupBounds::default(), None);
             self.item_groups.remove(container);
+            self.sync_item_group_for_child(container);
         }
         true
     }
@@ -95,7 +163,8 @@ impl UiTree {
         self.item_group_at_or_above(self.parent(id)?)
     }
 
-    fn item_group_child_kind(&self, child: NodeId) -> ItemChildKind {
+    fn flow_contribution(&mut self, child: NodeId) -> ItemGroupBounds {
+        self.track_observation(|stats| stats.item_group_visits += 1);
         if !self.links.contains_key(child)
             || self.is_exiting_snapshot(child)
             || self.pseudo_state(child).contains(PseudoState::EXITING)
@@ -107,70 +176,26 @@ impl UiTree {
                 .authored_semantics(child)
                 .is_some_and(|sem| sem.flags.contains(SemanticsFlags::HIDDEN))
         {
-            return ItemChildKind::Skip;
+            return ItemGroupBounds::default();
         }
-        let Some(flags) = self.styles.flags.get(child) else {
-            return ItemChildKind::Skip;
-        };
-        match flags.display() {
-            Display::None => ItemChildKind::Skip,
-            Display::Contents => ItemChildKind::Contents,
-            _ => {
-                if self.styles.layout[child].position == Position::Absolute {
-                    ItemChildKind::Skip
-                } else {
-                    ItemChildKind::Item
-                }
+        match self.styles.flags[child].display() {
+            Display::Contents if !self.is_item_group(child) => self.flow_indices[child].bounds(),
+            Display::None | Display::Contents => ItemGroupBounds::default(),
+            _ if self.styles.layout[child].position == Position::Absolute => {
+                ItemGroupBounds::default()
             }
+            _ => ItemGroupBounds {
+                first: Some(child),
+                last: Some(child),
+            },
         }
-    }
-
-    fn first_flow_item(&self, container: NodeId) -> Option<NodeId> {
-        let mut stack = SmallVec::<[(NodeId, usize); 8]>::new();
-        stack.push((container, 0));
-        while let Some((parent, index)) = stack.last_mut() {
-            let children = self.children(*parent);
-            let Some(&child) = children.get(*index) else {
-                stack.pop();
-                continue;
-            };
-            *index += 1;
-            match self.item_group_child_kind(child) {
-                ItemChildKind::Skip => continue,
-                ItemChildKind::Item => return Some(child),
-                ItemChildKind::Contents => stack.push((child, 0)),
-            }
-        }
-        None
-    }
-
-    fn last_flow_item(&self, container: NodeId) -> Option<NodeId> {
-        let mut stack = SmallVec::<[(NodeId, usize); 8]>::new();
-        stack.push((container, self.children(container).len()));
-        while let Some((parent, remaining)) = stack.last_mut() {
-            let Some(index) = remaining.checked_sub(1) else {
-                stack.pop();
-                continue;
-            };
-            *remaining = index;
-            let child = self.children(*parent)[index];
-            match self.item_group_child_kind(child) {
-                ItemChildKind::Skip => continue,
-                ItemChildKind::Item => return Some(child),
-                ItemChildKind::Contents => {
-                    let len = self.children(child).len();
-                    stack.push((child, len));
-                }
-            }
-        }
-        None
     }
 
     fn apply_item_group_bounds(
         &mut self,
         container: NodeId,
         next: ItemGroupBounds,
-        skip_removed: Option<NodeId>,
+        skip: Option<NodeId>,
     ) {
         let Some(slot) = self.item_groups.get_mut(container) else {
             return;
@@ -185,9 +210,7 @@ impl UiTree {
             .into_iter()
             .flatten()
         {
-            if skip_removed.is_none_or(|root| node != root && !self.is_lexically_within(node, root))
-                && !affected.contains(&node)
-            {
+            if skip.is_none_or(|root| node != root) && !affected.contains(&node) {
                 affected.push(node);
             }
         }
@@ -202,121 +225,150 @@ impl UiTree {
         }
     }
 
-    fn sync_item_group(&mut self, container: NodeId, skip_removed: Option<NodeId>) {
-        if !self.item_groups.contains_key(container) {
+    // Build missing wrapper summaries bottom-up only on enrollment or structural edits.
+    fn ensure_flow_index(&mut self, root: NodeId) {
+        if self.flow_indices.contains_key(root) {
             return;
         }
-        let first = self.first_flow_item(container);
-        let last = if first.is_some() {
-            self.last_flow_item(container)
-        } else {
-            None
-        };
-        self.apply_item_group_bounds(container, ItemGroupBounds { first, last }, skip_removed);
+        let mut pending = vec![(root, 0)];
+        while let Some((parent, index)) = pending.last_mut() {
+            if let Some(&child) = self.children(*parent).get(*index) {
+                *index += 1;
+                if self.styles.flags[child].display() == Display::Contents
+                    && !self.flow_indices.contains_key(child)
+                {
+                    pending.push((child, 0));
+                }
+            } else {
+                let parent = *parent;
+                pending.pop();
+                self.rebuild_flow_index(parent);
+            }
+        }
     }
 
-    /// O(1) fast path when appending a child to `parent`.
+    fn rebuild_flow_index(&mut self, parent: NodeId) {
+        let mut index = FlowIndex::default();
+        for i in 0..self.children(parent).len() {
+            let child = self.children(parent)[i];
+            let slot = index.append(self.flow_contribution(child));
+            self.flow_slots.insert(child, slot);
+        }
+        self.flow_indices.insert(parent, index);
+    }
+
+    fn publish_flow(&mut self, mut parent: NodeId, skip: Option<NodeId>) {
+        loop {
+            if self.is_item_group(parent) {
+                self.apply_item_group_bounds(parent, self.flow_indices[parent].bounds(), skip);
+                break;
+            }
+            if self.styles.flags[parent].display() != Display::Contents {
+                break;
+            }
+            let Some(&slot) = self.flow_slots.get(parent) else {
+                break;
+            };
+            let Some(outer) = self.parent(parent) else {
+                break;
+            };
+            let next = self.flow_contribution(parent);
+            let index = &mut self.flow_indices[outer];
+            if index.slots[slot] == next {
+                break;
+            }
+            index.set(slot, next);
+            parent = outer;
+        }
+    }
+
     pub(crate) fn on_item_group_child_appended(&mut self, parent: NodeId, child: NodeId) {
-        let Some(container) = self.item_group_at_or_above(parent) else {
+        let Some(index) = self.flow_indices.get(parent) else {
             return;
         };
-        match self.item_group_child_kind(child) {
-            ItemChildKind::Skip => {}
-            ItemChildKind::Item if container == parent => {
-                let prev = self.item_groups[container];
-                let next = ItemGroupBounds {
-                    first: prev.first.or(Some(child)),
-                    last: Some(child),
-                };
-                self.apply_item_group_bounds(container, next, None);
-            }
-            ItemChildKind::Item | ItemChildKind::Contents => {
-                self.sync_item_group(container, None);
-            }
+        let compact = index.slots.len() > 2 * self.children(parent).len();
+        if self.styles.flags[child].display() == Display::Contents {
+            self.ensure_flow_index(child);
+        }
+        if compact {
+            self.rebuild_flow_index(parent);
+        } else {
+            let next = self.flow_contribution(child);
+            let slot = self.flow_indices[parent].append(next);
+            self.flow_slots.insert(child, slot);
+        }
+        self.publish_flow(parent, None);
+    }
+
+    pub(crate) fn on_item_group_child_removed(&mut self, parent: NodeId, child: NodeId) {
+        if let Some(slot) = self.flow_slots.remove(child) {
+            self.flow_indices[parent].set(slot, ItemGroupBounds::default());
+            self.publish_flow(parent, None);
         }
     }
 
-    /// O(1) fast path when a child is unlinked for removal from `parent`.
-    pub(crate) fn on_item_group_child_removed(&mut self, parent: NodeId, removed: NodeId) {
-        let Some(container) = self.item_group_at_or_above(parent) else {
-            return;
-        };
-        let prev = self.item_groups[container];
-        let is_contents = self
-            .styles
-            .flags
-            .get(removed)
-            .is_some_and(|flags| flags.display() == Display::Contents);
-        if !is_contents && prev.first != Some(removed) && prev.last != Some(removed) {
-            return;
-        }
-        let first = if is_contents || prev.first == Some(removed) {
-            self.first_flow_item(container)
-        } else {
-            prev.first
-        };
-        let last = if first.is_none() {
-            None
-        } else if is_contents || prev.last == Some(removed) {
-            self.last_flow_item(container)
-        } else {
-            prev.last
-        };
-        self.apply_item_group_bounds(container, ItemGroupBounds { first, last }, Some(removed));
-    }
-
-    /// Updates `@item_group` bounds after removing all direct children of `parent`.
     pub(crate) fn on_item_group_children_cleared(&mut self, parent: NodeId) {
-        let Some(container) = self.item_group_at_or_above(parent) else {
-            return;
-        };
-        if container == parent {
-            if let Some(slot) = self.item_groups.get_mut(container) {
-                *slot = ItemGroupBounds::default();
-            }
-        } else {
-            self.sync_item_group(container, None);
+        if self.flow_indices.contains_key(parent) {
+            self.flow_indices[parent] = FlowIndex::default();
+            self.publish_flow(parent, None);
         }
     }
 
-    /// Updates `@item_group` bounds when `child` moves between `old_parent` and `new_parent`.
     pub(crate) fn on_item_group_child_reparented(
         &mut self,
         child: NodeId,
-        old_parent: Option<NodeId>,
-        new_parent: Option<NodeId>,
+        old: Option<NodeId>,
+        new: Option<NodeId>,
     ) {
-        if self.item_groups.is_empty() {
-            return;
+        if let Some(parent) = old {
+            self.on_item_group_child_removed(parent, child);
         }
-        // Always refresh the old group first so boundary bits cleared from `child` (or its
-        // `Display::Contents` descendants) cannot clobber bits assigned by `new_parent`.
-        if let Some(old_group) = old_parent.and_then(|parent| self.item_group_at_or_above(parent)) {
-            self.sync_item_group(old_group, None);
-        }
-        if let Some(new_parent) = new_parent {
-            self.on_item_group_child_appended(new_parent, child);
+        if let Some(parent) = new {
+            self.on_item_group_child_appended(parent, child);
         }
     }
 
-    /// Updates `@item_group` bounds after `parent`'s children are reordered.
     pub(crate) fn on_item_group_reordered(&mut self, parent: NodeId) {
-        if let Some(container) = self.item_group_at_or_above(parent) {
-            self.sync_item_group(container, None);
+        if self.flow_indices.contains_key(parent) {
+            self.rebuild_flow_index(parent);
+            self.publish_flow(parent, None);
         }
     }
 
-    /// Updates the owning `@item_group` when a child's visibility, display, position, exit,
-    /// or layer separation changes.
     pub(crate) fn sync_item_group_for_child(&mut self, child: NodeId) {
-        let Some(container) = self.owning_item_group(child) else {
+        self.update_flow_child(child, None);
+    }
+
+    fn update_flow_child(&mut self, child: NodeId, skip: Option<NodeId>) {
+        let Some(&slot) = self.flow_slots.get(child) else {
             return;
         };
-        self.sync_item_group(container, None);
+        let Some(parent) = self.parent(child) else {
+            return;
+        };
+        if self.styles.flags[child].display() == Display::Contents {
+            self.ensure_flow_index(child);
+        }
+        let next = self.flow_contribution(child);
+        self.flow_indices[parent].set(slot, next);
+        self.publish_flow(parent, skip);
     }
 
-    /// Cleans up boundary bits on surviving children when an `@item_group` container itself
-    /// is removed or detached.
+    // The caller publishes this node's exit and boundary bits as one transition.
+    pub(crate) fn sync_exit_boundaries(
+        &mut self,
+        id: NodeId,
+        mut state: PseudoState,
+    ) -> PseudoState {
+        self.update_flow_child(id, Some(id));
+        if let Some(group) = self.owning_item_group(id) {
+            let bounds = self.item_groups[group];
+            state.set(PseudoState::FIRST_ITEM, bounds.first == Some(id));
+            state.set(PseudoState::LAST_ITEM, bounds.last == Some(id));
+        }
+        state
+    }
+
     pub(crate) fn clear_item_group_on_remove(&mut self, id: NodeId) {
         self.item_groups.remove(id);
     }

@@ -52,6 +52,10 @@ records! {
         pub affine_refreshes: usize,
         /// Input dispatches observed since the last report.
         pub input_events: usize,
+        /// Children classified while updating item group boundaries.
+        pub item_group_visits: usize,
+        /// Nodes examined for rendered typography dependencies.
+        pub typography_visits: usize,
         /// Node visits during hit testing.
         pub hit_visits: usize,
         /// Node visits to prune or reject strict tap candidates.

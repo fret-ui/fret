@@ -1247,19 +1247,24 @@ impl UiTree {
         pending.extend_from_slice(self.layers.roots_on(id));
     }
 
-    pub(crate) fn write_pseudo(&mut self, id: NodeId, state: P) -> P {
-        let changed = self.pseudo_state(id) ^ state;
+    fn store_pseudo(&mut self, id: NodeId, state: P) {
+        if state.is_empty() {
+            self.pseudo.remove(id);
+        } else {
+            self.pseudo.insert(id, state);
+        }
+    }
+
+    pub(crate) fn write_pseudo(&mut self, id: NodeId, mut state: P) -> P {
+        let previous = self.pseudo_state(id);
+        let mut changed = previous ^ state;
         if changed.is_empty() {
             return changed;
         }
         if changed.contains(P::EXITING) && state.contains(P::EXITING) {
             self.freeze_exit_presentation(id);
         }
-        if state.is_empty() {
-            self.pseudo.remove(id);
-        } else {
-            self.pseudo.insert(id, state);
-        }
+        self.store_pseudo(id, state);
         if changed.contains(P::EXITING) {
             if state.contains(P::EXITING) {
                 self.visual_links.paused.entry(id).or_default();
@@ -1267,7 +1272,9 @@ impl UiTree {
                 self.thaw_exit_presentation(id);
                 self.resume_visual_subtree(id);
             }
-            self.sync_item_group_for_child(id);
+            state = self.sync_exit_boundaries(id, self.pseudo_state(id));
+            self.store_pseudo(id, state);
+            changed = previous ^ state;
         }
         if changed.intersects(P::ENDING | P::EXITING) && self.layers.contains(id) {
             self.project_layer_open(id);
