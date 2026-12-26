@@ -921,15 +921,10 @@ pub fn verify_single_flat_expr_dag(
                 TY_COLOR_ID
             }
             OP_LOAD_PSEUDO_STATE => {
-                if a_is_reg
-                    || b_is_reg
-                    || c_is_reg
-                    || arg_b != 0
-                    || arg_c != 0
-                    || (arg_a & !0x7FFF) != 0
-                {
+                if a_is_reg || b_is_reg || c_is_reg || arg_c != 0 {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
+                crate::rom_abi::PseudoStateMask::from_split_u16(arg_a, arg_b)?;
                 TY_BOOL_ID
             }
             OP_LOAD_TOKEN => {

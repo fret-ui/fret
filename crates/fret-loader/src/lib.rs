@@ -18,7 +18,10 @@ pub mod host_bus;
 pub mod ink_and_text;
 pub mod rom_abi;
 pub mod schema;
+pub mod state_scope;
+pub mod theme_patch;
 pub mod type_table;
+pub mod wire;
 
 pub use admission::*;
 pub use blake3::*;
@@ -30,7 +33,10 @@ pub use host_bus::*;
 pub use ink_and_text::*;
 pub use rom_abi::*;
 pub use schema::*;
+pub use state_scope::*;
+pub use theme_patch::*;
 pub use type_table::*;
+pub use wire::*;
 
 /// Maximum size of an atlas JSON descriptor at compile time and runtime.
 pub const MAX_ATLAS_JSON_BYTES: usize = 16 * 1024 * 1024;

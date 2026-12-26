@@ -1,6 +1,115 @@
 //! Frozen ABI v1 preorder records shared by TemplateRom, SkinAndKeyframe, and ModOverrides.
 
-use crate::{BundleRole, DagOwnerKind, LoadError, SafeBytes};
+use crate::{
+    AdmissionLimits, BundleRole, DagOwnerKind, LoadError, SafeBytes, WireAttachment,
+    check_skin_lut_budget,
+};
+
+/// Widened 32-bit ROM pseudo-state bitmask aligned bit-for-bit with `fret_core::PseudoState` (`G08`/`G17`).
+///
+/// Bits `0..=23` are defined (`0x00FF_FFFF`, including `FIRST_ITEM = 1 << 22` and `LAST_ITEM = 1 << 23`).
+/// Reserved high bits `24..=31` (`0xFF00_0000`) MUST be zero in every `.fretb` artifact.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PseudoStateMask(u32);
+
+const _: () = assert!(core::mem::size_of::<PseudoStateMask>() == 4);
+
+impl PseudoStateMask {
+    pub const EMPTY: Self = Self(0);
+    pub const HOVERED: u32 = 1 << 0;
+    pub const ACTIVE: u32 = 1 << 1;
+    pub const FOCUSED: u32 = 1 << 2;
+    pub const FOCUS_VISIBLE: u32 = 1 << 3;
+    pub const DISABLED: u32 = 1 << 4;
+    pub const DRAG_OVER: u32 = 1 << 5;
+    pub const CHECKED: u32 = 1 << 6;
+    pub const SELECTED: u32 = 1 << 7;
+    pub const FOCUS_WITHIN: u32 = 1 << 8;
+    pub const INVALID: u32 = 1 << 9;
+    pub const READ_ONLY: u32 = 1 << 10;
+    pub const INDETERMINATE: u32 = 1 << 11;
+    pub const OPEN: u32 = 1 << 12;
+    pub const EXITING: u32 = 1 << 13;
+    pub const ENGAGED: u32 = 1 << 14;
+    pub const FOCUS_VISIBLE_WITHIN: u32 = 1 << 15;
+    pub const STARTING: u32 = 1 << 16;
+    pub const ENDING: u32 = 1 << 17;
+    pub const EMPTY_STATE: u32 = 1 << 18;
+    pub const PLACEHOLDER_SHOWN: u32 = 1 << 19;
+    pub const DRAGGING: u32 = 1 << 20;
+    pub const RESIZING: u32 = 1 << 21;
+    pub const FIRST_ITEM: u32 = 1 << 22;
+    pub const LAST_ITEM: u32 = 1 << 23;
+
+    /// Bitwise OR of all 24 defined `PseudoState` flags (`0x00FF_FFFF`).
+    pub const VALID_BITS: u32 = (1 << 24) - 1;
+    /// Reserved high bits (`24..=31`, `0xFF00_0000`) that MUST be zero in `.fretb`.
+    pub const RESERVED_BITS: u32 = !Self::VALID_BITS;
+
+    /// Decodes a 32-bit pseudo-state mask, rejecting any non-zero reserved high bit (`24..=31`).
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Result<Self, LoadError> {
+        if (raw & Self::RESERVED_BITS) != 0 {
+            return Err(LoadError::ModPolicyOrBoundsViolation);
+        }
+        Ok(Self(raw))
+    }
+
+    /// Decodes a little-endian 4-byte pseudo-state mask, rejecting reserved high bits.
+    #[inline]
+    pub const fn from_le_bytes(bytes: [u8; 4]) -> Result<Self, LoadError> {
+        Self::from_raw(u32::from_le_bytes(bytes))
+    }
+
+    /// Decodes a split `(lo, hi)` `u16` pair as encoded in `OP_LOAD_PSEUDO_STATE(arg_a, arg_b, 0)`.
+    #[inline]
+    pub const fn from_split_u16(lo: u16, hi: u16) -> Result<Self, LoadError> {
+        Self::from_raw((lo as u32) | ((hi as u32) << 16))
+    }
+
+    /// Returns the validated 32-bit bitmask.
+    #[inline]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Returns the low 16 bits (`0..=15`).
+    #[inline]
+    pub const fn lo_u16(self) -> u16 {
+        (self.0 & 0xFFFF) as u16
+    }
+
+    /// Returns the high 16 bits (`16..=31`; bits `24..=31` are guaranteed zero).
+    #[inline]
+    pub const fn hi_u16(self) -> u16 {
+        (self.0 >> 16) as u16
+    }
+
+    /// Encodes the validated mask into little-endian bytes.
+    #[inline]
+    pub const fn to_le_bytes(self) -> [u8; 4] {
+        self.0.to_le_bytes()
+    }
+
+    /// Returns the number of set pseudo-state bits (`0..=24`).
+    #[inline]
+    pub const fn count_ones(self) -> u32 {
+        self.0.count_ones()
+    }
+
+    /// Returns `true` iff every bit set in `other` is set in `self`.
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns `true` iff any bit is set in both `self` and `other`.
+    #[inline]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+}
 
 macro_rules! rom_record_tags {
     ($($tag:ident = $number:literal),+ $(,)?) => {
@@ -131,6 +240,9 @@ rom_record_tags! {
     Directive = 194,
     DirectiveAttachment = 195,
     DirectivePayload = 196,
+    WireAttach = 197,
+    StateScope = 198,
+    ThemePatch = 199,
     Arg = 210,
 }
 
@@ -155,6 +267,8 @@ pub const ROM_NODE_HIDDEN: u16 = 1 << 11;
 pub const ROM_NODE_CONSTANT_GEOMETRY: u16 = 1 << 12;
 /// Both baselines come from the primary font's static metrics.
 pub const ROM_NODE_STATIC_BASELINE: u16 = 1 << 13;
+/// Opt-in `@item_group` container flag maintaining `.first_item`/`.last_item` (`G08`).
+pub const ROM_NODE_ITEM_GROUP: u16 = 1 << 14;
 pub const ROM_NODE_LOCKED_SECRET_TEXT: u16 = ROM_NODE_SECRET
     | ROM_NODE_CLIP_X
     | ROM_NODE_CLIP_Y
@@ -173,9 +287,31 @@ pub const ROM_NODE_FLAGS: u16 = ROM_NODE_COMPONENT
     | ROM_NODE_CONTENTS
     | ROM_NODE_HIDDEN
     | ROM_NODE_CONSTANT_GEOMETRY
-    | ROM_NODE_STATIC_BASELINE;
+    | ROM_NODE_STATIC_BASELINE
+    | ROM_NODE_ITEM_GROUP;
 
 pub const ROM_FILL_RELAY: u16 = 1 << 0;
+
+/// Directive flag marking a `@portal` boundary on `Directive` / `DirectiveAttachment` records.
+pub const ROM_DIRECTIVE_PORTAL: u16 = 1 << 0;
+
+/// `StateScope` record flag: declares a nominal same-tree `state_scope` provider.
+pub const ROM_STATE_SCOPE_PROVIDER: u16 = 1 << 0;
+/// `StateScope` record flag: binds to an active intra-template `state_scope` provider.
+pub const ROM_STATE_SCOPE_CONSUMER: u16 = 1 << 1;
+/// `StateScope` record flag: binds to a same-tree ancestor component's `state_scope` via `0x10`.
+pub const ROM_STATE_SCOPE_IMPORTED_CONSUMER: u16 = 1 << 2;
+pub const ROM_STATE_SCOPE_FLAGS: u16 =
+    ROM_STATE_SCOPE_PROVIDER | ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_IMPORTED_CONSUMER;
+
+/// Bit 31 of `0x09 SkinAndKeyframe` `header[12..16]` selecting 20-byte wide `u32` `PseudoStateMask` LUT headers.
+pub const SKIN_AND_KEYFRAME_WIDE_LUT_BIT: u32 = 1 << 31;
+/// Byte length of one widened 32-bit `PseudoStateMask` LUT header (`SkinLutHeader`).
+pub const SKIN_LUT_WIDE_HEADER_LEN: usize = 20;
+/// Header flag in `0x0E ModOverrides` (`header[4..8]`) selecting 12-byte wide `u32` `PseudoStateMask` guard buckets.
+pub const MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK: u32 = 1 << 0;
+/// Byte length of one widened 32-bit `ModOverrideGuard` bucket.
+pub const MOD_OVERRIDE_GUARD_WIDE_LEN: usize = 12;
 
 pub const ROM_MOTION_EXIT: u16 = 1 << 0;
 pub const ROM_MOTION_INFINITE: u16 = 1 << 1;
@@ -322,11 +458,20 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
         match tag {
             RomRecordTag::Node => {
                 let kinds = ROM_NODE_COMPONENT | ROM_NODE_TEXT;
-                if flags & !ROM_NODE_FLAGS != 0 || flags & kinds == kinds {
+                let text_item_group = ROM_NODE_TEXT | ROM_NODE_ITEM_GROUP;
+                if flags & !ROM_NODE_FLAGS != 0
+                    || flags & kinds == kinds
+                    || flags & text_item_group == text_item_group
+                {
                     return Err(INVALID);
                 }
             }
             RomRecordTag::FillSlot if flags & !ROM_FILL_RELAY != 0 => return Err(INVALID),
+            RomRecordTag::Directive | RomRecordTag::DirectiveAttachment
+                if flags & !ROM_DIRECTIVE_PORTAL != 0 =>
+            {
+                return Err(INVALID);
+            }
             _ => {}
         }
         let refs = usize::from(header.u16_le(2).ok_or(INVALID)?);
@@ -358,17 +503,35 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
     }
 }
 
+/// Summary of cross-section ROM references discovered while verifying `0x0B TemplateRom`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TemplateRomSummary {
+    pub(crate) max_imported_scope_id: Option<u16>,
+    pub(crate) max_theme_patch_context_id: Option<u16>,
+    pub(crate) wire_record_count: u32,
+}
+
 /// Checks section framing, owner roots, tree topology, and local record fields.
-pub(crate) fn verify_template_rom(mut bytes: &[u8], component_count: u32) -> Result<(), LoadError> {
+pub(crate) fn verify_template_rom(
+    mut bytes: &[u8],
+    component_count: u32,
+    limits: &AdmissionLimits,
+) -> Result<TemplateRomSummary, LoadError> {
     let header = take(&mut bytes, 1, 16)?;
     if header.u32_le(0) != Some(component_count) {
         return Err(INVALID);
     }
+    let mut summary = TemplateRomSummary::default();
     for _ in 0..component_count {
         let owner = RomOwnerHeader::read(&mut bytes, DagOwnerKind::AppComponent)?;
-        verify_tree(&mut bytes, owner.binding_count, |tag| {
-            tag == RomRecordTag::Component
-        })?;
+        verify_tree(
+            &mut bytes,
+            owner.binding_count,
+            BundleRole::App,
+            limits,
+            &mut summary,
+            |tag| tag == RomRecordTag::Component,
+        )?;
     }
     for (count_offset, reserved) in [(4, 17), (8, 20)] {
         let rows = take(
@@ -388,35 +551,182 @@ pub(crate) fn verify_template_rom(mut bytes: &[u8], component_count: u32) -> Res
     }
     for _ in 0..header.u32_le(12).ok_or(INVALID)? {
         let owner = RomOwnerHeader::read(&mut bytes, DagOwnerKind::AppComponent)?;
-        verify_tree(&mut bytes, owner.binding_count, |tag| {
-            matches!(
-                tag,
-                RomRecordTag::Extern
-                    | RomRecordTag::State
-                    | RomRecordTag::Computed
-                    | RomRecordTag::ContextDecl
-                    | RomRecordTag::Keymap
-                    | RomRecordTag::ConstDecl
-                    | RomRecordTag::PureAlias
-            )
-        })?;
+        verify_tree(
+            &mut bytes,
+            owner.binding_count,
+            BundleRole::App,
+            limits,
+            &mut summary,
+            |tag| {
+                matches!(
+                    tag,
+                    RomRecordTag::Extern
+                        | RomRecordTag::State
+                        | RomRecordTag::Computed
+                        | RomRecordTag::ContextDecl
+                        | RomRecordTag::Keymap
+                        | RomRecordTag::ConstDecl
+                        | RomRecordTag::PureAlias
+                )
+            },
+        )?;
     }
-    bytes.is_empty().then_some(()).ok_or(INVALID)
+    bytes.is_empty().then_some(summary).ok_or(INVALID)
 }
 
 fn verify_tree(
     bytes: &mut &[u8],
     binding_count: usize,
+    role: BundleRole,
+    limits: &AdmissionLimits,
+    summary: &mut TemplateRomSummary,
     valid_root: impl Fn(RomRecordTag) -> bool,
 ) -> Result<(), LoadError> {
     let mut tree = RomTree::new(bytes, binding_count)?;
     let mut output_slots = [0u64; (u16::MAX as usize + 1) / 64];
+    // Track enclosing Node subtrees and `@portal` boundaries for same-tree `state_scope` checks.
+    let mut node_stack: [(usize, bool); MAX_TREE_DEPTH] = [(0, false); MAX_TREE_DEPTH];
+    let mut node_sp: usize = 0;
+    let mut portal_depth: u16 = 0;
+    // Active intra-template `state_scope` providers: `(anchor_end, scope_id, provider_portal_depth)`.
+    let mut scope_stack: [(usize, u16, u16); MAX_TREE_DEPTH] = [(0, 0, 0); MAX_TREE_DEPTH];
+    let mut scope_sp: usize = 0;
+
     for index in 0..tree.record_count() {
+        while let Some(top_idx) = node_sp.checked_sub(1) {
+            let &(end, is_portal) = node_stack.get(top_idx).ok_or(INVALID)?;
+            if index < end {
+                break;
+            }
+            if is_portal {
+                portal_depth = portal_depth.saturating_sub(1);
+            }
+            node_sp = top_idx;
+        }
+        while let Some(top_idx) = scope_sp.checked_sub(1) {
+            let &(end, _, _) = scope_stack.get(top_idx).ok_or(INVALID)?;
+            if index < end {
+                break;
+            }
+            scope_sp = top_idx;
+        }
+
         let record = tree.read_record()?;
         if index == 0 && !valid_root(record.tag) {
             return Err(INVALID);
         }
+
+        // Strict `@mod` isolation: Mods may NEVER embed `@wire`, `state_scope`, or `@theme(patch:)` records.
+        if role == BundleRole::Mod
+            && matches!(
+                record.tag,
+                RomRecordTag::WireAttach | RomRecordTag::StateScope | RomRecordTag::ThemePatch
+            )
+        {
+            return Err(LoadError::ModForbiddenBinarySection);
+        }
+
         match record.tag {
+            RomRecordTag::Node => {
+                let slot = node_stack
+                    .get_mut(node_sp)
+                    .ok_or(LoadError::QuotaExceededFailClosed)?;
+                *slot = (record.end, false);
+                node_sp += 1;
+            }
+            RomRecordTag::Directive | RomRecordTag::DirectiveAttachment
+                if record.flags & ROM_DIRECTIVE_PORTAL != 0 =>
+            {
+                let top_idx = node_sp.checked_sub(1).ok_or(INVALID)?;
+                let top = node_stack.get_mut(top_idx).ok_or(INVALID)?;
+                if !top.1 {
+                    top.1 = true;
+                    portal_depth = portal_depth.checked_add(1).ok_or(INVALID)?;
+                }
+            }
+            RomRecordTag::WireAttach => {
+                // `flags` carries the 2-byte present `WireAttachment`; optional single word links sparse edge metadata.
+                WireAttachment::from_present_u16(record.flags)?;
+                if !record.refs.is_empty() || record.payload.len() > 1 {
+                    return Err(INVALID);
+                }
+                summary.wire_record_count = summary
+                    .wire_record_count
+                    .checked_add(1)
+                    .ok_or(LoadError::QuotaExceededFailClosed)?;
+                if summary.wire_record_count > limits.max_wire_attachments {
+                    return Err(LoadError::QuotaExceededFailClosed);
+                }
+            }
+            RomRecordTag::StateScope => {
+                if !record.refs.is_empty()
+                    || !record.payload.is_empty()
+                    || (record.flags & !ROM_STATE_SCOPE_FLAGS) != 0
+                    || (record.flags & ROM_STATE_SCOPE_FLAGS).count_ones() != 1
+                {
+                    return Err(INVALID);
+                }
+                let scope_id = u16::try_from(record.handle).map_err(|_| INVALID)?;
+                if scope_id >= limits.max_state_scopes {
+                    return Err(LoadError::QuotaExceededFailClosed);
+                }
+                if record.flags & ROM_STATE_SCOPE_PROVIDER != 0 {
+                    let anchor_end = node_sp
+                        .checked_sub(1)
+                        .and_then(|top_idx| node_stack.get(top_idx))
+                        .map_or(tree.record_count(), |&(end, _)| end);
+                    let active = scope_stack.get(..scope_sp).ok_or(INVALID)?;
+                    if active.iter().any(|&(_, id, _)| id == scope_id) {
+                        return Err(INVALID);
+                    }
+                    let slot = scope_stack
+                        .get_mut(scope_sp)
+                        .ok_or(LoadError::QuotaExceededFailClosed)?;
+                    *slot = (anchor_end, scope_id, portal_depth);
+                    scope_sp += 1;
+                } else if record.flags & ROM_STATE_SCOPE_CONSUMER != 0 {
+                    let active = scope_stack.get(..scope_sp).ok_or(INVALID)?;
+                    let Some(&(_, _, provider_portal_depth)) =
+                        active.iter().rev().find(|&&(_, id, _)| id == scope_id)
+                    else {
+                        // Dangling scope reference (no active ancestor provider).
+                        return Err(INVALID);
+                    };
+                    if provider_portal_depth != portal_depth {
+                        // Crossing a `@portal` boundary is strictly forbidden (`G10`).
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                } else {
+                    // Cross-component `state_scope` consumer: cannot sit inside a `@portal` subtree
+                    // and must resolve against `0x10 StateScopeTable`.
+                    if portal_depth != 0 {
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                    summary.max_imported_scope_id = Some(
+                        summary
+                            .max_imported_scope_id
+                            .map_or(scope_id, |prev| prev.max(scope_id)),
+                    );
+                }
+            }
+            RomRecordTag::ThemePatch => {
+                // Pure-static `@theme(patch:)`: zero dynamic refs/payload; `handle` is non-zero `ThemeContextId`.
+                if record.flags != 0 || !record.refs.is_empty() || !record.payload.is_empty() {
+                    return Err(INVALID);
+                }
+                let ctx_id = u16::try_from(record.handle).map_err(|_| INVALID)?;
+                if ctx_id == 0 {
+                    return Err(INVALID);
+                }
+                if u32::from(ctx_id) > limits.max_theme_patch_contexts {
+                    return Err(LoadError::QuotaExceededFailClosed);
+                }
+                summary.max_theme_patch_context_id = Some(
+                    summary
+                        .max_theme_patch_context_id
+                        .map_or(ctx_id, |prev| prev.max(ctx_id)),
+                );
+            }
             RomRecordTag::ForNode if record.payload.len() != 7 => return Err(INVALID),
             RomRecordTag::State
                 if !record.refs.is_empty() && !matches!(record.payload, [] | [[_, _, 0, 0]]) =>
@@ -520,10 +830,180 @@ fn verify_tracks(bytes: &mut &[u8], count: usize, role: BundleRole) -> Result<()
     Ok(())
 }
 
+/// Widened 20-byte specialized skin LUT header supporting full 32-bit [`PseudoStateMask`] (`G08`/`G13`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SkinLutHeader {
+    pub owner: u16,
+    pub variants: u16,
+    pub param_count: u16,
+    pub row_count: u16,
+    pub entry_count: u16,
+    pub flags: u16,
+    pub pseudo_mask: PseudoStateMask,
+    pub id: u32,
+}
+
+impl SkinLutHeader {
+    /// Configures a wide skin LUT header from `Default`.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
+    /// Decodes a 20-byte wide skin LUT header, rejecting reserved pseudo-state bits and non-zero flags.
+    pub fn decode_20b(raw: &[u8]) -> Result<Self, LoadError> {
+        if raw.len() != SKIN_LUT_WIDE_HEADER_LEN {
+            return Err(INVALID);
+        }
+        let r = SafeBytes(raw);
+        let owner = r.u16_le(0).ok_or(INVALID)?;
+        let variants = r.u16_le(2).ok_or(INVALID)?;
+        let param_count = r.u16_le(4).ok_or(INVALID)?;
+        let row_count = r.u16_le(6).ok_or(INVALID)?;
+        let entry_count = r.u16_le(8).ok_or(INVALID)?;
+        let flags = r.u16_le(10).ok_or(INVALID)?;
+        let pseudo_mask = PseudoStateMask::from_raw(r.u32_le(12).ok_or(INVALID)?)?;
+        let id = r.u32_le(16).ok_or(INVALID)?;
+        if flags != 0 {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            owner,
+            variants,
+            param_count,
+            row_count,
+            entry_count,
+            flags,
+            pseudo_mask,
+            id,
+        })
+    }
+
+    /// Encodes this 20-byte wide skin LUT header into little-endian bytes.
+    pub fn encode_20b(&self) -> [u8; SKIN_LUT_WIDE_HEADER_LEN] {
+        let mut out = [0u8; SKIN_LUT_WIDE_HEADER_LEN];
+        out[0..2].copy_from_slice(&self.owner.to_le_bytes());
+        out[2..4].copy_from_slice(&self.variants.to_le_bytes());
+        out[4..6].copy_from_slice(&self.param_count.to_le_bytes());
+        out[6..8].copy_from_slice(&self.row_count.to_le_bytes());
+        out[8..10].copy_from_slice(&self.entry_count.to_le_bytes());
+        out[10..12].copy_from_slice(&self.flags.to_le_bytes());
+        out[12..16].copy_from_slice(&self.pseudo_mask.to_le_bytes());
+        out[16..20].copy_from_slice(&self.id.to_le_bytes());
+        out
+    }
+}
+
+/// Verifies one standalone widened 20-byte-header specialized skin LUT record (`G08`/`G13`).
+pub fn verify_specialized_skin_lut(
+    mut bytes: &[u8],
+    limits: &AdmissionLimits,
+) -> Result<SkinLutHeader, LoadError> {
+    let header_bytes = take(&mut bytes, 1, SKIN_LUT_WIDE_HEADER_LEN)?;
+    let header = SkinLutHeader::decode_20b(header_bytes.0)?;
+    verify_skin_lut_body(
+        &mut bytes,
+        header.variants,
+        header.param_count,
+        header.row_count,
+        header.entry_count,
+        header.pseudo_mask,
+        limits,
+    )?;
+    bytes.is_empty().then_some(header).ok_or(INVALID)
+}
+
+/// Widened 12-byte `ModOverrides` guard bucket carrying 32-bit `required` and `forbidden` masks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ModOverrideGuard {
+    pub required: PseudoStateMask,
+    pub forbidden: PseudoStateMask,
+    pub dag: u32,
+}
+
+impl ModOverrideGuard {
+    /// Creates a validated wide Mod override guard bucket.
+    #[inline]
+    pub const fn new(required: PseudoStateMask, forbidden: PseudoStateMask, dag: u32) -> Self {
+        Self {
+            required,
+            forbidden,
+            dag,
+        }
+    }
+
+    /// Decodes a 12-byte wide Mod override guard, rejecting reserved bits (`24..=31`).
+    pub fn decode_12b(raw: &[u8]) -> Result<Self, LoadError> {
+        if raw.len() != MOD_OVERRIDE_GUARD_WIDE_LEN {
+            return Err(INVALID);
+        }
+        let r = SafeBytes(raw);
+        let required = PseudoStateMask::from_raw(r.u32_le(0).ok_or(INVALID)?)?;
+        let forbidden = PseudoStateMask::from_raw(r.u32_le(4).ok_or(INVALID)?)?;
+        let dag = r.u32_le(8).ok_or(INVALID)?;
+        Ok(Self {
+            required,
+            forbidden,
+            dag,
+        })
+    }
+
+    /// Encodes this 12-byte wide Mod override guard into little-endian bytes.
+    pub fn encode_12b(&self) -> [u8; MOD_OVERRIDE_GUARD_WIDE_LEN] {
+        let mut out = [0u8; MOD_OVERRIDE_GUARD_WIDE_LEN];
+        out[0..4].copy_from_slice(&self.required.to_le_bytes());
+        out[4..8].copy_from_slice(&self.forbidden.to_le_bytes());
+        out[8..12].copy_from_slice(&self.dag.to_le_bytes());
+        out
+    }
+}
+
+fn verify_skin_lut_body(
+    bytes: &mut &[u8],
+    variants: u16,
+    param_count: u16,
+    row_count: u16,
+    entry_count: u16,
+    pseudo_mask: PseudoStateMask,
+    limits: &AdmissionLimits,
+) -> Result<(), LoadError> {
+    check_skin_lut_budget(variants, entry_count, pseudo_mask, limits)?;
+    if row_count == 0 || row_count > entry_count {
+        return Err(INVALID);
+    }
+    let params = take(bytes, usize::from(param_count), 8)?;
+    for param in params.0.as_chunks::<8>().0 {
+        if !SafeBytes(param).is_all_zero(6, 8) {
+            return Err(INVALID);
+        }
+    }
+    for _ in 0..row_count {
+        let row = take(bytes, 1, 4)?;
+        let guards = take(bytes, row.u32_le(0).ok_or(INVALID)? as usize, 8)?;
+        for guard in guards.0.as_chunks::<8>().0 {
+            let eval = SafeBytes(guard).u32_le(4).ok_or(INVALID)?;
+            if eval > 1 {
+                return Err(INVALID);
+            }
+        }
+    }
+    let entries = take(bytes, usize::from(entry_count), 2)?;
+    for entry in entries.0.as_chunks::<2>().0 {
+        if u16::from_le_bytes(*entry) >= row_count {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_skin_and_keyframes(
     mut bytes: &[u8],
     owner_count: u32,
     role: BundleRole,
+    limits: &AdmissionLimits,
 ) -> Result<(), LoadError> {
     let header = take(&mut bytes, 1, 16)?;
     if header.u32_le(0) != Some(owner_count) {
@@ -533,40 +1013,96 @@ pub(crate) fn verify_skin_and_keyframes(
         BundleRole::App => DagOwnerKind::AppSkin,
         BundleRole::Mod => DagOwnerKind::ModSkin,
     };
+    let mut summary = TemplateRomSummary::default();
     for _ in 0..owner_count {
         let owner = RomOwnerHeader::read(&mut bytes, kind)?;
-        verify_tree(&mut bytes, owner.binding_count, |_| true)?;
+        verify_tree(
+            &mut bytes,
+            owner.binding_count,
+            role,
+            limits,
+            &mut summary,
+            |_| true,
+        )?;
     }
     verify_tracks(&mut bytes, header.u32_le(4).ok_or(INVALID)? as usize, role)?;
     take(&mut bytes, header.u32_le(8).ok_or(INVALID)? as usize, 12)?;
-    for _ in 0..header.u32_le(12).ok_or(INVALID)? {
-        let lut = take(&mut bytes, 1, 16)?;
-        take(&mut bytes, usize::from(lut.u16_le(6).ok_or(INVALID)?), 8)?;
-        for _ in 0..lut.u16_le(8).ok_or(INVALID)? {
-            let row = take(&mut bytes, 1, 4)?;
-            take(&mut bytes, row.u32_le(0).ok_or(INVALID)? as usize, 8)?;
+    let raw_lut_word = header.u32_le(12).ok_or(INVALID)?;
+    let wide_luts = (raw_lut_word & SKIN_AND_KEYFRAME_WIDE_LUT_BIT) != 0;
+    let lut_count = raw_lut_word & !SKIN_AND_KEYFRAME_WIDE_LUT_BIT;
+    for _ in 0..lut_count {
+        if wide_luts {
+            let hdr_bytes = take(&mut bytes, 1, SKIN_LUT_WIDE_HEADER_LEN)?;
+            let hdr = SkinLutHeader::decode_20b(hdr_bytes.0)?;
+            verify_skin_lut_body(
+                &mut bytes,
+                hdr.variants,
+                hdr.param_count,
+                hdr.row_count,
+                hdr.entry_count,
+                hdr.pseudo_mask,
+                limits,
+            )?;
+        } else {
+            let lut = take(&mut bytes, 1, 16)?;
+            let pseudo_mask = PseudoStateMask::from_raw(u32::from(lut.u16_le(2).ok_or(INVALID)?))?;
+            let variants = lut.u16_le(4).ok_or(INVALID)?;
+            let param_count = lut.u16_le(6).ok_or(INVALID)?;
+            let row_count = lut.u16_le(8).ok_or(INVALID)?;
+            let entry_count = lut.u16_le(10).ok_or(INVALID)?;
+            verify_skin_lut_body(
+                &mut bytes,
+                variants,
+                param_count,
+                row_count,
+                entry_count,
+                pseudo_mask,
+                limits,
+            )?;
         }
-        take(&mut bytes, usize::from(lut.u16_le(10).ok_or(INVALID)?), 2)?;
     }
     bytes.is_empty().then_some(()).ok_or(INVALID)
 }
 
-pub(crate) fn verify_mod_overrides(mut bytes: &[u8], part_count: u32) -> Result<(), LoadError> {
+pub(crate) fn verify_mod_overrides(
+    mut bytes: &[u8],
+    part_count: u32,
+    limits: &AdmissionLimits,
+) -> Result<(), LoadError> {
     let header = take(&mut bytes, 1, 16)?;
-    if header.u32_le(0) != Some(part_count) || !header.is_all_zero(4, 16) {
+    let flags = header.u32_le(4).ok_or(INVALID)?;
+    if header.u32_le(0) != Some(part_count)
+        || (flags & !MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK) != 0
+        || !header.is_all_zero(8, 16)
+    {
         return Err(INVALID);
     }
+    let wide_guards = (flags & MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK) != 0;
+    let mut summary = TemplateRomSummary::default();
     for _ in 0..part_count {
         let part = take(&mut bytes, 1, 32)?;
-        take(&mut bytes, part.u32_le(20).ok_or(INVALID)? as usize, 8)?;
-        verify_tracks(
-            &mut bytes,
-            part.u32_le(28).ok_or(INVALID)? as usize,
-            BundleRole::Mod,
-        )?;
+        let peak = part.u8_at(17).ok_or(INVALID)?;
+        let bucket_count = part.u32_le(20).ok_or(INVALID)? as usize;
+        let binding_count = part.u32_le(24).ok_or(INVALID)? as usize;
+        let track_count = part.u32_le(28).ok_or(INVALID)? as usize;
+        if peak > 4 || usize::from(peak) > track_count || (track_count != 0 && peak == 0) {
+            return Err(LoadError::ModPolicyOrBoundsViolation);
+        }
+        if wide_guards {
+            let buckets = take(&mut bytes, bucket_count, MOD_OVERRIDE_GUARD_WIDE_LEN)?;
+            for bucket in buckets.0.as_chunks::<MOD_OVERRIDE_GUARD_WIDE_LEN>().0 {
+                ModOverrideGuard::decode_12b(bucket)?;
+            }
+        } else {
+            take(&mut bytes, bucket_count, 8)?;
+        }
+        verify_tracks(&mut bytes, track_count, BundleRole::Mod)?;
         verify_tree(
             &mut bytes,
-            part.u32_le(24).ok_or(INVALID)? as usize,
+            binding_count,
+            BundleRole::Mod,
+            limits,
+            &mut summary,
             |tag| tag == RomRecordTag::ModPartBody,
         )?;
     }

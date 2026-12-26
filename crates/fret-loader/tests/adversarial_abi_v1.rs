@@ -235,8 +235,9 @@ fn template_rom_checks_reserved_fields_and_node_and_fill_flags() {
         );
     }
     for (offset, flags) in [
-        (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 14)),
+        (COMPONENT_NODE + 16, ROM_NODE_DECORATIVE | (1 << 15)),
         (COMPONENT_NODE + 16, ROM_NODE_COMPONENT | ROM_NODE_TEXT),
+        (COMPONENT_NODE + 16, ROM_NODE_TEXT | ROM_NODE_ITEM_GROUP),
         (FILL_SLOT + 16, ROM_FILL_RELAY | (1 << 1)),
     ] {
         let mut corrupt = rom.clone();

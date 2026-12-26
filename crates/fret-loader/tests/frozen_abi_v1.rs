@@ -6,8 +6,9 @@ use fret_loader::*;
 fn rom_record_tags_preserve_v1_discriminants() {
     use RomRecordTag::*;
 
-    // These are the v1 wire values recorded before the ROM tags moved out of SyntaxKind.
-    let frozen: [(RomRecordTag, u16); 97] = [
+    // These are the v1 wire values recorded before the ROM tags moved out of SyntaxKind,
+    // extended additively in Plan 91 Wave 4B with WireAttach (197), StateScope (198), ThemePatch (199).
+    let frozen: [(RomRecordTag, u16); 100] = [
         (TypeParams, 85),
         (TypeArgs, 86),
         (ConstDecl, 88),
@@ -104,6 +105,9 @@ fn rom_record_tags_preserve_v1_discriminants() {
         (Directive, 194),
         (DirectiveAttachment, 195),
         (DirectivePayload, 196),
+        (WireAttach, 197),
+        (StateScope, 198),
+        (ThemePatch, 199),
         (Arg, 210),
     ];
     for (tag, number) in frozen {
@@ -139,8 +143,9 @@ fn rom_flags_preserve_v1_bit_positions() {
         ROM_NODE_HIDDEN = 0x0800,
         ROM_NODE_CONSTANT_GEOMETRY = 0x1000,
         ROM_NODE_STATIC_BASELINE = 0x2000,
+        ROM_NODE_ITEM_GROUP = 0x4000,
         ROM_NODE_LOCKED_SECRET_TEXT = 0x301c,
-        ROM_NODE_FLAGS = 0x3fff,
+        ROM_NODE_FLAGS = 0x7fff,
         ROM_FILL_RELAY = 0x0001,
         ROM_MOTION_EXIT = 0x0001,
         ROM_MOTION_INFINITE = 0x0002,

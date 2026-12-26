@@ -10,8 +10,207 @@ const GRADIENT_DYNAMIC_BIT: u32 = 1 << 29;
 const GRADIENT_INDEX_MASK: u32 = 0x1FFF_FFFF;
 const INK_INDEX_MASK: u32 = !INK_TAG_MASK;
 
+/// Reserved top-256 static ink sentinel range (`0x3FFF_FF00..=0x3FFF_FFFF`).
+///
+/// Relocated static RGBA indices are strictly capped below this prefix so they never collide with
+/// canonical color sentinels (`.inherit`, `.transparent`).
+pub const INK_SENTINEL_PREFIX: u32 = 0x3FFF_FF00;
+/// Canonical `InkSlotId` sentinel for `.inherit` (`G12`).
+pub const INK_SENTINEL_INHERIT: u32 = INK_SENTINEL_PREFIX | 1;
+/// Canonical `InkSlotId` sentinel for `.transparent` (`G12`).
+pub const INK_SENTINEL_TRANSPARENT: u32 = INK_SENTINEL_PREFIX | 2;
+
 pub const GRADIENT_TEMPLATE_LEN: usize = 80;
 pub const BG_IMAGE_TEMPLATE_LEN: usize = 32;
+/// Fixed byte length of a [`RomCornerRadiusSpec`] record (`[mode: u8, pad: [u8; 3], corners: [f32; 4]]`).
+pub const ROM_CORNER_RADIUS_SPEC_LEN: usize = 20;
+
+/// Explicit ROM discriminant for paint-domain corner radius derivation (`G12`).
+///
+/// Discriminants match `fret_core::CornerRadiusMode` byte-for-byte.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum RomCornerRadiusMode {
+    /// Use the node's own authored physical and logical corner radii.
+    #[default]
+    Explicit = 0,
+    /// Derive each corner concentrically from the enclosing painted box (`radius: .concentric`).
+    Concentric = 1,
+    /// Copy the enclosing painted box's resolved corners verbatim (`radius: .parent_radius`).
+    ParentRadius = 2,
+}
+
+impl RomCornerRadiusMode {
+    /// Decodes a 1-byte ROM discriminant, deterministically rejecting unknown bytes (`3..=255`).
+    #[inline]
+    pub const fn decode_u8(raw: u8) -> Result<Self, LoadError> {
+        match raw {
+            0 => Ok(Self::Explicit),
+            1 => Ok(Self::Concentric),
+            2 => Ok(Self::ParentRadius),
+            _ => Err(LoadError::InvalidHeaderOrDigest),
+        }
+    }
+
+    /// Encodes this corner radius mode into its canonical 1-byte ROM discriminant.
+    #[inline]
+    pub const fn encode_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// Decodes a 32-bit ROM word carrying a [`RomCornerRadiusMode`] in its low byte and zero upper bytes.
+    #[inline]
+    pub const fn decode_rom_word(raw: u32) -> Result<Self, LoadError> {
+        if (raw & !0xFF) != 0 {
+            return Err(LoadError::InvalidHeaderOrDigest);
+        }
+        Self::decode_u8((raw & 0xFF) as u8)
+    }
+
+    /// Encodes this corner radius mode into a zero-extended 32-bit ROM word.
+    #[inline]
+    pub const fn encode_rom_word(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Verified 20-byte ROM corner radius specification (`Explicit`, `Concentric`, or `ParentRadius`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RomCornerRadiusSpec {
+    /// Explicit finite non-negative corner radii (`[top_left, top_right, bottom_right, bottom_left]`).
+    Explicit([f32; 4]),
+    /// Concentric derivation (`radius: .concentric`); explicit corner payload MUST be all zero.
+    Concentric,
+    /// Parent radius copy (`radius: .parent_radius`); explicit corner payload MUST be all zero.
+    ParentRadius,
+}
+
+impl RomCornerRadiusSpec {
+    /// Returns the mode discriminant for this corner radius specification.
+    #[inline]
+    pub const fn mode(&self) -> RomCornerRadiusMode {
+        match self {
+            Self::Explicit(_) => RomCornerRadiusMode::Explicit,
+            Self::Concentric => RomCornerRadiusMode::Concentric,
+            Self::ParentRadius => RomCornerRadiusMode::ParentRadius,
+        }
+    }
+
+    /// Encodes this specification into its canonical 20-byte little-endian ROM representation.
+    pub fn encode(&self) -> Result<[u8; ROM_CORNER_RADIUS_SPEC_LEN], LoadError> {
+        let mut out = [0u8; ROM_CORNER_RADIUS_SPEC_LEN];
+        out[0] = self.mode().encode_u8();
+        if let Self::Explicit(corners) = self {
+            for (idx, value) in corners.iter().enumerate() {
+                if !value.is_finite() || *value < 0.0 {
+                    return Err(LoadError::ModPolicyOrBoundsViolation);
+                }
+                let start = 4 + idx * 4;
+                if let Some(slot) = out.get_mut(start..start + 4) {
+                    slot.copy_from_slice(&value.to_bits().to_le_bytes());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Decodes and validates a 20-byte ROM corner radius specification.
+    ///
+    /// Rejects unknown discriminant bytes, non-zero reserved padding, non-finite/negative explicit
+    /// corners, and non-zero payload bytes smuggled under `Concentric` or `ParentRadius`.
+    pub fn decode(raw: &[u8]) -> Result<Self, LoadError> {
+        if raw.len() != ROM_CORNER_RADIUS_SPEC_LEN {
+            return Err(LoadError::InvalidHeaderOrDigest);
+        }
+        let r = SafeBytes(raw);
+        let mode =
+            RomCornerRadiusMode::decode_u8(r.u8_at(0).ok_or(LoadError::InvalidHeaderOrDigest)?)?;
+        if !r.is_all_zero(1, 4) {
+            return Err(LoadError::InvalidHeaderOrDigest);
+        }
+        match mode {
+            RomCornerRadiusMode::Explicit => {
+                let mut corners = [0.0f32; 4];
+                for (idx, slot) in corners.iter_mut().enumerate() {
+                    let v = r
+                        .f32_le(4 + idx * 4)
+                        .ok_or(LoadError::InvalidHeaderOrDigest)?;
+                    if !v.is_finite() || v < 0.0 {
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                    *slot = v;
+                }
+                Ok(Self::Explicit(corners))
+            }
+            RomCornerRadiusMode::Concentric => {
+                if !r.is_all_zero(4, ROM_CORNER_RADIUS_SPEC_LEN) {
+                    return Err(LoadError::InvalidHeaderOrDigest);
+                }
+                Ok(Self::Concentric)
+            }
+            RomCornerRadiusMode::ParentRadius => {
+                if !r.is_all_zero(4, ROM_CORNER_RADIUS_SPEC_LEN) {
+                    return Err(LoadError::InvalidHeaderOrDigest);
+                }
+                Ok(Self::ParentRadius)
+            }
+        }
+    }
+}
+
+/// Explicit ROM color/ink sentinel discriminant (`G12`: `.inherit`, `.transparent`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RomInkSentinel {
+    /// Inherit rendered-host foreground/typography ink (`.inherit`).
+    Inherit = 1,
+    /// Explicit zero-alpha transparent ink sentinel (`.transparent`).
+    Transparent = 2,
+}
+
+impl RomInkSentinel {
+    /// Decodes a 1-byte sentinel discriminant, rejecting `0` and `3..=255`.
+    #[inline]
+    pub const fn decode_u8(raw: u8) -> Result<Self, LoadError> {
+        match raw {
+            1 => Ok(Self::Inherit),
+            2 => Ok(Self::Transparent),
+            _ => Err(LoadError::InvalidHeaderOrDigest),
+        }
+    }
+
+    /// Encodes this sentinel into its canonical 1-byte discriminant.
+    #[inline]
+    pub const fn encode_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// Decodes a 32-bit ROM word carrying a sentinel tag in its low byte and zero upper bytes.
+    #[inline]
+    pub const fn decode_rom_word(raw: u32) -> Result<Self, LoadError> {
+        if (raw & !0xFF) != 0 {
+            return Err(LoadError::InvalidHeaderOrDigest);
+        }
+        Self::decode_u8((raw & 0xFF) as u8)
+    }
+
+    /// Decodes an [`InkSlotId`] if it lies in the reserved sentinel range (`0x3FFF_FF00..=0x3FFF_FFFF`).
+    ///
+    /// Returns `Ok(None)` for ordinary non-sentinel slots, `Ok(Some(sentinel))` for canonical
+    /// `.inherit` / `.transparent` sentinels, and `Err(InvalidHeaderOrDigest)` for any malformed
+    /// code point inside the reserved sentinel range.
+    #[inline]
+    pub const fn decode_ink_slot(raw: InkSlotId) -> Result<Option<Self>, LoadError> {
+        if !raw.is_sentinel_range() {
+            return Ok(None);
+        }
+        match raw.0 {
+            INK_SENTINEL_INHERIT => Ok(Some(Self::Inherit)),
+            INK_SENTINEL_TRANSPARENT => Ok(Some(Self::Transparent)),
+            _ => Err(LoadError::InvalidHeaderOrDigest),
+        }
+    }
+}
 
 /// Validates a premultiplied/linear static RGBA slot (`0x06` / `0x07`).
 #[inline]
@@ -43,6 +242,33 @@ pub fn verify_static_rgba_slot(
 pub struct InkSlotId(pub u32);
 
 impl InkSlotId {
+    /// Canonical `.inherit` ink sentinel handle (`G12`).
+    pub const INHERIT: Self = Self(INK_SENTINEL_INHERIT);
+    /// Canonical `.transparent` ink sentinel handle (`G12`).
+    pub const TRANSPARENT: Self = Self(INK_SENTINEL_TRANSPARENT);
+
+    #[inline]
+    pub const fn from_sentinel(sentinel: RomInkSentinel) -> Self {
+        match sentinel {
+            RomInkSentinel::Inherit => Self::INHERIT,
+            RomInkSentinel::Transparent => Self::TRANSPARENT,
+        }
+    }
+
+    #[inline]
+    pub const fn is_sentinel_range(self) -> bool {
+        (self.0 & INK_TAG_MASK) == 0 && self.0 >= INK_SENTINEL_PREFIX
+    }
+
+    #[inline]
+    pub const fn as_sentinel(self) -> Option<RomInkSentinel> {
+        match self.0 {
+            INK_SENTINEL_INHERIT => Some(RomInkSentinel::Inherit),
+            INK_SENTINEL_TRANSPARENT => Some(RomInkSentinel::Transparent),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub const fn from_static_rgba(index: u32) -> Self {
         Self(index & INK_INDEX_MASK)
@@ -110,10 +336,37 @@ impl InkSlotId {
     }
 }
 
-/// Verifies and relocates an offline ROM `InkSlotId` (forbids `0b10` dynamic inks, dynamic gradients, and nested gradients when `!allow_gradient`).
+/// Verifies and relocates an offline ROM `InkSlotId` (forbids `0b10` dynamic inks, dynamic gradients,
+/// malformed sentinels, and nested gradients when `!allow_gradient`; permits `.inherit` and `.transparent`).
 pub fn verify_and_relocate_rom_ink(
     raw: InkSlotId,
     allow_gradient: bool,
+    local_rgba_len: u32,
+    local_gradient_len: u32,
+    reloc: &PoolRelocationBase,
+    resolve_color_token: impl Fn(u8, u16) -> Option<(u8, u16)>,
+) -> Result<InkSlotId, LoadError> {
+    verify_and_relocate_rom_ink_with_sentinels(
+        raw,
+        allow_gradient,
+        true,
+        local_rgba_len,
+        local_gradient_len,
+        reloc,
+        resolve_color_token,
+    )
+}
+
+/// Verifies and relocates an offline ROM `InkSlotId` with explicit control over `.inherit` admission.
+///
+/// - `.transparent` is valid everywhere and passes through without pool relocation.
+/// - `.inherit` is accepted iff `allow_inherit == true` (forbidden in gradient stops / bg-image tint).
+/// - Malformed code points inside `0x3FFF_FF00..=0x3FFF_FFFF` always fail with `InvalidHeaderOrDigest`.
+/// - Relocated static RGBA indices are capped strictly below `INK_SENTINEL_PREFIX`.
+pub fn verify_and_relocate_rom_ink_with_sentinels(
+    raw: InkSlotId,
+    allow_gradient: bool,
+    allow_inherit: bool,
     local_rgba_len: u32,
     local_gradient_len: u32,
     reloc: &PoolRelocationBase,
@@ -143,6 +396,12 @@ pub fn verify_and_relocate_rom_ink(
             .ok_or(LoadError::TokenAbiMismatch)?;
         return Ok(InkSlotId::from_token(global_schema, global_slot));
     }
+    if let Some(sentinel) = RomInkSentinel::decode_ink_slot(raw)? {
+        if sentinel == RomInkSentinel::Inherit && !allow_inherit {
+            return Err(LoadError::ModPolicyOrBoundsViolation);
+        }
+        return Ok(InkSlotId::from_sentinel(sentinel));
+    }
     let local_idx = raw.pool_index() as u32;
     if local_idx >= local_rgba_len {
         return Err(LoadError::InvalidHeaderOrDigest);
@@ -150,7 +409,7 @@ pub fn verify_and_relocate_rom_ink(
     let global_idx = reloc
         .static_ink_base
         .checked_add(local_idx)
-        .filter(|&v| v <= INK_INDEX_MASK)
+        .filter(|&v| v < INK_SENTINEL_PREFIX)
         .ok_or(LoadError::QuotaExceededFailClosed)?;
     Ok(InkSlotId::from_static_rgba(global_idx))
 }
@@ -208,12 +467,13 @@ impl GradientTemplateDesc {
                 .u32_le(48 + i * 4)
                 .ok_or(LoadError::InvalidHeaderOrDigest)?;
             if i < used {
-                // Gradient stops forbid nested gradients (allow_gradient = false) and dynamic inks.
+                // Gradient stops forbid nested gradients, dynamic inks, and `.inherit` sentinels.
                 let ink_slot = stops_ink
                     .get_mut(i)
                     .ok_or(LoadError::InvalidHeaderOrDigest)?;
-                *ink_slot = verify_and_relocate_rom_ink(
+                *ink_slot = verify_and_relocate_rom_ink_with_sentinels(
                     InkSlotId(raw_ink),
+                    false,
                     false,
                     local_rgba_len,
                     0,
@@ -296,8 +556,9 @@ impl BgImageTemplateDesc {
             .asset_base
             .checked_add(local_asset)
             .ok_or(LoadError::QuotaExceededFailClosed)?;
-        let tint = verify_and_relocate_rom_ink(
+        let tint = verify_and_relocate_rom_ink_with_sentinels(
             InkSlotId(raw_tint),
+            false,
             false,
             local_rgba_len,
             0,

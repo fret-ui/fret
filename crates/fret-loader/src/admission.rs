@@ -1,5 +1,165 @@
 use crate::container::{BundleRole, STATIC_ADMISSION_LEN};
 use crate::error::{LoadError, SafeBytes};
+use crate::rom_abi::PseudoStateMask;
+
+/// Hard ABI v1 ceiling on discrete skin variant cardinality per LUT (`G13`).
+pub const MAX_SKIN_LUT_VARIANTS: u16 = 64;
+/// Hard ABI v1 ceiling on post-specialization LUT entries per skin/component (`G13`).
+pub const MAX_SKIN_LUT_ENTRIES: u16 = 512;
+/// Default cap on verified `WireAttachment` rows in `0x0F ControllerWireTable`.
+pub const DEFAULT_MAX_WIRE_ATTACHMENTS: u32 = 16_384;
+/// Default cap on sparse verified wire edges in `0x0F ControllerWireTable`.
+pub const DEFAULT_MAX_WIRE_SPARSE_EDGES: u32 = 4_096;
+/// Default cap on bounded `state_scope` declarations in `0x10 StateScopeTable`.
+pub const DEFAULT_MAX_STATE_SCOPES: u16 = 1_024;
+/// Default cap on `state_scope` consumer bindings in `0x10 StateScopeTable`.
+pub const DEFAULT_MAX_STATE_SCOPE_BINDINGS: u32 = 16_384;
+/// Default cap on deduplicated `@theme(patch:)` contexts in `0x11 ThemePatchTable`.
+pub const DEFAULT_MAX_THEME_PATCH_CONTEXTS: u32 = 1_024;
+/// Default cap on total static `@theme(patch:)` entries across all contexts.
+pub const DEFAULT_MAX_THEME_PATCH_ENTRIES: u32 = 8_192;
+/// Default cap on static entries inside one `@theme(patch:)` context.
+pub const DEFAULT_MAX_ENTRIES_PER_THEME_PATCH: u16 = 256;
+
+/// Typed structural table and LUT admission budgets (`G07`, `G10`, `G13`, `G14`).
+///
+/// Hard ABI v1 ceilings (`MAX_SKIN_LUT_VARIANTS = 64`, `MAX_SKIN_LUT_ENTRIES = 512`) are always
+/// clamped by [`Self::effective_skin_lut_variants`] and [`Self::effective_skin_lut_entries`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AdmissionLimits {
+    pub max_skin_lut_variants: u16,
+    pub max_skin_lut_entries: u16,
+    pub max_wire_attachments: u32,
+    pub max_wire_sparse_edges: u32,
+    pub max_state_scopes: u16,
+    pub max_state_scope_bindings: u32,
+    pub max_theme_patch_contexts: u32,
+    pub max_theme_patch_entries: u32,
+    pub max_entries_per_theme_patch: u16,
+}
+
+impl Default for AdmissionLimits {
+    fn default() -> Self {
+        Self {
+            max_skin_lut_variants: MAX_SKIN_LUT_VARIANTS,
+            max_skin_lut_entries: MAX_SKIN_LUT_ENTRIES,
+            max_wire_attachments: DEFAULT_MAX_WIRE_ATTACHMENTS,
+            max_wire_sparse_edges: DEFAULT_MAX_WIRE_SPARSE_EDGES,
+            max_state_scopes: DEFAULT_MAX_STATE_SCOPES,
+            max_state_scope_bindings: DEFAULT_MAX_STATE_SCOPE_BINDINGS,
+            max_theme_patch_contexts: DEFAULT_MAX_THEME_PATCH_CONTEXTS,
+            max_theme_patch_entries: DEFAULT_MAX_THEME_PATCH_ENTRIES,
+            max_entries_per_theme_patch: DEFAULT_MAX_ENTRIES_PER_THEME_PATCH,
+        }
+    }
+}
+
+impl AdmissionLimits {
+    /// Configures structural admission budgets.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
+    /// Returns the effective skin variant cap, clamped to the ABI v1 ceiling (`<= 64`).
+    #[inline]
+    pub const fn effective_skin_lut_variants(&self) -> u16 {
+        if self.max_skin_lut_variants < MAX_SKIN_LUT_VARIANTS {
+            self.max_skin_lut_variants
+        } else {
+            MAX_SKIN_LUT_VARIANTS
+        }
+    }
+
+    /// Returns the effective post-specialization LUT entry cap, clamped to the ABI v1 ceiling (`<= 512`).
+    #[inline]
+    pub const fn effective_skin_lut_entries(&self) -> u16 {
+        if self.max_skin_lut_entries < MAX_SKIN_LUT_ENTRIES {
+            self.max_skin_lut_entries
+        } else {
+            MAX_SKIN_LUT_ENTRIES
+        }
+    }
+
+    /// Monotonically tightens every budget field against `other` and clamps ABI v1 hard ceilings.
+    ///
+    /// Any artifact rejected under `self` or `other` is guaranteed to remain rejected under
+    /// `self.tighten(other)`.
+    #[must_use]
+    pub const fn tighten(self, other: &Self) -> Self {
+        let Self {
+            max_skin_lut_variants,
+            max_skin_lut_entries,
+            max_wire_attachments,
+            max_wire_sparse_edges,
+            max_state_scopes,
+            max_state_scope_bindings,
+            max_theme_patch_contexts,
+            max_theme_patch_entries,
+            max_entries_per_theme_patch,
+        } = self;
+        let Self {
+            max_skin_lut_variants: o_variants,
+            max_skin_lut_entries: o_entries,
+            max_wire_attachments: o_wire_att,
+            max_wire_sparse_edges: o_wire_edges,
+            max_state_scopes: o_scopes,
+            max_state_scope_bindings: o_scope_bindings,
+            max_theme_patch_contexts: o_patch_ctx,
+            max_theme_patch_entries: o_patch_ent,
+            max_entries_per_theme_patch: o_per_patch,
+        } = *other;
+        const fn min_u16(a: u16, b: u16) -> u16 {
+            if a < b { a } else { b }
+        }
+        const fn min_u32(a: u32, b: u32) -> u32 {
+            if a < b { a } else { b }
+        }
+        Self {
+            max_skin_lut_variants: min_u16(
+                min_u16(max_skin_lut_variants, o_variants),
+                MAX_SKIN_LUT_VARIANTS,
+            ),
+            max_skin_lut_entries: min_u16(
+                min_u16(max_skin_lut_entries, o_entries),
+                MAX_SKIN_LUT_ENTRIES,
+            ),
+            max_wire_attachments: min_u32(max_wire_attachments, o_wire_att),
+            max_wire_sparse_edges: min_u32(max_wire_sparse_edges, o_wire_edges),
+            max_state_scopes: min_u16(max_state_scopes, o_scopes),
+            max_state_scope_bindings: min_u32(max_state_scope_bindings, o_scope_bindings),
+            max_theme_patch_contexts: min_u32(max_theme_patch_contexts, o_patch_ctx),
+            max_theme_patch_entries: min_u32(max_theme_patch_entries, o_patch_ent),
+            max_entries_per_theme_patch: min_u16(max_entries_per_theme_patch, o_per_patch),
+        }
+    }
+}
+
+/// Validates a specialized skin LUT against the `<= 64` variant and `<= 512` entry budgets (`G13`)
+/// as well as the caller's tightened [`AdmissionLimits`].
+pub fn check_skin_lut_budget(
+    variants: u16,
+    entry_count: u16,
+    pseudo_mask: PseudoStateMask,
+    limits: &AdmissionLimits,
+) -> Result<(), LoadError> {
+    if variants == 0 || entry_count == 0 {
+        return Err(LoadError::InvalidHeaderOrDigest);
+    }
+    if variants > limits.effective_skin_lut_variants()
+        || entry_count > limits.effective_skin_lut_entries()
+    {
+        return Err(LoadError::QuotaExceededFailClosed);
+    }
+    // `pseudo_mask.count_ones() <= 24` and `variants <= 64`, so `variants << popcount <= 2^30`.
+    let max_reachable = u64::from(variants) << pseudo_mask.count_ones();
+    if u64::from(entry_count) > max_reachable {
+        return Err(LoadError::InvalidHeaderOrDigest);
+    }
+    Ok(())
+}
 
 /// 12-pool watermark relocation bases (including `type_base: u16` to avoid `0x04 TypeTable` collisions across bundles).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,6 +198,7 @@ pub struct MountProfile {
     pub max_mod_font_atlas_bytes: u32,
     pub max_mod_texture_atlas_bytes: u32,
     pub min_mod_cue_interval_ms: u16,
+    pub admission_limits: AdmissionLimits,
 }
 
 impl MountProfile {
@@ -46,6 +207,79 @@ impl MountProfile {
     pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
         edit(&mut self);
         self
+    }
+
+    /// Monotonically tightens every security policy and resource budget against `other`.
+    ///
+    /// Non-finite or negative `max_mod_blur_radius_dp` values fail closed to `0.0`.
+    #[must_use]
+    pub fn tighten(self, other: &Self) -> Self {
+        let Self {
+            max_app_bundle_bytes,
+            max_mod_bundle_bytes,
+            max_mod_pak_bytes,
+            max_texture_dimension,
+            require_ed25519_signature,
+            verify_optional_signature,
+            allow_mod_hdr_headroom,
+            max_mod_offscreen_layers,
+            max_mod_blur_radius_dp,
+            max_mod_dynamic_ink_slots,
+            max_mod_dynamic_gradient_slots,
+            max_mod_dynamic_clamp_calc_slots,
+            max_mod_total_anim_tracks,
+            max_mod_font_atlas_bytes,
+            max_mod_texture_atlas_bytes,
+            min_mod_cue_interval_ms,
+            admission_limits,
+        } = self;
+        let Self {
+            max_app_bundle_bytes: o_app_bytes,
+            max_mod_bundle_bytes: o_mod_bytes,
+            max_mod_pak_bytes: o_pak_bytes,
+            max_texture_dimension: o_tex_dim,
+            require_ed25519_signature: o_req_sig,
+            verify_optional_signature: o_ver_sig,
+            allow_mod_hdr_headroom: o_hdr,
+            max_mod_offscreen_layers: o_layers,
+            max_mod_blur_radius_dp: o_blur,
+            max_mod_dynamic_ink_slots: o_ink,
+            max_mod_dynamic_gradient_slots: o_grad,
+            max_mod_dynamic_clamp_calc_slots: o_calc,
+            max_mod_total_anim_tracks: o_tracks,
+            max_mod_font_atlas_bytes: o_font_bytes,
+            max_mod_texture_atlas_bytes: o_tex_bytes,
+            min_mod_cue_interval_ms: o_cue_ms,
+            admission_limits: o_limits,
+        } = *other;
+        let tight_blur = if !max_mod_blur_radius_dp.is_finite()
+            || !o_blur.is_finite()
+            || max_mod_blur_radius_dp < 0.0
+            || o_blur < 0.0
+        {
+            0.0
+        } else {
+            max_mod_blur_radius_dp.min(o_blur).min(64.0)
+        };
+        Self {
+            max_app_bundle_bytes: max_app_bundle_bytes.min(o_app_bytes),
+            max_mod_bundle_bytes: max_mod_bundle_bytes.min(o_mod_bytes),
+            max_mod_pak_bytes: max_mod_pak_bytes.min(o_pak_bytes),
+            max_texture_dimension: max_texture_dimension.min(o_tex_dim),
+            require_ed25519_signature: require_ed25519_signature || o_req_sig,
+            verify_optional_signature: verify_optional_signature || o_ver_sig,
+            allow_mod_hdr_headroom: allow_mod_hdr_headroom && o_hdr,
+            max_mod_offscreen_layers: max_mod_offscreen_layers.min(o_layers),
+            max_mod_blur_radius_dp: tight_blur,
+            max_mod_dynamic_ink_slots: max_mod_dynamic_ink_slots.min(o_ink),
+            max_mod_dynamic_gradient_slots: max_mod_dynamic_gradient_slots.min(o_grad),
+            max_mod_dynamic_clamp_calc_slots: max_mod_dynamic_clamp_calc_slots.min(o_calc),
+            max_mod_total_anim_tracks: max_mod_total_anim_tracks.min(o_tracks),
+            max_mod_font_atlas_bytes: max_mod_font_atlas_bytes.min(o_font_bytes),
+            max_mod_texture_atlas_bytes: max_mod_texture_atlas_bytes.min(o_tex_bytes),
+            min_mod_cue_interval_ms: min_mod_cue_interval_ms.max(o_cue_ms),
+            admission_limits: admission_limits.tighten(&o_limits),
+        }
     }
 }
 
@@ -68,6 +302,7 @@ impl Default for MountProfile {
             max_mod_font_atlas_bytes: 8 * 1024 * 1024,
             max_mod_texture_atlas_bytes: 16 * 1024 * 1024,
             min_mod_cue_interval_ms: 80,
+            admission_limits: AdmissionLimits::default(),
         }
     }
 }

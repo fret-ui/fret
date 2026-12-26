@@ -51,6 +51,9 @@ pub enum SectionKind {
     I18nCatalog = 0x0C,
     FlatExprDag = 0x0D,
     ModOverrides = 0x0E,
+    ControllerWireTable = 0x0F,
+    StateScopeTable = 0x10,
+    ThemePatchTable = 0x11,
 }
 
 impl SectionKind {
@@ -71,6 +74,9 @@ impl SectionKind {
             0x0C => Some(Self::I18nCatalog),
             0x0D => Some(Self::FlatExprDag),
             0x0E => Some(Self::ModOverrides),
+            0x0F => Some(Self::ControllerWireTable),
+            0x10 => Some(Self::StateScopeTable),
+            0x11 => Some(Self::ThemePatchTable),
             _ => None,
         }
     }
@@ -329,6 +335,9 @@ pub fn verify_fretb_envelope(
 
     let mut prev_kind_raw: u16 = 0;
     let mut seen_mask: u32 = 0;
+    let mut template_summary = crate::rom_abi::TemplateRomSummary::default();
+    let mut seen_scope_count: u32 = 0;
+    let mut seen_theme_patch_count: u32 = 0;
     let mut entries = [None; MAX_SECTIONS];
     for (i, slot) in entries.iter_mut().enumerate().take(section_count as usize) {
         let ent_off = FRETB_HEADER_LEN + i * SECTION_ENTRY_LEN;
@@ -369,7 +378,12 @@ pub fn verify_fretb_envelope(
         if role == BundleRole::Mod
             && matches!(
                 kind,
-                SectionKind::HostBusBindings | SectionKind::TemplateRom | SectionKind::I18nCatalog
+                SectionKind::HostBusBindings
+                    | SectionKind::TemplateRom
+                    | SectionKind::I18nCatalog
+                    | SectionKind::ControllerWireTable
+                    | SectionKind::StateScopeTable
+                    | SectionKind::ThemePatchTable
             )
         {
             return Err(LoadError::ModForbiddenBinarySection);
@@ -381,11 +395,49 @@ pub fn verify_fretb_envelope(
             .slice(sec_off, sec_len)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
         match kind {
-            SectionKind::SkinAndKeyframe => {
-                crate::rom_abi::verify_skin_and_keyframes(section, elem_cnt, role)?
+            SectionKind::SkinAndKeyframe => crate::rom_abi::verify_skin_and_keyframes(
+                section,
+                elem_cnt,
+                role,
+                &profile.admission_limits,
+            )?,
+            SectionKind::TemplateRom => {
+                template_summary = crate::rom_abi::verify_template_rom(
+                    section,
+                    elem_cnt,
+                    &profile.admission_limits,
+                )?;
             }
-            SectionKind::TemplateRom => crate::rom_abi::verify_template_rom(section, elem_cnt)?,
-            SectionKind::ModOverrides => crate::rom_abi::verify_mod_overrides(section, elem_cnt)?,
+            SectionKind::ModOverrides => {
+                crate::rom_abi::verify_mod_overrides(section, elem_cnt, &profile.admission_limits)?
+            }
+            SectionKind::ControllerWireTable => {
+                crate::wire::verify_controller_wire_table(
+                    section,
+                    elem_cnt,
+                    role,
+                    &profile.admission_limits,
+                )?;
+            }
+            SectionKind::StateScopeTable => {
+                let verified = crate::state_scope::verify_state_scope_table(
+                    section,
+                    elem_cnt,
+                    role,
+                    &profile.admission_limits,
+                )?;
+                seen_scope_count = verified.scope_count();
+            }
+            SectionKind::ThemePatchTable => {
+                let verified = crate::theme_patch::verify_theme_patch_table(
+                    section,
+                    elem_cnt,
+                    role,
+                    uses_hdr_color,
+                    &profile.admission_limits,
+                )?;
+                seen_theme_patch_count = verified.context_count();
+            }
             _ => {}
         }
 
@@ -396,6 +448,17 @@ pub fn verify_fretb_envelope(
             byte_offset: sec_off as u32,
             byte_len: sec_len as u32,
         });
+    }
+
+    if let Some(max_scope_id) = template_summary.max_imported_scope_id
+        && u32::from(max_scope_id) >= seen_scope_count
+    {
+        return Err(LoadError::InvalidHeaderOrDigest);
+    }
+    if let Some(max_ctx_id) = template_summary.max_theme_patch_context_id
+        && u32::from(max_ctx_id) > seen_theme_patch_count
+    {
+        return Err(LoadError::InvalidHeaderOrDigest);
     }
 
     let expected_total = align16(prev_end).ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -424,4 +487,75 @@ pub fn verify_fretb_envelope(
         },
         entries,
     ))
+}
+
+/// Verified `.fretpak` Mod archive envelope together with its entry-0 `.fretb` header and directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedModFretpak {
+    bundle_offset: usize,
+    bundle_len: usize,
+    header: FretbHeader,
+    sections: [Option<SectionEntry>; MAX_SECTIONS],
+}
+
+impl VerifiedModFretpak {
+    #[inline]
+    pub const fn bundle_offset(&self) -> usize {
+        self.bundle_offset
+    }
+
+    #[inline]
+    pub const fn bundle_len(&self) -> usize {
+        self.bundle_len
+    }
+
+    #[inline]
+    pub const fn header(&self) -> FretbHeader {
+        self.header
+    }
+
+    #[inline]
+    pub const fn sections(&self) -> &[Option<SectionEntry>; MAX_SECTIONS] {
+        &self.sections
+    }
+}
+
+/// Verifies a `.fretpak` Mod archive and its embedded entry-0 `.fretb` bundle end-to-end.
+///
+/// Enforces `BundleRole::Mod` on entry 0 (rejecting smuggled `App` bundles with `E610`) and
+/// applies all Mod isolation rules (no `@wire`, `state_scope`, `@theme(patch:)`, forged
+/// `PseudoStateMask` bits, or over-budget LUTs).
+pub fn verify_mod_fretpak_bundle(
+    raw_pak: &[u8],
+    expected_target_pkg_hash: Option<[u8; 16]>,
+    profile: &MountProfile,
+    digest_domain_blake3_128: impl Fn(&[u8; 16], &[u8], &[u8]) -> [u8; 16],
+    digest_payload_blake3_128: impl Fn(&[u8]) -> [u8; 16],
+    verify_ed25519: impl Fn(&[u8; 80], &[u8; 64]) -> bool,
+) -> Result<VerifiedModFretpak, LoadError> {
+    let (bundle_offset, bundle_len) = verify_fretpak_envelope(
+        raw_pak,
+        profile.max_mod_pak_bytes,
+        &digest_domain_blake3_128,
+        digest_payload_blake3_128,
+    )?;
+    let bundle_bytes = SafeBytes(raw_pak)
+        .slice(bundle_offset, bundle_len)
+        .ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let (header, sections) = verify_fretb_envelope(
+        bundle_bytes,
+        expected_target_pkg_hash,
+        profile,
+        &digest_domain_blake3_128,
+        verify_ed25519,
+    )?;
+    if header.role != BundleRole::Mod {
+        return Err(LoadError::ModForbiddenBinarySection);
+    }
+    Ok(VerifiedModFretpak {
+        bundle_offset,
+        bundle_len,
+        header,
+        sections,
+    })
 }
