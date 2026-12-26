@@ -1,0 +1,492 @@
+@fret(1)
+import { studio_target, StudioDensityTokens } from "../../themes/density.fret"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { Icons, Icon } from "@fret_ui/icons"
+
+import { IconButton, StudioAction, StudioIconButtonSkin } from "../icon_button.fret"
+
+import { StudioInputSkin } from "../scrub_number.fret"
+
+import { ToggleButton } from "../toggle_button.fret"
+
+skin EditorSurface {
+    bg: $StudioTokens.surface.viewport
+    color: $StudioTokens.text.primary
+    font_family: $StudioTokens.font.mono
+    font_size: $StudioTokens.font.size_md
+    font_numeric: .tabular
+    line_height: 1.5x
+    border: { width: 1px, color: $StudioTokens.border.default }
+}
+
+skin EditorChrome {
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.secondary
+    font_family: $StudioTokens.font.sans
+    text_style: $StudioTokens.font.body
+    pad_x: 10dp
+    pad_y: 6dp
+    gap: 8dp
+    align_y: .center
+    border_bottom_width: 1px
+    border_color: $StudioTokens.border.default
+}
+
+export component CodeEditorRoot(
+    label: String = t("fret-ui-studio-editor-title"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    col(
+        w: 1fr,
+        h: 1fr,
+        skin: EditorSurface,
+        overflow: .clip,
+        ...root,
+        a11y_role: .group,
+        a11y_label: label,
+    ) as export part editor_surface: Skin<Paint, Typography> {
+        slot
+    }
+}
+
+export component CodeEditorHeader(
+    path: String,
+    language: String = "@fret(1)",
+    dirty: Bool = false,
+) {
+    row(w: 1fr, skin: EditorChrome) as export part editor_header: Skin<Paint> {
+        Icon(glyph: $Icons.file, color: $StudioTokens.accent.text, size: 16dp, a11y: .decorative)
+        text(
+            path,
+            w: 1fr,
+            direction: .ltr,
+            font_weight: 600,
+            color: $StudioTokens.text.primary,
+            truncate: true,
+            selectable: true,
+        ) as export part editor_path: Skin<Paint, Typography>
+        if dirty {
+            frame(
+                size: 7dp,
+                radius: $StudioTokens.radius.pill,
+                bg: $StudioTokens.status.warning,
+                a11y_label: t("fret-ui-studio-editor-dirty"),
+            ) {}
+        }
+        text(
+            language,
+            direction: .ltr,
+            pad_x: 6dp,
+            pad_y: 2dp,
+            radius: $StudioTokens.radius.sm,
+            bg: $StudioTokens.accent.subtle,
+            color: $StudioTokens.accent.text,
+            selectable: false,
+        )
+        slot actions
+    }
+}
+
+export component CodeEditorFindBar(
+    open: Bool = true,
+    inout query: String = "",
+    inout replacement: String = "",
+    inout case_sensitive: Bool = false,
+    inout whole_word: Bool = false,
+    current: Int = 0,
+    total: Int = 0,
+) {
+    out query_value: String = query
+    out replacement_value: String = replacement
+    out case_sensitive_value: Bool = case_sensitive
+    out whole_word_value: Bool = whole_word
+    event previous()
+    event next()
+    event replace()
+    event replace_all()
+    event dismiss()
+    if open {
+        flow(w: 1fr, dir: .row, wrap: true, skin: EditorChrome)
+            as export part editor_find: Skin<Paint> {
+            on cancel => emit self::dismiss()
+            row(w: clamp(170dp, 1fr, 380dp), gap: 6dp, align_y: .center) {
+                text_input(
+                    w: 1fr,
+                    skin: StudioInputSkin,
+                    a11y_label: t("fret-ui-studio-editor-find"),
+                    placeholder: t("fret-ui-studio-editor-find"),
+                    value <=>? query using .change,
+                ) as export part editor_query: Skin<Paint, Typography> {
+                    on submit => {
+                        if total > 0 {
+                            emit self::next()
+                        }
+                    }
+                }
+                text(
+                    f"{current} / {total}",
+                    direction: .ltr,
+                    role: .status,
+                    a11y_live: .polite,
+                    font_numeric: .tabular,
+                    selectable: false,
+                )
+            }
+            row(gap: 3dp, align_y: .center) {
+                IconButton(
+                    label: t("fret-ui-studio-editor-previous"),
+                    icon: $Icons.arrow_up,
+                    disabled: total == 0,
+                ) {
+                    on activate => emit self::previous()
+                }
+                IconButton(
+                    label: t("fret-ui-studio-editor-next"),
+                    icon: $Icons.arrow_down,
+                    disabled: total == 0,
+                ) {
+                    on activate => emit self::next()
+                }
+                ToggleButton(
+                    label: t("fret-ui-studio-editor-case"),
+                    icon: $Icons.search,
+                    checked <=>? case_sensitive,
+                    w: clamp(studio_target($env.pointer_coarse, 32dp), .fit, .unbounded),
+                    h: clamp(
+                        studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                        .fit,
+                        .unbounded,
+                    ),
+                    pad_x: 5dp,
+                ) {
+                    fill {
+                        text(
+                            t("fret-ui-studio-editor-case-short"),
+                            color: case_sensitive ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+                            selectable: false,
+                        )
+                    }
+                }
+                ToggleButton(
+                    label: t("fret-ui-studio-editor-word"),
+                    icon: $Icons.search,
+                    checked <=>? whole_word,
+                    w: clamp(studio_target($env.pointer_coarse, 32dp), .fit, .unbounded),
+                    h: clamp(
+                        studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                        .fit,
+                        .unbounded,
+                    ),
+                    pad_x: 5dp,
+                ) {
+                    fill {
+                        text(
+                            t("fret-ui-studio-editor-word-short"),
+                            color: whole_word ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+                            selectable: false,
+                        )
+                    }
+                }
+            }
+            text_input(
+                w: clamp(130dp, 1fr, 300dp),
+                skin: StudioInputSkin,
+                a11y_label: t("fret-ui-studio-editor-with"),
+                placeholder: t("fret-ui-studio-editor-with"),
+                value <=>? replacement using .change,
+            ) as export part editor_replacement: Skin<Paint, Typography> {
+                on submit => {
+                    if total > 0 {
+                        emit self::replace()
+                    }
+                }
+            }
+            StudioAction(
+                label: t("fret-ui-studio-editor-replace"),
+                disabled: total == 0,
+                w: clamp(studio_target($env.pointer_coarse, 32dp), .fit, .unbounded),
+                h: clamp(
+                    studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                    .fit,
+                    .unbounded,
+                ),
+            ) {
+                on activate => emit self::replace()
+            }
+            StudioAction(
+                label: t("fret-ui-studio-editor-all"),
+                disabled: total == 0,
+                w: clamp(studio_target($env.pointer_coarse, 32dp), .fit, .unbounded),
+                h: clamp(
+                    studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                    .fit,
+                    .unbounded,
+                ),
+            ) {
+                on activate => emit self::replace_all()
+            }
+            IconButton(label: t("fret-ui-studio-editor-close"), icon: $Icons.close) {
+                on activate => emit self::dismiss()
+            }
+        }
+    }
+}
+
+export component CodeEditorBody() {
+    row(w: 1fr, h: 1fr, direction: .ltr, overflow: .clip) as export part editor_body: Skin<Paint> {
+        slot
+    }
+}
+
+export component CodeEditorViewport(...root: Props<Layout, Paint, A11y>) {
+    scroll_view(w: 1fr, h: 1fr, axis: .y, overscroll: .contain, ...root)
+        as export part editor_viewport: Skin<Paint> {
+        col(w: 1fr, h: .fit) {
+            slot
+        }
+    }
+}
+
+skin SourceLine(active: Bool) {
+    when active { bg: $StudioTokens.accent.subtle }
+}
+
+skin EditorStatusBarSkin {
+    bg: $StudioTokens.surface.frame
+    color: $StudioTokens.text.secondary
+    font_family: $StudioTokens.font.sans
+    text_style: $StudioTokens.font.body
+    font_size: $StudioTokens.font.size_sm
+    font_numeric: .tabular
+    pad_x: 10dp
+    pad_y: 3dp
+    gap_x: 16dp
+    gap_y: 4dp
+    align_y: .center
+    border_top_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.separator
+}
+
+/// One stretch row per logical line. The divider belongs to the entire code column.
+export component CodeEditorLine(active: Bool = false, ...root: Props<Layout, Paint, A11y>) {
+    row(
+        w: 1fr,
+        h: clamp(24dp, .fit, .unbounded),
+        align_y: .stretch,
+        direction: .ltr,
+        skin: SourceLine(active: active),
+        ...root,
+    ) as export part editor_line: Skin<Paint> {
+        CodeEditorGutter() {
+            fill => slot gutter
+        }
+        col(
+            w: 1fr,
+            pad_start: 12dp,
+            pad_end: 8dp,
+            pad_y: 2dp,
+            border_start_width: 1px,
+            border_color: $StudioTokens.border.strong,
+            font_family: $StudioTokens.font.mono,
+            font_size: $StudioTokens.font.size_md,
+            line_height: 1.5x,
+        ) as export part editor_code: Skin<Paint, Typography> {
+            slot
+        }
+    }
+}
+
+export component CodeEditorGutter() {
+    row(
+        w: 3.25rem + 2dp + studio_target($env.pointer_coarse, 24dp),
+        pad_end: 2dp,
+        align_y: .start,
+        direction: .ltr,
+    ) as export part editor_gutter: Skin<Paint> {
+        row(w: 1fr, h: .fit, align_y: .center, direction: .ltr) {
+            slot
+        }
+    }
+}
+
+export component CodeEditorLineNumber(number: Int, active: Bool = false) {
+    text(
+        f"{number}",
+        w: 1fr,
+        pad_end: 6dp,
+        pad_y: 2dp,
+        font_numeric: .tabular,
+        font_family: $StudioTokens.font.mono,
+        font_size: $StudioTokens.font.size_md,
+        line_height: 1.5x,
+        text_align: .end,
+        color: active ? $StudioTokens.accent.text : $StudioTokens.text.muted,
+        font_weight: active ? 700 : 400,
+        selectable: false,
+    ) as export part editor_number: Skin<Paint, Typography>
+}
+
+export component CodeEditorFoldToggle(inout folded: Bool = false) wraps headless::Toggle {
+    event change(folded: Bool)
+    row(
+        skin: StudioIconButtonSkin,
+        size: studio_target($env.pointer_coarse, 24dp),
+        color: $StudioTokens.accent.text,
+        align_x: .center,
+        align_y: .center,
+        value <=>? folded,
+        aria_expanded: !folded,
+        a11y_label: folded ? t("fret-ui-studio-editor-expand") : t("fret-ui-studio-editor-fold"),
+    ) as export part trigger: Skin<Paint> {
+        on change(next) => emit self::change(next)
+        Icon(
+            glyph: folded ? $Icons.chevron_right : $Icons.chevron_down,
+            size: $StudioTokens.control.icon_size,
+            color: null,
+            hit: .none,
+            a11y: .decorative,
+        )
+    }
+}
+
+export component CodeEditorDiagnosticRow(message: String, error: Bool = false) {
+    col(
+        w: 1fr,
+        pad: 6dp,
+        gap: 4dp,
+        bg: error ? $StudioTokens.status.danger_tint : $StudioTokens.status.warning_tint,
+        border_start_width: 2px,
+        border_color: error ? $StudioTokens.status.danger : $StudioTokens.status.warning,
+    ) as export part editor_diagnostic: Skin<Paint> {
+        text(
+            message,
+            w: 1fr,
+            role: .status,
+            overflow_wrap: .anywhere,
+            font_family: $StudioTokens.font.sans,
+            text_style: $StudioTokens.font.body,
+            color: error ? $StudioTokens.status.danger : $StudioTokens.status.warning,
+            selectable: true,
+        ) as export part editor_message: Skin<Paint, Typography>
+        slot annotation
+    }
+}
+
+/// The caller supplies the overview marks and the projected viewport extent.
+export component CodeEditorMinimap(
+    top: Size = 10%,
+    extent: Size = 32%,
+    ...root: Props<Layout, Paint>,
+) {
+    stack(
+        w: 68dp,
+        h: 1fr,
+        bg: $StudioTokens.surface.panel,
+        border_start_width: 1px,
+        border_color: $StudioTokens.border.default,
+        hit: .none,
+        a11y: .decorative,
+        ...root,
+    ) as export part editor_minimap: Skin<Paint> {
+        col(w: 100%, h: 100%, pad: 6dp, gap: 3dp) {
+            slot
+        }
+        col(w: 100%, h: 100%) {
+            frame(h: top, w: 1fr) {}
+            frame(
+                h: extent,
+                w: 1fr,
+                bg: $StudioTokens.accent.text,
+                opacity: 0.14,
+                border: { width: 1px, color: $StudioTokens.accent.primary },
+            ) as export part editor_slider: Skin<Paint> {}
+        }
+    }
+}
+
+export component CodeEditorStatusBar(
+    line: Int,
+    column: Int,
+    cursors: Int = 1,
+    encoding: String = "UTF-8",
+    ending: String = "LF",
+    language: String = "@fret(1)",
+    errors: Int = 0,
+    warnings: Int = 0,
+) {
+    flow(
+        w: 1fr,
+        h: clamp($StudioDensityTokens.density.status, .fit, .unbounded),
+        dir: .row,
+        wrap: true,
+        distribute: .space_between,
+        skin: EditorStatusBarSkin,
+        direction: .ltr,
+    ) as export part editor_status: Skin<Paint, Typography> {
+        flow(dir: .row, wrap: true, gap_x: 12dp, gap_y: 2dp, align_y: .center) {
+            row(gap: 10dp, align_y: .center) {
+                row(
+                    gap: 4dp,
+                    align_y: .center,
+                    a11y_label: t("fret-ui-studio-editor-errors", args: { errors: errors }),
+                ) {
+                    Icon(
+                        glyph: $Icons.error,
+                        size: $StudioTokens.control.icon_size_small,
+                        color: errors > 0 ? $StudioTokens.status.danger : $StudioTokens.text.muted,
+                        a11y: .decorative,
+                    )
+                    text(
+                        f"{errors}",
+                        font_numeric: .tabular,
+                        color: errors > 0 ? $StudioTokens.status.danger : $StudioTokens.text.muted,
+                        selectable: false,
+                    )
+                }
+                row(
+                    gap: 4dp,
+                    align_y: .center,
+                    a11y_label: t("fret-ui-studio-editor-warnings", args: { warnings: warnings }),
+                ) {
+                    Icon(
+                        glyph: $Icons.warning,
+                        size: $StudioTokens.control.icon_size_small,
+                        color: warnings > 0 ? $StudioTokens.status.warning : $StudioTokens.text.muted,
+                        a11y: .decorative,
+                    )
+                    text(
+                        f"{warnings}",
+                        font_numeric: .tabular,
+                        color: warnings > 0 ? $StudioTokens.status.warning : $StudioTokens.text.muted,
+                        selectable: false,
+                    )
+                }
+            }
+            slot
+        }
+        flow(dir: .row, wrap: true, gap_x: 12dp, gap_y: 2dp, align_y: .center) {
+            if line > 0 && column > 0 {
+                text(
+                    t("fret-ui-studio-editor-position", args: { line: line, column: column }),
+                    color: $StudioTokens.text.primary,
+                    font_numeric: .tabular,
+                    selectable: false,
+                )
+            }
+            if cursors > 1 {
+                text(
+                    t("fret-ui-studio-editor-cursors", args: { cursors: cursors }),
+                    color: $StudioTokens.accent.text,
+                    font_numeric: .tabular,
+                    selectable: false,
+                )
+            }
+            text(encoding, color: $StudioTokens.text.secondary, selectable: false)
+            text(ending, color: $StudioTokens.text.secondary, selectable: false)
+            text(language, color: $StudioTokens.text.secondary, selectable: false)
+            slot trailing
+        }
+    }
+}

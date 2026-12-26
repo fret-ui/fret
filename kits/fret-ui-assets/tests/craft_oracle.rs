@@ -2,6 +2,8 @@
 
 #[path = "fixtures/app_shell.rs"]
 mod app_shell;
+#[path = "fixtures/code_editor.rs"]
+mod code_editor;
 #[path = "fixtures/craft_harness.rs"]
 pub mod craft_harness;
 #[path = "craft_oracle/mod.rs"]

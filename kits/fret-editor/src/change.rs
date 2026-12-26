@@ -73,6 +73,11 @@ pub enum ChangeError {
         /// Offending byte offset.
         offset: usize,
     },
+    /// An endpoint splits a CRLF line ending.
+    SplitCrLf {
+        /// Offending byte offset.
+        offset: usize,
+    },
     /// Computing merged section or post-change lengths overflowed `usize::MAX`.
     LengthOverflow,
     /// Reserving buffer capacity for an edit or its inverse failed (e.g. huge shared-rope delete).
@@ -101,6 +106,7 @@ impl fmt::Display for ChangeError {
             Self::InvalidUtf8Boundary { offset } => {
                 write!(f, "offset {offset} is not a UTF-8 character boundary")
             }
+            Self::SplitCrLf { offset } => write!(f, "offset {offset} splits a CRLF line ending"),
             Self::LengthOverflow => write!(f, "document or inserted length overflowed usize::MAX"),
             Self::AllocationFailed { bytes } => {
                 write!(f, "failed to allocate {bytes} bytes for change payload")
@@ -655,6 +661,54 @@ impl ChangeDesc {
                 new_to: new_off,
             })
         })
+    }
+
+    /// Aligned line runs. Only reuse gaps with identical line and byte lengths.
+    pub(crate) fn line_runs(
+        &self,
+        old: &crate::Rope,
+        new: &crate::Rope,
+        keep_whole: bool,
+    ) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+        let mut runs: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+        for r in self.iter_changed_ranges() {
+            // A CR/LF join can move the line start before the first changed byte.
+            let seam = !old.is_valid_cursor_boundary(r.old_from)
+                || !new.is_valid_cursor_boundary(r.new_from);
+            let start = |rope: &crate::Rope, at: usize| {
+                rope.byte_to_line(at.saturating_sub(usize::from(seam)))
+            };
+            let a = start(old, r.old_from);
+            let b = start(new, r.new_from);
+            let x = old.byte_to_line(r.old_to);
+            let y = new.byte_to_line(r.new_to);
+            let whole = keep_whole
+                && old.line_start_byte(a) == Some(r.old_from)
+                && new.line_start_byte(b) == Some(r.new_from)
+                && old.line_start_byte(x) == Some(r.old_to)
+                && new.line_start_byte(y) == Some(r.new_to);
+            let end = usize::from(!whole);
+            if let Some((o, n)) = runs.last_mut()
+                && (a < o.end || b < n.end)
+            {
+                o.end = o.end.max(x + end);
+                n.end = n.end.max(y + end);
+            } else {
+                runs.push((a..x + end, b..y + end));
+            }
+        }
+        let gap = |rope: &crate::Rope, from, to| {
+            let at = |i| rope.line_start_byte(i).unwrap_or(rope.len_bytes());
+            (to - from, at(to) - at(from))
+        };
+        let (mut a, mut b) = (0, 0);
+        for (o, n) in &runs {
+            if gap(old, a, o.start) != gap(new, b, n.start) {
+                return None;
+            }
+            (a, b) = (o.end, n.end);
+        }
+        (gap(old, a, old.line_count()) == gap(new, b, new.line_count())).then_some(runs)
     }
 
     /// Returns whether any changed section intersects `[from, to]` (inclusive of boundary insertions).

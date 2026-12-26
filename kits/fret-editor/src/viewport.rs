@@ -578,15 +578,33 @@ impl LineExtentIndex {
         let edit_end = start_line.saturating_add(deleted_lines);
         let line_shift = inserted_lines as isize - deleted_lines as isize;
 
+        self.remap_rows(|line| {
+            if line < start_line {
+                Some(line)
+            } else if line >= edit_end {
+                Some(line.saturating_add_signed(line_shift))
+            } else {
+                None
+            }
+        });
+        let new_anchor_line = if anchor_line < start_line {
+            anchor_line
+        } else if anchor_line >= edit_end {
+            (anchor_line as isize + line_shift).max(0) as usize
+        } else {
+            start_line
+        };
+        let new_anchor_y = self.line_offset(new_anchor_line);
+        new_anchor_y - old_anchor_y
+    }
+
+    fn remap_rows(&mut self, mut map: impl FnMut(usize) -> Option<usize>) {
         if !self.blocks.is_empty() {
             let mut surviving = Vec::with_capacity(self.len);
             for block in self.blocks.drain(..) {
                 for mut entry in block.entries {
-                    if entry.line < start_line {
-                        surviving.push(entry);
-                    } else if entry.line >= edit_end {
-                        let shifted = (entry.line as isize + line_shift).max(0) as usize;
-                        entry.line = shifted;
+                    if let Some(line) = map(entry.line) {
+                        entry.line = line;
                         surviving.push(entry);
                     }
                 }
@@ -599,16 +617,6 @@ impl LineExtentIndex {
             }
             self.rebuild_fenwick();
         }
-
-        let new_anchor_line = if anchor_line < start_line {
-            anchor_line
-        } else if anchor_line >= edit_end {
-            (anchor_line as isize + line_shift).max(0) as usize
-        } else {
-            start_line
-        };
-        let new_anchor_y = self.line_offset(new_anchor_line);
-        new_anchor_y - old_anchor_y
     }
 
     /// Returns the logical pixel height of `line` in `O(1)` (uniform) or `O(log M)` (measured).
@@ -937,6 +945,7 @@ pub struct ProjectedSelectionSpan {
 #[derive(Debug, Clone)]
 pub struct VirtualLineViewport {
     config: ViewportConfig,
+    folds: crate::FoldMap,
     extents: LineExtentIndex,
     slots: VecDeque<VisibleLineSlot>,
     spare_slots: Vec<VisibleLineSlot>,
@@ -947,6 +956,7 @@ pub struct VirtualLineViewport {
     total_height: f64,
     effective_scroll_y: f64,
     last_doc_id: Option<u64>,
+    slots_dirty: bool,
     last_rope: Option<Rope>,
     last_rope_revision: Option<u64>,
     marks: Vec<ProjectedMark>,
@@ -954,6 +964,27 @@ pub struct VirtualLineViewport {
     inlays: Vec<ProjectedInlay>,
     carets: Vec<ProjectedCaret>,
     selection_spans: Vec<ProjectedSelectionSpan>,
+}
+
+struct FoldEdit<'a> {
+    old: crate::FoldMap,
+    view: &'a mut VirtualLineViewport,
+}
+impl std::ops::Deref for FoldEdit<'_> {
+    type Target = crate::FoldMap;
+    fn deref(&self) -> &Self::Target {
+        &self.view.folds
+    }
+}
+impl std::ops::DerefMut for FoldEdit<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.view.folds
+    }
+}
+impl Drop for FoldEdit<'_> {
+    fn drop(&mut self) {
+        self.view.finish_fold_edit(&self.old);
+    }
 }
 
 impl Default for VirtualLineViewport {
@@ -972,6 +1003,7 @@ impl VirtualLineViewport {
                 default_line_height: line_height,
                 ..config
             },
+            folds: crate::FoldMap::default(),
             extents: LineExtentIndex::new(line_height),
             slots: VecDeque::new(),
             spare_slots: Vec::new(),
@@ -982,6 +1014,7 @@ impl VirtualLineViewport {
             total_height: 0.0,
             effective_scroll_y: 0.0,
             last_doc_id: None,
+            slots_dirty: true,
             last_rope: None,
             last_rope_revision: None,
             marks: Vec::new(),
@@ -1047,6 +1080,43 @@ impl VirtualLineViewport {
         }
     }
 
+    /// Fold index for this view. Extents and window ranges use visible rows.
+    /// Slot indices, byte ranges and projected overlays retain document coordinates.
+    pub fn folds(&self) -> &crate::FoldMap {
+        &self.folds
+    }
+
+    /// Remaps surviving measurements and returns the scroll delta that keeps
+    /// the same document line (or its new header) and intra-line pixel offset.
+    pub fn update_folds_anchored(&mut self, edit: impl FnOnce(&mut crate::FoldMap)) -> f64 {
+        let old = self.folds.clone();
+        edit(&mut self.folds);
+        self.finish_fold_edit(&old)
+    }
+
+    fn finish_fold_edit(&mut self, old: &crate::FoldMap) -> f64 {
+        if old.ranges().eq(self.folds.ranges()) {
+            return 0.;
+        }
+        self.slots_dirty = true;
+        let row = self.visible_lines.start;
+        let before = self.extents.line_offset(row);
+        let anchor = self.folds.doc_line_to_visible(old.visible_line_to_doc(row));
+        self.extents.remap_rows(|i| {
+            let doc = old.visible_line_to_doc(i);
+            (!self.folds.is_line_hidden(doc)).then(|| self.folds.doc_line_to_visible(doc))
+        });
+        self.extents.line_offset(anchor) - before
+    }
+
+    /// Edits folds without scroll compensation. No-op edits preserve measurements.
+    pub fn folds_mut(&mut self) -> impl std::ops::DerefMut<Target = crate::FoldMap> + '_ {
+        FoldEdit {
+            old: self.folds.clone(),
+            view: self,
+        }
+    }
+
     /// Borrows the viewport configuration.
     #[inline]
     #[must_use]
@@ -1066,7 +1136,7 @@ impl VirtualLineViewport {
     /// Invalidates cached line y-offsets so the next [`Self::project`] refreshes geometry.
     #[inline]
     pub fn extents_mut(&mut self) -> &mut LineExtentIndex {
-        self.last_rope_revision = None;
+        self.slots_dirty = true;
         &mut self.extents
     }
 
@@ -1075,7 +1145,7 @@ impl VirtualLineViewport {
     /// `scroll_y` to keep the visible reading anchor rock-steady at `0.0 px` drift.
     pub fn set_line_height_anchored(&mut self, line: usize, height: f32) -> f64 {
         let delta = self.extents.set_line_height(line, height);
-        self.last_rope_revision = None;
+        self.slots_dirty = true;
         if line < self.visible_lines.start {
             delta
         } else {
@@ -1099,77 +1169,76 @@ impl VirtualLineViewport {
             self.last_rope_revision = Some(new_revision);
             return 0.0;
         }
-        // Coalesce touched line spans into disjoint intervals (preserving untouched lines on pure
-        // whole-line insertions/deletions), then apply from back to front so earlier line indices
-        // stay in `old_rope` coordinates while shifting `extents`.
-        let mut line_edits: Vec<(usize, usize, usize, usize)> = Vec::new();
-        for changed in changes.iter_changed_ranges() {
-            let old_start = old_rope.byte_to_line(changed.old_from);
-            let old_end = old_rope.byte_to_line(changed.old_to);
-            let new_start = new_rope.byte_to_line(changed.new_from);
-            let new_end = new_rope.byte_to_line(changed.new_to);
-
-            let whole_line = old_rope.line_start_byte(old_start) == Some(changed.old_from)
-                && old_rope.line_start_byte(old_end) == Some(changed.old_to)
-                && new_rope.line_start_byte(new_start) == Some(changed.new_from)
-                && new_rope.line_start_byte(new_end) == Some(changed.new_to);
-
-            let (o_from, o_to, n_from, n_to) = if whole_line {
-                (old_start, old_end, new_start, new_end)
-            } else {
-                (old_start, old_end + 1, new_start, new_end + 1)
-            };
-
-            if let Some(last) = line_edits.last_mut()
-                && o_from <= last.1
-            {
-                last.1 = last.1.max(o_to);
-                last.3 = last.3.max(n_to);
-            } else {
-                line_edits.push((o_from, o_to, n_from, n_to));
-            }
+        let mut runs = changes
+            .line_runs(old_rope, new_rope, true)
+            .unwrap_or_else(|| vec![(0..old_rope.line_count(), 0..new_rope.line_count())]);
+        let old = self.folds.clone();
+        self.folds.apply_change_desc(old_rope, new_rope, changes);
+        let old_count = old.visible_line_count(old_rope.line_count());
+        let new_count = self.folds.visible_line_count(new_rope.line_count());
+        // Include any newly revealed (or newly hidden) prefix of each unchanged
+        // gap in the preceding edit. The remaining visible suffix shifts intact.
+        let (mut old_next, mut new_next) = (old_count, new_count);
+        let mut delta = 0isize;
+        for (o, n) in runs.iter_mut().rev() {
+            *o = old.visible_line_count(o.start)..old.visible_line_count(o.end);
+            *n = self.folds.visible_line_count(n.start)..self.folds.visible_line_count(n.end);
+            let common = (old_next - o.end).min(new_next - n.end);
+            o.end = old_next - common;
+            n.end = new_next - common;
+            delta += n.len() as isize - o.len() as isize;
+            (old_next, new_next) = (o.start, n.start);
         }
-
-        let mut total_compensation = 0.0_f64;
-        let mut anchor_line = self.visible_lines.start;
-        for (old_start, old_end_excl, new_start, new_end_excl) in line_edits.into_iter().rev() {
-            let deleted_lines = old_end_excl.saturating_sub(old_start);
-            let inserted_lines = new_end_excl.saturating_sub(new_start);
-            let comp = self.extents.apply_line_delta(
-                old_start,
-                deleted_lines,
-                inserted_lines,
-                anchor_line,
-            );
-            total_compensation += comp;
-            if anchor_line >= old_end_excl {
-                let shift = inserted_lines as isize - deleted_lines as isize;
-                anchor_line = (anchor_line as isize + shift).max(0) as usize;
-            } else if anchor_line >= old_start {
-                anchor_line = old_start;
+        debug_assert_eq!(delta, new_count as isize - old_count as isize);
+        let anchor = self.visible_lines.start;
+        let before = self.extents.line_offset(anchor);
+        let mut shift = 0;
+        let mut edits = runs.iter().peekable();
+        self.extents.remap_rows(|line| {
+            while let Some((o, n)) = edits.peek() {
+                if line < o.start {
+                    break;
+                }
+                if line < o.end {
+                    return None;
+                }
+                shift = n.end as isize - o.end as isize;
+                edits.next();
             }
-        }
-        self.last_rope = None;
-        self.last_rope_revision = None;
-        let _ = new_revision;
-        total_compensation
+            Some(line.saturating_add_signed(shift))
+        });
+        let mapped = runs
+            .iter()
+            .rev()
+            .find(|(o, _)| o.start <= anchor)
+            .map_or(anchor, |(o, n)| {
+                if anchor < o.end {
+                    n.start
+                } else {
+                    n.end + (anchor - o.end)
+                }
+            });
+        self.slots_dirty = true;
+        self.last_rope = Some(new_rope.clone());
+        self.last_rope_revision = Some(new_revision);
+        self.extents.line_offset(mapped) - before
     }
 
     /// Forces the next [`Self::project`] to refresh all visible line slots from the [`Rope`].
     #[inline]
     pub fn invalidate(&mut self) {
-        self.last_rope_revision = None;
+        self.slots_dirty = true;
         self.last_rope = None;
     }
 
-    /// Strictly visible logical line range `[first_visible..last_visible]` (excluding overscan).
+    /// Strictly visible row range after folding `[first_visible..last_visible]` (excluding overscan).
     #[inline]
     #[must_use]
     pub fn visible_lines(&self) -> Range<usize> {
         self.visible_lines.clone()
     }
 
-    /// Full projected logical line range including overscan (`slots().len() == window_lines().len()`).
+    /// Full projected row range after folding including overscan (`slots().len() == window_lines().len()`).
     #[inline]
     #[must_use]
     pub fn window_lines(&self) -> Range<usize> {
@@ -1183,7 +1252,7 @@ impl VirtualLineViewport {
         self.window_bytes.clone()
     }
 
-    /// Total document logical line count observed at the last [`Self::project`].
+    /// Total row count after folding observed at the last [`Self::project`].
     #[inline]
     #[must_use]
     pub const fn total_lines(&self) -> usize {
@@ -1211,14 +1280,14 @@ impl VirtualLineViewport {
         self.slots.iter()
     }
 
-    /// Looks up a projected slot by logical `line_index` in `O(1)`.
+    /// Looks up a projected slot by document line in logarithmic time in the number of folds.
     #[inline]
     #[must_use]
     pub fn slot_for_line(&self, line_index: usize) -> Option<&VisibleLineSlot> {
-        if line_index < self.window_lines.start || line_index >= self.window_lines.end {
-            return None;
-        }
-        self.slots.get(line_index - self.window_lines.start)
+        let row = self.folds.doc_line_to_visible(line_index);
+        self.slots
+            .get(row.checked_sub(self.window_lines.start)?)
+            .filter(|s| s.line_index == line_index)
     }
 
     /// Projected mark decorations clipped strictly to [`Self::window_lines`].
@@ -1333,13 +1402,16 @@ impl VirtualLineViewport {
                 .is_some_and(|prev_rev| rope_revision <= prev_rev);
 
         if switched_doc_id || switched_unkeyed_doc {
+            self.folds.unfold_all();
             self.extents.clear_overrides();
         }
 
-        let same_content =
-            !switched_doc_id && same_rope_root && self.last_rope_revision == Some(rope_revision);
+        let same_content = !self.slots_dirty
+            && !switched_doc_id
+            && same_rope_root
+            && self.last_rope_revision == Some(rope_revision);
 
-        let total_lines = rope.line_count();
+        let total_lines = self.folds.visible_line_count(rope.line_count());
         self.total_lines = total_lines;
         self.total_height = self.extents.total_height(total_lines);
 
@@ -1394,6 +1466,7 @@ impl VirtualLineViewport {
         let new_window = win_start..win_end;
 
         self.sync_slots(rope, new_window.clone(), same_content);
+        self.slots_dirty = false;
         self.window_lines = new_window;
         self.last_doc_id = doc_id;
         if !same_rope_root {
@@ -1407,9 +1480,26 @@ impl VirtualLineViewport {
         };
         self.window_bytes = window_bytes.clone();
 
-        let include_eof_end = self.window_lines.end >= total_lines;
-        self.project_decorations(decorations, &window_bytes, include_eof_end);
-        self.project_selections(selection, &window_bytes, include_eof_end);
+        self.marks.clear();
+        self.line_decorations.clear();
+        self.inlays.clear();
+        self.carets.clear();
+        self.selection_spans.clear();
+        // Query disjoint byte runs so even dense syntax layers skip hidden lines.
+        let mut first = 0;
+        while first < self.slots.len() {
+            let mut last = first;
+            while last + 1 < self.slots.len()
+                && self.slots[last + 1].line_index == self.slots[last].line_index + 1
+            {
+                last += 1;
+            }
+            let bytes = self.slots[first].byte_range.start..self.slots[last].byte_range.end;
+            let eof = self.slots[last].line_index + 1 == rope.line_count();
+            self.project_decorations(decorations, &bytes, eof);
+            self.project_selections(selection, &bytes, eof);
+            first = last + 1;
+        }
     }
 
     fn recycle_all_slots(&mut self) {
@@ -1425,11 +1515,14 @@ impl VirtualLineViewport {
     }
 
     fn populate_slot(
+        folds: &crate::FoldMap,
         extents: &LineExtentIndex,
         rope: &Rope,
         slot: &mut VisibleLineSlot,
         line: usize,
     ) {
+        let row = line;
+        let line = folds.visible_line_to_doc(row);
         let byte_range = rope.line_range(line).unwrap_or(0..0);
         let ending = rope.line_ending(line).unwrap_or(LineEnding::None);
         let content_end = byte_range.end.saturating_sub(ending.len_bytes());
@@ -1437,8 +1530,8 @@ impl VirtualLineViewport {
         slot.byte_range = byte_range.clone();
         slot.content_range = byte_range.start..content_end;
         slot.line_ending = ending;
-        slot.y_offset = extents.line_offset(line);
-        slot.height = extents.line_height(line);
+        slot.y_offset = extents.line_offset(row);
+        slot.height = extents.line_height(row);
         let _ = rope.write_line_to(line, false, &mut slot.text);
     }
 
@@ -1465,7 +1558,7 @@ impl VirtualLineViewport {
 
             while cur_start < new_window.start && cur_end < new_window.end {
                 if let Some(mut slot) = self.slots.pop_front() {
-                    Self::populate_slot(&self.extents, rope, &mut slot, cur_end);
+                    Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_end);
                     self.slots.push_back(slot);
                 }
                 cur_start += 1;
@@ -1475,7 +1568,7 @@ impl VirtualLineViewport {
                 cur_start -= 1;
                 cur_end -= 1;
                 if let Some(mut slot) = self.slots.pop_back() {
-                    Self::populate_slot(&self.extents, rope, &mut slot, cur_start);
+                    Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_start);
                     self.slots.push_front(slot);
                 }
             }
@@ -1494,12 +1587,12 @@ impl VirtualLineViewport {
             while cur_start > new_window.start {
                 cur_start -= 1;
                 let mut slot = self.pop_spare_or_alloc();
-                Self::populate_slot(&self.extents, rope, &mut slot, cur_start);
+                Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_start);
                 self.slots.push_front(slot);
             }
             while cur_end < new_window.end {
                 let mut slot = self.pop_spare_or_alloc();
-                Self::populate_slot(&self.extents, rope, &mut slot, cur_end);
+                Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_end);
                 self.slots.push_back(slot);
                 cur_end += 1;
             }
@@ -1517,7 +1610,7 @@ impl VirtualLineViewport {
             self.slots.push_back(slot);
         }
         for (slot, line) in self.slots.iter_mut().zip(new_window) {
-            Self::populate_slot(&self.extents, rope, slot, line);
+            Self::populate_slot(&self.folds, &self.extents, rope, slot, line);
         }
     }
 
@@ -1551,10 +1644,6 @@ impl VirtualLineViewport {
         window_bytes: &Range<usize>,
         include_eof_end: bool,
     ) {
-        self.marks.clear();
-        self.line_decorations.clear();
-        self.inlays.clear();
-
         if self.slots.is_empty()
             || window_bytes.start > window_bytes.end
             || (window_bytes.start == window_bytes.end && !include_eof_end)
@@ -1644,9 +1733,6 @@ impl VirtualLineViewport {
         window_bytes: &Range<usize>,
         include_eof_end: bool,
     ) {
-        self.carets.clear();
-        self.selection_spans.clear();
-
         if self.slots.is_empty() {
             return;
         }

@@ -1,0 +1,268 @@
+//! Isolated multi-cursor editing commands and bounded bracket matching.
+use crate::{
+    ChangeError, ChangeSet, EditorDocument, FretTokenizer, HighlightTokenKind, LineTokenizer,
+    MapAssoc, MultiCursorEdit, Rope, TextEdit,
+    selection::{finalize_post_edit_carets, map_post_edit_selections, touched_lines},
+};
+
+pub(crate) fn closing(c: char) -> Option<char> {
+    Some(match c {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        '"' | '\'' => c,
+        _ => return None,
+    })
+}
+
+pub(crate) fn escaped_quote(rope: &Rope, at: usize, c: char) -> bool {
+    matches!(c, '"' | '\'')
+        && (0..at)
+            .rev()
+            .take_while(|&i| rope.byte_at(i) == Some(b'\\'))
+            .count()
+            % 2
+            == 1
+}
+
+pub(crate) fn standalone(rope: &Rope, at: usize, c: char) -> bool {
+    rope.char_at(at) == Some(c)
+        && crate::selection::snap_grapheme_floor_rope(rope, at) == at
+        && crate::selection::next_grapheme_boundary_rope(rope, at) == at + c.len_utf8()
+}
+
+/// Finds the mate of the bracket at a byte offset within a byte radius.
+/// Lexical context starts in code at the left window edge.
+pub fn find_matching_bracket(rope: &Rope, byte: usize, radius: usize) -> Option<usize> {
+    if !matches!(
+        rope.byte_at(byte)?,
+        b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'<' | b'>'
+    ) {
+        return None;
+    }
+    let start = rope.snap_boundary_ceil(byte.saturating_sub(radius));
+    let end = rope.snap_boundary_floor(
+        byte.saturating_add(radius)
+            .saturating_add(1)
+            .min(rope.len_bytes()),
+    );
+    let slice = rope.slice(start..end).ok()?.to_cow();
+    let angles = matches!(rope.byte_at(byte), Some(b'<' | b'>'));
+    let mut stack = Vec::new();
+    let mut state = 0;
+    let mut offset = start;
+    for line in slice.split_inclusive(['\r', '\n']) {
+        let mut found = None;
+        state = FretTokenizer.tokenize_line(line, state, &mut |r, k| {
+            if !matches!(
+                k,
+                HighlightTokenKind::Punctuation | HighlightTokenKind::Operator
+            ) {
+                return;
+            }
+            let pos = offset + r.start;
+            let c = line.as_bytes()[r.start] as char;
+            // Comparisons and binding arrows must not unbalance structural delimiters.
+            if matches!(c, '<' | '>') != angles {
+                return;
+            }
+            if angles && c == '<' {
+                let ident = line[..r.start]
+                    .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .next()
+                    .unwrap_or_default();
+                if !ident.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+                    return;
+                }
+            }
+            if angles
+                && (line.as_bytes().get(r.end) == Some(&b'=')
+                    || c == '>' && line[..r.start].ends_with(['-', '=']))
+            {
+                return;
+            }
+            if let Some(close) = closing(c) {
+                stack.push((close, pos));
+            } else if matches!(c, ')' | ']' | '}' | '>')
+                && let Some((expected, open)) = stack.pop()
+            {
+                if c != expected {
+                    stack.clear();
+                } else if pos == byte {
+                    found = Some(open);
+                } else if open == byte {
+                    found = Some(pos);
+                }
+            }
+        });
+        if found.is_some() {
+            return found;
+        }
+        offset += line.len();
+    }
+    None
+}
+
+impl EditorDocument {
+    fn type_at_cursors(
+        &mut self,
+        time: u64,
+        mut build: impl FnMut(&Rope, usize, usize) -> (String, usize),
+    ) -> Result<ChangeSet, ChangeError> {
+        let mut inserts = Vec::new();
+        let mut carets = Vec::new();
+        let mut inserted = 0;
+        let mut removed = 0;
+        for r in self.selection().ranges() {
+            let (text, advance) = build(self.rope(), r.from(), r.to());
+            carets.push(r.from() - removed + inserted + advance);
+            inserted += text.len();
+            removed += r.to() - r.from();
+            inserts.push(text);
+        }
+        let edits: Vec<_> = self
+            .selection()
+            .iter()
+            .zip(&inserts)
+            .map(|(r, s)| TextEdit::replace(r.from(), r.to(), s))
+            .collect();
+        let selection = finalize_post_edit_carets(
+            self.rope(),
+            &edits,
+            &carets,
+            self.selection().primary_index(),
+        );
+        let changes = ChangeSet::from_edits(self.rope().len_bytes(), edits)?;
+        self.apply_edit(MultiCursorEdit { changes, selection }, time)
+    }
+
+    /// Wraps selections, pairs openers and skips matching closers without a text edit.
+    pub fn insert_pair_or_skip(&mut self, c: char, time_ms: u64) -> Result<ChangeSet, ChangeError> {
+        self.type_at_cursors(time_ms, |rope, a, b| {
+            let next = rope.char_at(b);
+            let quote = matches!(c, '"' | '\'');
+            let escaped = escaped_quote(rope, a, c);
+            if a == b
+                && !escaped
+                && standalone(rope, b, c)
+                && (quote || matches!(c, ')' | ']' | '}' | '>'))
+            {
+                return (String::new(), 1);
+            }
+            if let Some(close) = closing(c)
+                && (a != b
+                    || !escaped
+                        && !next.is_some_and(crate::selection::is_word_char)
+                        && !(quote
+                            && rope
+                                .char_before(a)
+                                .is_some_and(crate::selection::is_word_char)))
+            {
+                let mut s = c.to_string();
+                if let Ok(body) = rope.slice(a..b) {
+                    body.append_to(&mut s);
+                }
+                let advance = s.len();
+                s.push(close);
+                (s, advance)
+            } else {
+                (c.to_string(), c.len_utf8())
+            }
+        })
+    }
+
+    /// Deletes empty pairs or falls back to grapheme-aware backspace.
+    pub fn smart_backspace(&mut self, time_ms: u64) -> Result<ChangeSet, ChangeError> {
+        self.apply_edit(
+            self.selection()
+                .build_delete_direction(self.rope(), true, true)?,
+            time_ms,
+        )
+    }
+
+    /// Preserves the local line ending and indentation, splitting an empty block onto three lines.
+    pub fn smart_newline(&mut self, unit: &str, time_ms: u64) -> Result<ChangeSet, ChangeError> {
+        self.type_at_cursors(time_ms, |rope, a, b| {
+            let line = rope.byte_to_line(a);
+            let mut eol = rope.line_ending(line).unwrap_or_default().as_str();
+            if eol.is_empty() {
+                eol = if line == 0 {
+                    "\n"
+                } else {
+                    rope.line_ending(line - 1).unwrap_or_default().as_str()
+                };
+            }
+            let start = rope.line_start_byte(line).unwrap_or_default();
+            let prefix = rope.slice(start..a).expect("normalized range").to_cow();
+            let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
+            let mut text = format!("{eol}{indent}");
+            let mut advance = text.len();
+            if let Some(c @ ('(' | '[' | '{')) = prefix.trim_end().chars().next_back() {
+                text.push_str(unit);
+                advance = text.len();
+                if closing(c) == rope.char_at(b) {
+                    text.push_str(eol);
+                    text.push_str(indent);
+                }
+            }
+            (text, advance)
+        })
+    }
+
+    /// Toggles a prefix after indentation on the union of selected nonblank lines.
+    pub fn toggle_line_comment(
+        &mut self,
+        prefix: &str,
+        time_ms: u64,
+    ) -> Result<ChangeSet, ChangeError> {
+        let rope = self.rope();
+        if prefix.is_empty() || prefix.contains(['\r', '\n']) {
+            return Ok(ChangeSet::empty(rope.len_bytes()));
+        }
+        let prefix = prefix.trim_start();
+        if prefix.is_empty() {
+            return Ok(ChangeSet::empty(rope.len_bytes()));
+        }
+        let mut lines = Vec::new();
+        for line in touched_lines(rope, self.selection()) {
+            let Some(text) = rope.line_text(line) else {
+                continue;
+            };
+            let body = text.trim_start_matches([' ', '\t']);
+            if body.is_empty() {
+                continue;
+            }
+            let at = rope.line_start_byte(line).unwrap_or_default() + text.len() - body.len();
+            let remove = body
+                .strip_prefix(prefix)
+                .map(|s| prefix.len() + usize::from(!prefix.ends_with(' ') && s.starts_with(' ')));
+            lines.push((at, remove));
+        }
+        let undo = lines.iter().all(|(_, n)| n.is_some());
+        let insert = if prefix.ends_with(' ') {
+            prefix.to_owned()
+        } else {
+            format!("{prefix} ")
+        };
+        let edits: Vec<_> = lines
+            .into_iter()
+            .map(|(at, n)| {
+                if undo {
+                    TextEdit::delete(at, at + n.unwrap_or_default())
+                } else {
+                    TextEdit::insert(at, &insert)
+                }
+            })
+            .collect();
+        let changes = ChangeSet::from_edits(rope.len_bytes(), edits.iter().copied())?;
+        let selection = map_post_edit_selections(
+            rope,
+            &edits,
+            changes.desc(),
+            self.selection(),
+            MapAssoc::After,
+        );
+        self.apply_edit(MultiCursorEdit { changes, selection }, time_ms)
+    }
+}

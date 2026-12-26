@@ -862,7 +862,7 @@ fn split_node_at_byte(node: Arc<Node>, byte: usize) -> (Option<Arc<Node>>, Optio
 }
 
 /// Builds the Knuth-Morris-Pratt longest-proper-prefix table in `O(M)` time.
-fn build_kmp_table(needle: &[u8]) -> Vec<usize> {
+pub(crate) fn build_kmp_table<T: Eq>(needle: &[T]) -> Vec<usize> {
     let mut lps = vec![0usize; needle.len()];
     let mut len = 0usize;
     let mut i = 1usize;

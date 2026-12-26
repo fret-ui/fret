@@ -1,0 +1,557 @@
+//! Stateful line tokenization with incremental decoration updates.
+use crate::{ChangeDesc, Decoration, RangeSet, RangeSetBuilder, RangeValue, Rope};
+use fret_render::Color;
+use std::ops::Range;
+
+/// Semantic classes available to a host palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HighlightTokenKind {
+    /// Language keyword.
+    Keyword,
+    /// At-prefixed directive.
+    Directive,
+    /// Type or component name.
+    Type,
+    /// Token schema path.
+    TokenRef,
+    /// Literal or formatted string.
+    String,
+    /// Number, dimension or hex color.
+    Number,
+    /// Line or block comment.
+    Comment,
+    /// Operator.
+    Operator,
+    /// Delimiter.
+    Punctuation,
+    /// Ordinary name.
+    Identifier,
+    /// Error annotation.
+    DiagnosticError,
+    /// Warning annotation.
+    DiagnosticWarning,
+}
+
+use HighlightTokenKind as Kind;
+
+/// State zero starts the document. Equal fingerprints must imply identical future tokenization.
+pub trait LineTokenizer {
+    /// Emits line-relative byte spans, returning the outgoing state fingerprint.
+    fn tokenize_line(
+        &self,
+        line: &str,
+        state: u64,
+        emit: &mut dyn FnMut(Range<usize>, HighlightTokenKind),
+    ) -> u64;
+}
+
+/// Cache for a single tokenizer and palette. Rebuild when either changes.
+#[derive(Debug, Default)]
+pub struct HighlightState {
+    rope: Rope,
+    states: Vec<u64>,
+    marks: RangeSet<Decoration>,
+}
+
+impl HighlightState {
+    /// Cached syntax layer suitable for viewport projection.
+    pub fn decorations(&self) -> &RangeSet<Decoration> {
+        &self.marks
+    }
+
+    /// Outgoing fingerprint of a cached line.
+    pub fn fingerprint(&self, line: usize) -> Option<u64> {
+        self.states.get(line).copied()
+    }
+
+    /// Tokenizes the entire document and returns the number of lines visited.
+    pub fn rebuild(
+        &mut self,
+        rope: &Rope,
+        lexer: &impl LineTokenizer,
+        style: impl Fn(Kind) -> Decoration,
+    ) -> usize {
+        self.rope = rope.clone();
+        self.states.clear();
+        self.states.resize(rope.line_count(), 0);
+        let mut marks = RangeSetBuilder::new();
+        self.refresh(0..rope.line_count(), lexer, &style, &mut marks);
+        self.marks = marks.build();
+        rope.line_count()
+    }
+
+    /// Aligns cached line endings across edits, then stops each dirty run on state convergence.
+    pub fn apply_change_desc(
+        &mut self,
+        rope: &Rope,
+        desc: &ChangeDesc,
+        lexer: &impl LineTokenizer,
+        style: impl Fn(Kind) -> Decoration,
+    ) -> usize {
+        if self.states.is_empty() || self.rope.len_bytes()!=desc.length() || rope.len_bytes()!=desc.new_length()
+            // Avoid multiple tree descents per hunk when a full scan costs less.
+            || desc.sections().len()>64 && desc.sections().len()>rope.line_count()/2
+        {
+            return self.rebuild(rope, lexer, style);
+        }
+        let Some(runs) = desc.line_runs(&self.rope, rope, false) else {
+            return self.rebuild(rope, lexer, style);
+        };
+        if runs.is_empty() {
+            return 0;
+        }
+        // Copy each unchanged gap at most once. Preserve each run's outgoing
+        // fingerprint for the convergence test, even across line insertions.
+        if runs.iter().any(|(a, b)| a.len() != b.len()) {
+            let mut aligned = Vec::with_capacity(rope.line_count());
+            let mut prev = 0;
+            for (old, new) in &runs {
+                aligned.extend_from_slice(&self.states[prev..old.start]);
+                aligned.resize(new.end - 1, 0);
+                aligned.push(self.states[old.end - 1]);
+                prev = old.end;
+            }
+            aligned.extend_from_slice(&self.states[prev..]);
+            self.states = aligned;
+        }
+        self.rope = rope.clone();
+        let mut add = RangeSetBuilder::new();
+        let mut dirty = Vec::new();
+        let mut through = 0;
+        let mut count = 0;
+        for (_, run) in runs {
+            let first = run.start.max(through);
+            if first < run.end {
+                through = self.refresh(first..run.end, lexer, &style, &mut add);
+                count += through - first;
+                let offset = |line| rope.line_start_byte(line).unwrap_or(rope.len_bytes());
+                dirty.push(offset(first)..offset(through));
+            }
+        }
+        self.marks = self.marks.replace_token_runs(desc, &dirty, add.build());
+        count
+    }
+
+    fn refresh(
+        &mut self,
+        run: Range<usize>,
+        lexer: &impl LineTokenizer,
+        style: &impl Fn(Kind) -> Decoration,
+        add: &mut RangeSetBuilder<Decoration>,
+    ) -> usize {
+        let mut state = if run.start == 0 {
+            0
+        } else {
+            self.states[run.start - 1]
+        };
+        let mut line = run.start;
+        while line < self.states.len() {
+            let offset = self.rope.line_start_byte(line).unwrap_or_default();
+            let text = self.rope.line_text(line).unwrap_or_default();
+            state = lexer.tokenize_line(&text, state, &mut |r, k| {
+                if !r.is_empty() && text.get(r.clone()).is_some() {
+                    let value = style(k);
+                    if value.is_point() {
+                        add.add_point(offset + r.start, value);
+                    } else {
+                        add.add(offset + r.start, offset + r.end, value);
+                    }
+                }
+            });
+            let prev = std::mem::replace(&mut self.states[line], state);
+            line += 1;
+            if line >= run.end && state == prev {
+                break;
+            }
+        }
+        line
+    }
+}
+
+/// Built-in Fret lexer. Low states encode nested block depth, high states raw string fences.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FretTokenizer;
+const RAW: u64 = 1 << 63;
+
+impl FretTokenizer {
+    /// Default dark-surface palette. Hosts can supply a custom palette to the cache.
+    pub fn decoration(kind: Kind) -> Decoration {
+        let (r, g, b) = match kind {
+            Kind::Keyword | Kind::Directive => (213, 160, 255),
+            Kind::Type => (115, 205, 255),
+            Kind::TokenRef => (117, 224, 215),
+            Kind::String => (171, 219, 137),
+            Kind::Number => (255, 190, 128),
+            Kind::Comment => (151, 166, 181),
+            Kind::Operator | Kind::Punctuation => (190, 205, 229),
+            Kind::Identifier => (229, 235, 245),
+            Kind::DiagnosticError => {
+                return Decoration::wavy_underline(Color::from_srgb8(255, 100, 110, 255));
+            }
+            Kind::DiagnosticWarning => {
+                return Decoration::wavy_underline(Color::from_srgb8(255, 199, 90, 255));
+            }
+        };
+        Decoration::syntax(Color::from_srgb8(r, g, b, 255))
+    }
+}
+
+fn name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "true"
+            | "false"
+            | "null"
+            | "let"
+            | "if"
+            | "else"
+            | "match"
+            | "for"
+            | "in"
+            | "when"
+            | "as"
+            | "part"
+            | "export"
+            | "override"
+            | "slot"
+            | "fill"
+            | "on"
+            | "set"
+            | "emit"
+            | "provide"
+            | "consume"
+            | "command_context"
+            | "import"
+            | "from"
+            | "enum"
+            | "struct"
+            | "type"
+            | "const"
+            | "context"
+            | "fn"
+            | "tokens"
+            | "theme"
+            | "extern"
+            | "action"
+            | "state"
+            | "computed"
+            | "skin"
+            | "component"
+            | "keyframes"
+            | "choreography"
+            | "wraps"
+            | "key"
+            | "using"
+            | "write_intent"
+            | "event"
+            | "inout"
+            | "readonly"
+    )
+}
+
+// A format literal is one token. A bit per delimiter distinguishes interpolation
+// from nested groups. A zero frame over an expression resumes format text.
+const FORMAT: u64 = 1 << 62;
+const STACK_MASK: u64 = (1 << 44) - 1;
+const COOKED: u64 = 1;
+const COMMENT: u64 = 2;
+const FENCE: u64 = 3;
+
+fn format_string(b: &[u8], i: &mut usize, state: &mut u64) -> Kind {
+    let (mut stack, mut mode, mut depth) = if *state == 0 {
+        *i += 2;
+        (1, 0, 0)
+    } else {
+        (
+            *state & STACK_MASK,
+            (*state >> 44) & 3,
+            (*state >> 46) & 0xffff,
+        )
+    };
+    while *i < b.len() {
+        let tail = &b[*i..];
+        let c = tail[0];
+        *i += 1;
+        match mode {
+            COOKED => match c {
+                b'\\' => *i += usize::from(*i < b.len()),
+                b'"' => mode = 0,
+                _ => {}
+            },
+            FENCE => {
+                if c == b'"'
+                    && tail
+                        .get(1..1 + depth as usize)
+                        .is_some_and(|s| s.iter().all(|&c| c == b'#'))
+                {
+                    *i += depth as usize;
+                    mode = 0;
+                    depth = 0;
+                }
+            }
+            COMMENT => {
+                if tail.starts_with(b"/*") {
+                    depth += 1;
+                    *i += 1;
+                } else if tail.starts_with(b"*/") {
+                    depth -= 1;
+                    *i += 1;
+                    if depth == 0 {
+                        mode = 0;
+                    }
+                }
+            }
+            _ if stack == 1 || stack & 1 == 0 => match c {
+                b'\\' => *i += usize::from(*i < b.len()),
+                b'{' | b'}' if tail.get(1) == Some(&c) => *i += 1,
+                b'{' => stack = (stack << 1) | 1,
+                b'"' => {
+                    stack >>= 1;
+                    if stack == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            },
+            _ if tail.starts_with(b"//") => *i = b.len(),
+            _ if tail.starts_with(b"/*") => {
+                mode = COMMENT;
+                depth = 1;
+                *i += 1;
+            }
+            _ if tail.starts_with(b"f\"") => {
+                stack <<= 1;
+                *i += 1;
+            }
+            _ if c == b'r' && raw_fence(tail).is_some() => {
+                mode = FENCE;
+                depth = raw_fence(tail).unwrap_or_default() as u64;
+                *i += depth as usize + 1;
+            }
+            _ => match c {
+                b'"' => mode = COOKED,
+                b'(' | b'[' | b'{' => stack = (stack << 1) | 1,
+                b')' | b']' | b'}' => stack >>= 1,
+                _ if name(c) => {
+                    while b.get(*i).is_some_and(|&c| name(c)) {
+                        *i += 1;
+                    }
+                }
+                _ => {}
+            },
+        }
+        if stack > STACK_MASK || depth > 0xffff {
+            *state = 0;
+            *i = b.len();
+            return Kind::DiagnosticError;
+        }
+    }
+    *state = if stack == 0 {
+        0
+    } else {
+        FORMAT | stack | (mode << 44) | (depth << 46)
+    };
+    Kind::String
+}
+
+fn raw_fence(tail: &[u8]) -> Option<usize> {
+    let rest = tail.strip_prefix(b"r")?;
+    let n = rest.iter().take_while(|&&c| c == b'#').count();
+    (rest.get(n) == Some(&b'"')).then_some(n)
+}
+
+fn number(line: &str, i: &mut usize) -> Kind {
+    let b = line.as_bytes();
+    let mut decimal = false;
+    loop {
+        *i += 1;
+        while b.get(*i).is_some_and(u8::is_ascii_digit)
+            || b.get(*i) == Some(&b'_') && b.get(*i + 1).is_some_and(u8::is_ascii_digit)
+        {
+            *i += 1;
+        }
+        if decimal || b.get(*i) != Some(&b'.') || !b.get(*i + 1).is_some_and(u8::is_ascii_digit) {
+            break;
+        }
+        decimal = true;
+        *i += 1;
+    }
+    if b.get(*i) == Some(&b'%') {
+        *i += 1;
+        return Kind::Number;
+    }
+    let suffix = *i;
+    while b.get(*i).is_some_and(|&c| name(c)) {
+        *i += 1;
+    }
+    match &line[suffix..*i] {
+        "" | "px" | "dp" | "rem" | "vw" | "vh" | "vmin" | "vmax" | "fr" | "x" | "ms" | "s"
+        | "deg" | "rad" | "turn" => Kind::Number,
+        "u64" if !decimal => Kind::Number,
+        _ => Kind::DiagnosticError,
+    }
+}
+
+fn token_path(b: &[u8], i: &mut usize) -> Kind {
+    *i += 1;
+    if !b
+        .get(*i)
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    {
+        return Kind::DiagnosticError;
+    }
+    while b.get(*i).is_some_and(|&c| name(c)) {
+        *i += 1;
+    }
+    if b[*i..].starts_with(b"::") && b.get(*i + 2).is_some_and(u8::is_ascii_uppercase) {
+        *i += 2;
+        while b.get(*i).is_some_and(u8::is_ascii_alphanumeric) {
+            *i += 1;
+        }
+    }
+    loop {
+        if b.get(*i) == Some(&b'.')
+            && b.get(*i + 1)
+                .is_some_and(|c| c.is_ascii_lowercase() || *c == b'_')
+        {
+            *i += 1;
+            while b.get(*i).is_some_and(|&c| name(c)) {
+                *i += 1;
+            }
+        } else if b[*i..].starts_with(b"[\"") {
+            let mut end = *i + 2;
+            while end < b.len() && b[end] != b'"' {
+                end += 1 + usize::from(b[end] == b'\\');
+            }
+            if b.get(end..end + 2) != Some(b"\"]") {
+                break;
+            }
+            *i = end + 2;
+        } else {
+            break;
+        }
+    }
+    Kind::TokenRef
+}
+
+impl LineTokenizer for FretTokenizer {
+    fn tokenize_line(
+        &self,
+        line: &str,
+        mut state: u64,
+        emit: &mut dyn FnMut(Range<usize>, Kind),
+    ) -> u64 {
+        let b = line.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            let start = i;
+            let c = b[i];
+            let rest = &b[i..];
+            let fence = raw_fence(rest);
+            let kind = if (FORMAT..RAW).contains(&state) || state == 0 && rest.starts_with(b"f\"") {
+                format_string(b, &mut i, &mut state)
+            } else if state >= RAW || state == 0 && fence.is_some() {
+                let fence = fence.unwrap_or_default();
+                if state == 0 {
+                    state = RAW + fence as u64;
+                    i += fence + 2;
+                }
+                let n = (state - RAW) as usize;
+                while i < b.len() {
+                    i += 1;
+                    if b[i - 1] == b'"'
+                        && n <= b.len() - i
+                        && b[i..i + n].iter().all(|&x| x == b'#')
+                    {
+                        i += n;
+                        state = 0;
+                        break;
+                    }
+                }
+                Kind::String
+            } else if state > 0 || rest.starts_with(b"/*") {
+                while i < b.len() {
+                    if b[i..].starts_with(b"/*") {
+                        state += 1;
+                        i += 2;
+                    } else if b[i..].starts_with(b"*/") {
+                        state -= 1;
+                        i += 2;
+                        if state == 0 {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                Kind::Comment
+            } else if rest.starts_with(b"//") {
+                i = b.len();
+                Kind::Comment
+            } else if c == b'"' || c == b'\'' {
+                let quote = b[i];
+                i += 1;
+                while i < b.len() {
+                    let ch = b[i];
+                    i += 1;
+                    if ch == quote {
+                        break;
+                    }
+                    if ch == b'\\' && i < b.len() {
+                        i += 1;
+                    }
+                }
+                Kind::String
+            } else if c.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            } else if c == b'#' {
+                i += 1;
+                while i < b.len() && name(b[i]) {
+                    i += 1;
+                }
+                let hex = &b[start + 1..i];
+                if matches!(hex.len(), 3 | 4 | 6 | 8) && hex.iter().all(u8::is_ascii_hexdigit) {
+                    Kind::Number
+                } else {
+                    Kind::DiagnosticError
+                }
+            } else if c.is_ascii_digit() {
+                number(line, &mut i)
+            } else if c == b'$' {
+                token_path(b, &mut i)
+            } else if c == b'@' || name(c) {
+                i += 1;
+                while i < b.len() && name(b[i]) {
+                    i += 1;
+                }
+                if c == b'@' {
+                    Kind::Directive
+                } else if c.is_ascii_uppercase() {
+                    Kind::Type
+                } else if keyword(&line[start..i]) {
+                    Kind::Keyword
+                } else {
+                    Kind::Identifier
+                }
+            } else {
+                i += 1;
+                while !line.is_char_boundary(i) {
+                    i += 1;
+                }
+                if b"{}[](),.:;".contains(&c) {
+                    Kind::Punctuation
+                } else {
+                    Kind::Operator
+                }
+            };
+            emit(start..i, kind);
+        }
+        state
+    }
+}

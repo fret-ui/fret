@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 70] = [
+const STUDIO_MODULES: [&str; 71] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -24,6 +24,7 @@ const STUDIO_MODULES: [&str; 70] = [
     "src/components/compound/asset_grid.fret",
     "src/components/compound/asset_picker_popover.fret",
     "src/components/compound/asset_tile.fret",
+    "src/components/compound/code_editor.fret",
     "src/components/compound/color_picker_popover.fret",
     "src/components/compound/command_palette.fret",
     "src/components/compound/context_menu.fret",
@@ -102,6 +103,7 @@ const APP_SOURCE: &str = r##"@fret(1)
 import { Icons } from "@fret_ui/icons"
 import { GalleryTint } from "@fret_ui/studio/gallery"
 import {
+    CodeEditorRoot, CodeEditorHeader, CodeEditorFindBar, CodeEditorBody, CodeEditorViewport, CodeEditorLine, CodeEditorGutter, CodeEditorLineNumber, CodeEditorFoldToggle, CodeEditorDiagnosticRow, CodeEditorMinimap, CodeEditorStatusBar,
     AssetGridRoot,
     AssetGridScroller,
     AssetGridItems,
@@ -178,6 +180,24 @@ export component RegistryStudio() {
             density == .Touch ? touch : density == .Comfortable ? studio_comfortable : compact,
         ]) {
         col(w: 1fr, h: .fit, gap: 8dp) {
+            CodeEditorRoot(h: 480dp) {
+                CodeEditorHeader(path: "sample.fret")
+                CodeEditorFindBar()
+                CodeEditorBody() {
+                    CodeEditorViewport() {
+                        CodeEditorLine() {
+                            fill gutter {
+                                CodeEditorLineNumber(number: 1)
+                                CodeEditorFoldToggle()
+                            }
+                            fill { CodeEditorDiagnosticRow(message: "Missing token") }
+                        }
+                    }
+                    CodeEditorMinimap()
+                }
+                CodeEditorStatusBar(line: 1, column: 1)
+            }
+            CodeEditorGutter()
             Gallery(w: 1fr, h: 740dp, palette <=> palette, density <=> density)
             GalleryDensityPicker(density <=> density)
             GalleryTint()

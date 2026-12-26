@@ -33,6 +33,10 @@ fn studio_bidirectional_exported_catalog_is_complete() {
             "@fret_ui/stories/src/studio/compound_s1.fret",
             (1440.0, 960.0),
         ),
+        (
+            "@fret_ui/stories/src/studio/code_editor.fret",
+            (1120.0, 760.0),
+        ),
         ("@fret_ui/stories/src/studio/workspace.fret", (960.0, 720.0)),
         (
             "@fret_ui/stories/src/studio/compound_s2.fret",

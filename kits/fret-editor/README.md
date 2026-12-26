@@ -7,6 +7,14 @@ Headless caret, selection, hit-test, and IME geometry for host-owned rich docume
 - **`EditorGeometryBuilder`** reads mounted plain and rich text through Fret's text layout cache. Append text nodes and inline boxes in document order using stable `EditorLeafKey` values.
 - **`EditorGeometry`** maps directed ranges and individual positions between the document and visual lines. The host owns the document, formatting spans, object identities, composition, and undo history.
 
+## Code documents
+
+Use `EditorDocument` for rope-backed text. All search results and edit offsets use UTF-8 bytes. `SearchOptions::find_all_in_range` scans a half-open window. Navigation wraps once and matches complete grapheme clusters. Case-insensitive mode compares Unicode lowercase expansions without normalization. Build a single replacement from a `SearchMatch` or prepare all replacements with `SearchOptions::build_replace_all`. Pass the resulting `MultiCursorEdit` to `EditorDocument::apply_edit` for one undo step.
+
+Fold ranges use zero-based inclusive endpoints. Only the header stays visible. Each `VirtualLineViewport` owns its folds and measured heights. Window indices refer to visible rows. Use `VisibleLineSlot::line_index` for the original document line. Use `update_folds_anchored` to edit the fold map and add the returned pixel delta to the current scroll position before projecting again. Surviving rows keep their measured heights. Prewarm the viewport for the largest expected window, line and overlay capacities.
+
+Keep the old rope snapshot across edits. Pass the forward change descriptor to both `VirtualLineViewport::apply_change_desc` and `HighlightState::apply_change_desc`. Document commands return the inverse change set, so use `inverse.desc().invert()` for the forward descriptor. Initialize highlighting with `HighlightState::rebuild`, `FretTokenizer` and a palette such as `FretTokenizer::decoration`. Publish the resulting decoration layer after each update. Rebuild if the language, palette or document changes without a corresponding descriptor.
+
 ## Usage
 
 After layout, call `push_text` for each mounted text leaf and `push_inline` for each atomic object. Supply object bounds in the same logical tree coordinates as the text, a baseline measured from the box top, and the resolved writing direction. Append leaves in logical reading order. `push_text` returns `EditorError::InvalidGeometry` for masked, truncated, ellipsized, or partially revealed nodes. The core visitor returns `None` for these nodes before emitting any boundaries.

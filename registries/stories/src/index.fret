@@ -70,6 +70,8 @@ export { Story as HudMission } from "./hud/mission.fret"
 
 export { Story as StudioCanvasWorkspace } from "./studio/canvas_workspace.fret"
 
+export { Story as StudioCodeEditor } from "./studio/code_editor.fret"
+
 export { Story as StudioCompoundS1 } from "./studio/compound_s1.fret"
 
 export { Story as StudioCompoundS2 } from "./studio/compound_s2.fret"

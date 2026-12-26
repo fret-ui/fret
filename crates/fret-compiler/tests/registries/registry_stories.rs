@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 41] = [
+const STORIES: [Story; 42] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -884,6 +884,28 @@ const STORIES: [Story; 41] = [
         fixture: None,
     },
     Story {
+        path: "studio/code_editor.fret",
+        id: "studio.code-editor",
+        alias: "StudioCodeEditor",
+        title: "Studio code editor",
+        symbols: &[
+            "CodeEditorRoot",
+            "CodeEditorHeader",
+            "CodeEditorFindBar",
+            "CodeEditorBody",
+            "CodeEditorViewport",
+            "CodeEditorLine",
+            "CodeEditorGutter",
+            "CodeEditorLineNumber",
+            "CodeEditorFoldToggle",
+            "CodeEditorDiagnosticRow",
+            "CodeEditorMinimap",
+            "CodeEditorStatusBar",
+        ],
+        viewport: [1120, 760],
+        fixture: None,
+    },
+    Story {
         path: "studio/compound_s1.fret",
         id: "studio.compound-s1",
         alias: "StudioCompoundS1",
@@ -1379,7 +1401,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 48);
+    assert_eq!(sources.len(), 49);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

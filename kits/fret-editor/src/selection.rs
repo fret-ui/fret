@@ -263,8 +263,8 @@ fn candidate_conflicts_with_existing(ranges: &[SelectionRange], cand: &Range<usi
 /// the resulting normalized [`SelectionSet`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiCursorEdit {
-    changes: ChangeSet,
-    selection: SelectionSet,
+    pub(crate) changes: ChangeSet,
+    pub(crate) selection: SelectionSet,
 }
 
 impl MultiCursorEdit {
@@ -913,7 +913,7 @@ impl SelectionSet {
     /// Non-empty selections delete their range; collapsed carets delete `\r\n` atomically or
     /// the preceding extended grapheme cluster (even for clusters `> 64 B`).
     pub fn build_backspace(&self, rope: &Rope) -> Result<MultiCursorEdit, ChangeError> {
-        self.build_delete_direction(rope, true)
+        self.build_delete_direction(rope, true, false)
     }
 
     /// Builds one atomic [`ChangeSet`] performing parallel forward delete across every cursor.
@@ -921,13 +921,14 @@ impl SelectionSet {
     /// Non-empty selections delete their range; collapsed carets delete `\r\n` atomically or
     /// the following extended grapheme cluster (even for clusters `> 64 B`).
     pub fn build_delete_forward(&self, rope: &Rope) -> Result<MultiCursorEdit, ChangeError> {
-        self.build_delete_direction(rope, false)
+        self.build_delete_direction(rope, false, false)
     }
 
-    fn build_delete_direction(
+    pub(crate) fn build_delete_direction(
         &self,
         rope: &Rope,
         backward: bool,
+        pairs: bool,
     ) -> Result<MultiCursorEdit, ChangeError> {
         let normalized = self.normalize(rope);
         let mut raw_deletes: Vec<(usize, usize, bool)> = Vec::with_capacity(normalized.len());
@@ -940,7 +941,16 @@ impl SelectionSet {
                 let snapped_head = snap_grapheme_floor_rope(rope, range.head);
                 if backward {
                     let start = prev_grapheme_boundary_rope(rope, snapped_head);
-                    (start, snapped_head)
+                    let paired = pairs
+                        && start + 1 == snapped_head
+                        && rope
+                            .char_at(start)
+                            .is_some_and(|c| !crate::ergonomics::escaped_quote(rope, start, c))
+                        && rope
+                            .char_before(snapped_head)
+                            .and_then(crate::ergonomics::closing)
+                            .is_some_and(|c| crate::ergonomics::standalone(rope, snapped_head, c));
+                    (start, snapped_head + usize::from(paired))
                 } else {
                     let end = next_grapheme_boundary_rope(rope, snapped_head);
                     (snapped_head, end)
@@ -1050,58 +1060,45 @@ impl SelectionSet {
     }
 }
 
-/// Returns the byte immediately preceding edit `idx`'s end in the post-edit document.
-fn post_edit_prev_byte(rope: &Rope, edits: &[TextEdit<'_>], mut idx: usize) -> Option<u8> {
-    if let Some(&b) = edits[idx].insert.as_bytes().last() {
-        return Some(b);
+/// Resolve contiguous deletions once in each direction. Every edit in a
+/// deleted run shares the same surviving neighbors, including CR/LF joins.
+fn crlf_seams(rope: &Rope, edits: &[TextEdit<'_>]) -> Vec<bool> {
+    let mut seams = Vec::with_capacity(edits.len());
+    let mut left = false;
+    for (i, e) in edits.iter().enumerate() {
+        if let Some(b) = e.insert.as_bytes().last() {
+            left = *b == b'\r';
+        } else if i == 0 || edits[i - 1].to != e.from {
+            left = e.from > 0 && rope.byte_at(e.from - 1) == Some(b'\r');
+        }
+        seams.push(left);
     }
-    let mut boundary = edits[idx].from;
-    while idx > 0 {
-        let prev = edits[idx - 1];
-        if prev.to < boundary {
-            break;
+    let mut right = false;
+    for (i, e) in edits.iter().enumerate().rev() {
+        if edits.get(i + 1).is_none_or(|next| next.from != e.to) {
+            right = rope.byte_at(e.to) == Some(b'\n');
         }
-        if let Some(&b) = prev.insert.as_bytes().last() {
-            return Some(b);
+        seams[i] &= right;
+        if let Some(b) = e.insert.as_bytes().first() {
+            right = *b == b'\n';
         }
-        boundary = prev.from;
-        idx -= 1;
     }
-    boundary.checked_sub(1).and_then(|pos| rope.byte_at(pos))
-}
-
-/// Returns the byte immediately following edit `idx`'s end in the post-edit document.
-fn post_edit_next_byte(rope: &Rope, edits: &[TextEdit<'_>], mut idx: usize) -> Option<u8> {
-    let mut boundary = edits[idx].to;
-    while idx + 1 < edits.len() {
-        let next = edits[idx + 1];
-        if next.from > boundary {
-            break;
-        }
-        if let Some(&b) = next.insert.as_bytes().first() {
-            return Some(b);
-        }
-        boundary = next.to;
-        idx += 1;
-    }
-    rope.byte_at(boundary)
+    seams
 }
 
 /// Snaps post-edit carets away from any newly formed `\r\n` seam and normalizes/deduplicates.
-fn finalize_post_edit_carets(
+pub(crate) fn finalize_post_edit_carets(
     rope: &Rope,
     edits: &[TextEdit<'_>],
     raw_carets: &[usize],
     primary_index: usize,
 ) -> SelectionSet {
+    let seams = crlf_seams(rope, edits);
     debug_assert_eq!(edits.len(), raw_carets.len());
     let mut tagged = Vec::with_capacity(raw_carets.len());
     for (idx, &pos) in raw_carets.iter().enumerate() {
         let mut caret = pos;
-        if caret > 0
-            && post_edit_prev_byte(rope, edits, idx) == Some(b'\r')
-            && post_edit_next_byte(rope, edits, idx) == Some(b'\n')
-        {
+        if caret > 0 && seams[idx] {
             caret -= 1;
         }
         tagged.push((SelectionRange::caret(caret), idx == primary_index));
@@ -1111,13 +1108,14 @@ fn finalize_post_edit_carets(
 
 /// Maps sorted selections through `desc` in `O(K + S)` linear time, snapping any endpoint that
 /// lands inside a newly formed `\r\n` seam (e.g., indent inserting `"\r"` before `"\n"`).
-fn map_post_edit_selections(
+pub(crate) fn map_post_edit_selections(
     rope: &Rope,
     edits: &[TextEdit<'_>],
     desc: &ChangeDesc,
     normalized: &SelectionSet,
     assoc: MapAssoc,
 ) -> SelectionSet {
+    let seams = crlf_seams(rope, edits);
     let mut cursor = desc.map_cursor();
     let mut edit_idx = 0usize;
     let snap_mapped_pos = |orig_pos: usize, mapped_pos: usize, edit_idx: &mut usize| -> usize {
@@ -1130,8 +1128,7 @@ fn map_post_edit_selections(
         if let Some(e) = edits.get(*edit_idx)
             && orig_pos >= e.from
             && orig_pos <= e.to
-            && post_edit_prev_byte(rope, edits, *edit_idx) == Some(b'\r')
-            && post_edit_next_byte(rope, edits, *edit_idx) == Some(b'\n')
+            && seams[*edit_idx]
         {
             // Check whether `mapped_pos` sits right at the end of this edit's insertion.
             return mapped_pos - 1;
@@ -1187,7 +1184,7 @@ fn split_clipboard_lines(text: &str) -> Vec<&str> {
 }
 
 /// Returns sorted, deduplicated logical line indices touched by any range in `selection`.
-fn touched_lines(rope: &Rope, selection: &SelectionSet) -> Vec<usize> {
+pub(crate) fn touched_lines(rope: &Rope, selection: &SelectionSet) -> Vec<usize> {
     let mut lines = Vec::with_capacity(selection.len());
     for &range in selection.ranges() {
         let start_line = rope.byte_to_line(range.from());
@@ -1209,7 +1206,7 @@ fn touched_lines(rope: &Rope, selection: &SelectionSet) -> Vec<usize> {
 }
 
 #[inline]
-fn is_word_char(ch: char) -> bool {
+pub(crate) fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
@@ -1280,7 +1277,7 @@ fn is_word_boundary_break(line: &str, idx: usize) -> bool {
 
 /// Snaps `offset` downward to a true extended grapheme boundary in `rope` (handling arbitrarily
 /// long combining sequences, ZWJ emoji, `\r\n`, and regional indicator runs).
-fn snap_grapheme_floor_rope(rope: &Rope, offset: usize) -> usize {
+pub(crate) fn snap_grapheme_floor_rope(rope: &Rope, offset: usize) -> usize {
     let total = rope.len_bytes();
     let offset = rope.snap_boundary_floor(offset);
     if offset == 0 || offset == total {
@@ -1297,7 +1294,9 @@ fn snap_grapheme_floor_rope(rope: &Rope, offset: usize) -> usize {
         let text = slice.to_cow();
         let local = offset - win_start;
         let floored = core_grapheme_floor(&text, local);
-        if floored > 0 || win_start == 0 {
+        // The first apparent break can depend on missing left context
+        // (GB9c Indic conjuncts, GB11 Extend* ZWJ). Require a prior break.
+        if win_start == 0 || floored > 0 && core_prev_grapheme_boundary(&text, floored) > 0 {
             return win_start + floored;
         }
         radius = radius.saturating_mul(2);
@@ -1306,7 +1305,7 @@ fn snap_grapheme_floor_rope(rope: &Rope, offset: usize) -> usize {
 
 /// Computes the preceding extended grapheme boundary before `offset` (handling `\r\n` atomically
 /// and clusters of arbitrary length `> 64 B`, ZWJ emoji, and RI runs).
-fn prev_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
+pub(crate) fn prev_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
     let total = rope.len_bytes();
     let offset = snap_grapheme_floor_rope(rope, offset);
     if offset == 0 {
@@ -1329,7 +1328,9 @@ fn prev_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
         let text = slice.to_cow();
         let local = offset - win_start;
         let prev = core_prev_grapheme_boundary(&text, local);
-        if prev > 0 || win_start == 0 {
+        // The first apparent break can depend on missing left context
+        // (GB9c Indic conjuncts, GB11 Extend* ZWJ). Require a prior break.
+        if win_start == 0 || prev > 0 && core_prev_grapheme_boundary(&text, prev) > 0 {
             return win_start + prev;
         }
         radius = radius.saturating_mul(2);
@@ -1338,7 +1339,7 @@ fn prev_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
 
 /// Computes the next extended grapheme boundary after `offset` (handling `\r\n` atomically and
 /// clusters of arbitrary length `> 64 B`, ZWJ emoji, and RI runs).
-fn next_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
+pub(crate) fn next_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
     let total = rope.len_bytes();
     let offset = snap_grapheme_floor_rope(rope, offset);
     if offset >= total {

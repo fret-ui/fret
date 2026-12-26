@@ -757,6 +757,37 @@ impl<D: RangeValue> RangeSetBuilder<D> {
     }
 }
 
+impl<D: RangeValue + Clone> RangeSet<D> {
+    /// Merge line-local tokens in one ordered pass. The caller retokenizes
+    /// entire touched lines, so survivors retain their original byte widths.
+    pub(crate) fn replace_token_runs(
+        &self,
+        changes: &ChangeDesc,
+        dirty: &[std::ops::Range<usize>],
+        add: Self,
+    ) -> Self {
+        let mut cursor = changes.map_cursor();
+        let mut spans = dirty.iter().peekable();
+        let mut incoming = add.iter().peekable();
+        let mut result = RangeSetBuilder::with_capacity(self.len() + add.len());
+        for (from, to, value) in self.iter() {
+            let at = cursor.map_pos(from, crate::MapAssoc::After);
+            while spans.next_if(|run| run.end <= at).is_some() {}
+            if at == changes.new_length() || spans.peek().is_some_and(|run| run.start <= at) {
+                continue;
+            }
+            while let Some((a, b, v)) = incoming.next_if(|(a, _, _)| *a < at) {
+                result.add(a, b, v.clone());
+            }
+            result.add(at, at + (to - from), value.clone());
+        }
+        for (a, b, v) in incoming {
+            result.add(a, b, v.clone());
+        }
+        result.build()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

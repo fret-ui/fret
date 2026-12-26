@@ -1,0 +1,299 @@
+// fret-story {"schema":1,"title":"Studio code editor","symbols":["CodeEditorRoot","CodeEditorHeader","CodeEditorFindBar","CodeEditorBody","CodeEditorViewport","CodeEditorLine","CodeEditorGutter","CodeEditorLineNumber","CodeEditorFoldToggle","CodeEditorDiagnosticRow","CodeEditorMinimap","CodeEditorStatusBar"],"viewport":[1120,760]}
+@fret(1)
+@story("studio.code-editor")
+
+import "@fret_ui/studio" as studio
+
+import { Icons } from "@fret_ui/icons"
+
+export {
+    studio_dark as dark,
+    studio_light as light,
+    studio_high_contrast as high_contrast,
+} from "@fret_ui/studio"
+
+struct Entry {
+    id: Int
+    caption: String
+    width: Length
+    column: Int
+}
+
+const tabs: List<Entry> = [
+    { id: 1, caption: "Overview", width: 32dp, column: 42 },
+    { id: 2, caption: "Layers", width: 42dp, column: 40 },
+    { id: 3, caption: "Materials", width: 20dp, column: 43 },
+    { id: 4, caption: "Lighting", width: 48dp, column: 42 },
+    { id: 5, caption: "Post-processing", width: 34dp, column: 49 },
+    { id: 6, caption: "Environment", width: 25dp, column: 45 },
+    { id: 7, caption: "Render passes", width: 47dp, column: 47 },
+    { id: 8, caption: "Cameras", width: 38dp, column: 41 },
+    { id: 9, caption: "Compositing", width: 51dp, column: 45 },
+    { id: 10, caption: "History", width: 29dp, column: 41 },
+    { id: 11, caption: "Exports", width: 41dp, column: 41 },
+    { id: 12, caption: "Settings", width: 18dp, column: 42 },
+]
+
+skin SourceText {
+    font_family: $studio::StudioTokens.font.mono
+    font_size: $studio::StudioTokens.font.size_md
+    font_numeric: .tabular
+    line_height: 1.5x
+    direction: .ltr
+    overflow_wrap: .anywhere
+}
+
+component Source(number: Int, code: String, ink: Color = $studio::StudioTokens.text.primary) {
+    studio::CodeEditorLine() {
+        fill gutter {
+            studio::CodeEditorLineNumber(number: number)
+            frame(
+                w: $env.pointer_coarse || $studio::StudioDensityTokens.density.input >= 40dp ? 44dp : 24dp,
+            ) {}
+        }
+        fill {
+            text(code, w: 1fr, color: ink, selectable: true, skin: SourceText)
+        }
+    }
+}
+
+fn source_prefix(caption: String) -> String {
+    f"        text(\"{caption}\", color: $Palette."
+}
+
+fn row_offset(token: String, query: String, hit_accent: Int, hit_acxyzt: Int) -> Int {
+    query == "" ? -1 : token == query ? 0 : token == "accent" ? hit_accent : token == "acXYZt" ? hit_acxyzt : -1
+}
+
+fn replace_at(token: String, offset: Int, replacement: String) -> String {
+    offset < 0 ? token : offset == 2 ? f"ac{replacement}t" : replacement
+}
+
+export component Story() {
+    state opened: Bool = true
+    state folded: Bool = true
+    state query: String = "accent"
+    state replacement: String = "primary"
+    state precise: Bool = false
+    state word: Bool = true
+    state wanted: Int = 3
+    state names: List<String> = [
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+        "accent",
+    ]
+    let q_accent = query == "accent" || (
+        !precise && (query == "Accent" || query == "ACCENT" || query == "aCcEnT")
+    )
+    let q_cen = !word && (query == "cen" || (!precise && query == "cEn"))
+    let q_xyz = !word && (query == "XYZ" || (!precise && query == "xYz"))
+    let q_acxyzt = query == "acXYZt" || (!precise && query == "acxyzt")
+    let hit_accent = q_cen ? 2 : q_accent ? 0 : -1
+    let hit_acxyzt = q_xyz ? 2 : q_acxyzt ? 0 : -1
+    let o1 = row_offset(names[0], query, hit_accent, hit_acxyzt)
+    let o2 = row_offset(names[1], query, hit_accent, hit_acxyzt)
+    let o3 = row_offset(names[2], query, hit_accent, hit_acxyzt)
+    let o4 = row_offset(names[3], query, hit_accent, hit_acxyzt)
+    let o5 = row_offset(names[4], query, hit_accent, hit_acxyzt)
+    let o6 = row_offset(names[5], query, hit_accent, hit_acxyzt)
+    let o7 = row_offset(names[6], query, hit_accent, hit_acxyzt)
+    let o8 = row_offset(names[7], query, hit_accent, hit_acxyzt)
+    let o9 = row_offset(names[8], query, hit_accent, hit_acxyzt)
+    let o10 = row_offset(names[9], query, hit_accent, hit_acxyzt)
+    let o11 = row_offset(names[10], query, hit_accent, hit_acxyzt)
+    let o12 = row_offset(names[11], query, hit_accent, hit_acxyzt)
+    let c1 = o1 >= 0 ? 1 : 0
+    let c2 = c1 + (o2 >= 0 ? 1 : 0)
+    let c3 = c2 + (o3 >= 0 ? 1 : 0)
+    let c4 = c3 + (o4 >= 0 ? 1 : 0)
+    let c5 = c4 + (o5 >= 0 ? 1 : 0)
+    let c6 = c5 + (o6 >= 0 ? 1 : 0)
+    let c7 = c6 + (o7 >= 0 ? 1 : 0)
+    let c8 = c7 + (o8 >= 0 ? 1 : 0)
+    let c9 = c8 + (o9 >= 0 ? 1 : 0)
+    let c10 = c9 + (o10 >= 0 ? 1 : 0)
+    let c11 = c10 + (o11 >= 0 ? 1 : 0)
+    let total = c11 + (o12 >= 0 ? 1 : 0)
+    let current = total == 0 ? 0 : wanted < 1 || wanted > total ? 1 : wanted
+    let lo = current <= c3 ? (current <= c1 ? 1 : current <= c2 ? 2 : 3) : (
+        current <= c4 ? 4 : current <= c5 ? 5 : 6
+    )
+    let hi = current <= c9 ? (current <= c7 ? 7 : current <= c8 ? 8 : 9) : (
+        current <= c10 ? 10 : current <= c11 ? 11 : 12
+    )
+    let selected = total == 0 ? 0 : current <= c6 ? lo : hi
+    let single_rep = q_cen ? f"ac{replacement}t" : replacement
+    let offsets: List<Int> = [o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12]
+    studio::CodeEditorRoot(w: 1fr, h: 1fr, label: "Scene navigator source") {
+        studio::CodeEditorHeader(path: "src  /  panels  /  navigator.fret", dirty: true) {
+            fill actions {
+                studio::IconButton(icon: $Icons.search, label: "Toggle find") {
+                    on activate => set opened = !opened
+                }
+            }
+        }
+        studio::CodeEditorFindBar(
+            open: opened,
+            query <=> query,
+            replacement <=> replacement,
+            case_sensitive <=> precise,
+            whole_word <=> word,
+            current: current,
+            total: total,
+        ) {
+            on dismiss => set opened = false
+            on previous => set wanted = current <= 1 ? total : current - 1
+            on next => set wanted = current >= total ? 1 : current + 1
+            on replace => {
+                set wanted = current
+                set names = [
+                    selected == 1 ? single_rep : names[0],
+                    selected == 2 ? single_rep : names[1],
+                    selected == 3 ? single_rep : names[2],
+                    selected == 4 ? single_rep : names[3],
+                    selected == 5 ? single_rep : names[4],
+                    selected == 6 ? single_rep : names[5],
+                    selected == 7 ? single_rep : names[6],
+                    selected == 8 ? single_rep : names[7],
+                    selected == 9 ? single_rep : names[8],
+                    selected == 10 ? single_rep : names[9],
+                    selected == 11 ? single_rep : names[10],
+                    selected == 12 ? single_rep : names[11],
+                ]
+            }
+            on replace_all => {
+                set names = [
+                    replace_at(names[0], o1, replacement),
+                    replace_at(names[1], o2, replacement),
+                    replace_at(names[2], o3, replacement),
+                    replace_at(names[3], o4, replacement),
+                    replace_at(names[4], o5, replacement),
+                    replace_at(names[5], o6, replacement),
+                    replace_at(names[6], o7, replacement),
+                    replace_at(names[7], o8, replacement),
+                    replace_at(names[8], o9, replacement),
+                    replace_at(names[9], o10, replacement),
+                    replace_at(names[10], o11, replacement),
+                    replace_at(names[11], o12, replacement),
+                ]
+                set wanted = 1
+            }
+        }
+        studio::CodeEditorBody() {
+            studio::CodeEditorViewport() {
+                Source(number: 1, code: "@fret(1)", ink: $studio::StudioTokens.accent.text)
+                Source(
+                    number: 2,
+                    code: "import { Palette } from \"../themes/studio.fret\"",
+                    ink: $studio::StudioTokens.status.success,
+                )
+                studio::CodeEditorLine() {
+                    fill gutter {
+                        studio::CodeEditorLineNumber(number: 3)
+                        studio::CodeEditorFoldToggle(folded <=> folded)
+                    }
+                    fill {
+                        text(
+                            folded ? "component SceneHeader() { … }" : "component SceneHeader() {",
+                            selectable: true,
+                            color: $studio::StudioTokens.accent.text,
+                            skin: SourceText,
+                            w: 1fr,
+                        )
+                    }
+                }
+                if !folded {
+                    Source(number: 4, code: "    text(\"Scene navigator\", selectable: false)")
+                    Source(number: 5, code: "}")
+                }
+                Source(
+                    number: 6,
+                    code: "// Keep the active scene and its material overrides visible when the inspector moves into a narrow side panel.",
+                    ink: $studio::StudioTokens.text.muted,
+                )
+                Source(
+                    number: 7,
+                    code: "export component Navigator() {",
+                    ink: $studio::StudioTokens.accent.text,
+                )
+                Source(number: 8, code: "    col(w: 1fr, gap: 12dp, pad: 16dp) {")
+                Source(number: 9, code: "        SceneHeader()")
+                for tab in tabs key tab.id {
+                    studio::CodeEditorLine(active: selected == tab.id) {
+                        fill gutter {
+                            studio::CodeEditorLineNumber(
+                                number: tab.id + 9,
+                                active: selected == tab.id,
+                            )
+                            frame(
+                                w: $env.pointer_coarse || $studio::StudioDensityTokens.density.input >= 40dp ? 44dp : 24dp,
+                            ) {}
+                        }
+                        fill {
+                            text(
+                                f"{source_prefix(tab.caption)}{names[tab.id - 1]}, selectable: false)",
+                                w: 1fr,
+                                skin: SourceText,
+                                selectable: true,
+                                color: selected == tab.id ? $studio::StudioTokens.accent.text : $studio::StudioTokens.text.primary,
+                            )
+                            if tab.id == 3 {
+                                studio::CodeEditorDiagnosticRow(
+                                    message: "Warning   W204    Check the label contrast against the selected material background.",
+                                )
+                            }
+                        }
+                    }
+                }
+                Source(number: 22, code: "    }")
+                Source(number: 23, code: "}")
+            }
+            studio::CodeEditorMinimap(
+                top: pct(selected > 0 ? (selected - 1) * 8.0 : 0.0),
+                extent: selected > 0 ? 8% : 0%,
+            ) {
+                for tab in tabs key tab.id {
+                    col(w: 1fr, gap: 3dp) {
+                        frame(
+                            w: tab.width,
+                            h: 3dp,
+                            bg: tab.id == selected ? $studio::StudioTokens.status.warning : $studio::StudioTokens.accent.text,
+                        ) {}
+                        frame(w: 32dp, h: 2dp, bg: $studio::StudioTokens.border.strong) {}
+                        frame(w: tab.width, h: 2dp, bg: $studio::StudioTokens.border.default) {}
+                    }
+                }
+            }
+        }
+        studio::CodeEditorStatusBar(
+            line: selected == 0 ? 0 : selected + 9,
+            column: selected == 0 ? 0 : tabs[selected - 1].column + offsets[selected - 1],
+            warnings: 1,
+        ) {
+            if selected > 0 {
+                text(
+                    f"{tabs[selected - 1].caption} · $Palette.{names[selected - 1]}",
+                    w: clamp(0dp, .fit, 44vw),
+                    truncate: true,
+                    direction: .ltr,
+                    color: $studio::StudioTokens.text.secondary,
+                    font_family: $studio::StudioTokens.font.sans,
+                    text_style: $studio::StudioTokens.font.body,
+                    font_size: $studio::StudioTokens.font.size_sm,
+                    role: .status,
+                    a11y_live: .polite,
+                    selectable: false,
+                )
+            }
+        }
+    }
+}

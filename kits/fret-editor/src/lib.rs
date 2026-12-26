@@ -10,11 +10,15 @@
 mod change;
 mod decoration;
 mod document;
+mod ergonomics;
+mod fold;
 mod geometry;
 mod history;
 mod range_set;
 mod rope;
+mod search;
 mod selection;
+mod syntax;
 mod viewport;
 
 pub use change::{
@@ -26,6 +30,8 @@ pub use decoration::{
     WidgetDecorationSpec,
 };
 pub use document::EditorDocument;
+pub use ergonomics::find_matching_bracket;
+pub use fold::{FoldMap, FoldRange};
 use fret_core::UiValue;
 pub use geometry::{EditorGeometry, EditorGeometryBuilder};
 pub use history::{
@@ -36,8 +42,10 @@ pub use range_set::{CHUNK_SIZE, RangeEntry, RangeSet, RangeSetBuilder, RangeSetI
 pub use rope::{
     LineCol, LineEnding, MAX_ROPE_BYTES, Rope, RopeChunks, RopeError, RopeSlice, TextSummary,
 };
+pub use search::{SearchMatch, SearchOptions};
 pub use selection::{MultiCursorEdit, SelectionRange, SelectionSet};
 use std::{cmp::Ordering, fmt};
+pub use syntax::{FretTokenizer, HighlightState, HighlightTokenKind, LineTokenizer};
 pub use viewport::{
     LineExtentIndex, LineIndex, ProjectedCaret, ProjectedInlay, ProjectedLineDecoration,
     ProjectedMark, ProjectedSelectionSpan, ViewportConfig, ViewportProjection, VirtualLineViewport,

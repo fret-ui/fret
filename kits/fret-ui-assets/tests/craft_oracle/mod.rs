@@ -4,6 +4,8 @@
 //! invalid borders, default selection states, dialog alignment, and RTL geometry regressions
 //! fail immediately in standard `cargo test --manifest-path kits/Cargo.toml --workspace`.
 
+mod code_editor;
+
 use std::{sync::Arc, time::Duration};
 
 use fret_base::{RowKey, TreeRow, WriteOutcome};
