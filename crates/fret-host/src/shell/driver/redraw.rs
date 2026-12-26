@@ -864,6 +864,9 @@ fn compose_dock<A: HostApp>(
         (surfaces, app),
         (text, actions, siblings),
         |pane, surface, ui, app| {
+            if ui.pane.is_unpainted() {
+                ui.tree.mark_surface_reveal_snap(ui.root);
+            }
             app.prepare_surface(surface, ui);
             if window.active == Some(surface) && !ui.virtual_clock_active() {
                 window.caret_clock.tick(ui, now);
@@ -928,6 +931,9 @@ fn begin_window_frame(
     text: &mut TextLayoutCache,
     actions: &mut RedrawActions<'_>,
 ) -> Result<(SurfaceFrameInput, FrameClockSample), HostError> {
+    if window.pending == Some(surface) {
+        ui.tree.mark_surface_reveal_snap(ui.root);
+    }
     app.prepare_surface(surface, ui);
     let _ = ui.tree.admit_anim_frame_requests(ui.root);
     let (now, dt) = sample_frame_clock(&mut window.frame, Instant::now());

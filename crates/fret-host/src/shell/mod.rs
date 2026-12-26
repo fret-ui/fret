@@ -425,6 +425,7 @@ impl HostedSurface {
         self.live_mount = None;
         self.pane = Default::default();
         self.pane.redraw();
+        self.tree.mark_surface_reveal_snap(self.root);
     }
 
     /// Consumes this surface and returns its retained tree, store, controls, and root.
@@ -2174,7 +2175,11 @@ impl HostSession {
             return Ok(Some(window));
         }
         self.restore_surface(app, surface)?;
+        let newly_revealed = self.window_for_surface(surface).is_none();
         if let Some((ui, _)) = self.surfaces.get_mut(&surface) {
+            if newly_revealed {
+                ui.tree.mark_surface_reveal_snap(ui.root);
+            }
             app.prepare_surface(surface, ui);
         }
         if let Some(dock) = &mut self.dock {

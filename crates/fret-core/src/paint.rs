@@ -1087,16 +1087,25 @@ fn extract_impl<const PUBLIC: bool>(
                 scroll.unsupported = Some(ScrollPaintFallback::SurfaceLayers);
                 return;
             }
-            let Some(((world, panel_clip), viewport)) = frozen_portal.or_else(|| {
-                tree.portal_space(id)
-                    .filter(|_| tree.portal_is_live(id))
-                    .zip(tree.placement_viewport(root))
-            }) else {
+            let Some(crate::behaviors::PortalPaintSpace {
+                world,
+                panel_clip,
+                surface_clip,
+            }) = frozen_portal.or_else(|| {
+                tree.portal_is_live(id)
+                    .then(|| tree.portal_paint_space(id))
+                    .flatten()
+            })
+            else {
                 index = end;
                 continue;
             };
-            let viewport_clip = ClipBox::rect(viewport);
-            out.push(PushClip(ClipShape::Box(viewport_clip)));
+            if !isolation::has_area(surface_clip) {
+                index = end;
+                continue;
+            }
+            let surface_clip_box = ClipBox::rect(surface_clip);
+            out.push(PushClip(ClipShape::Box(surface_clip_box)));
             out.push_transform(world.matrix());
             if let Some(clip) = panel_clip {
                 out.push(PushClip(ClipShape::Box(clip)));
@@ -1109,7 +1118,7 @@ fn extract_impl<const PUBLIC: bool>(
             });
             if track_focus_clips {
                 focus_clips.push(FocusClip {
-                    contour: viewport_clip.resolve(plain_snap),
+                    contour: surface_clip_box.resolve(plain_snap),
                     inverse: Some(TransformSpace::IDENTITY.homography()),
                 });
                 ctx.focus_clip_count = focus_clips.len();
@@ -1129,8 +1138,8 @@ fn extract_impl<const PUBLIC: bool>(
             }
             ctx.space = ProjectionSpace::new(world);
             ctx.subpixel = false;
-            ctx.clip = Some(ctx.clip.map_or(viewport, |clip| {
-                clip.intersection(viewport).unwrap_or_default()
+            ctx.clip = Some(ctx.clip.map_or(surface_clip, |clip| {
+                clip.intersection(surface_clip).unwrap_or_default()
             }));
         }
         let mut backdrop_applied_local_transform = false;
@@ -2074,6 +2083,10 @@ fn paint_modal_scrim(
         if fill.a == 0.0 && !blur {
             continue;
         }
+        let clip_local_extent = scrim.extent.is_some();
+        if clip_local_extent {
+            out.push(PushClip(ClipShape::Box(ClipBox::rect(scrim.bounds))));
+        }
         if let Some((world, clip)) = scrim.panel_clip {
             out.push_transform(world.matrix());
             out.push(PushClip(ClipShape::Box(clip)));
@@ -2099,6 +2112,9 @@ fn paint_modal_scrim(
             });
         }
         if scrim.panel_clip.is_some() {
+            out.push(PopClip);
+        }
+        if clip_local_extent {
             out.push(PopClip);
         }
         painted = true;

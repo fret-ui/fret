@@ -318,6 +318,28 @@ impl MotionProperty {
         channels
     }
 
+    /// Color, border, tint, and shadow channels driven by theme palettes and appearance modes.
+    pub(crate) fn is_appearance_property(self) -> bool {
+        matches!(
+            self,
+            Self::Background
+                | Self::BorderColor
+                | Self::TextColor
+                | Self::Tint
+                | Self::ShadowOffset
+                | Self::ShadowOffsetX
+                | Self::ShadowOffsetY
+                | Self::ShadowBlur
+                | Self::ShadowSpread
+                | Self::ShadowColor
+                | Self::InsetShadowOffsetX
+                | Self::InsetShadowOffsetY
+                | Self::InsetShadowBlur
+                | Self::InsetShadowSpread
+                | Self::InsetShadowColor
+        )
+    }
+
     pub(super) fn overlaps(self, other: Self) -> bool {
         self == other
             || match (self, other) {

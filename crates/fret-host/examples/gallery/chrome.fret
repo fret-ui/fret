@@ -56,7 +56,7 @@ component ShowcaseButton(
         label: label,
         size: .Sm,
         variant: selected ? .Secondary : highlighted ? .Outline : .Ghost,
-        selected: selected,
+        aria_current: selected ? .Page : null,
         test_id: test_id,
     ) {
         on activate => emit self::activate()
@@ -75,7 +75,7 @@ component CustomizerChip(
         a11y_label: a11y_label,
         size: .Xs,
         variant: active ? .Solid : .Outline,
-        selected: active,
+        aria_pressed: active,
         test_id: test_id,
     ) {
         on activate => emit self::activate()
@@ -186,7 +186,7 @@ export component ShowcaseBar(view: String) {
                     )
                     text("Customize", color: $AppTokens.text.primary, selectable: false)
                 }
-                PopoverContent(w: clamp(0dp, 312dp, max(0dp, 100vw - 16dp))) {
+                PopoverContent(w: clamp(0dp, 336dp, max(0dp, 100vw - 16dp))) {
                     col(w: 100%, gap: 2dp) {
                         text(
                             "Live Customizer",
@@ -228,6 +228,34 @@ export component ShowcaseBar(view: String) {
                                 on activate => emit change_theme("light")
                             }
                             CustomizerChip(
+                                label: "Zinc",
+                                active: current_theme == "zinc",
+                                test_id: "customizer-theme-zinc",
+                            ) {
+                                on activate => emit change_theme("zinc")
+                            }
+                            CustomizerChip(
+                                label: "Blue",
+                                active: current_theme == "blue",
+                                test_id: "customizer-theme-blue",
+                            ) {
+                                on activate => emit change_theme("blue")
+                            }
+                            CustomizerChip(
+                                label: "Rose",
+                                active: current_theme == "rose",
+                                test_id: "customizer-theme-rose",
+                            ) {
+                                on activate => emit change_theme("rose")
+                            }
+                            CustomizerChip(
+                                label: "Amber",
+                                active: current_theme == "amber",
+                                test_id: "customizer-theme-amber",
+                            ) {
+                                on activate => emit change_theme("amber")
+                            }
+                            CustomizerChip(
                                 label: "Pine",
                                 active: current_theme == "pine",
                                 test_id: "customizer-theme-pine",
@@ -236,7 +264,6 @@ export component ShowcaseBar(view: String) {
                             }
                             CustomizerChip(
                                 label: "Contrast",
-                                a11y_label: "Palette: Contrast",
                                 active: current_theme == "high-contrast",
                                 test_id: "customizer-theme-hc",
                             ) {

@@ -18,6 +18,8 @@ import { GalleryCommandPalette } from "@fret_ui/stories/app/_command_palette.fre
 
 import { ShowcaseBar, change_density, current_density, current_theme } from "./chrome.fret"
 
+import { gallery_amber, gallery_blue, gallery_rose, gallery_zinc } from "./themes.fret"
+
 export import { GalleryOutlinerRow } from "./outliner_row.fret"
 
 import {
@@ -66,7 +68,7 @@ export component StudioShowcase() {
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $StudioTokens.surface.base)
         @theme(
             apply: [
-                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : app_dark,
+                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : current_theme == "zinc" ? gallery_zinc : current_theme == "blue" ? gallery_blue : current_theme == "rose" ? gallery_rose : current_theme == "amber" ? gallery_amber : app_dark,
                 current_theme == "light" || current_theme == "pine" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
                 active_density == "compact" ? app_compact : active_density == "comfortable" || active_density == "touch" ? app_comfortable : app_regular,
                 active_density == "compact" ? compact : active_density == "comfortable" ? studio_comfortable : active_density == "touch" ? touch : studio_standard,
@@ -108,7 +110,7 @@ export component DualShowcase() {
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $StudioTokens.surface.base)
         @theme(
             apply: [
-                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : app_dark,
+                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : current_theme == "zinc" ? gallery_zinc : current_theme == "blue" ? gallery_blue : current_theme == "rose" ? gallery_rose : current_theme == "amber" ? gallery_amber : app_dark,
                 current_theme == "light" || current_theme == "pine" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
                 active_density == "compact" ? app_compact : active_density == "comfortable" || active_density == "touch" ? app_comfortable : app_regular,
                 active_density == "compact" ? compact : active_density == "comfortable" ? studio_comfortable : active_density == "touch" ? touch : studio_standard,

@@ -351,9 +351,11 @@ impl BundlePlan {
         mount: &mut MountedBundle,
     ) -> Checked<SmallVec<[NodeId; 4]>> {
         mount.sync_surface_environment(tree, store, self.surface);
-        mount
+        let flushed = mount
             .flush_admitted(tree, store, self.structure.map(|plan| *plan))
-            .map_err(bundle_issue)?;
+            .map_err(bundle_issue);
+        tree.finish_style_reconciliation();
+        flushed?;
         mount.publish_sandbox_surface(store, tree, self.surface);
         Ok(mount.take_presence_changes())
     }

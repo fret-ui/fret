@@ -24,12 +24,14 @@ pub use focus::{
 };
 pub use focus::{LogicalFocusRestore, LogicalFocusRow};
 pub use history::{EditHistory, HistoryEntry, MergeMode, SaveTicket};
+pub(crate) use layers::PortalPaintSpace;
 pub use layers::{
     ChildExitPolicy, DismissAttempt, DismissReason, DomainHit, DomainHitRegistration, FloatingSpec,
     Layer, LayerKind, LayerStack, MountTimer, OpenPresentation, OpeningId, OutsidePressPolicy,
     PortalClip, PortalHost, PortalModal, PortalSpec, PresentationClip, PresentationDestination,
     PresentationSeat, PresentationSource, PresentationUpdate,
 };
+pub(crate) use motion::TransitionSnap;
 pub use motion::{
     Animation, AnimationDirection, AnimationFill, AnimationIterations, AnimationMarker, Curve,
     CurveTrack, DragSpring, DragSpring2D, DragSpringConfig, FlipState, IOS_RUBBER_BAND_CONSTANT,

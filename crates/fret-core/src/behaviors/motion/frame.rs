@@ -391,9 +391,12 @@ impl UiTree {
             | self.tick_spring_loads()
             | self.tick_retained_motion(deltas);
         self.reconcile_active_pointer_hover();
-        busy | self.tick_all_tooltips(dt)
+        let busy = busy
+            | self.tick_all_tooltips(dt)
             | self.tick_keymap(dt)
-            | self.tick_text_effects(deltas[ClockDomain::Real.index()])
+            | self.tick_text_effects(deltas[ClockDomain::Real.index()]);
+        self.motion.clear_snap_barriers();
+        busy
     }
 
     /// Advances existing motion to the input boundary on separate real and simulation clocks.

@@ -946,3 +946,158 @@ fn virtual_viewport_stub_bounds_preserve_f64_precision_at_large_offsets() {
         bounds.y1 - bounds.y0
     );
 }
+
+#[test]
+fn local_portal_bounds_clip_to_scrolled_ancestor_while_surface_portal_escapes() {
+    use fret_core::{
+        SeatId,
+        behaviors::{Layer, LayerKind, OpenPresentation, PortalClip, PortalModal},
+        layout::{FlexDirection, Length, Overflow, Position},
+    };
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(400.0);
+            s.height = Length::Px(400.0);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let _header = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(80.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let scroller = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+                s.flex_direction = FlexDirection::Column;
+                s.clip_children = true;
+                s.overflow_y = Overflow::Scroll;
+            }),
+        )
+        .unwrap();
+    let panel = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let _spacer = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(500.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let local_modal = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(320.0);
+            }),
+        )
+        .unwrap();
+    let mut modal_sem = SemanticsNode::new(SemanticsRole::Dialog);
+    modal_sem.label = Some("Paused".into());
+    set_semantics(&mut tree, local_modal, modal_sem);
+
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let opening = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            host,
+            Layer::new(local_modal, LayerKind::Modal),
+            seat,
+        ))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+    assert!(tree.set_scroll_offset(scroller, [0.0, 100.0]));
+
+    let mut bridge = active_bridge();
+    let update = window_update(&mut bridge, &tree, root);
+    let modal_id = bridge.published_id(local_modal).expect("published modal");
+    let modal_node = node(&update, modal_id);
+    assert!(
+        modal_node.clips_children(),
+        "panel-clipped local portal root must clip AccessKit descendants"
+    );
+    let b = modal_node.bounds().expect("modal bounds");
+    let t = modal_node.transform().copied().unwrap_or_default();
+    let top_left = t * accesskit::Point::new(b.x0, b.y0);
+    let bottom_right = t * accesskit::Point::new(b.x1, b.y1);
+    assert!(
+        top_left.y >= 79.5,
+        "AccessKit projected top must clamp to scroll_view.top (80), got {top_left:?}"
+    );
+    assert!(
+        (bottom_right.y - 300.0).abs() <= 1.0,
+        "AccessKit projected bottom must reach 300, got {bottom_right:?}"
+    );
+
+    assert!(tree.close_presentation(opening));
+
+    // Surface-clipped portal preserves top-layer escape (unclipped by scroll_view).
+    let surface_host = tree
+        .capture_portal_host(root, panel, PortalClip::Surface, PortalModal::Surface)
+        .unwrap();
+    let popover = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(200.0);
+                s.height = Length::Px(120.0);
+            }),
+        )
+        .unwrap();
+    let mut pop_sem = SemanticsNode::new(SemanticsRole::Dialog);
+    pop_sem.label = Some("Escaped".into());
+    set_semantics(&mut tree, popover, pop_sem);
+    let escape = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            surface_host,
+            Layer::new(popover, LayerKind::Popover),
+            seat,
+        ))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+    let update2 = window_update(&mut bridge, &tree, root);
+    let pop_id = bridge.published_id(popover).expect("published popover");
+    let pop_node = node(&update2, pop_id);
+    let pb = pop_node.bounds().expect("popover bounds");
+    let pt = pop_node.transform().copied().unwrap_or_default();
+    let pop_top = pt * accesskit::Point::new(pb.x0, pb.y0);
+    assert!(
+        pop_top.y < 0.0,
+        "PortalClip::Surface popover should escape above scroll_view (expected y = -20), got {pop_top:?}"
+    );
+    assert!(tree.close_presentation(escape));
+}

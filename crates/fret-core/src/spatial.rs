@@ -1667,6 +1667,16 @@ impl UiTree {
         except: impl Fn(NodeId) -> bool,
         mut visit: impl FnMut(ClipContour<'_>, TransformSpace) -> Option<()>,
     ) -> Option<()> {
+        self.visit_clip_contours_dyn(id, clip_to_portal_viewport, &except, &mut visit)
+    }
+
+    fn visit_clip_contours_dyn(
+        &self,
+        id: NodeId,
+        clip_to_portal_viewport: bool,
+        except: &dyn Fn(NodeId) -> bool,
+        visit: &mut dyn FnMut(ClipContour<'_>, TransformSpace) -> Option<()>,
+    ) -> Option<()> {
         self.local_bounds(id)?;
         let root = self.routed_root(id);
         if let Some(map) = self.surface_mapping(id).filter(|map| map.has_letterbox()) {
@@ -1674,14 +1684,28 @@ impl UiTree {
             let view = ClipBox::rect(Rect::new(0.0, 0.0, width, height));
             visit(view.resolve(None), TransformSpace::IDENTITY)?;
         }
-        let portal = self.portal_space(root);
-        if let Some((space, panel)) = portal {
-            if clip_to_portal_viewport {
-                let view = ClipBox::rect(self.placement_viewport(self.layer_surface(root)?)?);
+        let portal = self.portal_paint_space(root);
+        if let Some(space) = portal {
+            if let Some(panel) = space.panel_clip {
+                if let Some(host) = self.portal_host(root) {
+                    self.visit_clip_contours_dyn(
+                        host.panel(),
+                        clip_to_portal_viewport,
+                        except,
+                        visit,
+                    )?;
+                }
+                if clip_to_portal_viewport {
+                    let view = ClipBox::rect(space.surface_clip);
+                    visit(view.resolve(None), TransformSpace::IDENTITY)?;
+                }
+                visit(
+                    panel.resolve(self.space_snap(root, space.world)),
+                    space.world,
+                )?;
+            } else if clip_to_portal_viewport {
+                let view = ClipBox::rect(space.surface_clip);
                 visit(view.resolve(None), TransformSpace::IDENTITY)?;
-            }
-            if let Some(panel) = panel {
-                visit(panel.resolve(self.space_snap(root, space)), space)?;
             }
         }
         let Some(deepest_clip) = self.ancestors(id).find(|&node| {
@@ -1691,7 +1715,7 @@ impl UiTree {
             return Some(());
         };
         let base = match (portal, self.portal_parent(root)) {
-            (Some((space, _)), _) => space,
+            (Some(space), _) => space.world,
             (None, Some(panel)) => self.world_space(panel)?,
             (None, None) => TransformSpace::IDENTITY,
         };

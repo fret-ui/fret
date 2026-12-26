@@ -282,9 +282,12 @@ impl UiTree {
                         .is_some_and(|material| material.channels & param.channel_mask() != 0)
             });
         let previous = self.read_material_sample(id, param);
+        let snap_mode = self.transition_snap_for(id);
         if !animated
             && matches!(self.kind(id), Some(NodeKind::Custom { .. }))
-            && self.motion.retarget(id, property, previous, sample)
+            && self
+                .motion
+                .retarget(id, property, previous, sample, snap_mode)
         {
             self.prepare_material_payload(id);
             return true;

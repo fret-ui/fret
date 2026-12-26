@@ -845,3 +845,334 @@ fn three_local_backdrop_extents_extract_with_zero_steady_state_allocations() {
         assert!(tree.close_presentation(opening));
     }
 }
+
+#[test]
+fn local_portal_panel_clips_paint_scrim_blur_exit_and_hits_to_scrolled_ancestor() {
+    use fret_core::{
+        behaviors::{Layer, LayerKind, MotionProperty, OpenPresentation, PortalClip, PortalModal},
+        layout::{FlexDirection, Length, Overflow, Position},
+    };
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(400.0);
+            s.height = Length::Px(400.0);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let header_btn = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(80.0);
+                s.flex_shrink = 0.0;
+                s.background = Color::from_srgb8(30, 35, 45, 255);
+            }),
+        )
+        .unwrap();
+    let scroller = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+                s.flex_direction = FlexDirection::Column;
+                s.clip_children = true;
+                s.overflow_y = Overflow::Scroll;
+            }),
+        )
+        .unwrap();
+    let panel = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+                s.background = Color::from_srgb8(40, 80, 140, 255);
+            }),
+        )
+        .unwrap();
+    let _tall_spacer = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(500.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let local_modal = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.flex_direction = FlexDirection::Column;
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(320.0);
+                s.background = Color::from_srgb8(10, 12, 18, 220);
+                s.backdrop_blur = 6.0;
+            }),
+        )
+        .unwrap();
+    let modal_btn = tree
+        .spawn_child(
+            local_modal,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(48.0);
+                s.flex_shrink = 0.0;
+                s.background = Color::from_srgb8(220, 60, 80, 255);
+            }),
+        )
+        .unwrap();
+    let _modal_gap = tree
+        .spawn_child(
+            local_modal,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(82.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let visible_btn = tree
+        .spawn_child(
+            local_modal,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(48.0);
+                s.flex_shrink = 0.0;
+                s.background = Color::from_srgb8(60, 190, 220, 255);
+            }),
+        )
+        .unwrap();
+
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let layer = Layer::new(local_modal, LayerKind::Modal).with(|layer| {
+        layer.scrim_color = Color::from_srgb8(0, 0, 0, 140);
+        layer.backdrop_blur = 8.0;
+    });
+    let opening = tree
+        .open_presentation(OpenPresentation::portal_panel(host, layer, seat))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+
+    // Scroll down 100dp so `panel` shifts up to surface y = -20..300, overlapping `header_btn` (y = 0..80).
+    assert!(tree.set_scroll_offset(scroller, [0.0, 100.0]));
+
+    let (mut text, mut cache, mut list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut list);
+    assert!(list.is_balanced());
+
+    // `modal_btn` sits at surface y = -4..44 (entirely above scroller.top = 80), so it must be culled!
+    assert!(
+        !list
+            .commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(220, 60, 80, 255))),
+        "portal button scrolled completely above scroll_view.top must be culled"
+    );
+
+    // Find the modal scrim quad, portal root quad, visible child button, and backdrop blurs;
+    // verify EVERY clip covering them restricts y >= 80.0 (the enclosing scroll_view top).
+    let modal_quad_idx = list
+        .commands()
+        .iter()
+        .position(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(10, 12, 18, 220)))
+        .expect("portal root quad");
+    let visible_btn_idx = list
+        .commands()
+        .iter()
+        .position(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(60, 190, 220, 255)))
+        .expect("visible portal child button quad");
+    assert!(modal_quad_idx < visible_btn_idx);
+
+    // Every BackdropBlur (both scrim and portal node) must sit under an active clip with y >= 80.
+    let mut active_clips: Vec<Rect> = Vec::new();
+    let mut saw_scrim = false;
+    let mut saw_blur = false;
+    for (idx, cmd) in list.commands().iter().enumerate() {
+        match cmd {
+            DrawCmd::PushClip(ClipShape::Box(clip)) => active_clips.push(clip.bounds),
+            DrawCmd::PopClip => {
+                active_clips.pop();
+            }
+            DrawCmd::BackdropBlur { bounds, .. } => {
+                saw_blur = true;
+                assert!(
+                    active_clips.iter().any(|c| c.y >= 79.5),
+                    "BackdropBlur at cmd {idx} ({bounds:?}) must be clipped to scroll_view.top >= 80: active_clips={active_clips:?}"
+                );
+            }
+            DrawCmd::SdfQuad { fill, bounds, .. } if *fill == Color::from_srgb8(0, 0, 0, 140) => {
+                saw_scrim = true;
+                assert!(
+                    bounds.y >= 79.5,
+                    "local modal scrim quad must start at y >= 80, got {bounds:?}"
+                );
+                assert!(
+                    active_clips.iter().any(|c| c.y >= 79.5),
+                    "local modal scrim must carry clip >= 80: {active_clips:?}"
+                );
+            }
+            _ if idx == modal_quad_idx || idx == visible_btn_idx => {
+                assert!(
+                    active_clips.iter().any(|c| c.y >= 79.5),
+                    "portal node at cmd {idx} must be clipped to scroll_view.top >= 80: {active_clips:?}"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_scrim, "expected local modal scrim draw command");
+    assert!(saw_blur, "expected local modal backdrop blur draw command");
+
+    // Pointer hit-testing: point inside header_btn (y = 20, overlapping scrolled modal_btn at surface y = -4..44)
+    // must hit header_btn, NOT the clipped-out modal_btn or local_modal!
+    assert_eq!(
+        tree.hit_test(root, [50.0, 20.0]),
+        Some(header_btn),
+        "scrolled-out local portal must not intercept hits over the enclosing header"
+    );
+    assert!(!tree.point_passes_clips(modal_btn, [50.0, 20.0]));
+    // Point inside the visible scrolled child button (y = 130 -> surface y = 110..158) hits visible_btn!
+    assert_eq!(tree.hit_test(root, [50.0, 130.0]), Some(visible_btn));
+
+    // Exiting local portal snapshot must keep the ancestor scroll_view clip!
+    use fret_core::behaviors::{Animation, KeyframeTrack};
+    let exit_anim = std::sync::Arc::new(Animation {
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (0.2, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+    tree.set_exit_animation(local_modal, Some(exit_anim));
+    assert!(tree.retire_presentation(opening));
+    assert!(
+        tree.exit_snapshot_portal_space(local_modal).is_some(),
+        "retiring a local portal with an exit animation must freeze PortalPaintSpace"
+    );
+    let _ = tree.tick_animations(0.05);
+    let mut exit_list = DrawList::new();
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut exit_list);
+    assert!(exit_list.is_balanced());
+    let mut exit_clips: Vec<Rect> = Vec::new();
+    let mut saw_exiting_modal = false;
+    for cmd in exit_list.commands() {
+        match cmd {
+            DrawCmd::PushClip(ClipShape::Box(clip)) => exit_clips.push(clip.bounds),
+            DrawCmd::PopClip => {
+                exit_clips.pop();
+            }
+            DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(10, 12, 18, 220) => {
+                saw_exiting_modal = true;
+                assert!(
+                    exit_clips.iter().any(|c| c.y >= 79.5),
+                    "exiting local portal must retain ancestor scroll_view clip >= 80: {exit_clips:?}"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_exiting_modal, "expected exiting local portal quad");
+    let _ = tree.tick_animations(0.5);
+    assert!(
+        tree.exit_snapshot_portal_space(local_modal).is_none(),
+        "completed exit animation must clear frozen PortalPaintSpace"
+    );
+
+    // Reopen and scroll completely off-screen: zero portal quads, zero scrims, zero hits.
+    let opening2 = tree
+        .open_presentation(OpenPresentation::portal_panel(host, layer, seat))
+        .unwrap();
+    assert!(tree.set_scroll_offset(scroller, [0.0, 420.0]));
+    let mut offscreen = DrawList::new();
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut offscreen);
+    assert!(offscreen.is_balanced());
+    assert!(
+        !offscreen
+            .commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::BackdropBlur { .. })
+                || matches!(
+                    cmd,
+                    DrawCmd::SdfQuad { fill, .. }
+                        if *fill == Color::from_srgb8(10, 12, 18, 220)
+                            || *fill == Color::from_srgb8(0, 0, 0, 140)
+                )),
+        "completely scrolled-out local portal must emit zero portal/scrim/blur commands"
+    );
+    assert_eq!(tree.hit_test(root, [50.0, 20.0]), Some(header_btn));
+    assert!(tree.close_presentation(opening2));
+
+    // Verify surface-clipped portal (`PortalClip::Surface` / `@portal_host(space: .window)`)
+    // preserves top-layer escape semantics above the enclosing scroll_view.
+    assert!(tree.set_scroll_offset(scroller, [0.0, 100.0]));
+    let window_host = tree
+        .capture_portal_host(root, panel, PortalClip::Surface, PortalModal::Surface)
+        .unwrap();
+    let popover = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.background = Color::from_srgb8(90, 210, 140, 255);
+            }),
+        )
+        .unwrap();
+    place(&mut tree, popover, Rect::new(10.0, 20.0, 120.0, 50.0));
+    let escape_opening = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            window_host,
+            Layer::new(popover, LayerKind::Popover),
+            seat,
+        ))
+        .unwrap();
+    let mut escape_list = DrawList::new();
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut escape_list);
+    assert!(escape_list.is_balanced());
+    let mut esc_clips: Vec<Rect> = Vec::new();
+    let mut saw_escape_quad = false;
+    for cmd in escape_list.commands() {
+        match cmd {
+            DrawCmd::PushClip(ClipShape::Box(clip)) => esc_clips.push(clip.bounds),
+            DrawCmd::PopClip => {
+                esc_clips.pop();
+            }
+            DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(90, 210, 140, 255) => {
+                saw_escape_quad = true;
+                assert!(
+                    esc_clips.iter().all(|c| c.y <= 0.5),
+                    "PortalClip::Surface portal must escape scroll_view clip: {esc_clips:?}"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_escape_quad);
+    // Surface y of popover is (80 - 100) + 20 = 0..50, so [50, 20] hits the escaped popover!
+    assert_eq!(tree.hit_test(root, [50.0, 20.0]), Some(popover));
+    assert!(tree.close_presentation(escape_opening));
+}

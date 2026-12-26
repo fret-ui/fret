@@ -37,3 +37,4 @@ pub use spring::{
 pub(crate) use state::MotionState;
 use state::{AnimationPlayer, AnimationSlot, Sample};
 pub use timeline::{Animation, AnimationDirection, AnimationFill, AnimationIterations};
+pub(crate) use transition::TransitionSnap;

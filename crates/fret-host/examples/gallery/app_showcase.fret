@@ -16,13 +16,15 @@ import { Gallery } from "@fret_ui/app/gallery"
 
 import { ShowcaseBar, current_density, current_theme } from "./chrome.fret"
 
+import { gallery_amber, gallery_blue, gallery_rose, gallery_zinc } from "./themes.fret"
+
 extern render_quality: String? = "gallery.render_quality"
 
 export component AppShowcase() {
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $AppTokens.surface.base)
         @theme(
             apply: [
-                current_theme == "light" ? light : current_theme == "pine" ? pine_light : current_theme == "high-contrast" ? high_contrast : dark,
+                current_theme == "light" ? light : current_theme == "pine" ? pine_light : current_theme == "high-contrast" ? high_contrast : current_theme == "zinc" ? gallery_zinc : current_theme == "blue" ? gallery_blue : current_theme == "rose" ? gallery_rose : current_theme == "amber" ? gallery_amber : dark,
                 current_density == "compact" ? app_compact : current_density == "comfortable" ? app_comfortable : app_regular,
             ],
         ) {

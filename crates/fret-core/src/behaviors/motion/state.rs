@@ -154,6 +154,11 @@ pub(crate) struct MotionState {
     pub(crate) text_effect_time: Duration,
     pub(crate) flips: flip::LayoutTransitions,
     pub(crate) glide_starts: FxHashMap<NodeId, crate::spatial::GlideStart>,
+    pub(super) appearance_snap_scopes: FxHashSet<crate::runtime::ThemeScopeId>,
+    pub(super) appearance_snap_surfaces: FxHashSet<NodeId>,
+    pub(super) appearance_snap_subtrees: FxHashSet<NodeId>,
+    pub(super) reveal_snap_surfaces: FxHashSet<NodeId>,
+    pub(super) reveal_snap_subtrees: FxHashSet<NodeId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -163,6 +168,26 @@ pub(super) struct ExitAncestor {
 }
 
 impl MotionState {
+    pub(super) fn has_snap_barriers(&self) -> bool {
+        !self.appearance_snap_scopes.is_empty()
+            || !self.appearance_snap_surfaces.is_empty()
+            || !self.appearance_snap_subtrees.is_empty()
+            || !self.reveal_snap_surfaces.is_empty()
+            || !self.reveal_snap_subtrees.is_empty()
+    }
+
+    pub(super) fn clear_reconciliation_snap_barriers(&mut self) {
+        self.appearance_snap_scopes.clear();
+        self.appearance_snap_surfaces.clear();
+        self.appearance_snap_subtrees.clear();
+        self.reveal_snap_subtrees.clear();
+    }
+
+    pub(super) fn clear_snap_barriers(&mut self) {
+        self.clear_reconciliation_snap_barriers();
+        self.reveal_snap_surfaces.clear();
+    }
+
     pub(super) fn prune_idle(&mut self, id: NodeId) {
         let Some(node) = self.nodes.get_mut(&id) else {
             return;

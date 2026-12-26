@@ -6,6 +6,7 @@ pub use opening::{
     FloatingSpec, OpenPresentation, OpeningId, PresentationDestination, PresentationSeat,
     PresentationSource, PresentationUpdate,
 };
+pub(crate) use portal::PortalPaintSpace;
 pub use portal::{
     DomainHit, DomainHitRegistration, PortalClip, PortalHost, PortalModal, PortalSpec,
     PresentationClip,

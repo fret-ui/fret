@@ -53,7 +53,11 @@ enum Scope {
 
 fn scope_color(scope: Scope, theme: GalleryTheme) -> Color {
     let rgb = match theme {
-        GalleryTheme::Dark => match scope {
+        GalleryTheme::Dark
+        | GalleryTheme::Zinc
+        | GalleryTheme::Blue
+        | GalleryTheme::Rose
+        | GalleryTheme::Amber => match scope {
             Scope::Gutter => [113, 113, 122],
             Scope::Comment => [161, 161, 170],
             Scope::Keyword => [210, 175, 255],
@@ -347,6 +351,10 @@ pub(super) fn load_story_source(rel_path: &str) -> Option<String> {
 fn gutter_divider_color(theme: GalleryTheme) -> Color {
     let rgb = match theme {
         GalleryTheme::Dark => [56, 56, 62],
+        GalleryTheme::Zinc => [48, 54, 61],
+        GalleryTheme::Blue => [39, 56, 84],
+        GalleryTheme::Rose => [61, 38, 50],
+        GalleryTheme::Amber => [61, 49, 33],
         GalleryTheme::Light => [218, 218, 224],
         GalleryTheme::Pine => [198, 210, 202],
         GalleryTheme::HighContrast => [255, 255, 255],
@@ -357,6 +365,10 @@ fn gutter_divider_color(theme: GalleryTheme) -> Color {
 fn code_base_ink(theme: GalleryTheme) -> Color {
     let rgb = match theme {
         GalleryTheme::Dark => [244, 244, 245],
+        GalleryTheme::Zinc => [240, 246, 252],
+        GalleryTheme::Blue => [248, 250, 252],
+        GalleryTheme::Rose => [253, 242, 246],
+        GalleryTheme::Amber => [254, 252, 232],
         GalleryTheme::Light => [24, 24, 27],
         GalleryTheme::Pine => [22, 34, 28],
         GalleryTheme::HighContrast => [255, 255, 255],

@@ -558,6 +558,9 @@ impl UiTree {
                 .portal_modal_area(root)
                 .is_some_and(|(visible, world, clip)| {
                     visible.contains(point[0], point[1])
+                        && self
+                            .portal_host(root)
+                            .is_none_or(|host| self.point_passes_clips(host.panel(), point))
                         && world.unproject(point).is_some_and(|point| {
                             clip.resolve(self.space_snap(root, world)).contains(point)
                         })

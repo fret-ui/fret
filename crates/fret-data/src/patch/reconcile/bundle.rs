@@ -864,6 +864,7 @@ impl MountedBlueprint {
             None => mount.flush_admitted(tree, store, None),
         }
         .err();
+        tree.finish_style_reconciliation();
         if let Some(error) = &self.bundle_projection_error {
             let source = replacement
                 .as_ref()
@@ -1158,5 +1159,111 @@ export component Main() {
             generation
         );
         assert_eq!(view.named_node("direct"), Some(nodes[0]));
+    }
+
+    #[test]
+    fn theme_and_environment_changes_snap_color_transitions_while_hover_still_animates() {
+        use crate::{ColorScheme, SurfaceEnvironment};
+        use fret_core::{PseudoState, layout::ViewportMetrics};
+
+        let source = r##"@fret(1)
+extern readonly mode: String = "app.mode"
+tokens Palette {
+    bg: Color = #ffffff
+    hover: Color = #e5e5e5
+}
+theme dark_palette for Palette {
+    bg = #101014
+    hover = #282832
+}
+skin InteractiveSurface {
+    bg: $Palette.bg
+    @transition(prop: .bg, duration: 150ms, curve: .ease_out)
+    when .hover { bg: $Palette.hover }
+}
+export component Main() {
+    col @theme(apply: mode == "dark" ? dark_palette : null) {
+        frame &surface(skin: InteractiveSurface)
+        frame &env_box(
+            bg: $env.color_scheme == .dark ? #111116 : #fafafa,
+        ) @transition(prop: .bg, duration: 150ms, curve: .ease_out)
+    }
+}
+"##;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mode_path = store.path("app.mode");
+        let _ = store.set(mode_path, "light".into());
+        let mut light_env = SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, 1.0);
+        light_env.color_scheme = Some(ColorScheme::Light);
+        let mut view = crate::parse_blueprint(source)
+            .unwrap()
+            .compile(&[])
+            .unwrap()
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions {
+                    environment: crate::patch::EnvironmentScope::Initial(light_env),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let root = view.root();
+        store.set_surface_environment(&tree, root, light_env);
+        view.flush(&mut tree, &mut store).unwrap();
+        let _ = tree.tick_animations(0.016);
+
+        let surface = view.named_node("surface").unwrap();
+        let env_box = view.named_node("env_box").unwrap();
+        assert_eq!(tree.style(surface).unwrap().background, Color::WHITE);
+        assert_eq!(
+            tree.style(env_box).unwrap().background,
+            Color::from_hex("#fafafa").unwrap()
+        );
+        assert!(!tree.has_active_animations());
+
+        // 1. Switching @theme via store snaps `surface` immediately to dark with 0 active color transitions.
+        let _ = store.set(mode_path, "dark".into());
+        view.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            tree.style(surface).unwrap().background,
+            Color::from_hex("#101014").unwrap(),
+            "@theme switch must snap bg atomically"
+        );
+        assert!(
+            !tree.has_active_animations(),
+            "@theme switch must not start a bg color transition"
+        );
+        let _ = tree.tick_animations(0.016);
+
+        // 2. Switching SurfaceEnvironment.color_scheme snaps `env_box` immediately with 0 active transitions.
+        let mut dark_env = light_env;
+        dark_env.color_scheme = Some(ColorScheme::Dark);
+        store.set_surface_environment(&tree, root, dark_env);
+        view.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            tree.style(env_box).unwrap().background,
+            Color::from_hex("#111116").unwrap(),
+            "SurfaceEnvironment.color_scheme switch must snap bg atomically"
+        );
+        assert!(
+            !tree.has_active_animations(),
+            "SurfaceEnvironment.color_scheme switch must not start a bg color transition"
+        );
+        let _ = tree.tick_animations(0.016);
+
+        // 3. Hovering within the SAME theme generation still transitions smoothly!
+        tree.set_pseudo_state(surface, PseudoState::HOVERED, true);
+        view.flush(&mut tree, &mut store).unwrap();
+        assert!(
+            tree.has_active_animations(),
+            "hover within same theme must transition smoothly"
+        );
+        assert_eq!(
+            tree.style(surface).unwrap().background,
+            Color::from_hex("#101014").unwrap(),
+            "hover transition starts from current dark bg before ticking"
+        );
     }
 }

@@ -1,5 +1,5 @@
 use fret_render::Color;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::{SlotMap, SparseSecondaryMap};
 use smallvec::SmallVec;
 
@@ -469,6 +469,7 @@ impl UiTree {
         self.theme_scopes.scopes.set_high_contrast(id, contrast);
         self.theme_scopes.anchors.insert(root, id);
         self.reserve_theme_anchor_walk();
+        self.note_theme_scope_changed(id);
         self.refresh_theme_subtree_if_used(root);
         Some(id)
     }
@@ -483,6 +484,7 @@ impl UiTree {
             return false;
         }
         self.theme_scopes.remove_anchor(root);
+        self.note_subtree_appearance_snap(root);
         self.refresh_theme_subtree(root);
         true
     }
@@ -542,6 +544,7 @@ impl UiTree {
         if let Some(previous) = previous {
             self.theme_scopes.scopes.release(previous);
             self.theme_scopes.release_scope(previous);
+            self.note_theme_scope_changed(scope);
         }
         self.refresh_theme_subtree_if_used(root);
         true
@@ -556,6 +559,32 @@ impl UiTree {
     /// Resolves the nearest active theme scope through lexical ancestry.
     pub fn node_theme_scope(&self, node: NodeId) -> Option<ThemeScopeId> {
         self.theme_scopes.scope(node, &self.links)
+    }
+
+    pub(crate) fn node_in_theme_scope(&self, node: NodeId, target: ThemeScopeId) -> bool {
+        let mut current = self.node_theme_scope(node);
+        while let Some(id) = current {
+            if id == target {
+                return true;
+            }
+            current = self.theme_scopes.scopes.get(id).and_then(|e| e.parent);
+        }
+        false
+    }
+
+    pub(crate) fn node_in_theme_scopes(
+        &self,
+        node: NodeId,
+        targets: &FxHashSet<ThemeScopeId>,
+    ) -> bool {
+        let mut current = self.node_theme_scope(node);
+        while let Some(id) = current {
+            if targets.contains(&id) {
+                return true;
+            }
+            current = self.theme_scopes.scopes.get(id).and_then(|e| e.parent);
+        }
+        false
     }
 
     /// Returns the active lexical context for template paint at this node.
@@ -1062,6 +1091,7 @@ impl UiTree {
                 }
             }
         }
+        self.note_theme_scope_changed(scope);
         self.invalidate_global_paint();
         if diff.paint {
             self.dirty_visuals = true;

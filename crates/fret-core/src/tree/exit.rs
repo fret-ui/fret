@@ -1,15 +1,11 @@
 use rustc_hash::FxHashSet;
 use slotmap::SparseSecondaryMap;
 
-use fret_render::{Affine2d, BlendMode, ClipBox, Rect};
+use fret_render::{Affine2d, BlendMode, Rect};
 
+use crate::behaviors::PortalPaintSpace;
 use crate::runtime::{ExitSnapshotId, ExitingSnapshotQueue};
-use crate::{
-    FlipMode, NodeId, NodeKind, OccupantId, PseudoState, UiTree,
-    spatial::{FlipProjection, TransformSpace},
-};
-
-type PortalPaintSpace = ((TransformSpace, Option<ClipBox>), Rect);
+use crate::{FlipMode, NodeId, NodeKind, OccupantId, PseudoState, UiTree, spatial::FlipProjection};
 
 /// Presentation of a retained controller panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,10 +516,7 @@ impl UiTree {
             };
             // Placement already sampled the portal and its host. The opener may have
             // lost interaction when the containing branch entered exit.
-            let portal_space = self.portal_space(id).zip(
-                self.layer_surface(id)
-                    .and_then(|surface| self.placement_viewport(surface)),
-            );
+            let portal_space = self.portal_paint_space(id);
             self.exit_snapshots.layers.insert(
                 id,
                 FrozenLayer {

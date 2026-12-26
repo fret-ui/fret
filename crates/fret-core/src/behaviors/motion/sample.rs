@@ -264,12 +264,21 @@ impl UiTree {
                 self.motion.glide_starts.remove(&id);
             }
         }
+        let snap_mode = if retarget {
+            self.transition_snap_for(id)
+        } else {
+            super::TransitionSnap::None
+        };
         let mut transform = self.transform(id).unwrap_or_default();
         let channel = prop
             .transform(&mut transform)
             .or_else(|| prop.retained(&mut self.styles, id));
         let Some(channel) = channel else { return false };
-        if retarget && self.motion.retarget(id, prop, channel.read(), value) {
+        if retarget
+            && self
+                .motion
+                .retarget(id, prop, channel.read(), value, snap_mode)
+        {
             if glide_before.is_some_and(|before| self.translation_glide_state(id) != before) {
                 self.mark_dirty(id, DirtyFlags::PAINT);
             }

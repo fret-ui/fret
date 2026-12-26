@@ -58,6 +58,10 @@ struct PaintedPane {
 }
 
 impl PaneState {
+    pub(super) fn is_unpainted(&self) -> bool {
+        self.painted.is_none()
+    }
+
     pub(super) fn input(&mut self) {
         self.input = true;
     }

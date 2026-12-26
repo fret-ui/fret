@@ -74,14 +74,14 @@ export component StoryInspectorBar(
             )
         }
         row(align_y: .center, gap: $AppTokens.space.sm) {
+            Badge(
+                label: f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}",
+                tone: .Success,
+            )
             SegmentedControl(
                 items: inspector_tab_items,
                 selected <=>? tab,
                 label: "Story inspector",
-            )
-            Badge(
-                label: f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}",
-                tone: .Success,
             )
         }
     }

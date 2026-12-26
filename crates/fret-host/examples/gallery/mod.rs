@@ -66,13 +66,13 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type GallerySurface = (SurfaceId, Box<HostedSurface>);
 type GallerySurfaces = [GallerySurface; 3];
 
-const APP_SURFACE: SurfaceId = SurfaceId::ROOT;
-const STUDIO_SURFACE: SurfaceId = SurfaceId(2);
-const DUAL_SURFACE: SurfaceId = SurfaceId(3);
-const CATALOG_SURFACE: SurfaceId = SurfaceId(4);
+const CATALOG_SURFACE: SurfaceId = SurfaceId::ROOT;
+const APP_SURFACE: SurfaceId = SurfaceId(2);
+const STUDIO_SURFACE: SurfaceId = SurfaceId(3);
+const DUAL_SURFACE: SurfaceId = SurfaceId(4);
 
 fn story_surface_id(index: usize) -> Option<SurfaceId> {
-    (CATALOG_SURFACE.0 + 1)
+    (DUAL_SURFACE.0 + 1)
         .checked_add(u64::try_from(index).ok()?)
         .map(SurfaceId)
 }
@@ -97,6 +97,7 @@ const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
 };
 
 const GALLERY_CHROME: &str = include_str!("chrome.fret");
+const GALLERY_THEMES: &str = include_str!("themes.fret");
 const GALLERY_INSPECTOR: &str = include_str!("inspector.fret");
 const GALLERY_OVERVIEW_WALL: &str = include_str!("overview_wall.fret");
 
@@ -128,9 +129,9 @@ fn set_list(store: &mut DataStore, name: &str, items: impl IntoIterator<Item = U
     let _ = store.set(path, UiValue::List(items.into_iter().collect()));
 }
 
-fn set_str(store: &mut DataStore, name: &str, value: &str) {
+fn set_str(store: &mut DataStore, name: &str, value: &str) -> bool {
     let path = store.path(name);
-    let _ = store.set(path, text(value));
+    store.set(path, text(value))
 }
 
 fn seed_showcase_chrome(store: &mut DataStore) {
@@ -427,6 +428,10 @@ fn showcase_fonts(headless: bool) -> TextLayoutCache {
 enum GalleryTheme {
     Dark,
     Light,
+    Zinc,
+    Blue,
+    Rose,
+    Amber,
     Pine,
     HighContrast,
 }
@@ -436,6 +441,10 @@ impl GalleryTheme {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+            Self::Zinc => "zinc",
+            Self::Blue => "blue",
+            Self::Rose => "rose",
+            Self::Amber => "amber",
             Self::Pine => "pine",
             Self::HighContrast => "high-contrast",
         }
@@ -444,7 +453,12 @@ impl GalleryTheme {
     fn system_theme(self) -> Theme {
         match self {
             Self::Light | Self::Pine => Theme::Light,
-            Self::Dark | Self::HighContrast => Theme::Dark,
+            Self::Dark
+            | Self::Zinc
+            | Self::Blue
+            | Self::Rose
+            | Self::Amber
+            | Self::HighContrast => Theme::Dark,
         }
     }
 }
@@ -562,6 +576,14 @@ fn sync_preview_results(
     Ok(())
 }
 
+#[derive(Debug, Default)]
+struct PerfTelemetryState {
+    settled_draw_revision: u64,
+    displaying_telemetry: bool,
+    initial_snapshot_done: bool,
+    last_active: Option<bool>,
+}
+
 struct GalleryApp {
     #[cfg(feature = "hot-reload")]
     watch_enabled: bool,
@@ -577,6 +599,8 @@ struct GalleryApp {
     story_sources: BTreeMap<SurfaceId, String>,
     story_code_theme: BTreeMap<SurfaceId, GalleryTheme>,
     last_frame_us: BTreeMap<SurfaceId, u64>,
+    frame_started: BTreeMap<SurfaceId, Instant>,
+    telemetry: BTreeMap<SurfaceId, PerfTelemetryState>,
     collections: GalleryCollections,
     settings: SettingsForm,
     toast_viewport: Option<fret_base::ControlId>,
@@ -626,27 +650,31 @@ impl GalleryApp {
         story_code_theme.insert(id, theme);
     }
 
-    fn sync_shared_paths(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
-        set_str(&mut ui.store, "showcase.theme", self.theme.name());
-        set_str(&mut ui.store, "showcase.density", self.density.name());
-        set_str(&mut ui.store, "showcase.scale", self.scale_label());
-        set_str(&mut ui.store, "showcase.status", &self.status);
-        let cmds = ui.draw_list().commands().len();
-        let glyphs = ui.draw_list().glyphs().len();
+    fn has_active_motion(&self, id: SurfaceId, tree: &UiTree, controls: &BaseRuntime) -> bool {
+        self.motion.get(&id).is_some_and(StoryMotion::playing)
+            || self.viewport(id).is_some_and(|viewport| {
+                controls
+                    .toast_presentations(viewport)
+                    .any(|entry| matches!(entry.timer, ToastTimer::Running(_)))
+            })
+            || tree.has_active_animations()
+    }
+
+    fn sync_perf_telemetry(
+        &mut self,
+        id: SurfaceId,
+        tree: &UiTree,
+        store: &mut DataStore,
+        controls: &BaseRuntime,
+        draw_list: &fret_render::DrawList,
+    ) {
+        let draw_rev = draw_list.revision();
+        let cmds = draw_list.commands().len();
+        if draw_rev == 0 || cmds == 0 {
+            return;
+        }
+        let real_active = self.has_active_motion(id, tree, controls);
         let nodes = self.mounts.get(&id).map_or(0, |m| m.live_nodes().count());
-        let parked = matches!(
-            ui.wake_demand(ui.tree.frame_monotonic_ns()).demand,
-            fret_core::WakeDemand::Parked
-        );
-        set_str(&mut ui.store, "showcase.perf.cmds", &cmds.to_string());
-        set_str(&mut ui.store, "showcase.perf.glyphs", &glyphs.to_string());
-        set_str(&mut ui.store, "showcase.perf.nodes", &nodes.to_string());
-        set_str(
-            &mut ui.store,
-            "showcase.perf.wake",
-            if parked { "Parked" } else { "Active" },
-        );
-        set_str(&mut ui.store, "showcase.perf.alloc", "0 B");
         let frame_label = self.last_frame_us.get(&id).map_or_else(
             || "—".to_owned(),
             |&us| {
@@ -657,7 +685,47 @@ impl GalleryApp {
                 }
             },
         );
-        set_str(&mut ui.store, "showcase.perf.frame_us", &frame_label);
+        let state = self.telemetry.entry(id).or_default();
+        if state.displaying_telemetry {
+            if draw_rev != state.settled_draw_revision {
+                // This frame rendered the telemetry snapshot itself; mark it settled so it cannot
+                // trigger an observer-effect feedback loop.
+                state.settled_draw_revision = draw_rev;
+                state.displaying_telemetry = false;
+                if state.last_active == Some(real_active) {
+                    return;
+                }
+            } else if state.last_active == Some(real_active) {
+                return;
+            }
+        } else if draw_rev == state.settled_draw_revision && state.last_active == Some(real_active)
+        {
+            return;
+        }
+        let glyphs = draw_list.glyphs().len();
+        let mut changed = false;
+        changed |= set_str(store, "showcase.perf.cmds", &cmds.to_string());
+        changed |= set_str(store, "showcase.perf.glyphs", &glyphs.to_string());
+        changed |= set_str(store, "showcase.perf.nodes", &nodes.to_string());
+        changed |= set_str(
+            store,
+            "showcase.perf.wake",
+            if real_active { "Active" } else { "Parked" },
+        );
+        changed |= set_str(store, "showcase.perf.alloc", "0 B");
+        changed |= set_str(store, "showcase.perf.frame_us", &frame_label);
+        state.settled_draw_revision = draw_rev;
+        state.last_active = Some(real_active);
+        if changed {
+            state.displaying_telemetry = true;
+        }
+    }
+
+    fn sync_shared_state(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        set_str(&mut ui.store, "showcase.theme", self.theme.name());
+        set_str(&mut ui.store, "showcase.density", self.density.name());
+        set_str(&mut ui.store, "showcase.scale", self.scale_label());
+        set_str(&mut ui.store, "showcase.status", &self.status);
         Self::sync_story_code_view(
             id,
             self.theme,
@@ -931,8 +999,23 @@ impl GalleryApp {
         }
         self.mounts.insert(id, mount);
         self.pending_stories.remove(&id);
-        self.sync_shared_paths(id, ui);
+        self.sync_shared_state(id, ui);
         Ok(true)
+    }
+
+    fn finish_presented_telemetry(&mut self, surface: SurfaceId) -> Vec<HostCommand> {
+        let state = self.telemetry.entry(surface).or_default();
+        if let Some(started) = self.frame_started.remove(&surface)
+            && !state.displaying_telemetry
+        {
+            self.last_frame_us
+                .insert(surface, started.elapsed().as_micros() as u64);
+        }
+        if !state.initial_snapshot_done {
+            state.initial_snapshot_done = true;
+            return vec![HostCommand::Redraw(surface)];
+        }
+        Vec::new()
     }
 
     fn advance_frame(
@@ -991,6 +1074,18 @@ impl HostApp for GalleryApp {
         id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), BlueprintError> {
+        if !self.mounts.contains_key(&id) {
+            return Ok(());
+        }
+        if !runtime.is_layout_feedback() {
+            self.sync_perf_telemetry(
+                id,
+                runtime.frame.tree,
+                runtime.frame.store,
+                runtime.controls,
+                runtime.frame.draw_list,
+            );
+        }
         let Some(mount) = self.mounts.get_mut(&id) else {
             return Ok(());
         };
@@ -1079,6 +1174,11 @@ impl HostApp for GalleryApp {
             self.status = message.clone();
             self.on_error(HostWindowId::PRIMARY, &message);
         }
+        // Sync shared theme/density/scale/status before the very first frame flush so activating
+        // a hidden or parked surface renders with the current theme on frame 0 with zero FOWT.
+        if self.mounts.contains_key(&id) {
+            self.sync_shared_state(id, ui);
+        }
     }
 
     fn before_frame(
@@ -1097,10 +1197,11 @@ impl HostApp for GalleryApp {
             self.status = message.clone();
             self.on_error(HostWindowId::PRIMARY, &message);
         }
+        self.frame_started.insert(id, Instant::now());
         if self.advance_frame(id, ui, input) {
             requests.redraw = RedrawPolicy::Continuous;
         }
-        self.sync_shared_paths(id, ui);
+        self.sync_shared_state(id, ui);
         requests
     }
 
@@ -1120,11 +1221,32 @@ impl HostApp for GalleryApp {
             self.status = message.clone();
             self.on_error(HostWindowId::PRIMARY, &message);
         }
+        self.frame_started.insert(id, Instant::now());
         if self.advance_frame(id, ui, input) {
             requests.redraw = RedrawPolicy::Continuous;
         }
-        self.sync_shared_paths(id, ui);
+        self.sync_shared_state(id, ui);
         requests
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn presented(
+        &mut self,
+        surface: SurfaceId,
+        _window: HostWindowId,
+        _stats: fret_wgpu::FrameStats,
+    ) -> Vec<HostCommand> {
+        self.finish_presented_telemetry(surface)
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn cpu_presented(
+        &mut self,
+        surface: SurfaceId,
+        _window: HostWindowId,
+        _stats: fret_render::CpuFrameStats,
+    ) -> Vec<HostCommand> {
+        self.finish_presented_telemetry(surface)
     }
 
     fn intercept_input(
@@ -1399,6 +1521,10 @@ impl HostApp for GalleryApp {
                 "showcase.theme" => {
                     self.theme = match arg {
                         "light" => GalleryTheme::Light,
+                        "zinc" => GalleryTheme::Zinc,
+                        "blue" => GalleryTheme::Blue,
+                        "rose" => GalleryTheme::Rose,
+                        "amber" => GalleryTheme::Amber,
                         "pine" => GalleryTheme::Pine,
                         "high-contrast" => GalleryTheme::HighContrast,
                         _ => GalleryTheme::Dark,
@@ -1646,7 +1772,7 @@ impl HostApp for GalleryApp {
         {
             self.status = error.to_string();
         }
-        self.sync_shared_paths(id, ui);
+        self.sync_shared_state(id, ui);
         commands
     }
 
@@ -1663,6 +1789,7 @@ fn compile_app_showcase() -> Result<UiBlueprint> {
         &[
             ("app_showcase.fret", APP_SHOWCASE),
             ("chrome.fret", GALLERY_CHROME),
+            ("themes.fret", GALLERY_THEMES),
         ],
         &[("app", "fret-ui-app"), ("icons", "fret-ui-icons")],
         &custom_tags(),
@@ -1675,6 +1802,7 @@ fn compile_studio_showcase() -> Result<UiBlueprint> {
         &[
             ("showcase.fret", SHOWCASE),
             ("chrome.fret", GALLERY_CHROME),
+            ("themes.fret", GALLERY_THEMES),
             ("outliner_row.fret", OUTLINER_ROW),
         ],
         REGISTRIES,
@@ -1728,6 +1856,8 @@ fn gallery_app(
         story_sources: BTreeMap::new(),
         story_code_theme: BTreeMap::new(),
         last_frame_us: BTreeMap::new(),
+        frame_started: BTreeMap::new(),
+        telemetry: BTreeMap::new(),
         collections: GalleryCollections::default(),
         settings: SettingsForm::default(),
         toast_viewport: Some(toast_viewport),
@@ -1836,6 +1966,7 @@ fn story_source(story: &stories::Story) -> String {
         r#"@fret(1)
 import {{ {entry} }} from {module:?}
 import {{ ShowcaseBar, current_density, current_theme }} from "./chrome.fret"
+import {{ gallery_amber, gallery_blue, gallery_rose, gallery_zinc }} from "./themes.fret"
 import {{ StoryCodePanel, StoryInspectorBar, StoryPerfPanel }} from "./inspector.fret"
 import {{ AppTokens, ToastViewport, compact as app_compact, comfortable as app_comfortable, dark as app_dark, high_contrast as app_high_contrast, light as app_light, pine_light as app_pine, regular as app_regular }} from "@fret_ui/app"
 import {{ GalleryCommandPalette }} from "@fret_ui/stories/app/_command_palette.fret"
@@ -1846,7 +1977,7 @@ export component Showcase() {{
     state inspector_tab: RowKey? = 1
 
     stack(w: 100vw, h: 100vh) @theme(apply: [
-        current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : app_dark,
+        current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : current_theme == "zinc" ? gallery_zinc : current_theme == "blue" ? gallery_blue : current_theme == "rose" ? gallery_rose : current_theme == "amber" ? gallery_amber : app_dark,
         current_theme == "light" || current_theme == "pine" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
         current_density == "compact" ? app_compact : current_density == "comfortable" || current_density == "touch" ? app_comfortable : app_regular,
         current_density == "compact" ? studio_compact : current_density == "comfortable" ? studio_comfortable : current_density == "touch" ? studio_touch : studio_standard,
@@ -1887,6 +2018,7 @@ fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
         &[
             ("story.fret", &shell),
             ("chrome.fret", GALLERY_CHROME),
+            ("themes.fret", GALLERY_THEMES),
             ("inspector.fret", GALLERY_INSPECTOR),
             ("outliner_row.fret", OUTLINER_ROW),
         ],
@@ -2063,21 +2195,52 @@ fn mount_stories<'a>(
 fn catalog_source(catalog: &StoryCatalog) -> Result<String> {
     use std::fmt::Write;
 
-    let mut groups: [(&str, &str, &str, &str, Vec<&stories::Story>); 5] = [
-        ("app", "App", "App Components", "palette", Vec::new()),
+    type StoryCategoryGroup<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        Vec<&'a stories::Story>,
+    );
+    let mut groups: [StoryCategoryGroup<'_>; 5] = [
+        (
+            "app",
+            "App",
+            "App Components",
+            "Core interactive controls, forms, navigation, overlays, and collections.",
+            "palette",
+            Vec::new(),
+        ),
         (
             "studio",
             "Studio",
             "Studio Workbench",
+            "High-density inspector rows, outliners, command palettes, and asset pickers.",
             "settings",
             Vec::new(),
         ),
-        ("game", "Game", "Game & HUD", "sparkles", Vec::new()),
-        ("hud", "HUD", "HUD Recipes", "terminal", Vec::new()),
+        (
+            "game",
+            "Game",
+            "Game & HUD",
+            "Low-latency pause menus, tactical overlays, inventory grids, and HUD chrome.",
+            "sparkles",
+            Vec::new(),
+        ),
+        (
+            "hud",
+            "HUD",
+            "HUD Recipes",
+            "Composable multi-seat modal hosts, objective trackers, and telemetry strips.",
+            "terminal",
+            Vec::new(),
+        ),
         (
             "coexistence",
             "Integration",
             "Integration & Coexistence",
+            "Cross-registry surfaces combining App, Studio, and Game domains seamlessly.",
             "layers",
             Vec::new(),
         ),
@@ -2094,20 +2257,20 @@ fn catalog_source(catalog: &StoryCatalog) -> Result<String> {
         } else {
             4
         };
-        groups[idx].4.push(story);
+        groups[idx].5.push(story);
     }
 
     let total = catalog.iter().count();
     let category_summary = groups
         .iter()
-        .filter(|(_, _, _, _, items)| !items.is_empty())
-        .map(|(_, short, _, _, items)| format!("{short} {}", items.len()))
+        .filter(|(_, _, _, _, _, items)| !items.is_empty())
+        .map(|(_, short, _, _, _, items)| format!("{short} {}", items.len()))
         .collect::<Vec<_>>()
         .join(" · ");
 
     let mut sidebar_items = String::new();
     let mut sections = String::new();
-    for (cat_key, short, heading, icon_name, items) in &groups {
+    for (cat_key, short, heading, description, icon_name, items) in &groups {
         if items.is_empty() {
             continue;
         }
@@ -2133,26 +2296,36 @@ fn catalog_source(catalog: &StoryCatalog) -> Result<String> {
         )?;
         writeln!(
             sections,
-            "                        col(w: 100%, gap: $AppTokens.space.sm) {{"
+            "                        col(w: 100%, gap: $AppTokens.space.md) {{"
         )?;
         writeln!(
             sections,
-            "                            row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {{"
+            "                            col(w: 100%, gap: 4dp) {{"
         )?;
         writeln!(
             sections,
-            "                                text({:?}, font_size: $AppTokens.font.size_lg, font_weight: 600, color: $AppTokens.text.primary, selectable: false)",
-            heading
+            "                                row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {{"
         )?;
         writeln!(
             sections,
-            "                                Badge(label: {:?}, tone: .Neutral)",
+            "                                    text({:?}, font_size: active_cat == {:?} ? $AppTokens.font.size_2xl : $AppTokens.font.size_lg, font_weight: 700, color: $AppTokens.text.primary, role: .heading, selectable: false)",
+            heading, cat_key
+        )?;
+        writeln!(
+            sections,
+            "                                    Badge(label: {:?}, tone: .Neutral)",
             format!("{} stories", items.len())
+        )?;
+        writeln!(sections, "                                }}")?;
+        writeln!(
+            sections,
+            "                                text({:?}, font_size: $AppTokens.font.size_sm, color: $AppTokens.text.secondary, selectable: false)",
+            description
         )?;
         writeln!(sections, "                            }}")?;
         writeln!(
             sections,
-            "                            flow(w: 100%, dir: .row, wrap: true, align_y: .stretch, gap: $AppTokens.space.md) {{"
+            "                            flow(w: 100%, dir: .row, wrap: true, align_y: .stretch, gap: 18dp) {{"
         )?;
         for story in items {
             let summary = if story.header.symbols.is_empty() {
@@ -2217,6 +2390,7 @@ import {{
 import {{ Icons }} from "@fret_ui/icons"
 import {{ GalleryCommandPalette }} from "@fret_ui/stories/app/_command_palette.fret"
 import {{ ShowcaseBar, change_view, chrome_open_palette, current_density, current_theme }} from "./chrome.fret"
+import {{ gallery_amber, gallery_blue, gallery_rose, gallery_zinc }} from "./themes.fret"
 import {{ OverviewBentoWall, StoryCard }} from "./overview_wall.fret"
 
 export component CatalogShowcase() {{
@@ -2226,7 +2400,7 @@ export component CatalogShowcase() {{
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $AppTokens.surface.base, color: $AppTokens.text.primary)
         @theme(
             apply: [
-                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : app_dark,
+                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : current_theme == "zinc" ? gallery_zinc : current_theme == "blue" ? gallery_blue : current_theme == "rose" ? gallery_rose : current_theme == "amber" ? gallery_amber : app_dark,
                 current_density == "compact" ? app_compact : current_density == "comfortable" ? app_comfortable : app_regular,
             ],
         ) {{
@@ -2328,14 +2502,20 @@ export component CatalogShowcase() {{
             }}
             SidebarInset {{
                 scroll_view(key: "catalog_scroll", w: .fill, h: 1fr, axis: .y, bg: $AppTokens.surface.base) {{
-                    col(w: 100%, pad: $AppTokens.space.xl, gap: $AppTokens.space.xl) {{
+                    col(w: 100%, pad_x: 32dp, pad_y: 28dp, gap: 28dp) {{
                         if active_cat == "overview" {{
                             OverviewBentoWall(
                                 total_stories: "{total}",
                                 category_summary: {category_summary:?},
                             )
                         }} else {{
-                            row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {{
+                            row(
+                                w: 100%,
+                                align_y: .center,
+                                gap: $AppTokens.space.md,
+                                pad_bottom: $AppTokens.space.sm,
+                                border_bottom: {{ width: 1px, color: $AppTokens.border.subtle }},
+                            ) {{
                                 Button(
                                     label: "Back to Bento Overview",
                                     size: .Sm,
@@ -2344,10 +2524,13 @@ export component CatalogShowcase() {{
                                 ) {{
                                     on activate => set active_cat = "overview"
                                 }}
+                                Badge(label: f"Filter: {{active_cat}}", tone: .Info)
                                 text(
-                                    f"Filtered catalog · {{active_cat}}",
-                                    font_size: $AppTokens.font.size_sm,
+                                    "Click any card to open the live story preview, source, and perf HUD.",
+                                    w: 1fr,
+                                    font_size: $AppTokens.font.size_xs,
                                     color: $AppTokens.text.muted,
+                                    truncate: true,
                                     selectable: false,
                                 )
                             }}
@@ -2372,6 +2555,7 @@ fn compile_catalog_index(catalog: &StoryCatalog) -> Result<UiBlueprint> {
         &[
             ("catalog.fret", &source),
             ("chrome.fret", GALLERY_CHROME),
+            ("themes.fret", GALLERY_THEMES),
             ("overview_wall.fret", GALLERY_OVERVIEW_WALL),
         ],
         REGISTRIES,
@@ -2746,7 +2930,7 @@ fn prepare_headless_frame(
         },
     );
     app.advance_frame(id, ui, input);
-    app.sync_shared_paths(id, ui);
+    app.sync_shared_state(id, ui);
 }
 
 fn step_headless(
@@ -2803,10 +2987,17 @@ fn advance_headless(
         &mut gallery.text_cache,
         gallery.app.as_mut(),
     )?;
-    gallery
+    if !gallery
         .app
-        .last_frame_us
-        .insert(id, started.elapsed().as_micros() as u64);
+        .telemetry
+        .get(&id)
+        .is_some_and(|state| state.displaying_telemetry)
+    {
+        gallery
+            .app
+            .last_frame_us
+            .insert(id, started.elapsed().as_micros() as u64);
+    }
     Ok(())
 }
 
@@ -3427,6 +3618,150 @@ fn capture_p88_showcase(out_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn capture_p88_polish(out_dir: &Path) -> Result<()> {
+    fs::create_dir_all(out_dir)?;
+
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))?;
+    let info = adapter.get_info();
+    println!("p88-polish capture GPU {} ({:?})", info.name, info.backend);
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
+    renderer.set_max_new_glyphs_per_frame(std::num::NonZeroU32::MAX);
+
+    let (mut gallery, mut surfaces) = HeadlessGallery::new()?;
+    let catalog = StoryCatalog::discover()?;
+    let (catalog_id, mut catalog_ui) =
+        mount_catalog_index(&mut gallery.app, &catalog, compile_catalog_index(&catalog)?)?;
+    let screen = UiSurface::Offscreen {
+        width: 1440.0,
+        height: 900.0,
+        scale_factor: 1.0,
+    };
+
+    for (name, theme) in [
+        ("overview-dark.png", GalleryTheme::Dark),
+        ("overview-light.png", GalleryTheme::Light),
+        ("overview-theme-blue.png", GalleryTheme::Blue),
+        ("overview-theme-rose.png", GalleryTheme::Rose),
+    ] {
+        gallery.app.theme = theme;
+        settle_headless(&mut gallery, catalog_id, &mut catalog_ui, screen)?;
+        let path = out_dir.join(name);
+        let (stats, missing) = render_png(
+            &device,
+            &queue,
+            &mut renderer,
+            &catalog_ui,
+            &gallery.text_cache,
+            screen,
+            &path,
+        )?;
+        println!(
+            "captured {} (draws={}, missing_glyphs={missing})",
+            path.display(),
+            stats.draw_calls
+        );
+        if missing != 0 {
+            return Err(format!("missing {missing} glyphs in {name}").into());
+        }
+    }
+
+    // Filtered App Components story list in Dark theme.
+    gallery.app.theme = GalleryTheme::Dark;
+    settle_headless(&mut gallery, catalog_id, &mut catalog_ui, screen)?;
+    let app_cat = verification::required(&catalog_ui, "sidebar-cat-app").or_else(|_| {
+        let app_count = catalog
+            .iter()
+            .filter(|s| s.header.id.starts_with("app."))
+            .count();
+        verification::by_label(&catalog_ui, &format!("App ({app_count})"))
+    })?;
+    click_node(&mut gallery, catalog_id, &mut catalog_ui, app_cat, screen)?;
+    settle_headless(&mut gallery, catalog_id, &mut catalog_ui, screen)?;
+    let path = out_dir.join("catalog-app-list-dark.png");
+    let (stats, missing) = render_png(
+        &device,
+        &queue,
+        &mut renderer,
+        &catalog_ui,
+        &gallery.text_cache,
+        screen,
+        &path,
+    )?;
+    println!(
+        "captured {} (draws={}, missing_glyphs={missing})",
+        path.display(),
+        stats.draw_calls
+    );
+    if missing != 0 {
+        return Err(format!("missing {missing} glyphs in catalog-app-list-dark.png").into());
+    }
+
+    // `game.pause-menu` scrolled down proving ZERO scrim/modal bleed over `< Overview` or top bar.
+    let pause_entry = catalog
+        .iter()
+        .enumerate()
+        .find(|(_, story)| story.header.id == "game.pause-menu")
+        .ok_or("missing game.pause-menu story")?;
+    let mut story_views = mount_stories(
+        &mut gallery.app,
+        &mut surfaces,
+        &catalog,
+        std::iter::once(pause_entry),
+        mount_story,
+    )?;
+    let (pause_id, mut pause_ui) = story_views.pop().ok_or("missing pause story")?;
+    gallery.app.theme = GalleryTheme::Dark;
+    settle_headless(&mut gallery, pause_id, &mut pause_ui, screen)?;
+    // Scroll the enclosing story stage scroll_view down so pause_host shifts up past scroll_view.top!
+    let stage = find_node_by_key(&pause_ui.tree, pause_ui.root, "story_stage")
+        .ok_or("missing story_stage")?;
+    let scroller = pause_ui
+        .tree
+        .children(stage)
+        .iter()
+        .copied()
+        .find(|&n| pause_ui.tree.scroll_limit(n)[1] > 0.0)
+        .or_else(|| pause_ui.tree.children(stage).first().copied())
+        .ok_or("missing story scroll_view")?;
+    // Scroll down by 96dp (the story uses h: 100vh inside a scroll_view of height < 100vh).
+    let max_scroll = pause_ui.tree.scroll_limit(scroller)[1];
+    let target_scroll = max_scroll.clamp(0.0, 96.0);
+    assert!(
+        target_scroll > 20.0,
+        "expected pause-menu story scroll_view to be scrollable, max_scroll={max_scroll}"
+    );
+    assert!(
+        pause_ui
+            .tree
+            .set_scroll_offset(scroller, [0.0, target_scroll])
+    );
+    settle_headless(&mut gallery, pause_id, &mut pause_ui, screen)?;
+    let path = out_dir.join("pause-menu-scrolled-clipped.png");
+    let (stats, missing) = render_png(
+        &device,
+        &queue,
+        &mut renderer,
+        &pause_ui,
+        &gallery.text_cache,
+        screen,
+        &path,
+    )?;
+    println!(
+        "captured {} (scroll_y={target_scroll:.1}, draws={}, missing_glyphs={missing})",
+        path.display(),
+        stats.draw_calls
+    );
+    if missing != 0 {
+        return Err(format!("missing {missing} glyphs in pause-menu-scrolled-clipped.png").into());
+    }
+    Ok(())
+}
+
 pub(super) fn run() -> Result<()> {
     let mut watch = false;
     let mut headless = false;
@@ -3444,6 +3779,10 @@ pub(super) fn run() -> Result<()> {
             "--capture-p88" => {
                 let path = args.next().ok_or("--capture-p88 requires a path")?;
                 return capture_p88_showcase(Path::new(&path));
+            }
+            "--capture-p88-polish" => {
+                let path = args.next().ok_or("--capture-p88-polish requires a path")?;
+                return capture_p88_polish(Path::new(&path));
             }
             "--dump-dir" => {
                 dump_dir = Some(PathBuf::from(
@@ -3601,19 +3940,20 @@ fn build_app_host(headless: bool) -> Result<(AppHost, Box<GalleryApp>, usize)> {
         )
     };
     let (catalog_id, catalog_ui) = mount_catalog_index(&mut app, &catalog, index_blueprint)?;
-    let [(_, app_ui), (studio_id, studio_ui), (dual_id, dual_ui)] = surfaces;
+    debug_assert_eq!(catalog_id, SurfaceId::ROOT);
+    let [(app_id, app_ui), (studio_id, studio_ui), (dual_id, dual_ui)] = surfaces;
     let mut host = AppHost::new(
         HostConfig::new(
-            "Fret Official Component Gallery (App + Studio + Dual)",
+            "Fret Official Component Gallery (Overview + App + Studio + Dual)",
             WINDOW_SIZE[0],
             WINDOW_SIZE[1],
         ),
-        app_ui,
+        catalog_ui,
     )
     .with_text_cache(Box::new(showcase_fonts(headless)))
+    .with_tab(app_id, app_ui, KeepLifecycle::Keep)
     .with_tab(studio_id, studio_ui, KeepLifecycle::Keep)
-    .with_tab(dual_id, dual_ui, KeepLifecycle::Keep)
-    .with_tab(catalog_id, catalog_ui, KeepLifecycle::Keep);
+    .with_tab(dual_id, dual_ui, KeepLifecycle::Keep);
     for (id, story) in stories {
         host = host.with_tab(id, story, KeepLifecycle::Keep);
     }
@@ -4444,7 +4784,7 @@ mod tests {
             .iter()
             .find(|story| story.header.id == "studio.workspace")
             .ok_or("missing Studio workspace story")?;
-        let story_id = SurfaceId(4);
+        let story_id = story_surface_id(0).ok_or("missing story surface id")?;
         let (mut story_ui, mount) = mount_story(story_id, story)?;
         gallery.app.mounts.insert(story_id, mount);
         let mut colors = Vec::new();
@@ -4564,11 +4904,15 @@ mod tests {
     fn interleaved_appearance_and_show_requests_redraw_without_errors() -> Result<()> {
         use fret_core::layout::Direction;
 
-        let (mut gallery, [(_, primary), (studio_id, studio), (dual_id, dual)]) =
+        let (mut gallery, [(app_id, app_ui), (studio_id, studio), (dual_id, dual)]) =
             HeadlessGallery::new()?;
+        let catalog = StoryCatalog::discover()?;
+        let (_, catalog_ui) =
+            mount_catalog_index(&mut gallery.app, &catalog, compile_catalog_index(&catalog)?)?;
         let mut config = HostConfig::default();
         config.backend = fret_host::HostBackend::Cpu;
-        let mut host = HostSession::new(config, primary);
+        let mut host = HostSession::new(config, catalog_ui);
+        assert!(host.add_tab(app_id, app_ui, KeepLifecycle::Keep));
         assert!(host.add_tab(studio_id, studio, KeepLifecycle::Keep));
         assert!(host.add_tab(dual_id, dual, KeepLifecycle::Keep));
 
@@ -4637,6 +4981,7 @@ mod tests {
                 matches!(
                     commands.as_slice(),
                     [
+                        HostCommand::Redraw(CATALOG_SURFACE),
                         HostCommand::Redraw(APP_SURFACE),
                         HostCommand::Redraw(STUDIO_SURFACE),
                         HostCommand::Redraw(DUAL_SURFACE)
@@ -5743,7 +6088,8 @@ mod tests {
     fn story_surfaces_are_monotonic_and_disjoint_from_the_showcases_and_catalog() {
         let mut ids = BTreeSet::from([APP_SURFACE, STUDIO_SURFACE, DUAL_SURFACE, CATALOG_SURFACE]);
         assert_eq!(ids.len(), 4);
-        let mut last = CATALOG_SURFACE;
+        assert_eq!(CATALOG_SURFACE, SurfaceId::ROOT);
+        let mut last = DUAL_SURFACE;
         for index in 0..256 {
             let id = story_surface_id(index).unwrap();
             assert_eq!(id.0, last.0 + 1);
@@ -7009,6 +7355,251 @@ mod tests {
             "expected positive draw command count in Perf HUD, got {cmds:?}"
         );
         assert_eq!(ui.root, root_before, "inspector tabs must not remount");
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_starts_on_overview_and_snaps_theme_across_studio_to_overview_on_frame_zero()
+    -> Result<()> {
+        let (host, mut app, _) = build_app_host(false)?;
+        let mut session = host.into_session()?;
+        let mut text = showcase_fonts(true);
+
+        // Default startup surface (`SurfaceId::ROOT`) must be Overview (`CATALOG_SURFACE`).
+        assert_eq!(CATALOG_SURFACE, SurfaceId::ROOT);
+        {
+            let root_ui = session
+                .surface(SurfaceId::ROOT)
+                .ok_or("missing primary surface")?;
+            assert!(
+                find_node_by_key(&root_ui.tree, root_ui.root, "bento_overview_wall").is_some(),
+                "default startup surface must be Overview Bento Wall"
+            );
+        }
+
+        // Paint Overview in Light theme first so it holds settled light colors while parked.
+        app.theme = GalleryTheme::Light;
+        let run_frame = |session: &mut HostSession,
+                         app: &mut GalleryApp,
+                         text: &mut TextLayoutCache,
+                         surface: SurfaceId,
+                         now: Instant|
+         -> Result<fret_core::WakeDemand> {
+            let ui = session.surface_mut(surface).ok_or("missing surface")?;
+            let (input, mut env) = headless_frame_input(ui.root, SCREEN, 1.0);
+            env.color_scheme = Some(match app.theme.system_theme() {
+                Theme::Dark => ColorScheme::Dark,
+                Theme::Light => ColorScheme::Light,
+            });
+            env.high_contrast = app.theme == GalleryTheme::HighContrast;
+            ui.store.set_surface_environment(&ui.tree, ui.root, env);
+            ui.step_with_app_at(surface, input, now, text, app)?;
+            Ok(ui.wake_demand(ui.tree.frame_monotonic_ns()).demand)
+        };
+
+        let t0 = Instant::now();
+        run_frame(&mut session, &mut app, &mut text, CATALOG_SURFACE, t0)?;
+        run_frame(
+            &mut session,
+            &mut app,
+            &mut text,
+            CATALOG_SURFACE,
+            t0 + Duration::from_millis(200),
+        )?;
+        let light_bg = {
+            let ui = session.surface(CATALOG_SURFACE).unwrap();
+            let root = verification::required(ui, "showcase_root")?;
+            ui.tree.style(root).unwrap().background
+        };
+        assert!(
+            light_bg.r > 0.8 && light_bg.g > 0.8 && light_bg.b > 0.8,
+            "Overview should settle to light background first, got {light_bg:?}"
+        );
+
+        // Switch to Studio, then flip theme to Dark while Studio is active.
+        let _ = session.prepare_show(app.as_mut(), STUDIO_SURFACE)?;
+        run_frame(
+            &mut session,
+            &mut app,
+            &mut text,
+            STUDIO_SURFACE,
+            t0 + Duration::from_millis(250),
+        )?;
+        app.theme = GalleryTheme::Dark;
+        run_frame(
+            &mut session,
+            &mut app,
+            &mut text,
+            STUDIO_SURFACE,
+            t0 + Duration::from_millis(300),
+        )?;
+
+        // Now switch back to Overview via `prepare_show` and render Frame 0 (`Duration::ZERO`):
+        // Frame 0 MUST already have the exact dark background AND zero active color transitions!
+        let _ = session.prepare_show(app.as_mut(), CATALOG_SURFACE)?;
+        run_frame(
+            &mut session,
+            &mut app,
+            &mut text,
+            CATALOG_SURFACE,
+            t0 + Duration::from_millis(300),
+        )?;
+        let ui = session.surface(CATALOG_SURFACE).unwrap();
+        let root = verification::required(ui, "showcase_root")?;
+        let dark_bg = ui.tree.style(root).unwrap().background;
+        assert!(
+            dark_bg.r < 0.1 && dark_bg.g < 0.1 && dark_bg.b < 0.1,
+            "Overview frame 0 after Dark switch in Studio must snap immediately to dark bg (no FOWT), got {dark_bg:?}"
+        );
+        assert!(
+            !ui.tree.has_active_animations(),
+            "Overview frame 0 after Dark switch must have zero active color transitions"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn idle_settlement_ratchet_parks_with_zero_redraws_and_steady_hud() -> Result<()> {
+        let (host, mut app, _) = build_app_host(false)?;
+        let mut session = host.into_session()?;
+        let mut text = showcase_fonts(true);
+        let pause_story_id = *app
+            .story_surfaces
+            .get(&format!("{OPEN_STORY}game.pause-menu"))
+            .ok_or("missing game.pause-menu story")?;
+
+        let mut now = Instant::now();
+        for surface in [CATALOG_SURFACE, APP_SURFACE, STUDIO_SURFACE, pause_story_id] {
+            let _ = session.prepare_show(app.as_mut(), surface)?;
+            // Initial mount + finite entrance motion settle + 1-shot telemetry publish.
+            for _ in 0..8 {
+                now += Duration::from_millis(60);
+                let ui = session.surface_mut(surface).unwrap();
+                let (mut input, mut env) = headless_frame_input(ui.root, SCREEN, 1.0);
+                input.delta_seconds = 0.06;
+                env.color_scheme = Some(ColorScheme::Dark);
+                ui.store.set_surface_environment(&ui.tree, ui.root, env);
+                let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
+                if res.repainted {
+                    let _ = app.finish_presented_telemetry(surface);
+                }
+            }
+
+            // Now run 10 consecutive idle ticks simulating native `before_frame` + `step` + `presented`:
+            // MUST remain `WakeDemand::Parked`, trigger ZERO store mutations / redraws, and display `"Parked"`.
+            for tick in 0..10 {
+                now += Duration::from_millis(16);
+                let ui = session.surface_mut(surface).unwrap();
+                let rev_before = ui.store.value_revision();
+                let draw_rev_before = ui.draw_list().revision();
+                app.sync_shared_state(surface, ui);
+                assert_eq!(
+                    ui.store.value_revision(),
+                    rev_before,
+                    "surface {surface:?} tick {tick}: idle sync_shared_state must not dirty store"
+                );
+                assert!(
+                    !ui.store.has_pending_publication(&ui.tree),
+                    "surface {surface:?} tick {tick}: idle store must have no pending publication"
+                );
+                assert!(
+                    !ui.tree.has_anim_frame_request(),
+                    "surface {surface:?} tick {tick}: idle tree must not self-request anim frame"
+                );
+                assert!(
+                    !ui.tree.has_active_animations(),
+                    "surface {surface:?} tick {tick}: idle tree must have zero active animations"
+                );
+                let mono_ns = ui.tree.frame_monotonic_ns();
+                let demand = ui.wake_demand(mono_ns).demand;
+                assert_eq!(
+                    demand,
+                    fret_core::WakeDemand::Parked,
+                    "surface {surface:?} tick {tick}: idle surface must remain WakeDemand::Parked (mono_ns={mono_ns}, tree={:?}, controls={:?}, focused={:?})",
+                    ui.tree.surface_wake_demand(ui.root, mono_ns),
+                    ui.controls
+                        .surface_timer_wake_demand(&ui.tree, ui.root, mono_ns),
+                    ui.tree.focused(),
+                );
+                let wake_path = ui
+                    .store
+                    .find_path("showcase.perf.wake")
+                    .ok_or("missing showcase.perf.wake")?;
+                assert_eq!(
+                    ui.store.get(wake_path).and_then(UiValue::as_str),
+                    Some("Parked"),
+                    "surface {surface:?} tick {tick}: HUD wake text must stay steadily Parked"
+                );
+                let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+                input.delta_seconds = 0.016;
+                let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
+                assert!(
+                    !res.repainted,
+                    "surface {surface:?} tick {tick}: idle step must not repaint"
+                );
+                assert_eq!(
+                    ui.draw_list().revision(),
+                    draw_rev_before,
+                    "surface {surface:?} tick {tick}: idle draw_list revision must not churn"
+                );
+                let cmds = app.finish_presented_telemetry(surface);
+                assert!(
+                    cmds.is_empty(),
+                    "surface {surface:?} tick {tick}: settled telemetry must emit zero HostCommands, got {cmds:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shadcn_palette_presets_switch_without_remount_and_update_tokens() -> Result<()> {
+        let (mut gallery, _) = HeadlessGallery::new()?;
+        let catalog = StoryCatalog::discover()?;
+        let (catalog_id, mut ui) =
+            mount_catalog_index(&mut gallery.app, &catalog, compile_catalog_index(&catalog)?)?;
+        step_headless(&mut gallery, catalog_id, &mut ui, SCREEN)?;
+        let root_before = ui.root;
+
+        let mut backgrounds = BTreeMap::new();
+        for (label, expected_theme) in [
+            ("Dark", GalleryTheme::Dark),
+            ("Light", GalleryTheme::Light),
+            ("Zinc", GalleryTheme::Zinc),
+            ("Blue", GalleryTheme::Blue),
+            ("Rose", GalleryTheme::Rose),
+            ("Amber", GalleryTheme::Amber),
+            ("Pine", GalleryTheme::Pine),
+            ("Contrast", GalleryTheme::HighContrast),
+        ] {
+            let trigger = verification::by_label(&ui, "Customize")?;
+            click_node(&mut gallery, catalog_id, &mut ui, trigger, SCREEN)?;
+            step_headless(&mut gallery, catalog_id, &mut ui, SCREEN)?;
+            let chip = verification::by_label(&ui, &format!("Palette: {label}"))
+                .or_else(|_| verification::by_label(&ui, label))?;
+            click_node(&mut gallery, catalog_id, &mut ui, chip, SCREEN)?;
+            step_headless(&mut gallery, catalog_id, &mut ui, SCREEN)?;
+            assert_eq!(gallery.app.theme, expected_theme);
+            assert_eq!(ui.root, root_before, "palette switch must not remount");
+            let root_box = verification::required(&ui, "showcase_root")?;
+            backgrounds.insert(
+                expected_theme.name(),
+                ui.tree.style(root_box).unwrap().background,
+            );
+            dispatch_gallery_event(
+                &mut gallery,
+                catalog_id,
+                &mut ui,
+                gallery_key(KeyCode::Escape),
+            );
+            step_headless(&mut gallery, catalog_id, &mut ui, SCREEN)?;
+        }
+        // Distinct surface hues across Dark, Light, Zinc, Blue, Rose, Amber, Pine.
+        assert_ne!(backgrounds["dark"], backgrounds["blue"]);
+        assert_ne!(backgrounds["blue"], backgrounds["rose"]);
+        assert_ne!(backgrounds["rose"], backgrounds["amber"]);
+        assert_ne!(backgrounds["dark"], backgrounds["zinc"]);
+        assert_ne!(backgrounds["light"], backgrounds["pine"]);
         Ok(())
     }
 }

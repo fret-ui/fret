@@ -75,6 +75,24 @@ impl NodeMotion {
     }
 }
 
+/// Scope of transition suppression active for a node on the current frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransitionSnap {
+    None,
+    Appearance,
+    All,
+}
+
+impl TransitionSnap {
+    fn snaps(self, property: MotionProperty) -> bool {
+        match self {
+            Self::None => false,
+            Self::Appearance => property.is_appearance_property(),
+            Self::All => true,
+        }
+    }
+}
+
 impl MotionState {
     pub(super) fn retarget(
         &mut self,
@@ -82,6 +100,7 @@ impl MotionState {
         prop: MotionProperty,
         from: Sample,
         to: Sample,
+        snap_mode: TransitionSnap,
     ) -> bool {
         let Some(node) = self.nodes.get_mut(&id) else {
             return false;
@@ -91,7 +110,7 @@ impl MotionState {
             .transitions
             .iter_mut()
             .find(|track| track.property == prop);
-        let snap = self.reduced || node.transitions_suspended;
+        let snap = self.reduced || node.transitions_suspended || snap_mode.snaps(prop);
         let active = transition.is_some_and(|track| {
             let running = track.retarget(from, to, snap);
             track.retained_for_reopen |= running && exiting;
@@ -99,6 +118,8 @@ impl MotionState {
         });
         if active {
             self.active.insert(id);
+        } else if snap {
+            self.prune_idle(id);
         }
         active
     }
@@ -108,6 +129,7 @@ impl MotionState {
         styles: &mut StyleColumns,
         new: &mut NodeStyle,
         replace: bool,
+        snap_mode: TransitionSnap,
     ) {
         new.opacity = finite(new.opacity).clamp(0.0, 1.0);
         new.background = finite_color(new.background);
@@ -141,9 +163,11 @@ impl MotionState {
             MotionProperty::style,
             replace,
             Some((shadows_changed, new_shadow_absent)),
+            snap_mode,
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn retarget_all<T>(
         &mut self,
         id: NodeId,
@@ -152,6 +176,7 @@ impl MotionState {
         get: for<'a> fn(MotionProperty, &'a mut T) -> Option<Channel<'a>>,
         replace: bool,
         shadow_info: Option<(bool, [bool; 2])>,
+        snap_mode: TransitionSnap,
     ) {
         let Some(node) = self.nodes.get_mut(&id) else {
             return;
@@ -176,7 +201,7 @@ impl MotionState {
                 }
             }
         }
-        let snap = self.reduced || node.transitions_suspended;
+        let base_snap = self.reduced || node.transitions_suspended;
         for transition in &mut node.transitions {
             let prop = transition.property;
             if node.player.as_ref().is_some_and(|player| player.owns(prop)) {
@@ -186,6 +211,7 @@ impl MotionState {
                 // Partial edits carry the current sample for untouched channels.
                 let target = next.read();
                 let force_shadow = shadows_changed && prop.shadow().is_some();
+                let snap = base_snap || snap_mode.snaps(prop);
                 if (replace || force_shadow || target != previous)
                     && transition.retarget(previous, target, snap)
                 {
@@ -195,6 +221,10 @@ impl MotionState {
                         .zip(shadow_info)
                         .is_some_and(|(shadow, (_, absent))| absent[usize::from(shadow.inset)]);
                     next.write(previous);
+                } else if snap {
+                    transition.running = None;
+                    transition.retained_for_reopen = false;
+                    transition.remove_shadow_on_end = false;
                 } else if let (Some(shadow), Some((_, absent))) = (prop.shadow(), shadow_info)
                     && !absent[usize::from(shadow.inset)]
                 {
@@ -206,16 +236,182 @@ impl MotionState {
     }
     accessors! {
         pub(crate) fn has_node(&self, id: NodeId) -> bool = self.nodes.contains_key(&id);
-        pub(crate) fn retarget_transform(&mut self, id: NodeId, mut old: Transform2d, new: &mut Transform2d) -> () =
-            self.retarget_all(id, |property| Some(property.transform(&mut old)?.read()), new, MotionProperty::transform, false, None);
+        pub(crate) fn retarget_transform(&mut self, id: NodeId, mut old: Transform2d, new: &mut Transform2d, snap_mode: TransitionSnap) -> () =
+            self.retarget_all(id, |property| Some(property.transform(&mut old)?.read()), new, MotionProperty::transform, false, None, snap_mode);
         pub(crate) fn remove(&mut self, id: NodeId) -> () = {
             self.nodes.remove(&id); self.active.remove(&id); self.starting.remove(&id); self.flips.remove(id);
             self.glide_starts.remove(&id);
+            self.appearance_snap_surfaces.remove(&id);
+            self.appearance_snap_subtrees.remove(&id);
+            self.reveal_snap_surfaces.remove(&id);
+            self.reveal_snap_subtrees.remove(&id);
         };
     }
 }
 
 impl UiTree {
+    pub(crate) fn transition_snap_for(&self, id: NodeId) -> TransitionSnap {
+        if !self.motion.has_snap_barriers() {
+            return TransitionSnap::None;
+        }
+        let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
+        if !starting {
+            if !self.motion.reveal_snap_surfaces.is_empty()
+                && self
+                    .motion
+                    .reveal_snap_surfaces
+                    .contains(&self.interaction_root(id))
+            {
+                return TransitionSnap::All;
+            }
+            if !self.motion.reveal_snap_subtrees.is_empty()
+                && self
+                    .ancestors(id)
+                    .any(|node| self.motion.reveal_snap_subtrees.contains(&node))
+            {
+                return TransitionSnap::All;
+            }
+        }
+        if !self.motion.appearance_snap_surfaces.is_empty()
+            && self
+                .motion
+                .appearance_snap_surfaces
+                .contains(&self.interaction_root(id))
+        {
+            return TransitionSnap::Appearance;
+        }
+        if !self.motion.appearance_snap_subtrees.is_empty()
+            && self
+                .ancestors(id)
+                .any(|node| self.motion.appearance_snap_subtrees.contains(&node))
+        {
+            return TransitionSnap::Appearance;
+        }
+        if !self.motion.appearance_snap_scopes.is_empty()
+            && self.node_in_theme_scopes(id, &self.motion.appearance_snap_scopes)
+        {
+            return TransitionSnap::Appearance;
+        }
+        TransitionSnap::None
+    }
+
+    fn settle_active_transitions(
+        &mut self,
+        mut predicate: impl FnMut(&Self, NodeId, MotionProperty) -> bool,
+    ) {
+        if self.motion.active.is_empty() {
+            return;
+        }
+        let active: SmallVec<[NodeId; 8]> = self.motion.active.iter().copied().collect();
+        let mut targets = SmallVec::<[(NodeId, MotionProperty, Sample, bool); 8]>::new();
+        for id in active {
+            let Some(node) = self.motion.nodes.get(&id) else {
+                continue;
+            };
+            if node.frozen || node.exit_phase.is_some() {
+                continue;
+            }
+            let mut matching = SmallVec::<[MotionProperty; 4]>::new();
+            for track in &node.transitions {
+                if track.running.is_some() && predicate(self, id, track.property) {
+                    matching.push(track.property);
+                }
+            }
+            if matching.is_empty() {
+                continue;
+            }
+            if let Some(node) = self.motion.nodes.get_mut(&id) {
+                for track in &mut node.transitions {
+                    if matching.contains(&track.property)
+                        && let Some(running) = track.running.take()
+                    {
+                        track.retained_for_reopen = false;
+                        let remove = std::mem::take(&mut track.remove_shadow_on_end);
+                        targets.push((id, track.property, running.target(), remove));
+                    }
+                }
+                node.transitions
+                    .retain(|track| !track.temporary || track.running.is_some());
+            }
+            self.motion.prune_idle(id);
+        }
+        for (id, property, target, remove) in targets {
+            self.write_transition_target(id, property, target, remove);
+        }
+    }
+
+    /// Suppresses style transitions on `surface` until the current frame settles, settling
+    /// any in-flight transitions. Used when presenting a hidden/parked surface so stale pre-hide
+    /// styles snap synchronously before first paint (CSS Transitions Level 1 §3).
+    pub fn mark_surface_reveal_snap(&mut self, surface: NodeId) {
+        if self.kind(surface).is_none() {
+            return;
+        }
+        let root = self.interaction_root(surface);
+        self.motion.reveal_snap_surfaces.insert(root);
+        let starting: SmallVec<[NodeId; 4]> = self
+            .motion
+            .starting
+            .iter()
+            .copied()
+            .filter(|&id| self.interaction_root(id) == root)
+            .collect();
+        for id in starting {
+            self.motion.starting.remove(&id);
+            self.set_pseudo_state(id, PseudoState::STARTING, false);
+        }
+        self.settle_active_transitions(|tree, id, _| tree.interaction_root(id) == root);
+    }
+
+    /// Suppresses color, border, tint, and shadow transitions on `surface` for the current frame
+    /// and settles in-flight appearance transitions when `color_scheme`, `high_contrast`, or
+    /// `reduced_motion` changes.
+    pub fn note_surface_appearance_changed(&mut self, surface: NodeId) {
+        if self.kind(surface).is_none() {
+            return;
+        }
+        let root = self.interaction_root(surface);
+        self.motion.appearance_snap_surfaces.insert(root);
+        self.settle_active_transitions(|tree, id, prop| {
+            prop.is_appearance_property() && tree.interaction_root(id) == root
+        });
+    }
+
+    /// Consumes per-reconciliation theme/appearance and subtree-reveal snap barriers once a
+    /// declarative flush finishes applying its style updates. Surface-reveal barriers stay armed
+    /// through the initial frame (including layout feedback) until `tick_motion_frame` completes.
+    #[doc(hidden)]
+    pub fn finish_style_reconciliation(&mut self) {
+        self.motion.clear_reconciliation_snap_barriers();
+    }
+
+    pub(crate) fn note_theme_scope_changed(&mut self, scope: crate::runtime::ThemeScopeId) {
+        self.motion.appearance_snap_scopes.insert(scope);
+        self.settle_active_transitions(|tree, id, prop| {
+            prop.is_appearance_property() && tree.node_in_theme_scope(id, scope)
+        });
+    }
+
+    pub(crate) fn note_subtree_appearance_snap(&mut self, subtree_root: NodeId) {
+        if self.kind(subtree_root).is_none() {
+            return;
+        }
+        self.motion.appearance_snap_subtrees.insert(subtree_root);
+        self.settle_active_transitions(|tree, id, prop| {
+            prop.is_appearance_property() && tree.ancestors(id).any(|node| node == subtree_root)
+        });
+    }
+
+    pub(crate) fn note_subtree_reveal_snap(&mut self, subtree_root: NodeId) {
+        if self.kind(subtree_root).is_none() {
+            return;
+        }
+        self.motion.reveal_snap_subtrees.insert(subtree_root);
+        self.settle_active_transitions(|tree, id, _| {
+            tree.ancestors(id).any(|node| node == subtree_root)
+        });
+    }
+
     pub(crate) fn update_animation_base(
         &mut self,
         id: NodeId,
@@ -243,9 +439,10 @@ impl UiTree {
             }
         });
         if owned {
+            let snap_mode = self.transition_snap_for(id);
             for (channel, sample) in unowned {
                 if let Some(from) = self.read_motion(id, channel)
-                    && !self.motion.retarget(id, channel, from, sample)
+                    && !self.motion.retarget(id, channel, from, sample, snap_mode)
                 {
                     self.apply_motion(id, channel, sample, false);
                 }

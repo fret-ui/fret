@@ -1980,8 +1980,18 @@ impl UiTree {
         if let Some(display) = self.control_display.get_mut(id) {
             *display = std::mem::replace(&mut style.display, Display::None);
         }
+        let old_display = self.styles.flags[id].display;
+        let new_display = style.display;
+        let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
+        let mut snap = self.transition_snap_for(id);
+        if new_display == Display::None {
+            snap = crate::behaviors::TransitionSnap::All;
+        } else if old_display == Display::None && !starting {
+            snap = crate::behaviors::TransitionSnap::All;
+            self.note_subtree_reveal_snap(id);
+        }
         self.motion
-            .retarget_style(id, &mut self.styles, &mut style, replace);
+            .retarget_style(id, &mut self.styles, &mut style, replace, snap);
         let clip_changed = self.styles.clip_path(id) != style.clip_path.as_ref();
         let old = self.styles.keys(id, self.layout.direction(id));
         let flags = self.styles.replace(id, style);
@@ -2063,6 +2073,13 @@ impl UiTree {
         }
         let old = self.styles.keys(id, self.layout.direction(id));
         if self.styles.set_query_display(id, display) {
+            let new_display = self.styles.keys(id, self.layout.direction(id)).order.0;
+            if old.order.0 == Display::None
+                && new_display != Display::None
+                && !self.pseudo_state(id).contains(PseudoState::STARTING)
+            {
+                self.note_subtree_reveal_snap(id);
+            }
             self.finish_style_change(id, old, PAINT_A11Y | DirtyFlags::HIT);
         }
     }
@@ -2736,7 +2753,8 @@ impl UiTree {
             } else if self.translation_motion_endpoints(id).is_none() && !self.motion.flips.contains(id) {
                 self.motion.glide_starts.remove(&id);
             }
-            self.motion.retarget_transform(id, old, &mut transform);
+            let snap = self.transition_snap_for(id);
+            self.motion.retarget_transform(id, old, &mut transform, snap);
             Ok(self.write_transform(id, transform) || origin_changed)
         };
         pub(crate) fn center(&self, id: NodeId) -> [f32; 2] = {

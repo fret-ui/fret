@@ -1,0 +1,382 @@
+@fret(1)
+import { AppTokens } from "@fret_ui/app"
+
+export theme gallery_zinc for AppTokens {
+    surface {
+        track = #21262D
+        placeholder = #8B949E
+        base = #0D1117
+        raised = #161B22
+        outline = #1C2128
+        elevated = #21262D
+        tab_active = #2B313A
+        overlay = #161B22
+        input = #1C2128
+        hover = #2B313A
+        pressed = #343B46
+        clip = .BorderBox
+    }
+    slider {
+        track = #30363D
+    }
+    text {
+        primary = #F0F6FC
+        secondary = #9EAAB8
+        muted = #9EAAB8
+        disabled = #8B949E
+        on_accent = #0F172A
+        selection = #6E7681
+    }
+    accent {
+        primary = #E2E8F0
+        hover = #F8FAFC
+        active = #CBD5E1
+        subtle = #21262D
+        selection_subtle = #21262D
+        selection_on_solid = #64748B
+    }
+    border {
+        subtle = #262C36
+        default = #30363D
+        tab_active = #484F58
+        outline = $AppTokens.border.input
+        input = #3B434D
+        strong = #586069
+        focus = #CBD5E1
+        choice = #8B949E
+    }
+    focus {
+        ring_color = #94A3B8
+        invalid_alpha = 0.40
+    }
+    control {
+        disabled_fill_mix = 0.5
+    }
+    contrast {
+        high = false
+    }
+    status {
+        info = #60A5FA
+        info_tint = #142338
+        info_solid = #2568EB
+        info_on_solid = #FFFFFF
+        info_border = #60A5FA38
+        success = #4ADE80
+        success_tint = #102B20
+        success_solid = #15823D
+        success_on_solid = #FFFFFF
+        success_border = #4ADE8038
+        warning = #FBBF24
+        warning_tint = #302516
+        warning_solid = #D97706
+        warning_on_solid = #0A0A0A
+        warning_border = #FBBF2438
+        danger = #F87474
+        danger_tint = #361A1E
+        danger_solid = #A24547
+        danger_solid_selected = #8B393B
+        danger_on_solid = #FFFFFF
+        danger_border = #F8717138
+    }
+    rim {
+        highlight = #94A3B814
+    }
+    shadow {
+        overlay = #00000080
+        solid = "inset 0 1 #FFFFFF40, 0 1 2 #00000050"
+        pressed = "inset 0 1 #00000048"
+        rim_top = #FFFFFF14
+        rim_solid = #FFFFFF38
+    }
+    scrim {
+        modal = #00000080
+    }
+}
+
+export theme gallery_blue for AppTokens {
+    surface {
+        track = #1B263B
+        placeholder = #889BB8
+        base = #080D18
+        raised = #101828
+        outline = #162033
+        elevated = #1B263B
+        tab_active = #24324D
+        overlay = #101828
+        input = #162033
+        hover = #24324D
+        pressed = #2D3E5E
+        clip = .BorderBox
+    }
+    slider {
+        track = #24324D
+    }
+    text {
+        primary = #F8FAFC
+        secondary = #9DB2CE
+        muted = #94A9C7
+        disabled = #889BB8
+        on_accent = #07101F
+        selection = #3B82F6
+    }
+    accent {
+        primary = #60A5FA
+        hover = #93C5FD
+        active = #3B82F6
+        subtle = #172554
+        selection = #60A5FA
+        selection_hover = #93C5FD
+        selection_active = #3B82F6
+        selection_subtle = #172554
+        selection_on_solid = #1D4ED8
+        solid_selected = #60A5FA
+    }
+    border {
+        subtle = #1E2C45
+        default = #273854
+        tab_active = #3B5278
+        outline = $AppTokens.border.input
+        input = #324666
+        strong = #4B6591
+        focus = #93C5FD
+        choice = #7F98BD
+    }
+    focus {
+        ring_color = #60A5FA
+        invalid_alpha = 0.40
+    }
+    control {
+        disabled_fill_mix = 0.5
+    }
+    contrast {
+        high = false
+    }
+    status {
+        info = #60A5FA
+        info_tint = #142338
+        info_solid = #2568EB
+        info_on_solid = #FFFFFF
+        info_border = #60A5FA38
+        success = #4ADE80
+        success_tint = #102B20
+        success_solid = #15823D
+        success_on_solid = #FFFFFF
+        success_border = #4ADE8038
+        warning = #FBBF24
+        warning_tint = #302516
+        warning_solid = #D97706
+        warning_on_solid = #0A0A0A
+        warning_border = #FBBF2438
+        danger = #F87474
+        danger_tint = #361A1E
+        danger_solid = #A24547
+        danger_solid_selected = #8B393B
+        danger_on_solid = #FFFFFF
+        danger_border = #F8717138
+    }
+    rim {
+        highlight = #60A5FA16
+    }
+    shadow {
+        overlay = #00000080
+        solid = "inset 0 1 #FFFFFF40, 0 1 2 #00000050"
+        pressed = "inset 0 1 #00000048"
+        rim_top = #FFFFFF14
+        rim_solid = #FFFFFF38
+    }
+    scrim {
+        modal = #00000080
+    }
+}
+
+export theme gallery_rose for AppTokens {
+    surface {
+        track = #2B1A23
+        placeholder = #AE8F9A
+        base = #120A0E
+        raised = #1C1117
+        outline = #24161D
+        elevated = #2B1A23
+        tab_active = #37212D
+        overlay = #1C1117
+        input = #24161D
+        hover = #37212D
+        pressed = #442938
+        clip = .BorderBox
+    }
+    slider {
+        track = #37212D
+    }
+    text {
+        primary = #FDF2F6
+        secondary = #C9AAB6
+        muted = #BE9DA9
+        disabled = #AE8F9A
+        on_accent = #150509
+        selection = #F43F5E
+    }
+    accent {
+        primary = #FB7185
+        hover = #FDA4AF
+        active = #F43F5E
+        subtle = #3B1522
+        selection = #FB7185
+        selection_hover = #FDA4AF
+        selection_active = #F43F5E
+        selection_subtle = #3B1522
+        selection_on_solid = #BE123C
+        solid_selected = #FB7185
+    }
+    border {
+        subtle = #301E28
+        default = #3D2632
+        tab_active = #593749
+        outline = $AppTokens.border.input
+        input = #4A2F3D
+        strong = #6E465B
+        focus = #FDA4AF
+        choice = #A68290
+    }
+    focus {
+        ring_color = #FB7185
+        invalid_alpha = 0.40
+    }
+    control {
+        disabled_fill_mix = 0.5
+    }
+    contrast {
+        high = false
+    }
+    status {
+        info = #60A5FA
+        info_tint = #142338
+        info_solid = #2568EB
+        info_on_solid = #FFFFFF
+        info_border = #60A5FA38
+        success = #4ADE80
+        success_tint = #102B20
+        success_solid = #15823D
+        success_on_solid = #FFFFFF
+        success_border = #4ADE8038
+        warning = #FBBF24
+        warning_tint = #302516
+        warning_solid = #D97706
+        warning_on_solid = #0A0A0A
+        warning_border = #FBBF2438
+        danger = #F87474
+        danger_tint = #361A1E
+        danger_solid = #A24547
+        danger_solid_selected = #8B393B
+        danger_on_solid = #FFFFFF
+        danger_border = #F8717138
+    }
+    rim {
+        highlight = #FB718516
+    }
+    shadow {
+        overlay = #00000080
+        solid = "inset 0 1 #FFFFFF40, 0 1 2 #00000050"
+        pressed = "inset 0 1 #00000048"
+        rim_top = #FFFFFF14
+        rim_solid = #FFFFFF38
+    }
+    scrim {
+        modal = #00000080
+    }
+}
+
+export theme gallery_amber for AppTokens {
+    surface {
+        track = #2A2116
+        placeholder = #B19C7C
+        base = #110D08
+        raised = #1C160E
+        outline = #241C12
+        elevated = #2A2116
+        tab_active = #362B1C
+        overlay = #1C160E
+        input = #241C12
+        hover = #362B1C
+        pressed = #433523
+        clip = .BorderBox
+    }
+    slider {
+        track = #362B1C
+    }
+    text {
+        primary = #FEFCE8
+        secondary = #CBB99B
+        muted = #BFA988
+        disabled = #B19C7C
+        on_accent = #140D04
+        selection = #D97706
+    }
+    accent {
+        primary = #F59E0B
+        hover = #FBBF24
+        active = #D97706
+        subtle = #38270D
+        selection = #F59E0B
+        selection_hover = #FBBF24
+        selection_active = #D97706
+        selection_subtle = #38270D
+        selection_on_solid = #B45309
+        solid_selected = #F59E0B
+    }
+    border {
+        subtle = #2E2519
+        default = #3D3121
+        tab_active = #59472F
+        outline = $AppTokens.border.input
+        input = #4A3B28
+        strong = #6E583B
+        focus = #FBBF24
+        choice = #A69172
+    }
+    focus {
+        ring_color = #F59E0B
+        invalid_alpha = 0.40
+    }
+    control {
+        disabled_fill_mix = 0.5
+    }
+    contrast {
+        high = false
+    }
+    status {
+        info = #60A5FA
+        info_tint = #142338
+        info_solid = #2568EB
+        info_on_solid = #FFFFFF
+        info_border = #60A5FA38
+        success = #4ADE80
+        success_tint = #102B20
+        success_solid = #15823D
+        success_on_solid = #FFFFFF
+        success_border = #4ADE8038
+        warning = #FBBF24
+        warning_tint = #302516
+        warning_solid = #D97706
+        warning_on_solid = #0A0A0A
+        warning_border = #FBBF2438
+        danger = #F87474
+        danger_tint = #361A1E
+        danger_solid = #A24547
+        danger_solid_selected = #8B393B
+        danger_on_solid = #FFFFFF
+        danger_border = #F8717138
+    }
+    rim {
+        highlight = #F59E0B16
+    }
+    shadow {
+        overlay = #00000080
+        solid = "inset 0 1 #FFFFFF40, 0 1 2 #00000050"
+        pressed = "inset 0 1 #00000048"
+        rim_top = #FFFFFF14
+        rim_solid = #FFFFFF38
+    }
+    scrim {
+        modal = #00000080
+    }
+}

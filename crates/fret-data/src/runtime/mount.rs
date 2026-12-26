@@ -2590,13 +2590,30 @@ impl MountedBundle {
             .or(self.host_environment)
     }
 
+    fn apply_surface_environment(
+        &mut self,
+        tree: &mut UiTree,
+        surface: NodeId,
+        next: Option<crate::SurfaceEnvironment>,
+    ) {
+        if let (Some(old), Some(next)) = (self.environment, next)
+            && (old.color_scheme != next.color_scheme
+                || old.high_contrast != next.high_contrast
+                || old.reduced_motion != next.reduced_motion)
+        {
+            tree.note_surface_appearance_changed(surface);
+        }
+        self.environment = next;
+    }
+
     pub(crate) fn sync_surface_environment(
         &mut self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         store: &DataStore,
         surface: NodeId,
     ) {
-        self.environment = self.presentation_environment(tree, store, surface);
+        let next = self.presentation_environment(tree, store, surface);
+        self.apply_surface_environment(tree, surface, next);
     }
 
     fn site_seat(&self, index: usize) -> fret_core::SeatId {
@@ -2680,7 +2697,7 @@ impl MountedBundle {
         if prepared.is_none() {
             self.admit_sandbox_surface(tree, store, surface, environment)?;
         }
-        self.environment = environment;
+        self.apply_surface_environment(tree, surface, environment);
         if !tree.is_applying_layout_feedback() {
             let before = tree.frame_generation();
             tree.begin_mount_frame(None);
@@ -2688,7 +2705,9 @@ impl MountedBundle {
                 self.reset_virtual_feedback_budget();
             }
         }
-        self.flush_admitted(tree, store, prepared.map(|prepared| *prepared))?;
+        let flush = self.flush_admitted(tree, store, prepared.map(|prepared| *prepared));
+        tree.finish_style_reconciliation();
+        flush?;
         self.publish_sandbox_surface(store, tree, surface);
         self.presence_changes.clear();
         Ok(())
@@ -2750,10 +2769,12 @@ impl MountedBundle {
                 self.admit_sandbox_surface(tree, store, surface, environment)?;
                 None
             };
-            self.environment = environment;
+            self.apply_surface_environment(tree, surface, environment);
             self.reset_virtual_feedback_budget();
             tree.begin_mount_frame(None);
-            self.flush_admitted(tree, store, prepared)?;
+            let flush = self.flush_admitted(tree, store, prepared);
+            tree.finish_style_reconciliation();
+            flush?;
             self.publish_sandbox_surface(store, tree, surface);
             return Ok(self.take_presence_changes());
         }

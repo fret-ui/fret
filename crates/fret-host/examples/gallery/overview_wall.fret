@@ -41,10 +41,11 @@ const bento_modes: List<ChoiceItem> = [
 ]
 
 export skin StoryCardSkin {
-    w: clamp(232dp, 1fr, 340dp)
-    h: clamp(118dp, .fit, 196dp)
-    pad: $AppTokens.space.md
-    gap: $AppTokens.space.xs
+    w: clamp(316dp, 1fr, 440dp)
+    h: clamp(164dp, .fit, 240dp)
+    pad_x: 20dp
+    pad_y: 18dp
+    gap: 12dp
     radius: $AppTokens.radius.lg
     corner_smoothing: $AppTokens.radius.smoothing
     bg: $AppTokens.surface.raised
@@ -77,7 +78,7 @@ export component StoryCard(
 ) wraps headless::Button {
     col(skin: StoryCardSkin, a11y_label: f"Open story {title}") as export part trigger: Skin<Paint> {
         on press => emit open_story(story_id)
-        row(w: 100%, align_y: .center, gap: $AppTokens.space.xs) {
+        row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
             Badge(label: category, tone: .Neutral)
             text(
                 viewport_label,
@@ -90,29 +91,36 @@ export component StoryCard(
                 selectable: false,
             )
         }
-        text(
-            title,
-            w: 100%,
-            font_size: $AppTokens.font.size_md,
-            font_weight: 600,
-            color: $AppTokens.text.primary,
-            truncate: true,
-            selectable: false,
-        )
-        text(
-            story_id,
-            w: 100%,
-            direction: .ltr,
-            font_size: $AppTokens.font.size_xs,
-            text_style: $AppTokens.font.code,
-            color: $AppTokens.text.muted,
-            truncate: true,
-            selectable: false,
-        )
+        col(w: 100%, gap: 8dp) {
+            text(
+                title,
+                w: 100%,
+                font_size: $AppTokens.font.size_md,
+                font_weight: 600,
+                line_height: 1.35x,
+                max_lines: 2,
+                color: $AppTokens.text.primary,
+                truncate: true,
+                selectable: false,
+            )
+            text(
+                story_id,
+                w: 100%,
+                direction: .ltr,
+                font_size: $AppTokens.font.size_xs,
+                line_height: 1.35x,
+                text_style: $AppTokens.font.code,
+                color: $AppTokens.text.muted,
+                truncate: true,
+                selectable: false,
+            )
+        }
+        frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
         text(
             summary,
             w: 100%,
             font_size: $AppTokens.font.size_xs,
+            line_height: 1.5x,
             color: $AppTokens.text.secondary,
             max_lines: 2,
             truncate: true,
@@ -364,20 +372,20 @@ export component OverviewBentoWall(total_stories: String, category_summary: Stri
             col(w: clamp(280dp, 1fr, 540dp), gap: $AppTokens.space.lg) {
                 CardFrame(
                     title: "Theme & Token Studio",
-                    description: "Zero-remount @theme scopes across Dark, Light, Pine, and High Contrast.",
+                    description: "Zero-remount @theme scopes across 8 calibrated shadcn-inspired palettes.",
                     show_footer: false,
                 ) {
                     flow(dir: .row, wrap: true, gap: $AppTokens.space.xs) {
                         Button(
-                            label: "Zinc Dark",
+                            label: "Dark",
                             size: .Xs,
-                            variant: current_theme == "dark" ? .Solid : .Outline,
+                            variant: (current_theme ?? "dark") == "dark" ? .Solid : .Outline,
                             test_id: "bento-theme-dark",
                         ) {
                             on activate => emit change_theme("dark")
                         }
                         Button(
-                            label: "Zinc Light",
+                            label: "Light",
                             size: .Xs,
                             variant: current_theme == "light" ? .Solid : .Outline,
                             test_id: "bento-theme-light",
@@ -385,7 +393,39 @@ export component OverviewBentoWall(total_stories: String, category_summary: Stri
                             on activate => emit change_theme("light")
                         }
                         Button(
-                            label: "Pine Light",
+                            label: "Zinc",
+                            size: .Xs,
+                            variant: current_theme == "zinc" ? .Solid : .Outline,
+                            test_id: "bento-theme-zinc",
+                        ) {
+                            on activate => emit change_theme("zinc")
+                        }
+                        Button(
+                            label: "Blue",
+                            size: .Xs,
+                            variant: current_theme == "blue" ? .Solid : .Outline,
+                            test_id: "bento-theme-blue",
+                        ) {
+                            on activate => emit change_theme("blue")
+                        }
+                        Button(
+                            label: "Rose",
+                            size: .Xs,
+                            variant: current_theme == "rose" ? .Solid : .Outline,
+                            test_id: "bento-theme-rose",
+                        ) {
+                            on activate => emit change_theme("rose")
+                        }
+                        Button(
+                            label: "Amber",
+                            size: .Xs,
+                            variant: current_theme == "amber" ? .Solid : .Outline,
+                            test_id: "bento-theme-amber",
+                        ) {
+                            on activate => emit change_theme("amber")
+                        }
+                        Button(
+                            label: "Pine",
                             size: .Xs,
                             variant: current_theme == "pine" ? .Solid : .Outline,
                             test_id: "bento-theme-pine",
