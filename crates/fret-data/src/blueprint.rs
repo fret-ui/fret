@@ -237,6 +237,15 @@ impl UiBlueprint {
         Some(&self.compilation.as_ref()?.host_types)
     }
 
+    /// Verified SVG icon payloads (`kind == 1`) emitted alongside this compilation, keyed by their
+    /// 16-byte BLAKE3 digest.
+    #[cfg(feature = "source")]
+    pub fn icon_assets(&self) -> &[([u8; 16], Arc<[u8]>)] {
+        self.compilation
+            .as_ref()
+            .map_or(&[], |source| &source.icon_assets)
+    }
+
     /// Returns the authored name of a field or enum variant in ABI order.
     #[cfg(feature = "source")]
     pub fn authored_type_member(&self, ty: u16, ordinal: u16) -> Option<&str> {

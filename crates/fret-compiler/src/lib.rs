@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+mod cache;
 pub mod catalog;
 pub mod diagnostics;
 pub mod fmt;
@@ -13,6 +14,7 @@ mod material;
 mod public_interface;
 pub mod streaming;
 
+pub use cache::{CacheStats, CompiledPackageCache};
 pub use diagnostics::{
     BUILTIN_LINT_RULES, CompilerDiagnostic, LintGroup, LintLevel, LintRuleSpec, LintSetting,
     RelatedSpan, RelatedSpans, ResolvedLintConfig, Severity, find_lint_rule, is_hard_error_code,
@@ -446,7 +448,29 @@ pub fn compile_package(
     workspace: Option<&WorkspaceManifest>,
     opts: &CompileOptions,
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, None, &[], false)
+    compile_package_inner(
+        fs,
+        package_root,
+        workspace,
+        opts,
+        None,
+        &[],
+        false,
+        CompiledPackageCache::shared_default(),
+    )
+}
+
+/// Compiles `package_root/fret.toml` using an explicit host-owned [`CompiledPackageCache`]
+/// for deterministic CST parse reuse and verified dependency library lint reuse.
+#[must_use]
+pub fn compile_package_with_cache(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    workspace: Option<&WorkspaceManifest>,
+    opts: &CompileOptions,
+    cache: &CompiledPackageCache,
+) -> CompileOutput {
+    compile_package_inner(fs, package_root, workspace, opts, None, &[], false, cache)
 }
 
 /// Compiles a package and retains component slot and part contracts for authoring tools.
@@ -457,7 +481,16 @@ pub fn compile_package_with_contracts(
     workspace: Option<&WorkspaceManifest>,
     opts: &CompileOptions,
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, None, &[], true)
+    compile_package_inner(
+        fs,
+        package_root,
+        workspace,
+        opts,
+        None,
+        &[],
+        true,
+        CompiledPackageCache::shared_default(),
+    )
 }
 
 /// Compiles with source contracts and the runtime host's catalog and tag registrations.
@@ -470,7 +503,39 @@ pub fn compile_package_with_host_contracts(
     catalog: Option<&catalog::ControlCatalog>,
     host_tags: &[&str],
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, catalog, host_tags, true)
+    compile_package_inner(
+        fs,
+        package_root,
+        workspace,
+        opts,
+        catalog,
+        host_tags,
+        true,
+        CompiledPackageCache::shared_default(),
+    )
+}
+
+/// Compiles with source contracts, host registrations, and an explicit [`CompiledPackageCache`].
+#[must_use]
+pub fn compile_package_with_host_contracts_and_cache(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    workspace: Option<&WorkspaceManifest>,
+    opts: &CompileOptions,
+    catalog: Option<&catalog::ControlCatalog>,
+    host_tags: &[&str],
+    cache: &CompiledPackageCache,
+) -> CompileOutput {
+    compile_package_inner(
+        fs,
+        package_root,
+        workspace,
+        opts,
+        catalog,
+        host_tags,
+        true,
+        cache,
+    )
 }
 
 /// Compiles a package with a parsed catalog supplied by the host in place of
@@ -483,7 +548,16 @@ pub fn compile_package_with_catalog(
     opts: &CompileOptions,
     catalog: &catalog::ControlCatalog,
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, Some(catalog), &[], false)
+    compile_package_inner(
+        fs,
+        package_root,
+        workspace,
+        opts,
+        Some(catalog),
+        &[],
+        false,
+        CompiledPackageCache::shared_default(),
+    )
 }
 
 /// Compiles a package with the exact custom tag names supplied by its runtime host.
@@ -495,9 +569,19 @@ pub fn compile_package_with_host_tags(
     opts: &CompileOptions,
     host_tags: &[&str],
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, None, host_tags, false)
+    compile_package_inner(
+        fs,
+        package_root,
+        workspace,
+        opts,
+        None,
+        host_tags,
+        false,
+        CompiledPackageCache::shared_default(),
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_package_inner(
     fs: &dyn PackageFs,
     package_root: &str,
@@ -506,8 +590,9 @@ fn compile_package_inner(
     catalog: Option<&catalog::ControlCatalog>,
     host_tags: &[&str],
     collect_contracts: bool,
+    cache: &CompiledPackageCache,
 ) -> CompileOutput {
-    let linked = linker::link(fs, package_root, workspace);
+    let linked = linker::link_with_cache(fs, package_root, workspace, cache);
     let mut output = CompileOutput {
         diagnostics: linked.diagnostics,
         ..CompileOutput::default()
@@ -529,10 +614,13 @@ fn compile_package_inner(
         fs,
         &program,
         program.emission_modules().to_vec(),
-        root.manifest.role,
-        &opts.mount_profile,
-        &catalogs,
-        collect_contracts,
+        typecheck::CheckConfig {
+            role: root.manifest.role,
+            profile: &opts.mount_profile,
+            catalogs: &catalogs,
+            collect_contracts,
+            cache,
+        },
     );
     output.diagnostics.extend(checked.diagnostics);
     if let Some(usage) = checked.usage.get(program.root) {

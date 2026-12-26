@@ -1045,15 +1045,23 @@ pub(super) fn with_options<T>(
         .iter()
         .map(|(id, fields)| (*id, fields.as_slice()))
         .collect();
-    #[cfg(feature = "source")]
-    let icons = if options.icons.is_empty() {
-        program
-            .source
-            .compilation
-            .as_ref()
-            .map_or(&[][..], |compiled| compiled.icons.as_ref())
-    } else {
+    let icons = if !options.icons.is_empty() {
         options.icons
+    } else if !program.bundle_icons.is_empty() {
+        program.bundle_icons.as_ref()
+    } else {
+        #[cfg(feature = "source")]
+        {
+            program
+                .source
+                .compilation
+                .as_ref()
+                .map_or(&[][..], |compiled| compiled.icons.as_ref())
+        }
+        #[cfg(not(feature = "source"))]
+        {
+            &[][..]
+        }
     };
     run(
         store,
@@ -1067,7 +1075,6 @@ pub(super) fn with_options<T>(
             host_schema_hash: options
                 .host_schema_hash
                 .or_else(|| program.host_schema_pin()),
-            #[cfg(feature = "source")]
             icons,
             sandbox: options.sandbox.or_else(|| {
                 program

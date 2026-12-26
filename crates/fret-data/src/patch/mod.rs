@@ -253,6 +253,7 @@ data_records! {
         bundle_bindings: Option<BundleHostBindings>,
         bundle_row_templates: FxHashMap<(u16, u32), BTreeMap<SmolStr, SmolStr>>,
         internal_row_entries: FxHashSet<SmolStr>,
+        bundle_icons: Arc<[([u8; 16], fret_render::Icon)]>,
     }
 }
 

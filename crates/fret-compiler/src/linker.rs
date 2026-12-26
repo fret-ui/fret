@@ -8,9 +8,9 @@ use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode, decode_string_l
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    CompilerDiagnostic, DependencySpec, LOCKFILE_FILENAME, MANIFEST_FILENAME, ManifestUsageReport,
-    PackageFs, PackageManifest, PackageResolution, PackageRole, SemVer, SemVerRange, Severity,
-    WorkspaceManifest, blake3_64, normalize_contained_path, parse_manifest, parse_module_source,
+    CompiledPackageCache, CompilerDiagnostic, DependencySpec, LOCKFILE_FILENAME, MANIFEST_FILENAME,
+    ManifestUsageReport, PackageFs, PackageManifest, PackageResolution, PackageRole, SemVer,
+    SemVerRange, Severity, WorkspaceManifest, blake3_64, normalize_contained_path, parse_manifest,
     parse_semver,
 };
 
@@ -422,6 +422,7 @@ struct Workspace {
 
 struct Linker<'a> {
     fs: &'a dyn PackageFs,
+    cache: &'a CompiledPackageCache,
     workspace: Option<Workspace>,
     program: LinkedProgram,
     package_ids: FxHashMap<String, Option<usize>>,
@@ -435,7 +436,7 @@ pub(crate) fn resolve_packages(fs: &dyn PackageFs, root: &str) -> PackageResolut
     let Some(root) = normalized_path(fs, "", root) else {
         return PackageResolution::default();
     };
-    let mut linker = Linker::new(fs, &root, None);
+    let mut linker = Linker::new(fs, CompiledPackageCache::shared_default(), &root, None);
     linker.dependency_paths = Some(BTreeMap::new());
     linker.load_package_graph(&root);
     PackageResolution {
@@ -449,17 +450,39 @@ pub(crate) fn resolve_packages(fs: &dyn PackageFs, root: &str) -> PackageResolut
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn link(
     fs: &dyn PackageFs,
     package_root: &str,
     workspace: Option<&WorkspaceManifest>,
 ) -> LinkOutput {
-    link_with_hash(fs, package_root, workspace, blake3_64)
+    link_with_cache(
+        fs,
+        package_root,
+        workspace,
+        CompiledPackageCache::shared_default(),
+    )
+}
+
+pub(crate) fn link_with_cache(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    workspace: Option<&WorkspaceManifest>,
+    cache: &CompiledPackageCache,
+) -> LinkOutput {
+    link_with_hash(fs, package_root, workspace, blake3_64, cache)
 }
 
 /// Keeps the recovered source scopes available for editor-only structural queries.
 pub(crate) fn link_for_editor(fs: &dyn PackageFs, package_root: &str) -> Option<LinkedProgram> {
-    link_program(fs, package_root, None, blake3_64).program
+    link_program(
+        fs,
+        package_root,
+        None,
+        blake3_64,
+        CompiledPackageCache::shared_default(),
+    )
+    .program
 }
 
 fn link_with_hash(
@@ -467,8 +490,9 @@ fn link_with_hash(
     package_root: &str,
     workspace: Option<&WorkspaceManifest>,
     hash: fn(&[u8]) -> u64,
+    cache: &CompiledPackageCache,
 ) -> LinkOutput {
-    let mut output = link_program(fs, package_root, workspace, hash);
+    let mut output = link_program(fs, package_root, workspace, hash, cache);
     if output
         .diagnostics
         .iter()
@@ -484,6 +508,7 @@ fn link_program(
     package_root: &str,
     workspace: Option<&WorkspaceManifest>,
     hash: fn(&[u8]) -> u64,
+    cache: &CompiledPackageCache,
 ) -> LinkOutput {
     let Some(root) = normalized_path(fs, "", package_root) else {
         return LinkOutput {
@@ -496,7 +521,7 @@ fn link_program(
             )],
         };
     };
-    let mut linker = Linker::new(fs, &root, workspace);
+    let mut linker = Linker::new(fs, cache, &root, workspace);
     if linker.load_package_graph(&root) {
         linker.check_package_cycles();
         linker.load_modules();
@@ -516,11 +541,17 @@ fn link_program(
 }
 
 impl<'a> Linker<'a> {
-    fn new(fs: &'a dyn PackageFs, root: &str, workspace: Option<&WorkspaceManifest>) -> Self {
+    fn new(
+        fs: &'a dyn PackageFs,
+        cache: &'a CompiledPackageCache,
+        root: &str,
+        workspace: Option<&WorkspaceManifest>,
+    ) -> Self {
         let mut diagnostics = Vec::new();
         let workspace = find_workspace(fs, root, workspace, &mut diagnostics);
         Self {
             fs,
+            cache,
             workspace,
             program: LinkedProgram {
                 root: 0,
@@ -881,14 +912,13 @@ impl<'a> Linker<'a> {
             ));
             None
         } else if let Some(source) = self.fs.shared_source(&path) {
-            let (parsed, diagnostics) =
-                crate::diagnose_module(&path, fret_syntax::parse_shared(source));
+            let (parsed, diagnostics) = self.cache.parse_shared_module(&path, source);
             self.diagnostics.extend(diagnostics);
             ast::Module::cast(parsed.root())
         } else if let Some(bytes) = self.fs.source_bytes(&path) {
             match std::str::from_utf8(&bytes) {
                 Ok(source) => {
-                    let (parsed, diagnostics) = parse_module_source(&path, source);
+                    let (parsed, diagnostics) = self.cache.parse_module(&path, source);
                     self.diagnostics.extend(diagnostics);
                     ast::Module::cast(parsed.root())
                 }
@@ -2322,7 +2352,13 @@ export import "./palette.fret" as palette
             "",
             "export enum Another { A }\n",
         );
-        linked(link_with_hash(&fs, "app", None, |_| 7));
+        linked(link_with_hash(
+            &fs,
+            "app",
+            None,
+            |_| 7,
+            CompiledPackageCache::shared_default(),
+        ));
 
         source(
             &mut fs,
@@ -2331,7 +2367,16 @@ export import "./palette.fret" as palette
         );
         source(&mut fs, "app/src/second.fret", "export enum Second { B }\n");
         linked(link(&fs, "app", None));
-        let collision = rejected(link_with_hash(&fs, "app", None, |_| 7), "E616");
+        let collision = rejected(
+            link_with_hash(
+                &fs,
+                "app",
+                None,
+                |_| 7,
+                CompiledPackageCache::shared_default(),
+            ),
+            "E616",
+        );
         assert!(collision.message.contains("src/main.fret::First"));
         assert!(collision.message.contains("src/main.fret::Second"));
     }

@@ -390,20 +390,37 @@ struct SlotSignature {
     axes: body::Axes,
 }
 
+pub(crate) struct CheckConfig<'a> {
+    pub(crate) role: PackageRole,
+    pub(crate) profile: &'a MountProfile,
+    pub(crate) catalogs: &'a PackageCatalogs,
+    pub(crate) collect_contracts: bool,
+    pub(crate) cache: &'a crate::CompiledPackageCache,
+}
+
 pub(crate) fn check(
     fs: &dyn PackageFs,
     program: &LinkedProgram,
     active_modules: Vec<usize>,
-    role: PackageRole,
-    profile: &MountProfile,
-    catalogs: &PackageCatalogs,
-    collect_contracts: bool,
+    config: CheckConfig<'_>,
 ) -> CheckOutput {
+    let CheckConfig {
+        role,
+        profile,
+        catalogs,
+        collect_contracts,
+        cache,
+    } = config;
     let mut diagnostics = Vec::new();
     let reflect_interface = role != PackageRole::Mod;
     let reflect_contracts = collect_contracts || reflect_interface;
-    let structure =
-        structure::check_structure(program, catalogs, &mut diagnostics, reflect_contracts);
+    let structure = structure::check_structure(
+        program,
+        catalogs,
+        &mut diagnostics,
+        reflect_contracts,
+        cache,
+    );
     let mut checker = Checker::new(
         program,
         fs,

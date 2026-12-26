@@ -110,7 +110,11 @@ pub fn compile_fixture(
     tags: &[CustomTagSpec],
 ) -> Result<Arc<CompiledModule>, StepError> {
     with_files(packages, source, files, |files| {
-        let entry = cache::cache_path(packages, files, tags).and_then(cache::Entry::open);
+        let cache_path = cache::cache_path(packages, files, tags);
+        if let Some(hit) = cache_path.as_deref().and_then(cache::ram_get) {
+            return Ok(hit);
+        }
+        let entry = cache_path.and_then(cache::Entry::open);
         if let Some(module) = entry.as_ref().and_then(|entry| entry.read(tags)) {
             return Ok(module);
         }
@@ -120,9 +124,43 @@ pub fn compile_fixture(
             return Ok(blueprint.compile(tags).map_err(TestError::from)?);
         };
         let module = blueprint.clone().compile(tags).map_err(TestError::from)?;
-        entry.publish(&blueprint, &module, files);
+        entry.publish(&blueprint, &module);
+        cache::ram_put(entry.path().to_owned(), Arc::clone(&module));
         Ok(module)
     })
+}
+
+/// Compile an immutable embedded package entry (such as an official `@fret_ui/stories` entry)
+/// with the shared content-addressed RAM + disk `.fretb` cache.
+pub fn compile_entry(
+    packages: &EmbeddedPackages,
+    uri: &fret_data::asset::AssetUri,
+    tags: &[CustomTagSpec],
+) -> Result<Arc<CompiledModule>, StepError> {
+    let cache_path = cache::entry_cache_path(packages, uri.as_str(), tags);
+    if let Some(hit) = cache_path.as_deref().and_then(cache::ram_get) {
+        return Ok(hit);
+    }
+    let entry = cache_path.and_then(cache::Entry::open);
+    if let Some(module) = entry.as_ref().and_then(|entry| entry.read(tags)) {
+        return Ok(module);
+    }
+    let project = packages
+        .compile_entry(uri, |_| None)
+        .map_err(StepError::contract)?
+        .ok_or_else(|| StepError::contract(format!("missing embedded entry {uri}")))?;
+    let clean = project.diagnostics.is_empty();
+    let blueprint = project
+        .blueprint()
+        .map_err(|error| StepError::contract(error.to_string()))?
+        .ok_or_else(|| StepError::contract(format!("load {uri}: {:?}", project.diagnostics)))?;
+    let Some(entry) = entry.filter(|_| clean) else {
+        return Ok(blueprint.compile(tags).map_err(TestError::from)?);
+    };
+    let module = blueprint.clone().compile(tags).map_err(TestError::from)?;
+    entry.publish(&blueprint, &module);
+    cache::ram_put(entry.path().to_owned(), Arc::clone(&module));
+    Ok(module)
 }
 
 fn with_files<T>(

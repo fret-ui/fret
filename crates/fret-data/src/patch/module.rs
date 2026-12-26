@@ -44,6 +44,94 @@ impl CompiledModule {
         self.bundle.as_ref()
     }
 
+    /// Attaches decoded vector icon payloads (`kind == 1`) keyed by their 16-byte BLAKE3 digest
+    /// so mounts created from a verified bundle without a source snapshot can render embedded icons.
+    #[must_use]
+    pub fn with_icons(&self, icons: impl Into<Arc<[([u8; 16], fret_render::Icon)]>>) -> Arc<Self> {
+        let mut cloned = self.clone();
+        cloned.bundle_icons = icons.into();
+        Arc::new(cloned)
+    }
+
+    /// Projects source-resolved `row_template` site mappings and internal row entry names
+    /// so a verified binary bundle can be rehydrated with identical row-pool resolution.
+    #[cfg(feature = "source")]
+    pub fn row_template_options(&self) -> (Vec<super::BundleRowTemplate>, Vec<SmolStr>) {
+        let Some(bundle) = self.bundle() else {
+            return (Vec::new(), Vec::new());
+        };
+        let Some(compilation) = self.source.compilation.as_deref() else {
+            let mut row_templates = Vec::new();
+            for (&site, map) in &self.bundle_row_templates {
+                for (reference, entry) in map {
+                    row_templates.push(super::BundleRowTemplate {
+                        site,
+                        reference: reference.clone(),
+                        entry: entry.clone(),
+                    });
+                }
+            }
+            row_templates.sort_by(|a, b| {
+                a.site
+                    .cmp(&b.site)
+                    .then_with(|| a.reference.cmp(&b.reference))
+            });
+            let mut internal_row_entries: Vec<SmolStr> =
+                self.internal_row_entries.iter().cloned().collect();
+            internal_row_entries.sort();
+            return (row_templates, internal_row_entries);
+        };
+        let internal_row_entries: Vec<SmolStr> =
+            compilation.internal_row_entries.iter().cloned().collect();
+        if compilation.row_templates.is_empty() {
+            return (Vec::new(), internal_row_entries);
+        }
+        let Ok(sites) = bundle.rom_node_sites() else {
+            return (Vec::new(), internal_row_entries);
+        };
+        let root_file = compilation.standalone_file.unwrap_or(0);
+        let mut row_templates = Vec::new();
+        let mut per_file_cache = FxHashMap::<u32, Vec<(SmolStr, SmolStr)>>::default();
+        for (owner, record) in sites {
+            let file = self
+                .source
+                .compiled_node_span((owner, record))
+                .unwrap_or_default()
+                .file_id;
+            let mappings = per_file_cache.entry(file).or_insert_with(|| {
+                let mut entries = std::collections::BTreeMap::<SmolStr, SmolStr>::new();
+                if file != root_file {
+                    for ((f, reference), rom_entry) in &compilation.row_templates {
+                        if *f == root_file && reference.contains("::") {
+                            entries.insert(reference.clone(), rom_entry.clone());
+                        }
+                    }
+                }
+                for ((f, reference), rom_entry) in &compilation.row_templates {
+                    if *f == file {
+                        entries.insert(reference.clone(), rom_entry.clone());
+                    }
+                }
+                if file == root_file && !entries.is_empty() {
+                    for public_entry in self.bundle_entries.keys() {
+                        entries
+                            .entry(public_entry.clone())
+                            .or_insert_with(|| public_entry.clone());
+                    }
+                }
+                entries.into_iter().collect()
+            });
+            for (reference, entry) in mappings.iter() {
+                row_templates.push(super::BundleRowTemplate {
+                    site: (owner, record),
+                    reference: reference.clone(),
+                    entry: entry.clone(),
+                });
+            }
+        }
+        (row_templates, internal_row_entries)
+    }
+
     pub(crate) fn set_sandbox(&mut self, sandbox: Option<Sandbox>) {
         self.sandbox = sandbox;
     }
@@ -158,6 +246,7 @@ impl CompiledModule {
             bundle_bindings,
             bundle_row_templates,
             internal_row_entries,
+            bundle_icons: Arc::default(),
             type_tables,
         })
     }

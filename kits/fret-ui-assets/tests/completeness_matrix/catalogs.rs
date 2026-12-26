@@ -274,7 +274,10 @@ impl ExecutedCoverage {
         viewport: (f32, f32),
         input_roles: &[(&str, SeatId)],
     ) {
-        let blueprint = crate::package_fixtures::load(story_uri);
+        let module = crate::package_fixtures::compile_entry(
+            story_uri,
+            crate::package_fixtures::standard_tags(),
+        );
         let options = MountOptions {
             input_roles: input_roles
                 .iter()
@@ -282,15 +285,9 @@ impl ExecutedCoverage {
                 .collect(),
             ..MountOptions::default()
         };
-        let mut ui = FretTester::mount_with_options(
-            blueprint,
-            "Story",
-            viewport,
-            crate::package_fixtures::standard_tags(),
-            DataStore::new(),
-            options,
-        )
-        .unwrap_or_else(|err| panic!("failed to mount story {story_uri}: {err:?}"));
+        let mut ui =
+            FretTester::mount_compiled(module, "Story", viewport, DataStore::new(), options)
+                .unwrap_or_else(|err| panic!("failed to mount story {story_uri}: {err:?}"));
         pin_fonts(&mut ui, APP_FONTS);
         ui.set_screen_overlay(true);
         ui.pump(Duration::ZERO).unwrap();

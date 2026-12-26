@@ -1350,6 +1350,22 @@ impl FretBundle {
         Ok(())
     }
 
+    #[cfg(feature = "source")]
+    pub(crate) fn rom_node_sites(&self) -> Result<Vec<(u16, u32)>, BundleError> {
+        let rom = Templates::read(self)?;
+        let mut sites = Vec::new();
+        for (&owner_id, owner) in &rom.owners {
+            for (index, record) in owner.records.iter().enumerate() {
+                if record.tag == rom::NODE
+                    && let Ok(record_index) = u32::try_from(index)
+                {
+                    sites.push((owner_id, record_index));
+                }
+            }
+        }
+        Ok(sites)
+    }
+
     /// Instantiates one named App entry into the store and the retained tree.
     pub fn mount(
         &self,

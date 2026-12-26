@@ -1748,6 +1748,7 @@ pub(crate) fn check_structure(
     catalogs: &crate::catalog::PackageCatalogs,
     diagnostics: &mut Vec<CompilerDiagnostic>,
     collect_contracts: bool,
+    cache: &crate::CompiledPackageCache,
 ) -> Structure {
     let frames = collect_frames(program, diagnostics);
     let skins = collect_skins(program, &frames, diagnostics);
@@ -1987,6 +1988,7 @@ pub(crate) fn check_structure(
         &repeated,
         &lint_row_templates,
         diagnostics,
+        cache,
     );
     let overrides = check_overrides(program, &components, &rom_names, &frames, diagnostics);
     let mut verified_roots = BTreeMap::new();

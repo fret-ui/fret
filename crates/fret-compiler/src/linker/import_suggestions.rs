@@ -202,7 +202,8 @@ fn scan_sources(fs: &dyn PackageFs, root: &str, linked: &BTreeSet<&str>) -> Opti
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     continue;
                 };
-                let (parsed, diagnostics) = parse_module_source(&path, text);
+                let (parsed, diagnostics) =
+                    crate::CompiledPackageCache::shared_default().parse_module(&path, text);
                 if diagnostics.is_empty()
                     && let Some(module) = ast::Module::cast(parsed.root())
                 {

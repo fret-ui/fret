@@ -283,93 +283,120 @@ impl Lints<'_, '_> {
     }
 
     pub(super) fn design_tokens(&mut self, site: &SyntaxNode) {
-        if let Some(param) = ast::Param::cast(site.clone()) {
-            let (Some(param_name), Some(default_value)) =
-                (param.name().map(name), param.default_value())
-            else {
-                return;
-            };
-            let Some(body) = std::iter::successors(site.parent(), |p| p.parent())
-                .cloned()
-                .find_map(ast::Component::cast)
-                .and_then(|component| component.body())
-            else {
-                return;
-            };
-            self.check_param_default(site, &param_name, &default_value, body.syntax());
-            return;
-        }
-        if let Some(param) = ast::SkinParam::cast(site.clone()) {
-            let (Some(param_name), Some(default_value)) =
-                (param.name().map(name), param.default_value())
-            else {
-                return;
-            };
-            let Some(body) = std::iter::successors(site.parent(), |p| p.parent())
-                .cloned()
-                .find_map(ast::Skin::cast)
-                .and_then(|skin| skin.body())
-            else {
-                return;
-            };
-            self.check_param_default(site, &param_name, &default_value, body.syntax());
-            return;
-        }
-
-        let (property, value, business_param) =
-            if let Some(prop) = ast::Property::cast(site.clone()) {
-                (key(prop.key()), prop.value(), None)
-            } else if let Some(arg) = ast::Actual::cast(site.clone()) {
-                let property = key(arg.key());
-                let business = property
-                    .as_deref()
-                    .and_then(|prop| resolve_component_param(self.source, &arg, prop))
-                    .map(|(callee_source, callee)| {
-                        let prop = property.as_deref().unwrap_or_default();
-                        let paint_typed = is_paint_typed_param(&callee, prop);
-                        let picker = is_color_value_picker_param(&callee, prop);
-                        let flow = if paint_typed && !picker {
-                            callee
-                                .body()
-                                .map(|body| param_style_flow(callee_source, body.syntax(), prop))
-                                .unwrap_or_default()
-                        } else {
-                            ParamStyleFlow::default()
-                        };
-                        (flow, paint_typed, picker)
-                    });
-                (property, actual_value(&arg), business)
-            } else {
-                return;
-            };
-        let Some(value) = value else { return };
-        let color_flows_to_paint = match &business_param {
-            None => true,
-            Some((flow, paint_typed, is_picker)) => *paint_typed && flow.paint && !is_picker,
-        };
-        let expressions = || value.syntax().descendants().filter_map(Expr::cast);
-        if self.enabled(COLOR)
-            && color_flows_to_paint
-            && expressions().any(|expr| raw_color(self.source, &expr))
-        {
-            self.emit(
-                COLOR,
-                site,
-                "use a color token for component and skin paint",
-            );
-        }
-        if business_param.is_some() {
-            return;
-        }
-        let Some(property) = property else { return };
-        let (rule, help) = match property.as_str() {
-            "font_size" => (FONT, "use a typography token for font_size"),
-            key if key == "radius" || key.starts_with("radius_") => {
-                (RADIUS, "use a radius token or zero for corner geometry")
+        match site.kind() {
+            K::Param => {
+                if let Some(param) = ast::Param::cast(site.clone())
+                    && let (Some(param_name), Some(default_value)) =
+                        (param.name().map(name), param.default_value())
+                    && let Some(body) = std::iter::successors(site.parent(), |p| p.parent())
+                        .cloned()
+                        .find_map(ast::Component::cast)
+                        .and_then(|component| component.body())
+                {
+                    self.check_param_default(site, &param_name, &default_value, body.syntax());
+                }
             }
-            _ => return,
+            K::SkinParam => {
+                if let Some(param) = ast::SkinParam::cast(site.clone())
+                    && let (Some(param_name), Some(default_value)) =
+                        (param.name().map(name), param.default_value())
+                    && let Some(body) = std::iter::successors(site.parent(), |p| p.parent())
+                        .cloned()
+                        .find_map(ast::Skin::cast)
+                        .and_then(|skin| skin.body())
+                {
+                    self.check_param_default(site, &param_name, &default_value, body.syntax());
+                }
+            }
+            K::Property => {
+                let Some(prop) = ast::Property::cast(site.clone()) else {
+                    return;
+                };
+                let (property, Some(value)) = (key(prop.key()), prop.value()) else {
+                    return;
+                };
+                if self.enabled(COLOR)
+                    && value
+                        .syntax()
+                        .descendants()
+                        .filter_map(Expr::cast)
+                        .any(|expr| raw_color(self.source, &expr))
+                {
+                    self.emit(
+                        COLOR,
+                        site,
+                        "use a color token for component and skin paint",
+                    );
+                }
+                self.check_raw_length_property(site, property.as_deref(), &value);
+            }
+            K::Actual => {
+                let Some(arg) = ast::Actual::cast(site.clone()) else {
+                    return;
+                };
+                let Some(value) = actual_value(&arg) else {
+                    return;
+                };
+                let property = key(arg.key());
+                let has_color = self.enabled(COLOR)
+                    && value
+                        .syntax()
+                        .descendants()
+                        .filter_map(Expr::cast)
+                        .any(|expr| raw_color(self.source, &expr));
+                let length_rule = property.as_deref().and_then(length_rule_for_property);
+                let has_length = length_rule.is_some_and(|(rule, _)| {
+                    self.enabled(rule) && has_raw_length(self.source, &value, rule == RADIUS)
+                });
+                // Fast exit: >99% of actual arguments contain neither a raw color nor a raw
+                // font_size/radius length, so we never need to resolve callees or walk bodies.
+                if !has_color && !has_length {
+                    return;
+                }
+                let component_param = property
+                    .as_deref()
+                    .and_then(|prop| resolve_component_param(self.source, &arg, prop));
+                if has_color {
+                    let color_flows_to_paint = match &component_param {
+                        None => true,
+                        Some((callee_source, callee)) => {
+                            let prop = property.as_deref().unwrap_or_default();
+                            is_paint_typed_param(callee, prop)
+                                && !is_color_value_picker_param(callee, prop)
+                                && callee.body().is_some_and(|body| {
+                                    param_style_flow(*callee_source, body.syntax(), prop).paint
+                                })
+                        }
+                    };
+                    if color_flows_to_paint {
+                        self.emit(
+                            COLOR,
+                            site,
+                            "use a color token for component and skin paint",
+                        );
+                    }
+                }
+                if component_param.is_none()
+                    && has_length
+                    && let Some((rule, help)) = length_rule
+                {
+                    self.emit(rule, site, help);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_raw_length_property(
+        &mut self,
+        site: &SyntaxNode,
+        property: Option<&str>,
+        value: &Expr,
+    ) {
+        let Some((rule, help)) = property.and_then(length_rule_for_property) else {
+            return;
         };
-        if self.enabled(rule) && has_raw_length(self.source, &value, rule == RADIUS) {
+        if self.enabled(rule) && has_raw_length(self.source, value, rule == RADIUS) {
             self.emit(rule, site, help);
         }
     }
@@ -381,31 +408,46 @@ impl Lints<'_, '_> {
         default_value: &Expr,
         body: &SyntaxNode,
     ) {
-        let flow = param_style_flow(self.source, body, param_name);
-        if self.enabled(COLOR)
-            && flow.paint
+        let has_color = self.enabled(COLOR)
             && default_value
                 .syntax()
                 .descendants()
                 .filter_map(Expr::cast)
-                .any(|expr| raw_color(self.source, &expr))
-        {
+                .any(|expr| raw_color(self.source, &expr));
+        let has_font = self.enabled(FONT) && has_raw_length(self.source, default_value, false);
+        let has_radius = self.enabled(RADIUS) && has_raw_length(self.source, default_value, true);
+        // Fast exit: avoid walking the component/skin body unless the default literal itself
+        // actually carries a raw color or raw length.
+        if !has_color && !has_font && !has_radius {
+            return;
+        }
+        let flow = param_style_flow(self.source, body, param_name);
+        if has_color && flow.paint {
             self.emit(
                 COLOR,
                 site,
                 "use a color token for component and skin paint",
             );
         }
-        if self.enabled(FONT) && flow.font_size && has_raw_length(self.source, default_value, false)
-        {
+        if has_font && flow.font_size {
             self.emit(FONT, site, "use a typography token for font_size");
         }
-        if self.enabled(RADIUS) && flow.radius && has_raw_length(self.source, default_value, true) {
+        if has_radius && flow.radius {
             self.emit(
                 RADIUS,
                 site,
                 "use a radius token or zero for corner geometry",
             );
         }
+    }
+}
+
+fn length_rule_for_property(property: &str) -> Option<(&'static str, &'static str)> {
+    match property {
+        "font_size" => Some((FONT, "use a typography token for font_size")),
+        key if key == "radius" || key.starts_with("radius_") => {
+            Some((RADIUS, "use a radius token or zero for corner geometry"))
+        }
+        _ => None,
     }
 }

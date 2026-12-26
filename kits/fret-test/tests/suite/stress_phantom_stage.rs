@@ -419,10 +419,20 @@ impl RampOracle {
             (f64::from(duration), from, 1.0)
         };
         let carried = self.running;
+        let span = f64::from(next) - f64::from(from);
         let start_velocity = if carried {
-            self.velocity
+            let vel = f64::from(self.velocity);
+            if span == 0.0 {
+                0.0
+            } else if vel * span >= 0.0 {
+                // Match `CurveTrack`'s monotone zero-overshoot carry bound (`m0 in [0, 4]`) for `Curve::Linear`.
+                let m0 = (vel * end / span).clamp(0.0, 4.0);
+                (m0 * span / end) as f32
+            } else {
+                self.velocity
+            }
         } else {
-            ((f64::from(next) - f64::from(from)) / end) as f32
+            (span / end) as f32
         };
         if end <= 0.0 || (from == next && start_velocity == 0.0) {
             self.from = next;

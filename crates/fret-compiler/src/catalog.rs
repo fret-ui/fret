@@ -12,7 +12,7 @@ use crate::{
 
 /// Compile-time contracts exported by a host's custom controls.
 #[derive(Clone, Debug, Default)]
-pub struct ControlCatalog(Arc<[Control]>);
+pub struct ControlCatalog(Arc<[Control]>, [u8; 32]);
 
 /// A malformed or ambiguous compiler control catalog.
 #[derive(Debug)]
@@ -80,7 +80,8 @@ impl ControlCatalog {
                 return Err(CatalogError(format!("ambiguous control `{}`", control.key)));
             }
         }
-        Ok(Self(controls.into()))
+        let digest = crate::blake3_hash(source.as_bytes());
+        Ok(Self(controls.into(), digest))
     }
 }
 
@@ -213,6 +214,25 @@ impl PackageCatalogs {
 
     pub(crate) fn has_host_tag(&self, name: &str) -> bool {
         self.host_tags.contains(name)
+    }
+
+    pub(crate) fn fingerprint_for(&self, package: usize) -> [u8; 32] {
+        let mut hasher = crate::Blake3Hasher::new();
+        hasher.update(b"fret-catalog-fp-v1");
+        if let Some(local) = self.catalogs.get(package) {
+            hasher.update(&local.1);
+        }
+        if package != self.root
+            && let Some(root) = self.catalogs.get(self.root)
+        {
+            hasher.update(&root.1);
+        }
+        hasher.update(&(self.host_tags.len() as u64).to_le_bytes());
+        for tag in &self.host_tags {
+            hasher.update(&(tag.len() as u64).to_le_bytes());
+            hasher.update(tag.as_bytes());
+        }
+        hasher.finalize()
     }
 }
 

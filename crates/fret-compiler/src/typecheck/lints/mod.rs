@@ -1361,7 +1361,20 @@ pub(super) fn check_source_lints(
     repeated: &BTreeMap<usize, Vec<(u32, u32)>>,
     row_templates: &BTreeSet<(usize, u32)>,
     diagnostics: &mut Vec<CompilerDiagnostic>,
+    cache: &crate::CompiledPackageCache,
 ) {
+    let fingerprints = crate::cache::library_lint_fingerprints(program, catalogs, row_templates);
+    let mut cached_clean = vec![false; program.packages.len()];
+    for (pkg, fp) in fingerprints.iter().enumerate() {
+        if let Some(fp) = fp
+            && cache
+                .lookup_verified_library(*fp)
+                .is_some_and(|entry| entry.clean)
+        {
+            cached_clean[pkg] = true;
+        }
+    }
+    let mut pkg_had_diagnostics = vec![false; program.packages.len()];
     let length_tokens = LengthTokens::new(program);
     let referenced = craft::referenced_skins(program);
     for &module in program.emission_modules() {
@@ -1371,6 +1384,8 @@ pub(super) fn check_source_lints(
         let Some(package) = program.packages.get(linked.package) else {
             continue;
         };
+        let skip_heavy_lints = cached_clean.get(linked.package).copied().unwrap_or(false);
+        let diag_before = diagnostics.len();
         let rtl = rtl_package(&package.manifest);
         let mut lints = Lints {
             source: Source { program, module },
@@ -1400,6 +1415,9 @@ pub(super) fn check_source_lints(
                 {
                     lints.public_skin_transitions(&skin);
                 }
+            }
+            if skip_heavy_lints {
+                continue;
             }
             if let Some(component) = ast::Component::cast(item.syntax().clone()) {
                 if let Some(depth) = component.max_depths().next()
@@ -1576,6 +1594,19 @@ pub(super) fn check_source_lints(
                     _ => {}
                 }
             }
+        }
+        if lints.diagnostics.len() > diag_before
+            && let Some(flag) = pkg_had_diagnostics.get_mut(linked.package)
+        {
+            *flag = true;
+        }
+    }
+    for (pkg, fp) in fingerprints.into_iter().enumerate() {
+        if let Some(fp) = fp
+            && !cached_clean[pkg]
+            && !pkg_had_diagnostics[pkg]
+        {
+            cache.record_verified_library(fp, crate::cache::VerifiedLibrary { clean: true });
         }
     }
 }

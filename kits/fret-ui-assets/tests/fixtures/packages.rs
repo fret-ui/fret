@@ -90,6 +90,13 @@ pub fn load(uri: &str) -> UiBlueprint {
     blueprint(&project(uri, |_| None))
 }
 
+#[track_caller]
+pub fn compile_entry(uri: &str, tags: &[CustomTagSpec]) -> Arc<CompiledModule> {
+    let provider = BuiltinAssetProvider::new();
+    let uri = provider.package_roots().resolve(uri).unwrap();
+    package_fixture::compile_entry(packages(), &uri, tags).unwrap()
+}
+
 pub fn blueprint(project: &ProjectCompilation) -> UiBlueprint {
     project
         .blueprint()

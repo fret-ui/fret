@@ -59,10 +59,13 @@ keyframes unused_frames { to { opacity: 0.5 } }
             &fs,
             &program,
             program.emission_modules().to_vec(),
-            PackageRole::App,
-            &options.mount_profile,
-            &catalogs,
-            true,
+            crate::typecheck::CheckConfig {
+                role: PackageRole::App,
+                profile: &options.mount_profile,
+                catalogs: &catalogs,
+                collect_contracts: true,
+                cache: crate::CompiledPackageCache::shared_default(),
+            },
         );
         assert!(
             checked

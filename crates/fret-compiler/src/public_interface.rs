@@ -364,6 +364,7 @@ impl crate::MemoryPackageFs {
             &catalogs,
             &mut diagnostics,
             false,
+            crate::CompiledPackageCache::shared_default(),
         );
         let mut model = PublicInterfaceModel::for_program(&program);
         model.record_forwarding(&program, &structure);
