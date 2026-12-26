@@ -245,6 +245,10 @@ pub struct MinimapMetrics {
     pub total_height: f64,
     /// Visible code viewport height in pixels.
     pub viewport_height: f64,
+    /// Vertical pixel pitch between consecutive sampled code density rows.
+    pub slot_pitch: f32,
+    /// Vertical top Y offset where the first sampled code density row is painted.
+    pub code_top_y: f32,
 }
 
 impl MinimapMetrics {
@@ -325,7 +329,25 @@ impl MinimapMetrics {
             total_visible_rows,
             total_height: safe_total_h,
             viewport_height: safe_view_h,
+            slot_pitch: pitch,
+            code_top_y: code_rect.y + 2.0,
         }
+    }
+
+    /// Maps a vertical Y position inside [`Self::code_rect`] directly to the clicked sampled
+    /// visible row (`first_sampled_row..end_sampled_row`) using the exact painted row pitch.
+    #[inline]
+    #[must_use]
+    pub fn visible_row_at_code_y(&self, y: f32) -> usize {
+        if self.total_visible_rows == 0 {
+            return 0;
+        }
+        let pitch = self.slot_pitch.max(1.0);
+        let rel = ((y - self.code_top_y).max(0.0) / pitch).floor() as usize;
+        self.first_sampled_row
+            .saturating_add(rel)
+            .min(self.end_sampled_row.saturating_sub(1))
+            .min(self.total_visible_rows - 1)
     }
 
     /// Maps a document line fraction to a vertical Y coordinate in `bounds`.
@@ -388,12 +410,15 @@ impl MinimapInteraction {
         self.hovered
     }
 
-    /// Handles pointer press at `pos`. Returns `Some(new_scroll_y)` when the press hit the minimap.
-    pub fn pointer_down(
+    /// Handles pointer press at `pos`, resolving clicks on the code-density column via exact
+    /// sampled visible-row height lookup `row_to_scroll_y`, while keeping thumb grabs and overview
+    /// ruler clicks proportional.
+    pub fn pointer_down_with_row_mapper(
         &mut self,
         pos: [f32; 2],
         metrics: MinimapMetrics,
         current_scroll_y: f64,
+        row_to_scroll_y: impl FnOnce(usize) -> f64,
     ) -> Option<f64> {
         if !rect_contains(metrics.bounds, pos) {
             return None;
@@ -403,11 +428,30 @@ impl MinimapInteraction {
         if rect_contains(metrics.thumb_rect, pos) {
             self.drag_grab_offset_y = pos[1] - metrics.thumb_rect.y;
             Some(current_scroll_y)
+        } else if rect_contains(metrics.code_rect, pos) && metrics.total_visible_rows > 0 {
+            self.drag_grab_offset_y = metrics.thumb_rect.height * 0.5;
+            let row = metrics.visible_row_at_code_y(pos[1]);
+            let max_scroll = (metrics.total_height - metrics.viewport_height).max(0.0);
+            Some(row_to_scroll_y(row).clamp(0.0, max_scroll))
         } else {
             self.drag_grab_offset_y = metrics.thumb_rect.height * 0.5;
             let target_top = pos[1] - self.drag_grab_offset_y;
             Some(metrics.scroll_y_for_thumb_top(target_top))
         }
+    }
+
+    /// Handles pointer press at `pos`. Returns `Some(new_scroll_y)` when the press hit the minimap.
+    pub fn pointer_down(
+        &mut self,
+        pos: [f32; 2],
+        metrics: MinimapMetrics,
+        current_scroll_y: f64,
+    ) -> Option<f64> {
+        self.pointer_down_with_row_mapper(pos, metrics, current_scroll_y, |row| {
+            let denom = metrics.total_visible_rows.max(1) as f64;
+            let row_center_y = ((row as f64) + 0.5) / denom * metrics.total_height;
+            (row_center_y - metrics.viewport_height * 0.5).max(0.0)
+        })
     }
 
     /// Handles pointer move at `pos`. Updates hover state and returns `Some(new_scroll_y)` while

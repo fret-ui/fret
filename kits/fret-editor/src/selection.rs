@@ -479,6 +479,104 @@ impl SelectionSet {
         }
     }
 
+    /// Normalizes `tagged` in place and replaces `self`'s contents without allocating when `self`
+    /// already holds a `Heap(Vec)` with sufficient capacity (`0 B` steady-state for 5+ cursors!).
+    /// Returns `true` when the selection changed.
+    pub(crate) fn replace_from_tagged_in_place(
+        &mut self,
+        tagged: &mut Vec<(SelectionRange, bool)>,
+        rope: &Rope,
+    ) -> bool {
+        if tagged.is_empty() {
+            let changed = self.len() != 1 || self.primary() != SelectionRange::caret(0);
+            *self = Self::caret(0);
+            return changed;
+        }
+        let mut has_primary = false;
+        for (r, is_primary) in tagged.iter_mut() {
+            *r = r.snapped(rope);
+            has_primary |= *is_primary;
+        }
+        if !has_primary && let Some(last) = tagged.last_mut() {
+            last.1 = true;
+        }
+        // In-place insertion sort (`0 B` even for large cursor counts, already near-sorted on moves).
+        for i in 1..tagged.len() {
+            let mut j = i;
+            while j > 0 {
+                let left = (tagged[j - 1].0.from(), tagged[j - 1].0.to());
+                let right = (tagged[j].0.from(), tagged[j].0.to());
+                if left > right {
+                    tagged.swap(j - 1, j);
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        // In-place overlap merge.
+        let mut write = 0usize;
+        for read in 0..tagged.len() {
+            let (curr, curr_primary) = tagged[read];
+            if write > 0 {
+                let (prev, prev_primary) = tagged[write - 1];
+                if ranges_should_merge(prev, curr) {
+                    let union_from = prev.from().min(curr.from());
+                    let union_to = prev.to().max(curr.to());
+                    let (reversed, goal_x) = if prev_primary {
+                        (prev.is_reversed(), prev.goal_x)
+                    } else if curr_primary {
+                        (curr.is_reversed(), curr.goal_x)
+                    } else {
+                        (prev.is_reversed(), prev.goal_x)
+                    };
+                    tagged[write - 1] = (
+                        SelectionRange::from_ordered(union_from, union_to, reversed, goal_x),
+                        prev_primary || curr_primary,
+                    );
+                    continue;
+                }
+            }
+            tagged[write] = (curr, curr_primary);
+            write += 1;
+        }
+        tagged.truncate(write);
+
+        let new_primary = tagged
+            .iter()
+            .position(|&(_, is_primary)| is_primary)
+            .unwrap_or(0);
+        let unchanged = self.primary_index == new_primary
+            && self.ranges().len() == write
+            && self
+                .ranges()
+                .iter()
+                .zip(tagged.iter())
+                .all(|(a, (b, _))| *a == *b);
+        if unchanged {
+            return false;
+        }
+
+        self.primary_index = new_primary;
+        if write <= INLINE_CURSORS {
+            let mut items = [SelectionRange::default(); INLINE_CURSORS];
+            for (slot, &(r, _)) in items.iter_mut().zip(tagged.iter()) {
+                *slot = r;
+            }
+            self.storage = SelectionStorage::Inline {
+                items,
+                len: write as u8,
+            };
+        } else if let SelectionStorage::Heap(ref mut vec) = self.storage {
+            vec.clear();
+            vec.extend(tagged.iter().map(|&(r, _)| r));
+        } else {
+            let vec: Vec<SelectionRange> = tagged.iter().map(|&(r, _)| r).collect();
+            self.storage = SelectionStorage::Heap(vec);
+        }
+        true
+    }
+
     /// Re-normalizes this selection against `rope` (`0 B` allocation for 1–4 cursors).
     #[must_use]
     pub fn normalize(&self, rope: &Rope) -> Self {
@@ -1283,6 +1381,16 @@ pub(crate) fn snap_grapheme_floor_rope(rope: &Rope, offset: usize) -> usize {
     if offset == 0 || offset == total {
         return offset;
     }
+    if let (Some(prev), Some(curr)) = (rope.byte_at(offset - 1), rope.byte_at(offset))
+        && prev < 0x80
+        && curr < 0x80
+    {
+        return if prev == b'\r' && curr == b'\n' {
+            offset - 1
+        } else {
+            offset
+        };
+    }
     let mut radius = 64usize;
     loop {
         let raw_start = rope.snap_boundary_floor(offset.saturating_sub(radius));
@@ -1333,6 +1441,11 @@ pub(crate) fn prev_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
     {
         return offset - 2;
     }
+    if rope.byte_at(offset - 1).is_some_and(|b| b < 0x80)
+        && (offset == 1 || rope.byte_at(offset - 2).is_some_and(|b| b < 0x80))
+    {
+        return offset - 1;
+    }
     let mut radius = 64usize;
     loop {
         let raw_start = rope.snap_boundary_floor(offset.saturating_sub(radius));
@@ -1366,6 +1479,11 @@ pub(crate) fn next_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {
         && rope.byte_at(offset + 1) == Some(b'\n')
     {
         return offset + 2;
+    }
+    if rope.byte_at(offset).is_some_and(|b| b < 0x80)
+        && (offset + 1 == total || rope.byte_at(offset + 1).is_some_and(|b| b < 0x80))
+    {
+        return offset + 1;
     }
     let mut radius = 64usize;
     loop {

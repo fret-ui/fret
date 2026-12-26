@@ -30,7 +30,7 @@ pub struct WindowedProjectionConfig {
     pub max_window_bytes: usize,
     /// Padding in bytes reserved around the active selection when centering the window.
     pub selection_padding_bytes: usize,
-    /// Upper bound on emitted [`WindowedTextRun`] descriptors.
+    /// Upper bound on emitted [`WindowedTextRun`] descriptors (`0` emits zero runs).
     pub max_runs: usize,
 }
 
@@ -52,9 +52,10 @@ impl WindowedProjectionConfig {
         self
     }
 
+    /// Strictly honors the caller's configured byte budget without silent inflation.
     #[inline]
     pub(crate) fn effective_max_bytes(self) -> usize {
-        self.max_window_bytes.max(16)
+        self.max_window_bytes
     }
 }
 
@@ -86,23 +87,6 @@ impl ActivePreedit {
             cursor_utf8: start..end,
         }
     }
-}
-
-/// Bounded windowed IME snapshot exposing bidirectional `window <-> rope` byte and UTF-16
-/// coordinate mapping, surrounding-text slicing, and composition anchor geometry.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WindowedImeSnapshot {
-    window_text: String,
-    window_rope_bytes: Range<usize>,
-    preedit_window_bytes: Option<Range<usize>>,
-    preedit_anchor_rope_byte: Option<usize>,
-    selection_rope_bytes: Range<usize>,
-    selection_window_bytes: Range<usize>,
-    selection_window_utf16: Utf16Range,
-    caret_rect: Rect,
-    composition_rect: Option<Rect>,
-    marked_range_utf16: Option<Utf16Range>,
-    doc_revision: u64,
 }
 
 /// Input parameters for constructing a bounded [`WindowedImeSnapshot`].
@@ -168,9 +152,30 @@ impl<'a> WindowedImeRequest<'a> {
     }
 }
 
+/// Bounded windowed IME snapshot exposing bidirectional `window <-> rope` byte and UTF-16
+/// coordinate mapping, surrounding-text slicing, and composition anchor geometry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowedImeSnapshot {
+    window_text: String,
+    window_rope_bytes: Range<usize>,
+    preedit_window_bytes: Option<Range<usize>>,
+    preedit_anchor_rope_byte: Option<usize>,
+    preedit_clipped: bool,
+    selection_rope_bytes: Range<usize>,
+    selection_window_bytes: Range<usize>,
+    selection_anchor_window_byte: Option<usize>,
+    selection_focus_window_byte: Option<usize>,
+    selection_window_utf16: Utf16Range,
+    caret_rect: Rect,
+    composition_rect: Option<Rect>,
+    marked_range_utf16: Option<Utf16Range>,
+    doc_revision: u64,
+}
+
 impl WindowedImeSnapshot {
     /// Builds a bounded IME snapshot covering `visible_bytes` and `primary_selection` from `rope`
-    /// without ever reading more than `config.max_window_bytes` bytes.
+    /// without ever exceeding `config.max_window_bytes`, validating and snapping all boundaries
+    /// cleanly to non-CRLF-splitting extended grapheme boundaries.
     #[must_use]
     pub fn project(request: WindowedImeRequest<'_>) -> Self {
         let WindowedImeRequest {
@@ -183,16 +188,56 @@ impl WindowedImeSnapshot {
             composition_rect,
             config,
         } = request;
+
+        let doc_len = rope.len_bytes();
         let budget = config.effective_max_bytes();
-        let preedit_len = preedit.map_or(0, |p| p.text.len()).min(budget);
+
+        // Sanitize all caller-supplied byte coordinates up front (P1-06).
+        let safe_anchor = snap_grapheme_floor_rope(rope, primary_selection.anchor.min(doc_len));
+        let safe_head = snap_grapheme_floor_rope(rope, primary_selection.head.min(doc_len));
+        let safe_selection = SelectionRange::new(safe_anchor, safe_head);
+
+        let vis_start = snap_grapheme_floor_rope(rope, visible_bytes.start.min(doc_len));
+        let vis_end = snap_grapheme_floor_rope(rope, visible_bytes.end.min(doc_len)).max(vis_start);
+        let safe_visible = vis_start..vis_end;
+
+        // Sanitize and clip preedit on extended grapheme boundaries when exceeding `budget` (P2-14).
+        let (safe_preedit_anchor, clipped_preedit_slice, clipped_cursor, preedit_clipped) =
+            if let Some(comp) = preedit
+                && !comp.text.is_empty()
+                && budget > 0
+            {
+                let anchor = snap_grapheme_floor_rope(rope, comp.anchor_byte.min(doc_len));
+                let cur_s = fret_core::text::grapheme_floor(
+                    &comp.text,
+                    comp.cursor_utf8.start.min(comp.text.len()),
+                );
+                let cur_e = fret_core::text::grapheme_ceil(
+                    &comp.text,
+                    comp.cursor_utf8.end.min(comp.text.len()),
+                )
+                .max(cur_s);
+                if comp.text.len() <= budget {
+                    (Some(anchor), comp.text.as_str(), cur_s..cur_e, false)
+                } else {
+                    let (clip_range, rel_cur) =
+                        clip_str_around_cursor(&comp.text, cur_s..cur_e, budget);
+                    (Some(anchor), &comp.text[clip_range], rel_cur, true)
+                }
+            } else {
+                let was_clipped = preedit.is_some_and(|p| !p.text.is_empty()) && budget == 0;
+                (None, "", 0..0, was_clipped)
+            };
+
+        let preedit_len = clipped_preedit_slice.len();
         let rope_budget = budget.saturating_sub(preedit_len);
-        let window_rope_bytes = compute_bounded_window_bytes(
-            rope,
-            visible_bytes,
-            primary_selection,
-            rope_budget,
-            config,
-        );
+        let anchor_selection = if let Some(anchor) = safe_preedit_anchor {
+            SelectionRange::caret(anchor)
+        } else {
+            safe_selection
+        };
+        let window_rope_bytes =
+            compute_bounded_window_bytes(rope, safe_visible, anchor_selection, rope_budget, config);
 
         let mut window_text = String::with_capacity(
             (window_rope_bytes.end - window_rope_bytes.start).saturating_add(preedit_len),
@@ -202,70 +247,81 @@ impl WindowedImeSnapshot {
         let mut preedit_anchor_rope_byte = None;
         let mut marked_range_utf16 = None;
 
-        if let Some(comp) = preedit
-            && !comp.text.is_empty()
-            && comp.anchor_byte >= window_rope_bytes.start
-            && comp.anchor_byte <= window_rope_bytes.end
-            && preedit_len == comp.text.len()
+        if let Some(anchor) = safe_preedit_anchor
+            && !clipped_preedit_slice.is_empty()
+            && anchor >= window_rope_bytes.start
+            && anchor <= window_rope_bytes.end
         {
-            if let Ok(before) = rope.slice(window_rope_bytes.start..comp.anchor_byte) {
-                before.append_to(&mut window_text);
-            }
+            append_rope_slice_safe(rope, window_rope_bytes.start..anchor, &mut window_text);
             let p_start = window_text.len();
             let u16_start = window_text.encode_utf16().count();
-            window_text.push_str(&comp.text);
+            window_text.push_str(clipped_preedit_slice);
             let p_end = window_text.len();
-            let u16_end = u16_start + comp.text.encode_utf16().count();
-            if let Ok(after) = rope.slice(comp.anchor_byte..window_rope_bytes.end) {
-                after.append_to(&mut window_text);
-            }
+            let u16_end = u16_start + clipped_preedit_slice.encode_utf16().count();
+            append_rope_slice_safe(rope, anchor..window_rope_bytes.end, &mut window_text);
             preedit_window_bytes = Some(p_start..p_end);
-            preedit_anchor_rope_byte = Some(comp.anchor_byte);
+            preedit_anchor_rope_byte = Some(anchor);
             marked_range_utf16 = Some(Utf16Range::new(u16_start, u16_end));
-        } else if let Ok(slice) = rope.slice(window_rope_bytes.clone()) {
-            slice.append_to(&mut window_text);
+        } else {
+            append_rope_slice_safe(rope, window_rope_bytes.clone(), &mut window_text);
         }
 
-        let sel_from = primary_selection.from().min(rope.len_bytes());
-        let sel_to = primary_selection.to().min(rope.len_bytes());
-        let selection_rope_bytes = sel_from..sel_to;
+        debug_assert!(window_text.len() <= budget);
 
-        let win_sel_start = if let Some(ref p_range) = preedit_window_bytes
-            && let Some(comp) = preedit
-        {
-            p_range.start + comp.cursor_utf8.start.min(comp.text.len())
+        let selection_rope_bytes = safe_selection.from()..safe_selection.to();
+
+        // Directed (anchor, focus) offsets in window space (P2-15).
+        let (anchor_win, focus_win) = if let Some(ref p_range) = preedit_window_bytes {
+            let a = p_range.start + clipped_cursor.start.min(p_range.end - p_range.start);
+            let f = p_range.start + clipped_cursor.end.min(p_range.end - p_range.start);
+            (Some(a), Some(f))
         } else {
-            map_rope_to_window_raw(sel_from, &window_rope_bytes, &preedit_window_bytes).unwrap_or(0)
+            (
+                map_rope_to_window_raw(
+                    safe_selection.anchor,
+                    &window_rope_bytes,
+                    &preedit_window_bytes,
+                ),
+                map_rope_to_window_raw(
+                    safe_selection.head,
+                    &window_rope_bytes,
+                    &preedit_window_bytes,
+                ),
+            )
         };
-        let win_sel_end = if let Some(ref p_range) = preedit_window_bytes
-            && let Some(comp) = preedit
-        {
-            p_range.start + comp.cursor_utf8.end.min(comp.text.len())
-        } else {
-            map_rope_to_window_raw(sel_to, &window_rope_bytes, &preedit_window_bytes)
-                .unwrap_or(win_sel_start)
-                .max(win_sel_start)
+
+        let (win_sel_start, win_sel_end) = match (anchor_win, focus_win) {
+            (Some(a), Some(f)) => (a.min(f), a.max(f)),
+            (Some(a), None) => (a, a),
+            (None, Some(f)) => (f, f),
+            (None, None) => (0, 0),
         };
 
         let u16_sel_start = utf8_to_utf16(&window_text, win_sel_start);
         let u16_sel_end = utf8_to_utf16(&window_text, win_sel_end);
+
+        let resolved_composition_rect =
+            composition_rect.or_else(|| preedit_window_bytes.as_ref().map(|_| caret_rect));
 
         Self {
             window_text,
             window_rope_bytes,
             preedit_window_bytes,
             preedit_anchor_rope_byte,
+            preedit_clipped,
             selection_rope_bytes,
             selection_window_bytes: win_sel_start..win_sel_end,
+            selection_anchor_window_byte: anchor_win,
+            selection_focus_window_byte: focus_win,
             selection_window_utf16: Utf16Range::new(u16_sel_start, u16_sel_end),
             caret_rect,
-            composition_rect: composition_rect.or_else(|| preedit.map(|_| caret_rect)),
+            composition_rect: resolved_composition_rect,
             marked_range_utf16,
             doc_revision,
         }
     }
 
-    /// Bounded projected text slice (guaranteed `len() <= max_window_bytes`).
+    /// Bounded projected text slice (strictly guaranteed `len() <= config.max_window_bytes`).
     #[inline]
     #[must_use]
     pub fn window_text(&self) -> &str {
@@ -279,6 +335,20 @@ impl WindowedImeSnapshot {
         self.window_rope_bytes.clone()
     }
 
+    /// Window-relative UTF-8 byte range occupied by the spliced active preedit, if any.
+    #[inline]
+    #[must_use]
+    pub fn preedit_window_bytes(&self) -> Option<Range<usize>> {
+        self.preedit_window_bytes.clone()
+    }
+
+    /// Whether the active preedit text had to be clipped to fit within `max_window_bytes`.
+    #[inline]
+    #[must_use]
+    pub const fn is_preedit_clipped(&self) -> bool {
+        self.preedit_clipped
+    }
+
     /// Primary selection range in full backing [`Rope`] byte coordinates.
     #[inline]
     #[must_use]
@@ -286,11 +356,26 @@ impl WindowedImeSnapshot {
         self.selection_rope_bytes.clone()
     }
 
-    /// Primary selection range in window-relative UTF-8 byte coordinates.
+    /// Ordered primary selection range in window-relative UTF-8 byte coordinates.
     #[inline]
     #[must_use]
     pub fn selection_window_bytes(&self) -> Range<usize> {
         self.selection_window_bytes.clone()
+    }
+
+    /// Directed selection anchor offset in window-relative UTF-8 bytes, if inside the window.
+    #[inline]
+    #[must_use]
+    pub const fn selection_anchor_window_byte(&self) -> Option<usize> {
+        self.selection_anchor_window_byte
+    }
+
+    /// Directed selection focus (active caret) offset in window-relative UTF-8 bytes, if inside
+    /// the window.
+    #[inline]
+    #[must_use]
+    pub const fn selection_focus_window_byte(&self) -> Option<usize> {
+        self.selection_focus_window_byte
     }
 
     /// Primary selection range in window-relative UTF-16 code units.
@@ -336,13 +421,19 @@ impl WindowedImeSnapshot {
             &self.window_rope_bytes,
             &self.preedit_window_bytes,
         )?;
-        self.window_text.is_char_boundary(win).then_some(win)
+        (self.window_text.is_char_boundary(win) && !is_crlf_interior(&self.window_text, win))
+            .then_some(win)
     }
 
     /// Maps a window-relative UTF-8 byte offset back to its global `Rope` byte offset.
+    ///
+    /// Rejects out-of-bounds, mid-UTF-8, and CRLF-interior (`\r|\n`) offsets cleanly.
     #[must_use]
     pub fn window_byte_to_rope_byte(&self, window_byte: usize) -> Option<usize> {
-        if window_byte > self.window_text.len() || !self.window_text.is_char_boundary(window_byte) {
+        if window_byte > self.window_text.len()
+            || !self.window_text.is_char_boundary(window_byte)
+            || is_crlf_interior(&self.window_text, window_byte)
+        {
             return None;
         }
         if let Some(ref preedit) = self.preedit_window_bytes {
@@ -368,7 +459,7 @@ impl WindowedImeSnapshot {
 
     /// Maps a window-relative UTF-16 code-unit offset back to its global `Rope` byte offset.
     ///
-    /// Rejects offsets that exceed the window or split a UTF-16 surrogate pair.
+    /// Rejects offsets that exceed the window, split a UTF-16 surrogate pair, or split `\r\n`.
     #[must_use]
     pub fn window_utf16_to_rope_byte(&self, window_utf16: usize) -> Option<usize> {
         let win_byte = utf16_to_utf8(&self.window_text, window_utf16)?;
@@ -398,7 +489,8 @@ impl WindowedImeSnapshot {
         (start <= end).then_some(start..end)
     }
 
-    /// Translates a window-relative UTF-8 edit range into a global `Rope` byte range.
+    /// Translates a window-relative UTF-8 edit range into a global `Rope` byte range, rejecting
+    /// invalid UTF-8 or CRLF-interior boundaries.
     #[must_use]
     pub fn translate_window_edit(&self, window_range: Range<usize>) -> Option<Range<usize>> {
         if window_range.start > window_range.end {
@@ -410,27 +502,30 @@ impl WindowedImeSnapshot {
     }
 
     /// Returns a bounded IME surrounding-text slice `(slice, selection_start, selection_end)`
-    /// centered around the current window selection on valid UTF-8 boundaries.
+    /// centered around the current window selection on valid non-CRLF-splitting UTF-8 boundaries.
     #[must_use]
     pub fn surrounding_text(
         &self,
         before_bytes: usize,
         after_bytes: usize,
     ) -> (&str, usize, usize) {
-        let sel_start = self
-            .selection_window_bytes
-            .start
-            .min(self.window_text.len());
+        let sel_start = self.window_text.floor_char_boundary(
+            self.selection_window_bytes
+                .start
+                .min(self.window_text.len()),
+        );
         let sel_end = self
-            .selection_window_bytes
-            .end
-            .min(self.window_text.len())
+            .window_text
+            .ceil_char_boundary(self.selection_window_bytes.end.min(self.window_text.len()))
             .max(sel_start);
-        let slice_start = self
+        let mut slice_start = self
             .window_text
             .ceil_char_boundary(sel_start.saturating_sub(before_bytes))
             .min(sel_start);
-        let slice_end = self
+        if is_crlf_interior(&self.window_text, slice_start) {
+            slice_start = (slice_start + 1).min(sel_start);
+        }
+        let mut slice_end = self
             .window_text
             .floor_char_boundary(
                 sel_end
@@ -438,6 +533,9 @@ impl WindowedImeSnapshot {
                     .min(self.window_text.len()),
             )
             .max(sel_end);
+        if is_crlf_interior(&self.window_text, slice_end) {
+            slice_end = slice_end.saturating_sub(1).max(sel_end);
+        }
         (
             &self.window_text[slice_start..slice_end],
             sel_start - slice_start,
@@ -485,12 +583,17 @@ pub struct WindowedA11yProjection {
 }
 
 impl WindowedA11yProjection {
-    /// Constructs a windowed accessibility projection from an IME snapshot and shaped runs.
+    /// Constructs a windowed accessibility projection from an IME snapshot and shaped runs,
+    /// preserving directed `(anchor, focus)` run indices and returning `None` for any unprojected
+    /// endpoint.
     #[must_use]
     pub fn new(ime: WindowedImeSnapshot, runs: Vec<WindowedTextRun>) -> Self {
-        let sel = ime.selection_window_bytes();
-        let anchor_run_index = find_run_containing(&runs, sel.start);
-        let focus_run_index = find_run_containing(&runs, sel.end);
+        let anchor_run_index = ime
+            .selection_anchor_window_byte()
+            .and_then(|b| find_run_containing(&runs, b));
+        let focus_run_index = ime
+            .selection_focus_window_byte()
+            .and_then(|b| find_run_containing(&runs, b));
         Self {
             ime,
             runs,
@@ -513,14 +616,14 @@ impl WindowedA11yProjection {
         &self.runs
     }
 
-    /// Index into [`Self::runs`] containing the selection anchor, if visible in the window.
+    /// Index into [`Self::runs`] containing the directed selection anchor, or `None` if unprojected.
     #[inline]
     #[must_use]
     pub const fn anchor_run_index(&self) -> Option<usize> {
         self.anchor_run_index
     }
 
-    /// Index into [`Self::runs`] containing the selection focus, if visible in the window.
+    /// Index into [`Self::runs`] containing the directed selection focus, or `None` if unprojected.
     #[inline]
     #[must_use]
     pub const fn focus_run_index(&self) -> Option<usize> {
@@ -532,14 +635,60 @@ fn find_run_containing(runs: &[WindowedTextRun], window_byte: usize) -> Option<u
     if runs.is_empty() {
         return None;
     }
-    runs.iter()
-        .position(|run| {
-            window_byte >= run.window_bytes.start && window_byte <= run.window_bytes.end
-        })
-        .or_else(|| {
-            let idx = runs.partition_point(|run| run.window_bytes.end < window_byte);
-            Some(idx.min(runs.len() - 1))
-        })
+    // Prefer a run where `window_byte` lies strictly inside `[start, end)` or matches an exact
+    // empty-line run `start == end == window_byte`, then fall back to an exact trailing boundary.
+    if let Some(idx) = runs.iter().position(|run| {
+        (run.window_bytes.is_empty() && run.window_bytes.start == window_byte)
+            || (window_byte >= run.window_bytes.start && window_byte < run.window_bytes.end)
+    }) {
+        return Some(idx);
+    }
+    runs.iter().position(|run| {
+        window_byte >= run.window_bytes.start && window_byte <= run.window_bytes.end
+    })
+}
+
+fn append_rope_slice_safe(rope: &Rope, range: Range<usize>, out: &mut String) {
+    if range.start >= range.end {
+        return;
+    }
+    let s = rope.snap_boundary_ceil(range.start.min(rope.len_bytes()));
+    let e = rope.snap_boundary_floor(range.end.min(rope.len_bytes()));
+    if s < e
+        && let Ok(slice) = rope.slice(s..e)
+    {
+        slice.append_to(out);
+    }
+}
+
+fn clip_str_around_cursor(
+    text: &str,
+    cursor: Range<usize>,
+    budget: usize,
+) -> (Range<usize>, Range<usize>) {
+    if budget == 0 || text.is_empty() {
+        return (0..0, 0..0);
+    }
+    let focus = cursor.end.min(text.len());
+    let half = budget / 2;
+    let raw_start = focus.saturating_sub(half);
+    let raw_end = raw_start.saturating_add(budget).min(text.len());
+    let raw_start = raw_end.saturating_sub(budget);
+    let mut start = fret_core::text::grapheme_ceil(text, raw_start);
+    let mut end = fret_core::text::grapheme_floor(text, raw_end);
+    if start > end {
+        let g_start = fret_core::text::grapheme_floor(text, focus);
+        let g_end = fret_core::text::next_grapheme_boundary(text, g_start);
+        if g_end.saturating_sub(g_start) <= budget {
+            start = g_start;
+            end = g_end;
+        } else {
+            return (0..0, 0..0);
+        }
+    }
+    let rel_s = cursor.start.clamp(start, end) - start;
+    let rel_e = cursor.end.clamp(start, end) - start;
+    (start..end, rel_s..rel_e.max(rel_s))
 }
 
 /// Computes a bounded `Rope` byte range `<= budget` that prioritizes covering `primary_selection`
@@ -568,7 +717,6 @@ pub(crate) fn compute_bounded_window_bytes(
     let vis_start = visible_bytes.start.min(doc_len);
     let vis_end = visible_bytes.end.min(doc_len).max(vis_start);
 
-    // Preferred union of visible viewport + padded selection neighborhood.
     let sel_lo = sel_from.saturating_sub(pad);
     let sel_hi = sel_to.saturating_add(pad).min(doc_len);
     let union_start = if vis_start < vis_end {
@@ -583,7 +731,6 @@ pub(crate) fn compute_bounded_window_bytes(
     };
 
     let (raw_start, raw_end) = if union_end.saturating_sub(union_start) <= budget {
-        // Expand symmetrically within budget while remaining anchored to union.
         let extra = budget - (union_end - union_start);
         let half = extra / 2;
         let s = union_start.saturating_sub(half);
@@ -591,8 +738,6 @@ pub(crate) fn compute_bounded_window_bytes(
         let s = e.saturating_sub(budget);
         (s, e)
     } else {
-        // Union exceeds budget (e.g. caret scrolled far away from viewport or ultra-long lines).
-        // Anchor firmly around primary caret / selection so IME always covers the active caret.
         let half = budget / 2;
         let s = head.saturating_sub(half);
         let e = s.saturating_add(budget).min(doc_len);
@@ -600,7 +745,6 @@ pub(crate) fn compute_bounded_window_bytes(
         (s, e)
     };
 
-    // Snap inward so `end - start <= budget` ALWAYS holds even with multi-byte graphemes or CRLF!
     let mut start = snap_grapheme_ceil_rope(rope, raw_start);
     let mut end = snap_grapheme_floor_rope(rope, raw_end);
     if start > end {
@@ -630,6 +774,12 @@ fn map_rope_to_window_raw(
 }
 
 #[inline]
+pub(crate) fn is_crlf_interior(text: &str, byte: usize) -> bool {
+    let b = text.as_bytes();
+    byte > 0 && byte < b.len() && b[byte - 1] == b'\r' && b[byte] == b'\n'
+}
+
+#[inline]
 fn utf8_to_utf16(text: &str, byte_offset: usize) -> usize {
     let clamped = text.floor_char_boundary(byte_offset.min(text.len()));
     text[..clamped].encode_utf16().count()
@@ -643,12 +793,54 @@ fn utf16_to_utf8(text: &str, target_u16: usize) -> Option<usize> {
         }
         let w = ch.len_utf16();
         if u16_acc + w > target_u16 {
-            // Landed inside a surrogate pair.
             return None;
         }
         u16_acc += w;
     }
     (u16_acc == target_u16).then_some(text.len())
+}
+
+/// Detects the primary BiDi direction for a projected run from its first strong directional scalar.
+#[must_use]
+pub(crate) fn detect_run_direction(run_text: &str) -> TextDirection {
+    for ch in run_text.chars() {
+        if is_strong_rtl(ch) {
+            return TextDirection::Rtl;
+        }
+        if is_strong_ltr(ch) {
+            return TextDirection::Ltr;
+        }
+    }
+    TextDirection::Ltr
+}
+
+#[inline]
+fn is_strong_rtl(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x0590..=0x05FF // Hebrew
+            | 0x0600..=0x06FF // Arabic
+            | 0x0700..=0x074F // Syriac
+            | 0x0750..=0x077F // Arabic Supplement
+            | 0x0780..=0x07BF // Thaana
+            | 0x08A0..=0x08FF // Arabic Extended-A
+            | 0xFB1D..=0xFDFF // Hebrew/Arabic Presentation Forms-A
+            | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+    )
+}
+
+#[inline]
+fn is_strong_ltr(ch: char) -> bool {
+    ch.is_ascii_alphabetic()
+        || matches!(
+            ch as u32,
+            0x00C0..=0x02AF
+                | 0x0370..=0x052F
+                | 0x3040..=0x30FF
+                | 0x4E00..=0x9FFF
+                | 0xAC00..=0xD7AF
+        )
 }
 
 /// Computes `word_starts` cluster indices for a run string matching AccessKit word boundaries.

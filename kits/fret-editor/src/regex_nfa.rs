@@ -1,29 +1,48 @@
 //! ReDoS-proof linear-time Thompson NFA / Pike VM regular expression engine.
 //!
 //! Pure Rust, `#![forbid(unsafe_code)]`, zero external dependencies, and guaranteed
-//! `O(N * M)` worst-case time complexity (zero catastrophic backtracking).
+//! `O(N * M)` worst-case time complexity (zero catastrophic backtracking), with dead-state
+//! memoization so full-document `find_all` enumeration also remains linear even on ambiguous
+//! alternations such as `a.*b|a`.
 //!
 //! Supported syntax:
 //! - Literals and escapes: `\d`, `\D`, `\w`, `\W`, `\s`, `\S`, `\n`, `\r`, `\t`, `\\`, and
 //!   escaped meta-characters (`\.`, `\*`, `\+`, `\?`, `\(`, `\)`, `\[`, `\]`, `\{`, `\}`, `\|`, `\^`, `\$`).
+//! - Note: `\w` / `\b` follow standard ASCII regex word semantics (`[A-Za-z0-9_]`), whereas
+//!   [`RegexOptions::whole_word`] uses the editor's Unicode word boundary predicate matching
+//!   literal [`crate::SearchOptions::whole_word`].
 //! - Wildcard `.` (matches any scalar except `\n` and `\r`).
 //! - Character classes `[a-z0-9_]` and negated `[^...]` with escapes and ranges.
 //! - Greedy & lazy quantifiers: `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}`, `*?`, `+?`, `??`, `{m,n}?`.
 //! - Capturing groups `(...)` (up to 15 numbered groups + full match `$0`), non-capturing `(?:...)`,
 //!   and alternation `|`.
-//! - Anchors: `^`, `$`, `\b`, `\B`.
+//! - Anchors: `^`, `$`, `\b`, `\B` (excluding CRLF interiors `\r|\n` from `^`/`$`).
 //! - Case-insensitive and whole-word options, plus capture replacement templates (`$0`, `$1`..`$9`,
 //!   `${10}`, `$&`, `$$`).
 
 use std::{fmt, ops::Range};
 
+use crate::selection::is_word_char as is_unicode_word_char;
+
+/// Maximum raw pattern length in UTF-8 bytes accepted by [`LinearRegex::compile`].
+pub const MAX_PATTERN_BYTES: usize = 16 * 1024;
 /// Maximum number of compiled NFA bytecode instructions (bounds compile memory and `M`).
 pub const MAX_COMPILED_STATES: usize = 8_192;
+/// Maximum number of AST nodes allowed during parsing.
+pub const MAX_AST_NODES: usize = 4_096;
+/// Maximum total normalized range/shorthand entries across all character classes in one regex.
+pub const MAX_TOTAL_CLASS_ENTRIES: usize = 8_192;
+/// Maximum compiler AST visit operations (guards nested zero-width/empty repeat blowup).
+pub const MAX_COMPILE_VISITS: usize = 32_768;
 /// Maximum number of capturing groups supported (including group 0 for the full match).
 pub const MAX_CAPTURE_GROUPS: usize = 16;
 const MAX_CAPTURE_SLOTS: usize = MAX_CAPTURE_GROUPS * 2;
 const MAX_PARSE_DEPTH: usize = 64;
 const UNSET_SLOT: usize = usize::MAX;
+/// Upper bound on dead-state memoization bitset (~1 MiB) before falling back to step budgeting.
+const MAX_DEAD_BITS: usize = 8_000_000;
+/// Default safety step ceiling for unmemoized huge-haystack regex scans.
+const DEFAULT_MAX_STEPS: usize = 16_000_000;
 
 /// Compilation options for [`LinearRegex`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,7 +50,8 @@ const UNSET_SLOT: usize = usize::MAX;
 pub struct RegexOptions {
     /// When `false`, ASCII and Unicode lowercase folding is applied.
     pub case_sensitive: bool,
-    /// When `true`, matches must start and end away from adjacent word characters.
+    /// When `true`, matches must start and end away from adjacent Unicode word characters
+    /// (unified with literal [`crate::SearchOptions::whole_word`]).
     pub whole_word: bool,
 }
 
@@ -82,9 +102,9 @@ pub enum RegexError {
         /// Byte offset of the quantifier.
         offset: usize,
     },
-    /// Invalid `{m,n}` quantifier bounds or syntax.
+    /// Invalid `{m,n}` quantifier bounds, syntax, or chained repeat quantifiers.
     InvalidQuantifier {
-        /// Byte offset of the `{`.
+        /// Byte offset of the offending quantifier.
         offset: usize,
     },
     /// Unsupported `(?...)` group prefix.
@@ -96,7 +116,7 @@ pub enum RegexError {
     NestingTooDeep,
     /// Pattern exceeded [`MAX_CAPTURE_GROUPS`].
     TooManyCaptures,
-    /// Compiled NFA exceeded [`MAX_COMPILED_STATES`] (e.g. huge `{m,n}` repetition).
+    /// Pattern exceeded compile byte, AST node, class entry, visit, or NFA state limits.
     PatternTooLarge,
 }
 
@@ -133,7 +153,7 @@ impl fmt::Display for RegexError {
             Self::PatternTooLarge => {
                 write!(
                     f,
-                    "compiled NFA exceeds state limit ({MAX_COMPILED_STATES})"
+                    "compiled NFA exceeds safety limits (max {MAX_COMPILED_STATES} states)"
                 )
             }
         }
@@ -246,7 +266,7 @@ impl RegexCaptures {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ShorthandClass {
     Digit,
     NotDigit,
@@ -262,16 +282,21 @@ impl ShorthandClass {
         match self {
             Self::Digit => ch.is_ascii_digit(),
             Self::NotDigit => !ch.is_ascii_digit(),
-            Self::Word => is_regex_word_char(ch),
-            Self::NotWord => !is_regex_word_char(ch),
+            Self::Word => is_regex_ascii_word(ch),
+            Self::NotWord => !is_regex_ascii_word(ch),
             Self::Space => ch.is_whitespace(),
             Self::NotSpace => !ch.is_whitespace(),
         }
     }
+
+    #[inline]
+    fn can_match_newline(self) -> bool {
+        matches!(self, Self::Space | Self::NotDigit | Self::NotWord)
+    }
 }
 
 #[inline]
-fn is_regex_word_char(ch: char) -> bool {
+fn is_regex_ascii_word(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
@@ -283,6 +308,32 @@ struct CharClass {
 }
 
 impl CharClass {
+    fn normalize(&mut self) {
+        self.shorthands.sort_unstable();
+        self.shorthands.dedup();
+        if self.ranges.len() > 1 {
+            self.ranges.sort_unstable();
+            let mut merged: Vec<(char, char)> = Vec::with_capacity(self.ranges.len());
+            for &(lo, hi) in &self.ranges {
+                if let Some(last) = merged.last_mut()
+                    && (lo as u32) <= (last.1 as u32).saturating_add(1)
+                {
+                    if hi > last.1 {
+                        last.1 = hi;
+                    }
+                    continue;
+                }
+                merged.push((lo, hi));
+            }
+            self.ranges = merged;
+        }
+    }
+
+    #[inline]
+    fn entry_count(&self) -> usize {
+        self.ranges.len().saturating_add(self.shorthands.len())
+    }
+
     fn matches(&self, ch: char, case_sensitive: bool) -> bool {
         let mut hit = self.shorthands.iter().any(|s| s.matches(ch));
         if !hit {
@@ -299,6 +350,10 @@ impl CharClass {
             }
         }
         if self.negated { !hit } else { hit }
+    }
+
+    fn can_match_newline(&self) -> bool {
+        self.matches('\n', true) || self.matches('\r', true)
     }
 }
 
@@ -331,7 +386,7 @@ enum Ast {
     Char(char),
     Any,
     Shorthand(ShorthandClass),
-    Class(CharClass),
+    Class(u32),
     Assert(AssertKind),
     Concat(Vec<Ast>),
     Alt(Vec<Ast>),
@@ -356,6 +411,11 @@ pub struct RegexScratch {
     visited: Vec<u32>,
     generation: u32,
     dfs_stack: Vec<(usize, [usize; MAX_CAPTURE_SLOTS])>,
+    dead_bits: Vec<u64>,
+    dead_cols: usize,
+    dead_active: bool,
+    trial_entries: Vec<(usize, usize)>,
+    last_steps: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -370,6 +430,72 @@ impl RegexScratch {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Pre-warms scratch vector capacities for steady-state `0 B` regex searches.
+    pub fn prewarm(&mut self, max_states: usize) {
+        if self.curr.capacity() < max_states {
+            self.curr.reserve(max_states - self.curr.len());
+        }
+        if self.next.capacity() < max_states {
+            self.next.reserve(max_states - self.next.len());
+        }
+        if self.visited.capacity() < max_states {
+            self.visited.reserve(max_states - self.visited.len());
+        }
+        if self.dfs_stack.capacity() < max_states {
+            self.dfs_stack.reserve(max_states - self.dfs_stack.len());
+        }
+    }
+
+    /// Number of Pike VM thread steps executed during the most recent `find_at` or `find_all` call.
+    #[inline]
+    #[must_use]
+    pub const fn last_step_count(&self) -> usize {
+        self.last_steps
+    }
+
+    fn init_dead_table(&mut self, text_len: usize, prog_len: usize) {
+        self.dead_cols = prog_len;
+        let total_bits = text_len.saturating_add(1).saturating_mul(prog_len);
+        if total_bits > 0 && total_bits <= MAX_DEAD_BITS {
+            let words = total_bits.div_ceil(64);
+            if self.dead_bits.len() < words {
+                self.dead_bits.resize(words, 0);
+            }
+            self.dead_bits[..words].fill(0);
+            self.dead_active = true;
+        } else {
+            self.dead_active = false;
+        }
+    }
+
+    #[inline]
+    fn is_dead(&self, pos: usize, pc: usize) -> bool {
+        if !self.dead_active {
+            return false;
+        }
+        let bit = pos.saturating_mul(self.dead_cols).saturating_add(pc);
+        let word = bit >> 6;
+        let mask = 1u64 << (bit & 63);
+        self.dead_bits.get(word).is_some_and(|&w| (w & mask) != 0)
+    }
+
+    #[inline]
+    fn commit_trial_dead(&mut self) {
+        if !self.dead_active {
+            self.trial_entries.clear();
+            return;
+        }
+        let cols = self.dead_cols;
+        for &(pos, pc) in &self.trial_entries {
+            let bit = pos.saturating_mul(cols).saturating_add(pc);
+            let word = bit >> 6;
+            if let Some(slot) = self.dead_bits.get_mut(word) {
+                *slot |= 1u64 << (bit & 63);
+            }
+        }
+        self.trial_entries.clear();
+    }
 }
 
 /// Compiled ReDoS-proof Thompson NFA / Pike VM regular expression.
@@ -379,6 +505,7 @@ pub struct LinearRegex {
     classes: Vec<CharClass>,
     group_count: usize,
     options: RegexOptions,
+    can_match_newline: bool,
 }
 
 impl LinearRegex {
@@ -387,14 +514,19 @@ impl LinearRegex {
         if pattern.is_empty() {
             return Err(RegexError::EmptyPattern);
         }
+        if pattern.len() > MAX_PATTERN_BYTES {
+            return Err(RegexError::PatternTooLarge);
+        }
         let mut parser = Parser::new(pattern);
         let ast = parser.parse()?;
         let group_count = parser.next_capture;
 
         let mut compiler = Compiler {
             program: Vec::new(),
-            classes: Vec::new(),
+            classes: parser.classes,
             case_sensitive: options.case_sensitive,
+            visits: 0,
+            can_match_newline: false,
         };
         if options.whole_word {
             compiler.emit(Inst::Assert(AssertKind::NotWordBefore))?;
@@ -412,6 +544,7 @@ impl LinearRegex {
             classes: compiler.classes,
             group_count,
             options,
+            can_match_newline: compiler.can_match_newline,
         })
     }
 
@@ -420,6 +553,20 @@ impl LinearRegex {
     #[must_use]
     pub fn state_count(&self) -> usize {
         self.program.len()
+    }
+
+    /// Returns the number of normalized unique character classes stored by this regex.
+    #[inline]
+    #[must_use]
+    pub fn char_class_count(&self) -> usize {
+        self.classes.len()
+    }
+
+    /// Returns whether this pattern is capable of matching across `\n` or `\r` line breaks.
+    #[inline]
+    #[must_use]
+    pub const fn can_match_newline(&self) -> bool {
+        self.can_match_newline
     }
 
     /// Returns the number of capture groups including group `0`.
@@ -451,6 +598,19 @@ impl LinearRegex {
         start_byte: usize,
         scratch: &mut RegexScratch,
     ) -> Option<RegexCaptures> {
+        scratch.dead_active = false;
+        scratch.last_steps = 0;
+        let mut budget = DEFAULT_MAX_STEPS;
+        self.find_at_internal(text, start_byte, scratch, &mut budget)
+    }
+
+    fn find_at_internal(
+        &self,
+        text: &str,
+        start_byte: usize,
+        scratch: &mut RegexScratch,
+        step_budget: &mut usize,
+    ) -> Option<RegexCaptures> {
         if start_byte > text.len() || !text.is_char_boundary(start_byte) {
             return None;
         }
@@ -460,10 +620,12 @@ impl LinearRegex {
         }
         scratch.curr.clear();
         scratch.next.clear();
+        scratch.trial_entries.clear();
 
         let mut best: Option<[usize; MAX_CAPTURE_SLOTS]> = None;
         let mut prev_char = text[..start_byte].chars().next_back();
         let mut char_iter = text[start_byte..].char_indices();
+        let mut exhausted_budget = false;
 
         loop {
             let next_item = char_iter.next();
@@ -472,10 +634,8 @@ impl LinearRegex {
                 None => (text.len(), None),
             };
 
-            // Add a new start thread ONLY while no higher-priority earlier match has been found.
             if best.is_none() {
                 let stamp = bump_gen(&mut scratch.generation, &mut scratch.visited);
-                // Re-stamp already active curr PCs so the new start thread doesn't duplicate them.
                 for t in &scratch.curr {
                     scratch.visited[t.pc] = stamp;
                 }
@@ -487,6 +647,7 @@ impl LinearRegex {
                         prev_char,
                         next_char,
                         stamp,
+                        record_trial: scratch.dead_active,
                     },
                     true,
                     scratch,
@@ -505,13 +666,23 @@ impl LinearRegex {
             scratch.next.clear();
 
             for i in 0..scratch.curr.len() {
+                if *step_budget == 0 {
+                    exhausted_budget = true;
+                    break;
+                }
+                *step_budget -= 1;
+                scratch.last_steps = scratch.last_steps.saturating_add(1);
+
                 let thread = scratch.curr[i];
+                if scratch.dead_active && best.is_some() {
+                    scratch.trial_entries.push((pos, thread.pc));
+                }
                 match self.program[thread.pc] {
                     Inst::Match => {
-                        // Leftmost-first priority: record this match and prune all lower-priority
-                        // threads in `curr`, while keeping higher-priority threads already pushed
-                        // into `next` alive so greedy matches can extend!
                         best = Some(thread.slots);
+                        // Any trial states before this winning match might not be dead; clear and
+                        // only record surviving higher-priority threads from here onward.
+                        scratch.trial_entries.clear();
                         break;
                     }
                     Inst::Char { ch, case_sensitive } => {
@@ -528,6 +699,7 @@ impl LinearRegex {
                                     prev_char: Some(c),
                                     next_char: after_char,
                                     stamp: next_stamp,
+                                    record_trial: scratch.dead_active,
                                 },
                                 false,
                                 scratch,
@@ -549,6 +721,7 @@ impl LinearRegex {
                                     prev_char: Some(c),
                                     next_char: after_char,
                                     stamp: next_stamp,
+                                    record_trial: scratch.dead_active,
                                 },
                                 false,
                                 scratch,
@@ -569,6 +742,7 @@ impl LinearRegex {
                                     prev_char: Some(c),
                                     next_char: after_char,
                                     stamp: next_stamp,
+                                    record_trial: scratch.dead_active,
                                 },
                                 false,
                                 scratch,
@@ -589,6 +763,7 @@ impl LinearRegex {
                                     prev_char: Some(c),
                                     next_char: after_char,
                                     stamp: next_stamp,
+                                    record_trial: scratch.dead_active,
                                 },
                                 false,
                                 scratch,
@@ -599,11 +774,21 @@ impl LinearRegex {
                 }
             }
 
+            if exhausted_budget {
+                scratch.trial_entries.clear();
+                break;
+            }
+
             std::mem::swap(&mut scratch.curr, &mut scratch.next);
             if next_char.is_none() || (best.is_some() && scratch.curr.is_empty()) {
                 break;
             }
             prev_char = next_char;
+        }
+
+        // Only commit dead-state memoization when higher-priority threads ran cleanly to death.
+        if !exhausted_budget {
+            scratch.commit_trial_dead();
         }
 
         best.map(|slots| RegexCaptures {
@@ -614,15 +799,31 @@ impl LinearRegex {
 
     /// Visits all non-overlapping matches in `text` using `scratch`, stopping early if `visit`
     /// returns `false`.
+    ///
+    /// Uses sound dead-state memoization across successive restarts so ambiguous alternations
+    /// (e.g. `a.*b|a` across 50,000 `'a'`s) run in strictly linear `O(N * M)` time.
     pub fn find_all_with_scratch(
         &self,
         text: &str,
         scratch: &mut RegexScratch,
+        visit: impl FnMut(RegexCaptures) -> bool,
+    ) {
+        self.find_all_bounded_with_scratch(text, scratch, DEFAULT_MAX_STEPS, visit);
+    }
+
+    /// Like [`Self::find_all_with_scratch`] with an explicit Pike VM step budget.
+    pub fn find_all_bounded_with_scratch(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+        mut step_budget: usize,
         mut visit: impl FnMut(RegexCaptures) -> bool,
     ) {
+        scratch.last_steps = 0;
+        scratch.init_dead_table(text.len(), self.program.len());
         let mut cursor = 0usize;
-        while cursor <= text.len() {
-            let Some(caps) = self.find_at_with_scratch(text, cursor, scratch) else {
+        while cursor <= text.len() && step_budget > 0 {
+            let Some(caps) = self.find_at_internal(text, cursor, scratch, &mut step_budget) else {
                 break;
             };
             let range = caps.full_match();
@@ -633,11 +834,17 @@ impl LinearRegex {
             if range.end > range.start {
                 cursor = range.end;
             } else if let Some(ch) = text.get(range.end..).and_then(|s| s.chars().next()) {
-                cursor = range.end + ch.len_utf8();
+                // Advance past `\r\n` atomically on zero-width match so we never split CRLF.
+                if ch == '\r' && text.as_bytes().get(range.end + 1) == Some(&b'\n') {
+                    cursor = range.end + 2;
+                } else {
+                    cursor = range.end + ch.len_utf8();
+                }
             } else {
                 break;
             }
         }
+        scratch.dead_active = false;
     }
 
     /// Convenience helper returning all non-overlapping matches in `text`.
@@ -660,6 +867,12 @@ impl LinearRegex {
         into_curr: bool,
         scratch: &mut RegexScratch,
     ) {
+        if scratch.is_dead(ctx.pos, start_pc) {
+            return;
+        }
+        let dead_active = scratch.dead_active;
+        let dead_cols = scratch.dead_cols;
+        let dead_bits = &scratch.dead_bits;
         let list = if into_curr {
             &mut scratch.curr
         } else {
@@ -667,13 +880,27 @@ impl LinearRegex {
         };
         let visited = &mut scratch.visited;
         let dfs_stack = &mut scratch.dfs_stack;
+        let trial_entries = &mut scratch.trial_entries;
+
         dfs_stack.clear();
         dfs_stack.push((start_pc, start_slots));
         while let Some((pc, mut slots)) = dfs_stack.pop() {
             if visited[pc] == ctx.stamp {
                 continue;
             }
+            if dead_active {
+                let bit = ctx.pos.saturating_mul(dead_cols).saturating_add(pc);
+                if dead_bits
+                    .get(bit >> 6)
+                    .is_some_and(|&w| (w & (1u64 << (bit & 63))) != 0)
+                {
+                    continue;
+                }
+            }
             visited[pc] = ctx.stamp;
+            if ctx.record_trial {
+                trial_entries.push((ctx.pos, pc));
+            }
             match self.program[pc] {
                 Inst::Jump(target) => {
                     dfs_stack.push((target, slots));
@@ -712,6 +939,7 @@ struct StepCtx {
     prev_char: Option<char>,
     next_char: Option<char>,
     stamp: u32,
+    record_trial: bool,
 }
 
 #[inline]
@@ -746,21 +974,31 @@ fn char_matches(a: char, b: char, case_sensitive: bool) -> bool {
 #[inline]
 fn eval_assert(kind: AssertKind, prev_char: Option<char>, next_char: Option<char>) -> bool {
     match kind {
-        AssertKind::StartLine => prev_char.is_none() || matches!(prev_char, Some('\n' | '\r')),
-        AssertKind::EndLine => next_char.is_none() || matches!(next_char, Some('\n' | '\r')),
+        // Exclude CRLF interior (`\r|\n`) from matching `^` or `$`.
+        AssertKind::StartLine => {
+            prev_char.is_none()
+                || prev_char == Some('\n')
+                || (prev_char == Some('\r') && next_char != Some('\n'))
+        }
+        AssertKind::EndLine => {
+            next_char.is_none()
+                || next_char == Some('\r')
+                || (next_char == Some('\n') && prev_char != Some('\r'))
+        }
         AssertKind::WordBoundary => {
-            prev_char.is_some_and(is_regex_word_char) != next_char.is_some_and(is_regex_word_char)
+            prev_char.is_some_and(is_regex_ascii_word) != next_char.is_some_and(is_regex_ascii_word)
         }
         AssertKind::NonWordBoundary => {
-            prev_char.is_some_and(is_regex_word_char) == next_char.is_some_and(is_regex_word_char)
+            prev_char.is_some_and(is_regex_ascii_word) == next_char.is_some_and(is_regex_ascii_word)
         }
-        AssertKind::NotWordBefore => !prev_char.is_some_and(is_regex_word_char),
-        AssertKind::NotWordAfter => !next_char.is_some_and(is_regex_word_char),
+        // `whole_word` option matches Unicode word semantics consistently with literal search.
+        AssertKind::NotWordBefore => !prev_char.is_some_and(is_unicode_word_char),
+        AssertKind::NotWordAfter => !next_char.is_some_and(is_unicode_word_char),
     }
 }
 
 // ============================================================================
-// Recursive-descent Regex Parser (bounded depth)
+// Recursive-descent Regex Parser (strict depth, AST node & char-class budgets)
 // ============================================================================
 
 struct Parser<'a> {
@@ -768,6 +1006,9 @@ struct Parser<'a> {
     pos: usize,
     next_capture: usize,
     depth: usize,
+    ast_nodes: usize,
+    classes: Vec<CharClass>,
+    total_class_entries: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -777,7 +1018,18 @@ impl<'a> Parser<'a> {
             pos: 0,
             next_capture: 1,
             depth: 0,
+            ast_nodes: 0,
+            classes: Vec::new(),
+            total_class_entries: 0,
         }
+    }
+
+    fn charge_node(&mut self) -> Result<(), RegexError> {
+        self.ast_nodes = self.ast_nodes.saturating_add(1);
+        if self.ast_nodes > MAX_AST_NODES {
+            return Err(RegexError::PatternTooLarge);
+        }
+        Ok(())
     }
 
     fn parse(&mut self) -> Result<Ast, RegexError> {
@@ -807,6 +1059,7 @@ impl<'a> Parser<'a> {
         if branches.len() == 1 {
             Ok(branches.pop().unwrap_or(Ast::Empty))
         } else {
+            self.charge_node()?;
             Ok(Ast::Alt(branches))
         }
     }
@@ -818,13 +1071,18 @@ impl<'a> Parser<'a> {
                 break;
             }
             let atom = self.parse_atom()?;
-            let quantified = self.parse_quantifiers(atom)?;
-            items.push(quantified);
+            let quantified = self.parse_optional_quantifier(atom)?;
+            if !matches!(quantified, Ast::Empty) {
+                items.push(quantified);
+            }
         }
         match items.len() {
             0 => Ok(Ast::Empty),
             1 => Ok(items.pop().unwrap_or(Ast::Empty)),
-            _ => Ok(Ast::Concat(items)),
+            _ => {
+                self.charge_node()?;
+                Ok(Ast::Concat(items))
+            }
         }
     }
 
@@ -834,18 +1092,30 @@ impl<'a> Parser<'a> {
             return Ok(Ast::Empty);
         };
         match ch {
-            '.' => Ok(Ast::Any),
-            '^' => Ok(Ast::Assert(AssertKind::StartLine)),
-            '$' => Ok(Ast::Assert(AssertKind::EndLine)),
+            '.' => {
+                self.charge_node()?;
+                Ok(Ast::Any)
+            }
+            '^' => {
+                self.charge_node()?;
+                Ok(Ast::Assert(AssertKind::StartLine))
+            }
+            '$' => {
+                self.charge_node()?;
+                Ok(Ast::Assert(AssertKind::EndLine))
+            }
             '*' | '+' | '?' => Err(RegexError::MissingQuantifierTarget { offset }),
             '\\' => self.parse_escape(offset),
             '[' => self.parse_char_class(offset),
             '(' => self.parse_group(offset),
             '{' => {
-                // Lone `{` at atom start without preceding atom is a literal `{` unless malformed.
+                self.charge_node()?;
                 Ok(Ast::Char('{'))
             }
-            other => Ok(Ast::Char(other)),
+            other => {
+                self.charge_node()?;
+                Ok(Ast::Char(other))
+            }
         }
     }
 
@@ -853,6 +1123,7 @@ impl<'a> Parser<'a> {
         let Some(esc) = self.bump() else {
             return Err(RegexError::TrailingBackslash { offset });
         };
+        self.charge_node()?;
         Ok(match esc {
             'd' => Ast::Shorthand(ShorthandClass::Digit),
             'D' => Ast::Shorthand(ShorthandClass::NotDigit),
@@ -900,6 +1171,11 @@ impl<'a> Parser<'a> {
             });
         }
         self.depth -= 1;
+        // Collapse empty non-capturing groups so `(?:)` cannot amplify nested repeat budgets.
+        if capture.is_none() && matches!(inner, Ast::Empty) {
+            return Ok(Ast::Empty);
+        }
+        self.charge_node()?;
         Ok(Ast::Group {
             capture,
             inner: Box::new(inner),
@@ -957,17 +1233,29 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+            if ranges.len().saturating_add(shorthands.len()) > MAX_TOTAL_CLASS_ENTRIES {
+                return Err(RegexError::PatternTooLarge);
+            }
         }
         if !closed {
             return Err(RegexError::UnclosedCharClass {
                 offset: open_offset,
             });
         }
-        Ok(Ast::Class(CharClass {
+        let mut class = CharClass {
             negated,
             ranges,
             shorthands,
-        }))
+        };
+        class.normalize();
+        self.total_class_entries = self.total_class_entries.saturating_add(class.entry_count());
+        if self.total_class_entries > MAX_TOTAL_CLASS_ENTRIES {
+            return Err(RegexError::PatternTooLarge);
+        }
+        self.charge_node()?;
+        let id = u32::try_from(self.classes.len()).map_err(|_| RegexError::PatternTooLarge)?;
+        self.classes.push(class);
+        Ok(Ast::Class(id))
     }
 
     fn parse_class_item(&mut self, offset: usize) -> Result<ClassItem, RegexError> {
@@ -994,45 +1282,74 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_quantifiers(&mut self, mut atom: Ast) -> Result<Ast, RegexError> {
-        while let Some(ch) = self.peek() {
-            let (min, max) = match ch {
-                '*' => {
-                    self.bump();
-                    (0, None)
-                }
-                '+' => {
-                    self.bump();
-                    (1, None)
-                }
-                '?' => {
-                    self.bump();
-                    (0, Some(1))
-                }
-                '{' => {
-                    let q_offset = self.pos;
-                    if let Some(bounds) = self.try_parse_counted_quantifier(q_offset)? {
-                        bounds
-                    } else {
-                        break;
-                    }
-                }
-                _ => break,
-            };
-            let greedy = if self.peek() == Some('?') {
+    /// Parses at most ONE quantifier (`*`, `+`, `?`, `{m,n}`) plus optional lazy `?`,
+    /// rejecting stacked/chained repeat quantifiers such as `a**`, `a+*`, or `a{2}{3}`.
+    fn parse_optional_quantifier(&mut self, atom: Ast) -> Result<Ast, RegexError> {
+        let q_offset = self.pos;
+        let Some(ch) = self.peek() else {
+            return Ok(atom);
+        };
+        let (min, max) = match ch {
+            '*' => {
                 self.bump();
-                false
-            } else {
-                true
-            };
-            atom = Ast::Repeat {
-                inner: Box::new(atom),
-                min,
-                max,
-                greedy,
-            };
+                (0, None)
+            }
+            '+' => {
+                self.bump();
+                (1, None)
+            }
+            '?' => {
+                self.bump();
+                (0, Some(1))
+            }
+            '{' => {
+                if let Some(bounds) = self.try_parse_counted_quantifier(q_offset)? {
+                    bounds
+                } else {
+                    return Ok(atom);
+                }
+            }
+            _ => return Ok(atom),
+        };
+        let greedy = if self.peek() == Some('?') {
+            self.bump();
+            false
+        } else {
+            true
+        };
+        // Reject chained repeat quantifiers immediately (prevents exponential AST depth/expansion).
+        if let Some(next) = self.peek() {
+            let next_offset = self.pos;
+            if matches!(next, '*' | '+' | '?') {
+                return Err(RegexError::InvalidQuantifier {
+                    offset: next_offset,
+                });
+            }
+            if next == '{' && self.looks_like_counted_quantifier() {
+                return Err(RegexError::InvalidQuantifier {
+                    offset: next_offset,
+                });
+            }
         }
-        Ok(atom)
+        if matches!(atom, Ast::Empty) {
+            return Ok(Ast::Empty);
+        }
+        self.charge_node()?;
+        Ok(Ast::Repeat {
+            inner: Box::new(atom),
+            min,
+            max,
+            greedy,
+        })
+    }
+
+    fn looks_like_counted_quantifier(&self) -> bool {
+        let rest = &self.src[self.pos..];
+        let mut chars = rest.chars();
+        if chars.next() != Some('{') {
+            return false;
+        }
+        chars.next().is_some_and(|c| c.is_ascii_digit())
     }
 
     fn try_parse_counted_quantifier(
@@ -1096,16 +1413,26 @@ enum ClassItem {
 }
 
 // ============================================================================
-// AST -> Flat Pike VM Bytecode Compiler
+// AST -> Flat Pike VM Bytecode Compiler (shared ClassId + visit budget)
 // ============================================================================
 
 struct Compiler {
     program: Vec<Inst>,
     classes: Vec<CharClass>,
     case_sensitive: bool,
+    visits: usize,
+    can_match_newline: bool,
 }
 
 impl Compiler {
+    fn charge_visit(&mut self) -> Result<(), RegexError> {
+        self.visits = self.visits.saturating_add(1);
+        if self.visits > MAX_COMPILE_VISITS {
+            return Err(RegexError::PatternTooLarge);
+        }
+        Ok(())
+    }
+
     fn emit(&mut self, inst: Inst) -> Result<usize, RegexError> {
         if self.program.len() >= MAX_COMPILED_STATES {
             return Err(RegexError::PatternTooLarge);
@@ -1116,9 +1443,13 @@ impl Compiler {
     }
 
     fn compile_ast(&mut self, ast: &Ast) -> Result<(), RegexError> {
+        self.charge_visit()?;
         match ast {
             Ast::Empty => Ok(()),
             Ast::Char(ch) => {
+                if matches!(ch, '\n' | '\r') {
+                    self.can_match_newline = true;
+                }
                 self.emit(Inst::Char {
                     ch: *ch,
                     case_sensitive: self.case_sensitive,
@@ -1130,12 +1461,17 @@ impl Compiler {
                 Ok(())
             }
             Ast::Shorthand(sh) => {
+                if sh.can_match_newline() {
+                    self.can_match_newline = true;
+                }
                 self.emit(Inst::Shorthand(*sh))?;
                 Ok(())
             }
-            Ast::Class(class) => {
-                let id = self.classes.len();
-                self.classes.push(class.clone());
+            Ast::Class(class_id) => {
+                let id = *class_id as usize;
+                if self.classes[id].can_match_newline() {
+                    self.can_match_newline = true;
+                }
                 self.emit(Inst::Class {
                     id,
                     case_sensitive: self.case_sensitive,
@@ -1199,7 +1535,6 @@ impl Compiler {
                 max,
                 greedy,
             } => {
-                // Guard excessive bounded expansion early before allocating states.
                 let fixed_copies = (*min).saturating_add(max.map_or(0, |m| m.saturating_sub(*min)));
                 if fixed_copies > MAX_COMPILED_STATES {
                     return Err(RegexError::PatternTooLarge);

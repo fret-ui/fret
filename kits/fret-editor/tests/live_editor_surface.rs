@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use fret_core::text::{
     BeforeInputDecision, BeforeInputKind, BeforeInputPolicy, BeforeInputText, FilterMode,
-    InputCharset, TextLayoutCache, Utf16Range,
+    InputCharset, TextDirection, TextLayoutCache, Utf16Range,
 };
 use fret_core::{
     NodeKind, NodeStyle, UiTree, WakeDemand,
@@ -12,13 +12,14 @@ use fret_core::{
 use fret_render::{Color, DrawCmd, DrawList, GlyphRunSource, QuadPattern, Rect};
 
 use fret_editor::{
-    ActivePreedit, BuiltInLanguage, Decoration, DiagnosticSeverity, EditorAffinity,
-    EditorModifiers, EditorSurfaceConfig, EditorSurfaceHit, EditorSurfaceTheme,
-    EditorViewportSurface, FoldKind, FoldRange, FretGrammar, GitDiffKind, GitDiffMarker,
-    HighlightSpan, HighlightTokenKind, JsonGrammar, LanguageGrammar, LinearRegex, OverviewMarker,
-    PlainTextGrammar, RangeSetBuilder, RegexError, RegexOptions, Rope, RustGrammar, SearchOptions,
-    SearchQuery, SearchSession, SelectionSet, WgslGrammar, WindowedProjectionConfig,
-    grammar_for_language,
+    ActivePreedit, BuiltInLanguage, DEFAULT_MAX_WINDOW_MATCHES, Decoration, DiagnosticSeverity,
+    EditorAffinity, EditorDocument, EditorModifiers, EditorSurfaceConfig, EditorSurfaceHit,
+    EditorSurfaceTheme, EditorViewportSurface, FoldKind, FoldRange, FretGrammar, GitDiffKind,
+    GitDiffMarker, HighlightSpan, HighlightTokenKind, JsonGrammar, LanguageGrammar, LinearRegex,
+    MinimapConfig, MinimapMetrics, OverviewMarker, PlainTextGrammar, RangeSetBuilder, RegexError,
+    RegexOptions, RegexScratch, Rope, RustGrammar, SearchOptions, SearchQuery, SearchSession,
+    SelectionRange, SelectionSet, WgslGrammar, WindowedImeRequest, WindowedImeSnapshot,
+    WindowedProjectionConfig, grammar_for_language,
 };
 
 fn bundled_text_cache() -> TextLayoutCache {
@@ -454,7 +455,7 @@ fn hundred_thousand_line_zero_alloc_scroll_caret_blink_and_minimap() {
     let blink_start = Instant::now();
     let blink_info = allocation_counter::measure(|| {
         for step in 1..=10u64 {
-            let toggled = surface.tick_blink(step * 600_000_000);
+            let toggled = surface.tick_blink(1_000_000 + step * 530_000_000);
             assert!(toggled);
             draw_list.clear();
             surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
@@ -485,6 +486,76 @@ fn hundred_thousand_line_zero_alloc_scroll_caret_blink_and_minimap() {
         minimap_info.bytes_total, minimap_info.count_total
     );
 
+    // --- Gate 1E (P2-18): Steady-state 100k-line scroll WITH active search query -> 0 B ---
+    surface
+        .set_search_query(SearchQuery::literal("fret", SearchOptions::default()))
+        .unwrap();
+    // Warm active search buffers & DrawList match highlight quads on the cached window.
+    for step in 0..15usize {
+        let y = base_scroll + (step as f64) * line_h;
+        surface.set_scroll(0.0, y);
+        draw_list.clear();
+        surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
+    }
+    let search_scroll_start = Instant::now();
+    let search_scroll_info = allocation_counter::measure(|| {
+        for step in 0..20usize {
+            let y = base_scroll + ((step % 15) as f64) * line_h;
+            surface.set_scroll(0.0, y);
+            draw_list.clear();
+            surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
+        }
+    });
+    let search_scroll_elapsed = search_scroll_start.elapsed();
+    assert_eq!(
+        search_scroll_info.bytes_total, 0,
+        "steady-state 100k-line active-search scroll allocated {} bytes ({} allocs)",
+        search_scroll_info.bytes_total, search_scroll_info.count_total
+    );
+
+    // --- Gate 1F (P2-18): Steady-state 5-cursor vertical move + paint -> 0 B ---
+    surface
+        .set_search_query(SearchQuery::literal("", SearchOptions::default()))
+        .unwrap();
+    surface.set_scroll(0.0, base_scroll);
+    let mut five_cursors = Vec::with_capacity(5);
+    for l in 50_001..50_006 {
+        let b = surface.rope().line_start_byte(l).unwrap() + 4;
+        five_cursors.push(SelectionRange::caret(b));
+    }
+    let _ = surface
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(surface.rope().len_bytes()),
+            SelectionSet::from_ranges(five_cursors, 0, surface.rope()),
+            20,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    // Warm 5-cursor movement scratch & DrawList caret quads.
+    surface.move_vertical(1, false, &mut text_cache);
+    draw_list.clear();
+    surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
+    surface.move_vertical(-1, false, &mut text_cache);
+    draw_list.clear();
+    surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
+
+    let multi_caret_start = Instant::now();
+    let multi_caret_info = allocation_counter::measure(|| {
+        for step in 0..10usize {
+            let dir = if step < 5 { 1 } else { -1 };
+            surface.move_vertical(dir, false, &mut text_cache);
+            draw_list.clear();
+            surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
+        }
+    });
+    let multi_caret_elapsed = multi_caret_start.elapsed();
+    assert_eq!(
+        multi_caret_info.bytes_total, 0,
+        "steady-state 100k-line 5-cursor move allocated {} bytes ({} allocs)",
+        multi_caret_info.bytes_total, multi_caret_info.count_total
+    );
+    assert_eq!(surface.selection().len(), 5);
+
     // WakeDemand contract: OneShotDeadline when focused, Parked when unfocused.
     assert!(matches!(
         surface.wake_demand(6_000_000_000),
@@ -495,11 +566,13 @@ fn hundred_thousand_line_zero_alloc_scroll_caret_blink_and_minimap() {
 
     // Sanity print (visible with --nocapture) and generous upper-bound timing check.
     eprintln!(
-        "[100k-line bench] scroll(20f)={:?} caret(15f)={:?} blink(10f)={:?} minimap(10f)={:?} cache={:?}",
+        "[100k-line bench] scroll(20f)={:?} caret(15f)={:?} blink(10f)={:?} minimap(10f)={:?} search_scroll(20f)={:?} multi_5cursor(10f)={:?} cache={:?}",
         scroll_elapsed,
         caret_elapsed,
         blink_elapsed,
         minimap_elapsed,
+        search_scroll_elapsed,
+        multi_caret_elapsed,
         surface.shaped_cache_stats()
     );
 }
@@ -1236,4 +1309,1039 @@ fn visual_line_up_down_sticky_goal_x_incremental_cache_invalidation_and_minimap_
         "minimap drag scrub should advance scroll_y further"
     );
     surface.pointer_up();
+}
+
+// ============================================================================
+// 9. Plan 93 Audit Regression Suite (ALL 15 P1 + 19 P2 Fixes)
+// ============================================================================
+
+#[test]
+fn p1_01_02_03_regex_compile_budgets_char_class_dedup_and_linear_find_all() {
+    // P1-01: Chained/consecutive quantifiers rejected cleanly without hang or stack overflow.
+    assert!(LinearRegex::compile("a**", RegexOptions::default()).is_err());
+    assert!(LinearRegex::compile("a+*", RegexOptions::default()).is_err());
+    assert!(LinearRegex::compile("a{2}{3}", RegexOptions::default()).is_err());
+    let chained = format!("a{}", "*".repeat(5_000));
+    assert!(LinearRegex::compile(&chained, RegexOptions::default()).is_err());
+
+    // P1-01: Nested empty repeated groups either collapse safely or reject under compile budget
+    // in milliseconds without stack overflow!
+    let start_nested = Instant::now();
+    let nested_empty = "(?:(?:(?:){8192}){8192}){8192}";
+    let res = LinearRegex::compile(nested_empty, RegexOptions::default());
+    assert!(
+        start_nested.elapsed().as_millis() < 200,
+        "nested empty repeats took {:?}",
+        start_nested.elapsed()
+    );
+    // Whether collapsed or rejected, must never panic or blow budget.
+    if let Ok(re) = res {
+        assert_eq!(re.find_at("abc", 0).map(|c| c.full_match()), Some(0..0));
+    }
+
+    // P1-02: Shared CharClass table prevents cloning per `{n}` expansion.
+    let rep_class = LinearRegex::compile("[a-z0-9_]{500}", RegexOptions::default()).unwrap();
+    assert_eq!(
+        rep_class.char_class_count(),
+        1,
+        "repeated char class must share 1 CharClass via ClassId"
+    );
+    // Oversized pattern / class range amplification fails cleanly or completes with 1 shared class!
+    let giant_class = format!("[{}]", "a-z".repeat(10_000));
+    assert!(LinearRegex::compile(&giant_class, RegexOptions::default()).is_err());
+    let oversized_rep = LinearRegex::compile("[a-z]{9000}", RegexOptions::default());
+    assert!(matches!(oversized_rep, Err(RegexError::PatternTooLarge)));
+    let dedup_rep_start = Instant::now();
+    let giant_rep_class = format!("[{}]{}", "a-z0-9".repeat(500), "{8000}");
+    match LinearRegex::compile(&giant_rep_class, RegexOptions::default()) {
+        Ok(re) => {
+            assert_eq!(re.char_class_count(), 1);
+            assert!(dedup_rep_start.elapsed().as_millis() < 100);
+        }
+        Err(_) => assert!(dedup_rep_start.elapsed().as_millis() < 100),
+    }
+
+    // P1-03: Full-enumeration `find_all` on `a.*b|a` over 5k -> 10k -> 20k -> 50k `'a'`s stays
+    // strictly linear via sound dead-state memoization (never O(N^2))!
+    let re = LinearRegex::compile("a.*b|a", RegexOptions::default()).unwrap();
+    let mut scratch = RegexScratch::new();
+    let mut run_len = |n: usize| -> (usize, usize, std::time::Duration) {
+        let hay = "a".repeat(n);
+        let t0 = Instant::now();
+        let mut count = 0usize;
+        re.find_all_with_scratch(&hay, &mut scratch, |_| {
+            count += 1;
+            true
+        });
+        (count, scratch.last_step_count(), t0.elapsed())
+    };
+    let (c5, s5, _) = run_len(5_000);
+    let (c10, s10, _) = run_len(10_000);
+    let (c20, s20, _) = run_len(20_000);
+    let (c50, s50, t50) = run_len(50_000);
+    assert_eq!((c5, c10, c20, c50), (5_000, 10_000, 20_000, 50_000));
+    let ratio_10_5 = s10 as f64 / s5.max(1) as f64;
+    let ratio_20_10 = s20 as f64 / s10.max(1) as f64;
+    assert!(
+        ratio_10_5 < 2.5 && ratio_20_10 < 2.5,
+        "find_all on `a.*b|a` must scale linearly, got steps 5k={s5} 10k={s10} (ratio {ratio_10_5:.2}) 20k={s20} (ratio {ratio_20_10:.2})"
+    );
+    assert!(
+        t50.as_millis() < 200,
+        "50k `a.*b|a` took {t50:?} (steps={s50})"
+    );
+
+    // P2-04: `^` and `$` must NOT match at CRLF interior (`\r` | `\n`).
+    let crlf_re = LinearRegex::compile("^|$", RegexOptions::default()).unwrap();
+    let crlf_hay = "ab\r\ncd";
+    let anchors: Vec<_> = crlf_re
+        .find_all(crlf_hay)
+        .into_iter()
+        .map(|c| c.full_match())
+        .collect();
+    assert!(
+        !anchors.contains(&(3..3)),
+        "CRLF interior byte 3 must never match `^` or `$`, got {anchors:?}"
+    );
+    assert_eq!(anchors, vec![0..0, 2..2, 4..4, 6..6]);
+
+    // P2-03: Unified Unicode `whole_word` parity between Literal & Regex on CJK boundaries (`猫foo犬`).
+    let mut ww_opts = SearchOptions::default();
+    ww_opts.case_sensitive = true;
+    ww_opts.whole_word = true;
+    let mut lit_sess = SearchSession::new();
+    lit_sess
+        .set_query(SearchQuery::literal("foo", ww_opts))
+        .unwrap();
+    let mut re_sess = SearchSession::new();
+    re_sess
+        .set_query(SearchQuery::regex("foo", ww_opts))
+        .unwrap();
+    let cjk_rope = Rope::from_text("猫foo犬 foo");
+    let lit_m = lit_sess.find_next(&cjk_rope, 0).unwrap();
+    let re_m = re_sess.find_next(&cjk_rope, 0).unwrap();
+    assert_eq!(
+        lit_m, re_m,
+        "whole_word must treat CJK adjacent scalars identically for Literal & Regex"
+    );
+    assert_eq!(&"猫foo犬 foo"[lit_m.range()], "foo");
+    assert!(lit_m.start > "猫foo犬".len());
+}
+
+#[test]
+fn p1_04_p2_01_02_search_stale_replace_zero_width_and_cross_line() {
+    // P1-04: Editing the document between `find_next` and `replace_active` must refuse stale
+    // replacement (never corrupting text or writing raw `$1`!).
+    let mut doc = EditorDocument::from_text("let alpha = 10;\nlet beta = 20;");
+    let mut sess = SearchSession::new();
+    sess.set_query(SearchQuery::regex(
+        "let ([a-z]+) = ([0-9]+)",
+        SearchOptions::default(),
+    ))
+    .unwrap();
+    let hit = sess.find_next(doc.rope(), 0).unwrap();
+    assert_eq!(hit.start, 0);
+
+    // Mutate document so active_match coordinates are now stale!
+    doc.set_selection(SelectionSet::caret(0));
+    doc.insert_text("// shifted prefix\n", 10).unwrap();
+    let before = doc.rope().to_string();
+    let replaced = sess.replace_active(&mut doc, "$1:$2", 20).unwrap();
+    assert!(
+        !replaced,
+        "stale active_match must not replace after doc edit"
+    );
+    assert_eq!(doc.rope().to_string(), before);
+    assert!(!doc.rope().to_string().contains("$1"));
+
+    // P2-01: Zero-width regex (`^`, `$`, `\b`, `a*`) advances cleanly on repeated `find_next`/`find_prev`.
+    let zw_rope = Rope::from_text("ab\ncd");
+    let mut zw = SearchSession::new();
+    zw.set_query(SearchQuery::regex("^", SearchOptions::default()))
+        .unwrap();
+    let m1 = zw.find_next(&zw_rope, 0).unwrap();
+    let m2 = zw.find_next(&zw_rope, m1.end).unwrap();
+    let m3 = zw.find_next(&zw_rope, m2.end).unwrap();
+    assert_eq!(m1.range(), 0..0);
+    assert_eq!(m2.range(), 3..3);
+    assert_eq!(m3.range(), 0..0, "single wrap-around back to start");
+    let prev = zw.find_prev(&zw_rope, m3.start).unwrap();
+    assert_eq!(prev.range(), 3..3);
+
+    // P2-02: Cross-line search (`foo\nbar`) works across window, incremental scan, nav & replace.
+    let mut ml_doc = EditorDocument::from_text("head\nfoo\nbar\nmid\nfoo\nbar\ntail");
+    let mut ml = SearchSession::new();
+    ml.set_query(SearchQuery::regex(r"foo\nbar", SearchOptions::default()))
+        .unwrap();
+    ml.sync_window(
+        ml_doc.rope(),
+        ml_doc.revision(),
+        0..ml_doc.rope().line_count(),
+    );
+    assert_eq!(ml.window_matches().len(), 2);
+    while !ml.is_scan_complete() {
+        let _ = ml.scan_document_incremental(ml_doc.rope(), ml_doc.revision(), 2);
+    }
+    assert_eq!(ml.indexed_matches().len(), 2);
+    let first = ml.find_next(ml_doc.rope(), 0).unwrap();
+    assert_eq!(
+        ml_doc.rope().slice(first.range()).unwrap().to_cow(),
+        "foo\nbar"
+    );
+    assert!(ml.replace_active(&mut ml_doc, "REPLACED", 30).unwrap());
+    assert!(
+        ml_doc
+            .rope()
+            .to_string()
+            .contains("head\nREPLACED\nmid\nfoo\nbar\ntail")
+    );
+}
+
+#[test]
+fn p1_05_p2_05_06_07_grammar_rust_byte_char_checkpoints_and_noncrossing_folds() {
+    // P1-05: Rust `b'é'` and incomplete `b'` emit valid UTF-8 diagnostic spans & never panic in
+    // `expand_selection`!
+    let rust = RustGrammar;
+    for bad in ["let x = b'é';", "let y = b'", "let z = b'\\é';"] {
+        let mut spans = Vec::new();
+        rust.tokenize_line(bad, 0, &mut |sp| {
+            assert!(
+                bad.is_char_boundary(sp.start),
+                "invalid start in {bad:?}: {sp:?}"
+            );
+            assert!(
+                bad.is_char_boundary(sp.end),
+                "invalid end in {bad:?}: {sp:?}"
+            );
+            spans.push(sp);
+        });
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.kind == HighlightTokenKind::DiagnosticError),
+            "expected DiagnosticError for {bad:?}, got {spans:?}"
+        );
+        let rope = Rope::from_text(bad);
+        let expanded = rust.expand_selection(&rope, 8..8);
+        assert!(rope.is_char_boundary(expanded.start) && rope.is_char_boundary(expanded.end));
+    }
+
+    // P2-07: Mismatched delimiters (`{\n[\n}\n]`) must NEVER produce crossing folds.
+    let mismatch_rope = Rope::from_text("{\n[\n}\n]\n");
+    let folds =
+        rust.extract_structural_folds_in_lines(&mismatch_rope, 0..mismatch_rope.line_count());
+    for i in 0..folds.len() {
+        for j in (i + 1)..folds.len() {
+            let a = folds[i].range;
+            let b = folds[j].range;
+            let disjoint = a.end_line < b.start_line || b.end_line < a.start_line;
+            let a_in_b = b.start_line <= a.start_line && a.end_line <= b.end_line;
+            let b_in_a = a.start_line <= b.start_line && b.end_line <= a.end_line;
+            assert!(
+                disjoint || a_in_b || b_in_a,
+                "crossing folds detected: {a:?} vs {b:?}"
+            );
+        }
+    }
+
+    // P2-05 & P2-06: Large doc (>2048 lines) with a block comment opened on line 0 preserves
+    // lexical state past line 2500 (so brackets inside the comment are ignored and comment
+    // coloring applies), and invalidates cleanly on edit/undo!
+    let mut src = String::from("/* open block comment\n");
+    for i in 1..2_600usize {
+        use std::fmt::Write;
+        if i == 2_550 {
+            let _ = writeln!(src, "    (not a code paren) line {i}");
+        } else {
+            let _ = writeln!(src, "    comment body line {i}");
+        }
+    }
+    src.push_str("*/\nfn real() {\n    let x = (1 + 2);\n}\n");
+
+    let mut text_cache = bundled_text_cache();
+    let mut surface = EditorViewportSurface::with_grammar(
+        &src,
+        Box::new(RustGrammar),
+        EditorSurfaceConfig::default(),
+        EditorSurfaceTheme::dark(),
+    );
+    let bounds = Rect::new(0.0, 0.0, 900.0, 500.0);
+    let mut dl = DrawList::new();
+    surface.set_bounds(bounds);
+
+    // Move caret to `(` on line 2550 (inside the multi-line block comment!) and expand/paint.
+    let comment_line_start = surface.rope().line_start_byte(2_550).unwrap();
+    let paren_in_comment = comment_line_start + 4;
+    assert_eq!(surface.rope().byte_at(paren_in_comment), Some(b'('));
+    let _ = surface
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(surface.rope().len_bytes()),
+            SelectionSet::caret(paren_in_comment),
+            10,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    // Scroll down to line 2550 and paint: every glyph on line 2550 should have `syntax_comment`!
+    surface.set_scroll(0.0, 2_545.0 * 21.0);
+    surface.paint(bounds, 1.0, &mut text_cache, &mut dl);
+    let comment_color = surface.theme().syntax_comment;
+    let saw_comment_glyph_color = dl
+        .commands()
+        .iter()
+        .any(|cmd| matches!(cmd, DrawCmd::GlyphRun { color, .. } if *color == comment_color));
+    assert!(
+        saw_comment_glyph_color,
+        "large >2048-line doc must carry block comment state to line 2550 via SyntaxCheckpoints"
+    );
+    // Expanding selection on `(` inside the comment must NOT match `)` as a code delimiter pair!
+    surface.expand_selection();
+    let sel_text = surface
+        .rope()
+        .slice(surface.selection().primary().range())
+        .unwrap()
+        .to_cow()
+        .into_owned();
+    assert_ne!(
+        sel_text, "(not a code paren)",
+        "trusted lexical state must prevent comment parens from expanding as code delimiters"
+    );
+}
+
+#[test]
+fn p1_06_p2_14_15_16_projection_boundary_sanitization_budget_directed_selection_and_crlf() {
+    // P1-06: Invalid mid-UTF-8 `SelectionRange::caret(1)` and `ActivePreedit` inside `"é"` never
+    // panic and never silently drop document text!
+    let rope = Rope::from_text("éx\r\ny");
+    let bad_preedit = ActivePreedit::new(1, "あ", 0..3);
+    let snap = WindowedImeSnapshot::project(
+        WindowedImeRequest::new(&rope, 1, SelectionRange::caret(1))
+            .with_preedit(Some(&bad_preedit), None)
+            .with_config(WindowedProjectionConfig::default()),
+    );
+    assert!(snap.window_text().contains("éx"));
+    assert!(snap.window_text().contains('あ'));
+    let (surr, s0, s1) = snap.surrounding_text(2, 2);
+    assert!(s0 <= s1 && s1 <= surr.len());
+
+    // P2-14: Strictly honor small `max_window_bytes = 4` (no silent inflation to 16!) and clip
+    // oversized preedit cleanly on grapheme boundaries while reporting `is_preedit_clipped()`.
+    let long_pre = ActivePreedit::new(0, "abcdef", 3..3);
+    let tight = WindowedImeSnapshot::project(
+        WindowedImeRequest::new(&rope, 1, SelectionRange::caret(0))
+            .with_preedit(Some(&long_pre), None)
+            .with_config(WindowedProjectionConfig::default().with(|c| c.max_window_bytes = 4)),
+    );
+    assert!(
+        tight.window_text().len() <= 4,
+        "strict max_window_bytes=4 violated: len={}",
+        tight.window_text().len()
+    );
+    assert!(tight.is_preedit_clipped());
+
+    // P2-14: `max_runs = 0` emits ZERO runs and `anchor_run_index() == None` (never run 0!).
+    let mut text_cache = bundled_text_cache();
+    let mut surface = EditorViewportSurface::new(
+        "first\nsecond\nthird",
+        EditorSurfaceConfig::default().with(|c| c.projection.max_runs = 0),
+        EditorSurfaceTheme::dark(),
+    );
+    let a11y_zero = surface.project_windowed_a11y(&mut text_cache);
+    assert!(a11y_zero.runs().is_empty());
+    assert_eq!(a11y_zero.anchor_run_index(), None);
+    assert_eq!(a11y_zero.focus_run_index(), None);
+
+    // P2-15: Reverse selection `SelectionRange::new(10, 0)` preserves directed `(anchor, focus)`.
+    surface.set_config(EditorSurfaceConfig::default());
+    let _ = surface
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(surface.rope().len_bytes()),
+            SelectionSet::single(SelectionRange::new(10, 0)),
+            10,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    let a11y_rev = surface.project_windowed_a11y(&mut text_cache);
+    assert!(
+        a11y_rev.anchor_run_index().unwrap() > a11y_rev.focus_run_index().unwrap(),
+        "reverse selection must keep anchor_run > focus_run: anchor={:?} focus={:?}",
+        a11y_rev.anchor_run_index(),
+        a11y_rev.focus_run_index()
+    );
+
+    // P2-16: CRLF-interior offsets (`\r|\n`) are rejected in `translate_window_edit` &
+    // `window_utf16_to_rope_byte`, and never split in `surrounding_text`.
+    let crlf_rope = Rope::from_text("a\r\nb");
+    let crlf_snap = WindowedImeSnapshot::project(WindowedImeRequest::new(
+        &crlf_rope,
+        1,
+        SelectionRange::caret(0),
+    ));
+    // Byte 2 is between `\r` (byte 1) and `\n` (byte 2) — UTF-16 offset 2 as well!
+    assert_eq!(crlf_snap.window_byte_to_rope_byte(2), None);
+    assert_eq!(crlf_snap.window_utf16_to_rope_byte(2), None);
+    assert_eq!(crlf_snap.translate_window_edit(0..2), None);
+    let (surr_crlf, _, _) = crlf_snap.surrounding_text(0, 2);
+    assert!(
+        !surr_crlf.ends_with('\r'),
+        "surrounding_text must not end mid-CRLF: {surr_crlf:?}"
+    );
+}
+
+#[test]
+fn p1_07_p1_14_ultra_long_unicode_cjk_tabs_zwj_slicing_and_round_trip() {
+    // 50,000 CJK + tabs + ZWJ emoji in a single logical line!
+    let mut line = String::with_capacity(160_000);
+    for i in 0..10_000usize {
+        if i % 100 == 0 {
+            line.push('\t');
+            line.push_str("👨‍👩‍👧‍👦");
+        } else {
+            line.push('中');
+            line.push('文');
+        }
+    }
+    let target_byte = 30_000usize;
+    let mut text_cache = bundled_text_cache();
+    let mut surface = EditorViewportSurface::with_grammar(
+        &line,
+        Box::new(PlainTextGrammar),
+        EditorSurfaceConfig::default().with(|c| {
+            c.word_wrap = false;
+            c.horizontal_slice_threshold_bytes = 2_048;
+        }),
+        EditorSurfaceTheme::dark(),
+    );
+    let bounds = Rect::new(0.0, 0.0, 900.0, 200.0);
+    surface.set_bounds(bounds);
+
+    let snapped = surface.rope().snap_boundary_floor(target_byte);
+    let rect = surface
+        .byte_rect(snapped, EditorAffinity::Downstream, &mut text_cache)
+        .expect("byte_rect on 50k Unicode line");
+    let slice = surface.cached_line_slice(0).expect("line 0 cached");
+    assert!(
+        slice.start <= snapped && snapped <= slice.end,
+        "target-byte slicing must contain byte {snapped}, got {slice:?}"
+    );
+    assert!(
+        slice.end - slice.start <= 12 * 1024,
+        "slice must remain strictly bounded, got {} bytes",
+        slice.end - slice.start
+    );
+
+    // Scroll so `rect` is inside the viewport and verify exact round-trip `hit_test`!
+    let regions = surface.layout_regions();
+    let desired_scroll_x =
+        f64::from(rect.x - (regions.code_rect.x + surface.config().code_padding_left) - 100.0)
+            .max(0.0);
+    surface.set_scroll(desired_scroll_x, 0.0);
+    let rect_after_scroll = surface
+        .byte_rect(snapped, EditorAffinity::Downstream, &mut text_cache)
+        .unwrap();
+    let hit = surface.hit_test(
+        [rect_after_scroll.x + 0.5, rect_after_scroll.y + 4.0],
+        &mut text_cache,
+    );
+    match hit {
+        EditorSurfaceHit::Text { byte, .. } => {
+            assert!(
+                byte.abs_diff(snapped) <= 12,
+                "round-trip hit_test on 50k CJK/tab/ZWJ line drifted: expected ~{snapped}, got {byte}"
+            );
+        }
+        other => panic!("expected Text hit, got {other:?}"),
+    }
+}
+
+#[test]
+fn p1_08_p1_09_p1_15_fold_unfold_wrap_height_small_cache_and_scroll_clamp() {
+    let mut text_cache = bundled_text_cache();
+
+    // P1-08: Word-wrapped line inside a fold restores exact wrapped height, next-line Y, and
+    // hit-testing on cache hit right after unfold!
+    let wrap_src = format!(
+        "fn outer() {{\n    {}\n    let tail = 1;\n}}\n",
+        "wrapped_segment ".repeat(18)
+    );
+    let mut surface = EditorViewportSurface::with_grammar(
+        &wrap_src,
+        Box::new(RustGrammar),
+        EditorSurfaceConfig::default().with(|c| {
+            c.word_wrap = true;
+            c.show_minimap = false;
+        }),
+        EditorSurfaceTheme::dark(),
+    );
+    let bounds = Rect::new(0.0, 0.0, 320.0, 400.0);
+    let mut dl = DrawList::new();
+    surface.paint(bounds, 1.0, &mut text_cache, &mut dl);
+    let line2_rect_before = surface.first_visual_line_rect(2, &mut text_cache).unwrap();
+    let line1_rect_before = surface.first_visual_line_rect(1, &mut text_cache).unwrap();
+    assert!(
+        line2_rect_before.y - line1_rect_before.y > line1_rect_before.height * 1.8,
+        "line 1 must wrap across multiple visual lines before folding"
+    );
+
+    // Fold lines 0..=3, then unfold (line 1 is still warm in `ShapedLineCache`!).
+    assert!(surface.toggle_fold_at(0));
+    dl.clear();
+    surface.paint(bounds, 1.0, &mut text_cache, &mut dl);
+    assert!(surface.toggle_fold_at(0));
+
+    let line2_rect_after = surface.first_visual_line_rect(2, &mut text_cache).unwrap();
+    assert!(
+        (line2_rect_after.y - line2_rect_before.y).abs() <= 0.5,
+        "unfold must restore wrapped height on cache hit: before={} after={}",
+        line2_rect_before.y,
+        line2_rect_after.y
+    );
+
+    // P2-10 & P2-11: Resizing `set_bounds` immediately updates soft-wrap geometry BEFORE next
+    // `paint()`, and `word_wrap = true` always clamps `scroll_x == 0.0`.
+    surface.set_scroll(250.0, 0.0);
+    assert_eq!(surface.scroll_offset().0, 0.0);
+    surface.set_bounds(Rect::new(0.0, 0.0, 1_200.0, 400.0));
+    let line2_wide = surface.first_visual_line_rect(2, &mut text_cache).unwrap();
+    assert!(
+        line2_wide.y < line2_rect_after.y - 10.0,
+        "set_bounds wider must immediately reflow wrapped lines before next paint"
+    );
+
+    // P1-09: `max_cached_lines = 16` with 40 visible lines MUST paint ALL 40 visible lines
+    // without evicting top visible lines before paint!
+    let mut forty = String::new();
+    for i in 0..45usize {
+        use std::fmt::Write;
+        let _ = writeln!(forty, "line_{i:02}_token");
+    }
+    let mut small_cache_surface = EditorViewportSurface::new(
+        &forty,
+        EditorSurfaceConfig::default().with(|c| {
+            c.max_cached_lines = 16;
+            c.show_minimap = false;
+            c.show_gutter = false;
+        }),
+        EditorSurfaceTheme::dark(),
+    );
+    let tall_bounds = Rect::new(0.0, 0.0, 400.0, 900.0);
+    dl.clear();
+    small_cache_surface.paint(tall_bounds, 1.0, &mut text_cache, &mut dl);
+    let glyph_runs = dl
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, DrawCmd::GlyphRun { .. }))
+        .count();
+    assert!(
+        glyph_runs >= 40,
+        "max_cached_lines=16 with 40 visible lines must still paint all >=40 lines, got {glyph_runs} runs"
+    );
+
+    // P1-15: Scroll desync after shrink/fold/resize — scroll_y clamps immediately so paint and
+    // hit_test read the exact same `scroll_y`!
+    let mut shrink_surf = EditorViewportSurface::new(
+        &forty,
+        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
+        EditorSurfaceTheme::dark(),
+    );
+    let short_bounds = Rect::new(0.0, 0.0, 500.0, 200.0);
+    shrink_surf.set_bounds(short_bounds);
+    dl.clear();
+    shrink_surf.paint(short_bounds, 1.0, &mut text_cache, &mut dl);
+    shrink_surf.set_scroll(0.0, 10_000.0);
+    let bottom_scroll = shrink_surf.scroll_offset().1;
+    assert!(bottom_scroll > 400.0);
+
+    // Fold lines 0..=42 so content shrinks below viewport height -> scroll_y must clamp to 0!
+    shrink_surf.toggle_fold_range(FoldRange::new(0, 42));
+    assert_eq!(shrink_surf.scroll_offset().1, 0.0);
+    let hit_top = shrink_surf.hit_test([100.0, 8.0], &mut text_cache);
+    assert!(matches!(
+        hit_top,
+        EditorSurfaceHit::Text { doc_line: 0, .. }
+    ));
+}
+
+#[test]
+fn p1_10_overlay_shared_text_cache_preserves_host_font_scope() {
+    let mut host_text_cache = bundled_text_cache();
+    let expected_scope = host_text_cache.font_scope();
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let host_label = tree.spawn(
+        NodeKind::Text("Host Toolbar Title".into()),
+        NodeStyle::default(),
+    );
+    let editor_host = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = fret_core::layout::Length::Px(640.0);
+            s.height = fret_core::layout::Length::Px(320.0);
+        }),
+    );
+    let _ = tree.append_child(root, host_label);
+    let _ = tree.append_child(root, editor_host);
+    tree.layout(
+        LayoutPass::new(ViewportMetrics::new([800.0, 480.0])).with_text(&mut host_text_cache, 1.0),
+    );
+    let editor_bounds = Rect::new(0.0, 0.0, 640.0, 320.0);
+
+    let mut surface = EditorViewportSurface::new(
+        "fn main() { let x = 42; }",
+        EditorSurfaceConfig::default(),
+        EditorSurfaceTheme::dark(),
+    );
+    // Shared host TextLayoutCache via `prepare_frame` + `prepared_overlay`!
+    surface.prepare_frame(editor_bounds, &mut host_text_cache);
+    let mut overlay = surface.prepared_overlay(editor_host);
+    let mut paint_cache = PaintCache::new();
+    let mut out = DrawList::new();
+    extract_draw_list_with_overlay(
+        &tree,
+        root,
+        &mut host_text_cache,
+        &mut paint_cache,
+        1.0,
+        &mut out,
+        &mut overlay,
+    );
+    assert_eq!(
+        out.font_scope(),
+        expected_scope,
+        "shared prepare_frame + prepared_overlay must preserve host DrawList font_scope"
+    );
+    assert!(
+        !out.glyphs().is_empty(),
+        "both host Text node and editor glyphs must be emitted"
+    );
+
+    // Even if a caller passes a distinct secondary TextLayoutCache to `overlay()`, it must
+    // NEVER clobber the host DrawList's `font_scope`!
+    let mut foreign_cache = bundled_text_cache();
+    assert_ne!(foreign_cache.font_scope(), expected_scope);
+    let mut foreign_overlay = surface.overlay(editor_host, &mut foreign_cache);
+    let mut out2 = DrawList::new();
+    extract_draw_list_with_overlay(
+        &tree,
+        root,
+        &mut host_text_cache,
+        &mut paint_cache,
+        1.0,
+        &mut out2,
+        &mut foreign_overlay,
+    );
+    assert_eq!(
+        out2.font_scope(),
+        expected_scope,
+        "overlay with distinct TextLayoutCache must NEVER clobber host DrawList font_scope"
+    );
+}
+
+#[test]
+fn p1_11_before_input_policy_complete_enforcement() {
+    // 1. Contextual `Decimal` rejects `"1..2"`, second dot, and insertion before leading `-`.
+    let mut surf = EditorViewportSurface::new(
+        "-1.5",
+        EditorSurfaceConfig::default(),
+        EditorSurfaceTheme::dark(),
+    );
+    surf.set_before_input_policy(BeforeInputPolicy::charset(
+        InputCharset::Decimal,
+        FilterMode::Reject,
+    ));
+    let _ = surf
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(surf.rope().len_bytes()),
+            SelectionSet::caret(4),
+            1,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    assert!(
+        !surf
+            .insert_text(".", BeforeInputKind::InsertText, 2)
+            .unwrap()
+    );
+    assert_eq!(surf.rope().to_string(), "-1.5");
+
+    // Caret at 0 (before leading `-`): inserting a digit would push `-` into the middle!
+    let _ = surf
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(surf.rope().len_bytes()),
+            SelectionSet::caret(0),
+            3,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    assert!(
+        !surf
+            .insert_text("9", BeforeInputKind::InsertText, 4)
+            .unwrap()
+    );
+    assert_eq!(surf.rope().to_string(), "-1.5");
+
+    // 2. Multi-cursor total `max_scalars` budget across ALL carets + grapheme-safe `Strip`.
+    let mut mc = EditorViewportSurface::new(
+        "ab",
+        EditorSurfaceConfig::default(),
+        EditorSurfaceTheme::dark(),
+    );
+    mc.set_before_input_policy(BeforeInputPolicy::max_scalars(5, FilterMode::Reject));
+    let _ = mc
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(mc.rope().len_bytes()),
+            SelectionSet::from_ranges(
+                [SelectionRange::caret(0), SelectionRange::caret(2)],
+                0,
+                mc.rope(),
+            ),
+            5,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    // 2 cursors * 2 scalars = 4 -> total 6 > 5 -> must reject!
+    assert!(
+        !mc.insert_text("xy", BeforeInputKind::InsertText, 6)
+            .unwrap()
+    );
+    assert_eq!(mc.rope().to_string(), "ab");
+
+    // Grapheme-safe Strip: budget 3 scalars remaining (total max 5 on "ab"); inserting `"e\u{0301}Z"`
+    // + `"e\u{0301}"` keeps whole combining grapheme `"e\u{0301}"` without splitting it!
+    mc.set_before_input_policy(BeforeInputPolicy::max_scalars(5, FilterMode::Strip));
+    assert!(
+        mc.insert_text("e\u{0301}Z", BeforeInputKind::InsertText, 7)
+            .unwrap()
+    );
+    assert!(
+        mc.rope().len_chars() <= 5,
+        "Strip must strictly cap total scalars across all cursors <= 5, got {}",
+        mc.rope().len_chars()
+    );
+
+    // 3. Auto-pair `(` checks actual paired payload `"()"` (2 scalars), smart newline, comment
+    // toggle, paste, and IME commit all enforce `BeforeInputPolicy` + hook `Replace`!
+    let mut pair_surf = EditorViewportSurface::new(
+        "abc",
+        EditorSurfaceConfig::default(),
+        EditorSurfaceTheme::dark(),
+    );
+    // Move caret to EOF (after `"abc"`) so `(` triggers auto-pairing `"()"` (2 scalars)!
+    let _ = pair_surf
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(pair_surf.rope().len_bytes()),
+            SelectionSet::caret(3),
+            9,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    pair_surf.set_before_input_policy(BeforeInputPolicy::max_scalars(4, FilterMode::Reject));
+    assert!(
+        !pair_surf.insert_pair_or_skip('(', 10).unwrap(),
+        "auto-pair `()` is 2 scalars (3+2=5 > 4) and must be rejected"
+    );
+    assert_eq!(pair_surf.rope().to_string(), "abc");
+
+    // Toggle comment also honors `BeforeInputPolicy`!
+    assert!(
+        !pair_surf.toggle_line_comment(11).unwrap(),
+        "toggle_line_comment `// ` (3 scalars) must be rejected when exceeding max_scalars=4"
+    );
+    assert_eq!(pair_surf.rope().to_string(), "abc");
+
+    // Opaque `BeforeInputPolicy::Custom` fails closed!
+    pair_surf.set_before_input_policy(BeforeInputPolicy::custom(|_| BeforeInputDecision::Accept));
+    assert!(
+        !pair_surf
+            .insert_text("x", BeforeInputKind::InsertText, 12)
+            .unwrap(),
+        "opaque fret-core BeforeInputPolicy::Custom must fail closed"
+    );
+
+    // Surface custom hook `Replace` works on `insert_pair_or_skip`, `smart_newline`,
+    // `toggle_line_comment`, and `ime_commit`!
+    pair_surf.set_before_input_policy(BeforeInputPolicy::AllowAll);
+    pair_surf.set_before_input_hook(|ev| {
+        if ev.kind() == BeforeInputKind::InsertLineBreak {
+            BeforeInputDecision::Replace(BeforeInputText::new(" "))
+        } else {
+            BeforeInputDecision::Accept
+        }
+    });
+    assert!(pair_surf.smart_newline("    ", 13).unwrap());
+    assert_eq!(pair_surf.rope().to_string(), "abc ");
+}
+
+#[test]
+fn p1_12_p1_13_p2_17_ime_preedit_shaping_bound_commit_and_accesskit_runs() {
+    let mut text_cache = bundled_text_cache();
+    let mut surface = EditorViewportSurface::new(
+        "hello world",
+        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
+        EditorSurfaceTheme::dark(),
+    );
+    let bounds = Rect::new(0.0, 0.0, 800.0, 200.0);
+    surface.set_bounds(bounds);
+
+    // Measure `'w'` (byte 6) before preedit.
+    let w_before = surface
+        .byte_rect(6, EditorAffinity::Downstream, &mut text_cache)
+        .unwrap();
+
+    // Add a second cursor at byte 11, then start IME preedit at byte 5 (after "hello").
+    let _ = surface
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(surface.rope().len_bytes()),
+            SelectionSet::from_ranges(
+                [SelectionRange::caret(5), SelectionRange::caret(11)],
+                0,
+                surface.rope(),
+            ),
+            10,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    surface.ime_set_preedit(Some(ActivePreedit::new(5, "日本語", 9..9)));
+
+    // P1-12: Spliced preedit MUST visually shift `'w'` to the right in Parley display shaping!
+    let w_during = surface
+        .byte_rect(6, EditorAffinity::Downstream, &mut text_cache)
+        .unwrap();
+    assert!(
+        w_during.x > w_before.x + 12.0,
+        "active preedit must shift trailing text visually: before={} during={}",
+        w_before.x,
+        w_during.x
+    );
+
+    // P1-13: AccessKit projection includes spliced preedit text and matches `character_lengths`!
+    let a11y_pre = surface.project_windowed_a11y(&mut text_cache);
+    assert_eq!(a11y_pre.ime().window_text(), "hello日本語 world");
+    let run0 = &a11y_pre.runs()[0];
+    let sum_len: usize = run0.character_lengths.iter().map(|&n| usize::from(n)).sum();
+    assert_eq!(sum_len, run0.window_bytes.len());
+    assert_eq!(
+        &a11y_pre.ime().window_text()[run0.window_bytes.clone()],
+        "hello日本語 world"
+    );
+
+    // P1-12: `ime_commit` commits ONLY at the bound preedit anchor (not unrelated cursor 2!).
+    assert!(surface.ime_commit("日本語", 20).unwrap());
+    assert_eq!(surface.rope().to_string(), "hello日本語 world");
+    assert!(surface.active_preedit().is_none());
+
+    // Selection move cancels active preedit cleanly.
+    surface.ime_set_preedit(Some(ActivePreedit::new(0, "abc", 3..3)));
+    assert!(surface.active_preedit().is_some());
+    surface.move_horizontal(true, false);
+    assert!(surface.active_preedit().is_none());
+
+    // P1-13 & P2-17: >255-grapheme line splits into contiguous runs with exact length sum, BiDi
+    // RTL detection works on Hebrew/Arabic, and trailing EOF empty line emits a valid caret run!
+    let long_and_bidi = format!("{}\nשלום עולם\n", "x".repeat(600));
+    let mut a11y_surf = EditorViewportSurface::with_grammar(
+        &long_and_bidi,
+        Box::new(PlainTextGrammar),
+        EditorSurfaceConfig::default().with(|c| c.word_wrap = false),
+        EditorSurfaceTheme::dark(),
+    );
+    a11y_surf.set_bounds(bounds);
+    let eof = a11y_surf.rope().len_bytes();
+    let _ = a11y_surf
+        .apply_change_set(
+            &fret_editor::ChangeSet::empty(eof),
+            SelectionSet::caret(eof),
+            30,
+            fret_editor::HistoryGroupKind::Isolated,
+        )
+        .unwrap();
+    let a11y = a11y_surf.project_windowed_a11y(&mut text_cache);
+    let line0_runs: Vec<_> = a11y.runs().iter().filter(|r| r.doc_line == 0).collect();
+    assert!(
+        line0_runs.len() >= 3,
+        "600-char line must split into >=3 contiguous <=255-cluster runs, got {}",
+        line0_runs.len()
+    );
+    let mut covered = 0usize;
+    for r in &line0_runs {
+        let s: usize = r.character_lengths.iter().map(|&n| usize::from(n)).sum();
+        assert_eq!(s, r.window_bytes.len());
+        covered += r.window_bytes.len();
+    }
+    assert_eq!(covered, 600);
+
+    let rtl_run = a11y
+        .runs()
+        .iter()
+        .find(|r| r.doc_line == 1)
+        .expect("Hebrew line 1 run");
+    assert_eq!(rtl_run.direction, TextDirection::Rtl);
+
+    let eof_run = a11y
+        .runs()
+        .iter()
+        .find(|r| r.doc_line == 2)
+        .expect("trailing EOF empty line 2 must emit a zero-width caret run");
+    assert!(eof_run.window_bytes.is_empty());
+    assert_eq!(a11y.focus_run_index(), Some(a11y.runs().len() - 1));
+}
+
+#[test]
+fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_search() {
+    let mut text_cache = bundled_text_cache();
+
+    // P2-08: `undo`/`redo` synchronize `FoldMap` and diagnostics via returned `ChangeDesc`!
+    let mut surf = EditorViewportSurface::with_grammar(
+        "fn a() {\n    let x = 1;\n}\nfn b() {\n    let y = 2;\n}\n",
+        Box::new(RustGrammar),
+        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
+        EditorSurfaceTheme::dark(),
+    );
+    assert!(surf.toggle_fold_at(3)); // Fold `fn b() { ... }` (lines 3..=5).
+    assert!(surf.viewport().folds().is_line_hidden(4));
+    assert!(
+        surf.insert_text("// header\n// two\n", BeforeInputKind::InsertText, 10)
+            .unwrap()
+    );
+    // Fold shifted down by 2 lines (now 5..=7).
+    assert!(surf.viewport().folds().is_line_hidden(6));
+    assert!(surf.undo().unwrap());
+    // Undo shifted fold right back to 3..=5!
+    assert!(surf.viewport().folds().is_line_hidden(4));
+    assert!(!surf.viewport().folds().is_line_hidden(6));
+    assert!(surf.redo().unwrap());
+    assert!(surf.viewport().folds().is_line_hidden(6));
+
+    // P2-09: `Alt+Drag` over a soft-wrapped logical line creates cursors on actual visual lines!
+    let mut wrap_col = EditorViewportSurface::with_grammar(
+        &"column_token_abcdef ".repeat(14),
+        Box::new(PlainTextGrammar),
+        EditorSurfaceConfig::default().with(|c| {
+            c.word_wrap = true;
+            c.show_minimap = false;
+            c.show_gutter = false;
+        }),
+        EditorSurfaceTheme::dark(),
+    );
+    let col_bounds = Rect::new(0.0, 0.0, 220.0, 300.0);
+    let mut dl = DrawList::new();
+    wrap_col.paint(col_bounds, 1.0, &mut text_cache, &mut dl);
+    let vl0 = wrap_col.first_visual_line_rect(0, &mut text_cache).unwrap();
+    let down = wrap_col.pointer_down(
+        [40.0, vl0.y + 4.0],
+        1,
+        EditorModifiers::new(false, false, true),
+        10,
+        &mut text_cache,
+    );
+    assert!(down.handled);
+    let _ = wrap_col.pointer_move([90.0, vl0.y + vl0.height * 2.5], &mut text_cache);
+    wrap_col.pointer_up();
+    assert!(
+        wrap_col.selection().len() >= 3,
+        "Alt+Drag across 3 wrapped visual lines must create >=3 selections, got {}",
+        wrap_col.selection().len()
+    );
+
+    // P2-12: Focus loss cancels drag & returns Parked; edge drag at top (scroll_y == 0) does NOT
+    // request ContinuousFrame; blink advances without cumulative drift & honors parity!
+    let _ = wrap_col.pointer_down(
+        [40.0, 10.0],
+        1,
+        EditorModifiers::default(),
+        0,
+        &mut text_cache,
+    );
+    let _ = wrap_col.pointer_move([40.0, -50.0], &mut text_cache);
+    assert_ne!(
+        wrap_col.wake_demand(0),
+        WakeDemand::ContinuousFrame,
+        "dragging above top when scroll_y == 0 cannot scroll and must not spin ContinuousFrame"
+    );
+    wrap_col.set_focused(false, 100);
+    assert_eq!(wrap_col.wake_demand(100), WakeDemand::Parked);
+
+    wrap_col.set_focused(true, 0);
+    // 2 intervals (1060ms) -> even parity (returns false), 3 intervals (1590ms) -> odd (true)!
+    assert!(!wrap_col.tick_blink(1_060_000_000));
+    assert!(wrap_col.tick_blink(1_590_000_000));
+
+    // P2-13: Minimap click in `code_rect` maps directly to the clicked sampled row!
+    let mut mm_doc = String::new();
+    for i in 0..100usize {
+        use std::fmt::Write;
+        let _ = writeln!(mm_doc, "let row_{i:03} = {i};");
+    }
+    let mut mm_surf = EditorViewportSurface::new(
+        &mm_doc,
+        EditorSurfaceConfig::default(),
+        EditorSurfaceTheme::dark(),
+    );
+    let mm_bounds = Rect::new(0.0, 0.0, 800.0, 500.0);
+    dl.clear();
+    mm_surf.paint(mm_bounds, 1.0, &mut text_cache, &mut dl);
+    let regions = mm_surf.layout_regions();
+    let metrics = MinimapMetrics::compute(
+        regions.minimap_rect,
+        MinimapConfig::default(),
+        100,
+        mm_surf.viewport().total_height(),
+        f64::from(regions.code_rect.height),
+        0.0,
+    );
+    // Click directly on sampled row 70 inside `code_rect` (outside top thumb).
+    let click_y = metrics.code_top_y + 70.0 * metrics.slot_pitch + 0.5;
+    let click_x = metrics.code_rect.x + metrics.code_rect.width * 0.4;
+    let res = mm_surf.pointer_down(
+        [click_x, click_y],
+        1,
+        EditorModifiers::default(),
+        10,
+        &mut text_cache,
+    );
+    assert!(res.handled && res.scroll_changed);
+    let expected_row70_y = mm_surf.viewport().extents().line_offset(70);
+    let centered_y = mm_surf.scroll_offset().1 + f64::from(regions.code_rect.height) * 0.5;
+    assert!(
+        (centered_y - expected_row70_y).abs() <= 40.0,
+        "minimap code click on row 70 should center near {expected_row70_y}, got {centered_y}"
+    );
+    mm_surf.pointer_up();
+
+    // P2-19: Folding lines 0..=99_990 with active search scans ONLY compressed visible line runs
+    // (never the 99k hidden lines!) and completes in microseconds!
+    let mut big = String::with_capacity(2_400_000);
+    for i in 0..100_000usize {
+        use std::fmt::Write;
+        let _ = writeln!(big, "let needle_{i:06} = {i};");
+    }
+    let mut fold_search = EditorViewportSurface::with_grammar(
+        &big,
+        Box::new(PlainTextGrammar),
+        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
+        EditorSurfaceTheme::dark(),
+    );
+    fold_search.toggle_fold_range(FoldRange::new(0, 99_990));
+    fold_search
+        .set_search_query(SearchQuery::literal("needle", SearchOptions::default()))
+        .unwrap();
+    let t0 = Instant::now();
+    dl.clear();
+    fold_search.paint(
+        Rect::new(0.0, 0.0, 800.0, 400.0),
+        1.0,
+        &mut text_cache,
+        &mut dl,
+    );
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed.as_millis() < 150,
+        "folded 99,990-line paint+search must skip hidden lines, took {elapsed:?}"
+    );
+    assert!(
+        fold_search.search().window_matches().len() <= DEFAULT_MAX_WINDOW_MATCHES
+            && fold_search.search().window_matches().len() < 100,
+        "visible matches should only cover ~10 unhidden lines, got {}",
+        fold_search.search().window_matches().len()
+    );
 }

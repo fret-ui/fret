@@ -22,37 +22,43 @@ use fret_core::{
     layout::{LayoutPass, Length, ViewportMetrics},
     paint::{PaintCache, PaintOverlay, PaintOverlayContext, extract_draw_list},
     text::{
-        BeforeInputDecision, BeforeInputKind, BeforeInputPolicy, BeforeInputText, FilterMode,
-        InputCharset, LineHeight, MarkDecoration, OverflowWrap, TextDirection, TextLayoutCache,
-        TextStyle, WhiteSpace,
+        BeforeInputDecision, BeforeInputKind, BeforeInputPolicy, FilterMode, InputCharset,
+        LineHeight, MarkDecoration, OverflowWrap, TextDirection, TextLayoutCache, TextStyle,
+        WhiteSpace,
     },
 };
 use fret_render::{
-    BorderWidths, ClipBox, ClipShape, Color, Corners, DrawCmd, DrawList, GlyphRunSource, Icon,
-    IconPath, IconStyle, PositionedGlyph, QuadPaint, QuadPattern, Rect,
+    BorderWidths, ClipBox, ClipShape, Color, Corners, DrawCmd, DrawList, FontScope, GlyphRunSource,
+    Icon, IconPath, IconStyle, PositionedGlyph, QuadPaint, QuadPattern, Rect,
 };
 
 use crate::{
-    ActivePreedit, ChangeDesc, ChangeError, ChangeSet, Decoration, EditorAffinity, EditorDocument,
-    FoldRange, FretGrammar, GitDiffKind, GitDiffMarker, GrammarTokenizer, HighlightSpan,
-    HighlightState, HighlightTokenKind, LanguageGrammar, MinimapConfig, MinimapInteraction,
-    MinimapMetrics, MinimapPaintInput, MinimapRenderer, MinimapTheme, OverviewMarker, RangeSet,
-    Rope, SearchQuery, SearchSession, SelectionRange, SelectionSet, StructuralFold, UnderlineStyle,
-    ViewportConfig, VirtualLineViewport, WindowedA11yProjection, WindowedImeRequest,
-    WindowedImeSnapshot, WindowedProjectionConfig, WindowedTextRun,
-    grammar::grammar_matching_bracket,
-    projection::compute_cluster_word_starts,
+    ActivePreedit, ChangeDesc, ChangeError, ChangeSet, DEFAULT_MAX_WINDOW_MATCHES, Decoration,
+    EditorAffinity, EditorDocument, FoldRange, FretGrammar, GitDiffKind, GitDiffMarker,
+    GrammarTokenizer, HighlightSpan, HighlightState, HighlightTokenKind, LanguageGrammar,
+    MinimapConfig, MinimapInteraction, MinimapMetrics, MinimapPaintInput, MinimapRenderer,
+    MinimapTheme, OverviewMarker, RangeSet, Rope, SearchQuery, SearchSession, SelectionRange,
+    SelectionSet, StructuralFold, TextEdit, UnderlineStyle, ViewportConfig, VirtualLineViewport,
+    WindowedA11yProjection, WindowedImeRequest, WindowedImeSnapshot, WindowedProjectionConfig,
+    WindowedTextRun,
+    grammar::{BracketMatchQuery, grammar_matching_bracket},
+    projection::{compute_cluster_word_starts, detect_run_direction},
     selection::{
         is_word_char, next_grapheme_boundary_rope, prev_grapheme_boundary_rope,
-        snap_grapheme_floor_rope,
+        snap_grapheme_ceil_rope, snap_grapheme_floor_rope,
     },
 };
 
 const DEFAULT_MAX_CACHED_LINES: usize = 256;
 const DEFAULT_HORIZONTAL_SLICE_THRESHOLD: usize = 2_048;
+const MAX_SHAPED_WRAP_BYTES: usize = 16 * 1024;
+const MAX_HORIZONTAL_SLICE_BYTES: usize = 8 * 1024;
 const HORIZONTAL_SLICE_QUANTUM_COLS: usize = 64;
 const MAX_COLUMN_SELECT_LINES: usize = 1_024;
 const BRACKET_SEARCH_RADIUS: usize = 16 * 1024;
+const SYNTAX_CHECKPOINT_STRIDE: usize = 256;
+const MAX_INLINE_HIGHLIGHT_LINES: usize = 2_048;
+const MAX_STRUCTURAL_FOLD_LINES: usize = 4_096;
 
 // ============================================================================
 // Configuration & Theme
@@ -652,6 +658,194 @@ struct ShapedGlyphRun {
     color: Color,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SliceTarget {
+    ViewportScroll,
+    FocusX(f32),
+    TargetByte(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SlotAllocKey {
+    line_index: usize,
+    slice_start: usize,
+    slice_end: usize,
+    slice_origin_x: f32,
+    slice_is_partial: bool,
+    syntax_state_in: u64,
+    style_epoch: u64,
+    preedit_epoch: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SyntaxCheckpoints {
+    /// Outgoing lexical state after line `(k + 1) * SYNTAX_CHECKPOINT_STRIDE - 1`.
+    states: Vec<u64>,
+    /// Cached incoming lexical states for a hot contiguous block starting at `window_start`.
+    window_start: usize,
+    window_states: Vec<u64>,
+    scratch_line: String,
+}
+
+impl SyntaxCheckpoints {
+    fn clear(&mut self) {
+        self.states.clear();
+        self.window_states.clear();
+        self.window_start = 0;
+    }
+
+    fn prewarm(&mut self, total_lines: usize) {
+        let needed_cps = total_lines / SYNTAX_CHECKPOINT_STRIDE + 1;
+        if self.states.capacity() < needed_cps {
+            self.states
+                .reserve(needed_cps.saturating_sub(self.states.len()));
+        }
+        let win_cap = SYNTAX_CHECKPOINT_STRIDE + 1;
+        if self.window_states.capacity() < win_cap {
+            self.window_states
+                .reserve(win_cap.saturating_sub(self.window_states.len()));
+        }
+        if self.scratch_line.capacity() < 4096 {
+            self.scratch_line
+                .reserve(4096usize.saturating_sub(self.scratch_line.len()));
+        }
+    }
+
+    fn invalidate_from(&mut self, earliest_line: usize) {
+        let keep_cps = earliest_line / SYNTAX_CHECKPOINT_STRIDE;
+        if self.states.len() > keep_cps {
+            self.states.truncate(keep_cps);
+        }
+        if earliest_line <= self.window_start {
+            self.window_states.clear();
+            self.window_start = 0;
+        } else {
+            let keep_win = earliest_line - self.window_start;
+            if self.window_states.len() > keep_win {
+                self.window_states.truncate(keep_win);
+            }
+        }
+    }
+
+    fn advance_block_state(
+        &mut self,
+        rope: &Rope,
+        grammar: &dyn LanguageGrammar,
+        start_l: usize,
+        end_l: usize,
+        mut state: u64,
+        mut record_incoming: Option<&mut Vec<u64>>,
+    ) -> u64 {
+        if start_l >= end_l {
+            return state;
+        }
+        let start_byte = rope.line_start_byte(start_l).unwrap_or(0);
+        let end_byte = if end_l < rope.line_count() {
+            rope.line_start_byte(end_l).unwrap_or(rope.len_bytes())
+        } else {
+            rope.len_bytes()
+        };
+        self.scratch_line.clear();
+        let mut line_idx = start_l;
+        if let Ok(chunks) = rope.chunks_in(start_byte..end_byte) {
+            for chunk in chunks {
+                let mut rest = chunk;
+                while !rest.is_empty() && line_idx < end_l {
+                    if let Some(nl) = rest.find('\n') {
+                        let seg = rest[..nl].strip_suffix('\r').unwrap_or(&rest[..nl]);
+                        if self.scratch_line.len() + seg.len() <= 8 * 1024 {
+                            self.scratch_line.push_str(seg);
+                        }
+                        if let Some(out) = record_incoming.as_deref_mut() {
+                            out.push(state);
+                        }
+                        state = grammar.tokenize_line(&self.scratch_line, state, &mut |_| {});
+                        self.scratch_line.clear();
+                        line_idx += 1;
+                        rest = &rest[(nl + 1)..];
+                    } else {
+                        if self.scratch_line.len() + rest.len() <= 8 * 1024 {
+                            self.scratch_line.push_str(rest);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if line_idx < end_l {
+            if let Some(out) = record_incoming.as_deref_mut() {
+                out.push(state);
+            }
+            let trimmed = self
+                .scratch_line
+                .strip_suffix('\r')
+                .unwrap_or(&self.scratch_line);
+            state = grammar.tokenize_line(trimmed, state, &mut |_| {});
+            self.scratch_line.clear();
+            line_idx += 1;
+            while line_idx < end_l {
+                if let Some(out) = record_incoming.as_deref_mut() {
+                    out.push(state);
+                }
+                line_idx += 1;
+            }
+        }
+        state
+    }
+
+    fn incoming_state(&mut self, rope: &Rope, grammar: &dyn LanguageGrammar, line: usize) -> u64 {
+        if line == 0 || grammar.is_stateless() {
+            return 0;
+        }
+        let total = rope.line_count();
+        let target = line.min(total.saturating_sub(1));
+        if target >= self.window_start && target < self.window_start + self.window_states.len() {
+            return self.window_states[target - self.window_start];
+        }
+
+        let cp_idx = target / SYNTAX_CHECKPOINT_STRIDE;
+        while self.states.len() < cp_idx {
+            let block = self.states.len();
+            let prev = if block == 0 {
+                0
+            } else {
+                self.states[block - 1]
+            };
+            let start_l = block * SYNTAX_CHECKPOINT_STRIDE;
+            let end_l = (start_l + SYNTAX_CHECKPOINT_STRIDE).min(total);
+            let st = self.advance_block_state(rope, grammar, start_l, end_l, prev, None);
+            self.states.push(st);
+        }
+
+        let base_line = cp_idx * SYNTAX_CHECKPOINT_STRIDE;
+        let end_line = (base_line + SYNTAX_CHECKPOINT_STRIDE).min(total);
+        let start_state = if cp_idx == 0 {
+            0
+        } else {
+            self.states[cp_idx - 1]
+        };
+        self.window_start = base_line;
+        let mut win = std::mem::take(&mut self.window_states);
+        win.clear();
+        let out_state = self.advance_block_state(
+            rope,
+            grammar,
+            base_line,
+            end_line,
+            start_state,
+            Some(&mut win),
+        );
+        self.window_states = win;
+        if self.states.len() == cp_idx && end_line == base_line + SYNTAX_CHECKPOINT_STRIDE {
+            self.states.push(out_state);
+        }
+        self.window_states
+            .get(target.saturating_sub(self.window_start))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct CachedShapedLine {
     occupied: bool,
@@ -662,11 +856,15 @@ struct CachedShapedLine {
     slice_is_partial: bool,
     syntax_state_in: u64,
     style_epoch: u64,
+    preedit_epoch: u64,
     last_used: u64,
     glyphs: Vec<PositionedGlyph>,
     runs: Vec<ShapedGlyphRun>,
     visual_lines: Vec<ShapedVisualLine>,
     stops: Vec<ShapedCaretStop>,
+    preedit_stops: Vec<ShapedCaretStop>,
+    preedit_visual_span: Option<(usize, f32, usize, f32)>,
+    preedit_caret: Option<(usize, f32)>,
     total_height: f32,
     max_width: f32,
     estimated_full_width: f32,
@@ -678,9 +876,31 @@ impl CachedShapedLine {
         self.runs.clear();
         self.visual_lines.clear();
         self.stops.clear();
+        self.preedit_stops.clear();
+        self.preedit_visual_span = None;
+        self.preedit_caret = None;
         self.total_height = 0.0;
         self.max_width = 0.0;
         self.estimated_full_width = 0.0;
+    }
+
+    fn preedit_x_and_line(&self, preedit_byte: usize, affinity: EditorAffinity) -> (usize, f32) {
+        if self.preedit_stops.is_empty() {
+            return (0, self.slice_origin_x);
+        }
+        let idx = self
+            .preedit_stops
+            .partition_point(|s| s.line_byte < preedit_byte)
+            .min(self.preedit_stops.len() - 1);
+        let stop = self.preedit_stops[idx];
+        let (vl, x) = match affinity {
+            EditorAffinity::Upstream => (stop.up_line, stop.up_x),
+            EditorAffinity::Downstream => (stop.down_line, stop.down_x),
+        };
+        (
+            vl.min(self.visual_lines.len().saturating_sub(1)),
+            self.slice_origin_x + x,
+        )
     }
 
     fn caret_x_and_line(&self, line_byte: usize, affinity: EditorAffinity) -> (usize, f32) {
@@ -825,12 +1045,34 @@ impl ShapedLineCache {
         }
     }
 
+    fn invalidate_line(&mut self, line_index: usize) {
+        let mut idx = Self::hash_line(line_index) & self.mask;
+        let mut changed = false;
+        loop {
+            let raw = self.index_table[idx];
+            if raw == 0 {
+                break;
+            }
+            let slot_idx = (raw - 1) as usize;
+            if self.slots[slot_idx].occupied && self.slots[slot_idx].line_index == line_index {
+                self.slots[slot_idx].occupied = false;
+                changed = true;
+                break;
+            }
+            idx = (idx + 1) & self.mask;
+        }
+        if changed {
+            self.rebuild_index();
+        }
+    }
+
     fn lookup(
         &mut self,
         line_index: usize,
         slice: Range<usize>,
         syntax_state_in: u64,
         style_epoch: u64,
+        preedit_epoch: u64,
     ) -> Option<usize> {
         let mut idx = Self::hash_line(line_index) & self.mask;
         loop {
@@ -843,6 +1085,7 @@ impl ShapedLineCache {
             if slot.occupied
                 && slot.line_index == line_index
                 && slot.style_epoch == style_epoch
+                && slot.preedit_epoch == preedit_epoch
                 && slot.syntax_state_in == syntax_state_in
                 && slot.slice_start == slice.start
                 && slot.slice_end == slice.end
@@ -856,7 +1099,12 @@ impl ShapedLineCache {
         }
     }
 
-    fn lookup_any_slice_index(&self, line_index: usize, style_epoch: u64) -> Option<usize> {
+    fn lookup_any_slice_index(
+        &self,
+        line_index: usize,
+        style_epoch: u64,
+        preedit_epoch: u64,
+    ) -> Option<usize> {
         let mut idx = Self::hash_line(line_index) & self.mask;
         loop {
             let raw = self.index_table[idx];
@@ -865,27 +1113,28 @@ impl ShapedLineCache {
             }
             let slot_idx = (raw - 1) as usize;
             let slot = &self.slots[slot_idx];
-            if slot.occupied && slot.line_index == line_index && slot.style_epoch == style_epoch {
+            if slot.occupied
+                && slot.line_index == line_index
+                && slot.style_epoch == style_epoch
+                && slot.preedit_epoch == preedit_epoch
+            {
                 return Some(slot_idx);
             }
             idx = (idx + 1) & self.mask;
         }
     }
 
-    fn lookup_any_slice(&self, line_index: usize, style_epoch: u64) -> Option<&CachedShapedLine> {
-        self.lookup_any_slice_index(line_index, style_epoch)
+    fn lookup_any_slice(
+        &self,
+        line_index: usize,
+        style_epoch: u64,
+        preedit_epoch: u64,
+    ) -> Option<&CachedShapedLine> {
+        self.lookup_any_slice_index(line_index, style_epoch, preedit_epoch)
             .map(|idx| &self.slots[idx])
     }
 
-    fn allocate_slot_for(
-        &mut self,
-        line_index: usize,
-        slice: Range<usize>,
-        slice_origin_x: f32,
-        slice_is_partial: bool,
-        syntax_state_in: u64,
-        style_epoch: u64,
-    ) -> usize {
+    fn allocate_slot_for(&mut self, key: SlotAllocKey) -> usize {
         self.misses = self.misses.saturating_add(1);
         self.tick = self.tick.saturating_add(1);
 
@@ -897,7 +1146,7 @@ impl ShapedLineCache {
         let mut lru_tick = u64::MAX;
 
         for (i, slot) in self.slots.iter().enumerate() {
-            if slot.occupied && slot.line_index == line_index {
+            if slot.occupied && slot.line_index == key.line_index {
                 target = Some(i);
                 break;
             }
@@ -914,13 +1163,14 @@ impl ShapedLineCache {
         let slot = &mut self.slots[chosen];
         slot.clear_payload();
         slot.occupied = true;
-        slot.line_index = line_index;
-        slot.slice_start = slice.start;
-        slot.slice_end = slice.end;
-        slot.slice_origin_x = slice_origin_x;
-        slot.slice_is_partial = slice_is_partial;
-        slot.syntax_state_in = syntax_state_in;
-        slot.style_epoch = style_epoch;
+        slot.line_index = key.line_index;
+        slot.slice_start = key.slice_start;
+        slot.slice_end = key.slice_end;
+        slot.slice_origin_x = key.slice_origin_x;
+        slot.slice_is_partial = key.slice_is_partial;
+        slot.syntax_state_in = key.syntax_state_in;
+        slot.style_epoch = key.style_epoch;
+        slot.preedit_epoch = key.preedit_epoch;
         slot.last_used = self.tick;
         self.rebuild_index();
         chosen
@@ -999,7 +1249,8 @@ enum DragMode {
     },
     Column {
         anchor_doc_x: f32,
-        anchor_vis_row: usize,
+        anchor_doc_line: usize,
+        anchor_visual_line: usize,
     },
     Minimap,
 }
@@ -1016,6 +1267,8 @@ pub struct EditorViewportSurface {
     viewport: VirtualLineViewport,
     grammar: Box<dyn LanguageGrammar>,
     highlight: HighlightState,
+    highlight_active: bool,
+    syntax_checkpoints: SyntaxCheckpoints,
     structural_folds: Vec<StructuralFold>,
     folds_doc_revision: u64,
     search: SearchSession,
@@ -1026,12 +1279,17 @@ pub struct EditorViewportSurface {
 
     scroll_x: f64,
     scroll_y: f64,
+    max_content_width: f64,
+    max_content_width_line: usize,
     surface_bounds: Rect,
     focused: bool,
     caret_blink_visible: bool,
     last_blink_ns: u64,
     primary_affinity: EditorAffinity,
     ime_preedit: Option<ActivePreedit>,
+    ime_preedit_doc_revision: u64,
+    ime_preedit_replace_range: Option<Range<usize>>,
+    ime_preedit_epoch: u64,
 
     diagnostics: RangeSet<Decoration>,
     overview_markers: Vec<OverviewMarker>,
@@ -1039,11 +1297,14 @@ pub struct EditorViewportSurface {
 
     // Bounded Parley shaped-line LRU cache & pre-shaped gutter glyphs.
     shaped_cache: ShapedLineCache,
+    prepared_overflow: Vec<CachedShapedLine>,
+    prepared_font_scope: Option<FontScope>,
     style_epoch: u64,
     metrics_epoch: u64,
-    last_font_db_rev: u64,
+    last_font_scope: Option<FontScope>,
     last_wrap_width_bits: u32,
     mono_advance: f32,
+    cjk_advance: f32,
     default_line_height: f32,
     default_baseline: f32,
     default_underline_offset: f32,
@@ -1058,13 +1319,17 @@ pub struct EditorViewportSurface {
     scratch_paint_cache: PaintCache,
     scratch_draw_list: DrawList,
     scratch_line_buf: String,
+    scratch_prefix_buf: String,
     scratch_display_buf: String,
     scratch_disp_to_line: Vec<usize>,
     scratch_line_to_disp: Vec<usize>,
+    scratch_pre_disp_to_raw: Vec<usize>,
     scratch_spans: Vec<HighlightSpan>,
     scratch_dirty_lines: Vec<Range<usize>>,
     scratch_bracket_text: String,
     scratch_bracket_stack: Vec<(char, usize)>,
+    scratch_move_tagged: Vec<(SelectionRange, bool)>,
+    scratch_visible_line_runs: Vec<Range<usize>>,
     cached_bracket_key: (u64, usize),
     cached_bracket_pair: Option<(usize, usize)>,
 
@@ -1123,9 +1388,10 @@ impl EditorViewportSurface {
             v.overscan_lines = config.overscan_lines;
         }));
         let mut highlight = HighlightState::default();
-        // Avoid eagerly tokenizing 100k+ lines on construction; tokenize lazily or rebuild for
-        // moderate files (<= 2048 lines) right away so highlights are immediate.
-        if document.rope().line_count() <= 2_048 {
+        // Avoid eagerly tokenizing 100k+ lines on construction; tokenize inline for moderate
+        // files (<= 2048 lines) and use incremental lazy checkpoints above that threshold.
+        let highlight_active = document.rope().line_count() <= MAX_INLINE_HIGHLIGHT_LINES;
+        if highlight_active {
             let tokenizer = GrammarTokenizer::new(&*grammar);
             highlight.rebuild(document.rope(), &tokenizer, |k| theme.syntax_decoration(k));
         }
@@ -1148,6 +1414,8 @@ impl EditorViewportSurface {
             viewport,
             grammar,
             highlight,
+            highlight_active,
+            syntax_checkpoints: SyntaxCheckpoints::default(),
             structural_folds: Vec::new(),
             folds_doc_revision: 0,
             search: SearchSession::new(),
@@ -1157,21 +1425,29 @@ impl EditorViewportSurface {
             before_input_hook: None,
             scroll_x: 0.0,
             scroll_y: 0.0,
+            max_content_width: 0.0,
+            max_content_width_line: 0,
             surface_bounds: Rect::new(0.0, 0.0, 800.0, 600.0),
             focused: true,
             caret_blink_visible: true,
             last_blink_ns: 0,
             primary_affinity: EditorAffinity::Downstream,
             ime_preedit: None,
+            ime_preedit_doc_revision: 0,
+            ime_preedit_replace_range: None,
+            ime_preedit_epoch: 0,
             diagnostics: RangeSet::default(),
             overview_markers: Vec::new(),
             git_diffs: Vec::new(),
             shaped_cache: ShapedLineCache::new(max_cached),
+            prepared_overflow: Vec::new(),
+            prepared_font_scope: None,
             style_epoch: 1,
             metrics_epoch: 0,
-            last_font_db_rev: u64::MAX,
+            last_font_scope: None,
             last_wrap_width_bits: 0,
             mono_advance: 8.4,
+            cjk_advance: 16.8,
             default_line_height: est_line_h,
             default_baseline: est_line_h * 0.78,
             default_underline_offset: 2.0,
@@ -1184,13 +1460,17 @@ impl EditorViewportSurface {
             scratch_paint_cache: PaintCache::new(),
             scratch_draw_list: DrawList::new(),
             scratch_line_buf: String::with_capacity(256),
+            scratch_prefix_buf: String::with_capacity(256),
             scratch_display_buf: String::with_capacity(256),
             scratch_disp_to_line: Vec::new(),
             scratch_line_to_disp: Vec::new(),
+            scratch_pre_disp_to_raw: Vec::new(),
             scratch_spans: Vec::with_capacity(64),
             scratch_dirty_lines: Vec::with_capacity(16),
             scratch_bracket_text: String::with_capacity(1024),
             scratch_bracket_stack: Vec::with_capacity(64),
+            scratch_move_tagged: Vec::with_capacity(16),
+            scratch_visible_line_runs: Vec::with_capacity(32),
             cached_bracket_key: (0, usize::MAX),
             cached_bracket_pair: None,
             drag_mode: DragMode::None,
@@ -1199,7 +1479,7 @@ impl EditorViewportSurface {
             minimap_interaction: MinimapInteraction::new(),
             last_minimap_metrics: MinimapMetrics::default(),
         };
-        if surface.document.rope().line_count() <= 4_096 {
+        if surface.document.rope().line_count() <= MAX_STRUCTURAL_FOLD_LINES {
             surface.refresh_structural_folds();
         }
         surface
@@ -1278,13 +1558,26 @@ impl EditorViewportSurface {
         (self.scroll_x, self.scroll_y)
     }
 
-    /// Sets the surface bounds in surface-local logical pixels.
+    /// Sets the surface bounds in surface-local logical pixels, immediately invalidating stale
+    /// soft-wrap geometry when the code viewport width changes and clamping scroll offsets.
     pub fn set_bounds(&mut self, bounds: Rect) {
         self.surface_bounds = bounds;
+        if self.config.word_wrap {
+            let wrap_bits = self.current_wrap_width().to_bits();
+            if self.last_wrap_width_bits != wrap_bits {
+                self.style_epoch = self.style_epoch.saturating_add(1);
+                self.shaped_cache.clear();
+                self.prepared_overflow.clear();
+                self.viewport.extents_mut().clear_overrides();
+                self.last_wrap_width_bits = wrap_bits;
+                self.metrics_epoch = 0;
+            }
+        }
+        self.clamp_scroll_to_extents();
     }
 
     /// Updates [`EditorSurfaceConfig`], invalidating cached shaped lines when typography or wrap
-    /// inputs change.
+    /// inputs change and clamping `(scroll_x, scroll_y)` cleanly.
     pub fn set_config(&mut self, config: EditorSurfaceConfig) {
         let typography_changed = self.config.font_family != config.font_family
             || self.config.font_size.to_bits() != config.font_size.to_bits()
@@ -1305,8 +1598,12 @@ impl EditorViewportSurface {
             self.style_epoch = self.style_epoch.saturating_add(1);
             self.metrics_epoch = 0;
             self.shaped_cache.clear();
+            self.prepared_overflow.clear();
             self.viewport.extents_mut().clear_overrides();
+            self.max_content_width = 0.0;
+            self.max_content_width_line = 0;
         }
+        self.clamp_scroll_to_extents();
     }
 
     /// Updates [`EditorSurfaceTheme`], invalidating cached shaped glyph colors if syntax colors
@@ -1316,6 +1613,7 @@ impl EditorViewportSurface {
             self.theme = theme;
             self.style_epoch = self.style_epoch.saturating_add(1);
             self.shaped_cache.clear();
+            self.prepared_overflow.clear();
         }
     }
 
@@ -1323,7 +1621,9 @@ impl EditorViewportSurface {
     pub fn set_grammar(&mut self, grammar: Box<dyn LanguageGrammar>) {
         self.grammar = grammar;
         self.highlight = HighlightState::default();
-        if self.document.rope().line_count() <= 2_048 {
+        self.syntax_checkpoints.clear();
+        self.highlight_active = self.document.rope().line_count() <= MAX_INLINE_HIGHLIGHT_LINES;
+        if self.highlight_active {
             let tokenizer = GrammarTokenizer::new(&*self.grammar);
             let theme = self.theme;
             self.highlight
@@ -1333,16 +1633,21 @@ impl EditorViewportSurface {
         }
         self.structural_folds.clear();
         self.folds_doc_revision = 0;
-        if self.document.rope().line_count() <= 4_096 {
+        if self.document.rope().line_count() <= MAX_STRUCTURAL_FOLD_LINES {
             self.refresh_structural_folds();
         }
         self.style_epoch = self.style_epoch.saturating_add(1);
         self.shaped_cache.clear();
+        self.prepared_overflow.clear();
         self.cached_bracket_key = (0, usize::MAX);
     }
 
     /// Installs a [`BeforeInputPolicy`] (evaluated on user text mutations and IME commits, never
     /// interrupting active IME preedit composition).
+    ///
+    /// Note: [`BeforeInputPolicy::Custom`] carries an opaque `fret-core`-private hook and fails
+    /// closed on [`EditorViewportSurface`]; install custom closures via
+    /// [`Self::set_before_input_hook`] instead.
     pub fn set_before_input_policy(&mut self, policy: BeforeInputPolicy) {
         self.before_input_policy = policy;
     }
@@ -1385,16 +1690,17 @@ impl EditorViewportSurface {
         &self.structural_folds
     }
 
-    /// Refreshes structural fold candidates using [`LanguageGrammar::extract_structural_folds_in_lines`].
+    /// Refreshes structural fold candidates using [`LanguageGrammar::extract_structural_folds_with_state`].
     pub fn refresh_structural_folds(&mut self) {
         let total = self.document.rope().line_count();
-        self.structural_folds = self
-            .grammar
-            .extract_structural_folds_in_lines(self.document.rope(), 0..total);
+        self.structural_folds =
+            self.grammar
+                .extract_structural_folds_with_state(self.document.rope(), 0..total, 0);
         self.folds_doc_revision = self.document.revision();
     }
 
-    /// Toggles the fold starting at `header_line`, applying reading-anchor scroll compensation.
+    /// Toggles the fold starting at `header_line`, applying reading-anchor scroll compensation,
+    /// restoring cached soft-wrap heights for newly unfolded lines, and clamping scroll bounds.
     pub fn toggle_fold_at(&mut self, header_line: usize) -> bool {
         let existing = self
             .viewport
@@ -1406,6 +1712,8 @@ impl EditorViewportSurface {
                 .viewport
                 .update_folds_anchored(|f| f.toggle_fold(existing));
             self.scroll_y = (self.scroll_y + delta).max(0.0);
+            self.restore_cached_unfolded_heights();
+            self.clamp_scroll_to_extents();
             return true;
         }
         if let Ok(idx) = self
@@ -1417,17 +1725,52 @@ impl EditorViewportSurface {
                 .viewport
                 .update_folds_anchored(|f| f.toggle_fold(range));
             self.scroll_y = (self.scroll_y + delta).max(0.0);
+            self.restore_cached_unfolded_heights();
+            self.clamp_scroll_to_extents();
             return true;
         }
         false
     }
 
-    /// Installs an explicit fold range on the viewport.
+    /// Installs or removes an explicit fold range on the viewport, restoring cached wrapped
+    /// heights on unfold and clamping scroll bounds.
     pub fn toggle_fold_range(&mut self, range: FoldRange) {
         let delta = self
             .viewport
             .update_folds_anchored(|f| f.toggle_fold(range));
         self.scroll_y = (self.scroll_y + delta).max(0.0);
+        self.restore_cached_unfolded_heights();
+        self.clamp_scroll_to_extents();
+    }
+
+    fn restore_cached_unfolded_heights(&mut self) {
+        let total_lines = self.document.rope().line_count();
+        for i in 0..self.shaped_cache.slots.len() {
+            let (occupied, doc_line, style_epoch, preedit_epoch, total_h) = {
+                let s = &self.shaped_cache.slots[i];
+                (
+                    s.occupied,
+                    s.line_index,
+                    s.style_epoch,
+                    s.preedit_epoch,
+                    s.total_height,
+                )
+            };
+            if occupied
+                && doc_line < total_lines
+                && style_epoch == self.style_epoch
+                && preedit_epoch == self.line_preedit_epoch(doc_line)
+                && total_h > 0.0
+                && !self.viewport.folds().is_line_hidden(doc_line)
+            {
+                let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
+                let cur_h = self.viewport.extents().line_height(vis_row);
+                if (total_h - cur_h).abs() > 0.25 {
+                    let delta = self.viewport.set_line_height_anchored(vis_row, total_h);
+                    self.scroll_y = (self.scroll_y + delta).max(0.0);
+                }
+            }
+        }
     }
 
     /// Returns bounded shaped-line LRU cache statistics.
@@ -1445,15 +1788,26 @@ impl EditorViewportSurface {
     #[must_use]
     pub fn cached_line_slice(&self, doc_line: usize) -> Option<Range<usize>> {
         self.shaped_cache
-            .lookup_any_slice(doc_line, self.style_epoch)
+            .lookup_any_slice(
+                doc_line,
+                self.style_epoch,
+                self.line_preedit_epoch(doc_line),
+            )
             .map(|slot| slot.slice_start..slot.slice_end)
     }
 
-    /// Sets focus state; losing focus parks caret blinking (`WakeDemand::Parked`).
+    /// Sets focus state; losing focus cancels active drag/minimap scrub and active IME preedit,
+    /// and parks caret blinking (`WakeDemand::Parked`).
     pub fn set_focused(&mut self, focused: bool, now_ns: u64) {
         self.focused = focused;
         self.caret_blink_visible = focused;
         self.last_blink_ns = now_ns;
+        if !focused {
+            self.drag_mode = DragMode::None;
+            self.minimap_interaction.pointer_up();
+            self.last_pointer_pos = None;
+            self.cancel_preedit();
+        }
     }
 
     /// Returns whether this editor surface currently owns keyboard focus.
@@ -1464,7 +1818,8 @@ impl EditorViewportSurface {
     }
 
     /// Advances caret blink phase using caller-injected monotonic time `now_ns` (never reads an
-    /// ambient OS clock). Returns `true` when caret visibility toggled.
+    /// ambient OS clock), advancing by exact integer intervals to prevent cumulative phase drift.
+    /// Returns `true` when caret visibility toggled.
     pub fn tick_blink(&mut self, now_ns: u64) -> bool {
         if !self.focused || self.config.caret_blink_interval_ms == 0 {
             let target = self.focused;
@@ -1473,26 +1828,44 @@ impl EditorViewportSurface {
             return changed;
         }
         let interval_ns = u64::from(self.config.caret_blink_interval_ms).saturating_mul(1_000_000);
-        if now_ns.saturating_sub(self.last_blink_ns) >= interval_ns {
-            self.caret_blink_visible = !self.caret_blink_visible;
-            self.last_blink_ns = now_ns;
-            return true;
+        let elapsed = now_ns.saturating_sub(self.last_blink_ns);
+        let steps = elapsed / interval_ns;
+        if steps > 0 {
+            self.last_blink_ns = self
+                .last_blink_ns
+                .saturating_add(steps.saturating_mul(interval_ns));
+            if steps % 2 == 1 {
+                self.caret_blink_visible = !self.caret_blink_visible;
+                return true;
+            }
         }
         false
     }
 
     /// Reports the exact [`WakeDemand`] needed by the host scheduler:
-    /// - [`WakeDemand::ContinuousFrame`] during active drag edge-scrolling;
+    /// - [`WakeDemand::ContinuousFrame`] during active drag edge-scrolling when the dragged edge
+    ///   still has remaining scroll travel;
     /// - [`WakeDemand::OneShotDeadline`] for active caret blinking while focused;
     /// - [`WakeDemand::Parked`] whenever idle or unfocused.
     #[must_use]
     pub fn wake_demand(&self, now_ns: u64) -> WakeDemand {
         if self.drag_mode != DragMode::None
-            && self
-                .last_pointer_pos
-                .is_some_and(|pos| !rect_contains(self.layout_regions().code_rect, pos))
+            && self.drag_mode != DragMode::Minimap
+            && let Some(pos) = self.last_pointer_pos
         {
-            return WakeDemand::ContinuousFrame;
+            let regions = self.layout_regions();
+            let (max_x, max_y) = self.scroll_limits(&regions);
+            let can_scroll_up = pos[1] < regions.code_rect.y && self.scroll_y > 0.0;
+            let can_scroll_down = pos[1] > regions.code_rect.y + regions.code_rect.height
+                && self.scroll_y + 0.5 < max_y;
+            let can_scroll_left =
+                !self.config.word_wrap && pos[0] < regions.code_rect.x && self.scroll_x > 0.0;
+            let can_scroll_right = !self.config.word_wrap
+                && pos[0] > regions.code_rect.x + regions.code_rect.width
+                && self.scroll_x + 0.5 < max_x;
+            if can_scroll_up || can_scroll_down || can_scroll_left || can_scroll_right {
+                return WakeDemand::ContinuousFrame;
+            }
         }
         if !self.focused || self.config.caret_blink_interval_ms == 0 {
             return WakeDemand::Parked;
@@ -1504,16 +1877,27 @@ impl EditorViewportSurface {
         }
     }
 
-    /// Pre-warms reusable slot, search, minimap, and shaped-line caches for `bounds` so
-    /// steady-state scroll, caret move, blink, and minimap redraws incur `0 B` heap allocations.
+    /// Pre-warms reusable slot, search, minimap, syntax checkpoint, multi-cursor scratch, and
+    /// shaped-line caches for `bounds` so steady-state scroll (even with active search), multi-
+    /// cursor movement (even 5+ cursors), blink, and minimap redraws incur `0 B` heap allocations.
     pub fn prewarm(&mut self, bounds: Rect, text_cache: &mut TextLayoutCache, out: &mut DrawList) {
         self.surface_bounds = bounds;
         self.ensure_font_metrics(text_cache);
         let max_vis = ((bounds.height / self.default_line_height.max(1.0)).ceil() as usize)
             .saturating_add(self.config.overscan_lines * 2 + 16);
         self.viewport.prewarm(max_vis, 256, 512);
-        self.search.prewarm(256, 256);
+        self.search.prewarm(512, 512);
         self.minimap_renderer.prewarm(512);
+        self.syntax_checkpoints
+            .prewarm(self.document.rope().line_count());
+        if self.scratch_move_tagged.capacity() < 64 {
+            self.scratch_move_tagged
+                .reserve(64usize.saturating_sub(self.scratch_move_tagged.len()));
+        }
+        if self.scratch_visible_line_runs.capacity() < 64 {
+            self.scratch_visible_line_runs
+                .reserve(64usize.saturating_sub(self.scratch_visible_line_runs.len()));
+        }
         if self.scratch_bracket_text.capacity() < BRACKET_SEARCH_RADIUS * 2 + 64 {
             self.scratch_bracket_text.reserve(
                 (BRACKET_SEARCH_RADIUS * 2 + 64).saturating_sub(self.scratch_bracket_text.len()),
@@ -1584,24 +1968,86 @@ impl EditorViewportSurface {
     // Scrolling & Navigation
     // ------------------------------------------------------------------------
 
-    /// Sets vertical and horizontal scroll offsets, clamping cleanly to valid bounds.
-    pub fn set_scroll(&mut self, scroll_x: f64, scroll_y: f64) {
-        self.scroll_x = if scroll_x.is_finite() {
-            scroll_x.max(0.0)
+    #[inline]
+    fn current_wrap_width(&self) -> f32 {
+        if self.config.word_wrap {
+            let regions = self.layout_regions();
+            (regions.code_rect.width
+                - self.config.code_padding_left
+                - self.config.code_padding_right)
+                .max(32.0)
         } else {
             0.0
+        }
+    }
+
+    fn scroll_limits(&self, regions: &EditorLayoutRegions) -> (f64, f64) {
+        let max_x = if self.config.word_wrap {
+            0.0
+        } else {
+            let code_w = f64::from(regions.code_rect.width.max(0.0));
+            let content_w = if self.shaped_cache.occupied_count() > 0 {
+                self.max_content_width
+            } else {
+                (self.document.rope().len_bytes() as f64) * f64::from(self.mono_advance.max(4.0))
+            };
+            let pad = f64::from(self.config.code_padding_left + self.config.code_padding_right);
+            (content_w + pad - code_w).max(0.0)
         };
         let total_vis = self
             .viewport
             .folds()
             .visible_line_count(self.document.rope().line_count());
         let total_h = self.viewport.extents().total_height(total_vis);
-        let max_y = (total_h - f64::from(self.surface_bounds.height.max(0.0))).max(0.0);
-        self.scroll_y = if scroll_y.is_finite() {
-            scroll_y.clamp(0.0, max_y)
+        let max_y = (total_h - f64::from(regions.code_rect.height.max(0.0))).max(0.0);
+        (max_x, max_y)
+    }
+
+    fn clamp_scroll_to_extents(&mut self) {
+        let regions = self.layout_regions();
+        let (max_x, max_y) = self.scroll_limits(&regions);
+        self.scroll_x = if self.config.word_wrap || !self.scroll_x.is_finite() {
+            0.0
+        } else {
+            self.scroll_x.clamp(0.0, max_x)
+        };
+        self.scroll_y = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_y)
         } else {
             0.0
         };
+    }
+
+    fn recompute_max_content_width(&mut self) {
+        let mut best_w = 0.0f64;
+        let mut best_line = 0usize;
+        for slot in &self.shaped_cache.slots {
+            if slot.occupied && slot.style_epoch == self.style_epoch {
+                let w = f64::from(slot.estimated_full_width);
+                if w > best_w {
+                    best_w = w;
+                    best_line = slot.line_index;
+                }
+            }
+        }
+        self.max_content_width = best_w;
+        self.max_content_width_line = best_line;
+    }
+
+    /// Sets vertical and horizontal scroll offsets, clamping cleanly to valid bounds (`scroll_x`
+    /// is always `0.0` when `word_wrap` is enabled).
+    pub fn set_scroll(&mut self, scroll_x: f64, scroll_y: f64) {
+        self.scroll_x = if scroll_x.is_finite() {
+            scroll_x.max(0.0)
+        } else {
+            0.0
+        };
+        self.scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        self.clamp_scroll_to_extents();
     }
 
     /// Applies incremental wheel/trackpad scroll deltas `(delta_x, delta_y)`.
@@ -1670,12 +2116,15 @@ impl EditorViewportSurface {
     }
 
     fn unfold_and_select(&mut self, from: usize, to: usize, text_cache: &mut TextLayoutCache) {
+        self.cancel_preedit();
         let rope_ref = self.document.rope().clone();
         let delta = self.viewport.update_folds_anchored(|folds| {
             folds.unfold_containing(&rope_ref, from);
             folds.unfold_containing(&rope_ref, to);
         });
         self.scroll_y = (self.scroll_y + delta).max(0.0);
+        self.restore_cached_unfolded_heights();
+        self.clamp_scroll_to_extents();
         self.document
             .set_selection(SelectionSet::single(SelectionRange::new(from, to)));
         self.ensure_primary_caret_visible(text_cache);
@@ -1686,36 +2135,30 @@ impl EditorViewportSurface {
     // ------------------------------------------------------------------------
 
     fn ensure_font_metrics(&mut self, text_cache: &mut TextLayoutCache) {
-        let font_rev = text_cache.font_db_rev();
-        let regions = self.layout_regions();
-        let wrap_w = if self.config.word_wrap {
-            (regions.code_rect.width
-                - self.config.code_padding_left
-                - self.config.code_padding_right)
-                .max(32.0)
-        } else {
-            0.0
-        };
+        let font_scope = text_cache.font_scope();
+        let wrap_w = self.current_wrap_width();
         let wrap_bits = wrap_w.to_bits();
         if self.metrics_epoch == self.style_epoch
-            && self.last_font_db_rev == font_rev
+            && self.last_font_scope == Some(font_scope)
             && self.last_wrap_width_bits == wrap_bits
         {
             return;
         }
-        if self.last_font_db_rev != font_rev || self.last_wrap_width_bits != wrap_bits {
+        if self.last_font_scope != Some(font_scope) || self.last_wrap_width_bits != wrap_bits {
             self.style_epoch = self.style_epoch.saturating_add(1);
             self.shaped_cache.clear();
+            self.prepared_overflow.clear();
+            self.max_content_width = 0.0;
+            self.max_content_width_line = 0;
             if self.last_wrap_width_bits != wrap_bits {
                 self.viewport.extents_mut().clear_overrides();
             }
         }
-        self.last_font_db_rev = font_rev;
+        self.last_font_scope = Some(font_scope);
         self.last_wrap_width_bits = wrap_bits;
         self.metrics_epoch = self.style_epoch;
 
         let font_size = self.config.effective_font_size();
-        let scale = self.config.effective_scale_factor();
         let lh_mult = self.config.effective_line_height_mult();
 
         // Shape reference `"0"` through Parley to extract exact tabular advance & line box metrics.
@@ -1733,6 +2176,13 @@ impl EditorViewportSurface {
             ref_piece.advance
         } else {
             font_size * 0.6
+        };
+        let mut cjk_piece = CachedGlyphPiece::default();
+        self.shape_single_piece("中", false, text_cache, &mut cjk_piece, None);
+        self.cjk_advance = if cjk_piece.advance.is_finite() && cjk_piece.advance > 1.0 {
+            cjk_piece.advance
+        } else {
+            self.mono_advance * 2.0
         };
         self.default_line_height = if ref_line_h.is_finite() && ref_line_h > 1.0 {
             ref_line_h
@@ -1764,8 +2214,6 @@ impl EditorViewportSurface {
         let mut ellipsis = CachedGlyphPiece::default();
         self.shape_single_piece("…", false, text_cache, &mut ellipsis, None);
         self.ellipsis_glyph = ellipsis;
-
-        let _ = scale;
     }
 
     fn build_code_text_style(&self, wrap: bool, tabular_nums: bool) -> TextStyle {
@@ -1848,76 +2296,216 @@ impl EditorViewportSurface {
         }
     }
 
-    fn compute_horizontal_slice(
-        &self,
-        line_text: &str,
-        focus_x: Option<f32>,
+    #[inline]
+    fn line_preedit_epoch(&self, doc_line: usize) -> u64 {
+        if let Some(pre) = &self.ime_preedit
+            && self.ime_preedit_doc_revision == self.document.revision()
+            && !pre.text.is_empty()
+            && self.document.rope().byte_to_line(pre.anchor_byte) == doc_line
+        {
+            self.ime_preedit_epoch
+        } else {
+            0
+        }
+    }
+
+    fn incoming_syntax_state(&mut self, doc_line: usize) -> u64 {
+        if doc_line == 0 {
+            return 0;
+        }
+        if self.highlight_active {
+            self.highlight.incoming_fingerprint(doc_line)
+        } else {
+            self.syntax_checkpoints
+                .incoming_state(self.document.rope(), &*self.grammar, doc_line)
+        }
+    }
+
+    fn sync_line_extent_height(&mut self, doc_line: usize, total_h: f32) {
+        if total_h <= 0.0 || self.viewport.folds().is_line_hidden(doc_line) {
+            return;
+        }
+        let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
+        let cur_h = self.viewport.extents().line_height(vis_row);
+        if (total_h - cur_h).abs() > 0.25 {
+            let delta = self.viewport.set_line_height_anchored(vis_row, total_h);
+            self.scroll_y = (self.scroll_y + delta).max(0.0);
+            self.clamp_scroll_to_extents();
+        }
+    }
+
+    fn record_line_width(&mut self, doc_line: usize, full_width: f32) {
+        let w = f64::from(full_width);
+        if w >= self.max_content_width {
+            self.max_content_width = w;
+            self.max_content_width_line = doc_line;
+        } else if doc_line == self.max_content_width_line {
+            self.recompute_max_content_width();
+        }
+    }
+
+    /// Streams `Rope` chunks directly (never materializing an ultra-long 50k+ line into a full
+    /// `String`!) to choose a bounded horizontal/wrap slice, exact pre-slice column & visual
+    /// `origin_x` (accounting for tabs, CJK, and zero-width marks/ZWJ), and copies ONLY the
+    /// bounded slice into `self.scratch_line_buf`.
+    fn read_bounded_line_slice(
+        &mut self,
+        doc_line: usize,
+        target: SliceTarget,
         code_width: f32,
-    ) -> (Range<usize>, f32, bool, f32) {
+    ) -> (Range<usize>, f32, usize, bool, f32) {
+        let rope = self.document.rope();
+        let Some(content_range) = rope.line_content_range(doc_line) else {
+            self.scratch_line_buf.clear();
+            return (0..0, 0.0, 0, false, 0.0);
+        };
+        let content_len = content_range.end - content_range.start;
         let tab_w = self.config.effective_tab_width();
         let adv = self.mono_advance.max(4.0);
-        if self.config.word_wrap || line_text.len() <= self.config.horizontal_slice_threshold_bytes
-        {
-            return (
-                0..line_text.len(),
-                0.0,
-                false,
-                (line_text.len() as f32) * adv,
-            );
+        let cjk_adv = self.cjk_advance.max(adv);
+        let threshold = if self.config.word_wrap {
+            MAX_SHAPED_WRAP_BYTES
+        } else {
+            self.config.horizontal_slice_threshold_bytes
+        };
+
+        if content_len <= threshold {
+            let _ = rope.write_line_to(doc_line, false, &mut self.scratch_line_buf);
+            let est_w = (content_len as f32) * adv;
+            return (0..content_len, 0.0, 0, false, est_w);
         }
 
-        let center_start_x = focus_x
-            .map(|x| (x - code_width * 0.5).max(0.0))
-            .unwrap_or(self.scroll_x as f32);
+        let slice_cap = if self.config.word_wrap {
+            MAX_SHAPED_WRAP_BYTES
+        } else {
+            MAX_HORIZONTAL_SLICE_BYTES
+        };
         let margin = self.config.horizontal_slice_margin_px.max(code_width * 0.5);
         let quantum_px = (HORIZONTAL_SLICE_QUANTUM_COLS as f32) * adv;
-        let raw_min_x = (center_start_x - margin).max(0.0);
-        let target_min_x = (raw_min_x / quantum_px).floor() * quantum_px;
-        let target_max_x = target_min_x + code_width + margin * 2.0 + quantum_px;
 
-        let mut col = 0usize;
-        let mut x = 0.0f32;
-        let mut slice_start = 0usize;
+        let (slice_start, slice_end) = match target {
+            SliceTarget::TargetByte(target_rel) => {
+                let clamped_abs = content_range.start + target_rel.min(content_len);
+                let snapped_abs = snap_grapheme_floor_rope(rope, clamped_abs);
+                let target_snapped = snapped_abs.saturating_sub(content_range.start);
+                let half = (slice_cap / 2).max(512);
+                let raw_start = target_snapped.saturating_sub(half);
+                let raw_end = target_snapped.saturating_add(half).min(content_len);
+                let s = snap_grapheme_floor_rope(rope, content_range.start + raw_start)
+                    .saturating_sub(content_range.start);
+                let e = snap_grapheme_ceil_rope(rope, content_range.start + raw_end)
+                    .min(content_range.end)
+                    .saturating_sub(content_range.start)
+                    .max(s);
+                (s, e)
+            }
+            SliceTarget::ViewportScroll | SliceTarget::FocusX(_) => {
+                let center_start_x = match target {
+                    SliceTarget::FocusX(fx) => (fx - code_width * 0.5).max(0.0),
+                    SliceTarget::ViewportScroll | SliceTarget::TargetByte(_) => {
+                        self.scroll_x as f32
+                    }
+                };
+                let raw_min_x = (center_start_x - margin).max(0.0);
+                let target_min_x = (raw_min_x / quantum_px).floor() * quantum_px;
+                let target_max_x = target_min_x + code_width + margin * 2.0 + quantum_px;
+
+                let mut byte_off = 0usize;
+                let mut col = 0usize;
+                let mut x = 0.0f32;
+                let mut found_start = target_min_x <= 0.0;
+                let mut raw_start = 0usize;
+                let mut raw_end = content_len;
+
+                if let Ok(chunks) = rope.chunks_in(content_range.clone()) {
+                    for chunk in chunks {
+                        for (ci, ch) in chunk.char_indices() {
+                            let abs_rel = byte_off + ci;
+                            if !found_start && x >= target_min_x {
+                                raw_start = abs_rel;
+                                found_start = true;
+                            }
+                            if found_start
+                                && (x >= target_max_x
+                                    || abs_rel.saturating_sub(raw_start) >= slice_cap)
+                            {
+                                raw_end = abs_rel;
+                                break;
+                            }
+                            let (step_cols, step_px) =
+                                char_visual_metrics(ch, col, tab_w, adv, cjk_adv);
+                            col += step_cols;
+                            x += step_px;
+                        }
+                        if raw_end < content_len {
+                            break;
+                        }
+                        byte_off += chunk.len();
+                    }
+                }
+
+                if !found_start {
+                    let tail_raw = content_len.saturating_sub(1024);
+                    let s = snap_grapheme_floor_rope(rope, content_range.start + tail_raw)
+                        .saturating_sub(content_range.start);
+                    (s, content_len)
+                } else {
+                    let s = snap_grapheme_floor_rope(rope, content_range.start + raw_start)
+                        .saturating_sub(content_range.start);
+                    let e = snap_grapheme_ceil_rope(rope, content_range.start + raw_end)
+                        .min(content_range.end)
+                        .saturating_sub(content_range.start)
+                        .max(s);
+                    (s, e)
+                }
+            }
+        };
+
+        // Compute exact `(slice_start_col, slice_origin_x)` by streaming `0..slice_start` after
+        // boundary snapping so tab stops and CJK/emoji widths align seamlessly.
+        let mut slice_start_col = 0usize;
         let mut slice_origin_x = 0.0f32;
-        let mut found_start = target_min_x <= 0.0;
-        let mut slice_end = line_text.len();
+        if slice_start > 0
+            && let Ok(chunks) =
+                rope.chunks_in(content_range.start..(content_range.start + slice_start))
+        {
+            for chunk in chunks {
+                for ch in chunk.chars() {
+                    let (step_cols, step_px) =
+                        char_visual_metrics(ch, slice_start_col, tab_w, adv, cjk_adv);
+                    slice_start_col += step_cols;
+                    slice_origin_x += step_px;
+                }
+            }
+        }
 
-        for (byte_idx, ch) in line_text.char_indices() {
-            if !found_start && x >= target_min_x {
-                slice_start = byte_idx;
-                slice_origin_x = x;
-                found_start = true;
-            }
-            if found_start && x >= target_max_x {
-                slice_end = byte_idx;
-                break;
-            }
-            let step_cols = char_visual_columns(ch, col, tab_w);
-            col += step_cols;
-            x += (step_cols as f32) * adv;
+        // Copy ONLY the bounded slice `[slice_start..slice_end)` into `scratch_line_buf`!
+        self.scratch_line_buf.clear();
+        if let Ok(slice) =
+            rope.slice((content_range.start + slice_start)..(content_range.start + slice_end))
+        {
+            slice.append_to(&mut self.scratch_line_buf);
         }
-        if !found_start {
-            // Scrolled past the end of the line: slice the tail so hit-testing still works.
-            let tail_target = line_text.len().saturating_sub(512);
-            slice_start = fret_core::text::grapheme_floor(line_text, tail_target);
-            slice_origin_x = x.saturating_sub_f32((line_text.len() - slice_start) as f32 * adv);
-            slice_end = line_text.len();
+
+        let avg_px_per_byte = if slice_start > 0 {
+            (slice_origin_x / slice_start as f32).clamp(adv * 0.25, cjk_adv)
         } else {
-            slice_start = fret_core::text::grapheme_floor(line_text, slice_start);
-            slice_end = fret_core::text::grapheme_ceil(line_text, slice_end).max(slice_start);
-            // Recompute exact origin_x for snapped `slice_start` when needed.
-            if slice_start == 0 {
-                slice_origin_x = 0.0;
-            }
-        }
-        let est_full_width = (line_text.len() as f32) * adv;
-        (slice_start..slice_end, slice_origin_x, true, est_full_width)
+            adv
+        };
+        let est_full_width = (content_len as f32 * avg_px_per_byte).max(slice_origin_x);
+        (
+            slice_start..slice_end,
+            slice_origin_x,
+            slice_start_col,
+            true,
+            est_full_width,
+        )
     }
 
     fn ensure_line_shaped(
         &mut self,
         doc_line: usize,
-        focus_x: Option<f32>,
+        target: SliceTarget,
         text_cache: &mut TextLayoutCache,
     ) -> usize {
         self.ensure_font_metrics(text_cache);
@@ -1926,49 +2514,75 @@ impl EditorViewportSurface {
             - self.config.code_padding_left
             - self.config.code_padding_right)
             .max(32.0);
-        let syntax_state_in = self.highlight.incoming_fingerprint(doc_line);
+        let syntax_state_in = self.incoming_syntax_state(doc_line);
         let style_epoch = self.style_epoch;
+        let preedit_epoch = self.line_preedit_epoch(doc_line);
 
-        // Read line text into scratch without allocating if not already small/cached.
-        // Fast path: check if an un-sliced cache entry is already warm for non-huge lines!
-        let content_len = self
+        // Fast zero-alloc path: check if an un-sliced cache entry is already warm.
+        let content_range = self
             .document
             .rope()
             .line_content_range(doc_line)
-            .map_or(0, |r| r.end - r.start);
-        if (self.config.word_wrap || content_len <= self.config.horizontal_slice_threshold_bytes)
-            && let Some(slot_idx) =
-                self.shaped_cache
-                    .lookup(doc_line, 0..content_len, syntax_state_in, style_epoch)
+            .unwrap_or(0..0);
+        let content_len = content_range.end - content_range.start;
+        let threshold = if self.config.word_wrap {
+            MAX_SHAPED_WRAP_BYTES
+        } else {
+            self.config.horizontal_slice_threshold_bytes
+        };
+        if content_len <= threshold
+            && let Some(slot_idx) = self.shaped_cache.lookup(
+                doc_line,
+                0..content_len,
+                syntax_state_in,
+                style_epoch,
+                preedit_epoch,
+            )
         {
+            let h = self.shaped_cache.slots[slot_idx].total_height;
+            self.sync_line_extent_height(doc_line, h);
             return slot_idx;
         }
 
-        let _ = self
-            .document
-            .rope()
-            .write_line_to(doc_line, false, &mut self.scratch_line_buf);
-        let (slice_range, slice_origin_x, slice_is_partial, est_full_w) =
-            self.compute_horizontal_slice(&self.scratch_line_buf, focus_x, code_width);
+        let (slice_range, slice_origin_x, slice_start_col, slice_is_partial, est_full_w) =
+            self.read_bounded_line_slice(doc_line, target, code_width);
 
-        if let Some(slot_idx) =
-            self.shaped_cache
-                .lookup(doc_line, slice_range.clone(), syntax_state_in, style_epoch)
-        {
-            return slot_idx;
-        }
-
-        let slot_idx = self.shaped_cache.allocate_slot_for(
+        if let Some(slot_idx) = self.shaped_cache.lookup(
             doc_line,
             slice_range.clone(),
+            syntax_state_in,
+            style_epoch,
+            preedit_epoch,
+        ) {
+            let h = self.shaped_cache.slots[slot_idx].total_height;
+            self.sync_line_extent_height(doc_line, h);
+            return slot_idx;
+        }
+
+        let slot_idx = self.shaped_cache.allocate_slot_for(SlotAllocKey {
+            line_index: doc_line,
+            slice_start: slice_range.start,
+            slice_end: slice_range.end,
             slice_origin_x,
             slice_is_partial,
             syntax_state_in,
             style_epoch,
-        );
+            preedit_epoch,
+        });
 
-        let slice_text = &self.scratch_line_buf[slice_range.clone()];
-        if slice_text.is_empty() {
+        // Check if active IME preedit is anchored inside this slice.
+        let preedit_splice: Option<(usize, Range<usize>)> = if preedit_epoch != 0
+            && let Some(pre) = &self.ime_preedit
+            && pre.anchor_byte >= content_range.start + slice_range.start
+            && pre.anchor_byte <= content_range.start + slice_range.end
+        {
+            let rel_in_slice = pre.anchor_byte - (content_range.start + slice_range.start);
+            Some((rel_in_slice, pre.cursor_utf8.clone()))
+        } else {
+            None
+        };
+
+        if self.scratch_line_buf.is_empty() && preedit_splice.is_none() {
             let lh = self.default_line_height;
             let bl = self.default_baseline;
             let slot = &mut self.shaped_cache.slots[slot_idx];
@@ -1991,19 +2605,43 @@ impl EditorViewportSurface {
             slot.total_height = lh;
             slot.max_width = 0.0;
             slot.estimated_full_width = 0.0;
+            self.sync_line_extent_height(doc_line, lh);
             return slot_idx;
         }
 
-        // Expand tabs into `scratch_display_buf` and maintain exact byte mapping.
+        // Build display text (expanding tabs from `slice_start_col` and splicing active IME
+        // preedit if anchored in this slice) while maintaining exact byte mappings.
         let tab_w = self.config.effective_tab_width();
-        let has_tabs = slice_text.contains('\t');
+        let has_preedit = preedit_splice.is_some();
+        let has_tabs = self.scratch_line_buf.contains('\t')
+            || self
+                .ime_preedit
+                .as_ref()
+                .is_some_and(|p| has_preedit && p.text.contains('\t'));
+        let needs_map = has_tabs || has_preedit;
+
         self.scratch_display_buf.clear();
         self.scratch_disp_to_line.clear();
         self.scratch_line_to_disp.clear();
-        if has_tabs {
-            self.scratch_line_to_disp.resize(slice_text.len() + 1, 0);
-            let mut col = 0usize;
-            for (rel_byte, ch) in slice_text.char_indices() {
+        self.scratch_pre_disp_to_raw.clear();
+
+        let mut pre_disp_range: Option<Range<usize>> = None;
+        let mut pre_anchor_rel_in_slice = usize::MAX;
+        let mut pre_cursor_end_raw = 0usize;
+
+        if needs_map {
+            let slice_len = self.scratch_line_buf.len();
+            self.scratch_line_to_disp.resize(slice_len + 1, 0);
+            let mut col = slice_start_col;
+            let pre_at = preedit_splice.as_ref().map(|(rel, _)| *rel);
+            if let Some((rel, cur)) = &preedit_splice {
+                pre_anchor_rel_in_slice = *rel;
+                pre_cursor_end_raw = cur.end;
+            }
+            let prefix_end = pre_at.unwrap_or(slice_len);
+
+            // 1. Prefix before preedit (or whole slice if no preedit).
+            for (rel_byte, ch) in self.scratch_line_buf[..prefix_end].char_indices() {
                 let disp_pos = self.scratch_display_buf.len();
                 self.scratch_line_to_disp[rel_byte] = disp_pos;
                 if ch == '\t' {
@@ -2021,30 +2659,127 @@ impl EditorViewportSurface {
                         self.scratch_disp_to_line
                             .push(slice_range.start + rel_byte + k);
                     }
-                    col += 1;
+                    col += char_visual_columns(ch, col, tab_w);
                 }
             }
-            self.scratch_line_to_disp[slice_text.len()] = self.scratch_display_buf.len();
+
+            // 2. Spliced active IME preedit text (shifts subsequent document text visually!).
+            if pre_at.is_some()
+                && let Some(pre) = &self.ime_preedit
+            {
+                let p_disp_start = self.scratch_display_buf.len();
+                for (raw_byte, ch) in pre.text.char_indices() {
+                    if ch == '\t' {
+                        let spaces = tab_w - (col % tab_w);
+                        for _ in 0..spaces {
+                            self.scratch_display_buf.push(' ');
+                            self.scratch_disp_to_line.push(usize::MAX);
+                            self.scratch_pre_disp_to_raw.push(raw_byte);
+                        }
+                        col += spaces;
+                    } else {
+                        let mut buf = [0u8; 4];
+                        let enc = ch.encode_utf8(&mut buf);
+                        self.scratch_display_buf.push_str(enc);
+                        for k in 0..enc.len() {
+                            self.scratch_disp_to_line.push(usize::MAX);
+                            self.scratch_pre_disp_to_raw.push(raw_byte + k);
+                        }
+                        col += char_visual_columns(ch, col, tab_w);
+                    }
+                }
+                let p_disp_end = self.scratch_display_buf.len();
+                self.scratch_pre_disp_to_raw.push(pre.text.len());
+                pre_disp_range = Some(p_disp_start..p_disp_end);
+            }
+
+            // 3. Suffix starting at `prefix_end` (shifted right by preedit).
+            for (offset, ch) in self.scratch_line_buf[prefix_end..].char_indices() {
+                let rel_byte = prefix_end + offset;
+                let disp_pos = self.scratch_display_buf.len();
+                self.scratch_line_to_disp[rel_byte] = disp_pos;
+                if ch == '\t' {
+                    let spaces = tab_w - (col % tab_w);
+                    for _ in 0..spaces {
+                        self.scratch_display_buf.push(' ');
+                        self.scratch_disp_to_line.push(slice_range.start + rel_byte);
+                    }
+                    col += spaces;
+                } else {
+                    let mut buf = [0u8; 4];
+                    let enc = ch.encode_utf8(&mut buf);
+                    self.scratch_display_buf.push_str(enc);
+                    for k in 0..enc.len() {
+                        self.scratch_disp_to_line
+                            .push(slice_range.start + rel_byte + k);
+                    }
+                    col += char_visual_columns(ch, col, tab_w);
+                }
+            }
+            self.scratch_line_to_disp[slice_len] = self.scratch_display_buf.len();
             self.scratch_disp_to_line.push(slice_range.end);
         } else {
-            self.scratch_display_buf.push_str(slice_text);
+            self.scratch_display_buf.push_str(&self.scratch_line_buf);
         }
 
-        // Tokenize line (or visible slice for ultra-long lines) for syntax colors.
+        // Tokenize line (recovering exact prefix lexical state for partial horizontal slices!).
         self.scratch_spans.clear();
-        let tok_state = if slice_is_partial && slice_range.start > 0 {
-            0
-        } else {
-            syntax_state_in
-        };
-        self.grammar
-            .tokenize_line(slice_text, tok_state, &mut |span| {
-                if !span.is_empty() && span.end <= slice_text.len() {
-                    self.scratch_spans.push(span);
-                }
-            });
+        let (tok_state, prefix_in_line_comment, prefix_open_quote) =
+            if slice_is_partial && slice_range.start > 0 {
+                recover_line_prefix_lexical_state(
+                    self.document.rope(),
+                    &*self.grammar,
+                    content_range.start,
+                    slice_range.start,
+                    syntax_state_in,
+                    &mut self.scratch_prefix_buf,
+                )
+            } else {
+                (syntax_state_in, false, None)
+            };
 
-        let wrap = self.config.word_wrap && !slice_is_partial;
+        if prefix_in_line_comment {
+            if !self.scratch_line_buf.is_empty() {
+                self.scratch_spans.push(HighlightSpan::new(
+                    0,
+                    self.scratch_line_buf.len(),
+                    HighlightTokenKind::Comment,
+                ));
+            }
+        } else if let Some(quote_byte) = prefix_open_quote {
+            let close_end = find_unescaped_quote_end(&self.scratch_line_buf, quote_byte);
+            if close_end > 0 {
+                self.scratch_spans.push(HighlightSpan::new(
+                    0,
+                    close_end,
+                    HighlightTokenKind::String,
+                ));
+            }
+            if close_end < self.scratch_line_buf.len() {
+                let tail = &self.scratch_line_buf[close_end..];
+                let out_spans = &mut self.scratch_spans;
+                self.grammar.tokenize_line(tail, 0, &mut |span| {
+                    if !span.is_empty() && span.end <= tail.len() {
+                        out_spans.push(HighlightSpan::new(
+                            close_end + span.start,
+                            close_end + span.end,
+                            span.kind,
+                        ));
+                    }
+                });
+            }
+        } else {
+            let slice_text = self.scratch_line_buf.as_str();
+            let out_spans = &mut self.scratch_spans;
+            self.grammar
+                .tokenize_line(slice_text, tok_state, &mut |span| {
+                    if !span.is_empty() && span.end <= slice_text.len() {
+                        out_spans.push(span);
+                    }
+                });
+        }
+
+        let wrap = self.config.word_wrap;
         let scale = self.config.effective_scale_factor();
         let text_style = self.build_code_text_style(wrap, false);
         let default_fg = self.theme.foreground;
@@ -2068,6 +2803,7 @@ impl EditorViewportSurface {
         let theme = self.theme;
         let spans = &self.scratch_spans;
         let line_to_disp = &self.scratch_line_to_disp;
+        let pre_range_for_marks = pre_disp_range.clone();
         self.scratch_tree
             .update_text_decorations(self.scratch_node, |overlay| {
                 overlay.clear();
@@ -2076,15 +2812,45 @@ impl EditorViewportSurface {
                     if color == default_fg {
                         continue;
                     }
-                    let (ds, de) = if has_tabs {
-                        (line_to_disp[span.start], line_to_disp[span.end])
+                    if !needs_map {
+                        if span.start < span.end {
+                            overlay.push_mark(
+                                MarkDecoration::new(span.start..span.end)
+                                    .with(|m| m.foreground = Some(color)),
+                            );
+                        }
+                    } else if let Some(ref p_range) = pre_range_for_marks
+                        && span.start < pre_anchor_rel_in_slice
+                        && span.end > pre_anchor_rel_in_slice
+                    {
+                        let ds1 = line_to_disp[span.start];
+                        let de1 = p_range.start;
+                        let ds2 = p_range.end;
+                        let de2 = line_to_disp[span.end];
+                        if ds1 < de1 {
+                            overlay.push_mark(
+                                MarkDecoration::new(ds1..de1).with(|m| m.foreground = Some(color)),
+                            );
+                        }
+                        if ds2 < de2 {
+                            overlay.push_mark(
+                                MarkDecoration::new(ds2..de2).with(|m| m.foreground = Some(color)),
+                            );
+                        }
                     } else {
-                        (span.start, span.end)
-                    };
-                    if ds < de {
-                        overlay.push_mark(
-                            MarkDecoration::new(ds..de).with(|m| m.foreground = Some(color)),
-                        );
+                        let ds = line_to_disp[span.start];
+                        let de = if let Some(ref p_range) = pre_range_for_marks
+                            && span.end == pre_anchor_rel_in_slice
+                        {
+                            p_range.start
+                        } else {
+                            line_to_disp[span.end]
+                        };
+                        if ds < de {
+                            overlay.push_mark(
+                                MarkDecoration::new(ds..de).with(|m| m.foreground = Some(color)),
+                            );
+                        }
                     }
                 }
             });
@@ -2124,30 +2890,21 @@ impl EditorViewportSurface {
             }
         }
 
-        // Capture exact Parley grapheme stops & visual-line boxes.
+        // Capture exact Parley grapheme stops & visual-line boxes (including preedit stops!).
         let disp_to_line = &self.scratch_disp_to_line;
+        let pre_disp_to_raw = &self.scratch_pre_disp_to_raw;
         let slice_start = slice_range.start;
         let default_lh = self.default_line_height;
         let default_bl = self.default_baseline;
+        let pre_anchor_line_byte = slice_start.saturating_add(pre_anchor_rel_in_slice);
+        let mut pre_start_geom: Option<(usize, f32)> = None;
+        let mut pre_end_geom: Option<(usize, f32)> = None;
         let mut vl_initialized = [false; 64];
+
         text_cache.visit_grapheme_carets(
             &self.scratch_tree,
             self.scratch_node,
             |disp_byte, _, up, down| {
-                let line_byte = if has_tabs {
-                    disp_to_line
-                        .get(disp_byte)
-                        .copied()
-                        .unwrap_or(slice_range.end)
-                } else {
-                    slice_start + disp_byte
-                };
-                // Collapse expanded interior spaces of a tab into the tab's start stop.
-                if let Some(last) = slot.stops.last()
-                    && last.line_byte == line_byte
-                {
-                    return;
-                }
                 let up_vl = up.line_index();
                 let down_vl = down.line_index();
                 let needed = up_vl.max(down_vl) + 1;
@@ -2163,12 +2920,105 @@ impl EditorViewportSurface {
                         stop_range: 0..0,
                     });
                 }
+
+                // Update Parley visual line metrics for every visited stop.
                 for (vl_idx, placement) in [(up_vl, up), (down_vl, down)] {
                     let vl = &mut slot.visual_lines[vl_idx];
                     vl.bounds = placement.bounds();
                     vl.baseline = placement.baseline();
                     vl.caret_top = placement.caret().y;
                     vl.caret_height = placement.caret().height.max(1.0);
+                }
+
+                // Handle spliced IME preedit stops cleanly.
+                if let Some(ref p_range) = pre_disp_range
+                    && disp_byte >= p_range.start
+                    && disp_byte <= p_range.end
+                {
+                    let rel_pre_disp = disp_byte - p_range.start;
+                    let raw_pre_byte = pre_disp_to_raw
+                        .get(rel_pre_disp)
+                        .copied()
+                        .unwrap_or(pre_disp_to_raw.last().copied().unwrap_or(0));
+                    if slot
+                        .preedit_stops
+                        .last()
+                        .is_none_or(|last| last.line_byte != raw_pre_byte)
+                    {
+                        slot.preedit_stops.push(ShapedCaretStop {
+                            line_byte: raw_pre_byte,
+                            up_line: up_vl,
+                            up_x: up.caret().x,
+                            down_line: down_vl,
+                            down_x: down.caret().x,
+                        });
+                    }
+                    if disp_byte == p_range.start {
+                        pre_start_geom = Some((down_vl, down.caret().x));
+                        for vl_idx in [up_vl, down_vl] {
+                            let vl = &mut slot.visual_lines[vl_idx];
+                            let first_visit = if vl_idx < vl_initialized.len() {
+                                let prev = vl_initialized[vl_idx];
+                                vl_initialized[vl_idx] = true;
+                                !prev
+                            } else {
+                                vl.line_bytes.is_empty() && vl.line_bytes.start == slice_start
+                            };
+                            if first_visit {
+                                vl.line_bytes = pre_anchor_line_byte..pre_anchor_line_byte;
+                            } else {
+                                vl.line_bytes.start = vl.line_bytes.start.min(pre_anchor_line_byte);
+                                vl.line_bytes.end = vl.line_bytes.end.max(pre_anchor_line_byte);
+                            }
+                        }
+                        if slot
+                            .stops
+                            .last()
+                            .is_none_or(|last| last.line_byte != pre_anchor_line_byte)
+                        {
+                            slot.stops.push(ShapedCaretStop {
+                                line_byte: pre_anchor_line_byte,
+                                up_line: up_vl,
+                                up_x: up.caret().x,
+                                down_line: down_vl,
+                                down_x: down.caret().x,
+                            });
+                        }
+                    }
+                    if disp_byte == p_range.end {
+                        pre_end_geom = Some((up_vl, up.caret().x));
+                        if let Some(anchor_stop) = slot
+                            .stops
+                            .iter_mut()
+                            .rev()
+                            .find(|s| s.line_byte == pre_anchor_line_byte)
+                        {
+                            anchor_stop.down_line = down_vl;
+                            anchor_stop.down_x = down.caret().x;
+                        }
+                    }
+                    return;
+                }
+
+                let line_byte = if needs_map {
+                    disp_to_line
+                        .get(disp_byte)
+                        .copied()
+                        .unwrap_or(slice_range.end)
+                } else {
+                    slice_start + disp_byte
+                };
+                if line_byte == usize::MAX {
+                    return;
+                }
+                // Collapse expanded interior spaces of a tab into the tab's start stop.
+                if let Some(last) = slot.stops.last()
+                    && last.line_byte == line_byte
+                {
+                    return;
+                }
+                for vl_idx in [up_vl, down_vl] {
+                    let vl = &mut slot.visual_lines[vl_idx];
                     let first_visit = if vl_idx < vl_initialized.len() {
                         let prev = vl_initialized[vl_idx];
                         vl_initialized[vl_idx] = true;
@@ -2193,7 +3043,13 @@ impl EditorViewportSurface {
             },
         );
 
-        // Finalize per-visual-line stop ranges and total height/width.
+        if let (Some((svl, sx)), Some((evl, ex))) = (pre_start_geom, pre_end_geom) {
+            slot.preedit_visual_span = Some((svl, sx, evl, ex));
+            let (cvl, cx) = slot.preedit_x_and_line(pre_cursor_end_raw, EditorAffinity::Upstream);
+            slot.preedit_caret = Some((cvl, cx));
+        }
+
+        // Finalize per-visual-line stop ranges in ONE O(stops) pass (P1-14).
         if slot.visual_lines.is_empty() {
             slot.visual_lines.push(ShapedVisualLine {
                 visual_index: 0,
@@ -2206,15 +3062,28 @@ impl EditorViewportSurface {
             });
         } else {
             for vl in &mut slot.visual_lines {
-                let mut first = slot.stops.len();
-                let mut last = 0usize;
-                for (si, st) in slot.stops.iter().enumerate() {
-                    if st.up_line == vl.visual_index || st.down_line == vl.visual_index {
-                        first = first.min(si);
-                        last = last.max(si + 1);
+                vl.stop_range = 0..0;
+            }
+            let vl_len = slot.visual_lines.len();
+            for (si, st) in slot.stops.iter().enumerate() {
+                if st.up_line < vl_len {
+                    let r = &mut slot.visual_lines[st.up_line].stop_range;
+                    if r.start >= r.end {
+                        *r = si..(si + 1);
+                    } else {
+                        r.start = r.start.min(si);
+                        r.end = r.end.max(si + 1);
                     }
                 }
-                vl.stop_range = if first < last { first..last } else { 0..0 };
+                if st.down_line < vl_len {
+                    let r = &mut slot.visual_lines[st.down_line].stop_range;
+                    if r.start >= r.end {
+                        *r = si..(si + 1);
+                    } else {
+                        r.start = r.start.min(si);
+                        r.end = r.end.max(si + 1);
+                    }
+                }
             }
         }
         let max_w = slot
@@ -2225,23 +3094,17 @@ impl EditorViewportSurface {
         let total_h = slot.visual_lines.last().map_or(default_lh, |vl| {
             (vl.bounds.y + vl.bounds.height).max(default_lh)
         });
-        slot.total_height = total_h;
-        slot.max_width = max_w;
-        slot.estimated_full_width = if slice_is_partial {
+        let full_w = if slice_is_partial {
             est_full_w.max(slice_origin_x + max_w)
         } else {
             max_w
         };
+        slot.total_height = total_h;
+        slot.max_width = max_w;
+        slot.estimated_full_width = full_w;
 
-        // Update Fenwick extent height ONLY when wrapped height diverges from current measured height.
-        let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
-        if !self.viewport.folds().is_line_hidden(doc_line) {
-            let cur_h = self.viewport.extents().line_height(vis_row);
-            if (total_h - cur_h).abs() > 0.25 {
-                let delta = self.viewport.set_line_height_anchored(vis_row, total_h);
-                self.scroll_y = (self.scroll_y + delta).max(0.0);
-            }
-        }
+        self.record_line_width(doc_line, full_w);
+        self.sync_line_extent_height(doc_line, total_h);
         slot_idx
     }
 
@@ -2262,19 +3125,46 @@ impl EditorViewportSurface {
         self.cached_bracket_key = (rev, caret);
         self.cached_bracket_pair = None;
 
-        let rope = self.document.rope();
         let allow_angles = self.grammar.id() == "fret";
         let probes = [
             Some(caret),
-            (caret > 0).then(|| prev_grapheme_boundary_rope(rope, caret)),
+            (caret > 0).then(|| prev_grapheme_boundary_rope(self.document.rope(), caret)),
         ];
         for probe in probes.into_iter().flatten() {
+            let raw_start = self
+                .document
+                .rope()
+                .snap_boundary_ceil(probe.saturating_sub(BRACKET_SEARCH_RADIUS));
+            let start_line = self.document.rope().byte_to_line(raw_start);
+            let line_start = self
+                .document
+                .rope()
+                .line_start_byte(start_line)
+                .unwrap_or(raw_start);
+            let initial_state = if raw_start.saturating_sub(line_start) <= 4_096 {
+                self.incoming_syntax_state(start_line)
+            } else {
+                let prefix_len = raw_start.saturating_sub(line_start);
+                let line_state = self.incoming_syntax_state(start_line);
+                let (st, _, _) = recover_line_prefix_lexical_state(
+                    self.document.rope(),
+                    &*self.grammar,
+                    line_start,
+                    prefix_len,
+                    line_state,
+                    &mut self.scratch_prefix_buf,
+                );
+                st
+            };
             if let Some(mate) = grammar_matching_bracket(
                 &*self.grammar,
-                rope,
-                probe,
-                BRACKET_SEARCH_RADIUS,
-                allow_angles,
+                self.document.rope(),
+                BracketMatchQuery {
+                    byte: probe,
+                    radius: BRACKET_SEARCH_RADIUS,
+                    allow_generic_angles: allow_angles,
+                    initial_state,
+                },
                 &mut self.scratch_bracket_text,
                 &mut self.scratch_bracket_stack,
             ) {
@@ -2287,6 +3177,94 @@ impl EditorViewportSurface {
     // ------------------------------------------------------------------------
     // Single-Pass Unified DrawList Emission
     // ------------------------------------------------------------------------
+
+    fn sync_visible_search(&mut self) {
+        self.scratch_visible_line_runs.clear();
+        for slot in self.viewport.slots() {
+            let line = slot.line_index();
+            if let Some(last) = self.scratch_visible_line_runs.last_mut()
+                && last.end == line
+            {
+                last.end = line + 1;
+            } else {
+                self.scratch_visible_line_runs.push(line..(line + 1));
+            }
+        }
+        self.search.sync_line_ranges(
+            self.document.rope(),
+            self.document.revision(),
+            &self.scratch_visible_line_runs,
+            DEFAULT_MAX_WINDOW_MATCHES,
+        );
+    }
+
+    /// Prepares typography, visible viewport projection, Parley shaped lines, search matches, and
+    /// bracket state for `bounds` using the host's shared `text_cache`.
+    ///
+    /// Call this before [`fret_core::paint::extract_draw_list_with_overlay`] and pair with
+    /// [`Self::prepared_overlay`] so host `NodeKind::Text` nodes and this editor surface share a
+    /// single [`TextLayoutCache`] and [`FontScope`] with zero font-scope clobbering.
+    pub fn prepare_frame(&mut self, bounds: Rect, text_cache: &mut TextLayoutCache) {
+        self.surface_bounds = bounds;
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            self.prepared_overflow.clear();
+            return;
+        }
+        self.ensure_font_metrics(text_cache);
+        let regions = self.layout_regions();
+
+        // 1. Project visible lines, document decorations, diagnostics, and multi-cursor selection.
+        self.project_visible_window(regions.code_rect.height);
+
+        // 2. Ensure all visible lines are shaped via bounded Parley LRU cache. If any wrapped line
+        //    changes height, re-project once so every line's y_offset is exact.
+        let mut any_height_changed = false;
+        let vis_count = self.viewport.slots().len();
+        for i in 0..vis_count {
+            let doc_line = self.viewport.slots().nth(i).map_or(0, |s| s.line_index());
+            let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
+            let before_h = self.viewport.extents().line_height(vis_row);
+            let _ = self.ensure_line_shaped(doc_line, SliceTarget::ViewportScroll, text_cache);
+            let after_h = self.viewport.extents().line_height(vis_row);
+            if (after_h - before_h).abs() > 0.25 {
+                any_height_changed = true;
+            }
+        }
+        if any_height_changed {
+            self.project_visible_window(regions.code_rect.height);
+        }
+
+        // Keep `self.scroll_y` strictly equal to the clamped effective scroll used for painting!
+        self.scroll_y = self.viewport.effective_scroll_y();
+        self.clamp_scroll_to_extents();
+
+        // 3. If `max_cached_lines < visible_lines`, snapshot all visible shaped lines into the
+        //    frame overflow buffer so top visible lines are NEVER evicted before painting (P1-09).
+        //    When `vis_count <= capacity`, `prepared_overflow` stays empty (`0 B` steady-state!).
+        self.prepared_overflow.clear();
+        let final_vis_count = self.viewport.slots().len();
+        if final_vis_count > self.shaped_cache.capacity() {
+            self.prepared_overflow.reserve(final_vis_count);
+            for i in 0..final_vis_count {
+                let doc_line = self.viewport.slots().nth(i).map_or(0, |s| s.line_index());
+                let idx =
+                    self.ensure_line_shaped(doc_line, SliceTarget::ViewportScroll, text_cache);
+                self.prepared_overflow
+                    .push(self.shaped_cache.slots[idx].clone());
+            }
+        }
+
+        // 4. Sync visible search window using compressed logical-line runs (P2-19) & bracket pair.
+        self.sync_visible_search();
+        self.update_matching_bracket();
+        self.prepared_font_scope = Some(text_cache.font_scope());
+    }
+
+    /// Paints a frame previously prepared with [`Self::prepare_frame`] into `out` without
+    /// requiring a second `&mut TextLayoutCache` borrow.
+    pub fn paint_prepared(&mut self, bounds: Rect, opacity: f32, out: &mut DrawList) {
+        self.paint_prepared_inner(bounds, opacity, true, out);
+    }
 
     /// Paints the complete live code editor surface (background, gutter, line numbers, fold
     /// chevrons, git-diff bars, active-line highlight, indent guides, selections, matching
@@ -2304,43 +3282,34 @@ impl EditorViewportSurface {
         if bounds.width <= 0.0 || bounds.height <= 0.0 || opacity <= 0.0 {
             return;
         }
+        self.prepare_frame(bounds, text_cache);
+        self.paint_prepared_inner(bounds, opacity, true, out);
+    }
+
+    fn paint_prepared_inner(
+        &mut self,
+        bounds: Rect,
+        opacity: f32,
+        allow_set_font_scope: bool,
+        out: &mut DrawList,
+    ) {
+        self.surface_bounds = bounds;
+        if bounds.width <= 0.0 || bounds.height <= 0.0 || opacity <= 0.0 {
+            return;
+        }
         let opacity = opacity.clamp(0.0, 1.0);
-        self.ensure_font_metrics(text_cache);
-        out.set_font_scope(text_cache.font_scope());
+        let emit_glyphs = if let Some(scope) = self.prepared_font_scope {
+            if allow_set_font_scope && out.glyphs().is_empty() {
+                out.set_font_scope(scope);
+                true
+            } else {
+                out.font_scope() == scope
+            }
+        } else {
+            false
+        };
 
         let regions = self.layout_regions();
-
-        // 1. Project visible lines, document decorations, diagnostics, and multi-cursor selection.
-        self.project_visible_window(regions.code_rect.height);
-
-        // 2. Ensure all visible lines are shaped via bounded Parley LRU cache. If any wrapped line
-        //    changes height, re-project once so every line's y_offset is exact.
-        let mut any_height_changed = false;
-        let vis_count = self.viewport.slots().len();
-        for i in 0..vis_count {
-            let doc_line = self.viewport.slots().nth(i).map_or(0, |s| s.line_index());
-            let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
-            let before_h = self.viewport.extents().line_height(vis_row);
-            let _ = self.ensure_line_shaped(doc_line, None, text_cache);
-            let after_h = self.viewport.extents().line_height(vis_row);
-            if (after_h - before_h).abs() > 0.25 {
-                any_height_changed = true;
-            }
-        }
-        if any_height_changed {
-            self.project_visible_window(regions.code_rect.height);
-        }
-
-        // 3. Sync visible search window & matching bracket (0 B when warm / unchanged).
-        if let (Some(first), Some(last)) = (
-            self.viewport.slots().next().map(|s| s.line_index()),
-            self.viewport.slots().last().map(|s| s.line_index() + 1),
-        ) {
-            self.search
-                .sync_window(self.document.rope(), self.document.revision(), first..last);
-        }
-        self.update_matching_bracket();
-
         let effective_scroll_y = self.viewport.effective_scroll_y();
         let scroll_x = self.scroll_x as f32;
         let code_origin_x = regions.code_rect.x + self.config.code_padding_left - scroll_x;
@@ -2348,6 +3317,8 @@ impl EditorViewportSurface {
             .document
             .rope()
             .byte_to_line(self.document.selection().primary().head);
+        let use_overflow = self.prepared_overflow.len() == self.viewport.slots().len()
+            && !self.prepared_overflow.is_empty();
 
         out.push(DrawCmd::PushClip(ClipShape::Box(ClipBox::rect(bounds))));
 
@@ -2394,13 +3365,19 @@ impl EditorViewportSurface {
             let tab_w = self.config.effective_tab_width();
             let indent_step_px = (tab_w as f32) * self.mono_advance;
 
-            for slot in self.viewport.slots() {
+            for (slot_ord, slot) in self.viewport.slots().enumerate() {
                 let doc_line = slot.line_index();
                 let line_top = regions.code_rect.y + (slot.y_offset() - effective_scroll_y) as f32;
-                let Some(shaped) = self
-                    .shaped_cache
-                    .lookup_any_slice(doc_line, self.style_epoch)
-                else {
+                let shaped = if use_overflow {
+                    self.prepared_overflow.get(slot_ord)
+                } else {
+                    self.shaped_cache.lookup_any_slice(
+                        doc_line,
+                        self.style_epoch,
+                        self.line_preedit_epoch(doc_line),
+                    )
+                };
+                let Some(shaped) = shaped else {
                     continue;
                 };
                 let line_height = shaped.total_height;
@@ -2583,16 +3560,22 @@ impl EditorViewportSurface {
                 }
 
                 // 3h. Shaped syntax-colored code glyph runs (exact Parley glyphs, 0 B alloc!).
-                let glyph_ox = code_origin_x + shaped.slice_origin_x;
-                for run in &shaped.runs {
-                    let s = run.start as usize;
-                    let e = s
-                        .saturating_add(run.count as usize)
-                        .min(shaped.glyphs.len());
-                    if s < e {
-                        let mut color = run.color;
-                        color.a *= opacity;
-                        out.push_glyph_run_at(&shaped.glyphs[s..e], color, (glyph_ox, line_top));
+                if emit_glyphs {
+                    let glyph_ox = code_origin_x + shaped.slice_origin_x;
+                    for run in &shaped.runs {
+                        let s = run.start as usize;
+                        let e = s
+                            .saturating_add(run.count as usize)
+                            .min(shaped.glyphs.len());
+                        if s < e {
+                            let mut color = run.color;
+                            color.a *= opacity;
+                            out.push_glyph_run_at(
+                                &shaped.glyphs[s..e],
+                                color,
+                                (glyph_ox, line_top),
+                            );
+                        }
                     }
                 }
 
@@ -2614,7 +3597,7 @@ impl EditorViewportSurface {
                         opacity,
                         QuadPaint::default().with(|p| p.corners = Corners::all(3.0)),
                     );
-                    if !self.ellipsis_glyph.glyphs.is_empty() {
+                    if emit_glyphs && !self.ellipsis_glyph.glyphs.is_empty() {
                         let mut ink = self.theme.fold_placeholder_ink;
                         ink.a *= opacity;
                         let gy = line_top + vl0.baseline - self.ellipsis_glyph.baseline;
@@ -2650,20 +3633,25 @@ impl EditorViewportSurface {
                     }
                 }
 
-                // 3k. Active IME preedit underline indicator when anchored on this line.
-                if let Some(preedit) = &self.ime_preedit
-                    && preedit.anchor_byte >= line_start_byte
-                    && preedit.anchor_byte <= line_end_byte
-                {
-                    let rel = preedit.anchor_byte - line_start_byte;
-                    let (vl_idx, cx) = shaped.caret_x_and_line(rel, EditorAffinity::Downstream);
-                    if let Some(vl) = shaped.visual_lines.get(vl_idx) {
-                        let pre_w = ((preedit.text.chars().count().max(1) as f32)
-                            * self.mono_advance)
-                            .max(self.mono_advance);
+                // 3k. Active IME preedit underline using exact Parley spliced preedit bounds!
+                if let Some((start_vl, start_x, end_vl, end_x)) = shaped.preedit_visual_span {
+                    for vl_idx in start_vl..=end_vl.min(shaped.visual_lines.len().saturating_sub(1))
+                    {
+                        let vl = &shaped.visual_lines[vl_idx];
+                        let x0 = if vl_idx == start_vl {
+                            shaped.slice_origin_x + start_x
+                        } else {
+                            shaped.slice_origin_x + vl.bounds.x
+                        };
+                        let x1 = if vl_idx == end_vl {
+                            shaped.slice_origin_x + end_x
+                        } else {
+                            shaped.slice_origin_x + vl.bounds.x + vl.bounds.width
+                        };
+                        let w = (x1 - x0).abs().max(self.mono_advance * 0.5);
                         let ul_y = line_top + vl.baseline + self.default_underline_offset;
                         out.push_underline_quad(
-                            Rect::new(code_origin_x + cx, ul_y, pre_w, 2.0),
+                            Rect::new(code_origin_x + x0.min(x1), ul_y, w, 2.0),
                             self.theme.ime_preedit_underline,
                             opacity,
                             QuadPattern::DashedUnderline {
@@ -2674,16 +3662,22 @@ impl EditorViewportSurface {
                     }
                 }
 
-                // 3l. Multi-carets (with blink visibility).
+                // 3l. Multi-carets (with blink visibility and spliced IME preedit caret position).
                 if self.focused && self.caret_blink_visible {
                     for caret in self.viewport.carets() {
                         if caret.line_index == doc_line {
-                            let affinity = if caret.is_primary {
-                                self.primary_affinity
+                            let (vl_idx, cx) = if caret.is_primary
+                                && let Some(pre_caret) = shaped.preedit_caret
+                            {
+                                pre_caret
                             } else {
-                                EditorAffinity::Downstream
+                                let affinity = if caret.is_primary {
+                                    self.primary_affinity
+                                } else {
+                                    EditorAffinity::Downstream
+                                };
+                                shaped.caret_x_and_line(caret.local_byte, affinity)
                             };
-                            let (vl_idx, cx) = shaped.caret_x_and_line(caret.local_byte, affinity);
                             if let Some(vl) = shaped.visual_lines.get(vl_idx) {
                                 let fill = if caret.is_primary {
                                     self.theme.caret_primary
@@ -2719,13 +3713,19 @@ impl EditorViewportSurface {
                 regions.gutter_rect,
             ))));
 
-            for slot in self.viewport.slots() {
+            for (slot_ord, slot) in self.viewport.slots().enumerate() {
                 let doc_line = slot.line_index();
                 let line_top = regions.code_rect.y + (slot.y_offset() - effective_scroll_y) as f32;
-                let Some(shaped) = self
-                    .shaped_cache
-                    .lookup_any_slice(doc_line, self.style_epoch)
-                else {
+                let shaped = if use_overflow {
+                    self.prepared_overflow.get(slot_ord)
+                } else {
+                    self.shaped_cache.lookup_any_slice(
+                        doc_line,
+                        self.style_epoch,
+                        self.line_preedit_epoch(doc_line),
+                    )
+                };
+                let Some(shaped) = shaped else {
                     continue;
                 };
                 let line_height = shaped.total_height;
@@ -2799,7 +3799,10 @@ impl EditorViewportSurface {
                 }
 
                 // 4d. Line number (0 B stack digit formatting aligned to first Parley baseline!).
-                if self.config.show_line_numbers && regions.line_number_rect.width > 4.0 {
+                if emit_glyphs
+                    && self.config.show_line_numbers
+                    && regions.line_number_rect.width > 4.0
+                {
                     let mut digits_buf = [0u8; 20];
                     let digit_count = format_usize_digits(doc_line + 1, &mut digits_buf);
                     let total_w: f32 = digits_buf[..digit_count]
@@ -3005,13 +4008,14 @@ impl EditorViewportSurface {
         doc_line: usize,
         text_cache: &mut TextLayoutCache,
     ) -> Option<Rect> {
+        self.ensure_font_metrics(text_cache);
         if doc_line >= self.document.rope().line_count()
             || self.viewport.folds().is_line_hidden(doc_line)
         {
             return None;
         }
         let regions = self.layout_regions();
-        let slot_idx = self.ensure_line_shaped(doc_line, None, text_cache);
+        let slot_idx = self.ensure_line_shaped(doc_line, SliceTarget::ViewportScroll, text_cache);
         let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
         let line_top = regions.code_rect.y
             + (self.viewport.extents().line_offset(vis_row) - self.scroll_y) as f32;
@@ -3032,6 +4036,7 @@ impl EditorViewportSurface {
         doc_line: usize,
         text_cache: &mut TextLayoutCache,
     ) -> Option<Rect> {
+        self.ensure_font_metrics(text_cache);
         if !self.config.show_gutter || !self.config.show_fold_column {
             return None;
         }
@@ -3050,6 +4055,7 @@ impl EditorViewportSurface {
         affinity: EditorAffinity,
         text_cache: &mut TextLayoutCache,
     ) -> Option<Rect> {
+        self.ensure_font_metrics(text_cache);
         let clamped = self
             .document
             .rope()
@@ -3067,23 +4073,19 @@ impl EditorViewportSurface {
         } else {
             0
         };
-        let content_len = self
-            .document
-            .rope()
-            .line_content_range(visible_doc_line)
-            .map_or(0, |r| r.end - r.start);
-        let slot_idx = if let Some(existing_idx) = self
-            .shaped_cache
-            .lookup_any_slice_index(visible_doc_line, self.style_epoch)
-            && self.shaped_cache.slots[existing_idx].slice_start <= rel
+        let preedit_epoch = self.line_preedit_epoch(visible_doc_line);
+        let slot_idx = if let Some(existing_idx) = self.shaped_cache.lookup_any_slice_index(
+            visible_doc_line,
+            self.style_epoch,
+            preedit_epoch,
+        ) && self.shaped_cache.slots[existing_idx].slice_start <= rel
             && rel <= self.shaped_cache.slots[existing_idx].slice_end
         {
+            let h = self.shaped_cache.slots[existing_idx].total_height;
+            self.sync_line_extent_height(visible_doc_line, h);
             existing_idx
         } else {
-            let focus_x = (!self.config.word_wrap
-                && content_len > self.config.horizontal_slice_threshold_bytes)
-                .then_some((rel as f32) * self.mono_advance);
-            self.ensure_line_shaped(visible_doc_line, focus_x, text_cache)
+            self.ensure_line_shaped(visible_doc_line, SliceTarget::TargetByte(rel), text_cache)
         };
         let regions = self.layout_regions();
         let vis_row = self.viewport.folds().doc_line_to_visible(visible_doc_line);
@@ -3106,8 +4108,80 @@ impl EditorViewportSurface {
     /// native Fret `Layer`/`Portal` overlays (Completion, Signature Help, Quick Fix) without
     /// stealing focus or interrupting active IME composition.
     pub fn primary_caret_rect(&mut self, text_cache: &mut TextLayoutCache) -> Option<Rect> {
+        self.ensure_font_metrics(text_cache);
+        if let Some(pre) = &self.ime_preedit
+            && self.ime_preedit_doc_revision == self.document.revision()
+            && !pre.text.is_empty()
+        {
+            let anchor = pre.anchor_byte.min(self.document.rope().len_bytes());
+            let doc_line = self.document.rope().byte_to_line(anchor);
+            if !self.viewport.folds().is_line_hidden(doc_line)
+                && let Some(line_start) = self.document.rope().line_start_byte(doc_line)
+            {
+                let rel = anchor.saturating_sub(line_start);
+                let slot_idx =
+                    self.ensure_line_shaped(doc_line, SliceTarget::TargetByte(rel), text_cache);
+                let regions = self.layout_regions();
+                let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
+                let line_top = regions.code_rect.y
+                    + (self.viewport.extents().line_offset(vis_row) - self.scroll_y) as f32;
+                let shaped = &self.shaped_cache.slots[slot_idx];
+                if let Some((vl_idx, cx)) = shaped.preedit_caret
+                    && let Some(vl) = shaped.visual_lines.get(vl_idx)
+                {
+                    let code_origin_x =
+                        regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
+                    return Some(Rect::new(
+                        code_origin_x + cx,
+                        line_top + vl.caret_top,
+                        self.config.caret_width.max(1.0),
+                        vl.caret_height,
+                    ));
+                }
+            }
+        }
         let head = self.document.selection().primary().head;
         self.byte_rect(head, self.primary_affinity, text_cache)
+    }
+
+    fn active_preedit_composition_rect(
+        &mut self,
+        text_cache: &mut TextLayoutCache,
+    ) -> Option<Rect> {
+        let anchor = {
+            let pre = self.ime_preedit.as_ref()?;
+            if self.ime_preedit_doc_revision != self.document.revision() || pre.text.is_empty() {
+                return None;
+            }
+            pre.anchor_byte.min(self.document.rope().len_bytes())
+        };
+        let doc_line = self.document.rope().byte_to_line(anchor);
+        if self.viewport.folds().is_line_hidden(doc_line) {
+            return None;
+        }
+        let line_start = self.document.rope().line_start_byte(doc_line)?;
+        let rel = anchor.saturating_sub(line_start);
+        let slot_idx = self.ensure_line_shaped(doc_line, SliceTarget::TargetByte(rel), text_cache);
+        let regions = self.layout_regions();
+        let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
+        let line_top = regions.code_rect.y
+            + (self.viewport.extents().line_offset(vis_row) - self.scroll_y) as f32;
+        let shaped = &self.shaped_cache.slots[slot_idx];
+        let (svl, sx, evl, ex) = shaped.preedit_visual_span?;
+        let vl_start = shaped.visual_lines.get(svl)?;
+        let vl_end = shaped.visual_lines.get(evl)?;
+        let code_origin_x =
+            regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
+        let left = code_origin_x + shaped.slice_origin_x + sx.min(ex);
+        let right = code_origin_x + shaped.slice_origin_x + sx.max(ex);
+        let top = line_top + vl_start.caret_top;
+        let bottom = line_top + vl_end.caret_top + vl_end.caret_height;
+        Some(Rect::new(
+            left,
+            top,
+            (right - left).max(self.mono_advance * 0.5),
+            (bottom - top).max(vl_start.caret_height),
+        ))
     }
 
     /// Projects the union bounding rectangle of the primary selection in surface-local logical
@@ -3148,22 +4222,40 @@ impl EditorViewportSurface {
             return None;
         };
         let content_range = self.document.rope().line_content_range(doc_line)?;
-        let _ = self
-            .document
-            .rope()
-            .write_line_to(doc_line, false, &mut self.scratch_line_buf);
         let rel = byte.saturating_sub(content_range.start);
+        let state_in = self.incoming_syntax_state(doc_line);
+        let regions = self.layout_regions();
+        let code_w = (regions.code_rect.width
+            - self.config.code_padding_left
+            - self.config.code_padding_right)
+            .max(32.0);
+        let (slice_range, _, _, slice_is_partial, _) =
+            self.read_bounded_line_slice(doc_line, SliceTarget::TargetByte(rel), code_w);
+        let rel_in_slice = rel.saturating_sub(slice_range.start);
+        let tok_state = if slice_is_partial && slice_range.start > 0 {
+            let (st, _, _) = recover_line_prefix_lexical_state(
+                self.document.rope(),
+                &*self.grammar,
+                content_range.start,
+                slice_range.start,
+                state_in,
+                &mut self.scratch_prefix_buf,
+            );
+            st
+        } else {
+            state_in
+        };
         let mut found_span: Option<Range<usize>> = None;
-        let state_in = self.highlight.incoming_fingerprint(doc_line);
         self.grammar
-            .tokenize_line(&self.scratch_line_buf, state_in, &mut |span| {
-                if found_span.is_none() && rel >= span.start && rel < span.end {
+            .tokenize_line(&self.scratch_line_buf, tok_state, &mut |span| {
+                if found_span.is_none() && rel_in_slice >= span.start && rel_in_slice < span.end {
                     found_span = Some(span.range());
                 }
             });
-        let local_range = found_span.or_else(|| word_bounds_in_str(&self.scratch_line_buf, rel))?;
-        let doc_range =
-            (content_range.start + local_range.start)..(content_range.start + local_range.end);
+        let local_range =
+            found_span.or_else(|| word_bounds_in_str(&self.scratch_line_buf, rel_in_slice))?;
+        let doc_range = (content_range.start + slice_range.start + local_range.start)
+            ..(content_range.start + slice_range.start + local_range.end);
         let start_rect = self.byte_rect(doc_range.start, EditorAffinity::Downstream, text_cache)?;
         let end_rect = self.byte_rect(doc_range.end, EditorAffinity::Upstream, text_cache)?;
         let min_x = start_rect.x.min(end_rect.x);
@@ -3203,20 +4295,32 @@ impl EditorViewportSurface {
                 .folds()
                 .visible_line_count(self.document.rope().line_count());
             let total_h = self.viewport.extents().total_height(total_vis);
+            let view_h = f64::from(regions.code_rect.height);
             let metrics = MinimapMetrics::compute(
                 regions.minimap_rect,
                 self.config.minimap,
                 total_vis,
                 total_h,
-                f64::from(regions.code_rect.height),
+                view_h,
                 self.scroll_y,
             );
-            let target_scroll =
-                metrics.scroll_y_for_thumb_top(pos[1] - metrics.thumb_rect.height * 0.5);
-            let approx_vis = self
-                .viewport
-                .extents()
-                .line_at_offset(target_scroll, total_vis);
+            let (target_scroll, approx_vis) = if rect_contains(metrics.code_rect, pos)
+                && !rect_contains(metrics.thumb_rect, pos)
+                && total_vis > 0
+            {
+                let row = metrics.visible_row_at_code_y(pos[1]);
+                let row_top = self.viewport.extents().line_offset(row);
+                let row_h = f64::from(self.viewport.extents().line_height(row));
+                let max_scroll = (total_h - view_h).max(0.0);
+                (
+                    (row_top + row_h * 0.5 - view_h * 0.5).clamp(0.0, max_scroll),
+                    row,
+                )
+            } else {
+                let s = metrics.scroll_y_for_thumb_top(pos[1] - metrics.thumb_rect.height * 0.5);
+                let vis = self.viewport.extents().line_at_offset(s, total_vis);
+                (s, vis)
+            };
             let doc_line = self.viewport.folds().visible_line_to_doc(approx_vis);
             return EditorSurfaceHit::Minimap {
                 scroll_y: target_scroll,
@@ -3251,18 +4355,21 @@ impl EditorViewportSurface {
         let code_origin_x =
             regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
         let line_x = pos[0] - code_origin_x;
-        let slot_idx = if let Some(existing_idx) = self
-            .shaped_cache
-            .lookup_any_slice_index(doc_line, self.style_epoch)
+        let preedit_epoch = self.line_preedit_epoch(doc_line);
+        let slot_idx = if let Some(existing_idx) =
+            self.shaped_cache
+                .lookup_any_slice_index(doc_line, self.style_epoch, preedit_epoch)
             && {
                 let s = &self.shaped_cache.slots[existing_idx];
                 !s.slice_is_partial
                     || (line_x >= s.slice_origin_x
                         && line_x <= s.slice_origin_x + s.max_width + self.mono_advance)
             } {
+            let h = self.shaped_cache.slots[existing_idx].total_height;
+            self.sync_line_extent_height(doc_line, h);
             existing_idx
         } else {
-            self.ensure_line_shaped(doc_line, Some(line_x.max(0.0)), text_cache)
+            self.ensure_line_shaped(doc_line, SliceTarget::FocusX(line_x.max(0.0)), text_cache)
         };
         let line_top_doc_y = self.viewport.extents().line_offset(vis_row);
         let local_y = (doc_y - line_top_doc_y) as f32;
@@ -3324,28 +4431,40 @@ impl EditorViewportSurface {
     ) -> EditorInputOutcome {
         self.last_pointer_pos = Some(pos);
         self.set_focused(true, now_ns);
+        self.cancel_preedit();
         let regions = self.layout_regions();
 
-        // Minimap click-to-jump / drag-to-scrub.
+        // Minimap click-to-jump / drag-to-scrub (exact row lookup on code density clicks!).
         if self.config.show_minimap && rect_contains(regions.minimap_rect, pos) {
             let total_vis = self
                 .viewport
                 .folds()
                 .visible_line_count(self.document.rope().line_count());
             let total_h = self.viewport.extents().total_height(total_vis);
+            let view_h = f64::from(regions.code_rect.height);
             let metrics = MinimapMetrics::compute(
                 regions.minimap_rect,
                 self.config.minimap,
                 total_vis,
                 total_h,
-                f64::from(regions.code_rect.height),
+                view_h,
                 self.scroll_y,
             );
             self.last_minimap_metrics = metrics;
-            if let Some(next_scroll) =
-                self.minimap_interaction
-                    .pointer_down(pos, metrics, self.scroll_y)
-            {
+            let next_scroll = {
+                let extents = self.viewport.extents();
+                self.minimap_interaction.pointer_down_with_row_mapper(
+                    pos,
+                    metrics,
+                    self.scroll_y,
+                    |vis_row| {
+                        let row_top = extents.line_offset(vis_row);
+                        let row_h = f64::from(extents.line_height(vis_row));
+                        (row_top + row_h * 0.5 - view_h * 0.5).max(0.0)
+                    },
+                )
+            };
+            if let Some(next_scroll) = next_scroll {
                 self.drag_mode = DragMode::Minimap;
                 self.set_scroll(self.scroll_x, next_scroll);
                 return EditorInputOutcome {
@@ -3406,6 +4525,7 @@ impl EditorViewportSurface {
                 byte,
                 affinity,
                 doc_line,
+                visual_line,
                 ..
             } => {
                 self.primary_affinity = affinity;
@@ -3414,10 +4534,10 @@ impl EditorViewportSurface {
                 let doc_x = (pos[0] - code_origin_x).max(0.0);
 
                 if modifiers.alt && click_count == 1 {
-                    let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
                     self.drag_mode = DragMode::Column {
                         anchor_doc_x: doc_x,
-                        anchor_vis_row: vis_row,
+                        anchor_doc_line: doc_line,
+                        anchor_visual_line: visual_line,
                     };
                     self.document.set_selection(SelectionSet::single(
                         SelectionRange::caret(byte).with_goal_x(Some(doc_x)),
@@ -3695,50 +4815,100 @@ impl EditorViewportSurface {
             }
             DragMode::Column {
                 anchor_doc_x,
-                anchor_vis_row,
+                anchor_doc_line,
+                anchor_visual_line,
             } => {
                 let total_vis = self
                     .viewport
                     .folds()
                     .visible_line_count(self.document.rope().line_count());
+                let anchor_vis_row = self.viewport.folds().doc_line_to_visible(
+                    anchor_doc_line.min(self.document.rope().line_count().saturating_sub(1)),
+                );
                 let cur_doc_y = (self.scroll_y + f64::from(pos[1] - regions.code_rect.y)).max(0.0);
                 let cur_vis_row = self.viewport.extents().line_at_offset(cur_doc_y, total_vis);
+                let cur_doc_line = self.viewport.folds().visible_line_to_doc(cur_vis_row);
                 let code_origin_x =
                     regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
                 let cur_doc_x = (pos[0] - code_origin_x).max(0.0);
 
-                let (row_lo, row_hi) = if cur_vis_row >= anchor_vis_row {
+                let cur_slot = self.ensure_line_shaped(
+                    cur_doc_line,
+                    SliceTarget::FocusX(anchor_doc_x.min(cur_doc_x)),
+                    text_cache,
+                );
+                let cur_local_y =
+                    (cur_doc_y - self.viewport.extents().line_offset(cur_vis_row)) as f32;
+                let cur_visual_line = self.shaped_cache.slots[cur_slot]
+                    .visual_lines
+                    .iter()
+                    .position(|vl| {
+                        cur_local_y >= vl.bounds.y && cur_local_y < vl.bounds.y + vl.bounds.height
+                    })
+                    .unwrap_or_else(|| {
+                        if cur_local_y < 0.0 {
+                            0
+                        } else {
+                            self.shaped_cache.slots[cur_slot]
+                                .visual_lines
+                                .len()
+                                .saturating_sub(1)
+                        }
+                    });
+
+                let dragging_down =
+                    (cur_vis_row, cur_visual_line) >= (anchor_vis_row, anchor_visual_line);
+                let ((start_vis_row, start_vl), (end_vis_row, end_vl)) = if dragging_down {
                     (
-                        anchor_vis_row,
-                        cur_vis_row.min(anchor_vis_row + MAX_COLUMN_SELECT_LINES),
+                        (anchor_vis_row, anchor_visual_line),
+                        (cur_vis_row, cur_visual_line),
                     )
                 } else {
                     (
-                        cur_vis_row.max(anchor_vis_row.saturating_sub(MAX_COLUMN_SELECT_LINES)),
-                        anchor_vis_row,
+                        (cur_vis_row, cur_visual_line),
+                        (anchor_vis_row, anchor_visual_line),
                     )
                 };
-                let mut ranges = Vec::with_capacity(row_hi - row_lo + 1);
-                for vis_row in row_lo..=row_hi {
+
+                let mut ranges = Vec::new();
+                'rows: for vis_row in start_vis_row..=end_vis_row {
                     let doc_line = self.viewport.folds().visible_line_to_doc(vis_row);
                     let line_start = self.document.rope().line_start_byte(doc_line).unwrap_or(0);
                     let slot_idx = self.ensure_line_shaped(
                         doc_line,
-                        Some(anchor_doc_x.min(cur_doc_x)),
+                        SliceTarget::FocusX(anchor_doc_x.min(cur_doc_x)),
                         text_cache,
                     );
+                    let vl_count = self.shaped_cache.slots[slot_idx].visual_lines.len().max(1);
+                    let vl_lo = if vis_row == start_vis_row {
+                        start_vl.min(vl_count - 1)
+                    } else {
+                        0
+                    };
+                    let vl_hi = if vis_row == end_vis_row {
+                        end_vl.min(vl_count - 1)
+                    } else {
+                        vl_count - 1
+                    };
                     let shaped = &self.shaped_cache.slots[slot_idx];
-                    let (a_rel, _, _) = shaped.hit_test_visual_line(0, anchor_doc_x);
-                    let (b_rel, _, _) = shaped.hit_test_visual_line(0, cur_doc_x);
-                    ranges.push(SelectionRange::new(line_start + a_rel, line_start + b_rel));
+                    for vl_idx in vl_lo..=vl_hi {
+                        if ranges.len() >= MAX_COLUMN_SELECT_LINES {
+                            break 'rows;
+                        }
+                        let (a_rel, _, _) = shaped.hit_test_visual_line(vl_idx, anchor_doc_x);
+                        let (b_rel, _, _) = shaped.hit_test_visual_line(vl_idx, cur_doc_x);
+                        ranges.push(SelectionRange::new(line_start + a_rel, line_start + b_rel));
+                    }
                 }
-                let primary_idx = if cur_vis_row >= anchor_vis_row {
-                    ranges.len().saturating_sub(1)
-                } else {
-                    0
-                };
-                let set = SelectionSet::from_ranges(ranges, primary_idx, self.document.rope());
-                self.document.set_selection(set);
+                if !ranges.is_empty() {
+                    let primary_idx = if dragging_down {
+                        ranges.len().saturating_sub(1)
+                    } else {
+                        0
+                    };
+                    let set = SelectionSet::from_ranges(ranges, primary_idx, self.document.rope());
+                    self.document.set_selection(set);
+                }
             }
             DragMode::None | DragMode::Minimap => {}
         }
@@ -3767,7 +4937,8 @@ impl EditorViewportSurface {
     // ------------------------------------------------------------------------
 
     /// Moves all cursors vertically by `delta_visual_lines` across Parley soft-wrapped visual
-    /// lines (skipping collapsed folds) while preserving each cursor's sticky horizontal `goal_x`.
+    /// lines (skipping collapsed folds) while preserving each cursor's sticky horizontal `goal_x`
+    /// (`0 B` steady-state allocations even for 5+ multi-cursors).
     pub fn move_vertical(
         &mut self,
         delta_visual_lines: isize,
@@ -3777,6 +4948,7 @@ impl EditorViewportSurface {
         if delta_visual_lines == 0 {
             return;
         }
+        self.cancel_preedit();
         self.ensure_font_metrics(text_cache);
         let total_vis = self
             .viewport
@@ -3786,14 +4958,9 @@ impl EditorViewportSurface {
             return;
         }
 
-        let current_ranges = self.document.selection().ranges();
         let primary_idx = self.document.selection().primary_index();
-        let cursor_count = current_ranges.len();
-
-        // Fast zero-alloc stack path for 1..=4 cursors!
-        let mut inline_out = [SelectionRange::default(); 4];
-        let mut heap_out = (cursor_count > 4).then(|| Vec::with_capacity(cursor_count));
-        let mut inline_len = 0usize;
+        let cursor_count = self.document.selection().ranges().len();
+        self.scratch_move_tagged.clear();
 
         for idx in 0..cursor_count {
             let range = self.document.selection().ranges()[idx];
@@ -3806,7 +4973,11 @@ impl EditorViewportSurface {
             } else {
                 EditorAffinity::Downstream
             };
-            let slot_idx = self.ensure_line_shaped(doc_line, range.goal_x, text_cache);
+            let target = match range.goal_x {
+                Some(gx) => SliceTarget::FocusX(gx),
+                None => SliceTarget::TargetByte(rel_head),
+            };
+            let slot_idx = self.ensure_line_shaped(doc_line, target, text_cache);
             let (mut cur_vl, cur_x) =
                 self.shaped_cache.slots[slot_idx].caret_x_and_line(rel_head, affinity);
             let goal_x = range.goal_x.unwrap_or(cur_x);
@@ -3828,7 +4999,11 @@ impl EditorViewportSurface {
                     } else if cur_vis_row + 1 < total_vis {
                         cur_vis_row += 1;
                         let next_doc = self.viewport.folds().visible_line_to_doc(cur_vis_row);
-                        cur_slot_idx = self.ensure_line_shaped(next_doc, Some(goal_x), text_cache);
+                        cur_slot_idx = self.ensure_line_shaped(
+                            next_doc,
+                            SliceTarget::FocusX(goal_x),
+                            text_cache,
+                        );
                         cur_vl = 0;
                         remaining -= 1;
                     } else {
@@ -3840,7 +5015,8 @@ impl EditorViewportSurface {
                 } else if cur_vis_row > 0 {
                     cur_vis_row -= 1;
                     let prev_doc = self.viewport.folds().visible_line_to_doc(cur_vis_row);
-                    cur_slot_idx = self.ensure_line_shaped(prev_doc, Some(goal_x), text_cache);
+                    cur_slot_idx =
+                        self.ensure_line_shaped(prev_doc, SliceTarget::FocusX(goal_x), text_cache);
                     cur_vl = self.shaped_cache.slots[cur_slot_idx]
                         .visual_lines
                         .len()
@@ -3869,44 +5045,32 @@ impl EditorViewportSurface {
             } else {
                 SelectionRange::caret(target_byte).with_goal_x(Some(goal_x))
             };
-            if let Some(vec) = &mut heap_out {
-                vec.push(next_range);
-            } else {
-                inline_out[inline_len] = next_range;
-                inline_len += 1;
-            }
+            self.scratch_move_tagged
+                .push((next_range, idx == primary_idx));
         }
 
-        let next_set = if let Some(vec) = heap_out {
-            SelectionSet::from_ranges(vec, primary_idx, self.document.rope())
-        } else {
-            SelectionSet::from_ranges(
-                inline_out[..inline_len].iter().copied(),
-                primary_idx,
-                self.document.rope(),
-            )
-        };
-        self.document.set_selection(next_set);
+        self.document
+            .update_selection_from_tagged_in_place(&mut self.scratch_move_tagged);
         self.caret_blink_visible = true;
     }
 
-    /// Moves all cursors horizontally by one extended grapheme cluster (clearing sticky `goal_x`).
+    /// Moves all cursors horizontally by one extended grapheme cluster (clearing sticky `goal_x`;
+    /// `0 B` steady-state allocations even for 5+ multi-cursors).
     pub fn move_horizontal(&mut self, forward: bool, extend_selection: bool) {
-        let rope = self.document.rope();
-        let ranges = self.document.selection().ranges();
+        self.cancel_preedit();
         let primary_idx = self.document.selection().primary_index();
-        let count = ranges.len();
-        let mut inline_out = [SelectionRange::default(); 4];
-        let mut heap_out = (count > 4).then(|| Vec::with_capacity(count));
+        let count = self.document.selection().ranges().len();
+        self.scratch_move_tagged.clear();
 
-        for (i, &r) in ranges.iter().enumerate() {
+        for i in 0..count {
+            let r = self.document.selection().ranges()[i];
             let next_range = if !extend_selection && !r.is_collapsed() {
                 SelectionRange::caret(if forward { r.to() } else { r.from() })
             } else {
                 let next_head = if forward {
-                    next_grapheme_boundary_rope(rope, r.head)
+                    next_grapheme_boundary_rope(self.document.rope(), r.head)
                 } else {
-                    prev_grapheme_boundary_rope(rope, r.head)
+                    prev_grapheme_boundary_rope(self.document.rope(), r.head)
                 };
                 if extend_selection {
                     SelectionRange::new(r.anchor, next_head)
@@ -3914,46 +5078,56 @@ impl EditorViewportSurface {
                     SelectionRange::caret(next_head)
                 }
             };
-            if let Some(vec) = &mut heap_out {
-                vec.push(next_range);
-            } else {
-                inline_out[i] = next_range;
-            }
+            self.scratch_move_tagged
+                .push((next_range, i == primary_idx));
         }
-        let next_set = if let Some(vec) = heap_out {
-            SelectionSet::from_ranges(vec, primary_idx, rope)
-        } else {
-            SelectionSet::from_ranges(inline_out[..count].iter().copied(), primary_idx, rope)
-        };
         self.primary_affinity = EditorAffinity::Downstream;
-        self.document.set_selection(next_set);
+        self.document
+            .update_selection_from_tagged_in_place(&mut self.scratch_move_tagged);
         self.caret_blink_visible = true;
     }
 
     /// Selects the next occurrence of the primary selection (`Ctrl/Cmd+D`).
     pub fn select_next_occurrence(&mut self) {
+        self.cancel_preedit();
         self.document.select_next_occurrence();
         self.caret_blink_visible = true;
     }
 
     /// Selects all non-overlapping occurrences of the primary selection (`Ctrl/Cmd+Shift+L`).
     pub fn select_all_occurrences(&mut self) {
+        self.cancel_preedit();
         self.document.select_all_occurrences();
         self.caret_blink_visible = true;
     }
 
     /// Collapses multi-cursors down to the primary cursor (`Escape`).
     pub fn collapse_to_primary(&mut self) {
+        self.cancel_preedit();
         self.document.collapse_to_primary();
         self.caret_blink_visible = true;
     }
 
-    /// Expands the primary selection by one syntax-aware step via [`LanguageGrammar::expand_selection`].
+    /// Expands the primary selection by one syntax-aware step via
+    /// [`LanguageGrammar::expand_selection_with_state`], passing trusted incoming lexical state.
     pub fn expand_selection(&mut self) {
+        self.cancel_preedit();
         let primary = self.document.selection().primary();
-        let expanded = self
-            .grammar
-            .expand_selection(self.document.rope(), primary.range());
+        let range = primary.range();
+        let start_line = self.document.rope().byte_to_line(range.start);
+        let raw_win_start = self
+            .document
+            .rope()
+            .snap_boundary_ceil(range.start.saturating_sub(32 * 1024));
+        let win_start_line = self.document.rope().byte_to_line(raw_win_start);
+        let line_state = self.incoming_syntax_state(start_line);
+        let win_state = self.incoming_syntax_state(win_start_line);
+        let expanded = self.grammar.expand_selection_with_state(
+            self.document.rope(),
+            range,
+            line_state,
+            win_state,
+        );
         self.document
             .set_selection(SelectionSet::single(SelectionRange::new(
                 expanded.start,
@@ -3974,42 +5148,89 @@ impl EditorViewportSurface {
         kind: BeforeInputKind,
         time_ms: u64,
     ) -> Result<bool, ChangeError> {
-        let filtered = match self.evaluate_before_input(kind, text) {
-            BeforeInputDecision::Accept => None,
-            BeforeInputDecision::Reject => return Ok(false),
-            BeforeInputDecision::Replace(replacement) => Some(replacement),
+        if kind != BeforeInputKind::InsertFromComposition {
+            self.cancel_preedit();
+        }
+        let Some(effective) = self.evaluate_hook_for_text(kind, text) else {
+            return Ok(false);
         };
-        let effective = filtered.as_deref().unwrap_or(text);
-        let old_rope = self.document.rope().clone();
-        self.unfold_at_selections();
-        let inverse = self.document.insert_text(effective, time_ms)?;
-        let forward_desc = inverse.desc().invert();
-        self.sync_after_edit(&old_rope, &forward_desc);
-        Ok(true)
+        let ranges: Vec<Range<usize>> = self
+            .document
+            .selection()
+            .ranges()
+            .iter()
+            .map(|r| r.range())
+            .collect();
+        let proposed: Vec<String> = vec![effective.clone(); ranges.len()];
+        let Some(final_texts) = self.enforce_policy_on_edits(&ranges, proposed) else {
+            return Ok(false);
+        };
+        if final_texts.iter().all(|s| s == &effective) {
+            let old_rope = self.document.rope().clone();
+            self.unfold_at_selections();
+            let inverse = self.document.insert_text(&effective, time_ms)?;
+            let forward_desc = inverse.desc().invert();
+            self.sync_after_edit(&old_rope, &forward_desc);
+            Ok(true)
+        } else {
+            let group = if final_texts
+                .iter()
+                .any(|s| s.contains('\n') || s.contains('\r') || s.chars().nth(1).is_some())
+            {
+                crate::HistoryGroupKind::Isolated
+            } else {
+                crate::HistoryGroupKind::Typing
+            };
+            self.apply_per_cursor_replacements(&ranges, &final_texts, None, time_ms, group)
+        }
     }
 
-    /// Pastes `clipboard` across cursors after enforcing [`BeforeInputPolicy`].
+    /// Pastes `clipboard` across cursors after enforcing [`BeforeInputPolicy`] (including
+    /// multi-line cursor distribution and total multi-cursor scalar budgets).
     pub fn paste(&mut self, clipboard: &str, time_ms: u64) -> Result<bool, ChangeError> {
-        let filtered = match self.evaluate_before_input(BeforeInputKind::InsertPaste, clipboard) {
-            BeforeInputDecision::Accept => None,
-            BeforeInputDecision::Reject => return Ok(false),
-            BeforeInputDecision::Replace(replacement) => Some(replacement),
+        self.cancel_preedit();
+        let Some(effective) = self.evaluate_hook_for_text(BeforeInputKind::InsertPaste, clipboard)
+        else {
+            return Ok(false);
         };
-        let effective = filtered.as_deref().unwrap_or(clipboard);
-        let old_rope = self.document.rope().clone();
-        self.unfold_at_selections();
-        let inverse = self.document.paste(effective, time_ms)?;
-        let forward_desc = inverse.desc().invert();
-        self.sync_after_edit(&old_rope, &forward_desc);
-        Ok(true)
+        let ranges: Vec<Range<usize>> = self
+            .document
+            .selection()
+            .ranges()
+            .iter()
+            .map(|r| r.range())
+            .collect();
+        let proposed = build_paste_texts(&effective, ranges.len());
+        let Some(final_texts) = self.enforce_policy_on_edits(&ranges, proposed) else {
+            return Ok(false);
+        };
+        if final_texts.len() == ranges.len()
+            && final_texts
+                .iter()
+                .zip(build_paste_texts(&effective, ranges.len()))
+                .all(|(a, b)| *a == b)
+        {
+            let old_rope = self.document.rope().clone();
+            self.unfold_at_selections();
+            let inverse = self.document.paste(&effective, time_ms)?;
+            let forward_desc = inverse.desc().invert();
+            self.sync_after_edit(&old_rope, &forward_desc);
+            Ok(true)
+        } else {
+            self.apply_per_cursor_replacements(
+                &ranges,
+                &final_texts,
+                None,
+                time_ms,
+                crate::HistoryGroupKind::Isolated,
+            )
+        }
     }
 
     /// Executes backward deletion across all cursors.
     pub fn backspace(&mut self, time_ms: u64) -> Result<bool, ChangeError> {
-        if matches!(
-            self.evaluate_before_input(BeforeInputKind::DeleteContentBackward, ""),
-            BeforeInputDecision::Reject
-        ) {
+        self.cancel_preedit();
+        if !self.allow_deletion_hook(BeforeInputKind::DeleteContentBackward) {
             return Ok(false);
         }
         let old_rope = self.document.rope().clone();
@@ -4022,10 +5243,8 @@ impl EditorViewportSurface {
 
     /// Executes smart pair-aware backspace across all cursors.
     pub fn smart_backspace(&mut self, time_ms: u64) -> Result<bool, ChangeError> {
-        if matches!(
-            self.evaluate_before_input(BeforeInputKind::DeleteContentBackward, ""),
-            BeforeInputDecision::Reject
-        ) {
+        self.cancel_preedit();
+        if !self.allow_deletion_hook(BeforeInputKind::DeleteContentBackward) {
             return Ok(false);
         }
         let old_rope = self.document.rope().clone();
@@ -4038,10 +5257,8 @@ impl EditorViewportSurface {
 
     /// Executes forward delete across all cursors.
     pub fn delete_forward(&mut self, time_ms: u64) -> Result<bool, ChangeError> {
-        if matches!(
-            self.evaluate_before_input(BeforeInputKind::DeleteContentForward, ""),
-            BeforeInputDecision::Reject
-        ) {
+        self.cancel_preedit();
+        if !self.allow_deletion_hook(BeforeInputKind::DeleteContentForward) {
             return Ok(false);
         }
         let old_rope = self.document.rope().clone();
@@ -4052,70 +5269,317 @@ impl EditorViewportSurface {
         Ok(true)
     }
 
-    /// Inserts a smart auto-indented newline across all cursors.
+    /// Inserts a smart auto-indented newline across all cursors after enforcing
+    /// [`BeforeInputPolicy`] and custom hooks on the actual generated newline/indent payload.
     pub fn smart_newline(&mut self, indent_unit: &str, time_ms: u64) -> Result<bool, ChangeError> {
-        if matches!(
-            self.evaluate_before_input(BeforeInputKind::InsertLineBreak, "\n"),
-            BeforeInputDecision::Reject
-        ) {
-            return Ok(false);
+        self.cancel_preedit();
+        let ranges: Vec<Range<usize>> = self
+            .document
+            .selection()
+            .ranges()
+            .iter()
+            .map(|r| r.range())
+            .collect();
+        let mut proposed = Vec::with_capacity(ranges.len());
+        let mut advances = Vec::with_capacity(ranges.len());
+        for r in &ranges {
+            let (text, adv) =
+                compute_smart_newline_payload(self.document.rope(), r.start, r.end, indent_unit);
+            proposed.push(text);
+            advances.push(adv);
         }
-        let old_rope = self.document.rope().clone();
-        self.unfold_at_selections();
-        let inverse = self.document.smart_newline(indent_unit, time_ms)?;
-        let forward_desc = inverse.desc().invert();
-        self.sync_after_edit(&old_rope, &forward_desc);
-        Ok(true)
-    }
-
-    /// Inserts an auto-paired delimiter or skips an existing closer.
-    pub fn insert_pair_or_skip(&mut self, ch: char, time_ms: u64) -> Result<bool, ChangeError> {
-        let mut buf = [0u8; 4];
-        let s = ch.encode_utf8(&mut buf);
-        if matches!(
-            self.evaluate_before_input(BeforeInputKind::InsertText, s),
-            BeforeInputDecision::Reject
+        let primary_sample = proposed
+            .get(self.document.selection().primary_index())
+            .map_or("\n", String::as_str);
+        match self.evaluate_hook_decision(
+            BeforeInputKind::InsertLineBreak,
+            primary_sample,
+            &ranges,
+            &proposed,
         ) {
-            return Ok(false);
+            BeforeInputDecision::Accept => {}
+            BeforeInputDecision::Reject => return Ok(false),
+            BeforeInputDecision::Replace(rep) => {
+                let rep_str = rep.as_str().to_owned();
+                let rep_proposed = vec![rep_str; ranges.len()];
+                let Some(final_texts) = self.enforce_policy_on_edits(&ranges, rep_proposed) else {
+                    return Ok(false);
+                };
+                return self.apply_per_cursor_replacements(
+                    &ranges,
+                    &final_texts,
+                    None,
+                    time_ms,
+                    crate::HistoryGroupKind::Isolated,
+                );
+            }
         }
-        let old_rope = self.document.rope().clone();
-        self.unfold_at_selections();
-        let inverse = self.document.insert_pair_or_skip(ch, time_ms)?;
-        let forward_desc = inverse.desc().invert();
-        self.sync_after_edit(&old_rope, &forward_desc);
-        Ok(true)
-    }
-
-    /// Toggles the active grammar's line comment prefix on all selected lines.
-    pub fn toggle_line_comment(&mut self, time_ms: u64) -> Result<bool, ChangeError> {
-        let Some(prefix) = self.grammar.line_comment() else {
+        let Some(final_texts) = self.enforce_policy_on_edits(&ranges, proposed.clone()) else {
             return Ok(false);
         };
+        if final_texts == proposed {
+            let old_rope = self.document.rope().clone();
+            self.unfold_at_selections();
+            let inverse = self.document.smart_newline(indent_unit, time_ms)?;
+            let forward_desc = inverse.desc().invert();
+            self.sync_after_edit(&old_rope, &forward_desc);
+            Ok(true)
+        } else {
+            let clamped_adv: Vec<usize> = advances
+                .iter()
+                .zip(&final_texts)
+                .map(|(&adv, s)| s.floor_char_boundary(adv.min(s.len())))
+                .collect();
+            self.apply_per_cursor_replacements(
+                &ranges,
+                &final_texts,
+                Some(&clamped_adv),
+                time_ms,
+                crate::HistoryGroupKind::Isolated,
+            )
+        }
+    }
+
+    /// Inserts an auto-paired delimiter or skips an existing closer after enforcing
+    /// [`BeforeInputPolicy`] and custom hooks on the actual paired insertion text.
+    pub fn insert_pair_or_skip(&mut self, ch: char, time_ms: u64) -> Result<bool, ChangeError> {
+        self.cancel_preedit();
+        let ranges: Vec<Range<usize>> = self
+            .document
+            .selection()
+            .ranges()
+            .iter()
+            .map(|r| r.range())
+            .collect();
+        let mut proposed = Vec::with_capacity(ranges.len());
+        let mut advances = Vec::with_capacity(ranges.len());
+        let mut all_skips = true;
+        for r in &ranges {
+            let (text, adv, is_skip) =
+                compute_pair_or_skip_payload(self.document.rope(), r.start, r.end, ch);
+            if !is_skip {
+                all_skips = false;
+            }
+            proposed.push(text);
+            advances.push(adv);
+        }
+        if all_skips {
+            let old_rope = self.document.rope().clone();
+            let inverse = self.document.insert_pair_or_skip(ch, time_ms)?;
+            let forward_desc = inverse.desc().invert();
+            self.sync_after_edit(&old_rope, &forward_desc);
+            return Ok(true);
+        }
+
+        let mut buf = [0u8; 4];
+        let fallback_ch: &str = ch.encode_utf8(&mut buf);
+        let primary_sample = proposed
+            .get(self.document.selection().primary_index())
+            .map_or(fallback_ch, String::as_str);
+        match self.evaluate_hook_decision(
+            BeforeInputKind::InsertText,
+            primary_sample,
+            &ranges,
+            &proposed,
+        ) {
+            BeforeInputDecision::Accept => {}
+            BeforeInputDecision::Reject => return Ok(false),
+            BeforeInputDecision::Replace(rep) => {
+                let rep_str = rep.as_str().to_owned();
+                let rep_proposed = vec![rep_str; ranges.len()];
+                let Some(final_texts) = self.enforce_policy_on_edits(&ranges, rep_proposed) else {
+                    return Ok(false);
+                };
+                return self.apply_per_cursor_replacements(
+                    &ranges,
+                    &final_texts,
+                    None,
+                    time_ms,
+                    crate::HistoryGroupKind::Isolated,
+                );
+            }
+        }
+
+        let Some(final_texts) = self.enforce_policy_on_edits(&ranges, proposed.clone()) else {
+            return Ok(false);
+        };
+        if final_texts == proposed {
+            let old_rope = self.document.rope().clone();
+            self.unfold_at_selections();
+            let inverse = self.document.insert_pair_or_skip(ch, time_ms)?;
+            let forward_desc = inverse.desc().invert();
+            self.sync_after_edit(&old_rope, &forward_desc);
+            Ok(true)
+        } else {
+            let clamped_adv: Vec<usize> = advances
+                .iter()
+                .zip(&final_texts)
+                .map(|(&adv, s)| s.floor_char_boundary(adv.min(s.len())))
+                .collect();
+            self.apply_per_cursor_replacements(
+                &ranges,
+                &final_texts,
+                Some(&clamped_adv),
+                time_ms,
+                crate::HistoryGroupKind::Isolated,
+            )
+        }
+    }
+
+    /// Toggles the active grammar's line comment prefix on all selected lines after enforcing
+    /// [`BeforeInputPolicy`] and custom hooks on the actual comment transaction.
+    pub fn toggle_line_comment(&mut self, time_ms: u64) -> Result<bool, ChangeError> {
+        self.cancel_preedit();
+        let Some(raw_prefix) = self.grammar.line_comment() else {
+            return Ok(false);
+        };
+        let prefix = raw_prefix.trim_start();
+        if prefix.is_empty() || prefix.contains(['\r', '\n']) {
+            return Ok(false);
+        }
+        let rope = self.document.rope();
+        let mut lines = Vec::new();
+        let mut line_starts_seen = Vec::new();
+        for r in self.document.selection().ranges() {
+            let start_line = rope.byte_to_line(r.from());
+            let end_byte = if !r.is_collapsed()
+                && r.to() > 0
+                && rope.line_start_byte(rope.byte_to_line(r.to())) == Some(r.to())
+            {
+                r.to() - 1
+            } else {
+                r.to()
+            };
+            let end_line = rope.byte_to_line(end_byte);
+            for line in start_line..=end_line {
+                if !line_starts_seen.contains(&line) {
+                    line_starts_seen.push(line);
+                }
+            }
+        }
+        line_starts_seen.sort_unstable();
+        for line in line_starts_seen {
+            let Some(text) = rope.line_text(line) else {
+                continue;
+            };
+            let body = text.trim_start_matches([' ', '\t']);
+            if body.is_empty() {
+                continue;
+            }
+            let at = rope.line_start_byte(line).unwrap_or_default() + text.len() - body.len();
+            let remove = body
+                .strip_prefix(prefix)
+                .map(|s| prefix.len() + usize::from(!prefix.ends_with(' ') && s.starts_with(' ')));
+            lines.push((at, remove));
+        }
+        if lines.is_empty() {
+            return Ok(false);
+        }
+        let is_uncomment = lines.iter().all(|(_, n)| n.is_some());
+        if is_uncomment {
+            let ranges: Vec<Range<usize>> = lines
+                .iter()
+                .map(|&(at, n)| at..(at + n.unwrap_or(0)))
+                .collect();
+            let empty_proposed = vec![String::new(); ranges.len()];
+            if matches!(
+                self.evaluate_hook_decision(
+                    BeforeInputKind::DeleteContent,
+                    "",
+                    &ranges,
+                    &empty_proposed,
+                ),
+                BeforeInputDecision::Reject
+            ) || matches!(self.before_input_policy, BeforeInputPolicy::Custom(_))
+            {
+                return Ok(false);
+            }
+            let old_rope = self.document.rope().clone();
+            let inverse = self.document.toggle_line_comment(raw_prefix, time_ms)?;
+            let forward_desc = inverse.desc().invert();
+            self.sync_after_edit(&old_rope, &forward_desc);
+            return Ok(true);
+        }
+
+        let insert_prefix = if prefix.ends_with(' ') {
+            prefix.to_owned()
+        } else {
+            format!("{prefix} ")
+        };
+        let ranges: Vec<Range<usize>> = lines.iter().map(|&(at, _)| at..at).collect();
+        let proposed = vec![insert_prefix.clone(); ranges.len()];
+        let custom_insert = match self.evaluate_hook_decision(
+            BeforeInputKind::InsertReplacement,
+            &insert_prefix,
+            &ranges,
+            &proposed,
+        ) {
+            BeforeInputDecision::Accept => None,
+            BeforeInputDecision::Reject => return Ok(false),
+            BeforeInputDecision::Replace(rep) => Some(rep.as_str().to_owned()),
+        };
+        let effective_proposed = if let Some(ref custom) = custom_insert {
+            vec![custom.clone(); ranges.len()]
+        } else {
+            proposed.clone()
+        };
+        let Some(final_texts) = self.enforce_policy_on_edits(&ranges, effective_proposed) else {
+            return Ok(false);
+        };
+        if custom_insert.is_none() && final_texts == proposed {
+            let old_rope = self.document.rope().clone();
+            let inverse = self.document.toggle_line_comment(raw_prefix, time_ms)?;
+            let forward_desc = inverse.desc().invert();
+            self.sync_after_edit(&old_rope, &forward_desc);
+            Ok(true)
+        } else {
+            let old_rope = self.document.rope().clone();
+            let edits: Vec<TextEdit<'_>> = ranges
+                .iter()
+                .zip(&final_texts)
+                .map(|(r, s)| TextEdit::replace(r.start, r.end, s))
+                .collect();
+            let changes = ChangeSet::from_edits(old_rope.len_bytes(), edits.iter().copied())?;
+            let next_sel = crate::selection::map_post_edit_selections(
+                &old_rope,
+                &edits,
+                changes.desc(),
+                self.document.selection(),
+                crate::MapAssoc::After,
+            );
+            let _ = self.document.apply_change_set(
+                &changes,
+                next_sel,
+                time_ms,
+                crate::HistoryGroupKind::Isolated,
+            )?;
+            self.sync_after_edit(&old_rope, changes.desc());
+            Ok(true)
+        }
+    }
+
+    /// Undoes the latest grouped transaction in `UndoHistory`, incrementally updating folds,
+    /// extents, diagnostics, syntax state, and shaped-line caches via the applied [`ChangeDesc`].
+    pub fn undo(&mut self) -> Result<bool, ChangeError> {
+        self.cancel_preedit();
         let old_rope = self.document.rope().clone();
-        let inverse = self.document.toggle_line_comment(prefix, time_ms)?;
-        let forward_desc = inverse.desc().invert();
-        self.sync_after_edit(&old_rope, &forward_desc);
+        let Some(desc) = self.document.undo_with_desc()? else {
+            return Ok(false);
+        };
+        self.sync_after_edit(&old_rope, &desc);
         Ok(true)
     }
 
-    /// Undoes the latest grouped transaction in `UndoHistory`, incrementally updating caches.
-    pub fn undo(&mut self) -> Result<bool, ChangeError> {
-        let old_rope = self.document.rope().clone();
-        let changed = self.document.undo()?;
-        if changed {
-            self.sync_after_arbitrary_mutation(&old_rope);
-        }
-        Ok(changed)
-    }
-
-    /// Redoes the latest undone transaction in `UndoHistory`, incrementally updating caches.
+    /// Redoes the latest undone transaction in `UndoHistory`, incrementally updating folds,
+    /// extents, diagnostics, syntax state, and shaped-line caches via the applied [`ChangeDesc`].
     pub fn redo(&mut self) -> Result<bool, ChangeError> {
+        self.cancel_preedit();
         let old_rope = self.document.rope().clone();
-        let changed = self.document.redo()?;
-        if changed {
-            self.sync_after_arbitrary_mutation(&old_rope);
-        }
-        Ok(changed)
+        let Some(desc) = self.document.redo_with_desc()? else {
+            return Ok(false);
+        };
+        self.sync_after_edit(&old_rope, &desc);
+        Ok(true)
     }
 
     /// Applies an explicit [`ChangeSet`] and updates incremental caches.
@@ -4126,6 +5590,7 @@ impl EditorViewportSurface {
         time_ms: u64,
         group_kind: crate::HistoryGroupKind,
     ) -> Result<ChangeSet, ChangeError> {
+        self.cancel_preedit();
         let old_rope = self.document.rope().clone();
         let inverse =
             self.document
@@ -4155,6 +5620,8 @@ impl EditorViewportSurface {
                 }
             });
             self.scroll_y = (self.scroll_y + delta).max(0.0);
+            self.restore_cached_unfolded_heights();
+            self.clamp_scroll_to_extents();
         }
     }
 
@@ -4170,60 +5637,178 @@ impl EditorViewportSurface {
         );
         self.scroll_y = (self.scroll_y + delta).max(0.0);
 
-        let tokenizer = GrammarTokenizer::new(&*self.grammar);
-        let theme = self.theme;
-        self.highlight.apply_change_desc_dirty(
-            self.document.rope(),
-            desc,
-            &tokenizer,
-            |k| theme.syntax_decoration(k),
-            &mut self.scratch_dirty_lines,
-        );
+        let earliest_line = desc
+            .line_runs(old_rope, self.document.rope(), false)
+            .and_then(|runs| runs.first().map(|(_, new_run)| new_run.start))
+            .unwrap_or(0);
+        self.syntax_checkpoints.invalidate_from(earliest_line);
+
+        let new_line_count = self.document.rope().line_count();
+        self.scratch_dirty_lines.clear();
+        if new_line_count <= MAX_INLINE_HIGHLIGHT_LINES {
+            let tokenizer = GrammarTokenizer::new(&*self.grammar);
+            let theme = self.theme;
+            if self.highlight_active {
+                self.highlight.apply_change_desc_dirty(
+                    self.document.rope(),
+                    desc,
+                    &tokenizer,
+                    |k| theme.syntax_decoration(k),
+                    &mut self.scratch_dirty_lines,
+                );
+            } else {
+                self.highlight
+                    .rebuild(self.document.rope(), &tokenizer, |k| {
+                        theme.syntax_decoration(k)
+                    });
+                self.highlight_active = true;
+                self.scratch_dirty_lines.push(earliest_line..new_line_count);
+            }
+        } else {
+            if self.highlight_active {
+                self.highlight = HighlightState::default();
+                self.highlight_active = false;
+            }
+        }
+
         self.shaped_cache.apply_change_desc(
             old_rope,
             self.document.rope(),
             desc,
             &self.scratch_dirty_lines,
         );
+        if !self.highlight_active {
+            // Evict any surviving cached line after `earliest_line` whose incoming lexical state
+            // shifted due to an edit (e.g., opening/closing a multi-line comment in a >2048-line doc).
+            let mut any_evicted = false;
+            for i in 0..self.shaped_cache.slots.len() {
+                let (occupied, line_index, cached_state) = {
+                    let s = &self.shaped_cache.slots[i];
+                    (s.occupied, s.line_index, s.syntax_state_in)
+                };
+                if occupied && line_index >= earliest_line && line_index < new_line_count {
+                    let next_state = self.incoming_syntax_state(line_index);
+                    if cached_state != next_state {
+                        self.shaped_cache.slots[i].occupied = false;
+                        any_evicted = true;
+                    }
+                }
+            }
+            if any_evicted {
+                self.shaped_cache.rebuild_index();
+            }
+        }
+
+        self.prepared_overflow.clear();
+        self.recompute_max_content_width();
         self.diagnostics = self.diagnostics.map(desc);
-        if self.document.rope().line_count() <= 4_096 {
+        if new_line_count <= MAX_STRUCTURAL_FOLD_LINES {
             self.refresh_structural_folds();
+        } else {
+            self.structural_folds.clear();
+            self.folds_doc_revision = 0;
         }
         self.cached_bracket_key = (0, usize::MAX);
         self.caret_blink_visible = true;
+        self.clamp_scroll_to_extents();
     }
 
-    fn sync_after_arbitrary_mutation(&mut self, _old_rope: &Rope) {
-        self.viewport.invalidate();
-        self.viewport.extents_mut().clear_overrides();
-        self.shaped_cache.clear();
-        if self.document.rope().line_count() <= 2_048 {
-            let tokenizer = GrammarTokenizer::new(&*self.grammar);
-            let theme = self.theme;
-            self.highlight
-                .rebuild(self.document.rope(), &tokenizer, |k| {
-                    theme.syntax_decoration(k)
-                });
+    fn apply_per_cursor_replacements(
+        &mut self,
+        ranges: &[Range<usize>],
+        texts: &[String],
+        custom_advances: Option<&[usize]>,
+        time_ms: u64,
+        group_kind: crate::HistoryGroupKind,
+    ) -> Result<bool, ChangeError> {
+        let old_rope = self.document.rope().clone();
+        self.unfold_at_selections();
+        let mut edits = Vec::with_capacity(ranges.len());
+        let mut carets = Vec::with_capacity(ranges.len());
+        let mut inserted = 0usize;
+        let mut removed = 0usize;
+        for (i, (r, s)) in ranges.iter().zip(texts).enumerate() {
+            let adv = custom_advances
+                .and_then(|a| a.get(i).copied())
+                .unwrap_or(s.len())
+                .min(s.len());
+            carets.push(r.start - removed + inserted + adv);
+            inserted += s.len();
+            removed += r.end - r.start;
+            edits.push(TextEdit::replace(r.start, r.end, s));
         }
-        if self.document.rope().line_count() <= 4_096 {
-            self.refresh_structural_folds();
-        }
-        self.cached_bracket_key = (0, usize::MAX);
-        self.caret_blink_visible = true;
+        let changes = ChangeSet::from_edits(old_rope.len_bytes(), edits)?;
+        let primary_idx = self
+            .document
+            .selection()
+            .primary_index()
+            .min(carets.len().saturating_sub(1));
+        let next_sel = SelectionSet::from_ranges(
+            carets.into_iter().map(SelectionRange::caret),
+            primary_idx,
+            &old_rope,
+        );
+        let _ = self
+            .document
+            .apply_change_set(&changes, next_sel, time_ms, group_kind)?;
+        self.sync_after_edit(&old_rope, changes.desc());
+        Ok(true)
     }
 
-    fn evaluate_before_input(&self, kind: BeforeInputKind, data: &str) -> BeforeInputDecision {
+    fn allow_deletion_hook(&self, kind: BeforeInputKind) -> bool {
+        if matches!(self.before_input_policy, BeforeInputPolicy::Custom(_)) {
+            return false;
+        }
+        let ranges: Vec<Range<usize>> = self
+            .document
+            .selection()
+            .ranges()
+            .iter()
+            .map(|r| r.range())
+            .collect();
+        let empty = vec![String::new(); ranges.len()];
+        !matches!(
+            self.evaluate_hook_decision(kind, "", &ranges, &empty),
+            BeforeInputDecision::Reject
+        )
+    }
+
+    fn evaluate_hook_for_text(&self, kind: BeforeInputKind, data: &str) -> Option<String> {
+        let ranges: Vec<Range<usize>> = self
+            .document
+            .selection()
+            .ranges()
+            .iter()
+            .map(|r| r.range())
+            .collect();
+        let proposed = vec![data.to_owned(); ranges.len()];
+        match self.evaluate_hook_decision(kind, data, &ranges, &proposed) {
+            BeforeInputDecision::Accept => Some(data.to_owned()),
+            BeforeInputDecision::Reject => None,
+            BeforeInputDecision::Replace(rep) => Some(rep.as_str().to_owned()),
+        }
+    }
+
+    fn evaluate_hook_decision(
+        &self,
+        kind: BeforeInputKind,
+        data: &str,
+        ranges: &[Range<usize>],
+        proposed: &[String],
+    ) -> BeforeInputDecision {
+        let Some(hook) = &self.before_input_hook else {
+            return BeforeInputDecision::Accept;
+        };
         let rope = self.document.rope();
         let mut replaced_scalars = 0usize;
-        for r in self.document.selection().ranges() {
-            if let Ok(slice) = rope.slice(r.range()) {
+        for r in ranges {
+            if let Ok(slice) = rope.slice(r.clone()) {
                 for chunk in slice.chunks() {
                     replaced_scalars = replaced_scalars.saturating_add(chunk.chars().count());
                 }
             }
         }
-        let cursor_count = self.document.selection().len();
-        let inserted_scalars = data.chars().count().saturating_mul(cursor_count);
+        let inserted_scalars: usize = proposed.iter().map(|s| s.chars().count()).sum();
         let event = EditorBeforeInputEvent {
             kind,
             data,
@@ -4232,23 +5817,101 @@ impl EditorViewportSurface {
             replaced_scalars,
             inserted_scalars,
         };
-        if let Some(hook) = &self.before_input_hook {
-            match hook(&event) {
-                BeforeInputDecision::Accept => {}
-                other => return other,
-            }
+        hook(&event)
+    }
+
+    fn enforce_policy_on_edits(
+        &self,
+        ranges: &[Range<usize>],
+        proposed: Vec<String>,
+    ) -> Option<Vec<String>> {
+        match &self.before_input_policy {
+            BeforeInputPolicy::AllowAll => Some(proposed),
+            BeforeInputPolicy::Custom(_) => None,
+            BeforeInputPolicy::Charset {
+                charset,
+                mode,
+                max_scalars,
+            } => evaluate_charset_policy_on_edits(
+                self.document.rope(),
+                ranges,
+                proposed,
+                *charset,
+                *mode,
+                *max_scalars,
+            ),
+            _ => None,
         }
-        evaluate_charset_before_input(&self.before_input_policy, &event)
     }
 
     // ------------------------------------------------------------------------
     // Windowed IME & AccessKit Projection (O(viewport), strictly <= max_window_bytes)
     // ------------------------------------------------------------------------
 
+    fn cancel_preedit(&mut self) {
+        if let Some(old) = self.ime_preedit.take() {
+            let old_line = self
+                .document
+                .rope()
+                .byte_to_line(old.anchor_byte.min(self.document.rope().len_bytes()));
+            self.shaped_cache.invalidate_line(old_line);
+            self.prepared_overflow.clear();
+            self.ime_preedit_epoch = self.ime_preedit_epoch.saturating_add(1);
+        }
+        self.ime_preedit_replace_range = None;
+        self.ime_preedit_doc_revision = 0;
+    }
+
     /// Updates or clears the active OS IME preedit composition without mutating the backing
-    /// [`Rope`] or running [`BeforeInputPolicy`].
+    /// [`Rope`] or running [`BeforeInputPolicy`]. Spliced preedit text participates directly in
+    /// Parley display shaping so subsequent text shifts visually and carets/underlines/a11y share
+    /// one exact geometry source of truth.
     pub fn ime_set_preedit(&mut self, preedit: Option<ActivePreedit>) {
-        self.ime_preedit = preedit;
+        let old_line = self.ime_preedit.as_ref().map(|p| {
+            self.document
+                .rope()
+                .byte_to_line(p.anchor_byte.min(self.document.rope().len_bytes()))
+        });
+        let Some(mut pre) = preedit else {
+            self.cancel_preedit();
+            return;
+        };
+        let rope = self.document.rope();
+        let doc_len = rope.len_bytes();
+        let safe_anchor = snap_grapheme_floor_rope(rope, pre.anchor_byte.min(doc_len));
+        let cur_s =
+            fret_core::text::grapheme_floor(&pre.text, pre.cursor_utf8.start.min(pre.text.len()));
+        let cur_e =
+            fret_core::text::grapheme_ceil(&pre.text, pre.cursor_utf8.end.min(pre.text.len()))
+                .max(cur_s);
+        pre.anchor_byte = safe_anchor;
+        pre.cursor_utf8 = cur_s..cur_e;
+
+        let rev = self.document.revision();
+        let replace_range = if self.ime_preedit_doc_revision == rev
+            && let Some(ref existing) = self.ime_preedit_replace_range
+            && existing.start == safe_anchor
+        {
+            existing.clone()
+        } else {
+            let primary = self.document.selection().primary();
+            if primary.from() == safe_anchor {
+                primary.from()..primary.to()
+            } else {
+                safe_anchor..safe_anchor
+            }
+        };
+
+        let new_line = rope.byte_to_line(safe_anchor);
+        self.ime_preedit = Some(pre);
+        self.ime_preedit_doc_revision = rev;
+        self.ime_preedit_replace_range = Some(replace_range);
+        self.ime_preedit_epoch = self.ime_preedit_epoch.saturating_add(1).max(1);
+        if let Some(ol) = old_line {
+            self.shaped_cache.invalidate_line(ol);
+        }
+        self.shaped_cache.invalidate_line(new_line);
+        self.prepared_overflow.clear();
     }
 
     /// Borrows the currently active IME preedit composition, if any.
@@ -4258,10 +5921,63 @@ impl EditorViewportSurface {
         self.ime_preedit.as_ref()
     }
 
-    /// Commits finalized IME text through [`BeforeInputPolicy`], clearing active preedit state.
+    /// Commits finalized IME text at the verified preedit replacement anchor (never duplicating
+    /// across unrelated secondary multi-cursors) through [`BeforeInputPolicy`], clearing active
+    /// preedit state.
     pub fn ime_commit(&mut self, text: &str, time_ms: u64) -> Result<bool, ChangeError> {
-        self.ime_preedit = None;
-        self.insert_text(text, BeforeInputKind::InsertFromComposition, time_ms)
+        let bound_rev = self.ime_preedit_doc_revision;
+        let bound_range = self.ime_preedit_replace_range.clone();
+        let had_preedit = self.ime_preedit.is_some();
+        self.cancel_preedit();
+
+        let target_range = if had_preedit
+            && bound_rev == self.document.revision()
+            && let Some(range) = bound_range
+            && range.start <= range.end
+            && range.end <= self.document.rope().len_bytes()
+            && self.document.rope().is_valid_cursor_boundary(range.start)
+            && self.document.rope().is_valid_cursor_boundary(range.end)
+        {
+            range
+        } else {
+            self.document.selection().primary().range()
+        };
+
+        let ranges = [target_range.clone()];
+        let proposed_initial = vec![text.to_owned()];
+        let effective = match self.evaluate_hook_decision(
+            BeforeInputKind::InsertFromComposition,
+            text,
+            &ranges,
+            &proposed_initial,
+        ) {
+            BeforeInputDecision::Accept => text.to_owned(),
+            BeforeInputDecision::Reject => return Ok(false),
+            BeforeInputDecision::Replace(rep) => rep.as_str().to_owned(),
+        };
+        let Some(final_texts) = self.enforce_policy_on_edits(&ranges, vec![effective]) else {
+            return Ok(false);
+        };
+        let committed = final_texts.into_iter().next().unwrap_or_default();
+
+        let old_rope = self.document.rope().clone();
+        let delta = self.viewport.update_folds_anchored(|folds| {
+            folds.unfold_containing(&old_rope, target_range.start);
+            folds.unfold_containing(&old_rope, target_range.end);
+        });
+        self.scroll_y = (self.scroll_y + delta).max(0.0);
+        let edit = TextEdit::replace(target_range.start, target_range.end, &committed);
+        let changes = ChangeSet::from_edits(old_rope.len_bytes(), [edit])?;
+        let next_caret = target_range.start + committed.len();
+        let next_sel = SelectionSet::single(SelectionRange::caret(next_caret));
+        let _ = self.document.apply_change_set(
+            &changes,
+            next_sel,
+            time_ms,
+            crate::HistoryGroupKind::Isolated,
+        )?;
+        self.sync_after_edit(&old_rope, changes.desc());
+        Ok(true)
     }
 
     /// Projects a bounded [`WindowedImeSnapshot`] covering ONLY the visible viewport and active
@@ -4279,12 +5995,19 @@ impl EditorViewportSurface {
                 self.default_line_height,
             )
         });
-        let composition_rect = self.ime_preedit.as_ref().map(|pre| {
-            let w = ((pre.text.chars().count().max(1) as f32) * self.mono_advance)
-                .max(self.mono_advance);
-            Rect::new(caret_rect.x, caret_rect.y, w, caret_rect.height)
-        });
+        let composition_rect = self
+            .active_preedit_composition_rect(text_cache)
+            .or_else(|| {
+                self.ime_preedit.as_ref().map(|pre| {
+                    let w = ((pre.text.chars().count().max(1) as f32) * self.mono_advance)
+                        .max(self.mono_advance);
+                    Rect::new(caret_rect.x, caret_rect.y, w, caret_rect.height)
+                })
+            });
         let visible_bytes = self.viewport.window_bytes();
+        let active_preedit = (self.ime_preedit_doc_revision == self.document.revision())
+            .then_some(self.ime_preedit.as_ref())
+            .flatten();
         WindowedImeSnapshot::project(
             WindowedImeRequest::new(
                 self.document.rope(),
@@ -4293,38 +6016,73 @@ impl EditorViewportSurface {
             )
             .with_visible_bytes(visible_bytes)
             .with_caret_rect(caret_rect)
-            .with_preedit(self.ime_preedit.as_ref(), composition_rect)
+            .with_preedit(active_preedit, composition_rect)
             .with_config(self.config.projection),
         )
     }
 
     /// Projects a bounded [`WindowedA11yProjection`] (IME snapshot + AccessKit-ready
     /// [`WindowedTextRun`]s) strictly bounded in bytes and run count even on a 100k-line [`Rope`].
+    ///
+    /// Guarantees:
+    /// - Strictly honors `config.projection.max_runs` (`0` emits zero runs);
+    /// - Prioritizes the active caret run when `max_runs` caps the total emitted runs;
+    /// - Splits lines with `> 255` graphemes into consecutive contiguous runs so
+    ///   `sum(character_lengths) == window_bytes.len()` ALWAYS holds;
+    /// - Projects final display text (including spliced active IME preedit) with BiDi direction
+    ///   detection and explicit zero-width runs for empty lines & trailing EOF empty lines;
+    /// - Never materializes an ultra-long line outside the bounded projection window.
     pub fn project_windowed_a11y(
         &mut self,
         text_cache: &mut TextLayoutCache,
     ) -> WindowedA11yProjection {
+        self.ensure_font_metrics(text_cache);
         let ime = self.project_windowed_ime(text_cache);
+        let max_runs = self.config.projection.max_runs;
+        if max_runs == 0 {
+            return WindowedA11yProjection::new(ime, Vec::new());
+        }
+
         let win_rope = ime.window_rope_bytes();
+        let preedit_win = ime.preedit_window_bytes();
+        let pre_len = preedit_win.as_ref().map_or(0, |r| r.end - r.start);
+        let pre_anchor_rope = preedit_win.as_ref().map(|r| win_rope.start + r.start);
+        let win_text = ime.window_text();
         let regions = self.layout_regions();
         let code_origin_x =
             regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
-        let max_runs = self.config.projection.max_runs.max(1);
+
+        let total_lines = self.document.rope().line_count();
         let mut runs = Vec::new();
-
-        if win_rope.start <= win_rope.end {
+        if total_lines > 0 && win_rope.start <= win_rope.end {
             let first_line = self.document.rope().byte_to_line(win_rope.start);
-            let last_line = self.document.rope().byte_to_line(
-                win_rope
-                    .end
-                    .saturating_sub(usize::from(win_rope.end > win_rope.start)),
-            );
+            // Use `win_rope.end` (not `end - 1`) so trailing EOF empty lines after `\n` are kept!
+            let last_line = self.document.rope().byte_to_line(win_rope.end);
+            let primary_head = self
+                .document
+                .selection()
+                .primary()
+                .head
+                .min(self.document.rope().len_bytes());
+            let caret_line = self
+                .document
+                .rope()
+                .byte_to_line(primary_head)
+                .clamp(first_line, last_line);
 
-            for doc_line in first_line..=last_line {
-                if runs.len() >= max_runs {
-                    break;
-                }
-                if self.viewport.folds().is_line_hidden(doc_line) {
+            let vis_first = self.viewport.folds().doc_line_to_visible(first_line);
+            let vis_last = self.viewport.folds().doc_line_to_visible(last_line);
+            let vis_caret = self
+                .viewport
+                .folds()
+                .doc_line_to_visible(caret_line)
+                .clamp(vis_first, vis_last);
+            let vis_lo = vis_caret.saturating_sub(max_runs).max(vis_first);
+            let vis_hi = vis_caret.saturating_add(max_runs).min(vis_last);
+
+            for vis_row in vis_lo..=vis_hi {
+                let doc_line = self.viewport.folds().visible_line_to_doc(vis_row);
+                if doc_line < first_line || doc_line > last_line {
                     continue;
                 }
                 let Some(line_full) = self.document.rope().line_range(doc_line) else {
@@ -4333,103 +6091,267 @@ impl EditorViewportSurface {
                 let Some(line_content) = self.document.rope().line_content_range(doc_line) else {
                     continue;
                 };
-                let clamped_start = line_full.start.max(win_rope.start);
-                let clamped_end = line_content.end.min(win_rope.end);
-                if clamped_start > clamped_end {
+                let clamped_rope_start = line_full.start.max(win_rope.start);
+                let clamped_rope_end = line_content.end.min(win_rope.end);
+                if clamped_rope_start > clamped_rope_end {
+                    continue;
+                }
+                let line_has_preedit = pre_anchor_rope
+                    .is_some_and(|a| a >= clamped_rope_start && a <= clamped_rope_end);
+                // Avoid emitting a spurious empty run when the window stops right after the
+                // preceding line's newline on a non-caret, non-EOF line with no preedit.
+                if clamped_rope_start == clamped_rope_end
+                    && clamped_rope_start == win_rope.end
+                    && !line_has_preedit
+                    && doc_line != caret_line
+                    && doc_line + 1 < total_lines
+                {
                     continue;
                 }
 
-                let slot_idx = self.ensure_line_shaped(doc_line, None, text_cache);
-                let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
+                let map_start = |rb: usize| -> usize {
+                    let rel = rb.saturating_sub(win_rope.start);
+                    let shifted = if pre_anchor_rope.is_some_and(|a| rb > a) {
+                        rel.saturating_add(pre_len)
+                    } else {
+                        rel
+                    };
+                    win_text.floor_char_boundary(shifted.min(win_text.len()))
+                };
+                let map_end = |rb: usize| -> usize {
+                    let rel = rb.saturating_sub(win_rope.start);
+                    let shifted = if pre_anchor_rope.is_some_and(|a| rb >= a) {
+                        rel.saturating_add(pre_len)
+                    } else {
+                        rel
+                    };
+                    win_text.floor_char_boundary(shifted.min(win_text.len()))
+                };
+
+                let line_win_start = map_start(clamped_rope_start);
+                let line_win_end = map_end(clamped_rope_end).max(line_win_start);
+
+                // Shape the exact slice covering the active caret or projected window slice!
+                let target_rel = if doc_line == caret_line {
+                    primary_head.saturating_sub(line_full.start)
+                } else {
+                    clamped_rope_start.saturating_sub(line_full.start)
+                };
+                let slot_idx = self.ensure_line_shaped(
+                    doc_line,
+                    SliceTarget::TargetByte(target_rel),
+                    text_cache,
+                );
                 let line_top = regions.code_rect.y
                     + (self.viewport.extents().line_offset(vis_row) - self.scroll_y) as f32;
-                let shaped = self.shaped_cache.slots[slot_idx].clone();
-                let line_text = self.document.rope().line_text(doc_line).unwrap_or_default();
+                let shaped = &self.shaped_cache.slots[slot_idx];
+                let vl_count = shaped.visual_lines.len().max(1);
+                let mut cursor_win = line_win_start;
 
-                let vl_count = shaped.visual_lines.len();
                 for (vi, vl) in shaped.visual_lines.iter().enumerate() {
-                    if runs.len() >= max_runs {
-                        break;
-                    }
-                    let vl_rope_start = (line_full.start + vl.line_bytes.start).max(clamped_start);
-                    let vl_rope_end = (line_full.start + vl.line_bytes.end).min(clamped_end);
-                    if vl_rope_start > vl_rope_end {
-                        continue;
-                    }
-                    let Some(win_start) = ime.rope_byte_to_window_byte(vl_rope_start) else {
-                        continue;
-                    };
-                    let Some(win_end) = ime.rope_byte_to_window_byte(vl_rope_end) else {
-                        continue;
-                    };
-                    let rel_s = vl_rope_start.saturating_sub(line_full.start);
-                    let rel_e = vl_rope_end.saturating_sub(line_full.start);
-                    let run_text = line_text.get(rel_s..rel_e).unwrap_or("");
-
-                    let mut character_lengths = Vec::new();
-                    let mut character_positions = Vec::new();
-                    let mut character_widths = Vec::new();
-                    let run_left = code_origin_x + shaped.slice_origin_x + vl.bounds.x;
-                    let mut cursor = 0usize;
-                    while cursor < run_text.len() && character_lengths.len() < usize::from(u8::MAX)
-                    {
-                        let next = fret_core::text::next_grapheme_boundary(run_text, cursor);
-                        let g_len = next.saturating_sub(cursor);
-                        if g_len == 0 {
-                            break;
-                        }
-                        let (_, x0) =
-                            shaped.caret_x_and_line(rel_s + cursor, EditorAffinity::Downstream);
-                        let (_, x1) =
-                            shaped.caret_x_and_line(rel_s + next, EditorAffinity::Upstream);
-                        let screen_x0 = code_origin_x + x0;
-                        let width = (x1 - x0).abs();
-                        if let Ok(len_u8) = u8::try_from(g_len) {
-                            character_lengths.push(len_u8);
-                            character_positions.push((screen_x0 - run_left).max(0.0));
-                            character_widths.push(width);
-                        } else {
-                            for (ci, ch) in run_text[cursor..next].chars().enumerate() {
-                                if character_lengths.len() >= usize::from(u8::MAX) {
-                                    break;
-                                }
-                                character_lengths.push(ch.len_utf8() as u8);
-                                character_positions.push((screen_x0 - run_left).max(0.0));
-                                character_widths.push(if ci == 0 { width } else { 0.0 });
-                            }
-                        }
-                        cursor = next;
-                    }
-                    let word_starts = compute_cluster_word_starts(run_text, &character_lengths);
                     let is_last_vl = vi + 1 == vl_count;
+                    let vl_win_start = cursor_win;
+                    let vl_win_end = if is_last_vl {
+                        line_win_end
+                    } else {
+                        let vl_rope_end = (line_full.start + vl.line_bytes.end)
+                            .clamp(clamped_rope_start, clamped_rope_end);
+                        map_end(vl_rope_end).clamp(vl_win_start, line_win_end)
+                    };
+                    cursor_win = vl_win_end;
+
+                    let vl_rope_start = ime
+                        .window_byte_to_rope_byte(vl_win_start)
+                        .unwrap_or(clamped_rope_start);
+                    let vl_rope_end = ime
+                        .window_byte_to_rope_byte(vl_win_end)
+                        .unwrap_or(clamped_rope_end)
+                        .max(vl_rope_start);
+                    let run_left = code_origin_x + shaped.slice_origin_x + vl.bounds.x;
                     let has_hard_break = is_last_vl && line_full.end > line_content.end;
 
-                    runs.push(WindowedTextRun {
-                        doc_line,
-                        visual_line: vi,
-                        window_bytes: win_start..win_end,
-                        rope_bytes: vl_rope_start..vl_rope_end,
-                        bounds: Rect::new(
-                            run_left,
-                            line_top + vl.bounds.y,
-                            vl.bounds.width,
-                            vl.bounds.height,
-                        ),
-                        direction: TextDirection::Ltr,
-                        character_lengths,
-                        character_positions,
-                        character_widths,
-                        word_starts,
-                        hard_break: has_hard_break,
-                    });
+                    // Explicit zero-width run for empty lines & trailing EOF empty lines!
+                    if vl_win_start == vl_win_end {
+                        runs.push(WindowedTextRun {
+                            doc_line,
+                            visual_line: vi,
+                            window_bytes: vl_win_start..vl_win_end,
+                            rope_bytes: vl_rope_start..vl_rope_end,
+                            bounds: Rect::new(
+                                run_left,
+                                line_top + vl.bounds.y,
+                                vl.bounds.width,
+                                vl.bounds.height,
+                            ),
+                            direction: TextDirection::Ltr,
+                            character_lengths: Vec::new(),
+                            character_positions: Vec::new(),
+                            character_widths: Vec::new(),
+                            word_starts: Vec::new(),
+                            hard_break: has_hard_break,
+                        });
+                        continue;
+                    }
+
+                    // Split visual lines exceeding 255 grapheme entries into contiguous runs so
+                    // `sum(character_lengths) == window_bytes.len()` holds strictly for EVERY run!
+                    let mut chunk_start = vl_win_start;
+                    while chunk_start < vl_win_end {
+                        let mut character_lengths = Vec::new();
+                        let mut character_positions = Vec::new();
+                        let mut character_widths = Vec::new();
+                        let mut pos = chunk_start;
+                        let mut chunk_left = f32::INFINITY;
+                        let mut chunk_right = f32::NEG_INFINITY;
+
+                        while pos < vl_win_end {
+                            let next = fret_core::text::next_grapheme_boundary(win_text, pos)
+                                .min(vl_win_end);
+                            let g_len = next.saturating_sub(pos);
+                            if g_len == 0 {
+                                break;
+                            }
+                            let entries_needed = if g_len <= usize::from(u8::MAX) {
+                                1
+                            } else {
+                                win_text[pos..next].chars().count().max(1)
+                            };
+                            if !character_lengths.is_empty()
+                                && character_lengths.len() + entries_needed > usize::from(u8::MAX)
+                            {
+                                break;
+                            }
+
+                            let x0 = window_byte_x_in_shaped(
+                                pos,
+                                line_full.start,
+                                &win_rope,
+                                &preedit_win,
+                                shaped,
+                                EditorAffinity::Downstream,
+                            );
+                            let x1 = window_byte_x_in_shaped(
+                                next,
+                                line_full.start,
+                                &win_rope,
+                                &preedit_win,
+                                shaped,
+                                EditorAffinity::Upstream,
+                            );
+                            let screen_x0 = code_origin_x + x0.min(x1);
+                            let screen_x1 = code_origin_x + x0.max(x1);
+                            let width = (screen_x1 - screen_x0).max(0.0);
+                            chunk_left = chunk_left.min(screen_x0);
+                            chunk_right = chunk_right.max(screen_x1);
+
+                            if let Ok(len_u8) = u8::try_from(g_len) {
+                                character_lengths.push(len_u8);
+                                character_positions.push((screen_x0 - run_left).max(0.0));
+                                character_widths.push(width);
+                                pos = next;
+                            } else {
+                                let mut emitted_bytes = 0usize;
+                                for (ci, ch) in win_text[pos..next].chars().enumerate() {
+                                    if character_lengths.len() >= usize::from(u8::MAX) {
+                                        break;
+                                    }
+                                    character_lengths.push(ch.len_utf8() as u8);
+                                    character_positions.push((screen_x0 - run_left).max(0.0));
+                                    character_widths.push(if ci == 0 { width } else { 0.0 });
+                                    emitted_bytes += ch.len_utf8();
+                                }
+                                if emitted_bytes == 0 {
+                                    break;
+                                }
+                                pos += emitted_bytes;
+                            }
+                        }
+
+                        if pos == chunk_start {
+                            break;
+                        }
+                        let chunk_end = pos;
+                        let chunk_text = &win_text[chunk_start..chunk_end];
+                        let word_starts =
+                            compute_cluster_word_starts(chunk_text, &character_lengths);
+                        let direction = detect_run_direction(chunk_text);
+                        let chunk_rope_start = ime
+                            .window_byte_to_rope_byte(chunk_start)
+                            .unwrap_or(vl_rope_start);
+                        let chunk_rope_end = ime
+                            .window_byte_to_rope_byte(chunk_end)
+                            .unwrap_or(vl_rope_end)
+                            .max(chunk_rope_start);
+                        let (bounds_x, bounds_w) =
+                            if chunk_left.is_finite() && chunk_right.is_finite() {
+                                let rel_shift = chunk_left - run_left;
+                                if rel_shift > 0.0 {
+                                    for p in &mut character_positions {
+                                        *p = (*p - rel_shift).max(0.0);
+                                    }
+                                }
+                                (chunk_left, (chunk_right - chunk_left).max(0.0))
+                            } else {
+                                (run_left, vl.bounds.width)
+                            };
+                        runs.push(WindowedTextRun {
+                            doc_line,
+                            visual_line: vi,
+                            window_bytes: chunk_start..chunk_end,
+                            rope_bytes: chunk_rope_start..chunk_rope_end,
+                            bounds: Rect::new(
+                                bounds_x,
+                                line_top + vl.bounds.y,
+                                bounds_w,
+                                vl.bounds.height,
+                            ),
+                            direction,
+                            character_lengths,
+                            character_positions,
+                            character_widths,
+                            word_starts,
+                            hard_break: has_hard_break && chunk_end == vl_win_end,
+                        });
+                        chunk_start = chunk_end;
+                    }
                 }
             }
+        }
+
+        // Prioritize the run covering the active caret focus when `runs.len() > max_runs`!
+        if runs.len() > max_runs {
+            let focus_win = ime.selection_focus_window_byte();
+            let focus_idx = focus_win
+                .and_then(|fb| {
+                    runs.iter()
+                        .position(|r| fb >= r.window_bytes.start && fb <= r.window_bytes.end)
+                })
+                .unwrap_or(0);
+            let start = focus_idx
+                .saturating_sub(max_runs / 2)
+                .min(runs.len() - max_runs);
+            runs = runs.drain(start..(start + max_runs)).collect();
         }
 
         WindowedA11yProjection::new(ime, runs)
     }
 
+    /// Creates a [`PaintOverlay`] adapter that paints a frame prepared with
+    /// [`Self::prepare_frame`] using the host's shared [`TextLayoutCache`] without borrowing a
+    /// second cache or clobbering the host [`DrawList`]'s [`FontScope`].
+    pub fn prepared_overlay(&mut self, node: NodeId) -> EditorViewportOverlay<'_> {
+        EditorViewportOverlay {
+            surface: self,
+            node,
+            text_source: OverlayTextSource::Prepared,
+        }
+    }
+
     /// Creates a [`PaintOverlay`] adapter binding this surface to a mounted `UiTree` host node.
+    ///
+    /// When the host `UiTree` also contains `NodeKind::Text` nodes, prefer calling
+    /// [`Self::prepare_frame`] with the host's `&mut TextLayoutCache` followed by
+    /// [`Self::prepared_overlay`] so both host text and editor text share a single [`FontScope`].
     pub fn overlay<'a>(
         &'a mut self,
         node: NodeId,
@@ -4438,9 +6360,14 @@ impl EditorViewportSurface {
         EditorViewportOverlay {
             surface: self,
             node,
-            text_cache,
+            text_source: OverlayTextSource::Borrowed(text_cache),
         }
     }
+}
+
+enum OverlayTextSource<'a> {
+    Prepared,
+    Borrowed(&'a mut TextLayoutCache),
 }
 
 /// [`PaintOverlay`] host bridge connecting [`EditorViewportSurface`] to
@@ -4448,7 +6375,7 @@ impl EditorViewportSurface {
 pub struct EditorViewportOverlay<'a> {
     surface: &'a mut EditorViewportSurface,
     node: NodeId,
-    text_cache: &'a mut TextLayoutCache,
+    text_source: OverlayTextSource<'a>,
 }
 
 impl fmt::Debug for EditorViewportOverlay<'_> {
@@ -4467,8 +6394,17 @@ impl PaintOverlay for EditorViewportOverlay<'_> {
 
     fn paint(&mut self, _tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
         if context.node == self.node {
-            self.surface
-                .paint(context.bounds, context.opacity, self.text_cache, out);
+            match &mut self.text_source {
+                OverlayTextSource::Prepared => {
+                    self.surface
+                        .paint_prepared_inner(context.bounds, context.opacity, false, out);
+                }
+                OverlayTextSource::Borrowed(text_cache) => {
+                    self.surface.prepare_frame(context.bounds, text_cache);
+                    self.surface
+                        .paint_prepared_inner(context.bounds, context.opacity, false, out);
+                }
+            }
         }
     }
 }
@@ -4678,65 +6614,449 @@ fn paint_span_underlines(
     }
 }
 
-fn evaluate_charset_before_input(
-    policy: &BeforeInputPolicy,
-    event: &EditorBeforeInputEvent<'_>,
-) -> BeforeInputDecision {
-    let BeforeInputPolicy::Charset {
-        charset,
-        mode,
-        max_scalars,
-    } = policy
-    else {
-        return BeforeInputDecision::Accept;
-    };
-    if event.data.is_empty() {
-        return BeforeInputDecision::Accept;
+fn window_byte_x_in_shaped(
+    win_byte: usize,
+    line_start_byte: usize,
+    win_rope: &Range<usize>,
+    preedit_win: &Option<Range<usize>>,
+    shaped: &CachedShapedLine,
+    affinity: EditorAffinity,
+) -> f32 {
+    if let Some(p_range) = preedit_win
+        && win_byte >= p_range.start
+        && win_byte <= p_range.end
+    {
+        return shaped
+            .preedit_x_and_line(win_byte - p_range.start, affinity)
+            .1;
     }
-    let retained = event.doc_len_scalars.saturating_sub(event.replaced_scalars);
-    let remaining_budget = max_scalars.map(|max| max.saturating_sub(retained));
+    let rope_byte = if let Some(p_range) = preedit_win
+        && win_byte > p_range.end
+    {
+        win_rope.start + (win_byte - (p_range.end - p_range.start))
+    } else {
+        win_rope.start + win_byte
+    };
+    let line_rel = rope_byte.saturating_sub(line_start_byte);
+    shaped.caret_x_and_line(line_rel, affinity).1
+}
 
-    let char_ok = |ch: char| -> bool {
-        match *charset {
+/// Bounded streaming recovery of multi-line / single-line comment & string lexical state across
+/// `prefix_len` bytes of a long line without ever materializing the full line into a `String`.
+fn recover_line_prefix_lexical_state(
+    rope: &Rope,
+    grammar: &dyn LanguageGrammar,
+    line_start: usize,
+    prefix_len: usize,
+    initial_state: u64,
+    scratch: &mut String,
+) -> (u64, bool, Option<u8>) {
+    const CHUNK_BUDGET: usize = 4_096;
+    let line_comment = grammar.line_comment();
+    let end_abs = line_start.saturating_add(prefix_len).min(rope.len_bytes());
+    let mut pos = line_start;
+    let mut state = initial_state;
+    let mut open_quote: Option<u8> = None;
+
+    while pos < end_abs {
+        let raw_next = pos.saturating_add(CHUNK_BUDGET).min(end_abs);
+        let mut next = rope.snap_boundary_floor(raw_next);
+        if next <= pos {
+            next = rope.snap_boundary_ceil(raw_next).min(end_abs);
+            if next <= pos {
+                break;
+            }
+        }
+        // Avoid splitting two-byte lexical openers/escapes (`/*`, `*/`, `//`, `\"`, `r#"`).
+        if next < end_abs {
+            let mut back = 0usize;
+            while next > pos && back < 16 {
+                let Some(prev) = rope.byte_at(next - 1) else {
+                    break;
+                };
+                if matches!(
+                    prev,
+                    b'/' | b'*' | b'\\' | b'#' | b'r' | b'b' | b'c' | b'"' | b'\''
+                ) {
+                    next -= 1;
+                    back += 1;
+                } else {
+                    break;
+                }
+            }
+            next = rope.snap_boundary_floor(next);
+            if next <= pos {
+                next = rope.snap_boundary_floor(raw_next).max(pos);
+            }
+        }
+
+        scratch.clear();
+        if let Ok(slice) = rope.slice(pos..next) {
+            slice.append_to(scratch);
+        } else {
+            break;
+        }
+        pos = next;
+        if scratch.is_empty() {
+            continue;
+        }
+
+        let mut scan_from = 0usize;
+        if let Some(q) = open_quote {
+            let close_end = find_unescaped_quote_end(scratch, q);
+            if close_end < scratch.len()
+                || (close_end == scratch.len()
+                    && scratch.as_bytes().last() == Some(&q)
+                    && !ends_with_odd_backslashes(&scratch[..scratch.len() - 1]))
+            {
+                open_quote = None;
+                scan_from = close_end;
+            } else {
+                continue;
+            }
+        }
+
+        let piece = &scratch[scan_from..];
+        if piece.is_empty() {
+            continue;
+        }
+        let mut last_span: Option<HighlightSpan> = None;
+        let prev_state = state;
+        state = grammar.tokenize_line(piece, state, &mut |span| {
+            last_span = Some(span);
+        });
+        if state == 0
+            && prev_state == 0
+            && let Some(last) = last_span
+            && last.end == piece.len()
+            && let Some(tail) = piece.get(last.range())
+        {
+            if last.kind == HighlightTokenKind::Comment
+                && line_comment.is_some_and(|lc| tail.starts_with(lc))
+            {
+                return (0, true, None);
+            }
+            if last.kind == HighlightTokenKind::String {
+                let bytes = tail.as_bytes();
+                if let Some(&first @ (b'"' | b'\'')) = bytes.first() {
+                    let closed = bytes.len() >= 2
+                        && bytes.last() == Some(&first)
+                        && !ends_with_odd_backslashes(&tail[..tail.len() - 1]);
+                    if !closed {
+                        open_quote = Some(first);
+                    }
+                }
+            }
+        }
+    }
+    (state, false, open_quote)
+}
+
+#[inline]
+fn ends_with_odd_backslashes(s: &str) -> bool {
+    s.as_bytes()
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count()
+        % 2
+        == 1
+}
+
+fn find_unescaped_quote_end(s: &str, quote: u8) -> usize {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            i += 2;
+            while i < b.len() && !s.is_char_boundary(i) {
+                i += 1;
+            }
+            continue;
+        }
+        if b[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+fn build_paste_texts(clipboard: &str, cursor_count: usize) -> Vec<String> {
+    if cursor_count <= 1 {
+        return vec![clipboard.to_owned(); cursor_count.max(1)];
+    }
+    let lines: Vec<&str> = clipboard.split('\n').collect();
+    let trimmed_lines = if lines.len() == cursor_count + 1 && lines.last() == Some(&"") {
+        &lines[..cursor_count]
+    } else {
+        &lines[..]
+    };
+    if trimmed_lines.len() == cursor_count {
+        trimmed_lines
+            .iter()
+            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+            .collect()
+    } else {
+        vec![clipboard.to_owned(); cursor_count]
+    }
+}
+
+fn compute_smart_newline_payload(rope: &Rope, a: usize, b: usize, unit: &str) -> (String, usize) {
+    let line = rope.byte_to_line(a);
+    let mut eol = rope.line_ending(line).unwrap_or_default().as_str();
+    if eol.is_empty() {
+        eol = if line == 0 {
+            "\n"
+        } else {
+            rope.line_ending(line - 1).unwrap_or_default().as_str()
+        };
+    }
+    let start = rope.line_start_byte(line).unwrap_or_default();
+    let prefix = rope
+        .slice(start..a)
+        .map_or_else(|_| std::borrow::Cow::Borrowed(""), |s| s.to_cow());
+    let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
+    let mut text = format!("{eol}{indent}");
+    let mut advance = text.len();
+    if let Some(c @ ('(' | '[' | '{')) = prefix.trim_end().chars().next_back() {
+        text.push_str(unit);
+        advance = text.len();
+        if crate::ergonomics::closing(c) == rope.char_at(b) {
+            text.push_str(eol);
+            text.push_str(indent);
+        }
+    }
+    (text, advance)
+}
+
+fn compute_pair_or_skip_payload(rope: &Rope, a: usize, b: usize, c: char) -> (String, usize, bool) {
+    let next = rope.char_at(b);
+    let quote = matches!(c, '"' | '\'');
+    let escaped = crate::ergonomics::escaped_quote(rope, a, c);
+    if a == b
+        && !escaped
+        && crate::ergonomics::standalone(rope, b, c)
+        && (quote || matches!(c, ')' | ']' | '}' | '>'))
+    {
+        return (String::new(), 1, true);
+    }
+    if let Some(close) = crate::ergonomics::closing(c)
+        && (a != b
+            || !escaped
+                && !next.is_some_and(is_word_char)
+                && !(quote && rope.char_before(a).is_some_and(is_word_char)))
+    {
+        let mut s = c.to_string();
+        if let Ok(body) = rope.slice(a..b) {
+            body.append_to(&mut s);
+        }
+        let advance = s.len();
+        s.push(close);
+        (s, advance, false)
+    } else {
+        (c.to_string(), c.len_utf8(), false)
+    }
+}
+
+struct SurfaceCharsetState {
+    charset: InputCharset,
+    has_dot: bool,
+    seen_minus: bool,
+    surviving_starts_with_minus: bool,
+    first_surviving_byte: usize,
+}
+
+impl SurfaceCharsetState {
+    fn new(rope: &Rope, ranges: &[Range<usize>], charset: InputCharset) -> Self {
+        let mut has_dot = false;
+        let mut surviving_starts_with_minus = false;
+        let mut first_surviving_byte = usize::MAX;
+        let needs_scan = matches!(charset, InputCharset::Integer | InputCharset::Decimal);
+        if needs_scan {
+            let doc_len = rope.len_bytes();
+            let mut cursor = 0usize;
+            for r in ranges {
+                let s = r.start.min(doc_len);
+                let e = r.end.min(doc_len).max(s);
+                if cursor < s {
+                    if first_surviving_byte == usize::MAX {
+                        first_surviving_byte = cursor;
+                        surviving_starts_with_minus = rope.byte_at(cursor) == Some(b'-');
+                    }
+                    if matches!(charset, InputCharset::Decimal)
+                        && !has_dot
+                        && let Ok(chunks) = rope.chunks_in(cursor..s)
+                    {
+                        for chunk in chunks {
+                            if chunk.contains('.') {
+                                has_dot = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                cursor = e;
+            }
+            if cursor < doc_len {
+                if first_surviving_byte == usize::MAX {
+                    first_surviving_byte = cursor;
+                    surviving_starts_with_minus = rope.byte_at(cursor) == Some(b'-');
+                }
+                if matches!(charset, InputCharset::Decimal)
+                    && !has_dot
+                    && let Ok(chunks) = rope.chunks_in(cursor..doc_len)
+                {
+                    for chunk in chunks {
+                        if chunk.contains('.') {
+                            has_dot = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            charset,
+            has_dot,
+            seen_minus: surviving_starts_with_minus,
+            surviving_starts_with_minus,
+            first_surviving_byte,
+        }
+    }
+
+    fn accept(&mut self, at_doc_start: bool, is_first_char_here: bool, ch: char) -> bool {
+        let is_signed = matches!(self.charset, InputCharset::Integer | InputCharset::Decimal);
+        // Inserting anything before a surviving leading `-` pushes `-` into the middle!
+        if is_signed && at_doc_start && self.surviving_starts_with_minus {
+            return false;
+        }
+        match self.charset {
             InputCharset::Any => true,
             InputCharset::AsciiDigits => ch.is_ascii_digit(),
             InputCharset::AsciiAlphanumeric => ch.is_ascii_alphanumeric(),
             InputCharset::Hex => ch.is_ascii_hexdigit(),
-            InputCharset::Integer => ch.is_ascii_digit() || ch == '-',
-            InputCharset::Decimal => ch.is_ascii_digit() || ch == '-' || ch == '.',
             InputCharset::NoWhitespace => !ch.is_whitespace(),
             InputCharset::Predicate(pred) => pred(ch),
-            _ => true,
+            InputCharset::Integer => {
+                if ch.is_ascii_digit() {
+                    true
+                } else if ch == '-' && at_doc_start && is_first_char_here && !self.seen_minus {
+                    self.seen_minus = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            InputCharset::Decimal => {
+                if ch.is_ascii_digit() {
+                    true
+                } else if ch == '-' && at_doc_start && is_first_char_here && !self.seen_minus {
+                    self.seen_minus = true;
+                    true
+                } else if ch == '.' && !self.has_dot {
+                    self.has_dot = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
         }
-    };
-
-    let all_ok = event.data.chars().all(char_ok)
-        && remaining_budget.is_none_or(|budget| event.inserted_scalars <= budget);
-    if all_ok {
-        return BeforeInputDecision::Accept;
     }
-    match mode {
-        FilterMode::Reject => BeforeInputDecision::Reject,
-        FilterMode::Strip => {
-            let mut stripped = String::with_capacity(event.data.len());
-            let mut kept = 0usize;
-            for ch in event.data.chars() {
-                if remaining_budget.is_some_and(|budget| kept >= budget) {
+}
+
+fn evaluate_charset_policy_on_edits(
+    rope: &Rope,
+    ranges: &[Range<usize>],
+    proposed: Vec<String>,
+    charset: InputCharset,
+    mode: FilterMode,
+    max_scalars: Option<usize>,
+) -> Option<Vec<String>> {
+    if proposed.iter().all(String::is_empty) {
+        return Some(proposed);
+    }
+    let mut replaced_scalars = 0usize;
+    for r in ranges {
+        if let Ok(slice) = rope.slice(r.clone()) {
+            for chunk in slice.chunks() {
+                replaced_scalars = replaced_scalars.saturating_add(chunk.chars().count());
+            }
+        }
+    }
+    let retained_scalars = rope.len_chars().saturating_sub(replaced_scalars);
+    let total_budget = max_scalars.map(|max| max.saturating_sub(retained_scalars));
+
+    // Check fast path: does every proposed insertion pass untouched within total budget?
+    let mut check = SurfaceCharsetState::new(rope, ranges, charset);
+    let mut total_inserted = 0usize;
+    let mut all_valid = true;
+    'validate: for (r, text) in ranges.iter().zip(&proposed) {
+        let at_doc_start = r.start <= check.first_surviving_byte && total_inserted == 0;
+        for (ci, ch) in text.chars().enumerate() {
+            if total_budget.is_some_and(|b| total_inserted >= b)
+                || !check.accept(at_doc_start, ci == 0, ch)
+            {
+                all_valid = false;
+                break 'validate;
+            }
+            total_inserted += 1;
+        }
+    }
+    if all_valid {
+        return Some(proposed);
+    }
+    if mode != FilterMode::Strip {
+        return None;
+    }
+
+    // Grapheme-safe `FilterMode::Strip` respecting shared total `max_scalars` across all cursors!
+    let mut strip = SurfaceCharsetState::new(rope, ranges, charset);
+    let mut remaining = total_budget.unwrap_or(usize::MAX);
+    let mut total_kept = 0usize;
+    let mut out = Vec::with_capacity(proposed.len());
+    let mut grapheme_buf = String::new();
+
+    for (r, text) in ranges.iter().zip(&proposed) {
+        let at_doc_start = r.start <= strip.first_surviving_byte && total_kept == 0;
+        let mut kept_here = String::with_capacity(text.len());
+        let mut pos = 0usize;
+        while pos < text.len() && remaining > 0 {
+            let next = fret_core::text::next_grapheme_boundary(text, pos);
+            if next <= pos {
+                break;
+            }
+            grapheme_buf.clear();
+            let mut trial = SurfaceCharsetState {
+                charset: strip.charset,
+                has_dot: strip.has_dot,
+                seen_minus: strip.seen_minus,
+                surviving_starts_with_minus: strip.surviving_starts_with_minus,
+                first_surviving_byte: strip.first_surviving_byte,
+            };
+            let mut g_scalars = 0usize;
+            for ch in text[pos..next].chars() {
+                if trial.accept(at_doc_start, kept_here.is_empty() && g_scalars == 0, ch) {
+                    grapheme_buf.push(ch);
+                    g_scalars += 1;
+                }
+            }
+            if g_scalars > 0 {
+                if g_scalars > remaining {
                     break;
                 }
-                if char_ok(ch) {
-                    stripped.push(ch);
-                    kept += 1;
-                }
+                strip = trial;
+                kept_here.push_str(&grapheme_buf);
+                remaining -= g_scalars;
+                total_kept += g_scalars;
             }
-            if stripped.is_empty() {
-                BeforeInputDecision::Reject
-            } else {
-                BeforeInputDecision::Replace(BeforeInputText::from(stripped))
-            }
+            pos = next;
         }
-        _ => BeforeInputDecision::Reject,
+        out.push(kept_here);
     }
+
+    if total_kept == 0 { None } else { Some(out) }
 }
 
 #[inline]
@@ -4782,11 +7102,51 @@ fn leading_indent_columns(line: &str, tab_w: usize) -> usize {
 fn char_visual_columns(ch: char, col: usize, tab_w: usize) -> usize {
     if ch == '\t' {
         tab_w - (col % tab_w)
+    } else if is_zero_width_scalar(ch) {
+        0
     } else if is_wide_cjk_or_emoji(ch) {
         2
     } else {
         1
     }
+}
+
+#[inline]
+fn char_visual_metrics(
+    ch: char,
+    col: usize,
+    tab_w: usize,
+    mono_adv: f32,
+    cjk_adv: f32,
+) -> (usize, f32) {
+    if ch == '\t' {
+        let spaces = tab_w - (col % tab_w);
+        (spaces, (spaces as f32) * mono_adv)
+    } else if is_zero_width_scalar(ch) {
+        (0, 0.0)
+    } else if is_wide_cjk_or_emoji(ch) {
+        (2, cjk_adv)
+    } else {
+        (1, mono_adv)
+    }
+}
+
+#[inline]
+fn is_zero_width_scalar(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xE0100..=0xE01EF
+    )
 }
 
 #[inline]
@@ -4844,15 +7204,4 @@ fn rect_contains(rect: Rect, pos: [f32; 2]) -> bool {
         && pos[0] < rect.x + rect.width
         && pos[1] >= rect.y
         && pos[1] < rect.y + rect.height
-}
-
-trait SaturatingSubF32 {
-    fn saturating_sub_f32(self, rhs: f32) -> f32;
-}
-
-impl SaturatingSubF32 for f32 {
-    #[inline]
-    fn saturating_sub_f32(self, rhs: f32) -> f32 {
-        (self - rhs).max(0.0)
-    }
 }

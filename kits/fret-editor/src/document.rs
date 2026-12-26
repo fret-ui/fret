@@ -4,12 +4,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{
-    change::{ChangeError, ChangeSet},
+    change::{ChangeDesc, ChangeError, ChangeSet},
     decoration::Decoration,
     history::{HistoryConfig, HistoryGroupKind, UndoHistory},
     range_set::RangeSet,
     rope::Rope,
-    selection::SelectionSet,
+    selection::{SelectionRange, SelectionSet},
     viewport::VirtualLineViewport,
 };
 
@@ -161,6 +161,20 @@ impl EditorDocument {
         let normalized = selection.normalize(&self.rope);
         if normalized != self.selection {
             self.selection = normalized;
+            self.history.break_history_group();
+        }
+    }
+
+    /// Updates the multi-cursor selection in place from reusable scratch ranges (`0 B` even for
+    /// 5+ cursors once warmed), breaking history coalescing when selection changes.
+    pub(crate) fn update_selection_from_tagged_in_place(
+        &mut self,
+        tagged: &mut Vec<(SelectionRange, bool)>,
+    ) {
+        if self
+            .selection
+            .replace_from_tagged_in_place(tagged, &self.rope)
+        {
             self.history.break_history_group();
         }
     }
@@ -324,31 +338,47 @@ impl EditorDocument {
     }
 
     /// Undoes the latest grouped transaction, restoring text, exact multi-cursor selection, and
-    /// all attached decoration layers (including previously deleted decorations).
-    pub fn undo(&mut self) -> Result<bool, ChangeError> {
+    /// all attached decoration layers, returning the applied [`ChangeDesc`] for incremental view
+    /// synchronization (folds, diagnostics, syntax state).
+    pub fn undo_with_desc(&mut self) -> Result<Option<ChangeDesc>, ChangeError> {
         let Some(step) = self
             .history
             .undo_with_decorations(&mut self.rope, &mut self.decorations)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
+        let desc = step.changes().desc().clone();
         self.selection = step.selection().clone();
         self.revision = self.revision.saturating_add(1);
-        Ok(true)
+        Ok(Some(desc))
+    }
+
+    /// Redoes the latest undone transaction, restoring text, exact multi-cursor selection, and
+    /// all attached decoration layers, returning the applied [`ChangeDesc`] for incremental view
+    /// synchronization.
+    pub fn redo_with_desc(&mut self) -> Result<Option<ChangeDesc>, ChangeError> {
+        let Some(step) = self
+            .history
+            .redo_with_decorations(&mut self.rope, &mut self.decorations)?
+        else {
+            return Ok(None);
+        };
+        let desc = step.changes().desc().clone();
+        self.selection = step.selection().clone();
+        self.revision = self.revision.saturating_add(1);
+        Ok(Some(desc))
+    }
+
+    /// Undoes the latest grouped transaction, restoring text, exact multi-cursor selection, and
+    /// all attached decoration layers (including previously deleted decorations).
+    pub fn undo(&mut self) -> Result<bool, ChangeError> {
+        Ok(self.undo_with_desc()?.is_some())
     }
 
     /// Redoes the latest undone transaction, restoring text, exact multi-cursor selection, and
     /// all attached decoration layers.
     pub fn redo(&mut self) -> Result<bool, ChangeError> {
-        let Some(step) = self
-            .history
-            .redo_with_decorations(&mut self.rope, &mut self.decorations)?
-        else {
-            return Ok(false);
-        };
-        self.selection = step.selection().clone();
-        self.revision = self.revision.saturating_add(1);
-        Ok(true)
+        Ok(self.redo_with_desc()?.is_some())
     }
 
     /// Projects visible lines, decorations, and multi-cursor carets/selections into `viewport`

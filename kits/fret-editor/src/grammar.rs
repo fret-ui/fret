@@ -202,9 +202,27 @@ pub trait LanguageGrammar: fmt::Debug + Send + Sync {
         &[('(', ')'), ('[', ']'), ('{', '}')]
     }
 
+    /// Returns `true` when [`Self::tokenize_line`] never carries state across line breaks (always
+    /// returning `0`), allowing large-document checkpointing to run in `O(1)`.
+    fn is_stateless(&self) -> bool {
+        false
+    }
+
     /// Tokenizes one logical line (without trailing line break), emitting line-relative
     /// [`HighlightSpan`]s and returning the outgoing incremental state fingerprint.
     fn tokenize_line(&self, line: &str, state: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64;
+
+    /// Extracts structural folds with semantic [`FoldKind`]s over the half-open line interval
+    /// `lines` starting from an explicit incoming lexical `initial_state`, without flattening
+    /// `rope`.
+    fn extract_structural_folds_with_state(
+        &self,
+        rope: &Rope,
+        lines: Range<usize>,
+        initial_state: u64,
+    ) -> Vec<StructuralFold> {
+        default_extract_structural_folds(self, rope, lines, initial_state)
+    }
 
     /// Extracts structural folds with semantic [`FoldKind`]s over the half-open line interval
     /// `lines` without flattening the backing [`Rope`].
@@ -213,12 +231,12 @@ pub trait LanguageGrammar: fmt::Debug + Send + Sync {
         rope: &Rope,
         lines: Range<usize>,
     ) -> Vec<StructuralFold> {
-        default_extract_structural_folds(self, rope, lines)
+        self.extract_structural_folds_with_state(rope, lines, 0)
     }
 
     /// Extracts all structural [`FoldRange`]s across the document without flattening `rope`.
     fn extract_folds(&self, rope: &Rope) -> Vec<FoldRange> {
-        self.extract_structural_folds_in_lines(rope, 0..rope.line_count())
+        self.extract_structural_folds_with_state(rope, 0..rope.line_count(), 0)
             .into_iter()
             .map(|fold| fold.range)
             .collect()
@@ -232,9 +250,12 @@ pub trait LanguageGrammar: fmt::Debug + Send + Sync {
         grammar_matching_bracket(
             self,
             rope,
-            byte,
-            radius,
-            false,
+            BracketMatchQuery {
+                byte,
+                radius,
+                allow_generic_angles: false,
+                initial_state: 0,
+            },
             &mut scratch_text,
             &mut scratch_stack,
         )
@@ -243,7 +264,23 @@ pub trait LanguageGrammar: fmt::Debug + Send + Sync {
     /// Expands `range` by one syntax-aware step (caret -> word/token -> inner string ->
     /// full string -> enclosing delimiter inner -> enclosing delimiter outer -> document).
     fn expand_selection(&self, rope: &Rope, range: Range<usize>) -> Range<usize> {
-        default_expand_selection(self, rope, range)
+        default_expand_selection(self, rope, range, 0, 0)
+    }
+
+    /// Expands `range` by one syntax-aware step using trusted incoming lexical states for the
+    /// selection's starting line and enclosing delimiter scan window.
+    fn expand_selection_with_state(
+        &self,
+        rope: &Rope,
+        range: Range<usize>,
+        line_initial_state: u64,
+        window_initial_state: u64,
+    ) -> Range<usize> {
+        if line_initial_state == 0 && window_initial_state == 0 {
+            self.expand_selection(rope, range)
+        } else {
+            default_expand_selection(self, rope, range, line_initial_state, window_initial_state)
+        }
     }
 }
 
@@ -280,16 +317,29 @@ impl<G: LanguageGrammar + ?Sized> LineTokenizer for GrammarTokenizer<'_, G> {
     }
 }
 
+/// Query parameters for reusable zero-allocation bracket matching.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BracketMatchQuery {
+    pub(crate) byte: usize,
+    pub(crate) radius: usize,
+    pub(crate) allow_generic_angles: bool,
+    pub(crate) initial_state: u64,
+}
+
 /// Reusable, zero-allocation-when-warmed bracket matcher usable on hot cursor-move paths.
 pub(crate) fn grammar_matching_bracket<G: LanguageGrammar + ?Sized>(
     grammar: &G,
     rope: &Rope,
-    byte: usize,
-    radius: usize,
-    allow_generic_angles: bool,
+    query: BracketMatchQuery,
     scratch_text: &mut String,
     scratch_stack: &mut Vec<(char, usize)>,
 ) -> Option<usize> {
+    let BracketMatchQuery {
+        byte,
+        radius,
+        allow_generic_angles,
+        initial_state,
+    } = query;
     let ch = rope.char_at(byte)?;
     let pairs = grammar.bracket_pairs();
     let is_angle = allow_generic_angles && matches!(ch, '<' | '>');
@@ -298,7 +348,15 @@ pub(crate) fn grammar_matching_bracket<G: LanguageGrammar + ?Sized>(
         return None;
     }
 
-    let start = rope.snap_boundary_ceil(byte.saturating_sub(radius));
+    let raw_start = rope.snap_boundary_ceil(byte.saturating_sub(radius));
+    // Snap window start back to its logical line start when nearby so strings/comments don't desync.
+    let start_line = rope.byte_to_line(raw_start);
+    let line_start = rope.line_start_byte(start_line).unwrap_or(raw_start);
+    let start = if raw_start.saturating_sub(line_start) <= 4_096 {
+        line_start
+    } else {
+        raw_start
+    };
     let end = rope.snap_boundary_floor(
         byte.saturating_add(radius)
             .saturating_add(ch.len_utf8())
@@ -315,7 +373,7 @@ pub(crate) fn grammar_matching_bracket<G: LanguageGrammar + ?Sized>(
     }
     scratch_stack.clear();
 
-    let mut state = 0u64;
+    let mut state = initial_state;
     let mut offset = start;
     for line in scratch_text.split_inclusive(['\r', '\n']) {
         let mut found = None;
@@ -393,11 +451,12 @@ pub(crate) fn grammar_matching_bracket<G: LanguageGrammar + ?Sized>(
 }
 
 /// Streams logical lines without flattening `rope` to extract braced blocks, array blocks,
-/// multi-line comments, and contiguous import/use runs.
+/// multi-line comments, and contiguous import/use runs without emitting crossing folds.
 fn default_extract_structural_folds<G: LanguageGrammar + ?Sized>(
     grammar: &G,
     rope: &Rope,
     lines: Range<usize>,
+    initial_state: u64,
 ) -> Vec<StructuralFold> {
     let total = rope.line_count();
     let start_line = lines.start.min(total);
@@ -409,7 +468,7 @@ fn default_extract_structural_folds<G: LanguageGrammar + ?Sized>(
     let mut folds = Vec::new();
     let mut brace_stack: Vec<(char, usize, FoldKind)> = Vec::new();
     let mut line_buf = String::with_capacity(256);
-    let mut state = 0u64;
+    let mut state = initial_state;
 
     let mut block_comment_start: Option<usize> = None;
     let mut line_comment_run: Option<(usize, usize)> = None;
@@ -484,8 +543,11 @@ fn default_extract_structural_folds<G: LanguageGrammar + ?Sized>(
                     '{' => brace_stack.push(('}', line_idx, header_kind)),
                     '[' => brace_stack.push((']', line_idx, FoldKind::Array)),
                     '}' | ']' => {
+                        // Discard unmatched inner openers above a matching opener so mismatched
+                        // delimiters (`{\n[\n}\n]`) never emit crossing folds.
                         if let Some(pos) = brace_stack.iter().rposition(|&(exp, _, _)| exp == ch) {
-                            let (_, open_line, kind) = brace_stack.remove(pos);
+                            let (_, open_line, kind) = brace_stack[pos];
+                            brace_stack.truncate(pos);
                             if line_idx > open_line {
                                 folds.push(StructuralFold::new(open_line, line_idx, kind));
                             }
@@ -558,10 +620,12 @@ fn classify_block_header(trimmed: &str) -> FoldKind {
 
 /// Syntax-aware incremental selection expansion (`caret -> token -> string inner -> string ->
 /// enclosing delimiter inner/outer -> line -> document`) bounded around `range`.
-fn default_expand_selection<G: LanguageGrammar + ?Sized>(
+pub(crate) fn default_expand_selection<G: LanguageGrammar + ?Sized>(
     grammar: &G,
     rope: &Rope,
     range: Range<usize>,
+    line_initial_state: u64,
+    window_initial_state: u64,
 ) -> Range<usize> {
     let doc_len = rope.len_bytes();
     if doc_len == 0 {
@@ -593,18 +657,22 @@ fn default_expand_selection<G: LanguageGrammar + ?Sized>(
         && let Some(line_text) = rope.line_text(start_line)
     {
         let mut saw_token = false;
-        grammar.tokenize_line(&line_text, 0, &mut |span| {
+        grammar.tokenize_line(&line_text, line_initial_state, &mut |span| {
+            let Some(slice) = line_text.get(span.range()) else {
+                return;
+            };
             let abs_start = line_range.start + span.start;
             let abs_end = line_range.start + span.end;
             if abs_start <= current.start && current.end <= abs_end {
                 saw_token = true;
-                if span.kind == Kind::String && span.end.saturating_sub(span.start) >= 2 {
-                    let slice = &line_text[span.range()];
-                    if (slice.starts_with('"') && slice.ends_with('"'))
-                        || (slice.starts_with('\'') && slice.ends_with('\''))
-                    {
-                        push_strict_superset((abs_start + 1)..(abs_end - 1));
-                    }
+                if span.kind == Kind::String
+                    && span.end.saturating_sub(span.start) >= 2
+                    && ((slice.starts_with('"') && slice.ends_with('"'))
+                        || (slice.starts_with('\'') && slice.ends_with('\'')))
+                    && line_text.is_char_boundary(span.start + 1)
+                    && line_text.is_char_boundary(span.end - 1)
+                {
+                    push_strict_superset((abs_start + 1)..(abs_end - 1));
                 }
                 push_strict_superset(abs_start..abs_end);
             }
@@ -635,14 +703,27 @@ fn default_expand_selection<G: LanguageGrammar + ?Sized>(
     let pairs = grammar.bracket_pairs();
     if !pairs.is_empty() {
         const WINDOW_RADIUS: usize = 32 * 1024;
-        let win_start = rope.snap_boundary_ceil(current.start.saturating_sub(WINDOW_RADIUS));
+        let raw_win_start = rope.snap_boundary_ceil(current.start.saturating_sub(WINDOW_RADIUS));
+        let win_start_line = rope.byte_to_line(raw_win_start);
+        let win_line_start = rope
+            .line_start_byte(win_start_line)
+            .unwrap_or(raw_win_start);
+        let win_start = if raw_win_start.saturating_sub(win_line_start) <= 4_096 {
+            win_line_start
+        } else {
+            raw_win_start
+        };
         let win_end =
             rope.snap_boundary_floor(current.end.saturating_add(WINDOW_RADIUS).min(doc_len));
         if let Ok(slice) = rope.slice(win_start..win_end) {
             let mut text = String::new();
             slice.append_to(&mut text);
             let mut stack: Vec<(char, usize, usize)> = Vec::new();
-            let mut state = 0u64;
+            let mut state = if win_start_line == start_line {
+                line_initial_state
+            } else {
+                window_initial_state
+            };
             let mut offset = win_start;
             for line in text.split_inclusive(['\r', '\n']) {
                 state = grammar.tokenize_line(line, state, &mut |span| {
@@ -747,9 +828,12 @@ impl LanguageGrammar for FretGrammar {
         grammar_matching_bracket(
             self,
             rope,
-            byte,
-            radius,
-            true,
+            BracketMatchQuery {
+                byte,
+                radius,
+                allow_generic_angles: true,
+                initial_state: 0,
+            },
             &mut scratch_text,
             &mut scratch_stack,
         )
@@ -943,21 +1027,38 @@ impl LanguageGrammar for RustGrammar {
                 continue;
             }
 
-            // Byte char literal `b'x'`
+            // Byte char literal `b'x'` (advance full UTF-8 scalars; never split multi-byte chars!).
             if c == b'b' && b.get(i + 1) == Some(&b'\'') {
                 i += 2;
+                let mut valid_byte_char = true;
                 if i < b.len() && b[i] == b'\\' {
                     i += 1;
                     while i < b.len() && b[i] != b'\'' {
-                        i += 1;
+                        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+                        if ch_len > 1 {
+                            valid_byte_char = false;
+                        }
+                        i += ch_len;
                     }
-                } else if i < b.len() {
-                    i += 1;
+                } else if let Some(ch) = line.get(i..).and_then(|s| s.chars().next()) {
+                    if !ch.is_ascii() || ch == '\'' {
+                        valid_byte_char = false;
+                    }
+                    i += ch.len_utf8();
+                } else {
+                    valid_byte_char = false;
                 }
                 if i < b.len() && b[i] == b'\'' {
                     i += 1;
+                } else {
+                    valid_byte_char = false;
                 }
-                emit(HighlightSpan::new(start, i, Kind::String));
+                let kind = if valid_byte_char {
+                    Kind::String
+                } else {
+                    Kind::DiagnosticError
+                };
+                emit(HighlightSpan::new(start, i, kind));
                 continue;
             }
 
@@ -1214,6 +1315,10 @@ impl LanguageGrammar for JsonGrammar {
 
     fn bracket_pairs(&self) -> &'static [(char, char)] {
         &[('[', ']'), ('{', '}')]
+    }
+
+    fn is_stateless(&self) -> bool {
+        true
     }
 
     fn tokenize_line(&self, line: &str, _state: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64 {
@@ -1559,6 +1664,10 @@ impl LanguageGrammar for PlainTextGrammar {
 
     fn bracket_pairs(&self) -> &'static [(char, char)] {
         &[]
+    }
+
+    fn is_stateless(&self) -> bool {
+        true
     }
 
     fn tokenize_line(&self, _line: &str, _state: u64, _emit: &mut dyn FnMut(HighlightSpan)) -> u64 {

@@ -60,14 +60,16 @@ pub use projection::{
 };
 pub use range_set::{CHUNK_SIZE, RangeEntry, RangeSet, RangeSetBuilder, RangeSetIter};
 pub use regex_nfa::{
-    LinearRegex, MAX_CAPTURE_GROUPS, MAX_COMPILED_STATES, RegexCaptures, RegexError, RegexOptions,
+    LinearRegex, MAX_AST_NODES, MAX_CAPTURE_GROUPS, MAX_COMPILE_VISITS, MAX_COMPILED_STATES,
+    MAX_PATTERN_BYTES, MAX_TOTAL_CLASS_ENTRIES, RegexCaptures, RegexError, RegexOptions,
     RegexScratch,
 };
 pub use rope::{
     LineCol, LineEnding, MAX_ROPE_BYTES, Rope, RopeChunks, RopeError, RopeSlice, TextSummary,
 };
 pub use search::{
-    DEFAULT_MAX_INDEXED_MATCHES, SearchMatch, SearchOptions, SearchQuery, SearchSession,
+    DEFAULT_MAX_INDEXED_MATCHES, DEFAULT_MAX_WINDOW_MATCHES, SearchMatch, SearchOptions,
+    SearchQuery, SearchSession,
 };
 pub use selection::{MultiCursorEdit, SelectionRange, SelectionSet};
 use std::{cmp::Ordering, fmt};
