@@ -10,6 +10,7 @@ use super::{
     TextStyle, Utf16Range,
     bidi::paragraph_direction_at,
     buffer::EditBuffer,
+    filter::{BeforeInputDecision, BeforeInputEvent, BeforeInputKind, BeforeInputPolicy},
     geometry::{Caret, EditGeometry, EditViewport},
     history::{Edit, EditKind, EditSelection, HistoryDirection},
     ime::ImeCommitState,
@@ -97,6 +98,7 @@ impl TextEditState {
             ime_epoch: identity,
             text_run_epoch: identity,
             secret_baseline: None,
+            before_input: None,
         }
     }
 
@@ -271,6 +273,15 @@ impl TextEditState {
     }
 
     pub(super) fn range_bounds(&self, geometry: &EditGeometry, range: Range<usize>) -> Rect {
+        let draft = self.draft();
+        let range = if range.is_empty() {
+            let pos = grapheme_floor(draft, range.start);
+            pos..pos
+        } else {
+            let start = grapheme_floor(draft, range.start);
+            let end = grapheme_ceil(draft, range.end);
+            start..end
+        };
         let selection = if range.start == self.caret() && range.is_empty() {
             self.selection_in(geometry).collapse()
         } else {
@@ -365,35 +376,7 @@ impl TextEditState {
         let count = |byte| self.document.offsets.scalars(self.draft(), byte);
         let retained =
             (count(range.start) + (count(self.draft().len()) - count(range.end))).min(maximum);
-        let end = text
-            .char_indices()
-            .nth(maximum - retained)
-            .map_or(text.len(), |(byte, _)| byte);
-        if end == 0 || end == text.len() {
-            return &text[..end];
-        }
-        // Regional indicators and combining sequences can join text already in the draft.
-        // Supply the real left context on demand without materializing a candidate draft.
-        let start = range.start;
-        let mut cursor = GraphemeCursor::new(start + end, start + text.len(), true);
-        loop {
-            match cursor.is_boundary(text, start) {
-                Ok(true) => return &text[..end],
-                Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
-                    cursor.provide_context(&self.draft()[..at], 0)
-                }
-                _ => break,
-            }
-        }
-        loop {
-            match cursor.prev_boundary(text, start) {
-                Ok(Some(at)) => return &text[..at - start],
-                Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
-                    cursor.provide_context(&self.draft()[..at], 0)
-                }
-                _ => return "",
-            }
-        }
+        limit_to_scalar_budget(self.draft(), range.start, text, maximum - retained)
     }
 
     fn replay_history(&mut self, direction: HistoryDirection) -> Option<bool> {
@@ -507,6 +490,25 @@ impl UiTree {
         };
         edit.mark_secret_baseline();
         true
+    }
+
+    /// Installs or clears a host-injected [`BeforeInputPolicy`] on a text input node.
+    ///
+    /// The policy runs strictly before mutating the draft (typing, paste, cut, deletion, semantic
+    /// edits, and final IME commits) and never interrupts active IME preedit composition.
+    pub fn set_text_before_input(&mut self, id: NodeId, policy: Option<BeforeInputPolicy>) -> bool {
+        self.refresh_text_occupant(id);
+        let Some(edit) = self.text_edit_mut(id) else {
+            return false;
+        };
+        edit.before_input = policy;
+        true
+    }
+
+    /// Borrows the installed [`BeforeInputPolicy`] on `id`, if any.
+    #[must_use]
+    pub fn text_before_input(&self, id: NodeId) -> Option<&BeforeInputPolicy> {
+        self.current_text_edit(id)?.before_input.as_ref()
     }
 
     /// Sets the hint painted when an input's draft is empty. Assistive technology reads the same hint.
@@ -636,6 +638,7 @@ impl UiTree {
             return;
         };
         let editing = edit.is_editing();
+        edit.before_input = None;
         edit.reinitialize(epoch);
         self.sync_text_draft(node);
         if editing {
@@ -763,14 +766,48 @@ impl UiTree {
             || commit == Some(CommitPolicy::Blur)
                 && binding.is_some_and(|b| b.commit == CommitPolicy::Enter);
         let time_ns = self.frame_monotonic_ns();
-        let Some(edit) = self.text_edit_mut(id) else {
+        if self.text_edit(id).is_none() {
             return false;
-        };
-        if !discard && edit.composing() {
-            let Some(changed) = edit.commit_mark(None, time_ns, None) else {
+        }
+        if !discard && self.text_edit(id).is_some_and(TextEditState::composing) {
+            let Some(marked) = self.text_edit(id).and_then(TextEditState::marked_range) else {
                 return false;
             };
-            self.publish_text_change(id, changed, source, ChangeReason::ImeCommit);
+            let decision = {
+                let edit = &self.text_edits[id];
+                let candidate = &edit.draft()[marked.clone()];
+                self.evaluate_before_input(
+                    id,
+                    edit,
+                    &marked,
+                    candidate,
+                    BeforeInputKind::InsertFromComposition,
+                )
+            };
+            match decision {
+                BeforeInputDecision::Accept => {
+                    let edit = &mut self.text_edits[id];
+                    let Some(changed) = edit.commit_mark(None, time_ns, None) else {
+                        return false;
+                    };
+                    self.publish_text_change(id, changed, source, ChangeReason::ImeCommit);
+                }
+                BeforeInputDecision::Reject => {
+                    self.reject_composition_commit(id);
+                }
+                BeforeInputDecision::Replace(replacement) => {
+                    let buf = replacement.into_buffer();
+                    let edit = &mut self.text_edits[id];
+                    let sanitized = single_line_text(edit, buf.as_str()).unwrap_or(buf);
+                    let limited_buf =
+                        EditBuffer::from(edit.limit_replacement(&marked, sanitized.as_str()));
+                    let Some(changed) = edit.commit_mark(Some(limited_buf.as_str()), time_ns, None)
+                    else {
+                        return false;
+                    };
+                    self.publish_text_change(id, changed, source, ChangeReason::ImeCommit);
+                }
+            }
         }
         let edit = &mut self.text_edits[id];
         let Some(session) = edit.session.take() else {
@@ -928,7 +965,11 @@ impl UiTree {
             0..edit.draft().len(),
             "",
             source,
-            (EditKind::Isolated, ChangeReason::Typing),
+            (
+                EditKind::Isolated,
+                ChangeReason::Typing,
+                BeforeInputKind::DeleteContent,
+            ),
         )
     }
 
@@ -1185,6 +1226,56 @@ impl UiTree {
         Ok(true)
     }
 
+    pub(super) fn reject_composition_commit(&mut self, id: NodeId) {
+        let mut touched = false;
+        if let Some(edit) = self.text_edit_mut(id) {
+            if edit.composing() {
+                let _ = edit.clear_mark();
+                touched = true;
+            } else if matches!(edit.ime_commit, ImeCommitState::Pending(_)) {
+                edit.apply_document(false, edit.selection_state());
+                touched = true;
+            }
+            if touched {
+                edit.advance_ime_epoch(ImeCommitState::Idle);
+            } else {
+                edit.ime_commit = ImeCommitState::Idle;
+            }
+        }
+        if touched {
+            self.sync_text_draft(id);
+        }
+        self.finish_dispatched_composition(id);
+    }
+
+    pub(super) fn evaluate_before_input(
+        &self,
+        id: NodeId,
+        edit: &TextEditState,
+        range: &Range<usize>,
+        candidate: &str,
+        input_kind: BeforeInputKind,
+    ) -> BeforeInputDecision {
+        let Some(policy) = edit.before_input.as_ref() else {
+            return BeforeInputDecision::Accept;
+        };
+        let draft = edit.draft();
+        let total_scalars = edit.document.offsets.scalars(draft, draft.len());
+        let start_scalars = edit.document.offsets.scalars(draft, range.start);
+        let end_scalars = edit.document.offsets.scalars(draft, range.end);
+        let replaced_scalars = end_scalars.saturating_sub(start_scalars);
+        let event = BeforeInputEvent::new(
+            input_kind,
+            range.clone(),
+            candidate,
+            draft,
+            self.secret_text(id),
+            total_scalars,
+            replaced_scalars,
+        );
+        policy.evaluate(&event, draft)
+    }
+
     pub(super) fn replace_draft(
         &mut self,
         root: NodeId,
@@ -1192,9 +1283,16 @@ impl UiTree {
         range: Range<usize>,
         text: &str,
         source: ChangeSource,
-        (kind, reason): (EditKind, ChangeReason),
+        (kind, reason, input_kind): (EditKind, ChangeReason, BeforeInputKind),
     ) -> bool {
-        self.replace_draft_with_selection(root, id, range, text, source, (kind, reason, None))
+        self.replace_draft_with_selection(
+            root,
+            id,
+            range,
+            text,
+            source,
+            (kind, reason, input_kind, None),
+        )
     }
 
     pub(super) fn replace_draft_with_selection(
@@ -1204,7 +1302,12 @@ impl UiTree {
         range: Range<usize>,
         text: &str,
         source: ChangeSource,
-        (kind, reason, selection): (EditKind, ChangeReason, Option<EditSelection>),
+        (kind, reason, input_kind, selection): (
+            EditKind,
+            ChangeReason,
+            BeforeInputKind,
+            Option<EditSelection>,
+        ),
     ) -> bool {
         let seat = self.event_seat();
         if !self.owns_text_session(root, seat, id)
@@ -1213,6 +1316,7 @@ impl UiTree {
             return false;
         }
         let time_ns = self.frame_monotonic_ns();
+        let secret = self.secret_text(id);
         let Some(edit) = self.text_edit_mut(id).filter(|edit| edit.is_editing()) else {
             return false;
         };
@@ -1220,7 +1324,63 @@ impl UiTree {
             return false;
         }
         let normalized = single_line_text(edit, text);
-        let text = edit.limit_replacement(&range, normalized.as_deref().unwrap_or(text));
+        let candidate = normalized.as_deref().unwrap_or(text);
+        let filtered_owned: Option<EditBuffer> = if let Some(policy) = edit.before_input.as_ref() {
+            let draft = edit.draft();
+            let total_scalars = edit.document.offsets.scalars(draft, draft.len());
+            let start_scalars = edit.document.offsets.scalars(draft, range.start);
+            let end_scalars = edit.document.offsets.scalars(draft, range.end);
+            let replaced_scalars = end_scalars.saturating_sub(start_scalars);
+            let event = BeforeInputEvent::new(
+                input_kind,
+                range.clone(),
+                candidate,
+                draft,
+                secret,
+                total_scalars,
+                replaced_scalars,
+            );
+            match policy.evaluate(&event, draft) {
+                BeforeInputDecision::Accept => None,
+                BeforeInputDecision::Reject => {
+                    if reason == ChangeReason::ImeCommit {
+                        self.reject_composition_commit(id);
+                    }
+                    return false;
+                }
+                BeforeInputDecision::Replace(replacement) => {
+                    let buf = replacement.into_buffer();
+                    let sanitized = single_line_text(edit, buf.as_str()).unwrap_or(buf);
+                    Some(sanitized)
+                }
+            }
+        } else {
+            None
+        };
+        let filtered = filtered_owned.as_deref().unwrap_or(candidate);
+        let text = edit.limit_replacement(&range, filtered);
+        self.apply_validated_draft_with_selection(
+            id,
+            range,
+            text,
+            source,
+            (kind, reason, selection),
+            time_ns,
+        )
+    }
+
+    pub(super) fn apply_validated_draft_with_selection(
+        &mut self,
+        id: NodeId,
+        range: Range<usize>,
+        text: &str,
+        source: ChangeSource,
+        (kind, reason, selection): (EditKind, ChangeReason, Option<EditSelection>),
+        time_ns: u64,
+    ) -> bool {
+        let Some(edit) = self.text_edit_mut(id).filter(|edit| edit.is_editing()) else {
+            return false;
+        };
         let changed = if edit.composing() {
             if reason != ChangeReason::ImeCommit || edit.marked_range().as_ref() != Some(&range) {
                 return false;
@@ -1280,7 +1440,7 @@ impl UiTree {
             let (id, range, text) = self.clipboard_selection(root, self.event_seat())?;
             self.active_text_edit(id)?;
             let text = text.to_owned();
-            self.replace_draft(root, id, range, "", source, (EditKind::Isolated, ChangeReason::Typing)).then_some(text)
+            self.replace_draft(root, id, range, "", source, (EditKind::Isolated, ChangeReason::Typing, BeforeInputKind::DeleteByCut)).then_some(text)
         };
         /// Replaces the focused selection, including in password editors, outside preedit.
         #[must_use]
@@ -1291,7 +1451,7 @@ impl UiTree {
             let Some(id) = self.focused_for_seat(self.event_seat()) else { return false; };
             let Some(edit) = self.active_text_edit(id).filter(|edit| !edit.composing()) else { return false; };
             let range = edit.selection();
-            self.replace_draft(root, id, range, text, source, (EditKind::Isolated, ChangeReason::Typing))
+            self.replace_draft(root, id, range, text, source, (EditKind::Isolated, ChangeReason::Typing, BeforeInputKind::InsertPaste))
         };
         /// Fulfils a middle-button primary-selection request for the same focused editor.
         #[must_use]
@@ -1531,7 +1691,11 @@ impl UiTree {
                             edit.selection(),
                             "\n",
                             source,
-                            (EditKind::Isolated, ChangeReason::Typing),
+                            (
+                                EditKind::Isolated,
+                                ChangeReason::Typing,
+                                BeforeInputKind::InsertLineBreak,
+                            ),
                         );
                 }
                 if mods.shortcut() && !primary {
@@ -1619,13 +1783,18 @@ impl UiTree {
                     };
                     range = other.min(caret)..other.max(caret);
                 }
+                let input_kind = if stroke.key == Backspace {
+                    BeforeInputKind::DeleteContentBackward
+                } else {
+                    BeforeInputKind::DeleteContentForward
+                };
                 return self.replace_draft(
                     root,
                     id,
                     range,
                     "",
                     source,
-                    (kind, ChangeReason::Typing),
+                    (kind, ChangeReason::Typing, input_kind),
                 );
             }
             _ => {}
@@ -1972,7 +2141,8 @@ pub fn grapheme_floor(text: &str, index: usize) -> usize {
     }
 }
 
-pub(super) fn grapheme_ceil(text: &str, index: usize) -> usize {
+/// Clamps a UTF-8 byte offset upward to the following or equal extended grapheme boundary.
+pub fn grapheme_ceil(text: &str, index: usize) -> usize {
     let index = text.ceil_char_boundary(index);
     let mut cursor = GraphemeCursor::new(index, text.len(), true);
     if cursor.is_boundary(text, 0) == Ok(true) {
@@ -1983,6 +2153,59 @@ pub(super) fn grapheme_ceil(text: &str, index: usize) -> usize {
             .ok()
             .flatten()
             .unwrap_or(text.len())
+    }
+}
+
+/// Returns the extended grapheme boundary immediately preceding `index` (or `0` at start).
+pub fn prev_grapheme_boundary(text: &str, index: usize) -> usize {
+    let index = grapheme_floor(text, index);
+    adjacent_boundary(text, index, true, |_| {}).unwrap_or(0)
+}
+
+/// Returns the extended grapheme boundary immediately following `index` (or `text.len()` at end).
+pub fn next_grapheme_boundary(text: &str, index: usize) -> usize {
+    let index = grapheme_floor(text, index);
+    adjacent_boundary(text, index, false, |_| {}).unwrap_or(text.len())
+}
+
+/// Shortens `text` inserted at `range_start` inside `draft` to at most `budget` Unicode scalars
+/// without splitting an extended grapheme cluster (supplying real left context from `draft`).
+pub(super) fn limit_to_scalar_budget<'a>(
+    draft: &str,
+    range_start: usize,
+    text: &'a str,
+    budget: usize,
+) -> &'a str {
+    if text.is_empty() || budget == 0 {
+        return "";
+    }
+    let end = text
+        .char_indices()
+        .nth(budget)
+        .map_or(text.len(), |(byte, _)| byte);
+    if end == 0 || end == text.len() {
+        return &text[..end];
+    }
+    // Regional indicators and combining sequences can join text already in the draft.
+    // Supply the real left context on demand without materializing a candidate draft.
+    let mut cursor = GraphemeCursor::new(range_start + end, range_start + text.len(), true);
+    loop {
+        match cursor.is_boundary(text, range_start) {
+            Ok(true) => return &text[..end],
+            Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
+                cursor.provide_context(&draft[..at], 0)
+            }
+            _ => break,
+        }
+    }
+    loop {
+        match cursor.prev_boundary(text, range_start) {
+            Ok(Some(at)) => return &text[..at - range_start],
+            Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
+                cursor.provide_context(&draft[..at], 0)
+            }
+            _ => return "",
+        }
     }
 }
 // Start with a small window. GraphemeCursor asks for more context only for

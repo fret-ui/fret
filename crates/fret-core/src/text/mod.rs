@@ -7,6 +7,7 @@ mod decoration;
 mod document;
 mod edit;
 mod effect;
+mod filter;
 mod geometry;
 mod gestures;
 mod history;
@@ -28,8 +29,12 @@ pub use cache::{
 pub use decoration::{InlayDecoration, LineDecoration, MarkDecoration, TextDecorationOverlay};
 pub(crate) use document::ActiveDocument;
 pub use document::{DocumentSelection, DocumentTextPoint};
-pub use edit::grapheme_floor;
+pub use edit::{grapheme_ceil, grapheme_floor, next_grapheme_boundary, prev_grapheme_boundary};
 pub use effect::{TextEffect, TextModifierRange, TextModifierUnit};
+pub use filter::{
+    BeforeInputDecision, BeforeInputEvent, BeforeInputHook, BeforeInputKind, BeforeInputPolicy,
+    BeforeInputText, FilterMode, InputCharset,
+};
 pub use geometry::Caret;
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
 pub use reveal::{
@@ -502,6 +507,7 @@ records! {
         preferred_x: Option<f32>, published: bool, viewport: EditViewport,
         ime_commit: ime::ImeCommitState, ime_epoch: u64, text_run_epoch: u64,
         secret_baseline: Option<buffer::EditBuffer>,
+        before_input: Option<filter::BeforeInputPolicy>,
     }
 }
 

@@ -9,8 +9,12 @@
 
 mod change;
 mod decoration;
+mod document;
 mod geometry;
+mod history;
 mod range_set;
+mod rope;
+mod selection;
 mod viewport;
 
 pub use change::{
@@ -21,11 +25,24 @@ pub use decoration::{
     Decoration, InlayVisual, LineDecorationSpec, MarkDecorationSpec, RangeValue, UnderlineStyle,
     WidgetDecorationSpec,
 };
+pub use document::EditorDocument;
 use fret_core::UiValue;
 pub use geometry::{EditorGeometry, EditorGeometryBuilder};
+pub use history::{
+    DEFAULT_MAX_BYTES, DEFAULT_MAX_DEPTH, DEFAULT_MERGE_WINDOW_MS, HistoryConfig, HistoryGroupKind,
+    HistoryStep, UndoHistory,
+};
 pub use range_set::{CHUNK_SIZE, RangeEntry, RangeSet, RangeSetBuilder, RangeSetIter};
+pub use rope::{
+    LineCol, LineEnding, MAX_ROPE_BYTES, Rope, RopeChunks, RopeError, RopeSlice, TextSummary,
+};
+pub use selection::{MultiCursorEdit, SelectionRange, SelectionSet};
 use std::{cmp::Ordering, fmt};
-pub use viewport::{LineIndex, ViewportProjection};
+pub use viewport::{
+    LineExtentIndex, LineIndex, ProjectedCaret, ProjectedInlay, ProjectedLineDecoration,
+    ProjectedMark, ProjectedSelectionSpan, ViewportConfig, ViewportProjection, VirtualLineViewport,
+    VisibleLineSlot,
+};
 
 /// Stable host identity, independent of document order and mounted node IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -9,6 +9,7 @@ use super::{
         LINE_BREAKS, grapheme_ceil, grapheme_floor, is_grapheme_boundary, replacement_caret,
         single_line_text,
     },
+    filter::{BeforeInputDecision, BeforeInputKind},
     history::{Edit, EditKind, EditSelection},
 };
 use crate::{
@@ -282,7 +283,7 @@ impl TextEditState {
         self.ime_commit = ImeCommitState::Idle;
     }
 
-    fn clear_mark(&mut self) -> bool {
+    pub(super) fn clear_mark(&mut self) -> bool {
         let Some(range) = self.marked_range() else {
             return false;
         };
@@ -508,7 +509,11 @@ impl UiTree {
                     stamp.range.range.start..stamp.range.range.end,
                     text,
                     source,
-                    (EditKind::Isolated, ChangeReason::ImeCommit),
+                    (
+                        EditKind::Isolated,
+                        ChangeReason::ImeCommit,
+                        BeforeInputKind::InsertFromComposition,
+                    ),
                 )
             };
             if settled {
@@ -535,7 +540,14 @@ impl UiTree {
         } else {
             EditKind::Typing
         };
-        self.replace_draft(root, id, range, text, source, (kind, ChangeReason::Typing))
+        self.replace_draft(
+            root,
+            id,
+            range,
+            text,
+            source,
+            (kind, ChangeReason::Typing, BeforeInputKind::InsertText),
+        )
     }
 
     accessors! {
@@ -673,7 +685,12 @@ impl UiTree {
                 }
                 ChangeReason::Typing
             };
-            let settled = self.replace_draft(root, id, range, text, source, (EditKind::Isolated, reason));
+            let input_kind = if reason == ChangeReason::ImeCommit {
+                BeforeInputKind::InsertFromComposition
+            } else {
+                BeforeInputKind::InsertReplacement
+            };
+            let settled = self.replace_draft(root, id, range, text, source, (EditKind::Isolated, reason, input_kind));
             if settled && reason == ChangeReason::ImeCommit {
                 self.finish_dispatched_composition(id);
             }
@@ -690,7 +707,8 @@ impl UiTree {
     }
 
     /// Applies a native replacement and directed selection in one history entry.
-    /// Validate both sides of the splice before mutating the draft or its mark.
+    /// Validate session authority, input policy, and both sides of the splice before mutating
+    /// the draft or its mark.
     #[must_use]
     pub fn replace_and_select_utf16(
         &mut self,
@@ -700,6 +718,12 @@ impl UiTree {
         text: &str,
         [anchor, caret]: [usize; 2],
     ) -> bool {
+        let seat = self.event_seat();
+        if !self.owns_text_session(root, seat, id)
+            || !self.can_interact_for_seat(root, seat, id, Interaction::Edit)
+        {
+            return false;
+        }
         let Some(edit) = self.active_text_edit(id) else {
             return false;
         };
@@ -723,36 +747,119 @@ impl UiTree {
             }
             ChangeReason::Typing
         };
-        if single_line_text(edit, text).is_some() || edit.limit_replacement(&bytes, text) != text {
+        if single_line_text(edit, text).is_some() {
             return false;
         }
-        let mut candidate = edit.draft().to_owned();
-        candidate.replace_range(bytes.clone(), text);
-        let Some(result) = byte_range(
-            &candidate,
-            Utf16Range::new(anchor.min(caret), anchor.max(caret)),
-        ) else {
-            return false;
+        let input_kind = if reason == ChangeReason::ImeCommit {
+            BeforeInputKind::InsertFromComposition
+        } else {
+            BeforeInputKind::InsertReplacement
         };
-        if ![result.start, result.end]
-            .into_iter()
-            .all(|i| is_grapheme_boundary(&candidate, i))
-        {
-            return false;
-        }
+        let decision = self.evaluate_before_input(id, edit, &bytes, text, input_kind);
+        let (rewritten, effective_buf) = match decision {
+            BeforeInputDecision::Accept => {
+                if edit.limit_replacement(&bytes, text) != text {
+                    return false;
+                }
+                (false, None)
+            }
+            BeforeInputDecision::Reject => {
+                if reason == ChangeReason::ImeCommit {
+                    self.reject_composition_commit(id);
+                }
+                return false;
+            }
+            BeforeInputDecision::Replace(replaced) => {
+                let buf = replaced.into_buffer();
+                if single_line_text(edit, buf.as_str()).is_some()
+                    || edit.limit_replacement(&bytes, buf.as_str()) != buf.as_str()
+                {
+                    return false;
+                }
+                (true, Some(buf))
+            }
+        };
+        let effective_text = effective_buf.as_deref().unwrap_or(text);
+        let prefix_u16 = edit.utf16_offset(bytes.start);
+        let replaced_u16 = edit.utf16_offset(bytes.end) - prefix_u16;
+        let draft_u16 = edit.utf16_offset(edit.draft().len());
+        let raw_len_u16 = text.encode_utf16().count();
+        let eff_len_u16 = effective_text.encode_utf16().count();
+        let raw_total_u16 = draft_u16.saturating_sub(replaced_u16) + raw_len_u16;
+
+        let [mapped_anchor, mapped_caret] = if rewritten {
+            if anchor > raw_total_u16 || caret > raw_total_u16 {
+                return false;
+            }
+            let raw_end_u16 = prefix_u16 + raw_len_u16;
+            let eff_end_u16 = prefix_u16 + eff_len_u16;
+            let policy = edit.before_input.as_ref();
+            let draft = edit.draft();
+            let map_endpoint = |pos: usize| -> usize {
+                if pos <= prefix_u16 {
+                    pos
+                } else if pos >= raw_end_u16 {
+                    eff_end_u16 + (pos - raw_end_u16)
+                } else {
+                    let raw_rel = pos - prefix_u16;
+                    let mapped_rel = policy
+                        .and_then(|p| {
+                            p.map_strip_utf16_offset(draft, &bytes, text, raw_rel, eff_len_u16)
+                        })
+                        .unwrap_or_else(|| raw_rel.min(eff_len_u16));
+                    prefix_u16 + mapped_rel
+                }
+            };
+            [map_endpoint(anchor), map_endpoint(caret)]
+        } else {
+            [anchor, caret]
+        };
+
+        let mut candidate = super::buffer::EditBuffer::from(edit.draft());
+        candidate.replace(bytes.clone(), effective_text);
+        let result = if rewritten {
+            let lo_u16 = mapped_anchor.min(mapped_caret);
+            let hi_u16 = mapped_anchor.max(mapped_caret);
+            let start_raw = byte_floor_utf16(&candidate, lo_u16);
+            let end_raw = byte_ceil_utf16(&candidate, hi_u16);
+            if lo_u16 == hi_u16 {
+                let snapped = grapheme_floor(&candidate, start_raw);
+                snapped..snapped
+            } else {
+                grapheme_floor(&candidate, start_raw)..grapheme_ceil(&candidate, end_raw)
+            }
+        } else {
+            let Some(result) = byte_range(
+                &candidate,
+                Utf16Range::new(
+                    mapped_anchor.min(mapped_caret),
+                    mapped_anchor.max(mapped_caret),
+                ),
+            ) else {
+                return false;
+            };
+            if ![result.start, result.end]
+                .into_iter()
+                .all(|i| is_grapheme_boundary(&candidate, i))
+            {
+                return false;
+            }
+            result
+        };
         let mut selection = EditSelection::at(result.start);
-        selection.bytes = if anchor <= caret {
+        selection.bytes = if mapped_anchor <= mapped_caret {
             [result.start, result.end]
         } else {
             [result.end, result.start]
         };
-        let settled = self.replace_draft_with_selection(
-            root,
+        let time_ns = self.frame_monotonic_ns();
+        let settled = self.apply_validated_draft_with_selection(
             id,
             bytes,
-            text,
+            effective_text,
             ChangeSource::Keyboard,
             (EditKind::Isolated, reason, Some(selection)),
+            time_ns,
         );
         if settled && reason == ChangeReason::ImeCommit {
             self.finish_dispatched_composition(id);
@@ -773,6 +880,9 @@ impl UiTree {
         if !self.semantic_action_allowed(root, id, A::EDIT_TEXT) {
             return false;
         }
+        let was_editing = self
+            .current_text_edit(id)
+            .is_some_and(TextEditState::is_editing);
         let Some(range) = self
             .current_text_edit(id)
             .filter(|edit| !edit.composing())
@@ -794,6 +904,9 @@ impl UiTree {
             .current_text_edit(id)
             .and_then(|edit| edit.validate_range(range))
         else {
+            if !was_editing {
+                let _ = self.cancel_text_editing(id);
+            }
             return false;
         };
         if !self.replace_draft(
@@ -802,8 +915,15 @@ impl UiTree {
             range,
             replacement,
             source,
-            (EditKind::Isolated, ChangeReason::Typing),
+            (
+                EditKind::Isolated,
+                ChangeReason::Typing,
+                BeforeInputKind::InsertReplacement,
+            ),
         ) {
+            if !was_editing {
+                let _ = self.cancel_text_editing(id);
+            }
             return false;
         }
         let commit = self
@@ -837,6 +957,32 @@ pub(super) fn byte_range(text: &str, range: Utf16Range) -> Option<Range<usize>> 
         units += ch.len_utf16();
     }
     None
+}
+
+fn byte_floor_utf16(text: &str, target_u16: usize) -> usize {
+    let mut units = 0usize;
+    for (byte, ch) in text.char_indices() {
+        if units == target_u16 {
+            return byte;
+        }
+        let next = units + ch.len_utf16();
+        if next > target_u16 {
+            return byte;
+        }
+        units = next;
+    }
+    text.len()
+}
+
+fn byte_ceil_utf16(text: &str, target_u16: usize) -> usize {
+    let mut units = 0usize;
+    for (byte, ch) in text.char_indices() {
+        if units >= target_u16 {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
 }
 accessors! {
     fn clip_cursor_area(rect: Rect, clip: Rect, is_caret: bool) -> (Rect, bool) = {

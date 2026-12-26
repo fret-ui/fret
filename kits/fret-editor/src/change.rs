@@ -75,6 +75,11 @@ pub enum ChangeError {
     },
     /// Computing merged section or post-change lengths overflowed `usize::MAX`.
     LengthOverflow,
+    /// Reserving buffer capacity for an edit or its inverse failed (e.g. huge shared-rope delete).
+    AllocationFailed {
+        /// Requested byte capacity that could not be reserved.
+        bytes: usize,
+    },
 }
 
 impl fmt::Display for ChangeError {
@@ -97,6 +102,9 @@ impl fmt::Display for ChangeError {
                 write!(f, "offset {offset} is not a UTF-8 character boundary")
             }
             Self::LengthOverflow => write!(f, "document or inserted length overflowed usize::MAX"),
+            Self::AllocationFailed { bytes } => {
+                write!(f, "failed to allocate {bytes} bytes for change payload")
+            }
         }
     }
 }
@@ -669,6 +677,70 @@ impl ChangeDesc {
     pub(crate) fn sections(&self) -> &[ChangeSection] {
         &self.sections
     }
+
+    /// Creates a monotone `O(K + S)` cursor for mapping sorted non-decreasing byte offsets.
+    pub(crate) fn map_cursor(&self) -> ChangeMapCursor<'_> {
+        ChangeMapCursor {
+            sections: &self.sections,
+            new_len: self.new_len,
+            idx: 0,
+            off_a: 0,
+            off_b: 0,
+        }
+    }
+}
+
+/// Monotone `O(K + S)` cursor over [`ChangeDesc::sections`] for mapping sorted positions without
+/// `O(K^2)` rescans.
+pub(crate) struct ChangeMapCursor<'a> {
+    sections: &'a [ChangeSection],
+    new_len: usize,
+    idx: usize,
+    off_a: usize,
+    off_b: usize,
+}
+
+impl ChangeMapCursor<'_> {
+    /// Maps a non-decreasing `pos` across the change descriptor with `assoc` bias.
+    pub(crate) fn map_pos(&mut self, pos: usize, assoc: MapAssoc) -> usize {
+        let before = assoc.is_before();
+        while let Some(&sec) = self.sections.get(self.idx) {
+            let end_a = self.off_a + sec.old_len;
+            match sec.inserted {
+                None => {
+                    let has_next_replace = self
+                        .sections
+                        .get(self.idx + 1)
+                        .is_some_and(|next| next.is_replace());
+                    if pos < end_a || (pos == end_a && !has_next_replace) {
+                        return self.off_b + (pos - self.off_a);
+                    }
+                    self.off_a = end_a;
+                    self.off_b += sec.old_len;
+                    self.idx += 1;
+                }
+                Some(ins) => {
+                    let end_b = self.off_b + ins;
+                    if pos <= end_a {
+                        if sec.old_len == 0 {
+                            return if before { self.off_b } else { end_b };
+                        }
+                        if pos == self.off_a && before {
+                            return self.off_b;
+                        }
+                        if pos == end_a && !before {
+                            return end_b;
+                        }
+                        return if before { self.off_b } else { end_b };
+                    }
+                    self.off_a = end_a;
+                    self.off_b = end_b;
+                    self.idx += 1;
+                }
+            }
+        }
+        self.new_len
+    }
 }
 
 /// One text replacement applied to a UTF-8 document.
@@ -830,6 +902,41 @@ impl ChangeSet {
     #[must_use]
     pub const fn new_length(&self) -> usize {
         self.desc.new_length()
+    }
+
+    #[inline]
+    pub(crate) fn inserted_text(&self) -> &str {
+        &self.inserted
+    }
+
+    #[inline]
+    pub(crate) fn split_boundaries(&self) -> &[usize] {
+        &self.split_boundaries
+    }
+
+    #[inline]
+    pub(crate) fn from_verified_parts(desc: ChangeDesc, inserted: String) -> Self {
+        Self {
+            desc,
+            inserted,
+            split_boundaries: Vec::new(),
+        }
+    }
+
+    /// Drops redundant internal split boundaries after every boundary has already been verified
+    /// against a live UTF-8 [`crate::Rope`], preventing quadratic growth during coalesced typing.
+    #[inline]
+    pub(crate) fn clear_verified_split_boundaries(&mut self) {
+        self.split_boundaries.clear();
+        self.split_boundaries.shrink_to_fit();
+    }
+
+    /// Estimates heap bytes retained by this change set (text, section table, and hidden splits).
+    #[inline]
+    pub(crate) fn estimated_heap_bytes(&self) -> usize {
+        self.inserted.capacity()
+            + self.desc.sections.capacity() * std::mem::size_of::<ChangeSection>()
+            + self.split_boundaries.capacity() * std::mem::size_of::<usize>()
     }
 
     fn validate_split_boundaries(

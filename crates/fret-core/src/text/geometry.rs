@@ -533,7 +533,9 @@ impl EditGeometry {
         let upstream =
             before.is_some() && (after.is_none() || cursor.affinity() == Affinity::Upstream);
         if let Some(cluster) = if upstream { before } else { after } {
-            let mut x = cluster.visual_offset().unwrap_or_default();
+            let mut x = cluster
+                .visual_offset()
+                .unwrap_or(cluster.line().metrics().offset);
             if upstream != cluster.is_rtl() {
                 x += cluster.advance();
             }
