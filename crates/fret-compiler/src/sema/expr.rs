@@ -28,7 +28,7 @@ use crate::{
 };
 use fret_loader::schema::{AuthoringSchema, QueryRoot};
 
-const PSEUDO_STATES: [&str; 15] = [
+pub(crate) const PSEUDO_STATES: [&str; 15] = [
     "hover",
     "pressed",
     "focused",
@@ -3216,7 +3216,12 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
     ) -> TypeId {
         let mut any_secret = false;
-        for arg in args.get(self.body.args()).unwrap_or_default() {
+        for (index, arg) in args
+            .get(self.body.args())
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
             if let HirArg::Interpolate(eid, precision) = *arg {
                 let ty = self.check_expr(eid, env, None);
                 if !self.resolver.types.is_unknown(ty) {
@@ -3241,7 +3246,9 @@ impl<'a> ExprChecker<'a> {
                         || !valid_prec
                     {
                         self.push_error(
-                            self.expr_span(eid),
+                            self.snapshot.item_id(self.owner.local)
+                                .and_then(|item|self.snapshot.source_map().argument(item,args.start()+index))
+                                .map(|range|(range.start,range.end)).or_else(||self.expr_span(eid)),
                             "E210",
                             "format requires a non-null scalar, with precision only on Number or Ratio",
                         );
@@ -3712,7 +3719,8 @@ impl<'a> ExprChecker<'a> {
                 self.prim(PrimitiveType::Gradient)
             }
             "key_chord_caption" | "key_chord_aria" | "key_chord_spoken" => {
-                self.prim(PrimitiveType::String)
+                let string = self.prim(PrimitiveType::String);
+                self.resolver.types.option(string)
             }
             "len" => {
                 let int_ty = self.prim(PrimitiveType::Int);

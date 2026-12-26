@@ -1004,7 +1004,7 @@ fn closest_keyword<'a>(input: &str, cases: &[&'a str]) -> Option<&'a str> {
     best.map(|(_, case)| case)
 }
 
-pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
+pub(crate) fn property_type(n: &str) -> Option<Ty> {
     Some(match n {
         "w" | "h" | "size" | "len" => TY_SIZE_SPEC_ID,
         "padding"

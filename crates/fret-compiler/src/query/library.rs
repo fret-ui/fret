@@ -337,7 +337,7 @@ impl QueryDb {
         })
     }
 
-    fn compiled_library_inner(
+    pub(super) fn compiled_library_inner(
         &mut self,
         package: PackageId,
     ) -> Result<Arc<CompiledLibrary>, QueryError> {
@@ -1234,6 +1234,9 @@ impl<'a> PackageGraphLoader<'a> {
         for (&pkg_id, rec) in &self.pkgs {
             packages_by_name.insert(rec.manifest.name.clone(), pkg_id);
             let spec = PackageSpec {
+                root: rec.root.clone(),
+                manifest: Some(Arc::new(rec.manifest.clone())),
+                resources: resource_inputs(self.fs, &rec.root, &rec.manifest),
                 name: rec.manifest.name.clone(),
                 role: rec.manifest.role,
                 entry: rec.entry,
@@ -1542,4 +1545,39 @@ fn parent_dir(path: &str) -> Option<&str> {
         None if !trimmed.is_empty() => Some(""),
         None => None,
     }
+}
+
+fn resource_inputs(
+    fs: &dyn PackageFs,
+    root: &str,
+    m: &PackageManifest,
+) -> BTreeMap<String, Arc<[u8]>> {
+    let mut paths = BTreeSet::new();
+    if !m.asset_includes.is_empty() {
+        paths =
+            crate::typecheck::resources::AssetFiles::collect(fs, root, &m.asset_includes).included;
+    }
+    paths.extend(
+        m.font_families
+            .values()
+            .flat_map(|f| f.files.iter().cloned()),
+    );
+    paths.extend(m.cursors.values().map(|c| c.file.clone()));
+    if let Some(spec) = &m.i18n {
+        paths.insert(spec.canonical.clone());
+        let dir = parent_dir(&spec.canonical).unwrap_or_default();
+        paths.extend(
+            spec.locales
+                .iter()
+                .map(|l| join_rel(dir, &format!("{l}.ftl"))),
+        );
+    }
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let normalized = normalize_contained_path(fs, root, "", &path).ok()?;
+            let bytes = fs.read_bytes(&join_rel(root, &normalized))?;
+            Some((path, Arc::from(bytes)))
+        })
+        .collect()
 }

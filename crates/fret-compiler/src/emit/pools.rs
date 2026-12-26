@@ -27,7 +27,7 @@ use crate::typecheck::{
 /// Local offline reference for the original ROM binding. The DAG id still
 /// identifies the binding and its type even when ROM can use a static value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PoolReference {
+pub(crate) enum PoolReference {
     SizingClamp(u32),
     Calc(u32),
     /// The complete `InkSlotId`, including the token or static gradient tag.
@@ -84,8 +84,8 @@ impl LocalTokens {
     }
 }
 
-struct BindingContext<'a> {
-    checked: &'a Checked,
+struct BindingContext<'a, C = &'a Checked> {
+    checked: C,
     tokens: LocalTokens,
     role: BundleRole,
     profile: &'a MountProfile,
@@ -117,7 +117,7 @@ impl StaticInk {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Pools {
+pub(crate) struct Pools {
     inks: Vec<[u32; 4]>,
     ink_ids: BTreeMap<[u32; 4], u32>,
     gradients: InternPool<[u8; GRADIENT_TEMPLATE_LEN]>,
@@ -128,11 +128,58 @@ pub(super) struct Pools {
     metrics_ids: BTreeMap<Metrics, u32>,
 }
 
+/// Typed binding inputs shared by the two Freeze A projections.
+#[derive(Default)]
+pub(crate) struct StaticPools {
+    pub(crate) pools: Pools,
+    tokens: BTreeMap<(u8, u16), (u16, u8)>,
+    pub(crate) references: BTreeSet<u32>,
+}
+impl StaticPools {
+    pub(crate) fn token(
+        &mut self,
+        schema: u16,
+        slot: u16,
+        ty: u16,
+        tag: u8,
+    ) -> Result<(), LoadError> {
+        self.tokens
+            .insert((schema.try_into().map_err(|_| INVALID)?, slot), (ty, tag));
+        Ok(())
+    }
+    pub(crate) fn binding(
+        &mut self,
+        dag: u32,
+        expr: &Expr,
+        role: BundleRole,
+        profile: &MountProfile,
+    ) -> Result<(u8, u32), LoadError> {
+        let context = BindingContext {
+            checked: (),
+            role,
+            profile,
+            tokens: LocalTokens(std::mem::take(&mut self.tokens)),
+        };
+        let reference = self.pools.static_binding(expr, &context);
+        self.tokens = context.tokens.0;
+        let Some(reference) = reference? else {
+            return Ok((0, 0));
+        };
+        self.references.insert(dag);
+        Ok(match reference {
+            PoolReference::SizingClamp(id) => (1, id),
+            PoolReference::Calc(id) => (2, id),
+            PoolReference::Ink(id) => (3, id),
+            PoolReference::BackgroundImage(id) => (4, id),
+            PoolReference::TextMetrics(id) => (5, id),
+        })
+    }
+}
 impl Pools {
     fn ink(
         &mut self,
         ink: StaticInk,
-        context: &BindingContext<'_>,
+        context: &BindingContext<'_, impl Sized>,
     ) -> Result<InkSlotId, LoadError> {
         let bits = match ink {
             StaticInk::Rgba(bits) => bits,
@@ -217,6 +264,14 @@ impl Pools {
                 .bind_metrics(expr, name, package, context)
                 .map(|id| id.map(PoolReference::TextMetrics));
         }
+        self.static_binding(expr, context)
+    }
+
+    fn static_binding(
+        &mut self,
+        expr: &Expr,
+        context: &BindingContext<'_, impl Sized>,
+    ) -> Result<Option<PoolReference>, LoadError> {
         if let Some(ink) = StaticInk::from_expr(expr, &context.tokens)? {
             return Ok(Some(PoolReference::Ink(self.ink(ink, context)?.0)));
         }
@@ -252,7 +307,7 @@ impl Pools {
         &mut self,
         mode: u16,
         args: &[Expr],
-        context: &BindingContext<'_>,
+        context: &BindingContext<'_, impl Sized>,
     ) -> Result<Option<u32>, LoadError> {
         let (stops, angle, center) = match (mode, args) {
             (dag::GRADIENT_LINEAR, [angle, stops]) => (stops, Some(angle), None),
@@ -412,7 +467,7 @@ impl Pools {
     fn clamp(
         &mut self,
         args: &[Expr; 3],
-        context: &BindingContext<'_>,
+        context: &BindingContext<'_, impl Sized>,
     ) -> Result<Option<u32>, LoadError> {
         let [min, preferred, max] = args;
         let (Some(min), Some(preferred), Some(max)) = (
@@ -445,7 +500,7 @@ impl Pools {
         intern(&mut self.calcs, terms, CALC_POOL_INDEX_MASK)
     }
 
-    pub(super) fn finish(self) -> Result<Vec<Section>, LoadError> {
+    pub(crate) fn finish(self) -> Result<Vec<Section>, LoadError> {
         let mut sizing = Vec::new();
         sizing.extend_from_slice(&count(self.clamps.values.len())?.to_le_bytes());
         sizing.extend_from_slice(&count(self.calcs.values.len())?.to_le_bytes());
@@ -820,7 +875,7 @@ fn calc_terms(expr: &Expr) -> Option<CalcTerms> {
     )
 }
 
-fn count_dynamic_slots(expr: &Expr, admission: &mut StaticAdmissionSummary) {
+pub(crate) fn count_dynamic_slots(expr: &Expr, admission: &mut StaticAdmissionSummary) {
     let mut work = vec![expr];
     while let Some(expr) = work.pop() {
         match &expr.kind {
@@ -878,7 +933,7 @@ fn count_dynamic_slots(expr: &Expr, admission: &mut StaticAdmissionSummary) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Metric {
+pub(crate) enum Metric {
     FontFamily,
     FontSize,
     FontWeight,
@@ -892,7 +947,7 @@ enum Metric {
 }
 
 impl Metric {
-    const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::FontFamily,
         Self::FontSize,
         Self::FontWeight,
@@ -920,11 +975,11 @@ impl Metric {
         }
     }
 
-    fn named(name: &str) -> Option<Self> {
+    pub(crate) fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|field| field.name() == name)
     }
 
-    fn style_index(self) -> Option<u8> {
+    pub(crate) fn style_index(self) -> Option<u8> {
         let index = Self::ALL
             .into_iter()
             .filter(|&field| field != Self::TextAlign)
@@ -932,7 +987,7 @@ impl Metric {
         u8::try_from(index).ok()
     }
 
-    fn variants(self) -> &'static [&'static str] {
+    pub(crate) fn variants(self) -> &'static [&'static str] {
         match self {
             Self::TextAlign => &["start", "end", "left", "right", "center", "justify"],
             Self::FontStyle => &["normal", "italic"],
@@ -963,7 +1018,7 @@ impl Metric {
 // Each column is eight bytes: provenance, literal length unit or TextStyle
 // member number, two zero bytes, then literal bits or a packed token address.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum MetricValue {
+pub(crate) enum MetricValue {
     #[default]
     Inherit,
     Literal {
@@ -999,10 +1054,10 @@ impl MetricValue {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Metrics([MetricValue; 10]);
+pub(crate) struct Metrics(pub(crate) [MetricValue; 10]);
 
 impl Metrics {
-    fn write(self, bytes: &mut Vec<u8>) {
+    pub(crate) fn write(self, bytes: &mut Vec<u8>) {
         for field in self.0 {
             field.write(bytes);
         }
@@ -1271,7 +1326,7 @@ impl Pools {
     }
 }
 
-pub(super) fn resources(
+pub(crate) fn resources(
     resources: &Resources,
     strings: &mut Strings,
 ) -> Result<Section, LoadError> {

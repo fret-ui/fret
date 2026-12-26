@@ -14,21 +14,7 @@ const CONDITIONAL_COPY: &str = "conditional_builtin_copy";
 const CONTRAST: &str = "redundant_high_contrast_param";
 const SQUARE: &str = "non_square_icon_button";
 
-const UI_COPY_ARGS: &[&str] = &[
-    "label",
-    "title",
-    "description",
-    "placeholder",
-    "a11y_label",
-    "a11y_description",
-    "aria_description",
-    "tooltip",
-    "empty_label",
-    "cancel_label",
-    "confirm_label",
-    "close_label",
-    "loading_text",
-];
+use crate::lint_facts::UI_COPY_ARGS;
 
 #[derive(Default)]
 pub(super) struct ComponentConventions {
@@ -38,67 +24,7 @@ pub(super) struct ComponentConventions {
     wrapped_activation_roots: BTreeSet<u32>,
 }
 
-fn human_copy(text: &str) -> bool {
-    let text = text.trim();
-    if !text.bytes().any(|c| c.is_ascii_alphabetic()) || text.len() < 2 {
-        return false;
-    }
-    if text.contains(['/', '\\', '_', '@']) {
-        return false;
-    }
-    if text.contains(char::is_whitespace) {
-        return true;
-    }
-    if text.trim_end_matches(['.', ':']).contains(['.', '-', ':']) {
-        return false;
-    }
-    // Exclude non-translatable technical acronyms/color-space tokens (e.g. HSV, OKHSL, EV, sRGB,
-    // OKLab) and universal SI/layout unit symbols (e.g. mm, px, dp).
-    if text
-        .bytes()
-        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-    {
-        return false;
-    }
-    if text.bytes().skip(1).any(|c| c.is_ascii_uppercase()) {
-        return false;
-    }
-    if matches!(
-        text,
-        "mm" | "cm" | "px" | "dp" | "em" | "ms" | "hz" | "kb" | "mb" | "gb" | "db" | "fps"
-    ) {
-        return false;
-    }
-    true
-}
-
-fn conditional_human_copy(text: &str) -> bool {
-    let text = text.trim();
-    let format_label = text.split('·').map(str::trim).all(|token| {
-        matches!(token, "Hex" | "hex" | "sRGB" | "OKLab")
-            || !token.is_empty()
-                && token
-                    .bytes()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
-    });
-    if format_label
-        || text.starts_with('{') && text.ends_with('}') && !text.contains(char::is_whitespace)
-        || text.strip_prefix('%').is_some_and(|format| {
-            format.as_bytes().split_last().is_some_and(|(last, flags)| {
-                b"diufegxXosc".contains(last)
-                    && flags
-                        .iter()
-                        .all(|flag| flag.is_ascii_digit() || b".+-#".contains(flag))
-            })
-        })
-    {
-        return false;
-    }
-    human_copy(text)
-        || (!text.contains(['/', '\\', '_', '@'])
-            && text.chars().any(|c| !c.is_ascii() && c.is_alphabetic())
-            && text.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2)
-}
+use crate::lint_facts::{conditional_human_copy, human_copy};
 
 #[derive(Clone, Copy)]
 struct CopyScope<'a> {

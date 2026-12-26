@@ -927,13 +927,13 @@ fn join_path(base: &str, path: &str) -> String {
 }
 
 #[derive(Debug, Default)]
-struct AssetFiles {
-    included: BTreeSet<String>,
+pub(crate) struct AssetFiles {
+    pub(crate) included: BTreeSet<String>,
     descriptors: BTreeSet<String>,
 }
 
 impl AssetFiles {
-    fn collect(fs: &dyn PackageFs, root: &str, patterns: &[String]) -> Self {
+    pub(crate) fn collect(fs: &dyn PackageFs, root: &str, patterns: &[String]) -> Self {
         let mut files = Self::default();
         let mut dirs = vec![(String::new(), 0)];
         while let Some((dir, depth)) = dirs.pop() {
@@ -1055,7 +1055,7 @@ fn segment_glob(mut pattern: &[u8], mut candidate: &[u8]) -> bool {
     pattern.iter().all(|&byte| byte == b'*')
 }
 
-fn asset_kind(path: &str) -> Option<u8> {
+pub(crate) fn asset_kind(path: &str) -> Option<u8> {
     if atlas::sub_uri(path).is_some() {
         return Some(2);
     }
@@ -1074,7 +1074,7 @@ fn image_extension(ext: &str) -> bool {
     matches!(ext, "png" | "ktx2" | "webp" | "jpg" | "jpeg")
 }
 
-fn asset_size(path: &str, kind: u8, bytes: &[u8], max_dimension: u32) -> Option<u32> {
+pub(crate) fn asset_size(path: &str, kind: u8, bytes: &[u8], max_dimension: u32) -> Option<u32> {
     if bytes.is_empty() {
         return None;
     }
@@ -1202,7 +1202,7 @@ fn big_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     ))
 }
 
-fn font_metrics(bytes: &[u8]) -> Option<[f32; 4]> {
+pub(crate) fn font_metrics(bytes: &[u8]) -> Option<[f32; 4]> {
     if !matches!(bytes.get(..4)?, b"\0\x01\0\0" | b"OTTO" | b"true") {
         return None;
     }

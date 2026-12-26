@@ -5,6 +5,7 @@
 
 pub mod component;
 pub mod expr;
+pub mod lut;
 pub mod resolve;
 pub mod taint;
 pub mod types;

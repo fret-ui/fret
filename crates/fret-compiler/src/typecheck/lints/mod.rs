@@ -20,9 +20,9 @@ mod visual;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::lint_facts::rtl_package;
 use length_tokens::LengthTokens;
 use presentation_cost::dynamic_gradient;
-use rtl::rtl_package;
 use sizing::{Axis, LayoutProps, Size, Sizing, main_axis, node_size, positive_aspect_ratio};
 use visual::{Handles, VisualContext};
 
@@ -463,22 +463,7 @@ fn split_bounds(source: Source<'_>, expression: Expr) -> bool {
     has_spread || (min && max)
 }
 
-fn builtin_role(tag: &str) -> Option<&'static str> {
-    let tag = tag.rsplit("::").next()?.to_ascii_lowercase();
-    Some(match tag.as_str() {
-        "button" | "basebutton" | "base_button" | "iconbutton" | "icon_button" => "button",
-        "checkbox" | "check_box" => "checkbox",
-        "switch" | "toggle" => "switch",
-        "slider" | "scrubnumber" | "scrub_number" => "slider",
-        "textinput" | "text_input" | "secrettextinput" | "secret_text_input" | "textbox" => {
-            "textbox"
-        }
-        "combobox" | "combo_box" => "combobox",
-        "radiobutton" | "radio_button" => "radio",
-        "tab" | "tabbutton" => "tab",
-        _ => return None,
-    })
-}
+use crate::lint_facts::builtin_role;
 
 fn decorative(node: &ast::Node) -> bool {
     actual(node, "a11y").as_ref().and_then(dot).as_deref() == Some("decorative")

@@ -1,14 +1,13 @@
 //! Logical-edge checks for layouts that can run in RTL.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::PackageRole;
-
 use super::craft::guards::{self, Guard, RTL};
 use super::sizing::{SkinValue, inline_property, skin_property};
 use super::{
-    AstNode, Expr, K, Lints, PackageManifest, Source, SyntaxNode, actual, actual_value, ast, dot,
-    is_true, key, literal, name, skins, ungroup,
+    AstNode, Expr, K, Lints, Source, SyntaxNode, actual, actual_value, ast, dot, is_true, key,
+    literal, name, skins, ungroup,
 };
+use crate::lint_facts::rtl_package;
 
 fn directional_angle(value: Expr) -> bool {
     let Some(value) = ungroup(value) else {
@@ -109,50 +108,6 @@ impl Rotations {
         }
         false
     }
-}
-
-fn rtl_locale(locale: &str) -> bool {
-    let mut parts = locale.split('-');
-    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
-    if let Some(script) = parts
-        .take_while(|part| part.len() > 1)
-        .find(|part| part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()))
-    {
-        return matches!(
-            script.to_ascii_lowercase().as_str(),
-            "arab" | "hebr" | "thaa" | "syrc" | "nkoo" | "adlm" | "rohg" | "mand" | "samr"
-        );
-    }
-    matches!(
-        language.as_str(),
-        "ar" | "arc"
-            | "ckb"
-            | "dv"
-            | "fa"
-            | "he"
-            | "iw"
-            | "ks"
-            | "nqo"
-            | "ps"
-            | "sd"
-            | "syr"
-            | "ug"
-            | "ur"
-            | "yi"
-    )
-}
-
-pub(super) fn rtl_package(manifest: &PackageManifest) -> bool {
-    manifest.role == PackageRole::Library
-        || manifest.i18n.as_ref().is_some_and(|i18n| {
-            i18n.locales.iter().any(|locale| rtl_locale(locale))
-                || i18n
-                    .canonical
-                    .rsplit('/')
-                    .next()
-                    .and_then(|file| file.strip_suffix(".ftl"))
-                    .is_some_and(rtl_locale)
-        })
 }
 
 fn physical_edge(property: &str, value: &Expr) -> bool {

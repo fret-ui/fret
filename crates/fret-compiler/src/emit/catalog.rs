@@ -49,7 +49,7 @@ pub(super) fn resolve_domains(program: &crate::linker::LinkedProgram, groups: &m
 }
 
 /// Encodes declared groups in the order used by localization DAG operands.
-pub(super) fn encode(groups: &[MessageGroup], strings: &mut Strings) -> Result<Section, LoadError> {
+pub(crate) fn encode(groups: &[MessageGroup], strings: &mut Strings) -> Result<Section, LoadError> {
     if groups.len() > MAX_MESSAGE_GROUPS {
         return Err(CAPACITY);
     }

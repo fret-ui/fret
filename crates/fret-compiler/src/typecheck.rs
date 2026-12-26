@@ -2,6 +2,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod body;
+pub(crate) use body::wire_layout;
 mod catalog;
 pub(crate) mod expr;
 pub(crate) mod i18n;

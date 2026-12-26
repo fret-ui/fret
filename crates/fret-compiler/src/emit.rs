@@ -7,11 +7,11 @@
 )]
 
 mod admission;
-mod catalog;
-mod container;
+pub(crate) mod catalog;
+pub(crate) mod container;
 pub(crate) mod dag;
 pub(crate) mod host_bus;
-mod pools;
+pub(crate) mod pools;
 mod rom;
 pub(crate) use rom::frozen_token_tag;
 
@@ -63,13 +63,13 @@ pub(crate) struct Artifacts {
 }
 
 #[derive(Default)]
-struct Strings {
+pub(crate) struct Strings {
     ids: BTreeMap<String, u32>,
     values: Vec<String>,
 }
 
 impl Strings {
-    fn id(&mut self, value: &str) -> Result<u32, LoadError> {
+    pub(crate) fn id(&mut self, value: &str) -> Result<u32, LoadError> {
         if let Some(id) = self.ids.get(value) {
             return Ok(*id);
         }
@@ -189,7 +189,7 @@ pub(crate) fn encode(
         )
     };
     sections.push(container::admission(&admission));
-    sections.push(encode_strings(strings, &checked, &dags)?);
+    sections.push(encode_strings(strings, &checked.resources.locales, &dags)?);
     if !dags.bytes.is_empty() {
         sections.push(Section {
             kind: SectionKind::FlatExprDag,
@@ -528,14 +528,12 @@ fn encode_types(
     })
 }
 
-fn encode_strings(
+pub(crate) fn encode_strings(
     mut pool: Strings,
-    checked: &Checked,
+    locales: &std::collections::BTreeSet<String>,
     dags: &EncodedDags,
 ) -> Result<Section, LoadError> {
-    let locales = checked
-        .resources
-        .locales
+    let locales = locales
         .iter()
         .map(|s| pool.id(s))
         .collect::<Result<Vec<_>, _>>()?;

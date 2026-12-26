@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use fret_loader::{
     TY_STRING_ID,
-    schema::{BuiltinProp, CAP_COMPOSITE, CAP_PAINT},
+    schema::{CAP_COMPOSITE, CAP_PAINT},
 };
 
 use crate::{
@@ -100,57 +100,7 @@ fn skin_covers_property(items: &[skins::Item<'_>], property: &str) -> bool {
     Guard::default().is_covered_by(&guards)
 }
 
-fn logical_length(property: &str) -> bool {
-    use BuiltinProp::*;
-    matches!(
-        BuiltinProp::from_name(property),
-        Some(
-            W | H
-                | Size
-                | Len
-                | Min
-                | Max
-                | Pad
-                | Padding
-                | PadX
-                | PadY
-                | PadStart
-                | PadEnd
-                | PadTop
-                | PadBottom
-                | Gap
-                | GapX
-                | GapY
-                | RowGap
-                | ColumnGap
-                | Margin
-                | MarginX
-                | MarginY
-                | MarginStart
-                | MarginEnd
-                | MarginTop
-                | MarginBottom
-                | Inset
-                | InsetStart
-                | InsetEnd
-                | InsetTop
-                | InsetBottom
-                | Radius
-                | RadiusTopStart
-                | RadiusTopEnd
-                | RadiusBottomStart
-                | RadiusBottomEnd
-                | FitTolerance
-                | Cols
-                | Rows
-                | OffsetX
-                | OffsetY
-        )
-    ) || matches!(
-        property,
-        "min_w" | "min_h" | "max_w" | "max_h" | "row_extent" | "col_extent" | "extent"
-    )
-}
+use crate::lint_facts::logical_length;
 
 fn negative_one(value: &Expr) -> bool {
     let Some(Expr::Prefix(prefix)) = ungroup(value.clone()) else {

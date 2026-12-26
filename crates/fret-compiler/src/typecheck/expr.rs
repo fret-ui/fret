@@ -24,7 +24,7 @@ mod projections;
 mod properties;
 mod rich;
 
-pub(super) use properties::property_type;
+pub(crate) use properties::property_type;
 
 pub(crate) const LENGTH_PERCENT: u32 = 6;
 pub(super) const SIZE_TAG_FR: u32 = 2;

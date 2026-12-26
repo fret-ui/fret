@@ -591,6 +591,8 @@ pub struct ThemeSummary {
     pub is_high_contrast: bool,
     /// Resolved token values (including inherited overrides and alias resolution).
     pub values: BTreeMap<String, ConstValue>,
+    /// Slots transitively affected by overrides, even when reset to their defaults.
+    pub affected: BTreeSet<String>,
 }
 
 /// Resolved summary of a `skin` declaration (parameters + style capability profile).
@@ -762,6 +764,8 @@ pub struct HirResolver<'a> {
     const_cache: BTreeMap<OwnerId, Option<ConstValue>>,
     token_cache: BTreeMap<(OwnerId, String), Option<ConstValue>>,
     token_overlay: Option<TokenOverlay>,
+    overlay_read: bool,
+    pub(super) specialized: Option<&'a ThemeSummary>,
     active_functions: BTreeSet<OwnerId>,
 }
 
@@ -779,6 +783,8 @@ impl<'a> HirResolver<'a> {
             const_cache: BTreeMap::new(),
             token_cache: BTreeMap::new(),
             token_overlay: None,
+            overlay_read: false,
+            specialized: None,
             active_functions: BTreeSet::new(),
         }
     }
@@ -1900,6 +1906,11 @@ impl<'a> HirResolver<'a> {
         key: &str,
         call_site: Option<(OwnerId, ExprId)>,
     ) -> Option<ConstValue> {
+        if let Some(theme) = self.specialized
+            && theme.schema_owner == Some(schema_owner)
+        {
+            return theme.values.get(key).cloned();
+        }
         let cache_key = (schema_owner, key.to_owned());
         if self.token_overlay.is_none()
             && let Some(cached) = self.token_cache.get(&cache_key)
@@ -1926,6 +1937,7 @@ impl<'a> HirResolver<'a> {
             .filter(|(s, _)| *s == schema_owner)
             .and_then(|(_, map)| map.get(key).copied());
 
+        self.overlay_read |= overlay_expr.is_some();
         let slot_entry = self.find_token_slot_in_schema(schema_owner, key);
         let result = match (overlay_expr, slot_entry) {
             (overlay, Some((slot_ty, default))) => {
@@ -2513,6 +2525,7 @@ impl<'a> HirResolver<'a> {
             base_theme: None,
             is_high_contrast,
             values: BTreeMap::new(),
+            affected: BTreeSet::new(),
         };
         if matches!(schema_name.as_str(), "view" | "env") {
             self.error_owner(owner, "E409", "built-in host schemas cannot be themed");
@@ -2604,8 +2617,12 @@ impl<'a> HirResolver<'a> {
 
         let prev_overlay = self.token_overlay.replace((schema_owner, overlay));
         for key in schema_keys.keys() {
+            self.overlay_read = false;
             if let Some(val) = self.eval_token_slot(schema_owner, key, None) {
                 summary.values.insert(key.clone(), val);
+                if self.overlay_read {
+                    summary.affected.insert(key.clone());
+                }
             }
         }
         self.token_overlay = prev_overlay;
@@ -3020,7 +3037,7 @@ fn collect_skin_caps(
     }
 }
 
-fn collect_style_block_caps(body: &BodyHir, block: crate::hir::Block, mask: &mut u8) {
+pub(crate) fn collect_style_block_caps(body: &BodyHir, block: crate::hir::Block, mask: &mut u8) {
     for stmt in body.block(block).unwrap_or_default() {
         match *stmt {
             HirStmt::Attr(aid) => {
@@ -3080,7 +3097,7 @@ fn bind_const_pattern(
     }
 }
 
-fn eval_binary_const(
+pub(super) fn eval_binary_const(
     op: crate::hir::BinaryOp,
     lhs: ConstValue,
     rhs: ConstValue,

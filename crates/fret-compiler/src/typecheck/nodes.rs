@@ -140,7 +140,22 @@ pub(crate) fn common_property(name: &str) -> bool {
 
 /// Reports whether a known native tag admits a property, or `None` for other tags.
 pub fn native_property_allowed(tag: &str, property: &str) -> Option<bool> {
-    let properties = NodeProperties::for_node(tag, None, None);
+    native_property_allowed_for(tag, None, property)
+}
+
+/// Reports whether a known native tag admits a property under an optional wrapped controller,
+/// or `None` when the surface is open.
+pub(crate) fn native_property_allowed_for(
+    tag: &str,
+    wrapped: Option<RootController>,
+    property: &str,
+) -> Option<bool> {
+    let property = match property {
+        "translate_x" => "x",
+        "translate_y" => "y",
+        other => other,
+    };
+    let properties = NodeProperties::for_node(tag, wrapped, None);
     properties
         .closed
         .then(|| properties.accepts_with(property, || false))
@@ -457,7 +472,7 @@ pub(crate) enum Controller {
     InputCapture,
 }
 
-pub(super) enum NativeOutput {
+pub(crate) enum NativeOutput {
     Scalar(Ty),
     NullableList(Ty),
 }
@@ -528,7 +543,7 @@ impl Controller {
         })
     }
 
-    pub(super) fn output_type(self, name: &str) -> Option<NativeOutput> {
+    pub(crate) fn output_type(self, name: &str) -> Option<NativeOutput> {
         use Controller::*;
         let ty = match (self, name) {
             (Toggle | Switch | MenuItemCheckbox | MenuItemRadio, "value")
@@ -866,45 +881,7 @@ impl Checker<'_> {
         {
             return Some(value);
         }
-        // Base consumes canonical keyword strings. Fold literals and preserve
-        // dynamic parameters as a closed selection in the verified DAG.
-        if let ExprKind::Enum { variant, .. } = value.kind {
-            return Some(string_expr(cases.get(usize::from(variant))?.to_string()));
-        }
-        let mut result = string_expr(cases.first()?.to_string());
-        let ty = base(value.ty);
-        let present = if optional(value.ty) {
-            unary(ty, OP_UNWRAP_OPT, 0, value.clone())
-        } else {
-            value.clone()
-        };
-        for (index, case) in cases.iter().enumerate().skip(1) {
-            let test = unary(
-                TY_BOOL_ID,
-                OP_IS_VARIANT,
-                u16::try_from(index).ok()?,
-                present.clone(),
-            );
-            // The 18 Placement variants exceed v1's branch nesting limit.
-            // All arms are constants, so a select is safe and needs no branch frame.
-            result = Expr {
-                ty: TY_STRING_ID,
-                kind: ExprKind::Apply {
-                    opcode: OP_SELECT,
-                    mode: 0,
-                    args: vec![string_expr((*case).into()), result, test],
-                },
-            };
-        }
-        if optional(value.ty) {
-            result = branch(
-                nullable(TY_STRING_ID),
-                unary(TY_BOOL_ID, OP_IS_NULL, 0, value),
-                constant(TY_NULL_LITERAL, 0),
-                result,
-            );
-        }
-        Some(result)
+        native_keyword(value, cases)
     }
 
     pub(super) fn validate_native_property(
@@ -1599,4 +1576,46 @@ impl Checker<'_> {
                 .collect(),
         ))
     }
+}
+
+pub(crate) fn native_keyword(value: Expr, cases: &[&str]) -> Option<Expr> {
+    // Base consumes canonical keyword strings. Fold literals and preserve
+    // dynamic parameters as a closed selection in the verified DAG.
+    if let ExprKind::Enum { variant, .. } = value.kind {
+        return Some(string_expr(cases.get(usize::from(variant))?.to_string()));
+    }
+    let mut result = string_expr(cases.first()?.to_string());
+    let ty = base(value.ty);
+    let present = if optional(value.ty) {
+        unary(ty, OP_UNWRAP_OPT, 0, value.clone())
+    } else {
+        value.clone()
+    };
+    for (index, case) in cases.iter().enumerate().skip(1) {
+        let test = unary(
+            TY_BOOL_ID,
+            OP_IS_VARIANT,
+            u16::try_from(index).ok()?,
+            present.clone(),
+        );
+        // The 18 Placement variants exceed v1's branch nesting limit.
+        // All arms are constants, so a select is safe and needs no branch frame.
+        result = Expr {
+            ty: TY_STRING_ID,
+            kind: ExprKind::Apply {
+                opcode: OP_SELECT,
+                mode: 0,
+                args: vec![string_expr((*case).into()), result, test],
+            },
+        };
+    }
+    if optional(value.ty) {
+        result = branch(
+            nullable(TY_STRING_ID),
+            unary(TY_BOOL_ID, OP_IS_NULL, 0, value),
+            constant(TY_NULL_LITERAL, 0),
+            result,
+        );
+    }
+    Some(result)
 }

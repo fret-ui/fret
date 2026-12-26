@@ -2341,7 +2341,7 @@ fn port_argument<T: Copy>(
     }
 }
 
-fn wire_layout(types: &Types, ty: Ty, depth: usize) -> Option<(u32, u16)> {
+pub(crate) fn wire_layout(types: &Types, ty: Ty, depth: usize) -> Option<(u32, u16)> {
     if depth > 128 {
         return None;
     }

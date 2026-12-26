@@ -1,0 +1,120 @@
+//! Security and type ergonomics checks use the precomputed expression types.
+use super::*;
+use sema::{TypeKind, types::NominalKind};
+impl Walk<'_> {
+    pub(super) fn security(&mut self, r: &mut HirResolver<'_>) {
+        let b = self.b;
+        let Some(typed) = self.inputs.typed.get(&self.owner) else {
+            return;
+        };
+        let mut channels = std::collections::BTreeSet::new();
+        for attr in b.attrs().values() {
+            if let HirAttr::Binding(_, BindOp::Forward, items) = *attr {
+                for s in b.block(items).unwrap_or_default() {
+                    if let HirStmt::Expr(e) = *s {
+                        channels.insert(e);
+                    }
+                }
+            }
+        }
+        let label = |e: ExprId| {
+            typed
+                .expr_type_labels
+                .get(e.index())
+                .and_then(Option::as_deref)
+        };
+        let nonnull =
+            |e| label(e).is_some_and(|n| !n.ends_with('?') && !n.starts_with('<') && n != "null");
+        for (t, ty) in b.types().iter() {
+            if let HirType::Named { path, .. } = *ty
+                && sema::nominal_name(b, path).as_deref() == Some("Secret")
+                && let Ok(wrapper) = r.resolve_hir_type(self.owner, b, t, &BTreeMap::new())
+                && let Some(inner) = r.types.secret_inner(wrapper)
+                && let TypeKind::Nominal(def) = r.types.get(r.types.strip_option(inner))
+                && def.kind == NominalKind::Struct
+                && def.members.len() > 1
+            {
+                self.lint(
+                    t,
+                    "overbroad_secret_struct",
+                    "declare Secret on individual fields when the other fields can stay public",
+                );
+            }
+        }
+        for (id, &e) in b.exprs().iter() {
+            let redundant = match e {
+                HirExpr::Binary {
+                    op: BinaryOp::Coalesce,
+                    lhs,
+                    ..
+                } if !channels.contains(&id) && nonnull(lhs) => Some("left operand cannot be null"),
+                HirExpr::Field {
+                    base,
+                    optional: true,
+                    ..
+                } if nonnull(base) => Some("receiver cannot be null"),
+                HirExpr::Index {
+                    base,
+                    optional: true,
+                    ..
+                } if nonnull(base) => Some("list cannot be null"),
+                HirExpr::Call { callee, args }
+                    if sema::body_path_string(b, callee).as_deref() == Some("secret") =>
+                {
+                    if let Some([HirArg::Value(value)]) = args.get(b.args())
+                        && label(*value).is_some_and(|ty| ty.starts_with("Secret<"))
+                    {
+                        self.lint(
+                            id,
+                            "redundant_secret_wrap",
+                            "the value is already outer-secret",
+                        );
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(msg) = redundant {
+                self.lint(id, "redundant_coalesce_or_opt_chain", msg);
+            }
+        }
+        for stmt in b.stmts() {
+            if let HirStmt::Control(Control::Match, arms) = *stmt {
+                self.arms(arms);
+            }
+        }
+        for expr in b.exprs().values() {
+            if let HirExpr::Match { arms, .. } = *expr {
+                self.arms(arms);
+            }
+        }
+    }
+    fn arms(&mut self, arms: Block) {
+        let b = self.b;
+        let mut seen = std::collections::HashSet::new();
+        let mut complete = false;
+        for &stmt in b.block(arms).unwrap_or_default() {
+            let (HirStmt::Control(Control::Arm, arm) | HirStmt::ValueArm(arm)) = stmt else {
+                continue;
+            };
+            for &st in b.block(arm).unwrap_or_default() {
+                let HirStmt::Pattern(p) = st else { continue };
+                let Some(pattern) = b.patterns().get(p) else {
+                    continue;
+                };
+                if complete || matches!(pattern, HirPattern::Literal(..)) && !seen.insert(*pattern)
+                {
+                    self.lint(
+                        p,
+                        "unreachable_match_arm",
+                        "an earlier pattern already covers this arm",
+                    );
+                }
+                complete |= matches!(pattern, HirPattern::Bind(_))
+                    || [false, true]
+                        .into_iter()
+                        .all(|v| seen.contains(&HirPattern::Literal(Literal::Bool(v), false)));
+            }
+        }
+    }
+}

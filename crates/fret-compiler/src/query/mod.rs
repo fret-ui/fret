@@ -1,5 +1,7 @@
 //! Session-local query graph with request-scoped topological evaluation.
 mod anchors;
+mod backend;
+pub(crate) use backend::Inputs;
 mod frontend;
 mod library;
 mod summary;
@@ -77,6 +79,12 @@ impl<const N: usize> From<[(String, FileId); N]> for Manifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PackageSpec {
+    /// Root used for package-relative identities in the binary ABI.
+    pub root: String,
+    /// Validated build settings retained by the package graph loader.
+    pub manifest: Option<Arc<crate::PackageManifest>>,
+    /// Contained resource snapshots used by binary queries.
+    pub resources: BTreeMap<String, Arc<[u8]>>,
     /// Declared package name (e.g. `@fret_ui/app`).
     pub name: String,
     /// Package role (`Library`, `App`, or `Mod`).
@@ -96,6 +104,9 @@ pub struct PackageSpec {
 impl Default for PackageSpec {
     fn default() -> Self {
         Self {
+            root: String::new(),
+            manifest: None,
+            resources: BTreeMap::new(),
             name: String::new(),
             role: PackageRole::Library,
             entry: None,
@@ -148,6 +159,14 @@ pub enum QueryKind {
     ModuleSemantics,
     /// Immutable compiled package library artifact with canonical public API and digest.
     CompiledLibrary,
+    /// Bounded theme and skin specializations.
+    ThemeSkinLut,
+    /// Post-specialization diagnostics and proof gaps.
+    LintPackage,
+    /// Canonical binary payload.
+    EmitPackageRom,
+    /// Mod archive wrapping an emitted package.
+    EmitProjectArchive,
 }
 use QueryKind as Q;
 
@@ -250,6 +269,10 @@ enum Value {
     CompSummary(Arc<ComponentSummary>),
     ModuleSema(Arc<ModuleSemantics>),
     CompiledLib(Arc<CompiledLibrary>),
+    Lut(Arc<crate::sema::lut::ThemeSkinLut>),
+    Report(Arc<crate::hir_lint::LintReport>),
+    Product(Arc<crate::hir_emit::Product>),
+    Binary(Arc<[u8]>),
 }
 
 #[derive(Debug)]

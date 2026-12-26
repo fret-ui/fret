@@ -476,7 +476,10 @@ impl QueryDb {
         self.request(|db| db.module_semantics_inner(file))
     }
 
-    fn module_semantics_inner(&mut self, file: FileId) -> Result<Arc<ModuleSemantics>, QueryError> {
+    pub(super) fn module_semantics_inner(
+        &mut self,
+        file: FileId,
+    ) -> Result<Arc<ModuleSemantics>, QueryError> {
         let key = MemoKey::File(Q::ModuleSemantics, file);
         if let Some(v) = self.current(key) {
             return Ok(extract!(v, ModuleSema));

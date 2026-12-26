@@ -825,7 +825,7 @@ impl Types {
         Ok(if node.is_nullable() { nullable(ty) } else { ty })
     }
 
-    pub(super) fn prelude_enum(&mut self, name: &str) -> Result<Ty, TypeError> {
+    pub(crate) fn prelude_enum(&mut self, name: &str) -> Result<Ty, TypeError> {
         let &(name, cases) = schema::PRELUDE_ENUMS
             .iter()
             .find(|(n, _)| *n == name)
@@ -863,21 +863,7 @@ impl Types {
         match (n, args) {
             ("List", &[ty]) => return self.list(ty),
             ("Secret", &[ty]) => return self.secret(ty),
-            ("VirtualAdapter", &[ty]) => {
-                let list = self.list(ty)?;
-                return self.intern(
-                    TypeKey::Adapter(ty),
-                    Nominal {
-                        kind: NominalTypeKind::Struct,
-                        name: n.to_owned(),
-                        origin: None,
-                        members: vec![(String::new(), list), (String::new(), TY_U64_ID)],
-                        units: BTreeSet::new(),
-                        adapter: true,
-                        arguments: Vec::new(),
-                    },
-                );
-            }
+            ("VirtualAdapter", &[ty]) => return self.virtual_adapter(ty),
             ("TextStyle", []) => return self.text_style(),
             ("VirtualCell", &[ty]) => return self.virtual_cell(ty),
             (_, []) => {
@@ -898,6 +884,21 @@ impl Types {
         }
     }
 
+    pub(crate) fn virtual_adapter(&mut self, ty: Ty) -> Result<Ty, TypeError> {
+        let list = self.list(ty)?;
+        self.intern(
+            TypeKey::Adapter(ty),
+            Nominal {
+                kind: NominalTypeKind::Struct,
+                name: "VirtualAdapter".to_owned(),
+                origin: None,
+                members: vec![(String::new(), list), (String::new(), TY_U64_ID)],
+                units: BTreeSet::new(),
+                adapter: true,
+                arguments: Vec::new(),
+            },
+        )
+    }
     pub(crate) fn virtual_cell(&mut self, payload: Ty) -> Result<Ty, TypeError> {
         self.anonymous(
             NominalTypeKind::Struct,
@@ -913,6 +914,43 @@ impl Types {
             .map(|(name, ty)| (name.to_owned(), ty))
             .collect(),
         )
+    }
+
+    // HIR reserves a declaration before projecting its members, allowing recursion through lists.
+    pub(crate) fn reserve_nominal(
+        &mut self,
+        origin: (usize, u32),
+        kind: NominalTypeKind,
+        name: String,
+        arguments: Vec<Ty>,
+    ) -> Result<Ty, TypeError> {
+        self.intern(
+            TypeKey::Decl(origin.0, origin.1, arguments.clone()),
+            Nominal {
+                kind,
+                name,
+                origin: Some(origin),
+                members: Vec::new(),
+                units: BTreeSet::new(),
+                adapter: false,
+                arguments,
+            },
+        )
+    }
+
+    pub(crate) fn define_nominal(
+        &mut self,
+        ty: Ty,
+        members: Vec<(String, Ty)>,
+        units: BTreeSet<u16>,
+    ) -> Result<(), TypeError> {
+        let entry = self
+            .entries
+            .get_mut(nominal_index(ty).ok_or(TypeError::Unknown)?)
+            .ok_or(TypeError::Unknown)?;
+        entry.members = members;
+        entry.units = units;
+        Ok(())
     }
 
     pub(crate) fn text_style(&mut self) -> Result<Ty, TypeError> {

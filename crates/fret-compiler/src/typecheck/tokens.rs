@@ -13,7 +13,7 @@ type SchemaKey = (usize, u32);
 pub(crate) const TEXT_STYLE_TAG: u8 = 12;
 pub(crate) const IMPORTED_SCHEMA_ID: u16 = 2;
 
-pub(super) fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
+pub(crate) fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
     let field = AuthoringSchema::query_field(root, key.strip_prefix('.')?)?;
     Some(load(
         field.type_id,
@@ -23,7 +23,7 @@ pub(super) fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
     ))
 }
 
-pub(super) fn preference_predicate(name: &str) -> Option<Expr> {
+pub(crate) fn preference_predicate(name: &str) -> Option<Expr> {
     match name {
         "high_contrast" => Some(Expr {
             ty: TY_BOOL_ID,
@@ -965,7 +965,7 @@ pub(crate) fn fold(mut value: Expr) -> Expr {
     value
 }
 
-pub(super) fn fold_unary(mode: u16, value: &Expr) -> Option<u64> {
+pub(crate) fn fold_unary(mode: u16, value: &Expr) -> Option<u64> {
     use crate::emit::dag::*;
 
     let bits = scalar(value)?;
