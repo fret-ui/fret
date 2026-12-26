@@ -1,6 +1,7 @@
 //! Parent sizing and accessibility facts propagated through control-flow blocks.
 use super::*;
-use crate::lint_facts::builtin_role;
+use crate::{LintLevel, lint_facts::builtin_role};
+use fret_loader::schema::AuthoringSchema;
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Context {
@@ -28,7 +29,9 @@ impl Walk<'_> {
         props: &BTreeMap<&str, (Handle<HirAttr>, ExprId)>,
         parent: Context,
         spread: bool,
+        resolver: &mut HirResolver<'_>,
     ) -> Context {
+        self.scroll_viewport_padding(tag, props, resolver);
         let b = self.b;
         let get = |k: &str| props.get(k).map(|v| v.1);
         let dot = |k: &str| sema::dot_member_name(b, get(k)?);
@@ -225,6 +228,60 @@ impl Walk<'_> {
 }
 
 impl Walk<'_> {
+    fn scroll_viewport_padding(
+        &mut self,
+        tag: &str,
+        props: &BTreeMap<&str, (Handle<HirAttr>, ExprId)>,
+        resolver: &mut HirResolver<'_>,
+    ) {
+        const RULE: &str = "scroll_viewport_padded_outside";
+        let scroll_view = matches!(tag, "scroll_view" | "scroll" | "scroll-view");
+        if self.levels.effective_level(RULE) == Some(LintLevel::Allow)
+            || (!scroll_view && !AuthoringSchema::is_layout_container(tag))
+        {
+            return;
+        }
+        let locals = BTreeMap::new();
+        let mut fold = |expr| resolver.eval_const_expr(self.owner, self.b, expr, &locals, None);
+        let mut scrolls = |axis, default| match props.get(axis).or_else(|| props.get("overflow")) {
+            Some(&(_, expr)) => {
+                matches!(fold(expr), Some(V::Enum { name, .. }) if matches!(name.as_str(), "scroll" | "auto"))
+            }
+            None => default,
+        };
+        let axis = props
+            .get("axis")
+            .and_then(|&(_, expr)| sema::dot_member_name(self.b, expr));
+        let scroll_x = scroll_view && matches!(axis, Some("x" | "row" | "both"));
+        let scroll_y = scroll_view && !matches!(axis, Some("x" | "row"));
+        if !scrolls("overflow_x", scroll_x) && !scrolls("overflow_y", scroll_y) {
+            return;
+        }
+        let padded = [
+            "pad",
+            "pad_x",
+            "pad_y",
+            "pad_top",
+            "pad_bottom",
+            "pad_start",
+            "pad_end",
+            "pad_left",
+            "pad_right",
+        ]
+        .into_iter()
+        .filter_map(|name| props.get(name))
+        .find_map(|&(attr, expr)| match fold(expr) {
+            Some(V::Length { value_bits, .. }) => {
+                let magnitude = f32::from_bits(value_bits);
+                (magnitude.is_finite() && magnitude != 0.0).then_some(attr)
+            }
+            _ => None,
+        });
+        if let Some(attr) = padded {
+            self.lint(attr, RULE, "move this padding from the scroll viewport to its inner scrolled content container");
+        }
+    }
+
     fn positional_projection(&self, e: ExprId, resolver: &HirResolver<'_>) -> bool {
         if !matches!(self.b.exprs().get(e), Some(HirExpr::Field { .. })) {
             return false;

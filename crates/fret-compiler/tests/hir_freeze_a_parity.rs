@@ -1,7 +1,7 @@
 //! Freeze A differential gates.
 #![forbid(unsafe_code)]
 use fret_compiler::{
-    CompileOptions, MemoryPackageFs, PackageFs, compile_package,
+    CompileOptions, MemoryPackageFs, PackageFs, Severity, compile_package,
     hir_lint::{ProofStatus, is_identity},
     query::{QueryDb, QueryError, QueryKind as Q},
 };
@@ -210,54 +210,62 @@ fn p1_8_hir_lint_full_parity() {
 #[test]
 fn zero_cst_leak_gate() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = ["sema", "query", "hir_emit", "hir_lint", "hir"]
-        .map(|d| src.join(d))
-        .to_vec();
-    while let Some(dir) = stack.pop() {
-        for f in fs::read_dir(dir).unwrap() {
-            let p = f.unwrap().path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            if p.extension().is_none_or(|x| x != "rs")
-                || p == src.join("query/frontend.rs")
-                || p == src.join("hir/lower.rs")
-            {
-                continue;
-            }
-            let s = fs::read_to_string(&p).unwrap();
-            for banned in [
-                "SyntaxNode",
-                "SyntaxKind",
-                "SyntaxToken",
-                "SyntaxElement",
-                "Green",
-                "fret_syntax::Parse",
-                "fret_syntax::ast",
-                "skip_heavy_lints",
-                "compile_package(",
-                "typecheck::check(",
-                "crate::linker",
-                "CompiledPackageCache",
-                "emit::rom",
-                "crate::emit::encode(",
-                "typecheck::projection",
-                "typecheck::skin",
-                "typecheck::lints",
-            ] {
-                assert!(!s.contains(banned), "{p:?} leaks {banned}");
+    let mut stack = [
+        "hir",
+        "sema",
+        "query",
+        "hir_emit",
+        "hir_lint",
+        "model",
+        "lint_facts.rs",
+    ]
+    .map(|path| src.join(path))
+    .to_vec();
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            stack.extend(
+                fs::read_dir(path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+            continue;
+        }
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).unwrap();
+        for banned in [
+            "typecheck::",
+            "crate::typecheck",
+            "skip_heavy_lints",
+            "compile_package(",
+            "crate::linker",
+            "CompiledPackageCache",
+            "emit::rom",
+            "emit::frozen_token_tag",
+            "crate::emit::encode(",
+        ] {
+            assert!(!source.contains(banned), "{path:?} leaks {banned}");
+        }
+        if path.starts_with(src.join("model")) {
+            for banned in ["fret_syntax", "linker::", "LinkedProgram"] {
+                assert!(!source.contains(banned), "{path:?} leaks {banned}");
             }
         }
-    }
-    let facts = fs::read_to_string(src.join("lint_facts.rs")).unwrap();
-    for banned in [
-        "SyntaxNode",
-        "SyntaxKind",
-        "SyntaxToken",
-        "fret_syntax::ast",
-    ] {
-        assert!(!facts.contains(banned), "lint_facts.rs leaks {banned}");
+        if path == src.join("query/frontend.rs") || path == src.join("hir/lower.rs") {
+            continue;
+        }
+        for banned in [
+            "SyntaxNode",
+            "SyntaxKind",
+            "SyntaxToken",
+            "SyntaxElement",
+            "Green",
+            "fret_syntax::Parse",
+            "fret_syntax::ast",
+        ] {
+            assert!(!source.contains(banned), "{path:?} leaks {banned}");
+        }
     }
 }
 struct Disk;
@@ -307,6 +315,72 @@ fn registries() {
         assert_eq!(legacy.diagnostics, r.diagnostics());
     }
 }
+#[test]
+fn t19_scroll_viewport_padded_outside_lint() {
+    const RULE: &str = "scroll_viewport_padded_outside";
+    for (body, warning) in [
+        ("col(overflow_y: .scroll, pad: 8dp) {}", true),
+        ("row(overflow_x: .auto, pad_x: spacing) {}", true),
+        ("grid(overflow: .scroll, pad_y: (8dp)) {}", true),
+        ("col(overflow_y: .auto, pad_top: 8dp) {}", true),
+        ("col(overflow_y: .auto, pad_bottom: 8dp) {}", true),
+        ("col(overflow_y: .auto, pad_start: 8dp) {}", true),
+        ("col(overflow_y: .auto, pad_end: 8dp) {}", true),
+        ("col(overflow_y: .auto, pad_left: 8dp) {}", true),
+        ("col(overflow_y: .auto, pad_right: 8dp) {}", true),
+        ("scroll_view(h: 80dp, pad: 8dp) {}", true),
+        ("col(overflow_y: .auto, pad: 0) {}", false),
+        ("col(overflow: .scroll, pad: 0px, pad_start: 0%) {}", false),
+        ("col(overflow_y: .scroll, pad: 8dp - 8dp) {}", false),
+        ("col(overflow_y: .scroll, pad: dynamic) {}", false),
+        ("col(overflow_y: .clip, pad: 8dp) {}", false),
+        (
+            "col(overflow: .scroll, overflow_x: .clip, overflow_y: .visible, pad: 8dp) {}",
+            false,
+        ),
+        (
+            "scroll_view(axis: .x, overflow_x: .clip, pad: 8dp) {}",
+            false,
+        ),
+        ("col(pad: 8dp) {}", false),
+        ("col(overflow_y: .auto) { col(pad: 8dp) {} }", false),
+    ] {
+        let mut fs = app(&format!(
+            "const spacing: Length = 8dp\nexport component App(dynamic: Length = 0dp) {{ {body} }}"
+        ));
+        fs.insert_text(
+            "host/fret.toml",
+            format!("{APP}\n[lints]\nscroll_viewport_padded_outside = \"warn\"\n"),
+        );
+        let mut db = QueryDb::default();
+        let pkg = db
+            .load_package_graph(&fs, "host", None)
+            .unwrap_or_else(|error| panic!("{body}: {error:?}"));
+        let report = db.lint_package(pkg.root).unwrap();
+        let findings: Vec<_> = report
+            .diagnostics()
+            .iter()
+            .filter(|diag| diag.code == RULE)
+            .collect();
+        assert_eq!(findings.len(), usize::from(warning), "{body}: {report:?}");
+        for diag in findings {
+            assert_eq!(diag.severity, Severity::Warning);
+            let source = fs.read_utf8("host/src/main.fret").unwrap();
+            let (start, end) = diag.span.unwrap();
+            assert!(
+                source[start as usize..end as usize].starts_with("pad"),
+                "{diag:?}"
+            );
+        }
+    }
+
+    let fs = app("export component App() { col(overflow_y: .scroll, pad: 8dp) {} }");
+    let mut db = QueryDb::default();
+    let pkg = db.load_package_graph(&fs, "host", None).unwrap();
+    let report = db.lint_package(pkg.root).unwrap();
+    assert!(report.diagnostics().iter().all(|diag| diag.code != RULE));
+}
+
 #[test]
 fn theme_aliases() {
     let fs = app("export tokens Palette { base: Color = #112233

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fret_loader::{LoadError, SectionKind};
 
 use super::{CAPACITY, INVALID, Section, Strings, count};
-use crate::typecheck::i18n::{MAX_MESSAGE_GROUPS, MessageGroup, Part, Pattern, VariantKey};
+use crate::model::i18n::{MAX_MESSAGE_GROUPS, MessageGroup, Part, Pattern, VariantKey};
 
 const TEXT: u8 = 0x01;
 const ARGUMENT: u8 = 0x02;
@@ -233,7 +233,7 @@ mod tests {
     use fret_loader::SafeBytes;
 
     use super::*;
-    use crate::typecheck::i18n::{ParsedMessage, parse_catalog};
+    use crate::model::i18n::{ParsedMessage, parse_catalog};
 
     fn message(key: &str, value: &str) -> ParsedMessage {
         parse_catalog("en.ftl", &format!("{key} = {value}"))

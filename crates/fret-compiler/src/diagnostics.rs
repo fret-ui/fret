@@ -416,6 +416,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "a nested scroll_view leaves its overscroll policy implicit",
     },
     LintRuleSpec {
+        name: "scroll_viewport_padded_outside",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Allow,
+        summary: "a scroll viewport has padding that belongs on its inner scrolled content",
+    },
+    LintRuleSpec {
         name: "rtl_mirrored_rotated_icon",
         group: LintGroup::Rtl,
         default_level: LintLevel::Warn,

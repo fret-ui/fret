@@ -15,12 +15,12 @@ use crate::{
         host_bus::{self, HostBus},
     },
     hir::*,
-    query::{Inputs, PackageId, QueryError},
-    sema::{self, ConstValue as V, HirResolver, lut::ThemeSkinLut},
-    typecheck::{
+    model::{
         expr::{length_bits, property_type},
         types::Types,
     },
+    query::{Inputs, PackageId, QueryError},
+    sema::{self, ConstValue as V, HirResolver, lut::ThemeSkinLut},
 };
 use fret_loader::{RomRecordTag as Tag, *};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -117,7 +117,7 @@ struct Image {
     active_functions: BTreeSet<OwnerId>,
     strings: Strings,
     types: Types,
-    encoded: Option<crate::typecheck::types::EncodedTypes>,
+    encoded: Option<crate::model::types::EncodedTypes>,
     layouts: BTreeMap<(OwnerId, ExprId), u16>,
     instances: BTreeMap<InstanceKey, usize>,
     projections: BTreeMap<usize, Layout>,
@@ -525,12 +525,13 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
 
     let mut globals = Vec::new();
     for (key, (origin, member, name, readonly, ty)) in std::mem::take(&mut image.externs) {
-        let (size, align) = crate::typecheck::wire_layout(&image.types, ty, 0).unwrap_or((0, 1));
+        let (size, align) =
+            crate::model::wire_layout::wire_layout(&image.types, ty, 0).unwrap_or((0, 1));
         let hash = image.types.abi_hash(ty);
         let flags = match image.types.taint(ty) {
-            crate::Taint::OuterSecret => EXTERN_FLAG_IS_OUTER_SECRET,
-            crate::Taint::ContainsSecret => EXTERN_FLAG_CONTAINS_SECRET,
-            crate::Taint::Public => 0,
+            crate::model::Taint::OuterSecret => EXTERN_FLAG_IS_OUTER_SECRET,
+            crate::model::Taint::ContainsSecret => EXTERN_FLAG_CONTAINS_SECRET,
+            crate::model::Taint::Public => 0,
         };
         let id = short(globals.len())?;
         let desc = ExternSlotDesc {
@@ -972,7 +973,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
     let mut assets = Vec::new();
     if role == BundleRole::Mod {
         for asset in resources.assets {
-            let crate::typecheck::resources::AssetData::Encoded(data) = asset.data else {
+            let crate::model::resources::AssetData::Encoded(data) = asset.data else {
                 return Err(INVALID);
             };
             assets.push((asset.kind, data));

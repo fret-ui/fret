@@ -557,7 +557,7 @@ impl<'a> LowerScratch<'a> {
                         source_ref_end = Some(self.references.len());
                     }
                     if self.capture != 0 {
-                        let tag = crate::emit::frozen_token_tag(ck);
+                        let tag = crate::model::tokens::frozen_token_tag!(ck, K);
                         if tag == u16::MAX {
                             return Err(ArenaError);
                         }
@@ -2371,4 +2371,85 @@ fn decode(text: &str) -> Option<std::borrow::Cow<'_, str>> {
         return Some(body.into());
     }
     fret_syntax::decode_string_literal(text).map(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::K;
+    use crate::model::tokens::frozen_token_tag;
+
+    #[test]
+    fn frozen_lexical_tags_match_v1_identity_format() {
+        let lexical = [
+            K::Bom,
+            K::Whitespace,
+            K::Newline,
+            K::BareCr,
+            K::LineComment,
+            K::DocComment,
+            K::BlockComment,
+            K::Ident,
+            K::NumCandidate,
+            K::Color,
+            K::String,
+            K::Raw,
+            K::FmtOpen,
+            K::FmtText,
+            K::FmtEscape,
+            K::InterpOpen,
+            K::FmtColon,
+            K::FmtPrecision,
+            K::InterpClose,
+            K::FmtClose,
+            K::LParen,
+            K::RParen,
+            K::LBracket,
+            K::RBracket,
+            K::LBrace,
+            K::RBrace,
+            K::Comma,
+            K::Semicolon,
+            K::Dot,
+            K::DotDot,
+            K::ColonColon,
+            K::At,
+            K::Amp,
+            K::Dollar,
+            K::Ellipsis,
+            K::BindForward,
+            K::Bind,
+            K::Arrow,
+            K::ThinArrow,
+            K::Colon,
+            K::ColonEq,
+            K::Eq,
+            K::Question,
+            K::QuestionDot,
+            K::Coalesce,
+            K::Or,
+            K::Pipe,
+            K::And,
+            K::Bang,
+            K::EqEq,
+            K::NotEq,
+            K::Lt,
+            K::Le,
+            K::Gt,
+            K::Ge,
+            K::GtGt,
+            K::GtGtEq,
+            K::Plus,
+            K::Minus,
+            K::Star,
+            K::Slash,
+            K::Percent,
+            K::Missing,
+            K::ErrorToken,
+            K::Eof,
+        ];
+        for (tag, kind) in (0..).zip(lexical) {
+            assert_eq!(frozen_token_tag!(kind, K), tag, "{kind:?}");
+        }
+        assert_eq!(frozen_token_tag!(K::Module, K), u16::MAX);
+    }
 }

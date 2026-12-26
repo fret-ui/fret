@@ -1,6 +1,6 @@
 use super::*;
-use crate::typecheck::nodes::{Controller, NativeProperty};
-use crate::typecheck::resources::{mod_composite_property, mod_property_cost};
+use crate::model::nodes::{Controller, NativeProperty};
+use crate::model::resources::{mod_composite_property, mod_property_cost};
 
 pub(super) struct Record {
     tag: Tag,
@@ -72,7 +72,7 @@ impl Owner<'_, '_> {
     ) -> Result<u32> {
         let is_mod = matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin);
         if is_mod {
-            let folded = crate::typecheck::tokens::fold(value.clone());
+            let folded = crate::model::tokens::fold(value.clone());
             let profile = self.image.profile;
             let normalized =
                 if name == "box_shadow" && self.image.types.list_elem(folded.ty).is_some() {
@@ -104,7 +104,7 @@ impl Owner<'_, '_> {
             }
         }
         if self.image.max_depths.contains_key(&self.origin) {
-            value = crate::typecheck::tokens::fold(value);
+            value = crate::model::tokens::fold(value);
         }
         let dag = count(self.image.dags.len())?;
         let pkg = self
@@ -442,7 +442,7 @@ impl Owner<'_, '_> {
         if let Some(e) = p.default {
             let mut value = self.expr(e, Some(ty))?;
             if ty == TY_NUMBER_ID && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
-                value = crate::typecheck::tokens::fold(Expr {
+                value = crate::model::tokens::fold(Expr {
                     ty,
                     kind: E::Unary {
                         opcode: OP_PURE_ARITH,
@@ -743,8 +743,7 @@ impl Owner<'_, '_> {
                     if let Some((_, cases)) = keyword
                         && Some(expr.ty & !NULLABLE_TYPE_BIT) == expected
                     {
-                        expr =
-                            crate::typecheck::nodes::native_keyword(expr, cases).ok_or(INVALID)?;
+                        expr = crate::model::nodes::native_keyword(expr, cases).ok_or(INVALID)?;
                     }
                     if param.is_none() && label == "scroll_bounce" && expr.ty != TY_NULL_LITERAL {
                         let fields = fret_loader::schema::scroll_bounce_record::FIELDS;
@@ -780,7 +779,7 @@ impl Owner<'_, '_> {
                         && (hint.map(|t| t & !NULLABLE_TYPE_BIT) == Some(TY_NUMBER_ID)
                             || matches!(native, Some(NativeProperty::Exact(TY_NUMBER_ID))))
                     {
-                        expr = crate::typecheck::tokens::fold(Expr {
+                        expr = crate::model::tokens::fold(Expr {
                             ty: TY_NUMBER_ID,
                             kind: E::Unary {
                                 opcode: OP_PURE_ARITH,
@@ -818,7 +817,7 @@ impl Owner<'_, '_> {
                         ) {
                             let unit = match expr.kind {
                                 E::Constant(Constant::Bits(n)) => {
-                                    Some(crate::typecheck::expr::length_parts(n).0)
+                                    Some(crate::model::expr::length_parts(n).0)
                                 }
                                 _ => None,
                             };
@@ -837,7 +836,7 @@ impl Owner<'_, '_> {
                                 ),
                             ] {
                                 if needed
-                                    && let Some(metric) = crate::typecheck::tokens::builtin_token(
+                                    && let Some(metric) = crate::model::tokens::builtin_token(
                                         fret_loader::schema::QueryRoot::View,
                                         token,
                                     )
@@ -1157,10 +1156,9 @@ impl Owner<'_, '_> {
                 }
             }
             if ["text", "value", "content"].iter().any(|k| {
-                self.image
-                    .dags
-                    .get(get(k) as usize)
-                    .is_some_and(|d| self.image.types.taint(d.root.ty) == crate::Taint::OuterSecret)
+                self.image.dags.get(get(k) as usize).is_some_and(|d| {
+                    self.image.types.taint(d.root.ty) == crate::model::Taint::OuterSecret
+                })
             }) && matches!(
                 tag.as_str(),
                 "text_input" | "text_area" | "text" | "rich_text"
@@ -1502,7 +1500,7 @@ impl Owner<'_, '_> {
                     }
                 } else if key == "material" && field.is_empty() {
                     let v = self.expr(e, Some(TY_STRING_ID))?;
-                    let folded = crate::typecheck::tokens::fold(v.clone());
+                    let folded = crate::model::tokens::fold(v.clone());
                     if !collect_static_strings(&folded, &mut material_names) {
                         return Err(INVALID);
                     }
@@ -1540,10 +1538,11 @@ impl Owner<'_, '_> {
                     {
                         return Err(INVALID);
                     }
-                    let byte_size = crate::typecheck::wire_layout(&self.image.types, ty, 0)
-                        .and_then(|(size, _)| size.checked_next_multiple_of(16))
-                        .filter(|&size| size <= MAX_MATERIAL_PARAM_BYTES)
-                        .ok_or(LoadError::ModPolicyOrBoundsViolation)?;
+                    let byte_size =
+                        crate::model::wire_layout::wire_layout(&self.image.types, ty, 0)
+                            .and_then(|(size, _)| size.checked_next_multiple_of(16))
+                            .filter(|&size| size <= MAX_MATERIAL_PARAM_BYTES)
+                            .ok_or(LoadError::ModPolicyOrBoundsViolation)?;
                     MaterialParamLayout {
                         material_name_hash: 0,
                         param_schema_hash: self.image.types.abi_hash(ty),

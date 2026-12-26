@@ -1,5 +1,6 @@
 //! Project parser kinds onto the frozen v1 ROM and loop/choreography identity formats.
 
+use crate::model::tokens::frozen_token_tag;
 use fret_loader::RomRecordTag;
 use fret_syntax::SyntaxKind as K;
 
@@ -244,81 +245,8 @@ pub(super) fn record_tag(kind: K) -> Option<RomRecordTag> {
     }
 }
 
-// Only non-trivia tokens enter the hash. The numbers below are the original v1
-// token IDs hashed alongside their exact UTF-8 byte lengths and spellings.
+// Only non-trivia tokens enter the hash, using frozen IDs and exact UTF-8 spellings.
 pub(super) fn hash_token_tag(kind: K) -> Option<u16> {
-    let tag = frozen_token_tag(kind);
+    let tag = frozen_token_tag!(kind, K);
     (tag != u16::MAX).then_some(tag)
-}
-
-// u16::MAX is reserved for nodes. Both consumers reject this sentinel.
-pub(crate) const fn frozen_token_tag(kind: K) -> u16 {
-    match kind {
-        K::Bom => 0,
-        K::Whitespace => 1,
-        K::Newline => 2,
-        K::BareCr => 3,
-        K::LineComment => 4,
-        K::DocComment => 5,
-        K::BlockComment => 6,
-        K::Ident => 7,
-        K::NumCandidate => 8,
-        K::Color => 9,
-        K::String => 10,
-        K::Raw => 11,
-        K::FmtOpen => 12,
-        K::FmtText => 13,
-        K::FmtEscape => 14,
-        K::InterpOpen => 15,
-        K::FmtColon => 16,
-        K::FmtPrecision => 17,
-        K::InterpClose => 18,
-        K::FmtClose => 19,
-        K::LParen => 20,
-        K::RParen => 21,
-        K::LBracket => 22,
-        K::RBracket => 23,
-        K::LBrace => 24,
-        K::RBrace => 25,
-        K::Comma => 26,
-        K::Semicolon => 27,
-        K::Dot => 28,
-        K::DotDot => 29,
-        K::ColonColon => 30,
-        K::At => 31,
-        K::Amp => 32,
-        K::Dollar => 33,
-        K::Ellipsis => 34,
-        K::BindForward => 35,
-        K::Bind => 36,
-        K::Arrow => 37,
-        K::ThinArrow => 38,
-        K::Colon => 39,
-        K::ColonEq => 40,
-        K::Eq => 41,
-        K::Question => 42,
-        K::QuestionDot => 43,
-        K::Coalesce => 44,
-        K::Or => 45,
-        K::Pipe => 46,
-        K::And => 47,
-        K::Bang => 48,
-        K::EqEq => 49,
-        K::NotEq => 50,
-        K::Lt => 51,
-        K::Le => 52,
-        K::Gt => 53,
-        K::Ge => 54,
-        K::GtGt => 55,
-        K::GtGtEq => 56,
-        K::Plus => 57,
-        K::Minus => 58,
-        K::Star => 59,
-        K::Slash => 60,
-        K::Percent => 61,
-        K::Missing => 62,
-        K::ErrorToken => 63,
-        K::Eof => 64,
-        _ => u16::MAX,
-    }
 }

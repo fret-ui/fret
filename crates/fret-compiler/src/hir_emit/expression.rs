@@ -21,7 +21,7 @@ pub(super) fn ty(label: &str) -> Result<u16> {
         "Size" => TY_SIZE_SPEC_ID,
         "RowKey" => TY_U64_ID,
         "AssetRef<Cursor>" => TY_ASSET_CURSOR_ID,
-        other => crate::typecheck::types::builtin(other).ok_or(INVALID)?,
+        other => crate::model::types::builtin(other).ok_or(INVALID)?,
     };
     Ok(if label.ends_with('?') {
         base | NULLABLE_TYPE_BIT
@@ -516,7 +516,7 @@ impl Owner<'_, '_> {
                     } else {
                         QueryRoot::View
                     };
-                    return crate::typecheck::tokens::builtin_token(root, &key).ok_or(INVALID);
+                    return crate::model::tokens::builtin_token(root, &key).ok_or(INVALID);
                 }
                 let owner = self
                     .resolver
@@ -599,9 +599,9 @@ impl Owner<'_, '_> {
                         let value = self.declared_expr_opt(sym.owner, e, target_ty);
                         self.image.active_functions.remove(&sym.owner);
                         return value.map(|v| {
-                            let v = crate::typecheck::tokens::fold(v);
+                            let v = crate::model::tokens::fold(v);
                             if want == Some(TY_SIZE_SPEC_ID) && v.ty == TY_LENGTH_ID {
-                                crate::typecheck::tokens::fold(as_size(v))
+                                crate::model::tokens::fold(as_size(v))
                             } else {
                                 v
                             }
@@ -647,7 +647,7 @@ impl Owner<'_, '_> {
                         },
                     });
                 }
-                if let Some(value) = crate::typecheck::tokens::preference_predicate(name) {
+                if let Some(value) = crate::model::tokens::preference_predicate(name) {
                     return Ok(value);
                 }
                 if let Some(a) = sema::lut::pseudo(name) {
@@ -724,10 +724,10 @@ impl Owner<'_, '_> {
                 } else {
                     dag::ARITH_NEG
                 };
-                if let Some(n) = crate::typecheck::tokens::fold_unary(mode, &value) {
+                if let Some(n) = crate::model::tokens::fold_unary(mode, &value) {
                     return Ok(bits(value.ty, n));
                 }
-                return Ok(crate::typecheck::tokens::fold(Expr {
+                return Ok(crate::model::tokens::fold(Expr {
                     ty: value.ty,
                     kind: E::Unary {
                         opcode: OP_PURE_ARITH,
@@ -757,7 +757,7 @@ impl Owner<'_, '_> {
                 {
                     for v in [&mut l, &mut r] {
                         if v.ty == TY_RATIO_ID {
-                            *v = crate::typecheck::tokens::fold(Expr {
+                            *v = crate::model::tokens::fold(Expr {
                                 ty: TY_NUMBER_ID,
                                 kind: E::Unary {
                                     opcode: OP_PURE_ARITH,
@@ -1277,7 +1277,7 @@ impl Owner<'_, '_> {
                 return Err(INVALID);
             };
             let value = self.expr(*e, None)?;
-            if self.image.types.taint(value.ty) == crate::Taint::OuterSecret {
+            if self.image.types.taint(value.ty) == crate::model::Taint::OuterSecret {
                 return Ok(Some(value));
             }
             let ty = self.image.types.lift(value.ty).map_err(|_| INVALID)?;
@@ -1451,7 +1451,7 @@ impl Owner<'_, '_> {
             };
             let mut value = self.expr(e, hint)?;
             if hint == Some(TY_NUMBER_ID) && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
-                value = crate::typecheck::tokens::fold(Expr {
+                value = crate::model::tokens::fold(Expr {
                     ty: TY_NUMBER_ID,
                     kind: E::Unary {
                         opcode: OP_PURE_ARITH,
@@ -1473,7 +1473,7 @@ impl Owner<'_, '_> {
             .unwrap_or(first_raw);
         let tainted = values
             .iter()
-            .any(|v| self.image.types.taint(v.ty) != crate::Taint::Public);
+            .any(|v| self.image.types.taint(v.ty) != crate::model::Taint::Public);
         let mut opcode = opcode;
         let base_ty = match name {
             "clamp"
@@ -1510,7 +1510,7 @@ impl Owner<'_, '_> {
             _ => first,
         };
         let secret = if opcode == OP_LIST_LEN {
-            self.image.types.taint(first_raw) == crate::Taint::OuterSecret
+            self.image.types.taint(first_raw) == crate::model::Taint::OuterSecret
         } else {
             tainted
         };
@@ -1536,7 +1536,7 @@ impl Owner<'_, '_> {
             }
             _ => {}
         }
-        Ok(Some(crate::typecheck::tokens::fold(Expr {
+        Ok(Some(crate::model::tokens::fold(Expr {
             ty,
             kind: E::Apply {
                 opcode,

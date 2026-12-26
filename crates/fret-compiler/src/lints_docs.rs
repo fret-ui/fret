@@ -339,6 +339,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo() {\n    scroll_view { scroll_view(overscroll: .contain) }\n}",
                 fix: "Choose an explicit overscroll policy.",
             },
+            "scroll_viewport_padded_outside" => LintExplanation {
+                rationale: "Let padding scroll with the content so borders and focus rings have clearance at the viewport clip. This rule is opt-in during Freeze A to preserve diagnostic parity. Plan 92 will default it to warn after OverlayScrollBody lands.",
+                bad: "@fret(1)\nexport component Demo() {\n    col(h: 240dp, overflow_y: .auto, pad: 8dp) { text(\"Item\") }\n}",
+                good: "@fret(1)\nexport component Demo() {\n    col(h: 240dp, overflow_y: .auto) {\n        col(h: .fit, pad: 8dp) { text(\"Item\") }\n    }\n}",
+                fix: "Move nonzero pad properties to the inner content and leave the viewport flush.",
+            },
             "rtl_mirrored_rotated_icon" => LintExplanation {
                 rationale: "Mirroring changes the direction of a rotation.",
                 bad: "@fret(1)\nexport component Demo() {\n    icon(mirror_rtl: true, rotate: 90deg)\n}",

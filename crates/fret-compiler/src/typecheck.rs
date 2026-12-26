@@ -2,7 +2,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod body;
-pub(crate) use body::wire_layout;
+pub(crate) use crate::model::{Taint, wire_layout::wire_layout};
 mod catalog;
 pub(crate) mod expr;
 pub(crate) mod i18n;
@@ -29,6 +29,7 @@ use crate::emit::{
     dag::{Constant, Dag, Expr, ExprKind},
     host_bus::HostBus,
 };
+use crate::model::expr::{branch, constant, load, string_expr, unary};
 use crate::{
     CompilerDiagnostic, ComponentContracts, ManifestUsageReport, PackageFs, PackageRole, Severity,
     SlotField, blake3_64,
@@ -40,19 +41,6 @@ use structure::Structure;
 use structure::lints::events::EditHandler;
 use tokens::TokenTables;
 use types::{InferencePattern, Substitution, Ty, TypeError, Types};
-
-/// Value taint level. The discriminants are the ABI v1 taint bits.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Taint {
-    /// A value containing no secrets.
-    #[default]
-    Public = TAINT_PUBLIC,
-    /// The outer structure is public and one or more values inside it are secret.
-    ContainsSecret = TAINT_CONTAINS_SECRET,
-    /// An opaque secret whose value and outer structure may both be sensitive.
-    OuterSecret = TAINT_OUTER_SECRET,
-}
 
 pub(crate) fn name(node: &ast::Name) -> String {
     node.segments()
@@ -80,27 +68,6 @@ fn span(node: &SyntaxNode) -> Option<(u32, u32)> {
     Some((range.start, range.end))
 }
 
-fn constant(ty: Ty, bits: u64) -> Expr {
-    Expr {
-        ty,
-        kind: ExprKind::Constant(Constant::Bits(bits)),
-    }
-}
-
-fn string_expr(value: String) -> Expr {
-    Expr {
-        ty: TY_STRING_ID,
-        kind: ExprKind::Constant(Constant::String(value)),
-    }
-}
-
-fn load(ty: Ty, opcode: u8, a: u16, b: u16) -> Expr {
-    Expr {
-        ty,
-        kind: ExprKind::Load { opcode, a, b },
-    }
-}
-
 fn binary(ty: Ty, opcode: u8, mode: u16, left: Expr, right: Expr) -> Expr {
     Expr {
         ty,
@@ -109,28 +76,6 @@ fn binary(ty: Ty, opcode: u8, mode: u16, left: Expr, right: Expr) -> Expr {
             mode,
             left: Box::new(left),
             right: Box::new(right),
-        },
-    }
-}
-
-fn unary(ty: Ty, opcode: u8, mode: u16, value: Expr) -> Expr {
-    Expr {
-        ty,
-        kind: ExprKind::Unary {
-            opcode,
-            mode,
-            value: Box::new(value),
-        },
-    }
-}
-
-fn branch(ty: Ty, condition: Expr, yes: Expr, no: Expr) -> Expr {
-    Expr {
-        ty,
-        kind: ExprKind::Branch {
-            condition: Box::new(condition),
-            yes: Box::new(yes),
-            no: Box::new(no),
         },
     }
 }

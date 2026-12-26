@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::model::Taint;
 use crate::{
-    PublicType, PublicTypeGraph, Taint,
+    PublicType, PublicTypeGraph,
     hir::{BodyHir, Handle, HirStmt, HirType, OwnerId},
     query::PackageId,
 };

@@ -5,9 +5,10 @@ use std::{
     sync::Arc,
 };
 
+use crate::model::Taint;
 use crate::{
     CompilerDiagnostic, ParameterDirection, PublicTypeGraph, SlotCardinality, SlotContract,
-    SlotField, Taint,
+    SlotField,
     hir::{
         AttachmentKind, Block, BodyHir, BranchCondition, Control, Declaration, ExprId, ForwardKind,
         HirArg, HirAttr, HirExpr, HirNode, HirStmt, HostBranch, InoutMode, ItemKind,

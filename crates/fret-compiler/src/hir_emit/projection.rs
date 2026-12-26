@@ -556,10 +556,12 @@ impl Image {
                             payload_layout_hash: ty.map_or(0, |t| self.types.abi_hash(t)),
                             action_id: 0,
                             payload_byte_size: ty
-                                .and_then(|t| crate::typecheck::wire_layout(&self.types, t, 0))
+                                .and_then(|t| {
+                                    crate::model::wire_layout::wire_layout(&self.types, t, 0)
+                                })
                                 .map_or(0, |v| v.0),
                             flags: if ty
-                                .is_some_and(|t| self.types.taint(t) != crate::Taint::Public)
+                                .is_some_and(|t| self.types.taint(t) != crate::model::Taint::Public)
                             {
                                 ACTION_FLAG_HAS_SECRET_FIELD
                             } else {
@@ -752,7 +754,7 @@ impl Image {
                 hash.update(n.as_bytes());
                 hash.update(&self.types.abi_hash(ty).to_le_bytes());
                 hash.update(&[u8::from(writable)]);
-                if self.types.taint(ty) != crate::Taint::Public {
+                if self.types.taint(ty) != crate::model::Taint::Public {
                     flags |= CONTROL_WRAP_FLAG_ACCEPTS_SECRET;
                 }
             }
@@ -850,7 +852,7 @@ impl Image {
                 && reads.insert((h, field))
                 && let Some((tag, nid)) = handles.get(&h)
             {
-                use crate::typecheck::nodes::{Controller, NativeOutput};
+                use crate::model::nodes::{Controller, NativeOutput};
                 let field_name = b.text(field).ok_or(INVALID)?;
                 let mut resolved_ty = None;
                 if let Some(sym) = scope.resolve(tag)

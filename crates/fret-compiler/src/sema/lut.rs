@@ -1,13 +1,13 @@
 //! Static style values and the variant-major, masked pseudo-state index used by ABI v1.
 use super::{
     ConstValue as V, HirResolver, SkinSummary, TypeId, TypeKind,
-    expr::PSEUDO_STATES,
     resolve::{eval_binary_const, extract_fn_params, is_root_props_param},
     types::{NominalKind, PrimitiveType, TypeSubst},
 };
 use crate::{
     CompilerDiagnostic,
     hir::*,
+    model::expr::PSEUDO_STATES,
     query::{Inputs, PackageId, QueryError},
 };
 use std::collections::{BTreeMap, BTreeSet};

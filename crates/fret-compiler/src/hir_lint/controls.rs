@@ -1,6 +1,6 @@
 //! Control contracts and inherited facts used by the package walk.
 use super::*;
-use crate::typecheck::nodes::Controller;
+use crate::model::nodes::Controller;
 use fret_syntax::BuiltinDirective as D;
 type Props<'b> = BTreeMap<&'b str, (Handle<HirAttr>, ExprId)>;
 fn arg(b: &BodyHir, a: &Attachment, key: &str) -> Option<ExprId> {

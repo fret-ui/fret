@@ -2,6 +2,7 @@
 use crate::{
     CompilerDiagnostic as Diagnostic, PackageRole, ResolvedLintConfig,
     hir::*,
+    model::nodes::{Controller, RootController, native_property_allowed_for},
     query::{Inputs, PackageId},
     sema::{self, ConstValue as V, HirResolver, lut::ThemeSkinLut},
 };
@@ -116,7 +117,7 @@ struct Walk<'a> {
     levels: &'a ResolvedLintConfig,
     rtl: bool,
     wrapped: bool,
-    wrapped_controller: Option<crate::typecheck::nodes::RootController>,
+    wrapped_controller: Option<RootController>,
     report: &'a mut LintReport,
     themed_tokens: bool,
 }
@@ -374,7 +375,7 @@ impl Walk<'_> {
         self.host = sema::checked_span(self.snapshot, self.owner, id);
         self.state_rules(node.children, tag == "icon");
         self.node_contract(id, &tag, node, &props, resolver);
-        let mut context = self.layout(id, &tag, &props, parent, spread);
+        let mut context = self.layout(id, &tag, &props, parent, spread, resolver);
         self.rtl = package_rtl && !context.ltr;
         // A forwarded root without its own `wraps` can acquire its controller
         // from its caller. Closed native surfaces check properties against
@@ -389,21 +390,15 @@ impl Walk<'_> {
             .any(|s| matches!(s, HirStmt::Part(_)));
         let node_wrapped = if is_root {
             self.wrapped_controller
-        } else if matches!(
-            self.wrapped_controller,
-            Some(crate::typecheck::nodes::RootController::Host(_))
-        ) && has_part
-        {
-            Some(crate::typecheck::nodes::RootController::Host(None))
+        } else if matches!(self.wrapped_controller, Some(RootController::Host(_))) && has_part {
+            Some(RootController::Host(None))
         } else {
             None
         };
         let native = callee.is_none() && (!spread || self.wrapped_controller.is_some());
         if native {
             for (attribute, name) in rule_property_occurrences {
-                if crate::typecheck::nodes::native_property_allowed_for(&tag, node_wrapped, name)
-                    == Some(false)
-                {
+                if native_property_allowed_for(&tag, node_wrapped, name) == Some(false) {
                     self.report.diagnostics.push(Diagnostic::error(
                         "E205",
                         self.path,
@@ -442,11 +437,7 @@ impl Walk<'_> {
                         "use `bg_image` to paint an image on a layout container",
                     ));
                 } else if !(name == "value" && actual_value == Some(a))
-                    && crate::typecheck::nodes::native_property_allowed_for(
-                        &tag,
-                        node_wrapped,
-                        name,
-                    ) == Some(false)
+                    && native_property_allowed_for(&tag, node_wrapped, name) == Some(false)
                 {
                     let mut d = Diagnostic::error(
                         "E205",
@@ -488,7 +479,7 @@ impl Walk<'_> {
             (children, has_slot, spread, parent.interactive),
         );
         let interactive = click
-            || crate::typecheck::nodes::Controller::for_node_tag(&tag).is_some()
+            || Controller::for_node_tag(&tag).is_some()
             || callee.is_some_and(|c| c.wraps.is_some());
         if routed && interactive {
             self.lint(id,"visual_from_shadows_interactive_pseudo","project the state onto a non-interactive container so this control retains its own hover, press and focus feedback");
@@ -757,10 +748,10 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
             let wrapped_controller = b.stmts().iter().find_map(|s| match *s {
                 HirStmt::Wraps(e, _) => {
                     let path = sema::body_path_string(b, e)?;
-                    Some(crate::typecheck::nodes::Controller::for_tag(&path).map_or(
-                        crate::typecheck::nodes::RootController::Host(None),
-                        crate::typecheck::nodes::RootController::Native,
-                    ))
+                    Some(
+                        Controller::for_tag(&path)
+                            .map_or(RootController::Host(None), RootController::Native),
+                    )
                 }
                 _ => None,
             });

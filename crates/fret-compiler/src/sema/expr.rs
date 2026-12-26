@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::model::{Taint, expr::PSEUDO_STATES};
 use crate::{
-    CompilerDiagnostic, Taint,
+    CompilerDiagnostic,
     hir::{
         BindOp, Block, BodyHir, Control, Declaration, ExprId, ForwardKind, Handle, HirArg, HirAttr,
         HirExpr, HirNode, HirPattern, HirStmt, HirType, ItemKind, Literal, ModuleSnapshot, NodeId,
@@ -27,24 +28,6 @@ use crate::{
     },
 };
 use fret_loader::schema::{AuthoringSchema, QueryRoot};
-
-pub(crate) const PSEUDO_STATES: [&str; 15] = [
-    "hover",
-    "pressed",
-    "focused",
-    "focus_visible",
-    "disabled",
-    "readonly",
-    "rtl",
-    "selected",
-    "checked",
-    "indeterminate",
-    "open",
-    "active",
-    "dragging",
-    "drop_target",
-    "invalid",
-];
 
 /// Resolution target of an identifier or call expression inside a checked body.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

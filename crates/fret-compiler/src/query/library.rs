@@ -9,11 +9,11 @@ use super::{
     FileId, Manifest, MemoKey, PackageId, PackageSpec, QueryDb, QueryError, QueryKind as Q, Value,
     extract,
 };
+use crate::model::Taint;
 use crate::sema::component::canonical_nominal_id;
 use crate::{
     Blake3Hasher, CompilerDiagnostic, DependencySpec, MANIFEST_FILENAME, PackageFs,
-    PackageManifest, PackageRole, PublicTypeGraph, Severity, SlotContract, Taint,
-    WorkspaceManifest,
+    PackageManifest, PackageRole, PublicTypeGraph, Severity, SlotContract, WorkspaceManifest,
     hir::{ItemKind, OwnerId},
     normalize_contained_path, parse_manifest,
     sema::{
@@ -1587,8 +1587,7 @@ fn resource_inputs(
 ) -> BTreeMap<String, Arc<[u8]>> {
     let mut paths = BTreeSet::new();
     if !m.asset_includes.is_empty() {
-        paths =
-            crate::typecheck::resources::AssetFiles::collect(fs, root, &m.asset_includes).included;
+        paths = crate::model::resources::AssetFiles::collect(fs, root, &m.asset_includes).included;
     }
     paths.extend(
         m.font_families

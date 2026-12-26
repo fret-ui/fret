@@ -13,7 +13,7 @@ use fret_loader::{
     BundleRole, LoadError, SafeBytes, expr_dag::*, type_table::*, verify_static_rgba_slot,
 };
 
-use crate::typecheck::types::EncodedTypes;
+use crate::model::types::EncodedTypes;
 
 const INVALID: LoadError = LoadError::InvalidExprDagTopology;
 const CAPACITY: LoadError = LoadError::QuotaExceededFailClosed;
@@ -1400,7 +1400,7 @@ fn i18n_record(types: &EncodedTypes, ty: Option<u16>, arg: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typecheck::types::{TypeError, Types};
+    use crate::model::types::{TypeError, Types};
 
     fn register(result: Result<u16, TypeError>) -> Result<u16, LoadError> {
         result.map_err(|_| INVALID)

@@ -29,7 +29,6 @@ use crate::typecheck::{
 };
 
 mod tags;
-pub(crate) use tags::frozen_token_tag;
 #[cfg(test)]
 mod tests;
 

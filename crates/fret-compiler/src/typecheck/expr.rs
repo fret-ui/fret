@@ -24,42 +24,12 @@ mod projections;
 mod properties;
 mod rich;
 
-pub(crate) use properties::property_type;
+pub(crate) use crate::model::expr::{
+    LENGTH_PERCENT, PSEUDO_STATES, length_bits, length_parts, numeric, property_type, scalar, text,
+};
 
-pub(crate) const LENGTH_PERCENT: u32 = 6;
 pub(super) const SIZE_TAG_FR: u32 = 2;
 const MAX_GRID_TRACKS: usize = 64;
-
-pub(crate) fn numeric(text: &str) -> Option<(&str, &str)> {
-    let end = text
-        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '_')))
-        .unwrap_or(text.len());
-    Some((text.get(..end)?, text.get(end..)?))
-}
-
-pub(crate) fn length_bits(tag: u32, value: f32) -> u64 {
-    (u64::from(tag) << 32) | u64::from(value.to_bits())
-}
-
-pub(crate) fn length_parts(bits: u64) -> (u32, u32) {
-    ((bits >> 32) as u32, bits as u32)
-}
-
-pub(crate) fn scalar(expr: &Expr) -> Option<u64> {
-    match &expr.kind {
-        ExprKind::Constant(Constant::Bits(bits)) => Some(*bits),
-        ExprKind::Constant(Constant::Asset { id, .. }) => Some(u64::from(*id)),
-        _ => None,
-    }
-}
-
-pub(crate) fn text(expr: &Expr) -> Option<&str> {
-    if let ExprKind::Constant(Constant::String(value)) = &expr.kind {
-        Some(value)
-    } else {
-        None
-    }
-}
 
 fn unpack_number(expr: &Expr) -> Option<f64> {
     let raw = scalar(expr)?;
@@ -86,24 +56,6 @@ fn arithmetic(op: K) -> Option<u16> {
         _ => return None,
     })
 }
-
-pub(crate) const PSEUDO_STATES: [&str; 15] = [
-    "hover",
-    "pressed",
-    "focused",
-    "focus_visible",
-    "disabled",
-    "readonly",
-    "rtl",
-    "selected",
-    "checked",
-    "indeterminate",
-    "open",
-    "active",
-    "dragging",
-    "drop_target",
-    "invalid",
-];
 
 fn apply(ty: Ty, opcode: u8, mode: u16, args: Vec<Expr>) -> Expr {
     Expr {

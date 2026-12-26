@@ -5,8 +5,9 @@ use std::{
     sync::Arc,
 };
 
+use crate::model::Taint;
 use crate::{
-    CompilerDiagnostic, ParameterDirection, Taint,
+    CompilerDiagnostic, ParameterDirection,
     hir::{
         BodyHir, Control, Declaration, ExprId, Handle, HirArg, HirAttr, HirExpr, HirParam,
         HirPattern, HirStmt, HirType, ImportSelection, ItemId, ItemKind, ItemTree, Literal,

@@ -1,7 +1,8 @@
 //! ADR-0006 `Secret<T>` taint lattice and information-flow firewall over typed HIR.
 
+use crate::model::Taint;
 use crate::{
-    CompilerDiagnostic, Taint,
+    CompilerDiagnostic,
     hir::{BodyHir, ExprId, HirExpr, HirNode, OwnerQualified},
     sema::{
         dot_member_name,

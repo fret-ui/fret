@@ -1,6 +1,6 @@
 //! Resource inputs are immutable package snapshots. No provider is retained during emission.
 use super::*;
-use crate::typecheck::{
+use crate::model::{
     i18n::{MessageGroup, parse_catalog},
     resources::{Asset, AssetData, Font, Resources, asset_kind, asset_size, font_metrics},
 };

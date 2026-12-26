@@ -236,6 +236,7 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
 mod component_contracts;
 mod emit;
 mod linker;
+mod model;
 pub mod semver_check;
 mod typecheck;
 
@@ -243,15 +244,15 @@ pub use component_contracts::{
     ComponentContract, ComponentContracts, SlotCardinality, SlotContract, SlotField,
 };
 pub use fret_loader::schema::CONTROLLER_KEYWORDS;
+pub use model::Taint;
 pub use semver_check::{AbiSnapshot, ExportedTokenAbi, HostSlotPresence, diff_app_abi};
 pub use streaming::{
     StreamingCompileContext, StreamingCompileOutcome, StreamingCompiler, StreamingProgress,
 };
-pub use typecheck::Taint;
 
 /// Canonical closed built-in property and dot-enum tables shared with runtime parity tests.
 pub mod contract {
-    pub use crate::typecheck::nodes::{
+    pub use crate::model::nodes::{
         BUILTIN_PROPERTY_KEYWORDS, COMMON_PROPERTIES, ELEMENT_PROPERTIES, PropertyAuthoringContext,
         native_property_allowed, property_keywords,
     };

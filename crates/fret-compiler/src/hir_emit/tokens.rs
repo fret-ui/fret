@@ -1,5 +1,5 @@
 use super::*;
-use crate::typecheck::tokens::{IMPORTED_SCHEMA_ID, TEXT_STYLE_TAG};
+use crate::model::tokens::{IMPORTED_SCHEMA_ID, TEXT_STYLE_TAG};
 
 pub(super) fn slot_kind(ty: u16) -> Result<u8> {
     Ok(match ty {
