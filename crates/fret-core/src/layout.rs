@@ -1816,13 +1816,33 @@ impl LayoutState {
                 pending.stable_measure = false;
             }
         };
-        pub(crate) fn scroll_limit(&self, id: NodeId, bounds: Rect) -> Option<[f32; 2]> = {
+        pub(crate) fn measured_scroll_overflow(&self, id: NodeId, bounds: Rect) -> Option<([f32; 2], [f32; 4], [bool; 2])> = {
+            let layout = self.nodes.get(id)?.measured;
+            if (layout.size.width, layout.size.height) != (bounds.width, bounds.height) {
+                return None;
+            }
+            let overflow = layout.scrollable_overflow_rect;
+            let rect = overflow.rect();
+            let reversed = overflow.is_reversed();
+            let client = [
+                layout.size.width - layout.scrollbar_size.width - layout.border.left - layout.border.right,
+                layout.size.height - layout.scrollbar_size.height - layout.border.top - layout.border.bottom,
+            ];
+            Some((
+                client,
+                [rect.left, rect.right, rect.top, rect.bottom],
+                [reversed.x, reversed.y],
+            ))
+        };
+        pub(crate) fn scroll_limit(&self, id: NodeId, bounds: Rect, scale_factor: f32) -> Option<[f32; 2]> = {
             let layout = self.nodes.get(id)?.measured;
             if (layout.size.width, layout.size.height) != (bounds.width, bounds.height) { return None; }
             let reversed = layout.scrollable_overflow_rect.is_reversed();
+            let raw_x = if reversed.x { -layout.scroll_width() } else { layout.scroll_width() };
+            let raw_y = if reversed.y { -layout.scroll_height() } else { layout.scroll_height() };
             Some([
-                if reversed.x { -layout.scroll_width() } else { layout.scroll_width() },
-                if reversed.y { -layout.scroll_height() } else { layout.scroll_height() },
+                scroll::effective_scroll_overflow(raw_x, scale_factor),
+                scroll::effective_scroll_overflow(raw_y, scale_factor),
             ])
         };
     }
@@ -2563,6 +2583,34 @@ impl UiTree {
 
     pub(crate) fn layout_surface_root(&self, id: NodeId) -> NodeId {
         layout_surface_of(&self.layout.nodes, &self.layers, id)
+    }
+
+    /// Returns the resolved maximum border-box extent along `[width, height]`, when bounded.
+    pub fn resolved_max_size(&self, id: NodeId) -> [Option<f32>; 2] {
+        let Some(node) = self.layout.nodes.get(id) else {
+            return [None; 2];
+        };
+        let style = self
+            .layout
+            .styles
+            .popup_style(id)
+            .unwrap_or_else(|| self.layout.styles.style(node.style));
+        let parent_content = self
+            .layout
+            .parent(id)
+            .and_then(|parent| self.content_bounds(parent))
+            .map(|rect| [Some(rect.width), Some(rect.height)])
+            .unwrap_or([None; 2]);
+        let calc = |handle, basis| self.layout.styles.calc(&self.styles.calcs, handle, basis);
+        let max = style.max_size();
+        [
+            max.width
+                .maybe_resolve(parent_content[0], calc)
+                .filter(|v| v.is_finite()),
+            max.height
+                .maybe_resolve(parent_content[1], calc)
+                .filter(|v| v.is_finite()),
+        ]
     }
 
     /// Last layout metrics of the surface presenting this node.
@@ -3975,6 +4023,7 @@ fn solve_layout_root(
 ) -> bool {
     let [width, height] = metrics.size;
     let viewport = SolverSize { width, height };
+    let scale_factor = tree.scroll_overflow_scale(root);
     let layout = &mut tree.layout;
     let overlay = placement.is_some() && scratch_changes.is_none();
     let a11y_changes = scratch_changes.unwrap_or(&mut tree.a11y_changes);
@@ -4108,6 +4157,7 @@ fn solve_layout_root(
             queries,
             relative,
             viewport: metrics,
+            scale_factor,
             root_sizing,
             active_split_frame: None,
             kinds: &tree.kinds,
@@ -4607,6 +4657,7 @@ mod tests {
             queries: &mut layout.queries,
             relative: &mut layout.relative,
             viewport: ViewportMetrics::new([80.0, 40.0]),
+            scale_factor: 1.0,
             root_sizing: &layout.root_sizing,
             active_split_frame: None,
             kinds: &tree.kinds,

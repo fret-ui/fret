@@ -26,6 +26,47 @@ const WHEEL_IDLE_SECONDS: f32 = 0.12;
 const PHASED_WHEEL_IDLE_SECONDS: f32 = 2.0;
 const PREWARM_WINDOW: usize = 128;
 
+/// Minimum logical-pixel scroll overflow deadzone that absorbs `f32` accumulation ULP dust
+/// even at very high display scales or unscaled surfaces.
+pub(crate) const MIN_SCROLL_OVERFLOW_DEADZONE_DP: f32 = 1.0e-2;
+
+/// Maximum logical-pixel scroll overflow deadzone so low-scale or zoomed-out surfaces
+/// never swallow real multi-subpixel logical overflows (`>= 0.5 dp`).
+pub(crate) const MAX_SCROLL_OVERFLOW_DEADZONE_DP: f32 = 0.5;
+
+/// Canonical logical-pixel deadzone below which raw scroll overflow is normalized to `0.0`.
+///
+/// Equals half a physical pixel (`0.5 / scale_factor`), clamped to
+/// `[MIN_SCROLL_OVERFLOW_DEADZONE_DP, MAX_SCROLL_OVERFLOW_DEADZONE_DP]`:
+/// - `1.0x`: `0.5 dp` (preserves exact `0.5 dp` half-pixel boundary and `1px` hysteresis)
+/// - `1.25x`: `0.4 dp` (collapses `~3e-5 dp` 1-ULP float residue and `< 0.5 px` text rounding)
+/// - `1.5x`: `0.3333 dp`
+/// - `2.0x`: `0.25 dp`
+#[inline]
+pub(crate) fn scroll_overflow_deadzone(scale_factor: f32) -> f32 {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    (0.5 / scale).clamp(
+        MIN_SCROLL_OVERFLOW_DEADZONE_DP,
+        MAX_SCROLL_OVERFLOW_DEADZONE_DP,
+    )
+}
+
+/// Single source of truth normalizing signed or unsigned raw scroll overflow against
+/// [`scroll_overflow_deadzone`]. Sub-deadzone and non-finite values collapse to `+0.0`;
+/// genuine overflows preserve their exact magnitude and sign (for reversed/RTL axes).
+#[inline]
+pub(crate) fn effective_scroll_overflow(raw: f32, scale_factor: f32) -> f32 {
+    if !raw.is_finite() || raw.abs() < scroll_overflow_deadzone(scale_factor) {
+        0.0
+    } else {
+        raw
+    }
+}
+
 // Mounts can publish independently. Keep enough history for the frame path and
 // let a lagging mount resample its own subscribed hosts.
 const SCROLL_CHANGE_HISTORY: usize = 256;
@@ -1356,9 +1397,16 @@ impl UiTree {
         ))
     }
 
+    pub(crate) fn scroll_overflow_scale(&self, id: NodeId) -> f32 {
+        self.screen_snap(id).map_or(1.0, |(scale, _)| scale)
+    }
+
     fn measured_scroll_limit(&self, id: NodeId) -> Option<[f32; 2]> {
         let axes = self.styles.flags.get(id)?.scroll_axes();
-        let limit = self.layout.scroll_limit(id, self.local_bounds(id)?)?;
+        let scale = self.scroll_overflow_scale(id);
+        let limit = self
+            .layout
+            .scroll_limit(id, self.local_bounds(id)?, scale)?;
         Some(std::array::from_fn(
             |i| if axes[i] { limit[i] } else { 0.0 },
         ))
@@ -1892,7 +1940,8 @@ impl UiTree {
         changed
     }
 
-    pub(crate) fn visual_scroll_offset(&self, id: NodeId) -> [f32; 2] {
+    /// Returns the live visual scroll offset (committed offset plus any active bounce overshoot).
+    pub fn visual_scroll_offset(&self, id: NodeId) -> [f32; 2] {
         let offset = self.scene_scroll_offset(id);
         match self.scroll_motion.tracks.get(&id) {
             Some(track) => std::array::from_fn(|i| offset[i] + track.axes[i].overshoot()),
@@ -4021,5 +4070,145 @@ mod tests {
         assert_eq!(tree.scroll_write_lease(root, 0), Some(horizontal_lease));
         let _ = scroll(&mut tree, root, horizontal, ScrollPhase::Ended, [0.0; 2], 2);
         assert!(tree.scroll_motion.tracks.is_empty());
+    }
+
+    #[test]
+    fn scroll_overflow_deadzone_is_monotonic_and_normalizes_ulp_noise() {
+        let scales = [0.25, 0.5, 1.0, 1.25, 1.5, 1.75, 2.0, 4.0, 50.0, 100.0];
+        for pair in scales.windows(2) {
+            let a = scroll_overflow_deadzone(pair[0]);
+            let b = scroll_overflow_deadzone(pair[1]);
+            assert!(
+                a >= b
+                    && b >= MIN_SCROLL_OVERFLOW_DEADZONE_DP
+                    && a <= MAX_SCROLL_OVERFLOW_DEADZONE_DP,
+                "deadzone must decrease monotonically with scale: {pair:?} -> {a} vs {b}"
+            );
+        }
+        assert_eq!(
+            scroll_overflow_deadzone(0.0),
+            MAX_SCROLL_OVERFLOW_DEADZONE_DP
+        );
+        assert_eq!(
+            scroll_overflow_deadzone(-2.0),
+            MAX_SCROLL_OVERFLOW_DEADZONE_DP
+        );
+        assert_eq!(
+            scroll_overflow_deadzone(f32::NAN),
+            MAX_SCROLL_OVERFLOW_DEADZONE_DP
+        );
+        assert_eq!(effective_scroll_overflow(f32::NAN, 1.25), 0.0);
+        assert_eq!(effective_scroll_overflow(f32::INFINITY, 1.25), 0.0);
+
+        // Exact Gallery 1.25x 1-ULP residue (~3.0517578e-5 dp) collapses to +0.0 across all scales.
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 4.0] {
+            assert_eq!(effective_scroll_overflow(3.0517578e-5, scale), 0.0);
+            assert_eq!(
+                effective_scroll_overflow(-3.0517578e-5, scale).to_bits(),
+                0.0_f32.to_bits()
+            );
+            assert_eq!(effective_scroll_overflow(1.0, scale), 1.0);
+            assert_eq!(effective_scroll_overflow(-1.0, scale), -1.0);
+        }
+        // Exact half-pixel boundary at 1.0x (0.5 dp) is preserved verbatim for auto-gutter hysteresis.
+        assert_eq!(effective_scroll_overflow(0.5, 1.0), 0.5);
+        assert_eq!(effective_scroll_overflow(0.499, 1.0), 0.0);
+        assert_eq!(effective_scroll_overflow(0.4, 1.25), 0.4);
+        assert_eq!(effective_scroll_overflow(0.39, 1.25), 0.0);
+    }
+
+    #[test]
+    fn sub_pixel_ulp_overflow_never_triggers_gutter_scroll_or_bounce() {
+        let mut tree = UiTree::new();
+        tree.set_reduced_motion(false);
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle {
+                overflow_y: Overflow::Auto,
+                flex_direction: FlexDirection::Column,
+                width: Length::Px(304.0),
+                height: Length::Px(308.59998),
+                ..NodeStyle::default()
+            },
+        );
+        // Reproduces exact live 1.25x Gallery PopoverContent geometry:
+        // 285.80002 + 22.8 = 308.600006 -> raw Taffy scroll_height = 3.0517578e-5 dp (1 f32 ULP).
+        tree.spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle {
+                width: Length::Percent(100.0),
+                height: Length::Px(285.80002),
+                flex_shrink: 0.0,
+                ..NodeStyle::default()
+            },
+        )
+        .unwrap();
+        let badge = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle {
+                    width: Length::Percent(100.0),
+                    height: Length::Px(22.8),
+                    flex_shrink: 0.0,
+                    ..NodeStyle::default()
+                },
+            )
+            .unwrap();
+        let surface = fret_render::UiSurface::ScreenOverlay {
+            width: 400.0,
+            height: 480.0,
+            scale_factor: 1.25,
+        };
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 480.0])).for_surface(surface));
+
+        assert_eq!(tree.scroll_limit(root), [0.0, 0.0]);
+        assert_eq!(tree.can_scroll(root), [false, false]);
+        // Auto-gutter must NOT activate (content width stays full 304.0, not 292.0).
+        assert_eq!(tree.content_bounds(root).unwrap().width, 304.0);
+        assert_eq!(tree.local_bounds(badge).unwrap().width, 304.0);
+
+        // Dispatch both discrete wheel and phased trackpad scroll events; neither scroll offset nor
+        // bounce overshoot may budge from 0.0.
+        let wheel = PointerPhase::Wheel([0.0, -48.0], Modifiers::default())
+            .at(PointerId::Mouse, [150.0, 150.0]);
+        let _ = tree.dispatch(root, wheel, DispatchOptions::default());
+        let _ = tree.tick_scroll_motion(1.0 / 60.0);
+        assert_eq!(tree.scroll_offset(root), [0.0, 0.0]);
+        assert_eq!(tree.visual_scroll_offset(root), [0.0, 0.0]);
+
+        let _ = scroll(
+            &mut tree,
+            root,
+            source(7),
+            ScrollPhase::Started,
+            [0.0, -24.0],
+            0,
+        );
+        let _ = scroll(
+            &mut tree,
+            root,
+            source(7),
+            ScrollPhase::Moved,
+            [0.0, -24.0],
+            1,
+        );
+        let _ = tree.tick_scroll_motion(1.0 / 60.0);
+        assert_eq!(tree.scroll_offset(root), [0.0, 0.0]);
+        assert_eq!(tree.visual_scroll_offset(root), [0.0, 0.0]);
+        let _ = scroll(&mut tree, root, source(7), ScrollPhase::Ended, [0.0; 2], 2);
+        assert_eq!(tree.visual_scroll_offset(root), [0.0, 0.0]);
+
+        // Increasing child height by 1.0 dp restores exact legitimate scrolling.
+        tree.node_mut(badge)
+            .unwrap()
+            .edit_style(|style| style.height = Length::Px(23.8))
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 480.0])).for_surface(surface));
+        assert!((tree.scroll_limit(root)[1] - 1.0).abs() < 1e-3);
+        assert_eq!(tree.can_scroll(root), [false, true]);
+        assert!(tree.set_scroll_offset(root, [0.0, 1.0]));
+        assert!((tree.scroll_offset(root)[1] - 1.0).abs() < 1e-3);
     }
 }

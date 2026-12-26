@@ -10,11 +10,11 @@ use std::{
 };
 
 use fret_core::{
-    InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId, PseudoState,
-    SeatId, UiTree, WakeDemand, WakeReason,
+    InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, NodeKind, PointerButton, PointerId,
+    PseudoState, SeatId, UiTree, WakeDemand, WakeReason,
     behaviors::LayerKind,
     input::{NavDirection, PointerPhase},
-    layout::{ContainerTopology, Display},
+    layout::{AxisSizing, ContainerTopology, Display, Length, Overflow},
     observe::{SnapshotNode, UiSnapshot},
     semantics::{SemanticsFlags, SemanticsRole},
 };
@@ -34,6 +34,9 @@ pub const DEFAULT_MIN_OVERLAY_OPACITY: f32 = 0.99;
 
 /// Default maximum allowed per-channel color delta for atomic appearance snaps.
 pub const DEFAULT_MAX_SNAP_CHANNEL_DELTA: f32 = 0.0;
+
+/// Default display scale factors probed by [`ZeroSpuriousScrollOracle`] and [`ZeroFlushClipOracle`].
+pub const DEFAULT_FRACTIONAL_DPI_SCALES: &[f32] = &[1.0, 1.25, 1.5];
 
 // ---------------------------------------------------------------------------
 // Pillar 1 — TemporalCraftOracle
@@ -1272,6 +1275,791 @@ impl SingleFocusOracle {
 }
 
 // ---------------------------------------------------------------------------
+// Pillar 3A — ZeroSpuriousScrollOracle & ZeroFlushClipOracle
+// ---------------------------------------------------------------------------
+
+/// Axis reported by [`ZeroSpuriousScrollOracle`] and [`ZeroFlushClipOracle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScrollOracleAxis {
+    X,
+    Y,
+}
+
+impl ScrollOracleAxis {
+    fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+        }
+    }
+
+    /// Lowercase axis tag (`"x"` or `"y"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+        }
+    }
+}
+
+/// One spurious scroll or overscroll-bounce violation detected on an uncapped adaptive container.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpuriousScrollViolation {
+    scale_factor: f32,
+    scroll_view: NodeId,
+    scroll_key: Option<String>,
+    container: NodeId,
+    container_key: Option<String>,
+    axis: ScrollOracleAxis,
+    resolved_extent: f32,
+    max_extent: f32,
+    scroll_limit: [f32; 2],
+    scroll_offset: [f32; 2],
+    visual_scroll_offset: [f32; 2],
+}
+
+impl SpuriousScrollViolation {
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    pub fn scroll_view(&self) -> NodeId {
+        self.scroll_view
+    }
+
+    pub fn scroll_key(&self) -> Option<&str> {
+        self.scroll_key.as_deref()
+    }
+
+    pub fn container(&self) -> NodeId {
+        self.container
+    }
+
+    pub fn container_key(&self) -> Option<&str> {
+        self.container_key.as_deref()
+    }
+
+    pub fn axis(&self) -> ScrollOracleAxis {
+        self.axis
+    }
+
+    pub fn resolved_extent(&self) -> f32 {
+        self.resolved_extent
+    }
+
+    pub fn max_extent(&self) -> f32 {
+        self.max_extent
+    }
+
+    pub fn scroll_limit(&self) -> [f32; 2] {
+        self.scroll_limit
+    }
+
+    pub fn scroll_offset(&self) -> [f32; 2] {
+        self.scroll_offset
+    }
+
+    pub fn visual_scroll_offset(&self) -> [f32; 2] {
+        self.visual_scroll_offset
+    }
+
+    /// Stable target identity suitable for exact ticket matching.
+    pub fn target_identity(&self) -> String {
+        let host = self
+            .container_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .or_else(|| self.scroll_key.as_deref().filter(|k| !k.is_empty()))
+            .unwrap_or("<unnamed-scroll-view>");
+        format!("{host}:{}@{:.2}x", self.axis.as_str(), self.scale_factor)
+    }
+}
+
+/// Summary report produced by [`ZeroSpuriousScrollOracle`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpuriousScrollReport {
+    scales_checked: Vec<f32>,
+    scroll_views_checked: usize,
+    violations: Vec<SpuriousScrollViolation>,
+}
+
+impl SpuriousScrollReport {
+    pub fn scales_checked(&self) -> &[f32] {
+        &self.scales_checked
+    }
+
+    pub fn scroll_views_checked(&self) -> usize {
+        self.scroll_views_checked
+    }
+
+    pub fn violations(&self) -> &[SpuriousScrollViolation] {
+        &self.violations
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty()
+    }
+
+    pub fn format_diagnostics(&self) -> String {
+        let mut out = format!(
+            "SpuriousScrollReport (scales={:?}, checked={}, violations={}):\n",
+            self.scales_checked,
+            self.scroll_views_checked,
+            self.violations.len()
+        );
+        for v in &self.violations {
+            let _ = writeln!(
+                out,
+                "  - scale={:.2}x axis={} scroll={:?}(key={:?}) container={:?}(key={:?}) extent={:.3}/{:.3} limit={:?} offset={:?} visual={:?}",
+                v.scale_factor,
+                v.axis.as_str(),
+                v.scroll_view,
+                v.scroll_key,
+                v.container,
+                v.container_key,
+                v.resolved_extent,
+                v.max_extent,
+                v.scroll_limit,
+                v.scroll_offset,
+                v.visual_scroll_offset,
+            );
+        }
+        out
+    }
+}
+
+/// Universal oracle asserting that every adaptive container whose resolved extent stays below
+/// `max_extent - uncapped_margin_dp` exposes `scroll_limit == [0.0, 0.0]` on its inner
+/// `scroll_view` and ignores wheel input with zero scroll offset and zero bounce overshoot across
+/// fractional DPI scales (`[1.0, 1.25, 1.5]`).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ZeroSpuriousScrollOracle {
+    /// Display scale factors probed by [`Self::inspect`] (defaults to `[1.0, 1.25, 1.5]`).
+    pub scales: Vec<f32>,
+    /// Minimum headroom below `max_height` / `max_width` required before an adaptive container
+    /// is asserted to be uncapped (`resolved < max - uncapped_margin_dp`).
+    pub uncapped_margin_dp: f32,
+    /// Wheel impulse magnitude (logical px) injected into each uncapped adaptive `scroll_view`.
+    pub wheel_delta_dp: f32,
+}
+
+impl Default for ZeroSpuriousScrollOracle {
+    fn default() -> Self {
+        Self {
+            scales: DEFAULT_FRACTIONAL_DPI_SCALES.to_vec(),
+            uncapped_margin_dp: 1.0,
+            wheel_delta_dp: 48.0,
+        }
+    }
+}
+
+impl ZeroSpuriousScrollOracle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_scales(mut self, scales: impl Into<Vec<f32>>) -> Self {
+        self.scales = scales.into();
+        self
+    }
+
+    pub fn with_uncapped_margin_dp(mut self, margin_dp: f32) -> Self {
+        self.uncapped_margin_dp = margin_dp;
+        self
+    }
+
+    /// Inspects the surface at its current scale factor without changing scale or screen overlay.
+    pub fn inspect_current_scale(
+        &self,
+        ui: &mut FretTester,
+    ) -> Result<SpuriousScrollReport, String> {
+        let scale = ui.scale_factor();
+        let (checked, violations) = self.probe_at_active_scale(ui, scale)?;
+        Ok(SpuriousScrollReport {
+            scales_checked: vec![scale],
+            scroll_views_checked: checked,
+            violations,
+        })
+    }
+
+    /// Inspects the surface across all configured `scales` (with `screen_overlay` active so pixel
+    /// snapping matches real displays) and restores the original scale and overlay mode afterward.
+    pub fn inspect(&self, ui: &mut FretTester) -> Result<SpuriousScrollReport, String> {
+        let scales = if self.scales.is_empty() {
+            DEFAULT_FRACTIONAL_DPI_SCALES.to_vec()
+        } else {
+            self.scales.clone()
+        };
+        let original_scale = ui.scale_factor();
+        let original_overlay = ui.screen_overlay;
+        let mut total_checked = 0usize;
+        let mut violations = Vec::new();
+        let mut result = Ok(());
+
+        ui.set_screen_overlay(true);
+        for &scale in &scales {
+            if let Err(err) = ui
+                .set_scale_factor(scale)
+                .and_then(|()| ui.pump(Duration::ZERO).map(|_| ()))
+            {
+                result = Err(format!("scale={scale} pump failed: {err}"));
+                break;
+            }
+            match self.probe_at_active_scale(ui, scale) {
+                Ok((checked, mut found)) => {
+                    total_checked += checked;
+                    violations.append(&mut found);
+                }
+                Err(err) => {
+                    result = Err(err);
+                    break;
+                }
+            }
+        }
+
+        ui.set_screen_overlay(original_overlay);
+        let _ = ui.set_scale_factor(original_scale);
+        let _ = ui.pump(Duration::ZERO);
+        result?;
+
+        Ok(SpuriousScrollReport {
+            scales_checked: scales,
+            scroll_views_checked: total_checked,
+            violations,
+        })
+    }
+
+    /// Asserts zero spurious scroll or bounce overshoot across all configured fractional scales.
+    #[track_caller]
+    pub fn assert_clean(&self, ui: &mut FretTester) -> SpuriousScrollReport {
+        let report = self
+            .inspect(ui)
+            .unwrap_or_else(|err| panic!("ZeroSpuriousScrollOracle error: {err}"));
+        assert!(
+            report.is_clean(),
+            "ZeroSpuriousScrollOracle detected spurious scroll:\n{}",
+            report.format_diagnostics()
+        );
+        report
+    }
+
+    fn probe_at_active_scale(
+        &self,
+        ui: &mut FretTester,
+        scale: f32,
+    ) -> Result<(usize, Vec<SpuriousScrollViolation>), String> {
+        let viewport = ui.viewport().size;
+        let mut targets: Vec<(NodeId, ScrollOracleAxis, NodeId, f32, f32, Rect)> = Vec::new();
+        for sv in ui.tree.node_ids() {
+            let axes = ui.tree.scroll_axes(sv);
+            if axes == [false; 2] {
+                continue;
+            }
+            if !ui.tree.is_painted(sv)
+                || ancestor_placement_hidden(&ui.tree, sv)
+                || effective_node_opacity(&ui.tree, sv) <= 0.01
+            {
+                continue;
+            }
+            let Some(visible) = effective_visible_rect(&ui.tree, sv, viewport) else {
+                continue;
+            };
+            for (axis_idx, axis) in [ScrollOracleAxis::X, ScrollOracleAxis::Y]
+                .into_iter()
+                .enumerate()
+            {
+                if !axes[axis_idx] {
+                    continue;
+                }
+                if let Some((container, resolved, max_ext)) = find_uncapped_adaptive_container(
+                    &ui.tree,
+                    sv,
+                    axis_idx,
+                    self.uncapped_margin_dp,
+                ) {
+                    targets.push((sv, axis, container, resolved, max_ext, visible));
+                }
+            }
+        }
+
+        let mut violations = Vec::new();
+        for &(sv, axis, container, resolved_extent, max_extent, visible) in &targets {
+            let axis_idx = axis.index();
+            let limit = ui.tree.scroll_limit(sv);
+            let before_offset = ui.tree.scroll_offset(sv);
+            let before_visual = ui.tree.visual_scroll_offset(sv);
+            let mut worst_offset = before_offset;
+            let mut worst_visual = before_visual;
+            let mut moved = limit[axis_idx] != 0.0;
+
+            let center = [
+                visible.x + visible.width * 0.5,
+                visible.y + visible.height * 0.5,
+            ];
+            if (0.0..viewport[0]).contains(&center[0])
+                && (0.0..viewport[1]).contains(&center[1])
+                && point_hits_node(ui, center, sv)
+            {
+                // Save scrolling ancestors so wheel chaining cannot disturb caller state.
+                let saved_ancestors: Vec<(NodeId, [f32; 2])> =
+                    successors(Some(sv), |&n| ui.tree.parent(n))
+                        .filter(|&n| ui.tree.node_scrolls(n))
+                        .map(|n| (n, ui.tree.scroll_offset(n)))
+                        .collect();
+
+                let deltas = match axis {
+                    ScrollOracleAxis::X => {
+                        [[-self.wheel_delta_dp, 0.0], [self.wheel_delta_dp, 0.0]]
+                    }
+                    ScrollOracleAxis::Y => {
+                        [[0.0, -self.wheel_delta_dp], [0.0, self.wheel_delta_dp]]
+                    }
+                };
+                for delta in deltas {
+                    ui.dispatch(
+                        PointerPhase::Wheel(delta, Modifiers::default())
+                            .at(PointerId::Mouse, center),
+                    );
+                    ui.pump(Duration::ZERO).map_err(|err| {
+                        format!("wheel probe pump at scale={scale} failed: {err}")
+                    })?;
+                    let after_offset = ui.tree.scroll_offset(sv);
+                    let after_visual = ui.tree.visual_scroll_offset(sv);
+                    if (after_offset[axis_idx] - before_offset[axis_idx]).abs() > 1e-4 {
+                        moved = true;
+                        worst_offset = after_offset;
+                    }
+                    if (after_visual[axis_idx] - before_visual[axis_idx]).abs() > 1e-4 {
+                        moved = true;
+                        worst_visual = after_visual;
+                    }
+                }
+
+                // Restore any scrolled ancestors and cancel implied wheel sessions cleanly.
+                let mut restored_any = false;
+                for (anc, saved) in saved_ancestors {
+                    if ui.tree.scroll_offset(anc) != saved
+                        || ui.tree.visual_scroll_offset(anc) != saved
+                    {
+                        let _ = ui.tree.set_scroll_offset(anc, saved);
+                        restored_any = true;
+                    }
+                }
+                if restored_any {
+                    ui.pump(Duration::ZERO)
+                        .map_err(|err| format!("wheel probe restore pump failed: {err}"))?;
+                }
+            }
+
+            if moved {
+                violations.push(SpuriousScrollViolation {
+                    scale_factor: scale,
+                    scroll_view: sv,
+                    scroll_key: ui.tree.key(sv).map(str::to_owned),
+                    container,
+                    container_key: ui.tree.key(container).map(str::to_owned),
+                    axis,
+                    resolved_extent,
+                    max_extent,
+                    scroll_limit: limit,
+                    scroll_offset: worst_offset,
+                    visual_scroll_offset: worst_visual,
+                });
+            }
+        }
+        Ok((targets.len(), violations))
+    }
+}
+
+/// One flush-child clipping violation detected inside a non-scrolling `scroll_view`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlushClipViolation {
+    scale_factor: f32,
+    scroll_view: NodeId,
+    scroll_key: Option<String>,
+    child: NodeId,
+    child_key: Option<String>,
+    child_label: Option<String>,
+    axis: ScrollOracleAxis,
+    clip_bounds: Rect,
+    child_bounds: Rect,
+    clipped_physical_px: f32,
+}
+
+impl FlushClipViolation {
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+
+    pub fn scroll_view(&self) -> NodeId {
+        self.scroll_view
+    }
+
+    pub fn scroll_key(&self) -> Option<&str> {
+        self.scroll_key.as_deref()
+    }
+
+    pub fn child(&self) -> NodeId {
+        self.child
+    }
+
+    pub fn child_key(&self) -> Option<&str> {
+        self.child_key.as_deref()
+    }
+
+    pub fn child_label(&self) -> Option<&str> {
+        self.child_label.as_deref()
+    }
+
+    pub fn axis(&self) -> ScrollOracleAxis {
+        self.axis
+    }
+
+    pub fn clip_bounds(&self) -> Rect {
+        self.clip_bounds
+    }
+
+    pub fn child_bounds(&self) -> Rect {
+        self.child_bounds
+    }
+
+    pub fn clipped_physical_px(&self) -> f32 {
+        self.clipped_physical_px
+    }
+
+    /// Stable target identity suitable for exact ticket matching.
+    pub fn target_identity(&self) -> String {
+        let sv = self
+            .scroll_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .unwrap_or("scroll_view");
+        let child = self
+            .child_key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .or_else(|| self.child_label.as_deref().filter(|l| !l.is_empty()))
+            .unwrap_or("<unnamed-child>");
+        format!(
+            "{sv}->{child}:{}@{:.2}x",
+            self.axis.as_str(),
+            self.scale_factor
+        )
+    }
+}
+
+/// Summary report produced by [`ZeroFlushClipOracle`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlushClipReport {
+    scales_checked: Vec<f32>,
+    scroll_views_checked: usize,
+    children_checked: usize,
+    violations: Vec<FlushClipViolation>,
+}
+
+impl FlushClipReport {
+    pub fn scales_checked(&self) -> &[f32] {
+        &self.scales_checked
+    }
+
+    pub fn scroll_views_checked(&self) -> usize {
+        self.scroll_views_checked
+    }
+
+    pub fn children_checked(&self) -> usize {
+        self.children_checked
+    }
+
+    pub fn violations(&self) -> &[FlushClipViolation] {
+        &self.violations
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty()
+    }
+
+    pub fn format_diagnostics(&self) -> String {
+        let mut out = format!(
+            "FlushClipReport (scales={:?}, scroll_views={}, children={}, violations={}):\n",
+            self.scales_checked,
+            self.scroll_views_checked,
+            self.children_checked,
+            self.violations.len()
+        );
+        for v in &self.violations {
+            let _ = writeln!(
+                out,
+                "  - scale={:.2}x axis={} scroll={:?}(key={:?}) child={:?}(key={:?},label={:?}) clipped={:.3}px clip={:?} child_snapped={:?}",
+                v.scale_factor,
+                v.axis.as_str(),
+                v.scroll_view,
+                v.scroll_key,
+                v.child,
+                v.child_key,
+                v.child_label,
+                v.clipped_physical_px,
+                v.clip_bounds,
+                v.child_bounds,
+            );
+        }
+        out
+    }
+}
+
+/// Universal oracle asserting that non-scrolling `scroll_view` containers at fractional DPI scales
+/// (`[1.0, 1.25, 1.5]`) do not chop snapped paint bounds or borders of flush/contained descendants.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ZeroFlushClipOracle {
+    /// Display scale factors probed by [`Self::inspect`] (defaults to `[1.0, 1.25, 1.5]`).
+    pub scales: Vec<f32>,
+    /// Maximum allowed clipped physical-pixel deficit before flagging a violation (defaults to `0.25`).
+    pub max_clipped_physical_px: f32,
+}
+
+impl Default for ZeroFlushClipOracle {
+    fn default() -> Self {
+        Self {
+            scales: DEFAULT_FRACTIONAL_DPI_SCALES.to_vec(),
+            max_clipped_physical_px: 0.25,
+        }
+    }
+}
+
+impl ZeroFlushClipOracle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_scales(mut self, scales: impl Into<Vec<f32>>) -> Self {
+        self.scales = scales.into();
+        self
+    }
+
+    pub fn with_max_clipped_physical_px(mut self, max_px: f32) -> Self {
+        self.max_clipped_physical_px = max_px;
+        self
+    }
+
+    /// Inspects the surface at its active scale factor without mutating scale or overlay mode.
+    pub fn inspect_current_scale(&self, ui: &FretTester) -> FlushClipReport {
+        let scale = ui.scale_factor();
+        let (scroll_views, children, violations) = self.inspect_at_active_scale(ui, scale);
+        FlushClipReport {
+            scales_checked: vec![scale],
+            scroll_views_checked: scroll_views,
+            children_checked: children,
+            violations,
+        }
+    }
+
+    /// Inspects the surface across all configured fractional `scales` (with `screen_overlay` active
+    /// so `PixelSnap` runs identically to real displays) and restores original settings afterward.
+    pub fn inspect(&self, ui: &mut FretTester) -> Result<FlushClipReport, String> {
+        let scales = if self.scales.is_empty() {
+            DEFAULT_FRACTIONAL_DPI_SCALES.to_vec()
+        } else {
+            self.scales.clone()
+        };
+        let original_scale = ui.scale_factor();
+        let original_overlay = ui.screen_overlay;
+        let mut total_scroll_views = 0usize;
+        let mut total_children = 0usize;
+        let mut violations = Vec::new();
+        let mut result = Ok(());
+
+        ui.set_screen_overlay(true);
+        for &scale in &scales {
+            if let Err(err) = ui
+                .set_scale_factor(scale)
+                .and_then(|()| ui.pump(Duration::ZERO).map(|_| ()))
+            {
+                result = Err(format!("scale={scale} pump failed: {err}"));
+                break;
+            }
+            let (sv_count, child_count, mut found) = self.inspect_at_active_scale(ui, scale);
+            total_scroll_views += sv_count;
+            total_children += child_count;
+            violations.append(&mut found);
+        }
+
+        ui.set_screen_overlay(original_overlay);
+        let _ = ui.set_scale_factor(original_scale);
+        let _ = ui.pump(Duration::ZERO);
+        result?;
+
+        Ok(FlushClipReport {
+            scales_checked: scales,
+            scroll_views_checked: total_scroll_views,
+            children_checked: total_children,
+            violations,
+        })
+    }
+
+    /// Asserts zero flush-child clipping across all configured fractional DPI scales.
+    #[track_caller]
+    pub fn assert_clean(&self, ui: &mut FretTester) -> FlushClipReport {
+        let report = self
+            .inspect(ui)
+            .unwrap_or_else(|err| panic!("ZeroFlushClipOracle error: {err}"));
+        assert!(
+            report.is_clean(),
+            "ZeroFlushClipOracle detected flush child clipping:\n{}",
+            report.format_diagnostics()
+        );
+        report
+    }
+
+    fn inspect_at_active_scale(
+        &self,
+        ui: &FretTester,
+        scale: f32,
+    ) -> (usize, usize, Vec<FlushClipViolation>) {
+        let viewport = ui.viewport().size;
+        let deadzone = (0.5 / scale.max(f32::MIN_POSITIVE)).clamp(1.0e-2, 0.5);
+        let mut scroll_views_checked = 0usize;
+        let mut children_checked = 0usize;
+        let mut violations = Vec::new();
+
+        for sv in ui.tree.node_ids() {
+            if ui.tree.scroll_axes(sv) == [false; 2] {
+                continue;
+            }
+            let Some(sv_style) = ui.tree.style(sv) else {
+                continue;
+            };
+            if sv_style.clip_children {
+                continue;
+            }
+            if ui.tree.scroll_limit(sv) != [0.0, 0.0]
+                || ui.tree.visual_scroll_offset(sv) != [0.0, 0.0]
+            {
+                continue;
+            }
+            if !ui.tree.is_painted(sv)
+                || ancestor_placement_hidden(&ui.tree, sv)
+                || effective_node_opacity(&ui.tree, sv) <= 0.01
+                || effective_visible_rect(&ui.tree, sv, viewport).is_none()
+            {
+                continue;
+            }
+            let clip_axes = ui.tree.clip_axes(sv);
+            let eligible = [
+                clip_axes[0] && !matches!(sv_style.overflow_x, Overflow::Clip | Overflow::Hidden),
+                clip_axes[1] && !matches!(sv_style.overflow_y, Overflow::Clip | Overflow::Hidden),
+            ];
+            if eligible == [false; 2] {
+                continue;
+            }
+            let Some(clip_rect) = ui.tree.snapped_child_clip_rect(sv) else {
+                continue;
+            };
+            let Some(sv_pad) = ui.tree.layout_box_model(sv).and_then(|boxes| {
+                let border = boxes.border;
+                let padding = boxes.padding;
+                ui.tree.visual_rect(
+                    sv,
+                    Rect::new(
+                        padding.x - border.x,
+                        padding.y - border.y,
+                        padding.width,
+                        padding.height,
+                    ),
+                )
+            }) else {
+                continue;
+            };
+            scroll_views_checked += 1;
+
+            let mut stack: Vec<NodeId> = ui.tree.children(sv).to_vec();
+            while let Some(child) = stack.pop() {
+                if ui.tree.layers().is_layer_root(child) {
+                    continue;
+                }
+                let Some(child_style) = ui.tree.style(child) else {
+                    continue;
+                };
+                if matches!(child_style.display, Display::None)
+                    || !ui.tree.is_painted(child)
+                    || effective_node_opacity(&ui.tree, child) <= 0.01
+                {
+                    continue;
+                }
+                if paints_visible_box_or_glyph(&ui.tree, child, &child_style)
+                    && let (Some(unsnapped), Some(snapped)) = (
+                        ui.tree.paint_bounds(child),
+                        ui.tree.snapped_paint_bounds(child),
+                    )
+                    && has_area(snapped)
+                {
+                    children_checked += 1;
+                    for (axis_idx, axis) in [ScrollOracleAxis::X, ScrollOracleAxis::Y]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if !eligible[axis_idx] {
+                            continue;
+                        }
+                        let (pad_start, pad_end, u_start, u_end, c_start, c_end, s_start, s_end) =
+                            if axis_idx == 0 {
+                                (
+                                    sv_pad.x,
+                                    sv_pad.x + sv_pad.width,
+                                    unsnapped.x,
+                                    unsnapped.x + unsnapped.width,
+                                    clip_rect.x,
+                                    clip_rect.x + clip_rect.width,
+                                    snapped.x,
+                                    snapped.x + snapped.width,
+                                )
+                            } else {
+                                (
+                                    sv_pad.y,
+                                    sv_pad.y + sv_pad.height,
+                                    unsnapped.y,
+                                    unsnapped.y + unsnapped.height,
+                                    clip_rect.y,
+                                    clip_rect.y + clip_rect.height,
+                                    snapped.y,
+                                    snapped.y + snapped.height,
+                                )
+                            };
+                        // Skip children that intentionally overflow beyond the sub-pixel deadzone
+                        // (e.g., wide content legitimately clipped on a non-scrolling cross-axis).
+                        if u_start < pad_start - deadzone || u_end > pad_end + deadzone {
+                            continue;
+                        }
+                        let clipped_px = ((c_start - s_start).max(0.0).max(s_end - c_end)) * scale;
+                        if clipped_px > self.max_clipped_physical_px {
+                            violations.push(FlushClipViolation {
+                                scale_factor: scale,
+                                scroll_view: sv,
+                                scroll_key: ui.tree.key(sv).map(str::to_owned),
+                                child,
+                                child_key: ui.tree.key(child).map(str::to_owned),
+                                child_label: node_label(&ui.tree, child),
+                                axis,
+                                clip_bounds: clip_rect,
+                                child_bounds: snapped,
+                                clipped_physical_px: clipped_px,
+                            });
+                        }
+                    }
+                }
+                // Stop descending through nested clip boundaries whose own clip governs descendants.
+                if ui.tree.clip_axes(child) == [false; 2] {
+                    for &grandchild in ui.tree.children(child) {
+                        stack.push(grandchild);
+                    }
+                }
+            }
+        }
+        (scroll_views_checked, children_checked, violations)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Pillar 4 — InteractiveStorySweep
 // ---------------------------------------------------------------------------
 
@@ -1303,6 +2091,13 @@ pub struct StorySweepConfig {
     pub allowed_continuous_wakes: Vec<WakeReason>,
     /// Whether to run post-interaction WCAG text contrast checks (`>= 4.5:1` normal / `>= 7.0:1` HC).
     pub check_text_contrast: bool,
+    /// Whether to run [`ZeroSpuriousScrollOracle`] on adaptive `scroll_view` containers.
+    pub check_spurious_scroll: bool,
+    /// Whether to run [`ZeroFlushClipOracle`] on non-scrolling `scroll_view` containers.
+    pub check_flush_clip: bool,
+    /// Display scale factors probed on initial mount and newly opened overlays by
+    /// [`ZeroSpuriousScrollOracle`] and [`ZeroFlushClipOracle`].
+    pub scroll_clip_scales: Vec<f32>,
     /// Frame limit used when settling between steps (at 60 Hz).
     pub max_settle_frames: usize,
 }
@@ -1321,6 +2116,9 @@ impl Default for StorySweepConfig {
             check_parked_wake: true,
             allowed_continuous_wakes: Vec::new(),
             check_text_contrast: true,
+            check_spurious_scroll: true,
+            check_flush_clip: true,
+            scroll_clip_scales: DEFAULT_FRACTIONAL_DPI_SCALES.to_vec(),
             max_settle_frames: 180,
         }
     }
@@ -1457,6 +2255,12 @@ pub enum SweepDefectKind {
     LowTextContrast {
         violation: TextContrastViolation,
     },
+    SpuriousScroll {
+        violation: SpuriousScrollViolation,
+    },
+    FlushClip {
+        violation: FlushClipViolation,
+    },
     UnparkedWake {
         wake: WakeDemand,
         reasons: Vec<String>,
@@ -1586,6 +2390,8 @@ impl InteractiveStorySweep {
             last_contrast_fingerprint: None,
             reported_contrast_nodes: BTreeMap::new(),
             reported_overlap_pairs: BTreeSet::new(),
+            reported_spurious_scroll: BTreeSet::new(),
+            reported_flush_clip: BTreeSet::new(),
             high_contrast: self.config.high_contrast
                 || ui.environment().high_contrast
                 || ui.tree.theme_high_contrast(ui.root()),
@@ -1600,6 +2406,14 @@ impl InteractiveStorySweep {
             state.active_overlays = initial_overlays;
         }
         self.audit_step_state(ui, 0, "initial-mount", "initial-mount", &mut state);
+        self.audit_scroll_and_clip_oracles(
+            ui,
+            0,
+            "initial-mount",
+            "initial-mount",
+            true,
+            &mut state,
+        );
 
         let mut aborted = false;
         for step in 1..=self.config.max_steps {
@@ -1668,9 +2482,19 @@ impl InteractiveStorySweep {
 
             self.audit_step_state(ui, step, &step_desc, &trigger_id, &mut state);
 
-            // If an overlay opened during this step, exercise at least one interactive control
-            // inside the overlay, then send Tab, audit, and dismiss via Escape.
+            // If an overlay opened during this step, audit fractional-DPI scroll/clip invariants on
+            // the newly settled overlay, then exercise at least one interactive control inside the
+            // overlay, send Tab, audit, and dismiss via Escape.
             if !opened_this_step.is_empty() {
+                let overlay_desc = format!("{step_desc} -> overlay");
+                self.audit_scroll_and_clip_oracles(
+                    ui,
+                    step,
+                    &overlay_desc,
+                    &trigger_id,
+                    true,
+                    &mut state,
+                );
                 let overlay_roots: BTreeSet<NodeId> =
                     opened_this_step.iter().map(|o| o.layer_root).collect();
                 let interior_candidates = discover_interactive_controls(
@@ -2410,6 +3234,93 @@ impl InteractiveStorySweep {
                 }
             }
         }
+
+        self.audit_scroll_and_clip_oracles(
+            ui,
+            step_index,
+            step_description,
+            trigger_identity,
+            false,
+            state,
+        );
+    }
+
+    fn audit_scroll_and_clip_oracles(
+        &self,
+        ui: &mut FretTester,
+        step_index: usize,
+        step_description: &str,
+        trigger_identity: &str,
+        multi_scale: bool,
+        state: &mut SweepState,
+    ) {
+        if self.config.check_spurious_scroll {
+            let oracle =
+                ZeroSpuriousScrollOracle::new().with_scales(self.config.scroll_clip_scales.clone());
+            let report = if multi_scale {
+                oracle.inspect(ui)
+            } else {
+                oracle.inspect_current_scale(ui)
+            };
+            match report {
+                Ok(report) => {
+                    for violation in report.violations {
+                        let sig = violation.target_identity();
+                        if !state.reported_spurious_scroll.insert(sig) {
+                            continue;
+                        }
+                        state.defects.push(SweepDefect {
+                            step_index,
+                            step_description: step_description.to_owned(),
+                            trigger_identity: trigger_identity.to_owned(),
+                            kind: SweepDefectKind::SpuriousScroll { violation },
+                        });
+                    }
+                }
+                Err(message) => {
+                    state.defects.push(SweepDefect {
+                        step_index,
+                        step_description: step_description.to_owned(),
+                        trigger_identity: trigger_identity.to_owned(),
+                        kind: SweepDefectKind::PumpError { message },
+                    });
+                }
+            }
+        }
+
+        if self.config.check_flush_clip {
+            let oracle =
+                ZeroFlushClipOracle::new().with_scales(self.config.scroll_clip_scales.clone());
+            let report = if multi_scale {
+                oracle.inspect(ui)
+            } else {
+                Ok(oracle.inspect_current_scale(ui))
+            };
+            match report {
+                Ok(report) => {
+                    for violation in report.violations {
+                        let sig = violation.target_identity();
+                        if !state.reported_flush_clip.insert(sig) {
+                            continue;
+                        }
+                        state.defects.push(SweepDefect {
+                            step_index,
+                            step_description: step_description.to_owned(),
+                            trigger_identity: trigger_identity.to_owned(),
+                            kind: SweepDefectKind::FlushClip { violation },
+                        });
+                    }
+                }
+                Err(message) => {
+                    state.defects.push(SweepDefect {
+                        step_index,
+                        step_description: step_description.to_owned(),
+                        trigger_identity: trigger_identity.to_owned(),
+                        kind: SweepDefectKind::PumpError { message },
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -2501,6 +3412,8 @@ struct SweepState {
     last_contrast_fingerprint: Option<u64>,
     reported_contrast_nodes: BTreeMap<NodeId, (String, Option<u32>)>,
     reported_overlap_pairs: BTreeSet<[String; 2]>,
+    reported_spurious_scroll: BTreeSet<String>,
+    reported_flush_clip: BTreeSet<String>,
     high_contrast: bool,
 }
 
@@ -2915,6 +3828,93 @@ fn is_scrollbar_overlay_layer(ui: &FretTester, layer_root: NodeId) -> bool {
         }
     }
     false
+}
+
+fn is_adaptive_axis(style: &fret_core::NodeStyle, axis: usize) -> bool {
+    let slot = if axis == 0 { style.w } else { style.h };
+    match slot {
+        Some(
+            AxisSizing::Auto
+            | AxisSizing::Fit
+            | AxisSizing::BoundedFit { .. }
+            | AxisSizing::ShrinkableFit { .. }
+            | AxisSizing::FlexFit(_),
+        ) => true,
+        Some(AxisSizing::Clamp { value, .. }) => matches!(value, Length::Auto),
+        Some(_) => false,
+        None => {
+            let len = if axis == 0 { style.width } else { style.height };
+            matches!(len, Length::Auto)
+        }
+    }
+}
+
+fn find_uncapped_adaptive_container(
+    tree: &UiTree,
+    sv: NodeId,
+    axis: usize,
+    uncapped_margin_dp: f32,
+) -> Option<(NodeId, f32, f32)> {
+    let sv_style = tree.style(sv)?;
+    if !is_adaptive_axis(&sv_style, axis) {
+        return None;
+    }
+    let axis_extent = |id: NodeId| {
+        let bounds = tree.local_bounds(id)?;
+        Some(if axis == 0 {
+            bounds.width
+        } else {
+            bounds.height
+        })
+    };
+    if let Some(max_ext) = tree.resolved_max_size(sv)[axis] {
+        let ext = axis_extent(sv)?;
+        if max_ext.is_finite() && ext > 0.0 {
+            return (ext < max_ext - uncapped_margin_dp).then_some((sv, ext, max_ext));
+        }
+    }
+    let mut current = sv;
+    while !tree.layers().is_layer_root(current) {
+        let Some(parent) = tree.parent(current) else {
+            break;
+        };
+        current = parent;
+        let Some(style) = tree.style(parent) else {
+            break;
+        };
+        if matches!(style.display, Display::Contents) {
+            continue;
+        }
+        if !is_adaptive_axis(&style, axis) {
+            return None;
+        }
+        if let Some(max_ext) = tree.resolved_max_size(parent)[axis] {
+            let ext = axis_extent(parent)?;
+            if max_ext.is_finite() && ext > 0.0 {
+                return (ext < max_ext - uncapped_margin_dp).then_some((parent, ext, max_ext));
+            }
+        }
+    }
+    None
+}
+
+fn paints_visible_box_or_glyph(tree: &UiTree, node: NodeId, style: &fret_core::NodeStyle) -> bool {
+    let has_border = (style.border_width > 0.0 && style.border_color.a > 0.0)
+        || style.decoration.as_ref().is_some_and(|deco| {
+            deco.border_gradient.is_some()
+                || deco
+                    .border_colors
+                    .is_some_and(fret_render::BorderColors::any_visible)
+        });
+    let has_fill = style.background.a > 0.0
+        || style
+            .decoration
+            .as_ref()
+            .is_some_and(|deco| deco.gradient.is_some());
+    has_fill
+        || has_border
+        || tree.text_content(node).is_some()
+        || matches!(tree.kind(node), Some(NodeKind::Icon(_)))
 }
 
 fn has_occluding_surface(style: &fret_core::NodeStyle) -> bool {

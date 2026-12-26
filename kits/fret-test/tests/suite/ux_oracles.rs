@@ -1421,3 +1421,138 @@ export component Scene() {
         "allocation gate must catch intentional heap allocation during measured step"
     );
 }
+
+#[test]
+fn zero_spurious_scroll_and_flush_clip_oracles_verify_adaptive_overlays_across_fractional_dpi() {
+    use fret_test::{ZeroFlushClipOracle, ZeroSpuriousScrollOracle};
+
+    // Adaptive uncapped container wrapping a scroll_view with flush bordered badge at fractional DPI.
+    const ADAPTIVE_POPOVER: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 100%, h: 100%, pad: 16dp, bg: #141416) {
+        col(
+            key: "adaptive_card",
+            w: 336dp,
+            h: clamp(0dp, .fit, 480dp),
+            bg: #1E1E22,
+            radius: 8dp,
+            border: { width: 1px, color: #3F3F46 },
+        ) {
+            scroll_view(
+                key: "adaptive_sv",
+                w: 100%,
+                h: clamp(0dp, .fit, 1fr),
+                pad: 16dp,
+                gap: 8dp,
+                axis: .y,
+                overscroll: .contain,
+            ) {
+                col(w: 100%, h: .fit, gap: 8dp) {
+                    frame(w: 100%, h: 120dp, bg: #27272A, radius: 6dp) {
+                        text("Header section", color: #FAFAFA)
+                    }
+                    frame(
+                        key: "footer_badge",
+                        w: 100%,
+                        h: 22.8dp,
+                        bg: #27272A,
+                        border: { width: 1px, color: #71717A },
+                        radius: 4dp,
+                    ) {
+                        text("0 B target", color: #FAFAFA)
+                    }
+                }
+            }
+        }
+    }
+}
+"##;
+
+    let mut ui = FretTester::mount(
+        parse_blueprint(ADAPTIVE_POPOVER).unwrap(),
+        "Scene",
+        (480.0, 560.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.tree.set_reduced_motion(false);
+    ui.set_screen_overlay(true);
+    ui.pump(Duration::ZERO).unwrap();
+
+    let scroll_report = ZeroSpuriousScrollOracle::new().assert_clean(&mut ui);
+    assert!(
+        scroll_report.scroll_views_checked() >= 3,
+        "expected adaptive_sv to be checked across all 3 scales, got {scroll_report:?}"
+    );
+    let clip_report = ZeroFlushClipOracle::new().assert_clean(&mut ui);
+    assert!(
+        clip_report.scroll_views_checked() >= 3 && clip_report.children_checked() >= 3,
+        "expected flush clip oracle to inspect adaptive_sv and children across 3 scales, got {clip_report:?}"
+    );
+
+    // Flush pad: 0 scroll_view at fractional Y offset + 1-ULP child layout height must ALSO pass!
+    const FLUSH_NO_PAD: &str = r##"@fret(1)
+export component Scene() {
+    col(w: 100%, h: 100%, pad_top: 16.6dp, pad_x: 16dp, bg: #141416) {
+        col(key: "flush_card", w: 304dp, h: clamp(0dp, .fit, 480dp), bg: #1E1E22) {
+            scroll_view(
+                key: "flush_sv",
+                w: 100%,
+                h: clamp(0dp, .fit, 1fr),
+                axis: .y,
+                overscroll: .contain,
+            ) {
+                col(w: 100%, h: .fit) {
+                    frame(w: 100%, h: 285.80002dp, bg: #27272A) {}
+                    frame(
+                        key: "flush_badge",
+                        w: 100%,
+                        h: 22.8dp,
+                        bg: #3F3F46,
+                        border: { width: 1px, color: #E4E4E7 },
+                    ) {}
+                }
+            }
+        }
+    }
+}
+"##;
+
+    let mut ui = FretTester::mount(
+        parse_blueprint(FLUSH_NO_PAD).unwrap(),
+        "Scene",
+        (480.0, 560.0),
+        fret_base::CONTROL_TAGS,
+    )
+    .unwrap();
+    ui.tree.set_reduced_motion(false);
+    ui.set_screen_overlay(true);
+    ui.pump(Duration::ZERO).unwrap();
+
+    ZeroSpuriousScrollOracle::new().assert_clean(&mut ui);
+    ZeroFlushClipOracle::new().assert_clean(&mut ui);
+
+    // Negative sensitivity test: an uncapped adaptive scroll_view whose explicit scroll content
+    // extent injects spurious overflow MUST be caught by ZeroSpuriousScrollOracle!
+    let sv = ui.tree.find_by_key(ui.root(), "flush_sv").unwrap();
+    ui.tree
+        .node_mut(sv)
+        .unwrap()
+        .set_scroll_content_extent([0.0, 340.0])
+        .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let bad_scroll = ZeroSpuriousScrollOracle::new()
+        .with_scales(vec![1.25])
+        .inspect(&mut ui)
+        .unwrap();
+    assert!(
+        !bad_scroll.is_clean(),
+        "ZeroSpuriousScrollOracle must catch spurious scroll range on uncapped adaptive container"
+    );
+    assert_eq!(bad_scroll.violations().len(), 1);
+    assert!(
+        bad_scroll.violations()[0]
+            .target_identity()
+            .contains("flush_card:y@1.25x")
+    );
+}

@@ -56,10 +56,14 @@ impl PixelSnap {
             }
             let scale = self.scale[axis];
             let offset = self.offset[axis];
-            // Keep the shared far edge in layout precision before projecting to pixels.
+            // Keep the shared far edge in layout precision before projecting to pixels, and
+            // unproject both edges independently so boxes sharing a snapped physical far edge
+            // agree in local `f32` precision at fractional scales such as 1.5x and 1.75x.
             let [start, length] =
                 snapped_span([origin, end].map(|edge| self.project(edge, axis)), scale);
-            (((start - offset) / scale) as f32, (length / scale) as f32)
+            let local_start = ((start - offset) / scale) as f32;
+            let local_end = ((start + length - offset) / scale) as f32;
+            (local_start, (local_end - local_start).max(0.0))
         };
         let (x, width) = axis(bounds.x, bounds.width, 0);
         let (y, height) = axis(bounds.y, bounds.height, 1);
@@ -123,12 +127,16 @@ impl PixelSnap {
             return bounds;
         }
         let (x, width) = if bounds.width > 0.0 {
-            (left as f32, (right - left).max(0.0) as f32)
+            let local_left = left as f32;
+            let local_right = right as f32;
+            (local_left, (local_right - local_left).max(0.0))
         } else {
             (bounds.x, bounds.width)
         };
         let (y, height) = if bounds.height > 0.0 {
-            (top as f32, (bottom - top).max(0.0) as f32)
+            let local_top = top as f32;
+            let local_bottom = bottom as f32;
+            (local_top, (local_bottom - local_top).max(0.0))
         } else {
             (bounds.y, bounds.height)
         };
@@ -221,6 +229,22 @@ fn glide_interpolates_the_snap_of_a_stationary_thin_edge() {
         Rect::new(9.5, 0.0, 1.0, 4.0)
     );
     assert_eq!(at(end), Rect::new(9.0, 0.0, 1.0, 4.0));
+}
+
+#[cfg(test)]
+#[test]
+fn shared_far_edge_snaps_identically_across_fractional_scales() {
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        let snap = PixelSnap::new(scale, Affine2d::IDENTITY).unwrap();
+        for offset in [0.0_f32, 16.0, 16.2, 16.6, 23.4] {
+            let parent = snap.rect(Rect::new(0.0, offset, 304.0, 308.6));
+            let child = snap.rect(Rect::new(0.0, offset + 285.8, 304.0, 22.8));
+            assert!(
+                (parent.y + parent.height) + (1e-4 / scale) >= child.y + child.height,
+                "scale={scale} offset={offset}: parent={parent:?} vs child={child:?}"
+            );
+        }
+    }
 }
 
 fn snap_stroke(width: f32, scale: f64) -> f32 {

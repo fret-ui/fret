@@ -1055,3 +1055,154 @@ mod masonry {
         }
     }
 }
+
+#[test]
+fn non_overflowing_scroll_view_clip_covers_flush_child_across_fractional_dpi() {
+    use fret_core::layout::{Overflow, Position};
+    use fret_render::UiSurface;
+
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        for offset_y in [0.0_f32, 16.0, 16.2, 16.4, 16.6, 16.8, 17.3] {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(NodeKind::Box, fixed(400.0, 480.0));
+            let sv = tree
+                .spawn_child(
+                    root,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|style| {
+                        style.position = Position::Absolute;
+                        style.inset.start = Length::Px(16.0);
+                        style.inset.top = Length::Px(offset_y);
+                        style.width = Length::Px(304.0);
+                        style.height = Length::Px(308.59998);
+                        style.flex_direction = FlexDirection::Column;
+                        style.overflow_y = Overflow::Auto;
+                    }),
+                )
+                .unwrap();
+            let _body = tree
+                .spawn_child(
+                    sv,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|style| {
+                        style.width = Length::Percent(100.0);
+                        style.height = Length::Px(285.80002);
+                        style.flex_shrink = 0.0;
+                    }),
+                )
+                .unwrap();
+            let badge = tree
+                .spawn_child(
+                    sv,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|style| {
+                        style.width = Length::Percent(100.0);
+                        style.height = Length::Px(22.8);
+                        style.flex_shrink = 0.0;
+                        style.border_width = 1.0;
+                    }),
+                )
+                .unwrap();
+
+            let surface = UiSurface::ScreenOverlay {
+                width: 400.0,
+                height: 480.0,
+                scale_factor: scale,
+            };
+            tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 480.0])).for_surface(surface));
+            assert_eq!(
+                tree.scroll_limit(sv),
+                [0.0, 0.0],
+                "scale={scale} offset_y={offset_y}"
+            );
+
+            let clip = tree.snapped_child_clip_rect(sv).unwrap();
+            let child = tree.snapped_paint_bounds(badge).unwrap();
+            let eps = 1e-4 / scale;
+            assert!(
+                clip.x <= child.x + eps
+                    && clip.y <= child.y + eps
+                    && (clip.x + clip.width) + eps >= child.x + child.width
+                    && (clip.y + clip.height) + eps >= child.y + child.height,
+                "scale={scale} offset_y={offset_y}: clip={clip:?} chopped flush child={child:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn overflow_clip_and_scrolled_containers_preserve_strict_clip_bounds() {
+    use fret_core::layout::Overflow;
+    use fret_render::UiSurface;
+
+    for overflow in [Overflow::Clip, Overflow::Hidden] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, fixed(400.0, 480.0));
+        let clipped = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(200.0);
+                    style.height = Length::Px(100.0);
+                    style.overflow_y = overflow;
+                }),
+            )
+            .unwrap();
+        tree.spawn_child(
+            clipped,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(200.0);
+                style.height = Length::Px(100.2);
+                style.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+        let surface = UiSurface::ScreenOverlay {
+            width: 400.0,
+            height: 480.0,
+            scale_factor: 1.25,
+        };
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 480.0])).for_surface(surface));
+        let clip = tree.snapped_child_clip_rect(clipped).unwrap();
+        assert_eq!(
+            clip.height, 100.0,
+            "overflow={overflow:?} must not expand clip bounds"
+        );
+    }
+
+    // Scrolled container with real overflow keeps strict padding-box clip.
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed(400.0, 480.0));
+    let scroller = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(200.0);
+                style.height = Length::Px(100.0);
+                style.overflow_y = Overflow::Auto;
+            }),
+        )
+        .unwrap();
+    tree.spawn_child(
+        scroller,
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(200.0);
+            style.height = Length::Px(240.0);
+            style.flex_shrink = 0.0;
+        }),
+    )
+    .unwrap();
+    let surface = UiSurface::ScreenOverlay {
+        width: 400.0,
+        height: 480.0,
+        scale_factor: 1.25,
+    };
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 480.0])).for_surface(surface));
+    assert_eq!(tree.scroll_limit(scroller), [0.0, 140.0]);
+    let clip = tree.snapped_child_clip_rect(scroller).unwrap();
+    assert_eq!(clip.height, 100.0);
+}

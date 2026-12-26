@@ -101,11 +101,13 @@ pub use semantics::{VisualRange, check_range_ratio_parity};
 #[cfg(feature = "cpu-golden")]
 pub use tape::{DeterministicTape, TapeDelta, TapeEntry, TapeError, TapeRecorder, TapeReplay};
 pub use ux_oracles::{
-    AppearanceColorSample, AppearanceSnapReport, DEFAULT_MAX_SNAP_CHANNEL_DELTA,
-    DEFAULT_MIN_OVERLAY_OPACITY, DEFAULT_TEMPORAL_SAMPLES_MS, FocusRingHit, FocusRingKind,
-    InteractiveStorySweep, OpacitySample, OpaqueOverlayReport, SeatFocusSnapshot,
-    SingleFocusOracle, SingleFocusReport, StoryControlInventory, StorySweepConfig,
-    StorySweepReport, SweepDefect, SweepDefectKind, TemporalCraftOracle, TextContrastViolation,
+    AppearanceColorSample, AppearanceSnapReport, DEFAULT_FRACTIONAL_DPI_SCALES,
+    DEFAULT_MAX_SNAP_CHANNEL_DELTA, DEFAULT_MIN_OVERLAY_OPACITY, DEFAULT_TEMPORAL_SAMPLES_MS,
+    FlushClipReport, FlushClipViolation, FocusRingHit, FocusRingKind, InteractiveStorySweep,
+    OpacitySample, OpaqueOverlayReport, ScrollOracleAxis, SeatFocusSnapshot, SingleFocusOracle,
+    SingleFocusReport, SpuriousScrollReport, SpuriousScrollViolation, StoryControlInventory,
+    StorySweepConfig, StorySweepReport, SweepDefect, SweepDefectKind, TemporalCraftOracle,
+    TextContrastViolation, ZeroFlushClipOracle, ZeroSpuriousScrollOracle,
     assert_atomic_appearance_snap, assert_atomic_appearance_snap_against_reference,
     assert_opaque_overlay_enter, effective_node_opacity, effective_visible_rect,
 };

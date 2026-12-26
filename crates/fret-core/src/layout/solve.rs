@@ -978,7 +978,7 @@ pub(super) fn gutters(layout: Layout) -> [bool; 2] {
     ]
 }
 
-fn auto_gutters(layout: Layout, axes: [bool; 2]) -> [bool; 2] {
+fn auto_gutters(layout: Layout, axes: [bool; 2], scale_factor: f32) -> [bool; 2] {
     let active = gutters(layout);
     let overflow = layout.scrollable_overflow_rect;
     let rect = overflow.rect();
@@ -1001,7 +1001,11 @@ fn auto_gutters(layout: Layout, axes: [bool; 2]) -> [bool; 2] {
             - layout.border.top
             - layout.border.bottom),
     ];
-    std::array::from_fn(|axis| axes[axis] && (fit[axis] > 0.0 || active[axis] && fit[axis] >= -1.0))
+    std::array::from_fn(|axis| {
+        axes[axis]
+            && (super::scroll::effective_scroll_overflow(fit[axis].max(0.0), scale_factor) > 0.0
+                || active[axis] && fit[axis] >= -1.0)
+    })
 }
 
 fn extend_scroll_content(layout: &mut Layout, extent: [f32; 2], axes: [bool; 2]) {
@@ -1039,6 +1043,7 @@ pub(super) struct Solve<'a> {
     pub(super) queries: &'a mut ContainerQueries,
     pub(super) relative: &'a mut FxHashMap<NodeId, UnitFlags>,
     pub(super) viewport: ViewportMetrics,
+    pub(super) scale_factor: f32,
     pub(super) root_sizing: &'a SparseSecondaryMap<NodeId, RootSizing>,
     pub(super) active_split_frame: Option<SplitFrame>,
     pub(super) kinds: &'a KindColumn,
@@ -1935,7 +1940,7 @@ impl LayoutPartialTree for Solve<'_> {
                 Some(ScrollMode::Always | ScrollMode::Reserve)
             )
         {
-            let next = auto_gutters(layout, axes);
+            let next = auto_gutters(layout, axes, self.scale_factor);
             let active = gutters(layout);
             let current = std::array::from_fn(|axis| axes[axis] && active[axis]);
             if next != current && layout.size != Size::ZERO {
