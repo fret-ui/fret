@@ -441,7 +441,7 @@ impl SelectionSet {
         }
     }
 
-    fn normalize_tagged_heap(mut tagged: Vec<(SelectionRange, bool)>) -> Self {
+    pub(crate) fn normalize_tagged_heap(mut tagged: Vec<(SelectionRange, bool)>) -> Self {
         if tagged.is_empty() {
             return Self::caret(0);
         }

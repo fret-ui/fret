@@ -15,6 +15,8 @@ mod fold;
 mod geometry;
 mod grammar;
 mod history;
+pub mod ide_overlays;
+pub use ide_overlays::*;
 mod minimap;
 mod projection;
 mod range_set;
@@ -75,8 +77,9 @@ pub use selection::{MultiCursorEdit, SelectionRange, SelectionSet};
 use std::{cmp::Ordering, fmt};
 pub use surface::{
     EditorBeforeInputEvent, EditorInputOutcome, EditorLayoutRegions, EditorModifiers,
-    EditorSurfaceConfig, EditorSurfaceHit, EditorSurfaceTheme, EditorViewportOverlay,
-    EditorViewportSurface, ShapedCacheStats, ShapedVisualLine,
+    EditorStatusCommand, EditorStatusSnapshot, EditorSurfaceConfig, EditorSurfaceHit,
+    EditorSurfaceTheme, EditorViewportOverlay, EditorViewportSurface, ShapedCacheStats,
+    ShapedVisualLine,
 };
 pub use syntax::{FretTokenizer, HighlightState, HighlightTokenKind, LineTokenizer};
 pub use viewport::{

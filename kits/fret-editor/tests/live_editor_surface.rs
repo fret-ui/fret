@@ -2345,3 +2345,5 @@ fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_searc
         fold_search.search().window_matches().len()
     );
 }
+#[path = "live_editor_surface/ide.rs"]
+mod ide;

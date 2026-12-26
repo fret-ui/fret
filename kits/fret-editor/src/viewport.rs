@@ -405,6 +405,8 @@ impl ExtentBlock {
 pub struct LineExtentIndex {
     default_line_height: f32,
     blocks: Vec<ExtentBlock>,
+    // Retain the last empty block when a transient multi-row preview moves between lines.
+    spare_entries: Vec<MeasuredLineHeight>,
     /// 1-indexed Fenwick tree over `blocks[i].sum_delta`.
     fenwick: Vec<f64>,
     len: usize,
@@ -428,6 +430,7 @@ impl LineExtentIndex {
         Self {
             default_line_height: h,
             blocks: Vec::new(),
+            spare_entries: Vec::new(),
             fenwick: Vec::new(),
             len: 0,
         }
@@ -475,7 +478,8 @@ impl LineExtentIndex {
         }
         let new_delta = f64::from(height) - f64::from(self.default_line_height);
         if self.blocks.is_empty() {
-            let mut entries = Vec::with_capacity(EXTENT_BLOCK_CAP);
+            let mut entries = std::mem::take(&mut self.spare_entries);
+            entries.reserve(EXTENT_BLOCK_CAP);
             entries.push(MeasuredLineHeight {
                 line,
                 height,
@@ -548,7 +552,7 @@ impl LineExtentIndex {
         block.entries.remove(pos);
         self.len = self.len.saturating_sub(1);
         if block.entries.is_empty() {
-            self.blocks.remove(block_idx);
+            self.spare_entries = self.blocks.remove(block_idx).entries;
             self.rebuild_fenwick();
         } else {
             block.refresh();

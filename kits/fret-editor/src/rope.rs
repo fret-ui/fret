@@ -460,31 +460,66 @@ fn build_tree_from_level(mut nodes: Vec<Arc<Node>>, mut height: u8) -> Option<Ar
 enum Node {
     Leaf {
         summary: TextSummary,
+        fingerprint: u64,
         text: String,
     },
     Internal {
         summary: TextSummary,
+        fingerprint: u64,
         height: u8,
         children: Vec<Arc<Node>>,
     },
 }
 
+// Concatenation preserves this fingerprint across splits and rebalancing. A matching
+// fingerprint is only a candidate for equality. Always confirm with the actual bytes.
+const CONTENT_BASE: u64 = 1_000_003;
+fn content_factor(mut bytes: usize) -> u64 {
+    // Split the exponent for ropes larger than u32::MAX on 64-bit hosts.
+    let mut factor = 1u64;
+    let mut base = CONTENT_BASE;
+    while bytes != 0 {
+        if bytes & 1 != 0 {
+            factor = factor.wrapping_mul(base);
+        }
+        base = base.wrapping_mul(base);
+        bytes >>= 1;
+    }
+    factor
+}
 impl Node {
+    fn fingerprint(&self) -> u64 {
+        match self {
+            Self::Leaf { fingerprint, .. } | Self::Internal { fingerprint, .. } => *fingerprint,
+        }
+    }
     fn leaf(text: String) -> Self {
         debug_assert!(!text.is_empty());
         let summary = summarize_str(&text);
-        Self::Leaf { summary, text }
+        let fingerprint = text.bytes().fold(0u64, |h, b| {
+            h.wrapping_mul(CONTENT_BASE).wrapping_add(u64::from(b))
+        });
+        Self::Leaf {
+            summary,
+            text,
+            fingerprint,
+        }
     }
 
     fn internal(height: u8, children: Vec<Arc<Node>>) -> Self {
         debug_assert!(children.len() >= 2);
         let mut summary = TextSummary::default();
+        let mut fingerprint = 0u64;
         for child in &children {
+            fingerprint = fingerprint
+                .wrapping_mul(content_factor(child.summary().bytes))
+                .wrapping_add(child.fingerprint());
             debug_assert_eq!(child.height() + 1, height);
             summary = summary.saturating_add_verified(child.summary());
         }
         Self::Internal {
             summary,
+            fingerprint,
             height,
             children,
         }
@@ -742,6 +777,7 @@ fn join_nodes_raw(left: Arc<Node>, right: Arc<Node>) -> Arc<Node> {
         result.into_iter().next().unwrap_or_else(|| {
             Arc::new(Node::Leaf {
                 summary: TextSummary::default(),
+                fingerprint: 0,
                 text: String::new(),
             })
         })
@@ -750,6 +786,7 @@ fn join_nodes_raw(left: Arc<Node>, right: Arc<Node>) -> Arc<Node> {
         build_tree_from_level(result, child_h).unwrap_or_else(|| {
             Arc::new(Node::Leaf {
                 summary: TextSummary::default(),
+                fingerprint: 0,
                 text: String::new(),
             })
         })
@@ -1886,7 +1923,7 @@ impl Rope {
     pub(crate) fn assert_invariants(&self) {
         fn check(node: &Node, is_root: bool) -> (TextSummary, u8, Option<u8>, Option<u8>) {
             match node {
-                Node::Leaf { summary, text } => {
+                Node::Leaf { summary, text, .. } => {
                     assert!(!text.is_empty(), "empty leaf in rope");
                     assert!(
                         text.len() <= MAX_LEAF_BYTES,
@@ -1905,6 +1942,7 @@ impl Rope {
                     summary,
                     height,
                     children,
+                    ..
                 } => {
                     let min_allowed = if is_root { 2 } else { MIN_CHILDREN };
                     assert!(
@@ -1975,7 +2013,10 @@ impl fmt::Debug for Rope {
 
 impl PartialEq for Rope {
     fn eq(&self, other: &Self) -> bool {
-        if self.summary() != other.summary() {
+        if self.summary() != other.summary()
+            || self.root.as_deref().map(Node::fingerprint)
+                != other.root.as_deref().map(Node::fingerprint)
+        {
             return false;
         }
         if self.ptr_eq(other) {
