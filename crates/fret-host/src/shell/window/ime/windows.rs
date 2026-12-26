@@ -165,11 +165,15 @@ fn measure_query(
     }
     Some(match query {
         LayoutQuery::Range([start, end]) => {
-            let mut bounds = physical(ui.tree.bounds_for_range_utf16(
-                node,
-                Utf16Range::new(start, end),
-                text,
-            )?);
+            let mut bounds = if ui.tree.text_edit(node).is_some() {
+                physical(
+                    ui.tree
+                        .bounds_for_range_utf16(node, Utf16Range::new(start, end), text)?,
+                )
+            } else {
+                let custom = ui.custom_ime().filter(|s| s.node() == node)?;
+                physical(custom.composition_area().unwrap_or(custom.cursor_area()))
+            };
             bounds.width = bounds.width.max(1.0);
             let visible = clip.and_then(|clip| bounds.intersection(clip));
             let Some(rect) = visible else {
@@ -197,6 +201,9 @@ fn measure_query(
             )
         }
         LayoutQuery::Point { client, nearest } => {
+            if ui.tree.text_edit(node).is_none() {
+                return Some(Measurement::Index(None));
+            }
             let [x, y] = client.map(|n| n as f32);
             let [lx, ly] = mapping.logical_point([x, y]);
             let point = [lx - offset[0], ly - offset[1]];
@@ -214,18 +221,31 @@ fn measure_query(
 }
 
 fn draft_and_selection(ui: &HostedSurface, node: NodeId) -> Option<(&str, [usize; 2])> {
-    let edit = ui.tree.text_edit(node)?;
-    let selection = edit.selection();
-    let caret = edit.caret();
-    let anchor = if caret == selection.start {
-        selection.end
-    } else {
-        selection.start
-    };
+    if let Some(edit) = ui.tree.text_edit(node) {
+        let selection = edit.selection();
+        let caret = edit.caret();
+        let anchor = if caret == selection.start {
+            selection.end
+        } else {
+            selection.start
+        };
+        return Some((
+            edit.draft(),
+            [edit.utf16_at_byte(anchor)?, edit.utf16_at_byte(caret)?],
+        ));
+    }
+    let custom = ui.custom_ime().filter(|s| s.node() == node)?;
     Some((
-        edit.draft(),
-        [edit.utf16_at_byte(anchor)?, edit.utf16_at_byte(caret)?],
+        custom.surrounding_text(),
+        custom.surrounding_selection_utf16(),
     ))
+}
+
+fn node_is_composing(ui: &HostedSurface, node: NodeId) -> bool {
+    ui.tree.text_commit_is_ime(node)
+        || ui
+            .custom_ime()
+            .is_some_and(|s| s.node() == node && s.is_composing())
 }
 
 impl TsfDocument {
@@ -356,7 +376,7 @@ impl ImeCache {
         if self
             .imm_document
             .is_some_and(|owner| self.stamp(surface, ui) != Some(owner))
-            && (ui.tree.text_commit_is_ime(target.node) || platform.pop_event().is_some())
+            && (node_is_composing(ui, target.node) || platform.pop_event().is_some())
         {
             // A redraw must not re-stamp old native input onto a changed draft.
             return false;
@@ -384,7 +404,7 @@ impl ImeCache {
                 .is_none_or(|document| document.stamp != stamp)
             {
                 let Some((draft, selection)) = draft_and_selection(ui, target.node)
-                    .filter(|_| !ui.tree.text_commit_is_ime(target.node))
+                    .filter(|_| !node_is_composing(ui, target.node))
                 else {
                     return false;
                 };
@@ -553,6 +573,23 @@ impl ImeCache {
         else {
             return InputResponse::default().with(|response| response.suppressed = true);
         };
+        if target.custom {
+            let marked = node_is_composing(ui, node);
+            if matches!(edit, TsfEdit::Cancel) {
+                ui.request_custom_ime_discard(node);
+            }
+            if let Some(phase) = phase {
+                if consumed_key {
+                    ui.tree.finish_ime_key_sequence(ui.root);
+                }
+                self.escape
+                    .observe_phase(target, phase, marked, now, consumed_key);
+            }
+            return InputResponse::default().with(|response| {
+                response.consumed = true;
+                response.target = Some(node);
+            });
+        }
         let marked = ui.tree.text_commit_is_ime(node);
         let revision = ui.tree.text_edit(node).map(|edit| edit.content_revision());
         let dispatch = |ui: &mut HostedSurface| {
@@ -697,8 +734,7 @@ impl NativeWindow {
         let ready = !self.occluded && ui.tree.has_settled_surface_layout(ui.root);
         let mapping = self.input_mapping();
         let area = if ready {
-            ui.tree
-                .ime_query(ui.root, text)
+            super::ime_query_for(ui, text)
                 .and_then(|query| candidate_area(query, self.input_mapping(), self.pane_placement))
         } else {
             None
@@ -800,7 +836,9 @@ impl NativeWindow {
         }
         match event {
             Win32ImeEvent::Enabled => {
-                if self.ime.accepts_phase(ImeWindowEvent::Enabled) {
+                if self.ime.accepts_phase(ImeWindowEvent::Enabled)
+                    && self.ime.target.is_some_and(|t| !t.custom)
+                {
                     ui.tree.resume_text_ime(ui.root, stamp.occupant.node);
                 }
                 None
@@ -832,6 +870,17 @@ impl NativeWindow {
     ) {
         if self.ime.tsf_document.is_none() && self.ime.ime_session_epoch == stamp.ime_session_epoch
         {
+            if let Some(target) = self.ime.target.filter(|t| t.custom)
+                && let Some(next_stamp) = self.ime.stamp(stamp.surface, ui)
+                && let Some((draft, _)) = draft_and_selection(ui, target.node)
+            {
+                self.ime.tsf_document = Some(TsfDocument {
+                    stamp: next_stamp,
+                    preedit: None,
+                    committed_utf16_len: draft.encode_utf16().count(),
+                });
+                return;
+            }
             self.retire_ime_session(Some(ui));
         }
     }

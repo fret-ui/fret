@@ -1,5 +1,5 @@
 //! Editable story source sandbox. The mount owns layout, focus and chrome. The editor owns text geometry and edits.
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 use super::{
     ClipboardService, DataStore, Entry, GalleryTheme, HostedSurface, SurfaceId, UiSurfaceRuntime,
@@ -10,29 +10,49 @@ use fret_core::{
     PointerButton, ShortcutPlatform, UiTree, UiValue,
     input::{ControlKeys, PointerLease, PointerRoute},
     paint::{PaintOverlay, PaintOverlayContext},
-    text::{BeforeInputKind, TextLayoutCache},
+    text::{BeforeInputKind, TextDirection, TextLayoutCache},
 };
 use fret_data::patch::MountDelta;
 use fret_editor::{
     ActivePreedit, ChangeSet, EditorModifiers, EditorSurfaceConfig, EditorViewportSurface,
     FretGrammar, HistoryGroupKind, LineEnding, Rope, SearchQuery, SelectionRange, SelectionSet,
-    TextEdit,
+    TextEdit, WindowedA11yProjection,
 };
+use fret_host::{CustomImeSnapshot, a11y::Accessibility};
 use fret_render::{DrawList, Rect};
 
 pub(super) const QUERY: &str = "showcase.inspector.query";
 pub(super) const MODIFIED: &str = "showcase.inspector.modified";
-const ERROR: &str = "showcase.inspector.error";
-const MAX_PASTE_BYTES: usize = 1024 * 1024;
+pub(super) const ERROR: &str = "showcase.inspector.error";
+pub(super) const MAX_PASTE_BYTES: usize = 1024 * 1024;
+const ALT_DRAG_SLOP_SQ: f32 = 16.0;
+const CUSTOM_A11Y_RUN_TAG: u64 = 0xC000_0000_0000_0000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ClipboardRead {
+    Ok(String),
+    OverLimit {
+        actual_bytes: usize,
+        max_bytes: usize,
+    },
+    Error,
+}
 
 pub(super) trait ClipboardPort {
-    fn get_text(&mut self) -> Option<String>;
+    fn read_text(&mut self, max_bytes: usize) -> ClipboardRead;
     fn set_text(&mut self, text: &str) -> bool;
 }
 
 impl ClipboardPort for ClipboardService {
-    fn get_text(&mut self) -> Option<String> {
-        self.get_text_limited(MAX_PASTE_BYTES).ok()
+    fn read_text(&mut self, max_bytes: usize) -> ClipboardRead {
+        match ClipboardService::get_text(self) {
+            Ok(text) if text.len() > max_bytes => ClipboardRead::OverLimit {
+                actual_bytes: text.len(),
+                max_bytes,
+            },
+            Ok(text) => ClipboardRead::Ok(text),
+            Err(_) => ClipboardRead::Error,
+        }
     }
 
     fn set_text(&mut self, text: &str) -> bool {
@@ -41,14 +61,34 @@ impl ClipboardPort for ClipboardService {
 }
 
 #[cfg(test)]
-impl ClipboardPort for String {
-    fn get_text(&mut self) -> Option<String> {
-        Some(self.clone())
+#[derive(Debug, Default)]
+pub(super) struct MockClipboard {
+    pub(super) text: String,
+    pub(super) fail_read: bool,
+    pub(super) fail_write: bool,
+}
+
+#[cfg(test)]
+impl ClipboardPort for MockClipboard {
+    fn read_text(&mut self, max_bytes: usize) -> ClipboardRead {
+        if self.fail_read {
+            return ClipboardRead::Error;
+        }
+        if self.text.len() > max_bytes {
+            return ClipboardRead::OverLimit {
+                actual_bytes: self.text.len(),
+                max_bytes,
+            };
+        }
+        ClipboardRead::Ok(self.text.clone())
     }
 
     fn set_text(&mut self, text: &str) -> bool {
-        self.clear();
-        self.push_str(text);
+        if self.fail_write {
+            return false;
+        }
+        self.text.clear();
+        self.text.push_str(text);
         true
     }
 }
@@ -59,6 +99,88 @@ enum KeyOutcome {
     Unhandled,
 }
 
+#[derive(Clone, Copy)]
+struct AltClickPending {
+    origin: [f32; 2],
+    down_ns: u64,
+    column_armed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ImeSyncKey {
+    node: NodeId,
+    doc_rev: u64,
+    ime_epoch: u64,
+    sel_anchor: usize,
+    sel_head: usize,
+    composing: bool,
+    preedit_len: usize,
+    scroll_x_bits: u64,
+    scroll_y_bits: u64,
+    bounds_bits: [u32; 4],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct A11yStamp {
+    target_access_id: u64,
+    doc_rev: u64,
+    ime_epoch: u64,
+    sel_anchor: usize,
+    sel_head: usize,
+    composing: bool,
+    scroll_x_bits: u64,
+    scroll_y_bits: u64,
+    bounds_bits: [u32; 4],
+    focused: bool,
+}
+
+struct PublishedRun {
+    id: accesskit::NodeId,
+    doc_line: usize,
+    visual_line: usize,
+    window_bytes: Range<usize>,
+    character_lengths: Vec<u8>,
+    node: accesskit::Node,
+}
+
+struct A11yState {
+    surface_id: SurfaceId,
+    next_seq: u32,
+    target_access_id: Option<accesskit::NodeId>,
+    base_node: Option<accesskit::Node>,
+    last_stamp: Option<A11yStamp>,
+    last_projection: Option<WindowedA11yProjection>,
+    runs: Vec<PublishedRun>,
+}
+
+impl A11yState {
+    fn new(surface_id: SurfaceId) -> Self {
+        Self {
+            surface_id,
+            next_seq: 0,
+            target_access_id: None,
+            base_node: None,
+            last_stamp: None,
+            last_projection: None,
+            runs: Vec::new(),
+        }
+    }
+
+    fn reset_mount(&mut self) {
+        self.target_access_id = None;
+        self.base_node = None;
+        self.last_stamp = None;
+        self.last_projection = None;
+        self.runs.clear();
+    }
+
+    fn next_run_id(&mut self) -> accesskit::NodeId {
+        self.next_seq = self.next_seq.wrapping_add(1).max(1);
+        let surface_bits = (self.surface_id.0 & 0x3FFF_FFFF) << 32;
+        accesskit::NodeId(CUSTOM_A11Y_RUN_TAG | surface_bits | u64::from(self.next_seq))
+    }
+}
+
 pub(super) struct Inspector {
     pub(super) node: NodeId,
     pub(super) surface: EditorViewportSurface,
@@ -67,16 +189,26 @@ pub(super) struct Inspector {
     last_modified_rev: u64,
     last_modified_value: bool,
     capture: Option<PointerLease>,
+    alt_click: Option<AltClickPending>,
     theme: GalleryTheme,
     query: String,
     no_matches_shown: bool,
+    transient_error: Option<&'static str>,
+    last_published_error: Option<&'static str>,
     last_tick: u64,
     position: Option<(usize, usize, usize, usize)>,
     modified: Option<bool>,
+    focused_before_key: bool,
+    tab_escape_armed: bool,
+    ime_epoch: u64,
+    last_ime_sync: Option<ImeSyncKey>,
+    a11y: A11yState,
 }
 
 pub(super) fn sync_mount(
-    entry: Entry<'_, SurfaceId, Box<Inspector>>,
+    surface_id: SurfaceId,
+    active: Entry<'_, SurfaceId, Box<Inspector>>,
+    parked: Entry<'_, SurfaceId, Box<Inspector>>,
     tree: &mut UiTree,
     delta: &MountDelta,
     source: &str,
@@ -87,16 +219,48 @@ pub(super) fn sync_mount(
         .iter()
         .find(|&&node| tree.key(node) == Some("story_code_viewport"))
     {
-        let editor = Inspector::mount(tree, node, source, theme);
-        entry.insert_entry(editor);
+        let mut editor = match parked {
+            Entry::Occupied(saved) => {
+                let mut saved = saved.remove();
+                saved.reattach(tree, node, theme);
+                saved.sync_canonical_source_detached(source);
+                saved
+            }
+            Entry::Vacant(_) => Inspector::mount(surface_id, tree, node, source, theme),
+        };
+        editor.last_published_error = None;
+        active.insert_entry(editor);
         false
-    } else if let Entry::Occupied(slot) = entry
+    } else if let Entry::Occupied(slot) = active
         && delta.removed.contains(&slot.get().node)
     {
-        slot.remove();
+        let mut editor = slot.remove();
+        editor.detach(tree);
+        if editor.has_preserved_session() {
+            parked.insert_entry(editor);
+        }
         true
     } else {
         false
+    }
+}
+
+fn editor_control_keys(claim_tab: bool) -> ControlKeys {
+    let base = ControlKeys::SELF_ONLY
+        | ControlKeys::HORIZONTAL
+        | ControlKeys::VERTICAL
+        | ControlKeys::EDGES
+        | ControlKeys::PAGE
+        | ControlKeys::SELECT_ALL
+        | ControlKeys::ENTER
+        | ControlKeys::SPACE
+        | ControlKeys::BACKSPACE
+        | ControlKeys::DELETE
+        | ControlKeys::TYPEAHEAD;
+    if claim_tab {
+        base | ControlKeys::TAB
+    } else {
+        base
     }
 }
 
@@ -184,23 +348,42 @@ fn is_printable_text_key(stroke: &KeyStroke, platform: ShortcutPlatform) -> bool
     )
 }
 
+fn rect_bits(rect: Rect) -> [u32; 4] {
+    [
+        rect.x.to_bits(),
+        rect.y.to_bits(),
+        rect.width.to_bits(),
+        rect.height.to_bits(),
+    ]
+}
+
+fn run_text_position(run: &PublishedRun, window_byte: usize) -> accesskit::TextPosition {
+    let clamped = window_byte.clamp(run.window_bytes.start, run.window_bytes.end);
+    let mut byte = run.window_bytes.start;
+    let mut character_index = 0usize;
+    for &len in &run.character_lengths {
+        let next = byte + usize::from(len);
+        if next > clamped {
+            break;
+        }
+        byte = next;
+        character_index += 1;
+    }
+    accesskit::TextPosition {
+        node: run.id,
+        character_index,
+    }
+}
+
 impl Inspector {
-    fn mount(tree: &mut UiTree, node: NodeId, source: &str, theme: GalleryTheme) -> Box<Self> {
-        tree.set_control_keys(
-            node,
-            ControlKeys::SELF_ONLY
-                | ControlKeys::HORIZONTAL
-                | ControlKeys::VERTICAL
-                | ControlKeys::EDGES
-                | ControlKeys::PAGE
-                | ControlKeys::SELECT_ALL
-                | ControlKeys::TAB
-                | ControlKeys::ENTER
-                | ControlKeys::SPACE
-                | ControlKeys::BACKSPACE
-                | ControlKeys::DELETE
-                | ControlKeys::TYPEAHEAD,
-        );
+    fn mount(
+        surface_id: SurfaceId,
+        tree: &mut UiTree,
+        node: NodeId,
+        source: &str,
+        theme: GalleryTheme,
+    ) -> Box<Self> {
+        tree.set_control_keys(node, editor_control_keys(true));
         let config = EditorSurfaceConfig::default().with(|c| {
             c.font_family = "JetBrains Mono, monospace".into();
             c.word_wrap = true;
@@ -224,13 +407,82 @@ impl Inspector {
             last_modified_rev: rev,
             last_modified_value: false,
             capture: None,
+            alt_click: None,
             theme,
             last_tick: 0,
             query: String::new(),
             no_matches_shown: false,
+            transient_error: None,
+            last_published_error: None,
             position: None,
             modified: None,
+            focused_before_key: false,
+            tab_escape_armed: false,
+            ime_epoch: 1,
+            last_ime_sync: None,
+            a11y: A11yState::new(surface_id),
         })
+    }
+
+    fn apply_control_keys(&self, tree: &mut UiTree) {
+        tree.set_control_keys(self.node, editor_control_keys(!self.tab_escape_armed));
+    }
+
+    fn set_tab_escape(&mut self, tree: &mut UiTree, armed: bool) {
+        if self.tab_escape_armed != armed {
+            self.tab_escape_armed = armed;
+            self.apply_control_keys(tree);
+        }
+    }
+
+    pub(super) fn observe_pre_dispatch(&mut self, tree: &UiTree, event: &InputEvent) {
+        if let InputEvent::KeyDown { .. } = event {
+            let seat = event.explicit_seat().unwrap_or(fret_core::SeatId::PRIMARY);
+            self.focused_before_key = tree.focused_for_seat(seat) == Some(self.node);
+        }
+    }
+
+    pub(super) fn has_preserved_session(&mut self) -> bool {
+        self.is_modified()
+            || self.surface.document().history().can_undo()
+            || self.surface.document().history().can_redo()
+            || !self.query.is_empty()
+    }
+
+    pub(super) fn detach(&mut self, tree: &mut UiTree) {
+        if let Some(lease) = self.capture.take() {
+            lease.release(tree);
+        }
+        self.alt_click = None;
+        self.surface.pointer_up();
+        if self.surface.active_preedit().is_some() {
+            self.surface.ime_set_preedit(None);
+            self.ime_epoch = self.ime_epoch.wrapping_add(1);
+        }
+        self.surface.set_focused(false, tree.frame_monotonic_ns());
+        self.tab_escape_armed = false;
+        self.focused_before_key = false;
+        self.last_ime_sync = None;
+        self.a11y.reset_mount();
+    }
+
+    pub(super) fn reattach(&mut self, tree: &mut UiTree, node: NodeId, theme: GalleryTheme) {
+        self.node = node;
+        self.tab_escape_armed = false;
+        self.focused_before_key = false;
+        self.apply_control_keys(tree);
+        let background = tree.style(node).unwrap().background;
+        if self.theme != theme || self.surface.theme().background != background {
+            self.surface
+                .set_theme(code_highlight::editor_theme(theme, background));
+            self.theme = theme;
+        }
+        self.position = None;
+        self.modified = None;
+        self.last_published_error = None;
+        self.last_ime_sync = None;
+        self.a11y.reset_mount();
+        tree.mark_dirty(self.node, DirtyFlags::PAINT);
     }
 
     pub(super) fn current_source(&self) -> String {
@@ -248,6 +500,36 @@ impl Inspector {
                 self.last_modified_rev = rev;
             }
             self.last_modified_value
+        }
+    }
+
+    pub(super) fn sync_canonical_source_detached(&mut self, source: &str) {
+        let normalized = normalize_lf(source);
+        if normalized.as_ref() == self.canonical_source {
+            return;
+        }
+        let was_modified = self.is_modified();
+        self.canonical_source.clear();
+        self.canonical_source.push_str(&normalized);
+        if !was_modified {
+            let len = self.surface.rope().len_bytes();
+            let edit = TextEdit::replace(0, len, &self.canonical_source);
+            if let Ok(changes) = ChangeSet::from_edits(len, [edit]) {
+                let _ = self.surface.apply_change_set(
+                    &changes,
+                    SelectionSet::caret(0),
+                    0,
+                    HistoryGroupKind::Isolated,
+                );
+                self.surface.mark_saved();
+                self.surface.search_mut().set_active_match(None);
+                self.canonical_matches_saved = true;
+                self.last_modified_rev = self.surface.document().revision();
+                self.last_modified_value = false;
+            }
+        } else {
+            self.canonical_matches_saved = false;
+            self.last_modified_rev = 0;
         }
     }
 
@@ -280,6 +562,8 @@ impl Inspector {
                 self.canonical_matches_saved = true;
                 self.last_modified_rev = self.surface.document().revision();
                 self.last_modified_value = false;
+                self.last_ime_sync = None;
+                self.a11y.last_stamp = None;
                 tree.mark_dirty(self.node, DirtyFlags::PAINT);
             }
         } else {
@@ -291,40 +575,43 @@ impl Inspector {
 
     pub(super) fn reset(&mut self, ui: &mut HostedSurface, text: &mut TextLayoutCache) -> bool {
         let modified = self.is_modified();
-        if !modified && self.canonical_matches_saved {
-            return false;
-        }
-        let len = self.surface.rope().len_bytes();
-        let edit = TextEdit::replace(0, len, &self.canonical_source);
-        let Ok(changes) = ChangeSet::from_edits(len, [edit]) else {
-            return false;
-        };
-        let now_ms = ui.tree.frame_monotonic_ns() / 1_000_000;
-        if self
-            .surface
-            .apply_change_set(
-                &changes,
-                SelectionSet::caret(0),
-                now_ms,
-                HistoryGroupKind::Isolated,
-            )
-            .is_err()
+        if !modified
+            && self.canonical_matches_saved
+            && !self.surface.document().history().can_undo()
+            && !self.surface.document().history().can_redo()
         {
             return false;
         }
-        self.surface.mark_saved();
+        let config = self.surface.config().clone();
+        let palette = *self.surface.theme();
+        let bounds = self.surface.layout_regions().surface_bounds;
+        let focused = self.surface.is_focused();
+        let mut rebuilt = EditorViewportSurface::with_grammar(
+            &self.canonical_source,
+            Box::new(FretGrammar),
+            config,
+            palette,
+        );
+        if !self.query.is_empty() {
+            let _ = rebuilt.set_search_query(SearchQuery::regex(&self.query, Default::default()));
+        }
+        rebuilt.set_focused(focused, ui.tree.frame_monotonic_ns());
+        rebuilt.set_bounds(bounds);
+        rebuilt.prepare_frame(bounds, text);
+        self.surface = rebuilt;
         self.canonical_matches_saved = true;
         self.last_modified_rev = self.surface.document().revision();
         self.last_modified_value = false;
-        self.surface.search_mut().set_active_match(None);
-        self.surface.set_scroll(0.0, 0.0);
-        self.surface.ensure_primary_caret_visible(text);
-        if self.no_matches_shown {
-            self.no_matches_shown = false;
-            set_str(&mut ui.store, ERROR, "");
-        }
+        self.no_matches_shown = false;
+        self.transient_error = None;
+        self.set_tab_escape(&mut ui.tree, false);
+        self.ime_epoch = self.ime_epoch.wrapping_add(1);
+        self.last_ime_sync = None;
+        self.a11y.last_stamp = None;
+        self.a11y.last_projection = None;
         ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
         self.publish_status(&mut ui.store);
+        self.sync_custom_ime(ui, text);
         true
     }
 
@@ -373,16 +660,377 @@ impl Inspector {
             tree.window_has_focus(root) && tree.focused_seats().any(|(_, node)| node == self.node);
         if self.surface.is_focused() != focused {
             self.surface.set_focused(focused, tree.frame_monotonic_ns());
+            if !focused {
+                self.alt_click = None;
+                self.set_tab_escape(tree, false);
+                if self.surface.active_preedit().is_some() {
+                    self.surface.ime_set_preedit(None);
+                    self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                }
+            }
+            self.last_ime_sync = None;
             tree.mark_dirty(self.node, DirtyFlags::PAINT);
         }
         if self
             .capture
             .is_some_and(|lease| !focused || !lease.has_capture(tree))
         {
+            self.alt_click = None;
             self.surface.pointer_up();
             if let Some(lease) = self.capture.take() {
                 lease.release(tree);
             }
+        }
+    }
+
+    pub(super) fn sync_custom_ime(&mut self, ui: &mut HostedSurface, text: &mut TextLayoutCache) {
+        if ui.take_custom_ime_discard() == Some(self.node) {
+            if self.surface.active_preedit().is_some() {
+                self.surface.ime_set_preedit(None);
+                self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            }
+            self.last_ime_sync = None;
+        }
+        let focused = ui.tree.window_has_focus(ui.root)
+            && ui.tree.focused_seats().any(|(_, node)| node == self.node);
+        if !focused {
+            if self.last_ime_sync.is_some()
+                || ui
+                    .custom_ime()
+                    .is_some_and(|snapshot| snapshot.node() == self.node)
+            {
+                ui.set_custom_ime(None);
+                self.last_ime_sync = None;
+            }
+            return;
+        }
+        let primary = self.surface.selection().primary();
+        let (scroll_x, scroll_y) = self.surface.scroll_offset();
+        let preedit = self.surface.active_preedit();
+        let bounds = self.surface.layout_regions().surface_bounds;
+        let key = ImeSyncKey {
+            node: self.node,
+            doc_rev: self.surface.document().revision(),
+            ime_epoch: self.ime_epoch,
+            sel_anchor: primary.anchor,
+            sel_head: primary.head,
+            composing: preedit.is_some(),
+            preedit_len: preedit.map_or(0, |p| p.text.len()),
+            scroll_x_bits: scroll_x.to_bits(),
+            scroll_y_bits: scroll_y.to_bits(),
+            bounds_bits: rect_bits(bounds),
+        };
+        if self.last_ime_sync == Some(key) {
+            return;
+        }
+        let proj = self.surface.project_windowed_ime(text);
+        let (surr_text, sel_start, sel_end) = proj.surrounding_text(256, 256);
+        let (anchor, cursor) = if primary.anchor > primary.head {
+            (sel_end, sel_start)
+        } else {
+            (sel_start, sel_end)
+        };
+        let code_rect = self.surface.layout_regions().code_rect;
+        let active_rect = proj.composition_rect().unwrap_or_else(|| proj.caret_rect());
+        let clipped = active_rect.y + active_rect.height < code_rect.y
+            || active_rect.y > code_rect.y + code_rect.height;
+        let snapshot = CustomImeSnapshot::new(
+            self.node,
+            proj.doc_revision(),
+            self.ime_epoch,
+            proj.caret_rect(),
+        )
+        .with_composition(
+            self.surface.active_preedit().is_some(),
+            proj.composition_rect(),
+        )
+        .with_clipped(clipped)
+        .with_surrounding(surr_text, anchor, cursor);
+        ui.set_custom_ime(Some(snapshot));
+        self.last_ime_sync = Some(key);
+    }
+
+    fn current_a11y_stamp(&self, target_access_id: accesskit::NodeId) -> A11yStamp {
+        let primary = self.surface.selection().primary();
+        let (scroll_x, scroll_y) = self.surface.scroll_offset();
+        let bounds = self.surface.layout_regions().surface_bounds;
+        A11yStamp {
+            target_access_id: target_access_id.0,
+            doc_rev: self.surface.document().revision(),
+            ime_epoch: self.ime_epoch,
+            sel_anchor: primary.anchor,
+            sel_head: primary.head,
+            composing: self.surface.active_preedit().is_some(),
+            scroll_x_bits: scroll_x.to_bits(),
+            scroll_y_bits: scroll_y.to_bits(),
+            bounds_bits: rect_bits(bounds),
+            focused: self.surface.is_focused(),
+        }
+    }
+
+    pub(super) fn needs_a11y_update(
+        &self,
+        target_access_id: accesskit::NodeId,
+        emitted_base: Option<&accesskit::Node>,
+    ) -> bool {
+        if emitted_base.is_some() {
+            return true;
+        }
+        let stamp = self.current_a11y_stamp(target_access_id);
+        self.a11y.last_stamp != Some(stamp)
+    }
+
+    pub(super) fn build_a11y_update(
+        &mut self,
+        ui: &HostedSurface,
+        text: &mut TextLayoutCache,
+        target_access_id: accesskit::NodeId,
+        emitted_base: Option<&accesskit::Node>,
+        focus: accesskit::NodeId,
+    ) -> accesskit::TreeUpdate {
+        if let Some(base) = emitted_base {
+            self.a11y.base_node = Some(base.clone());
+        }
+        let target_changed = self.a11y.target_access_id != Some(target_access_id);
+        let proj = self.surface.project_windowed_a11y(text);
+        let node_bounds = ui
+            .tree
+            .visual_bounds(self.node)
+            .unwrap_or_else(|| self.surface.layout_regions().surface_bounds);
+        let origin_x = node_bounds.x;
+        let origin_y = node_bounds.y;
+        let win_text = proj.ime().window_text();
+
+        let previous_runs = std::mem::take(&mut self.a11y.runs);
+        let mut prior = previous_runs.into_iter().peekable();
+        let mut new_runs: Vec<PublishedRun> = Vec::with_capacity(proj.runs().len());
+        let mut nodes: Vec<(accesskit::NodeId, accesskit::Node)> =
+            Vec::with_capacity(proj.runs().len() + 1);
+        let mut last: Option<(PublishedRun, Option<accesskit::Node>)> = None;
+
+        for run in proj.runs() {
+            let run_text = win_text.get(run.window_bytes.clone()).unwrap_or_default();
+            while prior
+                .next_if(|old| (old.doc_line, old.visual_line) < (run.doc_line, run.visual_line))
+                .is_some()
+            {}
+            let old = prior.next_if(|old| {
+                !target_changed
+                    && old.doc_line == run.doc_line
+                    && old.visual_line == run.visual_line
+                    && old.node.value() == Some(run_text)
+                    && old.character_lengths == run.character_lengths
+            });
+            let id = old
+                .as_ref()
+                .map_or_else(|| self.a11y.next_run_id(), |old| old.id);
+            let mut node = accesskit::Node::new(accesskit::Role::TextRun);
+            node.set_value(run_text);
+            let lx = f64::from(run.bounds.x - origin_x);
+            let ly = f64::from(run.bounds.y - origin_y);
+            let lw = f64::from(run.bounds.width.max(0.0));
+            let lh = f64::from(run.bounds.height.max(0.0));
+            node.set_bounds(accesskit::Rect::new(lx, ly, lx + lw, ly + lh));
+            node.set_text_direction(match run.direction {
+                TextDirection::Rtl => accesskit::TextDirection::RightToLeft,
+                _ => accesskit::TextDirection::LeftToRight,
+            });
+            node.set_character_lengths(run.character_lengths.clone());
+            node.set_character_positions(run.character_positions.clone());
+            node.set_character_widths(run.character_widths.clone());
+            node.set_word_starts(run.word_starts.clone());
+
+            if let Some((mut prev, prev_old)) = last.take() {
+                if prev.doc_line == run.doc_line && prev.visual_line == run.visual_line {
+                    prev.node.set_next_on_line(id);
+                    node.set_previous_on_line(prev.id);
+                }
+                if target_changed || prev_old.as_ref() != Some(&prev.node) {
+                    nodes.push((prev.id, prev.node.clone()));
+                }
+                new_runs.push(prev);
+            }
+            last = Some((
+                PublishedRun {
+                    id,
+                    doc_line: run.doc_line,
+                    visual_line: run.visual_line,
+                    window_bytes: run.window_bytes.clone(),
+                    character_lengths: run.character_lengths.clone(),
+                    node,
+                },
+                old.map(|old| old.node),
+            ));
+        }
+        if let Some((run, old_node)) = last {
+            if target_changed || old_node.as_ref() != Some(&run.node) {
+                nodes.push((run.id, run.node.clone()));
+            }
+            new_runs.push(run);
+        }
+
+        let mut parent = self.a11y.base_node.clone().unwrap_or_else(|| {
+            let mut fallback = accesskit::Node::new(accesskit::Role::MultilineTextInput);
+            fallback.set_label("Editable story source sandbox");
+            fallback
+        });
+        parent.set_role(accesskit::Role::MultilineTextInput);
+        parent.add_action(accesskit::Action::Focus);
+        parent.add_action(accesskit::Action::SetTextSelection);
+        parent.add_action(accesskit::Action::ReplaceSelectedText);
+        parent.add_action(accesskit::Action::SetValue);
+        parent.set_children(new_runs.iter().map(|run| run.id).collect::<Vec<_>>());
+        if let (Some(anchor_idx), Some(focus_idx), Some(anchor_byte), Some(focus_byte)) = (
+            proj.anchor_run_index(),
+            proj.focus_run_index(),
+            proj.ime().selection_anchor_window_byte(),
+            proj.ime().selection_focus_window_byte(),
+        ) && let (Some(anchor_run), Some(focus_run)) =
+            (new_runs.get(anchor_idx), new_runs.get(focus_idx))
+        {
+            parent.set_text_selection(accesskit::TextSelection {
+                anchor: run_text_position(anchor_run, anchor_byte),
+                focus: run_text_position(focus_run, focus_byte),
+            });
+        } else {
+            parent.clear_text_selection();
+        }
+        nodes.push((target_access_id, parent));
+
+        self.a11y.target_access_id = Some(target_access_id);
+        self.a11y.last_stamp = Some(self.current_a11y_stamp(target_access_id));
+        self.a11y.last_projection = Some(proj);
+        self.a11y.runs = new_runs;
+
+        accesskit::TreeUpdate {
+            nodes,
+            tree: None,
+            tree_id: ui.accessibility_tree_id(),
+            focus,
+        }
+    }
+
+    fn resolve_a11y_position(&self, pos: accesskit::TextPosition) -> Option<usize> {
+        let proj = self.a11y.last_projection.as_ref()?;
+        let run = self.a11y.runs.iter().find(|run| run.id == pos.node)?;
+        let slice = run.character_lengths.get(..pos.character_index)?;
+        let delta: usize = slice.iter().map(|&len| usize::from(len)).sum();
+        let window_byte = run.window_bytes.start.checked_add(delta)?;
+        let rope_byte = proj.ime().window_byte_to_rope_byte(window_byte)?;
+        Some(rope_byte.min(self.surface.rope().len_bytes()))
+    }
+
+    pub(super) fn handle_a11y_action(
+        &mut self,
+        ui: &mut HostedSurface,
+        bridge: &Accessibility,
+        request: &accesskit::ActionRequest,
+    ) -> bool {
+        if request.target_tree != ui.accessibility_tree_id() {
+            return false;
+        }
+        let target_id = bridge
+            .published_id(self.node)
+            .or(self.a11y.target_access_id);
+        let targets_editor = target_id == Some(request.target_node)
+            || self
+                .a11y
+                .runs
+                .iter()
+                .any(|run| run.id == request.target_node);
+        if !targets_editor {
+            return false;
+        }
+        let now_ms = ui.tree.frame_monotonic_ns() / 1_000_000;
+        match request.action {
+            accesskit::Action::Focus => {
+                let _ = ui.tree.set_focus_in(ui.root, self.node);
+                self.set_tab_escape(&mut ui.tree, false);
+                self.sync_focus(&mut ui.tree, ui.root);
+                ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+                true
+            }
+            accesskit::Action::SetTextSelection => {
+                let Some(accesskit::ActionData::SetTextSelection(sel)) = request.data.as_ref()
+                else {
+                    return false;
+                };
+                let (Some(anchor), Some(focus)) = (
+                    self.resolve_a11y_position(sel.anchor),
+                    self.resolve_a11y_position(sel.focus),
+                ) else {
+                    return false;
+                };
+                self.select(anchor, focus);
+                self.last_ime_sync = None;
+                ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+                self.publish_status(&mut ui.store);
+                true
+            }
+            accesskit::Action::ReplaceSelectedText => {
+                let Some(accesskit::ActionData::Value(val)) = request.data.as_ref() else {
+                    return false;
+                };
+                let normalized = normalize_lf(val);
+                if normalized.len() > MAX_PASTE_BYTES {
+                    self.transient_error = Some("Paste rejected: text exceeds 1 MiB limit");
+                    self.publish_status(&mut ui.store);
+                    return true;
+                }
+                if self.surface.active_preedit().is_some() {
+                    self.surface.ime_set_preedit(None);
+                    self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                }
+                if self
+                    .surface
+                    .insert_text(&normalized, BeforeInputKind::InsertReplacement, now_ms)
+                    .unwrap_or(false)
+                {
+                    self.transient_error = None;
+                    self.surface.search_mut().set_active_match(None);
+                    self.last_ime_sync = None;
+                    ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+                    self.publish_status(&mut ui.store);
+                }
+                true
+            }
+            accesskit::Action::SetValue => {
+                let Some(accesskit::ActionData::Value(val)) = request.data.as_ref() else {
+                    return false;
+                };
+                let normalized = normalize_lf(val);
+                if normalized.len() > MAX_PASTE_BYTES {
+                    self.transient_error = Some("SetValue rejected: text exceeds 1 MiB limit");
+                    self.publish_status(&mut ui.store);
+                    return true;
+                }
+                if self.surface.active_preedit().is_some() {
+                    self.surface.ime_set_preedit(None);
+                    self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                }
+                let len = self.surface.rope().len_bytes();
+                if let Ok(changes) =
+                    ChangeSet::from_edits(len, [TextEdit::replace(0, len, &normalized)])
+                    && self
+                        .surface
+                        .apply_change_set(
+                            &changes,
+                            SelectionSet::caret(normalized.len()),
+                            now_ms,
+                            HistoryGroupKind::Isolated,
+                        )
+                        .is_ok()
+                {
+                    self.transient_error = None;
+                    self.surface.search_mut().set_active_match(None);
+                    self.last_ime_sync = None;
+                    ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+                    self.publish_status(&mut ui.store);
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -413,6 +1061,18 @@ impl Inspector {
     pub(super) fn publish(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         self.sync_query(tree, store);
         self.publish_status(store);
+    }
+
+    fn active_error_text(&self) -> &'static str {
+        if let Some(msg) = self.transient_error {
+            msg
+        } else if self.surface.search().regex_error().is_some() {
+            "Invalid regular expression"
+        } else if self.no_matches_shown {
+            "No matches"
+        } else {
+            ""
+        }
     }
 
     fn publish_status(&mut self, store: &mut DataStore) {
@@ -469,7 +1129,11 @@ impl Inspector {
             && !self.surface.search().window_matches().is_empty()
         {
             self.no_matches_shown = false;
-            set_str(store, ERROR, "");
+        }
+        let error_text = self.active_error_text();
+        if self.last_published_error != Some(error_text) {
+            self.last_published_error = Some(error_text);
+            set_str(store, ERROR, error_text);
         }
     }
 
@@ -484,17 +1148,10 @@ impl Inspector {
         }
         pattern.clone_into(&mut self.query);
         let query = SearchQuery::regex(pattern, Default::default());
-        let error = self.surface.set_search_query(query).is_err();
+        let _ = self.surface.set_search_query(query);
         self.no_matches_shown = false;
-        set_str(
-            store,
-            ERROR,
-            if error {
-                "Invalid regular expression"
-            } else {
-                ""
-            },
-        );
+        self.transient_error = None;
+        self.last_published_error = None;
         tree.mark_dirty(self.node, DirtyFlags::PAINT);
     }
 
@@ -513,9 +1170,10 @@ impl Inspector {
         } else {
             self.surface.find_prev_match(text)
         };
+        self.transient_error = None;
         self.no_matches_shown = !found;
-        set_str(&mut ui.store, ERROR, if found { "" } else { "No matches" });
         self.publish_status(&mut ui.store);
+        self.sync_custom_ime(ui, text);
         ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
     }
 
@@ -528,21 +1186,21 @@ impl Inspector {
         text: &mut TextLayoutCache,
     ) {
         let route = PointerRoute::from_response(ui.root, event, response);
-        let tree = &mut ui.tree;
         if let Some(lease) = self.capture
             && lease.matches_cancel(route)
-            && !lease.is_stale_termination(tree, route)
+            && !lease.is_stale_termination(&ui.tree, route)
         {
-            lease.release(tree);
+            lease.release(&mut ui.tree);
             self.capture = None;
+            self.alt_click = None;
             self.surface.pointer_up();
-            tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
         }
         let captured = self.capture.is_some_and(|lease| {
-            lease.matches_input(route) && !lease.is_stale_termination(tree, route)
+            lease.matches_input(route) && !lease.is_stale_termination(&ui.tree, route)
         });
         let target = route.target() == Some(self.node) && !route.is_cleanup_only();
-        let focused = tree.focused_for_seat(response.seat) == Some(self.node);
+        let focused = ui.tree.focused_for_seat(response.seat) == Some(self.node);
         let repaint = match *event {
             InputEvent::PointerDown {
                 id,
@@ -550,38 +1208,44 @@ impl Inspector {
                 button: PointerButton::Primary,
             } if target && self.capture.is_none() => {
                 let Some(mut lease) = PointerLease::new_pointer_with_button(
-                    tree,
+                    &ui.tree,
                     route,
                     self.node,
                     PointerButton::Primary,
                 ) else {
                     return;
                 };
-                let count = tree
+                let count = ui
+                    .tree
                     .pointer_press_count_for_device(route.device(), id)
                     .unwrap_or(1);
-                let mods = tree
+                let mods = ui
+                    .tree
                     .pointer_press_modifiers_for_device(route.device(), id)
                     .unwrap_or_default();
                 // Keep the implicit press so Core can finish and count double/triple clicks.
-                if !lease.claim_press(tree) {
+                if !lease.claim_press(&mut ui.tree) {
                     return;
                 }
                 self.capture = Some(lease);
-                self.last_tick = tree.frame_monotonic_ns();
-                let _ = tree.set_focus_for_seat(ui.root, route.seat(), self.node);
-                let is_primary = tree.shortcut_platform().is_primary(mods);
+                self.alt_click = None;
+                self.set_tab_escape(&mut ui.tree, false);
+                let now_ns = ui.tree.frame_monotonic_ns();
+                self.last_tick = now_ns;
+                let _ = ui.tree.set_focus_for_seat(ui.root, route.seat(), self.node);
+                let is_primary = ui.tree.shortcut_platform().is_primary(mods);
                 let alt_multi_cursor = mods.alt && !mods.shift && !is_primary && count == 1;
                 if alt_multi_cursor {
-                    // Alt+Click toggles/adds a cursor while keeping Alt+Drag column selection armed.
+                    // Toggle cursor on down without arming column drag until pointer moves past drag slop.
                     let prior = self.surface.selection().clone();
                     let outcome = self.surface.pointer_down(
                         point,
                         1,
-                        EditorModifiers::new(false, false, true),
-                        tree.frame_monotonic_ns(),
+                        EditorModifiers::new(false, false, false),
+                        now_ns,
                         text,
                     );
+                    self.surface.pointer_up();
                     if outcome.selection_changed
                         && self.surface.selection().is_single()
                         && self.surface.selection().primary().is_collapsed()
@@ -591,6 +1255,11 @@ impl Inspector {
                             prior.toggle_cursor_at(self.surface.rope(), hit.head, hit.goal_x);
                         self.set_selection(toggled);
                     }
+                    self.alt_click = Some(AltClickPending {
+                        origin: point,
+                        down_ns: now_ns,
+                        column_armed: false,
+                    });
                     outcome.needs_repaint
                 } else {
                     let modifiers = if mods.alt && mods.shift && !is_primary {
@@ -599,18 +1268,41 @@ impl Inspector {
                         EditorModifiers::new(mods.shift, is_primary, mods.alt)
                     };
                     self.surface
-                        .pointer_down(point, count, modifiers, tree.frame_monotonic_ns(), text)
+                        .pointer_down(point, count, modifiers, now_ns, text)
                         .needs_repaint
                 }
             }
             InputEvent::PointerMove { point, .. } if captured && !route.is_cleanup_only() => {
-                self.surface.pointer_move(point, text).needs_repaint
+                if let Some(mut alt) = self.alt_click {
+                    if !alt.column_armed {
+                        let dx = point[0] - alt.origin[0];
+                        let dy = point[1] - alt.origin[1];
+                        if dx * dx + dy * dy < ALT_DRAG_SLOP_SQ {
+                            false
+                        } else {
+                            alt.column_armed = true;
+                            self.alt_click = Some(alt);
+                            let _ = self.surface.pointer_down(
+                                alt.origin,
+                                1,
+                                EditorModifiers::new(false, false, true),
+                                alt.down_ns,
+                                text,
+                            );
+                            self.surface.pointer_move(point, text).needs_repaint
+                        }
+                    } else {
+                        self.surface.pointer_move(point, text).needs_repaint
+                    }
+                } else {
+                    self.surface.pointer_move(point, text).needs_repaint
+                }
             }
             InputEvent::PointerMove { point, .. }
                 if self.capture.is_none() && !route.is_cleanup_only() =>
             {
                 if self.surface.pointer_move(point, text).needs_repaint {
-                    tree.mark_dirty(self.node, DirtyFlags::PAINT);
+                    ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
                 }
                 return;
             }
@@ -619,6 +1311,7 @@ impl Inspector {
                 ..
             } if captured => {
                 self.capture = None;
+                self.alt_click = None;
                 self.surface.pointer_up();
                 true
             }
@@ -630,19 +1323,68 @@ impl Inspector {
                 true
             }
             InputEvent::KeyDown { ref stroke, .. } if focused && !route.is_cleanup_only() => {
-                match self.key(tree, stroke, clipboard, text) {
-                    KeyOutcome::Handled => true,
-                    KeyOutcome::AcceptText => {
-                        response.accepts_text = true;
+                let was_focused = std::mem::take(&mut self.focused_before_key);
+                if !was_focused {
+                    // Focus arrived during this KeyDown (e.g. Tab traversal entering the editor).
+                    self.sync_focus(&mut ui.tree, ui.root);
+                    self.sync_custom_ime(ui, text);
+                    return;
+                }
+                if stroke.key == KeyCode::Tab && self.tab_escape_armed {
+                    // Escape armed Tab exit, and UiTree stayed on this boundary node (e.g. last
+                    // focusable control on a non-trapped surface); wrap cleanly out of the editor.
+                    let order = ui.tree.sequential_focus_order(ui.root, response.seat);
+                    let target = if stroke.modifiers.shift {
+                        order.last()
+                    } else {
+                        order.first()
+                    }
+                    .copied()
+                    .filter(|&node| node != self.node);
+                    if let Some(target) = target {
+                        let _ = ui
+                            .tree
+                            .navigate_focus_for_seat(ui.root, response.seat, target);
+                    } else {
+                        ui.tree.clear_focus_for_seat(response.seat);
+                    }
+                    self.set_tab_escape(&mut ui.tree, false);
+                    self.sync_focus(&mut ui.tree, ui.root);
+                    self.sync_custom_ime(ui, text);
+                    response.consumed = true;
+                    return;
+                }
+                if self.surface.active_preedit().is_some() {
+                    if stroke.key == KeyCode::Escape {
+                        self.surface.ime_set_preedit(None);
+                        self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                        self.last_ime_sync = None;
+                        true
+                    } else {
+                        // Suppress Rope mutations and text acceptance while OS IME owns composition.
                         response.consumed = true;
                         return;
                     }
-                    KeyOutcome::Unhandled => return,
+                } else {
+                    match self.key(&mut ui.tree, stroke, clipboard, text) {
+                        KeyOutcome::Handled => true,
+                        KeyOutcome::AcceptText => {
+                            self.set_tab_escape(&mut ui.tree, false);
+                            response.accepts_text = true;
+                            response.consumed = true;
+                            return;
+                        }
+                        KeyOutcome::Unhandled => return,
+                    }
                 }
             }
             InputEvent::TextCommit(ref committed) if focused && !route.is_cleanup_only() => {
-                let now_ms = tree.frame_monotonic_ns() / 1_000_000;
-                let changed = if self.surface.active_preedit().is_some() {
+                let now_ms = ui.tree.frame_monotonic_ns() / 1_000_000;
+                self.set_tab_escape(&mut ui.tree, false);
+                let had_preedit = self.surface.active_preedit().is_some();
+                let changed = if had_preedit {
+                    self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                    self.last_ime_sync = None;
                     self.surface.ime_commit(committed, now_ms).unwrap_or(false)
                 } else if !committed.is_empty() {
                     let normalized = normalize_lf(committed);
@@ -653,17 +1395,22 @@ impl Inspector {
                     false
                 };
                 if changed {
+                    self.transient_error = None;
                     self.surface.search_mut().set_active_match(None);
                     self.surface.ensure_primary_caret_visible(text);
                 }
-                changed
+                changed || had_preedit
             }
             InputEvent::ImePreedit {
                 text: ref preedit_text,
                 selection_utf16,
-            } if tree.window_has_focus(ui.root) && focused => {
+            } if ui.tree.window_has_focus(ui.root) && focused => {
+                self.set_tab_escape(&mut ui.tree, false);
                 if preedit_text.is_empty() {
-                    self.surface.ime_set_preedit(None);
+                    if self.surface.active_preedit().is_some() {
+                        self.surface.ime_set_preedit(None);
+                        self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                    }
                 } else {
                     let anchor = self.surface.selection().primary().from();
                     let cursor = match selection_utf16 {
@@ -680,18 +1427,22 @@ impl Inspector {
                         cursor,
                     )));
                 }
+                self.last_ime_sync = None;
                 true
             }
             _ => {
-                self.sync_focus(tree, ui.root);
+                self.sync_focus(&mut ui.tree, ui.root);
+                self.sync_custom_ime(ui, text);
                 return;
             }
         };
         response.consumed = true;
         if repaint {
-            tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
             self.publish_status(&mut ui.store);
         }
+        self.sync_focus(&mut ui.tree, ui.root);
+        self.sync_custom_ime(ui, text);
     }
 
     fn selected_text(&self) -> String {
@@ -714,7 +1465,7 @@ impl Inspector {
 
     fn key(
         &mut self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         stroke: &KeyStroke,
         clipboard: &mut impl ClipboardPort,
         text: &mut TextLayoutCache,
@@ -728,19 +1479,28 @@ impl Inspector {
         if stroke.primary_letter_for(platform, b'c') {
             let selected = self.selected_text();
             if !selected.is_empty() {
-                let _ = clipboard.set_text(&selected);
+                if clipboard.set_text(&selected) {
+                    self.transient_error = None;
+                } else {
+                    self.transient_error = Some("Clipboard unavailable: copy failed");
+                }
             }
             return KeyOutcome::Handled;
         }
         if stroke.primary_letter_for(platform, b'x') {
             let selected = self.selected_text();
             if !selected.is_empty() {
-                let _ = clipboard.set_text(&selected);
+                if !clipboard.set_text(&selected) {
+                    self.transient_error = Some("Clipboard unavailable: cut cancelled");
+                    return KeyOutcome::Handled;
+                }
+                self.set_tab_escape(tree, false);
                 if self
                     .surface
                     .insert_text("", BeforeInputKind::DeleteByCut, now_ms)
                     .unwrap_or(false)
                 {
+                    self.transient_error = None;
                     self.surface.search_mut().set_active_match(None);
                     self.surface.ensure_primary_caret_visible(text);
                 }
@@ -748,19 +1508,39 @@ impl Inspector {
             return KeyOutcome::Handled;
         }
         if stroke.primary_letter_for(platform, b'v') {
-            if let Some(raw) = clipboard.get_text()
-                && !raw.is_empty()
-            {
-                let pasted = normalize_lf(&raw);
-                if self.surface.paste(&pasted, now_ms).unwrap_or(false) {
-                    self.surface.search_mut().set_active_match(None);
-                    self.surface.ensure_primary_caret_visible(text);
+            match clipboard.read_text(MAX_PASTE_BYTES) {
+                ClipboardRead::Ok(raw) if !raw.is_empty() => {
+                    self.set_tab_escape(tree, false);
+                    let pasted = normalize_lf(&raw);
+                    match self.surface.paste(&pasted, now_ms) {
+                        Ok(true) => {
+                            self.transient_error = None;
+                            self.surface.search_mut().set_active_match(None);
+                            self.surface.ensure_primary_caret_visible(text);
+                        }
+                        Ok(false) => {
+                            self.transient_error =
+                                Some("Paste rejected: expanded size exceeds editor limit");
+                        }
+                        Err(_) => {
+                            self.transient_error = Some("Paste failed");
+                        }
+                    }
+                }
+                ClipboardRead::Ok(_) => {}
+                ClipboardRead::OverLimit { .. } => {
+                    self.transient_error = Some("Paste rejected: clipboard exceeds 1 MiB limit");
+                }
+                ClipboardRead::Error => {
+                    self.transient_error = Some("Clipboard unavailable: paste failed");
                 }
             }
             return KeyOutcome::Handled;
         }
         if stroke.primary_letter_for(platform, b'z') {
+            self.set_tab_escape(tree, false);
             if self.surface.undo().unwrap_or(false) {
+                self.transient_error = None;
                 self.surface.search_mut().set_active_match(None);
                 self.surface.ensure_primary_caret_visible(text);
             }
@@ -769,22 +1549,27 @@ impl Inspector {
         if primary_shifted_letter(stroke, platform, b'z')
             || stroke.primary_letter_for(platform, b'y')
         {
+            self.set_tab_escape(tree, false);
             if self.surface.redo().unwrap_or(false) {
+                self.transient_error = None;
                 self.surface.search_mut().set_active_match(None);
                 self.surface.ensure_primary_caret_visible(text);
             }
             return KeyOutcome::Handled;
         }
         if stroke.primary_letter_for(platform, b'a') {
+            self.set_tab_escape(tree, false);
             self.select(0, self.surface.rope().len_bytes());
             return KeyOutcome::Handled;
         }
         if stroke.primary_letter_for(platform, b'd') {
+            self.set_tab_escape(tree, false);
             self.surface.select_next_occurrence();
             self.surface.ensure_primary_caret_visible(text);
             return KeyOutcome::Handled;
         }
         if primary_shifted_letter(stroke, platform, b'l') {
+            self.set_tab_escape(tree, false);
             self.surface.select_all_occurrences();
             self.surface.ensure_primary_caret_visible(text);
             return KeyOutcome::Handled;
@@ -793,7 +1578,9 @@ impl Inspector {
             && !stroke.modifiers.shift
             && matches_ascii_key(stroke, b'/')
         {
+            self.set_tab_escape(tree, false);
             if self.surface.toggle_line_comment(now_ms).unwrap_or(false) {
+                self.transient_error = None;
                 self.surface.search_mut().set_active_match(None);
                 self.surface.ensure_primary_caret_visible(text);
             }
@@ -808,26 +1595,35 @@ impl Inspector {
 
         match stroke.key {
             KeyCode::Backspace => {
+                self.set_tab_escape(tree, false);
                 if self.surface.backspace(now_ms).unwrap_or(false) {
+                    self.transient_error = None;
                     self.surface.search_mut().set_active_match(None);
                 }
             }
             KeyCode::Delete => {
+                self.set_tab_escape(tree, false);
                 if self.surface.delete_forward(now_ms).unwrap_or(false) {
+                    self.transient_error = None;
                     self.surface.search_mut().set_active_match(None);
                 }
             }
             KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.set_tab_escape(tree, false);
                 let indent_unit = " ".repeat(tab_width);
                 if self
                     .surface
                     .smart_newline(&indent_unit, now_ms)
                     .unwrap_or(false)
                 {
+                    self.transient_error = None;
                     self.surface.search_mut().set_active_match(None);
                 }
             }
             KeyCode::Tab => {
+                if self.tab_escape_armed || tree.input_control_key() != Some(self.node) {
+                    return KeyOutcome::Unhandled;
+                }
                 if stroke.modifiers.shift {
                     if let Ok(edit) = self
                         .surface
@@ -846,6 +1642,7 @@ impl Inspector {
                                 )
                                 .is_ok()
                         {
+                            self.transient_error = None;
                             self.surface.search_mut().set_active_match(None);
                         }
                     }
@@ -876,6 +1673,7 @@ impl Inspector {
                             .unwrap_or(false)
                     };
                     if edited {
+                        self.transient_error = None;
                         self.surface.search_mut().set_active_match(None);
                     }
                 }
@@ -883,28 +1681,37 @@ impl Inspector {
             KeyCode::Escape => {
                 if self.surface.active_preedit().is_some() {
                     self.surface.ime_set_preedit(None);
+                    self.ime_epoch = self.ime_epoch.wrapping_add(1);
+                    self.last_ime_sync = None;
                 } else if self.surface.selection().len() > 1 {
                     self.surface.collapse_to_primary();
                 } else if !self.surface.selection().primary().is_collapsed() {
                     let head = self.surface.selection().primary().head;
                     self.select(head, head);
                 } else {
-                    return KeyOutcome::Unhandled;
+                    // Release Tab capture so the next Tab / Shift+Tab traverses focus out cleanly.
+                    self.set_tab_escape(tree, true);
                 }
             }
-            KeyCode::Arrow(Left | Right) => self
-                .surface
-                .move_horizontal(stroke.key == KeyCode::Arrow(Right), extend),
-            KeyCode::Arrow(Up | Down) => self.surface.move_vertical(
-                if stroke.key == KeyCode::Arrow(Up) {
-                    -1
-                } else {
-                    1
-                },
-                extend,
-                text,
-            ),
+            KeyCode::Arrow(Left | Right) => {
+                self.set_tab_escape(tree, false);
+                self.surface
+                    .move_horizontal(stroke.key == KeyCode::Arrow(Right), extend);
+            }
+            KeyCode::Arrow(Up | Down) => {
+                self.set_tab_escape(tree, false);
+                self.surface.move_vertical(
+                    if stroke.key == KeyCode::Arrow(Up) {
+                        -1
+                    } else {
+                        1
+                    },
+                    extend,
+                    text,
+                );
+            }
             KeyCode::PageUp | KeyCode::PageDown => {
+                self.set_tab_escape(tree, false);
                 let height = self.surface.layout_regions().code_rect.height;
                 let line_height = self.surface.viewport().extents().default_line_height();
                 let page = (height / line_height).floor().max(1.0) as isize;
@@ -919,6 +1726,7 @@ impl Inspector {
                 );
             }
             KeyCode::Home | KeyCode::End => {
+                self.set_tab_escape(tree, false);
                 let is_home = stroke.key == KeyCode::Home;
                 let rope = self.surface.rope();
                 let primary_index = self.surface.selection().primary_index();

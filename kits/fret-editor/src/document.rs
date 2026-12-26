@@ -254,16 +254,26 @@ impl EditorDocument {
 
     /// Inserts `text` in parallel at every cursor as one atomic history transaction.
     pub fn insert_text(&mut self, text: &str, timestamp_ms: u64) -> Result<ChangeSet, ChangeError> {
-        let (changes, selection) = self
-            .selection
-            .build_insert_text(&self.rope, text)?
-            .into_parts();
         let kind = if text.contains('\n') || text.contains('\r') || text.chars().nth(1).is_some() {
             HistoryGroupKind::Isolated
         } else {
             HistoryGroupKind::Typing
         };
-        self.apply_change_set(&changes, selection, timestamp_ms, kind)
+        self.insert_text_with_group(text, timestamp_ms, kind)
+    }
+
+    /// Inserts `text` in parallel at every cursor with an explicit [`HistoryGroupKind`].
+    pub fn insert_text_with_group(
+        &mut self,
+        text: &str,
+        timestamp_ms: u64,
+        group_kind: HistoryGroupKind,
+    ) -> Result<ChangeSet, ChangeError> {
+        let (changes, selection) = self
+            .selection
+            .build_insert_text(&self.rope, text)?
+            .into_parts();
+        self.apply_change_set(&changes, selection, timestamp_ms, group_kind)
     }
 
     /// Pastes `clipboard` with multi-line cursor distribution as one atomic isolated transaction.

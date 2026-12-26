@@ -580,7 +580,10 @@ fn code_live_typing_newline_indent_undo_redo_and_reset_cycle_modified_state() ->
     // Copy source copies the live modified buffer text rather than stale disk source.
     let copy_btn = verification::by_label(&ui, "Copy source")?;
     click_node(&mut gallery, id, &mut ui, copy_btn, SCREEN)?;
-    assert_eq!(gallery.app.mock_clipboard.as_deref(), Some(edited.as_str()));
+    assert_eq!(
+        gallery.app.mock_clipboard.as_ref().map(|c| c.text.as_str()),
+        Some(edited.as_str())
+    );
 
     // Refocus editor for Undo / Redo checks.
     click(&mut gallery, id, &mut ui, [row.x + 12., center(row)[1]]);
@@ -718,7 +721,7 @@ fn code_cross_line_drag_selection_and_clipboard_cut_copy_paste() -> Result<()> {
     // Copy cross-line selection, delete with Delete, paste back with Ctrl+V.
     assert!(primary_key(&mut gallery, id, &mut ui, "c", false).consumed);
     assert_eq!(
-        gallery.app.mock_clipboard.as_deref(),
+        gallery.app.mock_clipboard.as_ref().map(|c| c.text.as_str()),
         Some(selected_text.as_str())
     );
     assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Delete).consumed);
@@ -756,7 +759,7 @@ fn code_cross_line_drag_selection_and_clipboard_cut_copy_paste() -> Result<()> {
     assert!(!line_cut.is_empty());
     assert!(primary_key(&mut gallery, id, &mut ui, "x", false).consumed);
     assert_eq!(
-        gallery.app.mock_clipboard.as_deref(),
+        gallery.app.mock_clipboard.as_ref().map(|c| c.text.as_str()),
         Some(line_cut.as_str())
     );
     assert_ne!(
@@ -780,7 +783,7 @@ fn code_cross_line_drag_selection_and_clipboard_cut_copy_paste() -> Result<()> {
             .to_string()
             .contains("// replaced line")
     );
-    gallery.app.mock_clipboard = Some("\r\n// pasted\r\n".into());
+    gallery.app.mock_clipboard.as_mut().unwrap().text = "\r\n// pasted\r\n".into();
     assert!(primary_key(&mut gallery, id, &mut ui, "v", false).consumed);
     let pasted_doc = gallery.app.editors[&id].surface.rope().to_string();
     assert!(pasted_doc.contains("\n// pasted\n"));
@@ -1244,5 +1247,1023 @@ fn code_editable_sandbox_renders_modified_reset_and_multiline_selection() -> Res
         original
     );
     assert!(!is_modified_store(&ui));
+    Ok(())
+}
+
+fn error_store(ui: &HostedSurface) -> &str {
+    ui.store
+        .find_path(code_inspector::ERROR)
+        .and_then(|path| ui.store.get(path))
+        .and_then(UiValue::as_str)
+        .unwrap_or_default()
+}
+
+#[test]
+fn code_tab_entering_editor_from_toolbar_does_not_insert_spaces() -> Result<()> {
+    let (mut gallery, id, mut ui) = open_code()?;
+    let original = gallery.app.editors[&id].surface.rope().to_string();
+    let editor_node = gallery.app.editors[&id].node;
+    let copy_btn = verification::by_label(&ui, "Copy source")?;
+
+    // Focus Copy source, then traverse into the editor via Tab.
+    assert!(ui.tree.set_focus_in(ui.root, copy_btn));
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert_eq!(
+        ui.tree.focused_for_seat(fret_core::SeatId::PRIMARY),
+        Some(copy_btn)
+    );
+
+    send_key(
+        &mut gallery,
+        id,
+        &mut ui,
+        KeyCode::Tab,
+        Modifiers::default(),
+    );
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert_eq!(
+        ui.tree.focused_for_seat(fret_core::SeatId::PRIMARY),
+        Some(editor_node),
+        "Tab from Copy source must enter the code editor"
+    );
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original,
+        "Tab entering the editor must never insert spaces"
+    );
+    assert!(!is_modified_store(&ui));
+
+    // A second Tab while ALREADY focused inside the editor inserts indentation normally.
+    send_key(
+        &mut gallery,
+        id,
+        &mut ui,
+        KeyCode::Tab,
+        Modifiers::default(),
+    );
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert!(
+        gallery.app.editors[&id]
+            .surface
+            .rope()
+            .to_string()
+            .starts_with("    "),
+        "Tab while focused in editor must insert indent"
+    );
+    assert!(is_modified_store(&ui));
+    Ok(())
+}
+
+#[test]
+fn code_escape_cascades_and_releases_tab_for_forward_and_backward_focus_exit() -> Result<()> {
+    let (mut gallery, id, mut ui) = open_code()?;
+    let editor_node = gallery.app.editors[&id].node;
+    let copy_btn = verification::by_label(&ui, "Copy source")?;
+
+    // Focus editor on a repeated token (`Gallery`) and create multi-cursor selection + active preedit.
+    let word_pt = {
+        let surface = &mut gallery.app.editors.get_mut(&id).unwrap().surface;
+        let pos = surface
+            .rope()
+            .to_string()
+            .find("Gallery")
+            .ok_or("missing Gallery")?;
+        let rect = surface
+            .byte_rect(
+                pos + 1,
+                fret_editor::EditorAffinity::Downstream,
+                &mut gallery.text_cache,
+            )
+            .ok_or("missing byte_rect")?;
+        center(rect)
+    };
+    click(&mut gallery, id, &mut ui, word_pt);
+    primary_key(&mut gallery, id, &mut ui, "d", false);
+    primary_key(&mut gallery, id, &mut ui, "d", false);
+    assert_eq!(gallery.app.editors[&id].surface.selection().len(), 2);
+    dispatch_gallery_event(
+        &mut gallery,
+        id,
+        &mut ui,
+        InputEvent::ImePreedit {
+            text: "nihao".into(),
+            selection_utf16: Some(fret_core::Utf16Range::new(0, 5)),
+        },
+    );
+    assert!(gallery.app.editors[&id].surface.active_preedit().is_some());
+
+    // Escape 1: cancel active preedit only.
+    assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Escape).consumed);
+    assert!(gallery.app.editors[&id].surface.active_preedit().is_none());
+    assert_eq!(gallery.app.editors[&id].surface.selection().len(), 2);
+
+    // Escape 2: collapse multi-cursor to primary (still selected).
+    assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Escape).consumed);
+    assert_eq!(gallery.app.editors[&id].surface.selection().len(), 1);
+    assert!(
+        !gallery.app.editors[&id]
+            .surface
+            .selection()
+            .primary()
+            .is_collapsed()
+    );
+
+    // Escape 3: collapse selection to single caret.
+    assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Escape).consumed);
+    assert!(
+        gallery.app.editors[&id]
+            .surface
+            .selection()
+            .primary()
+            .is_collapsed()
+    );
+
+    let rope_before_exit = gallery.app.editors[&id].surface.rope().to_string();
+
+    // Escape 4 on single-caret idle: release Tab capture; Shift+Tab exits backward cleanly.
+    assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Escape).consumed);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    send_key(&mut gallery, id, &mut ui, KeyCode::Tab, shift);
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert_eq!(
+        ui.tree.focused_for_seat(fret_core::SeatId::PRIMARY),
+        Some(copy_btn),
+        "Shift+Tab after Escape must exit backward to Copy source"
+    );
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        rope_before_exit
+    );
+
+    // Re-enter via Tab (no indent!), press Escape, then Tab exits forward cleanly.
+    send_key(
+        &mut gallery,
+        id,
+        &mut ui,
+        KeyCode::Tab,
+        Modifiers::default(),
+    );
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert_eq!(
+        ui.tree.focused_for_seat(fret_core::SeatId::PRIMARY),
+        Some(editor_node)
+    );
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        rope_before_exit
+    );
+    assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Escape).consumed);
+    send_key(
+        &mut gallery,
+        id,
+        &mut ui,
+        KeyCode::Tab,
+        Modifiers::default(),
+    );
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    let forward_focus = ui.tree.focused_for_seat(fret_core::SeatId::PRIMARY);
+    assert_ne!(
+        forward_focus,
+        Some(editor_node),
+        "Tab after Escape must exit editor focus forward"
+    );
+    assert!(forward_focus.is_some());
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        rope_before_exit
+    );
+    Ok(())
+}
+
+#[test]
+fn code_native_ime_projection_cjk_composition_commit_cancel_and_key_suppression() -> Result<()> {
+    let (mut gallery, id, mut ui) = open_code()?;
+    let editor_node = gallery.app.editors[&id].node;
+    let line1 = gallery
+        .app
+        .editors
+        .get_mut(&id)
+        .unwrap()
+        .surface
+        .first_visual_line_rect(1, &mut gallery.text_cache)
+        .unwrap();
+    click(&mut gallery, id, &mut ui, [line1.x + 8., center(line1)[1]]);
+    press_key(&mut gallery, id, &mut ui, KeyCode::End);
+    gallery
+        .app
+        .sync_custom_ime(id, &mut ui, &mut gallery.text_cache);
+
+    let snap = ui
+        .custom_ime()
+        .ok_or("focused code editor must publish CustomImeSnapshot")?;
+    assert_eq!(snap.node(), editor_node);
+    assert!(!snap.is_composing());
+    assert!(snap.cursor_area().height > 0.0);
+    assert!(snap.surrounding_text().contains("@fret(1)"));
+
+    let before_preedit = gallery.app.editors[&id].surface.rope().to_string();
+    dispatch_gallery_event(
+        &mut gallery,
+        id,
+        &mut ui,
+        InputEvent::ImePreedit {
+            text: "nihao".into(),
+            selection_utf16: Some(fret_core::Utf16Range::new(0, 5)),
+        },
+    );
+    assert!(gallery.app.editors[&id].surface.active_preedit().is_some());
+    let comp_snap = ui.custom_ime().ok_or("missing composing IME snapshot")?;
+    assert!(comp_snap.is_composing());
+    assert!(comp_snap.composition_area().is_some());
+
+    // Keys during active preedit must NOT double-mutate the Rope or advertise accepts_text.
+    let key_resp = dispatch_gallery_event(
+        &mut gallery,
+        id,
+        &mut ui,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Backspace, Modifiers::default()),
+            repeat: false,
+        },
+    )
+    .0;
+    assert!(key_resp.consumed && !key_resp.accepts_text);
+    let char_resp = dispatch_gallery_event(
+        &mut gallery,
+        id,
+        &mut ui,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("x".into()), Modifiers::default()),
+            repeat: false,
+        },
+    )
+    .0;
+    assert!(char_resp.consumed && !char_resp.accepts_text);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        before_preedit
+    );
+
+    // Committing CJK text splices cleanly and exits composition.
+    assert!(type_text(&mut gallery, id, &mut ui, " // 你好世界").consumed);
+    assert!(gallery.app.editors[&id].surface.active_preedit().is_none());
+    assert!(
+        gallery.app.editors[&id]
+            .surface
+            .rope()
+            .line_text(1)
+            .as_deref()
+            == Some("@fret(1) // 你好世界")
+    );
+    assert!(!ui.custom_ime().unwrap().is_composing());
+
+    // Active preedit is discarded cleanly when focus leaves the editor.
+    dispatch_gallery_event(
+        &mut gallery,
+        id,
+        &mut ui,
+        InputEvent::ImePreedit {
+            text: "zhongwen".into(),
+            selection_utf16: Some(fret_core::Utf16Range::new(0, 8)),
+        },
+    );
+    assert!(gallery.app.editors[&id].surface.active_preedit().is_some());
+    dispatch_gallery_event(&mut gallery, id, &mut ui, InputEvent::WindowFocus(false));
+    gallery
+        .app
+        .sync_custom_ime(id, &mut ui, &mut gallery.text_cache);
+    assert!(gallery.app.editors[&id].surface.active_preedit().is_none());
+    assert!(ui.custom_ime().is_none());
+    assert!(
+        !gallery.app.editors[&id]
+            .surface
+            .rope()
+            .to_string()
+            .contains("zhongwen")
+    );
+    Ok(())
+}
+
+#[test]
+fn code_cut_preserves_selection_on_clipboard_failure_and_isolates_undo_from_typing() -> Result<()> {
+    let (mut gallery, id, mut ui) = open_code()?;
+    let original = gallery.app.editors[&id].surface.rope().to_string();
+    let line1 = gallery
+        .app
+        .editors
+        .get_mut(&id)
+        .unwrap()
+        .surface
+        .first_visual_line_rect(1, &mut gallery.text_cache)
+        .unwrap();
+    click(&mut gallery, id, &mut ui, [line1.x + 2., center(line1)[1]]);
+    press_key(&mut gallery, id, &mut ui, KeyCode::Home);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    send_key(&mut gallery, id, &mut ui, KeyCode::End, shift);
+    let sel_before = gallery.app.editors[&id].surface.selection().clone();
+    assert!(!sel_before.primary().is_collapsed());
+
+    // Failing clipboard write must cancel Cut without deleting the selection.
+    gallery.app.mock_clipboard.as_mut().unwrap().fail_write = true;
+    assert!(primary_key(&mut gallery, id, &mut ui, "x", false).consumed);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original
+    );
+    assert_eq!(gallery.app.editors[&id].surface.selection(), &sel_before);
+    assert!(!is_modified_store(&ui));
+    assert!(error_store(&ui).contains("Clipboard unavailable"));
+
+    // Successful Cut followed immediately by typing must remain two separate Undo steps.
+    gallery.app.mock_clipboard.as_mut().unwrap().fail_write = false;
+    assert!(primary_key(&mut gallery, id, &mut ui, "x", false).consumed);
+    let after_cut = gallery.app.editors[&id].surface.rope().to_string();
+    assert_ne!(after_cut, original);
+    assert_eq!(error_store(&ui), "");
+
+    assert!(type_text(&mut gallery, id, &mut ui, "@fret(2)").consumed);
+    let after_type = gallery.app.editors[&id].surface.rope().to_string();
+    assert_ne!(after_type, after_cut);
+
+    assert!(primary_key(&mut gallery, id, &mut ui, "z", false).consumed);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        after_cut,
+        "first Undo must revert typing only, not coalesce with Cut"
+    );
+    assert!(primary_key(&mut gallery, id, &mut ui, "z", false).consumed);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original,
+        "second Undo must restore the cut text"
+    );
+    Ok(())
+}
+
+#[test]
+fn code_oversized_clipboard_and_multi_cursor_budget_reject_cleanly_without_clobbering() -> Result<()>
+{
+    let (mut gallery, id, mut ui) = open_code()?;
+    let original = gallery.app.editors[&id].surface.rope().to_string();
+    let line1 = gallery
+        .app
+        .editors
+        .get_mut(&id)
+        .unwrap()
+        .surface
+        .first_visual_line_rect(1, &mut gallery.text_cache)
+        .unwrap();
+    click(&mut gallery, id, &mut ui, [line1.x + 2., center(line1)[1]]);
+    press_key(&mut gallery, id, &mut ui, KeyCode::Home);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    send_key(&mut gallery, id, &mut ui, KeyCode::End, shift);
+    let sel_before = gallery.app.editors[&id].surface.selection().clone();
+
+    // 1. Oversized clipboard (> 1 MiB) -> rejected with OverLimit without silent prefix truncation.
+    gallery.app.mock_clipboard.as_mut().unwrap().text =
+        "a".repeat(code_inspector::MAX_PASTE_BYTES + 64);
+    assert!(primary_key(&mut gallery, id, &mut ui, "v", false).consumed);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original
+    );
+    assert_eq!(gallery.app.editors[&id].surface.selection(), &sel_before);
+    assert!(!is_modified_store(&ui));
+    assert!(error_store(&ui).contains("1 MiB"));
+
+    // 2. Failing clipboard read -> rejected cleanly without modifying selection.
+    {
+        let mock = gallery.app.mock_clipboard.as_mut().unwrap();
+        mock.text.clear();
+        mock.fail_read = true;
+    }
+    assert!(primary_key(&mut gallery, id, &mut ui, "v", false).consumed);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original
+    );
+    assert_eq!(gallery.app.editors[&id].surface.selection(), &sel_before);
+    assert!(error_store(&ui).contains("Clipboard unavailable"));
+
+    // 3. Multi-cursor expanded-byte budget rejection (clipboard < 1 MiB, cursors * len > 16 MiB).
+    {
+        let editor = gallery.app.editors.get_mut(&id).unwrap();
+        let rope = editor.surface.rope();
+        let mut ranges = Vec::new();
+        for line in 0..20usize {
+            if let Some(r) = rope.line_content_range(line) {
+                let end = (r.start + 1).min(r.end);
+                ranges.push(fret_editor::SelectionRange::new(r.start, end));
+            }
+        }
+        assert_eq!(ranges.len(), 20);
+        let multi = fret_editor::SelectionSet::from_ranges(ranges, 0, rope);
+        let unchanged = fret_editor::ChangeSet::empty(rope.len_bytes());
+        editor
+            .surface
+            .apply_change_set(&unchanged, multi, 0, Default::default())
+            .unwrap();
+    }
+    let multi_sel = gallery.app.editors[&id].surface.selection().clone();
+    {
+        let mock = gallery.app.mock_clipboard.as_mut().unwrap();
+        mock.fail_read = false;
+        // 900 KiB < 1 MiB single-paste cap, but 20 * 900 KiB = 18 MiB > 16 MiB expanded cap.
+        mock.text = "x".repeat(900 * 1024);
+    }
+    assert!(primary_key(&mut gallery, id, &mut ui, "v", false).consumed);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original
+    );
+    assert_eq!(gallery.app.editors[&id].surface.selection(), &multi_sel);
+    assert!(!is_modified_store(&ui));
+    assert!(error_store(&ui).contains("expanded size"));
+    Ok(())
+}
+
+#[test]
+fn code_preserves_unsaved_draft_and_undo_history_across_tab_switches_until_reset_or_destroy()
+-> Result<()> {
+    let (mut gallery, id, mut ui) = open_code()?;
+    let original = gallery.app.editors[&id].surface.rope().to_string();
+    let line1 = gallery
+        .app
+        .editors
+        .get_mut(&id)
+        .unwrap()
+        .surface
+        .first_visual_line_rect(1, &mut gallery.text_cache)
+        .unwrap();
+    click(&mut gallery, id, &mut ui, [line1.x + 2., center(line1)[1]]);
+    assert!(type_text(&mut gallery, id, &mut ui, "// draft-1\n").consumed);
+    assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Enter).consumed);
+    assert!(type_text(&mut gallery, id, &mut ui, "// draft-2").consumed);
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    let edited = gallery.app.editors[&id].surface.rope().to_string();
+    assert_ne!(edited, original);
+    assert!(is_modified_store(&ui));
+
+    // Switch to Preview, then Perf HUD -> viewport unmounts cleanly while draft stays parked.
+    let tabs = verification::by_role_label(&ui, SemanticsRole::RadioGroup, "Story inspector")?;
+    let preview_tab = verification::descendant_with_label(&ui, tabs, "Preview")?;
+    click_node(&mut gallery, id, &mut ui, preview_tab, SCREEN)?;
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert!(!gallery.app.editors.contains_key(&id));
+    assert!(gallery.app.parked_editors.contains_key(&id));
+    gallery
+        .app
+        .sync_custom_ime(id, &mut ui, &mut gallery.text_cache);
+    assert!(ui.custom_ime().is_none());
+
+    let perf_tab = verification::descendant_with_label(&ui, tabs, "Perf HUD")?;
+    click_node(&mut gallery, id, &mut ui, perf_tab, SCREEN)?;
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert!(!gallery.app.editors.contains_key(&id));
+    assert!(gallery.app.parked_editors.contains_key(&id));
+
+    // Switch back to Code -> unsaved buffer, Modified badge, and Undo/Redo history are intact!
+    let code_tab = verification::descendant_with_label(&ui, tabs, "Code")?;
+    click_node(&mut gallery, id, &mut ui, code_tab, SCREEN)?;
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert!(gallery.app.editors.contains_key(&id));
+    assert!(!gallery.app.parked_editors.contains_key(&id));
+    assert_eq!(gallery.app.editors[&id].surface.rope().to_string(), edited);
+    assert!(is_modified_store(&ui));
+    verification::required(&ui, "story_code_modified")?;
+
+    // Undo still works across the tab-switch boundary.
+    let new_line = gallery
+        .app
+        .editors
+        .get_mut(&id)
+        .unwrap()
+        .surface
+        .first_visual_line_rect(1, &mut gallery.text_cache)
+        .unwrap();
+    click(
+        &mut gallery,
+        id,
+        &mut ui,
+        [new_line.x + 2., center(new_line)[1]],
+    );
+    assert!(primary_key(&mut gallery, id, &mut ui, "z", false).consumed);
+    assert_ne!(gallery.app.editors[&id].surface.rope().to_string(), edited);
+    assert!(primary_key(&mut gallery, id, &mut ui, "y", false).consumed);
+    assert_eq!(gallery.app.editors[&id].surface.rope().to_string(), edited);
+
+    // Reset clears the session so switching away does NOT keep a parked editor.
+    let reset_btn = verification::by_label(&ui, "Reset")?;
+    click_node(&mut gallery, id, &mut ui, reset_btn, SCREEN)?;
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original
+    );
+    assert!(!is_modified_store(&ui));
+
+    let preview_tab = verification::descendant_with_label(&ui, tabs, "Preview")?;
+    click_node(&mut gallery, id, &mut ui, preview_tab, SCREEN)?;
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    assert!(!gallery.app.editors.contains_key(&id));
+    assert!(!gallery.app.parked_editors.contains_key(&id));
+
+    // Surface destruction cleans up both active and parked editors.
+    let code_tab = verification::descendant_with_label(&ui, tabs, "Code")?;
+    click_node(&mut gallery, id, &mut ui, code_tab, SCREEN)?;
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    gallery.app.on_surface_destroyed(id, &mut ui);
+    assert!(!gallery.app.editors.contains_key(&id));
+    assert!(!gallery.app.parked_editors.contains_key(&id));
+    assert!(ui.custom_ime().is_none());
+    Ok(())
+}
+
+#[test]
+fn code_alt_click_jitter_preserves_multi_cursor_while_alt_drag_enters_column_mode() -> Result<()> {
+    let (mut gallery, id, mut ui) = open_code()?;
+    let (line_a, line_b, line_c) = {
+        let surface = &mut gallery.app.editors.get_mut(&id).unwrap().surface;
+        let r1 = surface
+            .first_visual_line_rect(1, &mut gallery.text_cache)
+            .unwrap();
+        let r3 = surface
+            .first_visual_line_rect(3, &mut gallery.text_cache)
+            .unwrap();
+        let r6 = surface
+            .first_visual_line_rect(6, &mut gallery.text_cache)
+            .unwrap();
+        (
+            [r1.x + 8., center(r1)[1]],
+            [r3.x + 8., center(r3)[1]],
+            [r6.x + 60., center(r6)[1]],
+        )
+    };
+    click(&mut gallery, id, &mut ui, line_a);
+    assert_eq!(gallery.app.editors[&id].surface.selection().len(), 1);
+
+    // Alt+Click with zero move and small 2px jitter must preserve the 2-cursor toggle.
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    ui.tree.set_input_modifiers(alt);
+    pointer(
+        &mut gallery,
+        id,
+        &mut ui,
+        PointerPhase::Down(PointerButton::Primary),
+        line_b,
+    );
+    pointer(
+        &mut gallery,
+        id,
+        &mut ui,
+        PointerPhase::Move([0.0, 0.0]),
+        line_b,
+    );
+    pointer(
+        &mut gallery,
+        id,
+        &mut ui,
+        PointerPhase::Move([2.0, 1.5]),
+        [line_b[0] + 2.0, line_b[1] + 1.5],
+    );
+    pointer(
+        &mut gallery,
+        id,
+        &mut ui,
+        PointerPhase::Up(PointerButton::Primary),
+        [line_b[0] + 2.0, line_b[1] + 1.5],
+    );
+    ui.tree.set_input_modifiers(Modifiers::default());
+    assert_eq!(
+        gallery.app.editors[&id].surface.selection().len(),
+        2,
+        "small jitter during Alt+Click must preserve multi-cursor toggle"
+    );
+
+    // Large Alt+Drag past drag slop enters column selection mode across multiple lines.
+    ui.tree.set_input_modifiers(alt);
+    pointer(
+        &mut gallery,
+        id,
+        &mut ui,
+        PointerPhase::Down(PointerButton::Primary),
+        line_a,
+    );
+    pointer(
+        &mut gallery,
+        id,
+        &mut ui,
+        PointerPhase::Move([line_c[0] - line_a[0], line_c[1] - line_a[1]]),
+        line_c,
+    );
+    pointer(
+        &mut gallery,
+        id,
+        &mut ui,
+        PointerPhase::Up(PointerButton::Primary),
+        line_c,
+    );
+    ui.tree.set_input_modifiers(Modifiers::default());
+    assert!(
+        gallery.app.editors[&id].surface.selection().len() >= 3,
+        "Alt+Drag across lines must create multi-line column selection"
+    );
+    Ok(())
+}
+
+#[test]
+fn code_narrow_viewport_and_2x_scale_wrap_toolbar_and_protect_status_bar() -> Result<()> {
+    let (mut gallery, id, mut ui) = open_code()?;
+    // Put editor into modified state + long multi-cursor selection + active error message.
+    let line1 = gallery
+        .app
+        .editors
+        .get_mut(&id)
+        .unwrap()
+        .surface
+        .first_visual_line_rect(1, &mut gallery.text_cache)
+        .unwrap();
+    click(&mut gallery, id, &mut ui, [line1.x + 2., center(line1)[1]]);
+    assert!(type_text(&mut gallery, id, &mut ui, "// modified\n").consumed);
+    let field =
+        verification::by_role_label(&ui, SemanticsRole::SearchBox, "Find regular expression")?;
+    replace_text(&mut gallery, id, &mut ui, field, "[")?;
+    // Create 12 cursors with long selections so status text is long.
+    {
+        let editor = gallery.app.editors.get_mut(&id).unwrap();
+        let rope = editor.surface.rope();
+        let mut ranges = Vec::new();
+        for line in 0..12usize {
+            if let Some(r) = rope.line_content_range(line) {
+                ranges.push(fret_editor::SelectionRange::new(r.start, r.end));
+            }
+        }
+        let multi = fret_editor::SelectionSet::from_ranges(ranges, 0, rope);
+        let unchanged = fret_editor::ChangeSet::empty(rope.len_bytes());
+        editor
+            .surface
+            .apply_change_set(&unchanged, multi, 0, Default::default())
+            .unwrap();
+    }
+
+    let narrow = UiSurface::Offscreen {
+        width: 560.0,
+        height: 720.0,
+        scale_factor: 1.0,
+    };
+    gallery.text_scale = 2.0;
+    gallery.app.text_scale_override = Some(2.0);
+    settle_headless(&mut gallery, id, &mut ui, narrow)?;
+
+    let panel = verification::required(&ui, "story_code_panel")?;
+    let panel_rect = ui.tree.visual_bounds(panel).ok_or("missing panel bounds")?;
+    let toolbar = verification::required(&ui, "story_code_toolbar")?;
+    let toolbar_rect = ui
+        .tree
+        .visual_bounds(toolbar)
+        .ok_or("missing toolbar bounds")?;
+
+    let search =
+        verification::by_role_label(&ui, SemanticsRole::SearchBox, "Find regular expression")?;
+    let prev = verification::by_label(&ui, "Previous")?;
+    let next = verification::by_label(&ui, "Next")?;
+    let reset = verification::by_label(&ui, "Reset")?;
+    let copy = verification::by_label(&ui, "Copy source")?;
+    let mut max_item_h = 0.0f32;
+    for (name, node) in [
+        ("Find regex", search),
+        ("Previous", prev),
+        ("Next", next),
+        ("Reset", reset),
+        ("Copy source", copy),
+    ] {
+        let r = ui
+            .tree
+            .visual_bounds(node)
+            .ok_or_else(|| format!("missing bounds for {name}"))?;
+        assert!(r.width > 0.0 && r.height > 0.0, "{name} collapsed: {r:?}");
+        assert!(
+            r.x >= panel_rect.x - 1.0 && r.x + r.width <= panel_rect.x + panel_rect.width + 1.0,
+            "{name} overflowed narrow panel horizontally: {r:?} vs {panel_rect:?}"
+        );
+        max_item_h = max_item_h.max(r.height);
+    }
+    assert!(
+        toolbar_rect.height > max_item_h * 1.4,
+        "toolbar should wrap onto multiple rows at 560dp/2x: toolbar={toolbar_rect:?} item_h={max_item_h}"
+    );
+
+    let err_node = verification::required(&ui, "story_code_error")?;
+    let pos_node = verification::required(&ui, "story_code_position")?;
+    let fmt_node = verification::required(&ui, "story_code_format")?;
+    let err_rect = ui
+        .tree
+        .visual_bounds(err_node)
+        .ok_or("missing error rect")?;
+    let pos_rect = ui.tree.visual_bounds(pos_node).ok_or("missing pos rect")?;
+    let fmt_rect = ui.tree.visual_bounds(fmt_node).ok_or("missing fmt rect")?;
+    for (name, r) in [
+        ("story_code_error", err_rect),
+        ("story_code_position", pos_rect),
+        ("story_code_format", fmt_rect),
+    ] {
+        assert!(
+            r.x >= panel_rect.x - 1.0 && r.x + r.width <= panel_rect.x + panel_rect.width + 1.0,
+            "{name} overflowed panel at 560dp/2x: {r:?} vs {panel_rect:?}"
+        );
+    }
+    assert!(
+        err_rect.width >= 80.0,
+        "code_error must not be crushed by long multi-cursor status: err={err_rect:?} pos={pos_rect:?} fmt={fmt_rect:?}"
+    );
+    assert!(
+        pos_rect.height <= fmt_rect.height * 1.5 + 1.0,
+        "story_code_position must stay single-line truncated: pos={pos_rect:?} fmt={fmt_rect:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_and_multibyte()
+-> Result<()> {
+    struct NoopHandler;
+    impl accesskit_consumer::TreeChangeHandler for NoopHandler {
+        fn node_added(&mut self, _node: &accesskit_consumer::NodeRef<'_>) {}
+        fn node_updated(
+            &mut self,
+            _old_node: &accesskit_consumer::NodeRef<'_>,
+            _new_node: &accesskit_consumer::NodeRef<'_>,
+        ) {
+        }
+        fn focus_moved(
+            &mut self,
+            _old_node: Option<&accesskit_consumer::NodeRef<'_>>,
+            _new_node: Option<&accesskit_consumer::NodeRef<'_>>,
+        ) {
+        }
+        fn node_removed(&mut self, _node: &accesskit_consumer::NodeRef<'_>) {}
+    }
+
+    let (mut gallery, id, mut ui) = open_code()?;
+    let editor_node = gallery.app.editors[&id].node;
+    let tree_id = ui.accessibility_tree_id();
+    let mut bridge = fret_host::a11y::Accessibility::default();
+    bridge.set_active(true);
+
+    let publish_into = |bridge: &mut fret_host::a11y::Accessibility,
+                        gallery: &mut HeadlessGallery,
+                        ui: &HostedSurface,
+                        consumer: &mut Option<accesskit_consumer::Tree>|
+     -> Vec<accesskit::TreeUpdate> {
+        let surface_tree_id = ui.accessibility_tree_id();
+        let mut updates = bridge.update(
+            &ui.tree,
+            ui.root,
+            &mut gallery.text_cache,
+            fret_host::a11y::GraftTarget {
+                tree_id: surface_tree_id,
+                scale: 1.0,
+            },
+        );
+        if let Some(target_node) = gallery.app.custom_accessibility_target(id)
+            && let Some(target_access_id) = bridge.published_id(target_node)
+        {
+            let emitted_base = updates
+                .iter()
+                .rev()
+                .filter(|u| u.tree_id == surface_tree_id)
+                .flat_map(|u| u.nodes.iter().rev())
+                .find(|(nid, _)| *nid == target_access_id)
+                .map(|(_, node)| node.clone());
+            if gallery.app.needs_custom_accessibility_update(
+                id,
+                ui,
+                target_access_id,
+                emitted_base.as_ref(),
+            ) {
+                let focus = updates
+                    .iter()
+                    .rev()
+                    .find(|u| u.tree_id == surface_tree_id)
+                    .map(|u| u.focus)
+                    .or_else(|| {
+                        ui.tree
+                            .focused_for_seat(fret_core::SeatId::PRIMARY)
+                            .and_then(|n| bridge.published_id(n))
+                    })
+                    .or_else(|| bridge.published_id(ui.root))
+                    .unwrap_or(target_access_id);
+                updates.push(gallery.app.build_custom_accessibility_update(
+                    id,
+                    ui,
+                    &mut gallery.text_cache,
+                    target_access_id,
+                    emitted_base.as_ref(),
+                    focus,
+                ));
+            }
+        }
+        for update in &updates {
+            if let Some(tree) = consumer.as_mut() {
+                tree.update_and_process_changes(update.clone(), &mut NoopHandler);
+            } else {
+                *consumer = Some(accesskit_consumer::Tree::new(update.clone(), true));
+            }
+        }
+        updates
+    };
+
+    let mut consumer = None;
+    let initial = publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
+    assert!(!initial.is_empty());
+    let target_id = bridge
+        .published_id(editor_node)
+        .ok_or("editor must have published AccessKit id")?;
+    {
+        let tree = consumer.as_ref().ok_or("missing consumer tree")?;
+        let state = tree.state();
+        let node = state
+            .node_by_tree_local_id(target_id, tree_id)
+            .ok_or("missing editor node")?;
+        assert_eq!(node.role(), accesskit::Role::MultilineTextInput);
+        assert_eq!(
+            node.label().as_deref(),
+            Some("Editable story source sandbox")
+        );
+        assert!(node.data().supports_action(accesskit::Action::Focus));
+        assert!(
+            node.data()
+                .supports_action(accesskit::Action::SetTextSelection)
+        );
+        assert!(
+            node.data()
+                .supports_action(accesskit::Action::ReplaceSelectedText)
+        );
+        assert!(node.data().supports_action(accesskit::Action::SetValue));
+        let children: Vec<_> = node.children().collect();
+        assert!(
+            !children.is_empty(),
+            "editor must publish windowed TextRun children"
+        );
+        assert!(children.iter().all(|c| {
+            let local_id = state.locate_node(c.id()).map(|(id, _)| id.0).unwrap_or(0);
+            c.role() == accesskit::Role::TextRun && local_id >= 0xC000_0000_0000_0000
+        }));
+        assert!(node.raw_text_selection().is_some());
+    }
+
+    // Idle re-publish emits zero custom updates.
+    assert!(
+        !gallery
+            .app
+            .needs_custom_accessibility_update(id, &ui, target_id, None)
+    );
+
+    // Action::Focus focuses the editor node.
+    assert!(gallery.app.handle_custom_accessibility_action(
+        id,
+        &mut ui,
+        &bridge,
+        &accesskit::ActionRequest {
+            action: accesskit::Action::Focus,
+            target_tree: tree_id,
+            target_node: target_id,
+            data: None,
+        },
+    ));
+    assert_eq!(
+        ui.tree.focused_for_seat(fret_core::SeatId::PRIMARY),
+        Some(editor_node)
+    );
+
+    // Action::SetValue replaces document with multibyte CJK + emoji + many lines.
+    let mut multibyte = String::from("第一行 🚀 alpha\n第二行 ✨ beta\n第三行 γ\n");
+    for line in 4..=80 {
+        use std::fmt::Write;
+        let _ = writeln!(multibyte, "// line-{line:03} 内容");
+    }
+    assert!(gallery.app.handle_custom_accessibility_action(
+        id,
+        &mut ui,
+        &bridge,
+        &accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: tree_id,
+            target_node: target_id,
+            data: Some(accesskit::ActionData::Value(multibyte.clone().into())),
+        },
+    ));
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
+
+    let first_run_id = {
+        let tree = consumer.as_ref().unwrap();
+        let state = tree.state();
+        let node = state.node_by_tree_local_id(target_id, tree_id).unwrap();
+        let first_run = node.children().next().ok_or("missing first run")?;
+        assert_eq!(first_run.value().as_deref(), Some("第一行 🚀 alpha"));
+        state
+            .locate_node(first_run.id())
+            .ok_or("missing local run id")?
+            .0
+    };
+
+    // Action::SetTextSelection selects the 4-byte emoji "🚀" (grapheme index 4..5 in "第一行 🚀 alpha").
+    assert!(gallery.app.handle_custom_accessibility_action(
+        id,
+        &mut ui,
+        &bridge,
+        &accesskit::ActionRequest {
+            action: accesskit::Action::SetTextSelection,
+            target_tree: tree_id,
+            target_node: first_run_id,
+            data: Some(accesskit::ActionData::SetTextSelection(
+                accesskit::TextSelection {
+                    anchor: accesskit::TextPosition {
+                        node: first_run_id,
+                        character_index: 4,
+                    },
+                    focus: accesskit::TextPosition {
+                        node: first_run_id,
+                        character_index: 5,
+                    },
+                },
+            )),
+        },
+    ));
+    {
+        let surface = &gallery.app.editors[&id].surface;
+        let sel = surface.selection().primary();
+        assert_eq!(
+            surface.rope().slice(sel.from()..sel.to())?.to_string(),
+            "🚀"
+        );
+    }
+
+    // Action::ReplaceSelectedText replaces the selected emoji cleanly.
+    assert!(gallery.app.handle_custom_accessibility_action(
+        id,
+        &mut ui,
+        &bridge,
+        &accesskit::ActionRequest {
+            action: accesskit::Action::ReplaceSelectedText,
+            target_tree: tree_id,
+            target_node: target_id,
+            data: Some(accesskit::ActionData::Value("🎉".into())),
+        },
+    ));
+    assert_eq!(
+        gallery.app.editors[&id]
+            .surface
+            .rope()
+            .line_text(0)
+            .as_deref(),
+        Some("第一行 🎉 alpha")
+    );
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
+    {
+        let tree = consumer.as_ref().unwrap();
+        let node = tree
+            .state()
+            .node_by_tree_local_id(target_id, tree_id)
+            .unwrap();
+        let first_run = node.children().next().unwrap();
+        assert_eq!(first_run.value().as_deref(), Some("第一行 🎉 alpha"));
+    }
+
+    // Scrolling updates the windowed TextRun projection incrementally without breaking the consumer tree.
+    gallery
+        .app
+        .editors
+        .get_mut(&id)
+        .unwrap()
+        .surface
+        .scroll_by(0.0, 520.0);
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    let scroll_updates = publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
+    assert!(!scroll_updates.is_empty());
+    let tree = consumer.as_ref().unwrap();
+    let node = tree
+        .state()
+        .node_by_tree_local_id(target_id, tree_id)
+        .unwrap();
+    let run_texts: Vec<String> = node.children().filter_map(|child| child.value()).collect();
+    assert!(
+        run_texts.iter().any(|t| t.contains("line-0")),
+        "scrolled window must publish lower lines: {run_texts:?}"
+    );
     Ok(())
 }

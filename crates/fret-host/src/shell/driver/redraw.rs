@@ -1669,6 +1669,9 @@ impl<A: HostApp> Driver<A> {
             if blocked {
                 window.retire_ime_session(ui);
             } else if result.is_ok() {
+                if let (Some(surface), Some(ui)) = (window.active, ui.as_deref_mut()) {
+                    self.app.sync_custom_ime(surface, ui, &mut host.text);
+                }
                 window.settle_ime(ui, &mut host.text);
             }
         }

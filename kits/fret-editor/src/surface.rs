@@ -65,6 +65,7 @@ const BRACKET_SEARCH_RADIUS: usize = 16 * 1024;
 const SYNTAX_CHECKPOINT_STRIDE: usize = 256;
 const MAX_INLINE_HIGHLIGHT_LINES: usize = 2_048;
 const MAX_STRUCTURAL_FOLD_LINES: usize = 4_096;
+const DEFAULT_MAX_PASTE_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
 
 // ============================================================================
 // Configuration & Theme
@@ -119,6 +120,8 @@ pub struct EditorSurfaceConfig {
     pub code_padding_right: f32,
     /// Extra visible lines projected above and below the viewport.
     pub overscan_lines: usize,
+    /// Maximum total expanded UTF-8 bytes allowed across all cursors in a single paste or insert.
+    pub max_paste_expanded_bytes: usize,
     /// Embedded minimap & overview ruler configuration.
     pub minimap: MinimapConfig,
     /// Bounded IME / AccessKit window configuration.
@@ -150,6 +153,7 @@ impl Default for EditorSurfaceConfig {
             code_padding_left: 10.0,
             code_padding_right: 24.0,
             overscan_lines: 6,
+            max_paste_expanded_bytes: DEFAULT_MAX_PASTE_EXPANDED_BYTES,
             minimap: MinimapConfig::default(),
             projection: WindowedProjectionConfig::default(),
         }
@@ -5490,8 +5494,9 @@ impl EditorViewportSurface {
     // Document Mutations (with BeforeInputPolicy + Incremental Cache Invalidation)
     // ------------------------------------------------------------------------
 
-    /// Inserts `text` at all cursors after enforcing [`BeforeInputPolicy`] and custom hooks,
-    /// incrementally invalidating `HighlightState`, `VirtualLineViewport`, and `ShapedLineCache`.
+    /// Inserts `text` at all cursors after enforcing [`BeforeInputPolicy`], custom hooks, and
+    /// expanded byte budgets, incrementally invalidating `HighlightState`, `VirtualLineViewport`,
+    /// and `ShapedLineCache`.
     pub fn insert_text(
         &mut self,
         text: &str,
@@ -5501,9 +5506,36 @@ impl EditorViewportSurface {
         if kind != BeforeInputKind::InsertFromComposition {
             self.cancel_preedit();
         }
+        let cursor_count = self.document.selection().len();
+        if !self.within_expanded_byte_budget(cursor_count.checked_mul(text.len())) {
+            return Ok(false);
+        }
+        let force_isolated = matches!(
+            kind,
+            BeforeInputKind::DeleteByCut
+                | BeforeInputKind::InsertFromComposition
+                | BeforeInputKind::InsertPaste
+                | BeforeInputKind::InsertReplacement
+        );
+        let group_for = |s: &str| {
+            if force_isolated || s.contains('\n') || s.contains('\r') || s.chars().nth(1).is_some()
+            {
+                crate::HistoryGroupKind::Isolated
+            } else {
+                crate::HistoryGroupKind::Typing
+            }
+        };
+        if self.before_input_hook.is_none()
+            && matches!(self.before_input_policy, BeforeInputPolicy::AllowAll)
+        {
+            return self.apply_direct_insert(text, time_ms, group_for(text));
+        }
         let Some(effective) = self.evaluate_hook_for_text(kind, text) else {
             return Ok(false);
         };
+        if !self.within_expanded_byte_budget(cursor_count.checked_mul(effective.len())) {
+            return Ok(false);
+        }
         let ranges: Vec<Range<usize>> = self
             .document
             .selection()
@@ -5515,36 +5547,19 @@ impl EditorViewportSurface {
         let Some(final_texts) = self.enforce_policy_on_edits(&ranges, proposed) else {
             return Ok(false);
         };
+        let final_total = final_texts
+            .iter()
+            .try_fold(0usize, |acc, s| acc.checked_add(s.len()));
+        if !self.within_expanded_byte_budget(final_total) {
+            return Ok(false);
+        }
         if final_texts.iter().all(|s| s == &effective) {
-            let old_rope = self.document.rope().clone();
-            self.unfold_at_selections();
-            let suffix = self
-                .ghost_text()
-                .and_then(|text| text.strip_prefix(&effective))
-                .map(str::to_owned);
-            let mut completion = self.completion.take();
-            let inverse = self.document.insert_text(&effective, time_ms)?;
-            let forward_desc = inverse.desc().invert();
-            self.sync_edit(
-                &old_rope,
-                &forward_desc,
-                ide::EditMapping::Parallel(&ranges, &final_texts),
-            );
-            if let Some(suffix) = suffix {
-                self.set_ghost_text(suffix);
-            }
-            if let Some(session) = &mut completion {
-                let query = format!("{}{}", session.query(), effective);
-                session.filter(&query);
-                if !session.matches().is_empty() {
-                    self.completion = completion;
-                }
-            }
-            Ok(true)
+            self.apply_direct_insert(&effective, time_ms, group_for(&effective))
         } else {
-            let group = if final_texts
-                .iter()
-                .any(|s| s.contains('\n') || s.contains('\r') || s.chars().nth(1).is_some())
+            let group = if force_isolated
+                || final_texts
+                    .iter()
+                    .any(|s| s.contains('\n') || s.contains('\r') || s.chars().nth(1).is_some())
             {
                 crate::HistoryGroupKind::Isolated
             } else {
@@ -5554,14 +5569,73 @@ impl EditorViewportSurface {
         }
     }
 
-    /// Pastes `clipboard` across cursors after enforcing [`BeforeInputPolicy`] (including
-    /// multi-line cursor distribution and total multi-cursor scalar budgets).
+    fn apply_direct_insert(
+        &mut self,
+        effective: &str,
+        time_ms: u64,
+        group_kind: crate::HistoryGroupKind,
+    ) -> Result<bool, ChangeError> {
+        let old_rope = self.document.rope().clone();
+        self.unfold_at_selections();
+        let suffix = self
+            .ghost_text()
+            .and_then(|text| text.strip_prefix(effective))
+            .map(str::to_owned);
+        let mut completion = self.completion.take();
+        let snippet_ranges = self.snippet.active().then(|| {
+            self.document
+                .selection()
+                .ranges()
+                .iter()
+                .map(|r| r.range())
+                .collect::<Vec<_>>()
+        });
+        let inverse = self
+            .document
+            .insert_text_with_group(effective, time_ms, group_kind)?;
+        let forward_desc = inverse.desc().invert();
+        if let Some(ranges) = snippet_ranges {
+            let texts = vec![effective.to_owned(); ranges.len()];
+            self.sync_edit(
+                &old_rope,
+                &forward_desc,
+                ide::EditMapping::Parallel(&ranges, &texts),
+            );
+        } else {
+            self.sync_edit(&old_rope, &forward_desc, ide::EditMapping::Ordinary);
+        }
+        if let Some(suffix) = suffix {
+            self.set_ghost_text(suffix);
+        }
+        if let Some(session) = &mut completion {
+            let query = format!("{}{}", session.query(), effective);
+            session.filter(&query);
+            if !session.matches().is_empty() {
+                self.completion = completion;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Pastes `clipboard` across cursors after enforcing [`BeforeInputPolicy`], custom hooks, and
+    /// total multi-cursor expanded byte budgets (including multi-line cursor distribution).
     pub fn paste(&mut self, clipboard: &str, time_ms: u64) -> Result<bool, ChangeError> {
         self.cancel_preedit();
-        let Some(effective) = self.evaluate_hook_for_text(BeforeInputKind::InsertPaste, clipboard)
-        else {
+        let cursor_count = self.document.selection().len();
+        if !self.within_expanded_byte_budget(paste_expanded_bytes(clipboard, cursor_count)) {
+            return Ok(false);
+        }
+        if self.before_input_hook.is_none()
+            && matches!(self.before_input_policy, BeforeInputPolicy::AllowAll)
+        {
+            return self.apply_direct_paste(clipboard, time_ms);
+        }
+        let Some(effective) = self.evaluate_hook_for_paste(clipboard) else {
             return Ok(false);
         };
+        if !self.within_expanded_byte_budget(paste_expanded_bytes(&effective, cursor_count)) {
+            return Ok(false);
+        }
         let ranges: Vec<Range<usize>> = self
             .document
             .selection()
@@ -5573,22 +5647,22 @@ impl EditorViewportSurface {
         let Some(final_texts) = self.enforce_policy_on_edits(&ranges, proposed) else {
             return Ok(false);
         };
-        if final_texts.len() == ranges.len()
-            && final_texts
-                .iter()
-                .zip(build_paste_texts(&effective, ranges.len()))
-                .all(|(a, b)| *a == b)
-        {
-            let old_rope = self.document.rope().clone();
-            self.unfold_at_selections();
-            let inverse = self.document.paste(&effective, time_ms)?;
-            let forward_desc = inverse.desc().invert();
-            self.sync_edit(
-                &old_rope,
-                &forward_desc,
-                ide::EditMapping::Parallel(&ranges, &final_texts),
-            );
-            Ok(true)
+        let final_total = final_texts
+            .iter()
+            .try_fold(0usize, |acc, s| acc.checked_add(s.len()));
+        if !self.within_expanded_byte_budget(final_total) {
+            return Ok(false);
+        }
+        let distributed = crate::selection::distribute_paste_lines(&effective, ranges.len());
+        let matches_direct = final_texts.len() == ranges.len()
+            && final_texts.iter().enumerate().all(|(idx, s)| {
+                let expected = distributed
+                    .as_deref()
+                    .map_or(effective.as_str(), |lines| lines[idx]);
+                s == expected
+            });
+        if matches_direct {
+            self.apply_direct_paste(&effective, time_ms)
         } else {
             self.apply_per_cursor_replacements(
                 &ranges,
@@ -5598,6 +5672,53 @@ impl EditorViewportSurface {
                 crate::HistoryGroupKind::Isolated,
             )
         }
+    }
+
+    fn apply_direct_paste(&mut self, clipboard: &str, time_ms: u64) -> Result<bool, ChangeError> {
+        let old_rope = self.document.rope().clone();
+        self.unfold_at_selections();
+        let snippet_ranges = self.snippet.active().then(|| {
+            self.document
+                .selection()
+                .ranges()
+                .iter()
+                .map(|r| r.range())
+                .collect::<Vec<_>>()
+        });
+        let inverse = self.document.paste(clipboard, time_ms)?;
+        let forward_desc = inverse.desc().invert();
+        if let Some(ranges) = snippet_ranges {
+            let texts = build_paste_texts(clipboard, ranges.len());
+            self.sync_edit(
+                &old_rope,
+                &forward_desc,
+                ide::EditMapping::Parallel(&ranges, &texts),
+            );
+        } else {
+            self.sync_edit(&old_rope, &forward_desc, ide::EditMapping::Ordinary);
+        }
+        Ok(true)
+    }
+
+    fn within_expanded_byte_budget(&self, expanded_bytes: Option<usize>) -> bool {
+        let Some(expanded) = expanded_bytes else {
+            return false;
+        };
+        if expanded > self.config.max_paste_expanded_bytes {
+            return false;
+        }
+        let removed: usize = self
+            .document
+            .selection()
+            .iter()
+            .map(|r| r.to().saturating_sub(r.from()))
+            .sum();
+        self.document
+            .rope()
+            .len_bytes()
+            .saturating_sub(removed)
+            .checked_add(expanded)
+            .is_some_and(|projected| projected <= crate::MAX_ROPE_BYTES)
     }
 
     /// Executes backward deletion across all cursors.
@@ -6152,15 +6273,61 @@ impl EditorViewportSurface {
     }
 
     fn evaluate_hook_for_text(&self, kind: BeforeInputKind, data: &str) -> Option<String> {
-        let ranges: Vec<Range<usize>> = self
-            .document
-            .selection()
-            .ranges()
-            .iter()
-            .map(|r| r.range())
-            .collect();
-        let proposed = vec![data.to_owned(); ranges.len()];
-        match self.evaluate_hook_decision(kind, data, &ranges, &proposed) {
+        let Some(hook) = &self.before_input_hook else {
+            return Some(data.to_owned());
+        };
+        let inserted_scalars = data
+            .chars()
+            .count()
+            .saturating_mul(self.document.selection().len());
+        self.invoke_hook(hook.as_ref(), kind, data, inserted_scalars)
+    }
+
+    fn evaluate_hook_for_paste(&self, clipboard: &str) -> Option<String> {
+        let Some(hook) = &self.before_input_hook else {
+            return Some(clipboard.to_owned());
+        };
+        let cursor_count = self.document.selection().len();
+        let inserted_scalars =
+            match crate::selection::distribute_paste_lines(clipboard, cursor_count) {
+                Some(lines) => lines
+                    .iter()
+                    .fold(0usize, |acc, s| acc.saturating_add(s.chars().count())),
+                None => clipboard.chars().count().saturating_mul(cursor_count),
+            };
+        self.invoke_hook(
+            hook.as_ref(),
+            BeforeInputKind::InsertPaste,
+            clipboard,
+            inserted_scalars,
+        )
+    }
+
+    fn invoke_hook(
+        &self,
+        hook: &EditorBeforeInputFn,
+        kind: BeforeInputKind,
+        data: &str,
+        inserted_scalars: usize,
+    ) -> Option<String> {
+        let rope = self.document.rope();
+        let mut replaced_scalars = 0usize;
+        for r in self.document.selection().ranges() {
+            if let Ok(slice) = rope.slice(r.range()) {
+                for chunk in slice.chunks() {
+                    replaced_scalars = replaced_scalars.saturating_add(chunk.chars().count());
+                }
+            }
+        }
+        let event = EditorBeforeInputEvent {
+            kind,
+            data,
+            doc_len_bytes: rope.len_bytes(),
+            doc_len_scalars: rope.len_chars(),
+            replaced_scalars,
+            inserted_scalars,
+        };
+        match hook(&event) {
             BeforeInputDecision::Accept => Some(data.to_owned()),
             BeforeInputDecision::Reject => None,
             BeforeInputDecision::Replace(rep) => Some(rep.as_str().to_owned()),
@@ -7181,23 +7348,21 @@ fn find_unescaped_quote_end(s: &str, quote: u8) -> usize {
     b.len()
 }
 
-fn build_paste_texts(clipboard: &str, cursor_count: usize) -> Vec<String> {
-    if cursor_count <= 1 {
-        return vec![clipboard.to_owned(); cursor_count.max(1)];
-    }
-    let lines: Vec<&str> = clipboard.split('\n').collect();
-    let trimmed_lines = if lines.len() == cursor_count + 1 && lines.last() == Some(&"") {
-        &lines[..cursor_count]
-    } else {
-        &lines[..]
-    };
-    if trimmed_lines.len() == cursor_count {
-        trimmed_lines
+fn paste_expanded_bytes(clipboard: &str, cursor_count: usize) -> Option<usize> {
+    if let Some(lines) = crate::selection::distribute_paste_lines(clipboard, cursor_count) {
+        lines
             .iter()
-            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
-            .collect()
+            .try_fold(0usize, |acc, line| acc.checked_add(line.len()))
     } else {
-        vec![clipboard.to_owned(); cursor_count]
+        cursor_count.checked_mul(clipboard.len())
+    }
+}
+
+fn build_paste_texts(clipboard: &str, cursor_count: usize) -> Vec<String> {
+    if let Some(lines) = crate::selection::distribute_paste_lines(clipboard, cursor_count) {
+        lines.into_iter().map(str::to_owned).collect()
+    } else {
+        vec![clipboard.to_owned(); cursor_count.max(1)]
     }
 }
 

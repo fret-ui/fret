@@ -743,6 +743,7 @@ struct GalleryApp {
     status: String,
     story_sources: BTreeMap<SurfaceId, String>,
     editors: BTreeMap<SurfaceId, Box<code_inspector::Inspector>>,
+    parked_editors: BTreeMap<SurfaceId, Box<code_inspector::Inspector>>,
     last_frame_us: BTreeMap<SurfaceId, u64>,
     frame_started: BTreeMap<SurfaceId, Instant>,
     telemetry: BTreeMap<SurfaceId, PerfTelemetryState>,
@@ -763,7 +764,7 @@ struct GalleryApp {
     #[cfg(test)]
     fail_next_story_compile: Option<String>,
     #[cfg(test)]
-    mock_clipboard: Option<String>,
+    mock_clipboard: Option<code_inspector::MockClipboard>,
 }
 
 impl GalleryApp {
@@ -1195,6 +1196,7 @@ impl GalleryApp {
         if let Some(raw) = code_highlight::load_story_source(story.uri.rel_path()) {
             self.story_sources.insert(id, raw);
             self.editors.remove(&id);
+            self.parked_editors.remove(&id);
         }
         self.mounts.insert(id, mount);
         self.pending_stories.remove(&id);
@@ -1270,6 +1272,74 @@ impl HostApp for GalleryApp {
 
     fn paint_overlay(&mut self, id: SurfaceId) -> Option<&mut dyn fret_core::paint::PaintOverlay> {
         self.editors.get_mut(&id).map(|editor| editor.as_mut() as _)
+    }
+
+    fn on_surface_destroyed(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        self.editors.remove(&id);
+        self.parked_editors.remove(&id);
+        ui.set_custom_ime(None);
+    }
+
+    fn sync_custom_ime(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        text: &mut TextLayoutCache,
+    ) {
+        if let Some(editor) = self.editors.get_mut(&id) {
+            editor.sync_custom_ime(ui, text);
+        } else if ui.custom_ime().is_some() {
+            ui.set_custom_ime(None);
+        }
+    }
+
+    fn custom_accessibility_target(&self, id: SurfaceId) -> Option<NodeId> {
+        self.editors.get(&id).map(|editor| editor.node)
+    }
+
+    fn needs_custom_accessibility_update(
+        &self,
+        id: SurfaceId,
+        _ui: &HostedSurface,
+        target_access_id: accesskit::NodeId,
+        emitted_base: Option<&accesskit::Node>,
+    ) -> bool {
+        self.editors
+            .get(&id)
+            .is_some_and(|editor| editor.needs_a11y_update(target_access_id, emitted_base))
+    }
+
+    fn build_custom_accessibility_update(
+        &mut self,
+        id: SurfaceId,
+        ui: &HostedSurface,
+        text: &mut TextLayoutCache,
+        target_access_id: accesskit::NodeId,
+        emitted_base: Option<&accesskit::Node>,
+        focus: accesskit::NodeId,
+    ) -> accesskit::TreeUpdate {
+        if let Some(editor) = self.editors.get_mut(&id) {
+            editor.build_a11y_update(ui, text, target_access_id, emitted_base, focus)
+        } else {
+            accesskit::TreeUpdate {
+                nodes: Vec::new(),
+                tree: None,
+                tree_id: ui.accessibility_tree_id(),
+                focus,
+            }
+        }
+    }
+
+    fn handle_custom_accessibility_action(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        bridge: &fret_host::a11y::Accessibility,
+        request: &accesskit::ActionRequest,
+    ) -> bool {
+        self.editors
+            .get_mut(&id)
+            .is_some_and(|editor| editor.handle_a11y_action(ui, bridge, request))
     }
 
     fn flush_surface_mounts(
@@ -1352,7 +1422,9 @@ impl HostApp for GalleryApp {
         runtime.flush_with_mount_deltas([&mut *mount], |tree, store, mount, delta| {
             if let Some(source) = self.story_sources.get(&id)
                 && code_inspector::sync_mount(
+                    id,
                     self.editors.entry(id),
+                    self.parked_editors.entry(id),
                     tree,
                     delta,
                     source,
@@ -1538,6 +1610,9 @@ impl HostApp for GalleryApp {
         ui: &mut HostedSurface,
         event: &InputEvent,
     ) -> bool {
+        if let Some(editor) = self.editors.get_mut(&id) {
+            editor.observe_pre_dispatch(&ui.tree, event);
+        }
         if id == APP_SURFACE && self.collections.input_before(&mut ui.tree, event) {
             ui.tree.request_anim_frame(ui.root);
             return true;
@@ -1859,6 +1934,7 @@ impl HostApp for GalleryApp {
                     }
                 }
                 "showcase.inspector.reset_code" => {
+                    self.parked_editors.remove(&id);
                     if let Some(editor) = self.editors.get_mut(&id)
                         && editor.reset(ui, text_cache)
                     {
@@ -2178,6 +2254,7 @@ fn gallery_app(
         status: "Interactive showcase - click any control or switch view/theme/RTL".into(),
         story_sources: BTreeMap::new(),
         editors: BTreeMap::new(),
+        parked_editors: BTreeMap::new(),
         last_frame_us: BTreeMap::new(),
         frame_started: BTreeMap::new(),
         telemetry: BTreeMap::new(),
@@ -2939,7 +3016,7 @@ impl HeadlessGallery {
             build_showcases(theme, compile_app_showcase()?, compile_studio_showcase()?)?;
         #[cfg(test)]
         {
-            app.mock_clipboard = Some(String::new());
+            app.mock_clipboard = Some(code_inspector::MockClipboard::default());
         }
         let gallery = Self {
             app,
@@ -4329,7 +4406,9 @@ mod tests {
     };
     const STACK_BYTES: usize = 1024 * 1024;
 
-    fn headless_story(story_id: &str) -> Result<(HeadlessGallery, SurfaceId, Box<HostedSurface>)> {
+    pub(super) fn headless_story(
+        story_id: &str,
+    ) -> Result<(HeadlessGallery, SurfaceId, Box<HostedSurface>)> {
         let (mut gallery, mut showcases) = HeadlessGallery::new()?;
         let catalog = StoryCatalog::discover()?;
         let entries = catalog

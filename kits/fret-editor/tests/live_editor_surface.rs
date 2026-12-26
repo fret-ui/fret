@@ -2345,5 +2345,119 @@ fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_searc
         fold_search.search().window_matches().len()
     );
 }
+#[test]
+fn multi_cursor_paste_enforces_expanded_byte_budget_and_unifies_line_distribution() {
+    // P1-6: Multi-cursor paste rejects over-budget total expanded bytes cleanly without clobbering.
+    let mut surface = EditorViewportSurface::with_grammar(
+        "aa\nbb\ncc\ndd\n",
+        Box::new(PlainTextGrammar),
+        EditorSurfaceConfig::default().with(|c| c.max_paste_expanded_bytes = 24),
+        EditorSurfaceTheme::dark(),
+    );
+    let sel = SelectionSet::from_ranges(
+        [
+            SelectionRange::new(0, 2),
+            SelectionRange::new(3, 5),
+            SelectionRange::new(6, 8),
+            SelectionRange::new(9, 11),
+        ],
+        0,
+        surface.rope(),
+    );
+    let unchanged = fret_editor::ChangeSet::empty(surface.rope().len_bytes());
+    surface
+        .apply_change_set(&unchanged, sel.clone(), 0, Default::default())
+        .unwrap();
+
+    // 4 cursors * 10 bytes = 40 > 24 budget -> rejected cleanly, selections & rope untouched.
+    assert!(!surface.paste("0123456789", 10).unwrap());
+    assert_eq!(surface.rope().to_string(), "aa\nbb\ncc\ndd\n");
+    assert_eq!(surface.selection(), &sel);
+
+    // 4 cursors * 6 bytes = 24 <= 24 budget -> accepted.
+    assert!(surface.paste("123456", 20).unwrap());
+    assert_eq!(
+        surface.rope().to_string(),
+        "123456\n123456\n123456\n123456\n"
+    );
+
+    // P2-5: 2-cursor {LF, CRLF} x {trailing-newline, no-trailing} matrix distributes identically
+    // across both direct fast-path and BeforeInputPolicy-filtered paste paths.
+    for with_policy in [false, true] {
+        for payload in [
+            "ALPHA\nBETA",
+            "ALPHA\nBETA\n",
+            "ALPHA\r\nBETA",
+            "ALPHA\r\nBETA\r\n",
+        ] {
+            let mut s = EditorViewportSurface::with_grammar(
+                "one\ntwo\n",
+                Box::new(PlainTextGrammar),
+                EditorSurfaceConfig::default(),
+                EditorSurfaceTheme::dark(),
+            );
+            if with_policy {
+                s.set_before_input_policy(BeforeInputPolicy::charset(
+                    InputCharset::AsciiAlphanumeric,
+                    FilterMode::Strip,
+                ));
+            }
+            let two = SelectionSet::from_ranges(
+                [SelectionRange::new(0, 3), SelectionRange::new(4, 7)],
+                0,
+                s.rope(),
+            );
+            let empty = fret_editor::ChangeSet::empty(s.rope().len_bytes());
+            s.apply_change_set(&empty, two, 0, Default::default())
+                .unwrap();
+            assert!(s.paste(payload, 30).unwrap());
+            assert_eq!(
+                s.rope().to_string(),
+                "ALPHA\nBETA\n",
+                "with_policy={with_policy} payload={payload:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn delete_by_cut_is_isolated_from_subsequent_typing_in_undo_history() {
+    // P2-4: Cut -> immediate typing within merge window must require two distinct Undo steps.
+    let mut surface = EditorViewportSurface::with_grammar(
+        "hello world",
+        Box::new(PlainTextGrammar),
+        EditorSurfaceConfig::default(),
+        EditorSurfaceTheme::dark(),
+    );
+    let sel = SelectionSet::single(SelectionRange::new(0, 5));
+    let empty = fret_editor::ChangeSet::empty(surface.rope().len_bytes());
+    surface
+        .apply_change_set(&empty, sel, 0, Default::default())
+        .unwrap();
+
+    assert!(
+        surface
+            .insert_text("", BeforeInputKind::DeleteByCut, 100)
+            .unwrap()
+    );
+    assert_eq!(surface.rope().to_string(), " world");
+
+    // Type immediately (10ms later, well inside the 750ms merge window).
+    assert!(
+        surface
+            .insert_text("X", BeforeInputKind::InsertText, 110)
+            .unwrap()
+    );
+    assert_eq!(surface.rope().to_string(), "X world");
+
+    // First Undo undoes ONLY the typed "X", leaving the Cut intact.
+    assert!(surface.undo().unwrap());
+    assert_eq!(surface.rope().to_string(), " world");
+
+    // Second Undo restores the cut text "hello".
+    assert!(surface.undo().unwrap());
+    assert_eq!(surface.rope().to_string(), "hello world");
+}
+
 #[path = "live_editor_surface/ide.rs"]
 mod ide;

@@ -354,6 +354,166 @@ impl From<crate::surface::GpuError> for HostError {
     }
 }
 
+/// Snapshot describing an application-owned custom text surface (such as `EditorViewportSurface`)
+/// participating in native OS IME composition, candidate-window placement, and focus lifecycle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomImeSnapshot {
+    node: NodeId,
+    doc_revision: u64,
+    ime_epoch: u64,
+    composing: bool,
+    cursor_area: fret_render::Rect,
+    composition_area: Option<fret_render::Rect>,
+    clipped: bool,
+    surrounding_text: String,
+    surrounding_anchor_utf8: usize,
+    surrounding_cursor_utf8: usize,
+    surrounding_anchor_utf16: usize,
+    surrounding_cursor_utf16: usize,
+}
+
+impl CustomImeSnapshot {
+    /// Creates a native IME snapshot anchored at `cursor_area` (surface-local logical pixels).
+    #[must_use]
+    pub fn new(
+        node: NodeId,
+        doc_revision: u64,
+        ime_epoch: u64,
+        cursor_area: fret_render::Rect,
+    ) -> Self {
+        Self {
+            node,
+            doc_revision,
+            ime_epoch,
+            composing: false,
+            cursor_area,
+            composition_area: None,
+            clipped: false,
+            surrounding_text: String::new(),
+            surrounding_anchor_utf8: 0,
+            surrounding_cursor_utf8: 0,
+            surrounding_anchor_utf16: 0,
+            surrounding_cursor_utf16: 0,
+        }
+    }
+
+    /// Sets active composition state and optional composition anchor rectangle.
+    #[must_use]
+    pub const fn with_composition(
+        mut self,
+        composing: bool,
+        composition_area: Option<fret_render::Rect>,
+    ) -> Self {
+        self.composing = composing;
+        self.composition_area = composition_area;
+        self
+    }
+
+    /// Marks whether the caret/composition anchor is clipped outside the visible viewport.
+    #[must_use]
+    pub const fn with_clipped(mut self, clipped: bool) -> Self {
+        self.clipped = clipped;
+        self
+    }
+
+    /// Attaches bounded UTF-8 surrounding text and directed `(anchor, cursor)` byte offsets.
+    #[must_use]
+    pub fn with_surrounding(
+        mut self,
+        text: impl Into<String>,
+        anchor_utf8: usize,
+        cursor_utf8: usize,
+    ) -> Self {
+        let text = text.into();
+        let anchor = text.floor_char_boundary(anchor_utf8.min(text.len()));
+        let cursor = text.floor_char_boundary(cursor_utf8.min(text.len()));
+        self.surrounding_anchor_utf16 = text[..anchor].encode_utf16().count();
+        self.surrounding_cursor_utf16 = text[..cursor].encode_utf16().count();
+        self.surrounding_anchor_utf8 = anchor;
+        self.surrounding_cursor_utf8 = cursor;
+        self.surrounding_text = text;
+        self
+    }
+
+    /// Focusable host `NodeId` owning this custom editor surface.
+    #[inline]
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Document content revision of the custom editor.
+    #[inline]
+    #[must_use]
+    pub const fn doc_revision(&self) -> u64 {
+        self.doc_revision
+    }
+
+    /// Monotonic IME session epoch bumped when preedit is discarded externally.
+    #[inline]
+    #[must_use]
+    pub const fn ime_epoch(&self) -> u64 {
+        self.ime_epoch
+    }
+
+    /// Whether an uncommitted IME composition is currently active.
+    #[inline]
+    #[must_use]
+    pub const fn is_composing(&self) -> bool {
+        self.composing
+    }
+
+    /// Caret anchor rectangle in surface-local logical pixels.
+    #[inline]
+    #[must_use]
+    pub const fn cursor_area(&self) -> fret_render::Rect {
+        self.cursor_area
+    }
+
+    /// Active composition rectangle in surface-local logical pixels, when composing.
+    #[inline]
+    #[must_use]
+    pub const fn composition_area(&self) -> Option<fret_render::Rect> {
+        self.composition_area
+    }
+
+    /// Whether the candidate anchor is clipped out of view.
+    #[inline]
+    #[must_use]
+    pub const fn is_clipped(&self) -> bool {
+        self.clipped
+    }
+
+    /// Bounded UTF-8 surrounding text window around the active selection.
+    #[inline]
+    #[must_use]
+    pub fn surrounding_text(&self) -> &str {
+        &self.surrounding_text
+    }
+
+    /// Directed selection anchor offset in UTF-8 bytes within [`Self::surrounding_text`].
+    #[inline]
+    #[must_use]
+    pub const fn surrounding_anchor_utf8(&self) -> usize {
+        self.surrounding_anchor_utf8
+    }
+
+    /// Directed selection cursor offset in UTF-8 bytes within [`Self::surrounding_text`].
+    #[inline]
+    #[must_use]
+    pub const fn surrounding_cursor_utf8(&self) -> usize {
+        self.surrounding_cursor_utf8
+    }
+
+    /// Directed `[anchor, cursor]` selection offsets in UTF-16 code units within
+    /// [`Self::surrounding_text`].
+    #[inline]
+    #[must_use]
+    pub const fn surrounding_selection_utf16(&self) -> [usize; 2] {
+        [self.surrounding_anchor_utf16, self.surrounding_cursor_utf16]
+    }
+}
+
 records! {
     /// Logical surface state survives a window move. GPU pass state belongs to the native window.
     #[derive(Debug)]
@@ -379,6 +539,8 @@ records! {
         live_mount: Option<crate::LiveMount>,
         event_proxy: Option<(HostEventProxy, SurfaceId)>,
         shared_store: Option<fret_data::SharedReadStore>,
+        custom_ime: Option<CustomImeSnapshot>,
+        custom_ime_discard: Option<NodeId>,
     }
 }
 
@@ -423,6 +585,8 @@ impl HostedSurface {
         self.published_actions.clear();
         self.delivered_edits = EditLeases::default();
         self.live_mount = None;
+        self.custom_ime = None;
+        self.custom_ime_discard = None;
         self.pane = Default::default();
         self.pane.redraw();
         self.tree.mark_surface_reveal_snap(self.root);
@@ -431,6 +595,39 @@ impl HostedSurface {
     /// Consumes this surface and returns its retained tree, store, controls, and root.
     pub fn into_parts(self) -> (UiTree, DataStore, BaseRuntime, NodeId) {
         (self.tree, self.store, self.controls, self.root)
+    }
+
+    /// Returns the AccessKit [`accesskit::TreeId`] bound to this hosted surface.
+    #[inline]
+    #[must_use]
+    pub const fn accessibility_tree_id(&self) -> accesskit::TreeId {
+        self.tree_id
+    }
+
+    /// Publishes or clears the active custom text surface's native IME snapshot.
+    pub fn set_custom_ime(&mut self, snapshot: Option<CustomImeSnapshot>) {
+        self.custom_ime = snapshot;
+    }
+
+    /// Borrows the current custom text surface IME snapshot, if any.
+    #[inline]
+    #[must_use]
+    pub fn custom_ime(&self) -> Option<&CustomImeSnapshot> {
+        self.custom_ime.as_ref()
+    }
+
+    /// Consumes a host request to discard uncommitted preedit on a custom text surface.
+    pub fn take_custom_ime_discard(&mut self) -> Option<NodeId> {
+        self.custom_ime_discard.take()
+    }
+
+    pub(crate) fn request_custom_ime_discard(&mut self, node: NodeId) {
+        self.custom_ime_discard = Some(node);
+        if let Some(snapshot) = self.custom_ime.as_mut().filter(|s| s.node == node) {
+            snapshot.composing = false;
+            snapshot.composition_area = None;
+            snapshot.ime_epoch = snapshot.ime_epoch.saturating_add(1);
+        }
     }
 
     pub fn take_on_destroy(&mut self) -> Box<Self> {
@@ -474,6 +671,8 @@ impl HostedSurface {
                 live_mount: None,
                 event_proxy: None,
                 shared_store: None,
+                custom_ime: None,
+                custom_ime_discard: None,
             }
         };
         /// Routes a native request through the published tree, host, and built-in controls.
@@ -494,6 +693,9 @@ impl HostedSurface {
     ) -> bool {
         self.pane.input();
         self.sample_control_clock(now);
+        if app.handle_custom_accessibility_action(surface, self, bridge, &request) {
+            return true;
+        }
         let set_value = request.action == accesskit::Action::SetValue;
         let editor = matches!(
             (request.action, request.data.as_ref()),
@@ -1838,6 +2040,69 @@ pub trait HostApp {
         _ui: &mut HostedSurface,
         _reveal: VirtualReveal,
         _key: &str,
+    ) -> bool {
+        false
+    }
+
+    /// Synchronizes a custom text surface's [`CustomImeSnapshot`] on `ui` before the native
+    /// window settles OS IME state.
+    fn sync_custom_ime(
+        &mut self,
+        _id: SurfaceId,
+        _ui: &mut HostedSurface,
+        _text: &mut TextLayoutCache,
+    ) {
+    }
+
+    /// Returns the retained [`NodeId`] that hosts a custom text surface (such as
+    /// `EditorViewportSurface`) whose synthetic AccessKit runs are published alongside the
+    /// surface's `UiTree` projection.
+    fn custom_accessibility_target(&self, _id: SurfaceId) -> Option<NodeId> {
+        None
+    }
+
+    /// Returns `true` when the custom text surface on `id` has pending AccessKit run, selection,
+    /// or action updates to publish for `target_access_id`.
+    ///
+    /// When the `UiTree` bridge re-emitted `target_access_id` in the same publication pass,
+    /// `emitted_base` contains that freshly projected base [`accesskit::Node`].
+    fn needs_custom_accessibility_update(
+        &self,
+        _id: SurfaceId,
+        _ui: &HostedSurface,
+        _target_access_id: accesskit::NodeId,
+        _emitted_base: Option<&accesskit::Node>,
+    ) -> bool {
+        false
+    }
+
+    /// Builds an incremental AccessKit [`accesskit::TreeUpdate`] patching `target_access_id` and
+    /// its synthetic text runs, updating internal publication caches so idle frames stay 0 B.
+    fn build_custom_accessibility_update(
+        &mut self,
+        _id: SurfaceId,
+        ui: &HostedSurface,
+        _text: &mut TextLayoutCache,
+        _target_access_id: accesskit::NodeId,
+        _emitted_base: Option<&accesskit::Node>,
+        focus: accesskit::NodeId,
+    ) -> accesskit::TreeUpdate {
+        accesskit::TreeUpdate {
+            nodes: Vec::new(),
+            tree: None,
+            tree_id: ui.tree_id,
+            focus,
+        }
+    }
+
+    /// Handles an AccessKit [`accesskit::ActionRequest`] targeting an application-owned custom
+    /// text surface or one of its published synthetic runs.
+    fn handle_custom_accessibility_action(
+        &mut self,
+        _id: SurfaceId,
+        _ui: &mut HostedSurface,
+        _bridge: &Accessibility,
+        _request: &accesskit::ActionRequest,
     ) -> bool {
         false
     }

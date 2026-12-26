@@ -1008,7 +1008,7 @@ pub(super) fn publish_accessibility(
     (text, app): (&mut fret_core::text::TextLayoutCache, &mut impl HostApp),
     sampled_at: &mut Option<Instant>,
     now: Instant,
-    deliver: impl FnMut(&mut dyn FnMut() -> accesskit::TreeUpdate),
+    mut deliver: impl FnMut(&mut dyn FnMut() -> accesskit::TreeUpdate),
 ) -> Option<Instant> {
     let Some((surface, ui)) = active else {
         *sampled_at = None;
@@ -1036,7 +1036,55 @@ pub(super) fn publish_accessibility(
         scale: coordinates.scale(),
     };
     let frame = sample_accessibility_scroll(ui, sampled_at, now);
-    bridge.update_if_active_with_scroll(&ui.tree, ui.root, text, target, frame, deliver);
+    let custom_target = app.custom_accessibility_target(surface);
+    let mut captured_nodes = Vec::new();
+    let mut delivered_focus = None;
+    bridge.update_if_active_with_scroll(&ui.tree, ui.root, text, target, frame, |factory| {
+        deliver(&mut || {
+            let update = factory();
+            if update.tree_id == ui.tree_id {
+                delivered_focus = Some(update.focus);
+                if custom_target.is_some() {
+                    captured_nodes.extend(update.nodes.iter().cloned());
+                }
+            }
+            update
+        });
+    });
+    if let Some(target_node) = custom_target
+        && let Some(target_access_id) = bridge.published_id(target_node)
+    {
+        let emitted_base = captured_nodes
+            .into_iter()
+            .rev()
+            .find(|(id, _)| *id == target_access_id)
+            .map(|(_, node)| node);
+        if app.needs_custom_accessibility_update(
+            surface,
+            ui,
+            target_access_id,
+            emitted_base.as_ref(),
+        ) {
+            let focus = delivered_focus
+                .or_else(|| {
+                    ui.tree
+                        .focused_for_seat(fret_core::SeatId::PRIMARY)
+                        .and_then(|node| bridge.published_id(node))
+                })
+                .or_else(|| bridge.published_id(ui.root))
+                .unwrap_or(target_access_id);
+            deliver(&mut || {
+                app.build_custom_accessibility_update(
+                    surface,
+                    ui,
+                    text,
+                    target_access_id,
+                    emitted_base.as_ref(),
+                    focus,
+                )
+            });
+        }
+    }
     // A due update is left pending if the adapter declined its factory. Retry at its next event.
     bridge
         .next_scroll_update_after()

@@ -113,6 +113,13 @@ struct ImeTarget {
     identity: u64,
     focus_revision: u64,
     epoch: u64,
+    custom: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionDocRevision {
+    Core(DocRevision),
+    Custom(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +127,45 @@ pub(in crate::session) struct ImeSessionStamp {
     surface: SurfaceId,
     occupant: OccupantId,
     ime_session_epoch: u64,
-    doc_revision: DocRevision,
+    doc_revision: SessionDocRevision,
+}
+
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ),
+    target_os = "windows"
+))]
+pub(super) fn ime_query_for(
+    ui: &HostedSurface,
+    text: &mut fret_core::text::TextLayoutCache,
+) -> Option<fret_core::ImeQuery> {
+    if let Some(query) = ui.tree.ime_query(ui.root, text) {
+        return Some(query);
+    }
+    let snapshot = ui.custom_ime()?;
+    let node = ui.tree.focused()?;
+    if node != snapshot.node()
+        || !ui.tree.window_has_focus(ui.root)
+        || ui
+            .tree
+            .semantic_flags(node)
+            .contains(SemanticsFlags::SECRET)
+        || !ui.tree.can_interact_in(ui.root, node, Interaction::Focus)
+    {
+        return None;
+    }
+    Some(fret_core::ImeQuery {
+        node,
+        purpose: ImePurpose::Normal,
+        cursor_area: snapshot
+            .composition_area()
+            .unwrap_or(snapshot.cursor_area()),
+        clipped: snapshot.is_clipped(),
+        marked_range_utf16: None,
+    })
 }
 
 #[derive(PartialEq, Eq)]
@@ -145,9 +190,28 @@ impl SurroundingSnapshot {
         if ui.tree.text_commit_is_ime(node) {
             return None;
         }
-        let edit = ui.tree.text_edit(node)?;
-        let draft = edit.draft();
-        let selection = edit.selection();
+        if let Some(edit) = ui.tree.text_edit(node) {
+            let draft = edit.draft();
+            let selection = edit.selection();
+            let spare =
+                super::window_seam::IME_SURROUNDING_MAX_BYTES.checked_sub(selection.len())?;
+            let start = draft.ceil_char_boundary(selection.start.saturating_sub(spare / 2));
+            let end = draft.floor_char_boundary(selection.end.saturating_add(spare - spare / 2));
+            return Some(Self {
+                stamp,
+                excerpt: start..end,
+                selection,
+                caret: edit.caret(),
+            });
+        }
+        let custom = ui.custom_ime().filter(|s| s.node() == node)?;
+        if custom.is_composing() {
+            return None;
+        }
+        let draft = custom.surrounding_text();
+        let a = custom.surrounding_anchor_utf8().min(draft.len());
+        let c = custom.surrounding_cursor_utf8().min(draft.len());
+        let selection = a.min(c)..a.max(c);
         let spare = super::window_seam::IME_SURROUNDING_MAX_BYTES.checked_sub(selection.len())?;
         let start = draft.ceil_char_boundary(selection.start.saturating_sub(spare / 2));
         let end = draft.floor_char_boundary(selection.end.saturating_add(spare - spare / 2));
@@ -155,7 +219,7 @@ impl SurroundingSnapshot {
             stamp,
             excerpt: start..end,
             selection,
-            caret: edit.caret(),
+            caret: c,
         })
     }
 
@@ -167,7 +231,15 @@ impl SurroundingSnapshot {
         )
     ))]
     fn update(&self, ui: &HostedSurface) -> Option<ImeUpdate> {
-        let draft = ui.tree.text_edit(self.stamp.occupant.node)?.draft();
+        let draft = ui
+            .tree
+            .text_edit(self.stamp.occupant.node)
+            .map(|edit| edit.draft())
+            .or_else(|| {
+                ui.custom_ime()
+                    .filter(|s| s.node() == self.stamp.occupant.node)
+                    .map(|s| s.surrounding_text())
+            })?;
         let anchor = if self.caret == self.selection.start {
             self.selection.end
         } else {
@@ -221,14 +293,31 @@ impl ImeTarget {
         let tree = &ui.tree;
         let node = tree.focused()?;
         if !tree.window_has_focus(ui.root)
-            || !tree.is_text_editing(node)
-            || !tree.can_interact_in(ui.root, node, Interaction::Edit)
-            || tree
-                .text_edit(node)?
-                .config()
-                .is_some_and(|config| config.ime_purpose == ImePurpose::Password)
             || tree.semantic_flags(node).contains(SemanticsFlags::SECRET)
         {
+            return None;
+        }
+        if tree.is_text_editing(node) {
+            if !tree.can_interact_in(ui.root, node, Interaction::Edit)
+                || tree
+                    .text_edit(node)?
+                    .config()
+                    .is_some_and(|config| config.ime_purpose == ImePurpose::Password)
+            {
+                return None;
+            }
+            return Some(Self {
+                surface,
+                tree: tree.id(),
+                node,
+                identity: tree.semantics_id(node),
+                focus_revision: tree.focus_revision_for_seat(SeatId::PRIMARY),
+                epoch: tree.text_ime_epoch(node)?,
+                custom: false,
+            });
+        }
+        let custom = ui.custom_ime().filter(|s| s.node() == node)?;
+        if !tree.can_interact_in(ui.root, node, Interaction::Focus) {
             return None;
         }
         Some(Self {
@@ -237,7 +326,8 @@ impl ImeTarget {
             node,
             identity: tree.semantics_id(node),
             focus_revision: tree.focus_revision_for_seat(SeatId::PRIMARY),
-            epoch: tree.text_ime_epoch(node)?,
+            epoch: custom.ime_epoch(),
+            custom: true,
         })
     }
 }
@@ -549,7 +639,15 @@ impl ImeCache {
     fn editor_stamp(&self, surface: SurfaceId, ui: &HostedSurface) -> Option<ImeSessionStamp> {
         let target = self.target?;
         let occupant = self.occupant?;
-        let doc_revision = ui.tree.text_edit(target.node)?.doc_revision();
+        let doc_revision = if target.custom {
+            SessionDocRevision::Custom(
+                ui.custom_ime()
+                    .filter(|s| s.node() == target.node)?
+                    .doc_revision(),
+            )
+        } else {
+            SessionDocRevision::Core(ui.tree.text_edit(target.node)?.doc_revision())
+        };
         (occupant.node == target.node
             && occupant.tree == target.tree
             && occupant.is_live_in(&ui.tree)
@@ -660,14 +758,26 @@ impl ImeCache {
     pub(super) fn discard_retired_preedit(&self, ui: &mut HostedSurface) {
         if let Some(target) = self.target
             && self.occupant.is_some_and(|id| id.is_live_in(&ui.tree))
-            && ui.tree.text_ime_epoch(target.node) == Some(target.epoch)
         {
-            let _ = ui.tree.discard_text_preedit(ui.root, target.node);
+            if target.custom {
+                if ui
+                    .custom_ime()
+                    .is_some_and(|s| s.node() == target.node && s.ime_epoch() == target.epoch)
+                {
+                    ui.request_custom_ime_discard(target.node);
+                }
+            } else if ui.tree.text_ime_epoch(target.node) == Some(target.epoch) {
+                let _ = ui.tree.discard_text_preedit(ui.root, target.node);
+            }
         }
     }
 
     fn disable_editor(&mut self, target: ImeTarget, ui: &mut HostedSurface, os: &str) {
-        let _ = ui.tree.discard_text_preedit(ui.root, target.node);
+        if target.custom {
+            ui.request_custom_ime_discard(target.node);
+        } else {
+            let _ = ui.tree.discard_text_preedit(ui.root, target.node);
+        }
         if native_ime_consumes_terminating_key(os, &Ime::Disabled) {
             ui.tree.finish_ime_key_sequence(ui.root);
         }
@@ -687,13 +797,24 @@ impl ImeCache {
             .escape
             .ending
             .and_then(|_| ImeTarget::current(surface, ui));
-        let pending_commit = target.is_some_and(|target| ui.tree.text_commit_is_ime(target.node));
+        let pending_commit = target.is_some_and(|target| {
+            if target.custom {
+                ui.custom_ime()
+                    .is_some_and(|s| s.node() == target.node && s.is_composing())
+            } else {
+                ui.tree.text_commit_is_ime(target.node)
+            }
+        });
         if !self.escape.consume(target, event, pending_commit, now) {
             return false;
         }
         if matches!(event, InputEvent::KeyDown { repeat: false, .. }) {
             if let Some(target) = target {
-                let _ = ui.tree.discard_text_preedit(ui.root, target.node);
+                if target.custom {
+                    ui.request_custom_ime_discard(target.node);
+                } else {
+                    let _ = ui.tree.discard_text_preedit(ui.root, target.node);
+                }
             }
             ui.tree.finish_ime_key_sequence(ui.root);
         }
@@ -752,7 +873,7 @@ impl NativeWindow {
         let active = self.active.zip(ui).filter(|_| !self.retiring);
         let query = active.and_then(|(surface, ui)| {
             let target = ImeTarget::current(surface, ui);
-            ui.tree.ime_query(ui.root, text).and_then(|mut query| {
+            ime_query_for(ui, text).and_then(|mut query| {
                 if target.is_none() && query.purpose != ImePurpose::Password {
                     return None;
                 }
@@ -890,16 +1011,20 @@ impl NativeWindow {
         self.validate_ime_session(Some(ui));
         let stamp = self.ime.admit_event(surface, ui, &event)?;
         let target = self.ime.target?;
-        self.ime.escape.observe(
-            target,
-            &event,
-            ui.tree.marked_range_utf16(target.node).is_some(),
-            Instant::now(),
-            std::env::consts::OS,
-        );
+        let marked = if target.custom {
+            ui.custom_ime()
+                .is_some_and(|s| s.node() == target.node && s.is_composing())
+        } else {
+            ui.tree.marked_range_utf16(target.node).is_some()
+        };
+        self.ime
+            .escape
+            .observe(target, &event, marked, Instant::now(), std::env::consts::OS);
         match event {
             Ime::Enabled => {
-                ui.tree.resume_text_ime(ui.root, target.node);
+                if !target.custom {
+                    ui.tree.resume_text_ime(ui.root, target.node);
+                }
                 self.invalidate_ime_area();
                 self.request_redraw();
                 None
@@ -1558,6 +1683,108 @@ mod ime_session_tests {
                 .unwrap()
                 .draft()
                 .contains("replacement")
+        );
+    }
+    #[test]
+    fn custom_editor_ime_target_admits_cjk_composition_commit_cancel_and_focus_handoff() {
+        use crate::session::CustomImeSnapshot;
+        use fret_render::Rect;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let slot = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        let other = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("other".into()),
+                NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        tree.set_text_input(other, Some(Default::default()));
+        tree.set_focus(Some(slot));
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut text = TextLayoutCache::new();
+        assert!(text.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
+        ui.layout(
+            SurfaceCoordinates::new([320, 120], 1.0, 1.0).surface(),
+            &mut text,
+        )
+        .unwrap();
+
+        let anchor = Rect::new(24.0, 42.0, 2.0, 18.0);
+        ui.set_custom_ime(Some(
+            CustomImeSnapshot::new(slot, 1, 1, anchor).with_surrounding("let x = 1;", 4, 4),
+        ));
+
+        let mut cache = ImeCache::default();
+        let platform = FakeWindow::default();
+        let mapping = SurfaceCoordinates::new([320, 120], 1.0, 1.0).mapping();
+        cache.settle_target(
+            Some((SURFACE, &ui)),
+            ime_query_for(&ui, &mut text),
+            mapping,
+            &platform,
+        );
+        let updates = platform.ime.take();
+        assert!(updates.contains(&ImeUpdate::Enable([24.0, 42.0, 2.0, 18.0])));
+        assert!(updates.contains(&ImeUpdate::Surrounding {
+            text: "let x = 1;".into(),
+            cursor: 4,
+            anchor: 4,
+        }));
+
+        let stamp = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
+        assert_eq!(stamp.occupant.node, slot);
+        assert_eq!(
+            cache.admit_event(SURFACE, &ui, &Ime::Preedit("nihao".into(), Some((0, 5)))),
+            Some(stamp)
+        );
+        // Simulate active composition moving candidate rect.
+        let comp_rect = Rect::new(24.0, 42.0, 48.0, 18.0);
+        ui.set_custom_ime(Some(
+            CustomImeSnapshot::new(slot, 1, 1, anchor)
+                .with_composition(true, Some(comp_rect))
+                .with_surrounding("let nihao x = 1;", 4, 9),
+        ));
+        cache.settle_target(
+            Some((SURFACE, &ui)),
+            ime_query_for(&ui, &mut text),
+            mapping,
+            &platform,
+        );
+        assert_eq!(
+            platform.ime.take(),
+            [
+                ImeUpdate::CursorArea([24.0, 42.0, 48.0, 18.0]),
+                ImeUpdate::Surrounding {
+                    text: String::new(),
+                    cursor: 0,
+                    anchor: 0,
+                },
+            ]
+        );
+        assert_eq!(
+            cache.admit_event(SURFACE, &ui, &Ime::Commit("你好".into())),
+            Some(stamp)
+        );
+
+        // Moving focus to a standard TextInput retires the custom IME target and discards preedit.
+        ui.tree.set_focus(Some(other));
+        assert!(cache.validate_target(Some((SURFACE, &mut ui)), |update| {
+            platform.ime_update(update)
+        }));
+        assert_eq!(ui.take_custom_ime_discard(), Some(slot));
+        assert_eq!(platform.ime.take(), [ImeUpdate::Disable]);
+        assert!(
+            cache
+                .admit_event(SURFACE, &ui, &Ime::Commit("stale".into()))
+                .is_none()
         );
     }
 }

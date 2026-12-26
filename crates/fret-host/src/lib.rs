@@ -67,9 +67,9 @@ pub use session::FontPolicy;
 pub use session::{
     ActiveDocumentPane, ActiveMenuBarPopup, AnchoredMenuPopup, ClipboardError, ClipboardImage,
     ClipboardOffer, ClipboardPayload, ClipboardService, CloseDecision, ClosePlan, CloseReason,
-    ContinuousGrab, ContinuousGrabMode, CursorGrab, FrameRequests, Fullscreen, HostApp,
-    HostCommand, HostConfig, HostEnvironment, HostError, HostEventProxy, HostSession, Icon,
-    LockOwner, MenuPopupBridge, MenuPopupFallback, MenuPopupPresentation, PaneScheduling,
+    ContinuousGrab, ContinuousGrabMode, CursorGrab, CustomImeSnapshot, FrameRequests, Fullscreen,
+    HostApp, HostCommand, HostConfig, HostEnvironment, HostError, HostEventProxy, HostSession,
+    Icon, LockOwner, MenuPopupBridge, MenuPopupFallback, MenuPopupPresentation, PaneScheduling,
     ResizeDirection, SurfaceRole, UiSurfaceRuntime, UserAttentionType, WindowChromeSlots,
     WindowLevel, gamepad_button_key,
 };

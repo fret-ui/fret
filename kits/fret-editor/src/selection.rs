@@ -973,8 +973,9 @@ impl SelectionSet {
     }
 
     /// Builds one atomic [`ChangeSet`] for clipboard paste with multi-line distribution:
-    /// when `self.len() > 1` and `clipboard` splits into exactly `self.len()` logical lines
-    /// (respecting LF, CR, and CRLF), distributes 1 line per cursor; otherwise inserts the full
+    /// when `self.len() > 1` and `clipboard` splits into `self.len()` logical lines
+    /// (respecting LF, CR, and CRLF, and ignoring a single trailing empty line after a final
+    /// line terminator), distributes 1 line per cursor; otherwise inserts the full
     /// `clipboard` text at every cursor.
     pub fn build_paste(
         &self,
@@ -982,15 +983,14 @@ impl SelectionSet {
         clipboard: &str,
     ) -> Result<MultiCursorEdit, ChangeError> {
         let normalized = self.normalize(rope);
-        let lines = split_clipboard_lines(clipboard);
-        let distribute = normalized.len() > 1 && lines.len() == normalized.len();
+        let distributed = distribute_paste_lines(clipboard, normalized.len());
 
         let mut edits = Vec::with_capacity(normalized.len());
         let mut raw_carets = Vec::with_capacity(normalized.len());
         let mut shift: isize = 0;
 
         for (idx, &range) in normalized.ranges().iter().enumerate() {
-            let piece = if distribute { lines[idx] } else { clipboard };
+            let piece = distributed.as_deref().map_or(clipboard, |lines| lines[idx]);
             let from = range.from();
             let to = range.to();
             edits.push(TextEdit::replace(from, to, piece));
@@ -1279,6 +1279,21 @@ fn split_clipboard_lines(text: &str) -> Vec<&str> {
     }
     lines.push(&text[start..]);
     lines
+}
+
+/// Resolves per-cursor clipboard slices when `cursor_count > 1` and `clipboard` contains
+/// `cursor_count` logical lines (recognizing LF, CRLF, and CR, and allowing one trailing
+/// line terminator after the final line). Returns `None` when the full clipboard text should
+/// be inserted verbatim at every cursor.
+pub(crate) fn distribute_paste_lines(clipboard: &str, cursor_count: usize) -> Option<Vec<&str>> {
+    if cursor_count <= 1 {
+        return None;
+    }
+    let mut lines = split_clipboard_lines(clipboard);
+    if lines.len() == cursor_count + 1 && lines.last() == Some(&"") {
+        lines.pop();
+    }
+    (lines.len() == cursor_count).then_some(lines)
 }
 
 /// Returns sorted, deduplicated logical line indices touched by any range in `selection`.
