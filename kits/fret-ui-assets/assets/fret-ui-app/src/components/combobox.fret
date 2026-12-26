@@ -363,6 +363,22 @@ export component ComboboxCreateItem(...root: Props<Layout, Paint, Typography, Mo
     }
 }
 
+component ComboboxStatusSlots(load_error: String, creatable: Bool) {
+    slot loading(part: loading)
+    if load_error != "" {
+        col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
+            slot load_error
+            slot retry
+        }
+    }
+    slot empty(part: empty)
+    if creatable {
+        ComboboxCreateItem() as export part create_option = create_option {
+            export part create_label = create_label
+        }
+    }
+}
+
 export component Combobox(
     items: List<ChoiceItem> = [],
     groups: List<ChoiceGroupSection> = [],
@@ -396,6 +412,9 @@ export component Combobox(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event retry()
+    event dismiss()
+    event create(String)
+    let grouped = len(groups) > 0 && !virtualized
 
     Field(
         label: label,
@@ -408,174 +427,106 @@ export component Combobox(
         ...root,
     ) as export part root = root: Skin<Paint> {
         fill(invalid) {
-            ComboboxControl(
-                items: items,
-                groups: groups,
-                virtualized: virtualized,
-                local_filter: local_filter,
-                adapter: adapter,
-                rich_adapter: rich_adapter,
-                variable_height: variable_height,
-                value <=>? value,
+            ComboboxRoot::<RowKey>(
                 label: label,
-                invalid: invalid,
-                placeholder: placeholder,
-                search_label: search_label,
+                value <=>? value,
+                open <=>? open,
+                local_filter: local_filter,
                 creatable: creatable,
                 create_label_template: create_label_template,
                 selected_items: selected_items,
                 loading: loading,
-                load_error: load_error,
+                error: load_error != "",
                 results_revision: results_revision,
                 query_revision: query_revision,
-                results_height: results_height,
-                open <=>? open,
                 disabled: disabled,
             ) {
-                export on { dismiss, create }
-                export part {
-                    trigger,
-                    value_label,
-                    content,
-                    input,
-                    option,
-                    option_label,
-                    group,
-                    group_label,
-                    group_separator,
-                    create_option,
-                    create_label,
+                on create(query) => emit self::create(query)
+                ComboboxTrigger(
+                    label: label,
+                    placeholder: placeholder,
+                    invalid: invalid,
+                    disabled: disabled,
+                ) {
+                    export part { trigger, value_label }
                 }
-                fill loading(relay: true) {
-                    slot loading {
-                        text(loading_label, role: .status, a11y_live: .polite, selectable: false)
-                            as export part loading: Skin<Paint, Typography>
-                    }
-                }
-                fill load_error(relay: true) {
-                    slot load_error {
-                        text(
-                            load_error,
-                            role: .alert,
-                            color: $AppTokens.status.danger_ink,
-                            overflow_wrap: .anywhere,
-                            selectable: true,
-                        ) as export part load_error: Skin<Paint, Typography>
-                    }
-                }
-                fill retry(relay: true) {
-                    slot retry {
-                        button(
-                            a11y_label: retry_label,
-                            skin: AppControl,
-                            h: clamp(32dp, .fit, .unbounded),
-                            disabled: disabled,
-                        ) as export part retry: Skin<Paint> {
-                            on click => emit self::retry()
-                            text(retry_label, selectable: false)
+                ComboboxContent() {
+                    export part content = content
+                    on dismiss => emit self::dismiss()
+                    text_input(
+                        w: 100%,
+                        skin: ComboboxSearchSkin,
+                        a11y_label: search_label,
+                        placeholder: search_label,
+                    ) as export part input: Skin<Paint, Typography>
+                    ComboboxList(
+                        max_height: results_height * 1dp,
+                        grouped: grouped,
+                        virtualized: virtualized,
+                    ) {
+                        ChoiceRows(
+                            items: items,
+                            groups: groups,
+                            virtualized: virtualized,
+                            adapter: adapter,
+                            rich_adapter: rich_adapter,
+                            variable_height: variable_height,
+                        ) {
+                            export part {
+                                group,
+                                group_label,
+                                group_separator,
+                                option,
+                                option_label,
+                            }
                         }
-                    }
-                }
-                fill empty(relay: true) {
-                    slot empty {
-                        ComboboxEmpty(label: empty_label) as export part empty = empty
+                        ComboboxStatusSlots(load_error: load_error, creatable: creatable) {
+                            export part { create_option, create_label }
+                            fill loading(relay: true) {
+                                slot loading {
+                                    text(
+                                        loading_label,
+                                        role: .status,
+                                        a11y_live: .polite,
+                                        selectable: false,
+                                    ) as export part loading: Skin<Paint, Typography>
+                                }
+                            }
+                            fill load_error(relay: true) {
+                                slot load_error {
+                                    text(
+                                        load_error,
+                                        role: .alert,
+                                        color: $AppTokens.status.danger_ink,
+                                        overflow_wrap: .anywhere,
+                                        selectable: true,
+                                    ) as export part load_error: Skin<Paint, Typography>
+                                }
+                            }
+                            fill retry(relay: true) {
+                                slot retry {
+                                    button(
+                                        a11y_label: retry_label,
+                                        skin: AppControl,
+                                        h: clamp(32dp, .fit, .unbounded),
+                                        disabled: disabled,
+                                    ) as export part retry: Skin<Paint> {
+                                        on click => emit self::retry()
+                                        text(retry_label, selectable: false)
+                                    }
+                                }
+                            }
+                            fill empty(relay: true) {
+                                slot empty {
+                                    ComboboxEmpty(label: empty_label) as export part empty = empty
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         fill error => slot
-    }
-}
-
-component ComboboxControl(
-    items: List<ChoiceItem> = [],
-    groups: List<ChoiceGroupSection>,
-    virtualized: Bool = false,
-    local_filter: Bool = true,
-    adapter: VirtualAdapter<ChoiceItem>? = null,
-    rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
-    variable_height: Bool = false,
-    inout value: RowKey? = null,
-    label: String = t("fret-ui-app-option"),
-    invalid: Bool = false,
-    placeholder: String = t("fret-ui-app-choose-option"),
-    search_label: String = t("fret-ui-app-filter-options"),
-    creatable: Bool,
-    create_label_template: String,
-    selected_items: List<SelectedItem> = [],
-    loading: Bool = false,
-    load_error: String = "",
-    results_revision: Int? = null,
-    query_revision: Int? = null,
-    results_height: Int = 144,
-    inout open: Bool? = null,
-    disabled: Bool = false,
-) wraps headless::Combobox {
-    event dismiss()
-    event create(String)
-    let grouped = len(groups) > 0 && !virtualized
-    col(
-        w: 100%,
-        selected_items: selected_items,
-        error: load_error != "",
-        local_filter: local_filter,
-        creatable: creatable,
-        create_label_template: create_label_template,
-        loading: loading || (query_revision != null && query_revision != results_revision),
-        value <=>? value,
-        open <=>? open,
-        placement_gap: 6dp,
-        disabled: disabled,
-        a11y_label: label,
-    ) {
-        on create(query) => emit self::create(query)
-        when results_revision != null { results_revision: results_revision }
-        ComboboxTrigger(
-            label: label,
-            placeholder: placeholder,
-            invalid: invalid,
-            disabled: disabled,
-        ) as export part trigger = trigger {
-            export part value_label = value_label
-        }
-        ComboboxContent() as export part content = content {
-            on dismiss => emit self::dismiss()
-            text_input(
-                w: 100%,
-                skin: ComboboxSearchSkin,
-                a11y_label: search_label,
-                placeholder: search_label,
-            ) as export part input: Skin<Paint, Typography>
-            ComboboxList(
-                max_height: results_height * 1dp,
-                grouped: grouped,
-                virtualized: virtualized,
-            ) {
-                ChoiceRows(
-                    items: items,
-                    groups: groups,
-                    virtualized: virtualized,
-                    adapter: adapter,
-                    rich_adapter: rich_adapter,
-                    variable_height: variable_height,
-                ) {
-                    export part { group, group_label, group_separator, option, option_label }
-                }
-                slot loading(part: loading)
-                if load_error != "" {
-                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
-                        slot load_error
-                        slot retry
-                    }
-                }
-                slot empty(part: empty)
-                if creatable {
-                    ComboboxCreateItem() as export part create_option = create_option {
-                        export part create_label = create_label
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -738,7 +689,6 @@ component TagEditor(
     event retry()
     event dismiss()
     event create(String)
-    let results_limit = choice_results_limit(results_height ?? 240dp)
     let remote_prefix = remove_prefix ?? t("fret-ui-app-remove")
     let close_size = $env.pointer_coarse ? 44dp : 32dp
     let has_error = error != ""
@@ -1004,14 +954,7 @@ component TagEditor(
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 480dp),
-                axis: .y,
-                overscroll: .contain,
-                focusable: false,
-            ) {
-                when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+            ComboboxList(max_height: results_height ?? 240dp) {
                 for item in items key item.id {
                     ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled)
                         as export part option = option {
@@ -1073,7 +1016,7 @@ export component Autocomplete<T>(
     state edits: Int = 0
     let versioned = query_revision != null || results_revision != null
     let pending = loading || (versioned && (query_revision ?? edits) != results_revision)
-    let results_limit = choice_results_limit(results_height * 1dp, len(groups) > 0 && !virtualized)
+    let grouped = len(groups) > 0 && !virtualized
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -1101,15 +1044,11 @@ export component Autocomplete<T>(
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 480dp),
-                axis: .y,
-                overscroll: .contain,
-                focusable: false,
+            ComboboxList(
+                max_height: results_height * 1dp,
+                grouped: grouped,
+                virtualized: virtualized,
             ) {
-                when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-                when virtualized { h: results_limit }
                 ChoiceRows(
                     items: items,
                     groups: groups,

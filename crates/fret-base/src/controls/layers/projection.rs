@@ -231,17 +231,7 @@ impl Layers {
     }
 
     fn relation_target(tree: &UiTree, content: NodeId, node: NodeId) -> bool {
-        if tree.kind(node).is_none() || !within(tree, node, content) || !tree.is_available(node) {
-            return false;
-        }
-        std::iter::successors(Some(node), |&current| {
-            (current != content).then(|| tree.parent(current)).flatten()
-        })
-        .all(|current| {
-            let flags = tree.semantic_flags(current);
-            fret_core::NodeEligibility::projects_semantics(flags)
-                && !flags.intersects(Flags::HIDDEN | Flags::SECRET | Flags::AGENT_HIDDEN)
-        })
+        crate::controls::semantic_relation_target(tree, content, node)
     }
 
     pub(super) fn relation_targets(

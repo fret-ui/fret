@@ -25,10 +25,6 @@ import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret
 
 import { PopupArrow, PopupPanelSkin } from "./popup_chrome.fret"
 
-context submenu_arrows: Bool = false
-
-context submenu_corridors: Bool = true
-
 context menu_open_state: Bool = false
 
 context menu_show_arrow: Bool = false
@@ -300,8 +296,8 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
 
 skin MenuPanelSkin {
     ...PopupPanelSkin(menu: true)
-    w: clamp(0dp, 224dp, 100vw)
-    h: clamp(0dp, .fit, 480dp)
+    w: clamp(0dp, 224dp, max(0dp, 100vw - 16dp))
+    h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp)))
     pad: 0dp
 }
 
@@ -355,8 +351,8 @@ component SubmenuPopup(
         }
         col(skin: MenuPanelSkin, a11y_label: item.label)
             as export part content: Skin<Paint, Typography> {
-            provide submenu_arrows: show_arrow
-            provide submenu_corridors: safe_corridor
+            provide menu_show_arrow: show_arrow
+            provide menu_safe_corridor: safe_corridor
             MenuViewport() {
                 slot items
             }
@@ -398,15 +394,16 @@ component MenuLimit(
                 },
                 selected: null,
                 close_on_select: true,
-            ) as export part entry = entry {
+            ) as part entry = entry {
+                export part entry = entry
                 on select(key) => emit self::fallback(key)
             }
         } else {
             MenuEntry(item: item, selected: selected, close_on_select: close_on_select)
-                as export part entry = entry {
+                as part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
-                export part { indicator, label }
+                export part { entry = entry, indicator, label }
             }
         }
     }
@@ -414,15 +411,15 @@ component MenuLimit(
 
 // Child fills repeat with the parent's loop key. Each call site adds one authored level.
 component MenuLevel(items: List<MenuItem>, selected: RowKey?, close_on_select: Bool?) {
-    consume submenu_arrows as show_arrow
-    consume submenu_corridors as safe_corridor
+    consume menu_show_arrow as show_arrow
+    consume menu_safe_corridor as safe_corridor
     event select(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
         if item.kind == .Submenu || len(item.items) > 0 {
             SubmenuPopup(item: item, show_arrow: show_arrow, safe_corridor: safe_corridor)
-                as export part entry = entry {
-                export part { trigger, content }
+                as part entry = entry {
+                export part { entry = entry, trigger, content }
                 fill items {
                     slot child(
                         items: item.items,
@@ -432,10 +429,10 @@ component MenuLevel(items: List<MenuItem>, selected: RowKey?, close_on_select: B
             }
         } else {
             MenuEntry(item: item, selected: selected, close_on_select: close_on_select)
-                as export part entry = entry {
+                as part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
-                export part { indicator, label }
+                export part { entry = entry, indicator, label }
             }
         }
     }
@@ -566,76 +563,49 @@ export component Menu(
     show_arrow: Bool = false,
     safe_corridor: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::Menu {
+) {
     event select(RowKey)
     event fallback(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
-    col(
-        w: .fit,
-        skin: AppTextSkin,
-        ...root,
+    DropdownMenuShell::<Bool?>(
         open <=>? open,
         menu_group: menu_group,
+        show_arrow: show_arrow,
         safe_corridor: safe_corridor,
-    ) as export part root: Skin<Paint> {
-        provide submenu_arrows: show_arrow
-        provide submenu_corridors: safe_corridor ?? true
-        row &trigger(
-            key: "menu_trigger",
-            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
-            display: attached ? .contents : .auto,
-            align_y: .center,
-            a11y_label: trigger_label,
-        ) as export part trigger: Skin<Paint, Typography> {
-            when .open && !.pressed && !.disabled { bg: $AppTokens.accent.subtle }
-            slot trigger {
-                if !attached {
-                    text(trigger_label, selectable: false)
-                    Icon(
-                        glyph: $Icons.chevron_down,
-                        size: 16dp,
-                        color: $AppTokens.text.muted,
-                        a11y: .decorative,
-                    ) @visual_from(&trigger, .disabled) {
-                        when .disabled { color: $AppTokens.text.disabled }
-                    }
-                }
-            }
+        ...root,
+    ) {
+        export part root = root
+        DropdownMenuTrigger(key: "menu_trigger", label: trigger_label, attached: attached) {
+            export part trigger = trigger
+            fill => slot trigger
         }
-        col(skin: MenuPanelSkin, a11y_label: title == "" ? trigger_label : title)
-            as export part content: Skin<Paint, Typography> {
+        DropdownMenuContent(show_arrow: show_arrow, label: title == "" ? trigger_label : title) {
+            export part { content, arrow }
             on dismiss => emit self::dismiss()
-            MenuViewport() {
-                if title != "" {
-                    text(
-                        title,
-                        pad_x: $AppDensityTokens.control.pad_x,
-                        pad_top: $AppTokens.space.xs,
-                        pad_bottom: $AppTokens.space.sm,
-                        font_size: $AppTokens.font.size_sm,
-                        color: $AppTokens.text.muted,
-                        font_weight: 600,
-                        selectable: false,
-                    ) as export part title: Skin<Paint, Typography>
-                }
-                slot items {
-                    MenuItems(
-                        items: items,
-                        depth_label: depth_label,
-                        palette_label: palette_label,
-                        selected: selected,
-                        close_on_select: close_on_select,
-                    ) {
-                        on select(key) => emit self::select(key)
-                        on fallback(key) => emit self::fallback(key)
-                        on check_request(request) => emit self::check_request(request)
-                        export part { entry = entry, label = label, indicator = indicator }
-                    }
+            if title != "" {
+                DropdownMenuLabel(
+                    label: title,
+                    pad_top: $AppTokens.space.xs,
+                    pad_bottom: $AppTokens.space.sm,
+                    font_weight: 600,
+                ) {
+                    export part title = heading
                 }
             }
-            if show_arrow {
-                PopupArrow() as export part arrow = arrow
+            slot items {
+                MenuItems(
+                    items: items,
+                    depth_label: depth_label,
+                    palette_label: palette_label,
+                    selected: selected,
+                    close_on_select: close_on_select,
+                ) {
+                    on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
+                    on check_request(request) => emit self::check_request(request)
+                    export part { entry = entry, label = label, indicator = indicator }
+                }
             }
         }
     }
@@ -653,60 +623,42 @@ export component ContextMenu(
     menu_group: String? = null,
     inout open: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::ContextMenu {
+) {
     event select(RowKey)
     event fallback(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
-    col &host(
-        w: .fit,
-        skin: AppTextSkin,
-        ...root,
+    ContextMenuRoot(
         open <=>? open,
-        menu_group: menu_group,
         placement_point: placement_point,
-        a11y_label: label,
-    ) as export part root: Skin<Paint> {
-        row(
-            key: "menu_trigger",
-            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
-            display: attached ? .contents : .auto,
-            a11y_label: label,
-        ) as export part trigger: Skin<Paint, Typography> {
-            slot {
-                if !attached {
-                    text(label, selectable: false)
-                }
-            }
+        menu_group: menu_group,
+        label: label,
+        ...root,
+    ) {
+        export part root = root
+        ContextMenuTrigger(key: "menu_trigger", label: label, attached: attached) {
+            export part trigger = trigger
+            fill => slot
         }
-        col(skin: MenuPanelSkin, a11y_label: label)
-            as export part content: Skin<Paint, Typography> {
+        ContextMenuContent(label: label) {
+            export part content = content
             on dismiss => emit self::dismiss()
-            MenuViewport() {
-                slot items {
-                    MenuItems(
-                        items: items,
-                        depth_label: depth_label,
-                        palette_label: palette_label,
-                        selected: selected,
-                        close_on_select: close_on_select,
-                    ) {
-                        on select(key) => emit self::select(key)
-                        on fallback(key) => emit self::fallback(key)
-                        on check_request(request) => emit self::check_request(request)
-                        export part { entry = entry, label = label, indicator = indicator }
-                    }
+            slot items {
+                MenuItems(
+                    items: items,
+                    depth_label: depth_label,
+                    palette_label: palette_label,
+                    selected: selected,
+                    close_on_select: close_on_select,
+                ) {
+                    on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
+                    on check_request(request) => emit self::check_request(request)
+                    export part { entry = entry, label = label, indicator = indicator }
                 }
             }
         }
     }
-}
-
-skin CompoundMenuPanelSkin {
-    ...PopupPanelSkin(menu: true)
-    w: clamp(0dp, 224dp, max(0dp, 100vw - 16dp))
-    h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp)))
-    pad: 0dp
 }
 
 skin CompoundMenuEntrySkin(coarse: Bool, validates: Bool = false) {
@@ -721,7 +673,7 @@ component CompoundMenuContent(
 ) {
     event dismiss()
     consume menu_show_arrow as inherited_show_arrow
-    col(key: "menu_content", skin: CompoundMenuPanelSkin, a11y_label: label, ...root)
+    col(key: "menu_content", skin: MenuPanelSkin, a11y_label: label, ...root)
         as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
         MenuViewport() {
@@ -1080,9 +1032,91 @@ component CompoundMenuSubTrigger(
     }
 }
 
-export component DropdownMenuRoot(
+component CompoundMenuCheckboxItem(
+    label: String = "",
+    default_checked: Bool = false,
+    inout checked: Bool,
+    item_key: RowKey? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::MenuItemCheckbox {
+    event change(Bool)
+    event select()
+    row &entry(
+        skin: CompoundMenuEntrySkin(coarse: $env.pointer_coarse, validates: false),
+        align_y: .center,
+        value <=>? checked,
+        default_value: default_checked,
+        item_key: item_key,
+        a11y_label: label != "" ? label : null,
+        aria_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        hit: .opaque,
+        ...root,
+    ) as export part entry: Skin<Paint, Typography> {
+        on change(value: next) => emit self::change(next == true)
+        on click => emit self::select()
+        icon(
+            $Icons.check,
+            size: 16dp,
+            color: $AppTokens.accent.selection_mark,
+            opacity: 0.0,
+            a11y: .decorative,
+            hit: .none,
+        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
+            when .checked { opacity: 1.0 }
+            when .disabled { color: $AppTokens.text.disabled }
+        }
+        CompoundMenuCheckboxBody(label: label, shortcut: shortcut, disabled: disabled) {
+            export part { label = label, shortcut = shortcut }
+            fill => slot
+            fill shortcut => slot shortcut
+        }
+    }
+}
+
+component CompoundMenuSub(
     default_open: Bool = false,
     inout open: Bool,
+    disabled: Bool = false,
+    safe_corridor: Bool? = null,
+    show_arrow: Bool? = null,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event select()
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    consume menu_safe_corridor as inherited_corridor
+    let resolved_corridor = safe_corridor ?? inherited_corridor
+    col(
+        w: 100%,
+        h: .fit,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        safe_corridor: resolved_corridor,
+    ) as export part entry: Skin<Paint, Typography> {
+        provide menu_show_arrow: show_arrow ?? inherited_show_arrow
+        provide menu_safe_corridor: resolved_corridor
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select => emit self::select()
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+component DropdownMenuShell<O>(
+    default_open: Bool? = null,
+    inout open: O,
     side: PopupSide = .Bottom,
     align: PopupAlign = .Start,
     placement_gap: Int? = null,
@@ -1122,6 +1156,43 @@ export component DropdownMenuRoot(
         on select => emit self::select()
         on dismiss => emit self::dismiss()
         slot
+    }
+}
+
+export component DropdownMenuRoot(
+    default_open: Bool = false,
+    inout open: Bool,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Start,
+    placement_gap: Int? = null,
+    placement_margin: Int = 4,
+    menu_group: String? = null,
+    close_on_select: Bool? = null,
+    show_arrow: Bool = false,
+    safe_corridor: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event open_change(Bool)
+    event select()
+    event dismiss()
+    DropdownMenuShell::<Bool>(
+        default_open: default_open,
+        open <=>? open,
+        side: side,
+        align: align,
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
+        menu_group: menu_group,
+        close_on_select: close_on_select,
+        show_arrow: show_arrow,
+        safe_corridor: safe_corridor,
+        ...root,
+    ) {
+        export part root = root
+        on open_change(next) => emit self::open_change(next)
+        on select => emit self::select()
+        on dismiss => emit self::dismiss()
+        fill => slot
     }
 }
 
@@ -1255,40 +1326,24 @@ export component DropdownMenuCheckboxItem(
     disabled: Bool = false,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::MenuItemCheckbox {
+) {
     event change(Bool)
     event select()
-    row &entry(
-        skin: CompoundMenuEntrySkin(coarse: $env.pointer_coarse, validates: false),
-        align_y: .center,
-        value <=>? checked,
-        default_value: default_checked,
+    CompoundMenuCheckboxItem(
+        label: label,
+        default_checked: default_checked,
+        checked <=>? checked,
         item_key: item_key,
-        a11y_label: label != "" ? label : null,
-        aria_keyshortcuts: shortcut,
+        shortcut: shortcut,
         disabled: disabled,
         close_on_select: close_on_select,
-        hit: .opaque,
         ...root,
-    ) as export part entry: Skin<Paint, Typography> {
-        on change(value: next) => emit self::change(next == true)
-        on click => emit self::select()
-        icon(
-            $Icons.check,
-            size: 16dp,
-            color: $AppTokens.accent.selection_mark,
-            opacity: 0.0,
-            a11y: .decorative,
-            hit: .none,
-        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
-            when .checked { opacity: 1.0 }
-            when .disabled { color: $AppTokens.text.disabled }
-        }
-        CompoundMenuCheckboxBody(label: label, shortcut: shortcut, disabled: disabled) {
-            export part { label = label, shortcut = shortcut }
-            fill => slot
-            fill shortcut => slot shortcut
-        }
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
     }
 }
 
@@ -1361,31 +1416,23 @@ export component DropdownMenuSub(
     show_arrow: Bool? = null,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::Menu {
+) {
     event open_change(Bool)
     event select()
     event dismiss()
-    consume menu_show_arrow as inherited_show_arrow
-    consume menu_safe_corridor as inherited_corridor
-    let resolved_corridor = safe_corridor ?? inherited_corridor
-    col(
-        w: 100%,
-        h: .fit,
-        ...root,
-        open <=>? open,
+    CompoundMenuSub(
         default_open: default_open,
+        open <=>? open,
         disabled: disabled,
+        safe_corridor: safe_corridor,
+        show_arrow: show_arrow,
         close_on_select: close_on_select,
-        safe_corridor: resolved_corridor,
-    ) as export part entry: Skin<Paint, Typography> {
-        provide menu_show_arrow: show_arrow ?? inherited_show_arrow
-        provide menu_safe_corridor: resolved_corridor
-        provide menu_radio_group: ""
-        provide menu_radio_host_owned: false
-        on open_change(open: next) => emit self::open_change(next)
+        ...root,
+    ) as export part entry = entry {
+        on open_change(next) => emit self::open_change(next)
         on select => emit self::select()
         on dismiss => emit self::dismiss()
-        slot
+        fill => slot
     }
 }
 
@@ -1561,40 +1608,24 @@ export component ContextMenuCheckboxItem(
     disabled: Bool = false,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::MenuItemCheckbox {
+) {
     event change(Bool)
     event select()
-    row &entry(
-        skin: CompoundMenuEntrySkin(coarse: $env.pointer_coarse, validates: false),
-        align_y: .center,
-        value <=>? checked,
-        default_value: default_checked,
+    CompoundMenuCheckboxItem(
+        label: label,
+        default_checked: default_checked,
+        checked <=>? checked,
         item_key: item_key,
-        a11y_label: label != "" ? label : null,
-        aria_keyshortcuts: shortcut,
+        shortcut: shortcut,
         disabled: disabled,
         close_on_select: close_on_select,
-        hit: .opaque,
         ...root,
-    ) as export part entry: Skin<Paint, Typography> {
-        on change(value: next) => emit self::change(next == true)
-        on click => emit self::select()
-        icon(
-            $Icons.check,
-            size: 16dp,
-            color: $AppTokens.accent.selection_mark,
-            opacity: 0.0,
-            a11y: .decorative,
-            hit: .none,
-        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
-            when .checked { opacity: 1.0 }
-            when .disabled { color: $AppTokens.text.disabled }
-        }
-        CompoundMenuCheckboxBody(label: label, shortcut: shortcut, disabled: disabled) {
-            export part { label = label, shortcut = shortcut }
-            fill => slot
-            fill shortcut => slot shortcut
-        }
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
     }
 }
 
@@ -1667,31 +1698,23 @@ export component ContextMenuSub(
     show_arrow: Bool? = null,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::Menu {
+) {
     event open_change(Bool)
     event select()
     event dismiss()
-    consume menu_show_arrow as inherited_show_arrow
-    consume menu_safe_corridor as inherited_corridor
-    let resolved_corridor = safe_corridor ?? inherited_corridor
-    col(
-        w: 100%,
-        h: .fit,
-        ...root,
-        open <=>? open,
+    CompoundMenuSub(
         default_open: default_open,
+        open <=>? open,
         disabled: disabled,
+        safe_corridor: safe_corridor,
+        show_arrow: show_arrow,
         close_on_select: close_on_select,
-        safe_corridor: resolved_corridor,
-    ) as export part entry: Skin<Paint, Typography> {
-        provide menu_show_arrow: show_arrow ?? inherited_show_arrow
-        provide menu_safe_corridor: resolved_corridor
-        provide menu_radio_group: ""
-        provide menu_radio_host_owned: false
-        on open_change(open: next) => emit self::open_change(next)
+        ...root,
+    ) as export part entry = entry {
+        on open_change(next) => emit self::open_change(next)
         on select => emit self::select()
         on dismiss => emit self::dismiss()
-        slot
+        fill => slot
     }
 }
 

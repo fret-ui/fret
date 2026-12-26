@@ -5,7 +5,6 @@ import { app_target } from "../themes/comfortable.fret"
 
 import {
     AppTextSkin,
-    AppControl,
     ButtonSize,
     ButtonSizeSkin,
     ButtonSkin,
@@ -142,7 +141,14 @@ export component PopoverContent(
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
-        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+        scroll_view(
+            w: 100%,
+            h: clamp(0dp, .fit, 1fr),
+            gap: $AppTokens.space.md,
+            axis: .y,
+            overscroll: .contain,
+        ) {
+            slot direct
             col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
                 slot
             }
@@ -262,75 +268,40 @@ export component Popover(
     request_open: Bool = false,
     request_dismiss: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::Popover {
+) {
     event open()
     event dismiss()
-    col(
-        key: "popover",
-        w: .fit,
-        skin: AppTextSkin,
-        ...root,
+    PopoverRoot(
         open <=>? open,
+        side: side,
+        align: align,
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
         auto_focus: auto_focus,
-        side: anchor_side(side),
-        align: anchor_align(align),
+        attached: attached,
         spring_load_delay: spring_load_delay,
-        delegate_open: request_open,
-        delegate_dismiss: request_dismiss,
-        placement_gap: 1dp * placement_gap,
-        placement_margin: 1dp * placement_margin,
-        trigger_wrapper: attached,
-    ) as export part root: Skin<Paint> {
-        row(
-            skin: AppControl(coarse: $env.pointer_coarse),
-            display: attached ? .contents : .auto,
-            a11y_label: trigger_label,
-        ) as export part trigger: Skin<Paint, Typography> {
-            on click => {
-                if !open {
-                    emit self::open()
-                }
-            }
-            slot trigger {
-                if !attached {
-                    text(trigger_label, selectable: false)
-                }
-            }
+        request_open: request_open,
+        request_dismiss: request_dismiss,
+        ...root,
+    ) {
+        export part root = root
+        PopoverTrigger(label: trigger_label, attached: attached) {
+            export part trigger = trigger
+            on open => emit self::open()
+            fill => slot trigger
         }
-        col(
-            w: clamp(0dp, 288dp, 100vw),
-            h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
-            skin: PopupPanelSkin,
-            pad: 16dp,
-            labelled_by: &popover_title,
-            described_by: &popover_description,
-        ) as export part content: Skin<Paint, Typography> {
+        PopoverContent(show_arrow: show_arrow) {
+            export part { content, arrow }
             on dismiss => emit self::dismiss()
-            text &popover_title(
-                title,
-                skin: OverlayTitleSkin,
-                margin_bottom: $AppTokens.space.xs,
-                selectable: false,
-            )
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 1fr),
-                gap: $AppTokens.space.sm,
-                axis: .y,
-                overscroll: .contain,
-            ) {
-                if description != "" && description != title {
-                    text &popover_description(
-                        description,
-                        skin: OverlayDescriptionSkin,
-                        selectable: true,
-                    )
+            fill direct {
+                PopoverHeader() {
+                    PopoverTitle(title: title)
+                    if description != "" && description != title {
+                        PopoverDescription(description: description)
+                    }
                 }
                 slot body
-            }
-            slot footer
-            if show_arrow {
-                PopupArrow() as export part arrow = arrow
+                slot footer
             }
         }
     }

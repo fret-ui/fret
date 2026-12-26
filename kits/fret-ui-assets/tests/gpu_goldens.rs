@@ -63,6 +63,8 @@ mod grouped_choices;
 mod inspector_color;
 #[path = "registries/outliner.rs"]
 mod outliner;
+#[path = "gpu_goldens/p87_app_collapse.rs"]
+mod p87_app_collapse;
 #[path = "fixtures/packages.rs"]
 pub mod package_fixtures;
 #[path = "registries/palette.rs"]

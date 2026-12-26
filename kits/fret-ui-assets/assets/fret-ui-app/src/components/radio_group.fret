@@ -55,7 +55,12 @@ export(package) skin RadioDotSkin {
     bg: $AppTokens.accent.selection
     opacity: 0.0
     a11y: .decorative
-    when .checked { opacity: 1.0 }
+    hit: .none
+    when .checked {
+        opacity: 1.0
+        when .invalid { bg: $AppTokens.status.danger }
+        when .disabled { bg: $AppTokens.text.disabled }
+    }
 }
 
 export component RadioGroup(
@@ -90,6 +95,8 @@ export component RadioGroup(
                 emit self::change(key)
             }
         }
+        provide radio_group_orientation: orientation
+        provide radio_group_invalid: aria_invalid
         text &group_label(label, font_weight: 500, selectable: false)
             as export part label: Skin<Paint, Typography>
         flow(
@@ -99,44 +106,12 @@ export component RadioGroup(
             gap: $AppTokens.space.md,
         ) {
             for item in items key item.id {
-                row &option(
-                    key: "radio_option",
-                    w: orientation == .Vertical ? 100% : clamp(
-                        app_target($env.pointer_coarse, 0dp),
-                        .fit,
-                        100%,
-                    ),
-                    skin: ChoiceControlSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
-                    item_key: item.id,
-                    a11y_label: item.label,
+                RadioGroupItem::<RowKey>(
+                    value: item.id,
+                    label: item.label,
                     disabled: item.disabled,
-                    aria_invalid: aria_invalid,
-                ) as export part item: Skin<Paint, Typography> {
-                    frame(
-                        w: 16dp,
-                        h: max(16dp, $AppTokens.font.size_md * 1.4),
-                        self_align_y: .start,
-                        a11y: .decorative,
-                    ) {
-                        frame(
-                            key: "radio_indicator",
-                            skin: RadioIndicatorSkin(invalid: aria_invalid),
-                            anchor: .center,
-                        )
-                            as export part indicator: Skin<Paint>
-                            @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
-                            frame(key: "radio_dot", skin: RadioDotSkin)
-                                as export part dot: Skin<Paint>
-                                @visual_from(&option, .checked)
-                        }
-                    }
-                    text(
-                        item.label,
-                        key: "radio_caption",
-                        w: orientation == .Vertical ? 1fr : .fit,
-                        overflow_wrap: .anywhere,
-                        selectable: false,
-                    )
+                ) {
+                    export part { item, indicator = radio_indicator, dot = radio_dot }
                 }
             }
         }
@@ -146,25 +121,6 @@ export component RadioGroup(
 context radio_group_orientation: LayoutOrientation = .Vertical
 
 context radio_group_invalid: Bool = false
-
-skin RadioGroupIndicatorSkin {
-    ...RadioIndicatorSkin
-}
-
-skin RadioGroupDotSkin {
-    size: 8dp
-    anchor: .center
-    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill
-    bg: $AppTokens.accent.selection
-    opacity: 0.0
-    a11y: .decorative
-    hit: .none
-    when .checked {
-        opacity: 1.0
-        when .invalid { bg: $AppTokens.status.danger }
-        when .disabled { bg: $AppTokens.text.disabled }
-    }
-}
 
 export component RadioGroupRoot<K>(
     inout selected: K?,
@@ -177,6 +133,7 @@ export component RadioGroupRoot<K>(
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::RadioGroup {
+    event change(K)
     let vertical = orientation == .Vertical
     flow(
         key: "radio_options",
@@ -195,6 +152,11 @@ export component RadioGroupRoot<K>(
         aria_invalid: aria_invalid,
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
+        on change(key: next) => {
+            if let key = next {
+                emit self::change(key)
+            }
+        }
         provide radio_group_orientation: orientation
         provide radio_group_invalid: aria_invalid
         slot
@@ -205,7 +167,8 @@ export component RadioGroupLabel(
     label: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    row(w: 100%, align_y: .center, ...root) as export part label: Skin<Paint, Typography> {
+    row(w: 100%, align_y: .center, color: $AppTokens.text.primary, ...root)
+        as export part label: Skin<Paint, Typography> {
         slot {
             if label != "" {
                 text(label, font_weight: 500, selectable: false)
@@ -241,7 +204,10 @@ export component RadioGroupItem<K>(
                 a11y: .decorative,
             ) {
                 slot indicator {
-                    RadioGroupIndicator() @visual_from(&option, .hover, .pressed, .disabled)
+                    RadioGroupIndicator()
+                        @visual_from(&option, .hover, .pressed, .disabled, .invalid) {
+                        export part { radio_indicator, radio_dot }
+                    }
                 }
             }
         }
@@ -260,8 +226,13 @@ export component RadioGroupItem<K>(
 }
 
 export component RadioGroupIndicator(...root: Props<Layout, Paint, Motion, A11y>) {
-    frame(key: "radio_indicator", skin: RadioGroupIndicatorSkin, anchor: .center, ...root)
-        as export part radio_indicator: Skin<Paint> {
-        frame(key: "radio_dot", skin: RadioGroupDotSkin) as export part radio_dot: Skin<Paint>
+    consume radio_group_invalid as invalid
+    frame(
+        key: "radio_indicator",
+        skin: RadioIndicatorSkin(invalid: invalid),
+        anchor: .center,
+        ...root,
+    ) as export part radio_indicator: Skin<Paint> {
+        frame(key: "radio_dot", skin: RadioDotSkin) as export part radio_dot: Skin<Paint>
     }
 }

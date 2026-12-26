@@ -146,14 +146,14 @@ export(package) skin OptionSkin {
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }
 
-export component SelectRoot<K>(
+component SelectShell<K>(
     label: String = t("fret-ui-app-option"),
     inout value: K? = null,
     query: String? = null,
     disabled: Bool = false,
     read_only: Bool = false,
     multiple: Bool = false,
-    inout open: Bool? = null,
+    inout open: Bool?,
     close_on_select: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Select {
@@ -172,6 +172,32 @@ export component SelectRoot<K>(
         a11y_label: label,
     ) {
         slot
+    }
+}
+
+export component SelectRoot<K>(
+    label: String = t("fret-ui-app-option"),
+    inout value: K? = null,
+    query: String? = null,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    multiple: Bool = false,
+    inout open: Bool? = null,
+    close_on_select: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    SelectShell::<K>(
+        label: label,
+        value <=>? value,
+        query: query,
+        disabled: disabled,
+        read_only: read_only,
+        multiple: multiple,
+        open <=>? open,
+        close_on_select: close_on_select,
+        ...root,
+    ) {
+        fill => slot
     }
 }
 
@@ -492,101 +518,6 @@ export(package) component ChoiceRows(
     }
 }
 
-component SelectControl<K>(
-    label: String,
-    invalid: Bool,
-    inout value: K? = null,
-    options: List<ChoiceItem>,
-    groups: List<ChoiceGroupSection>,
-    query: String?,
-    items: List<String>,
-    virtualized: Bool,
-    adapter: VirtualAdapter<ChoiceItem>?,
-    rich_adapter: VirtualAdapter<ChoiceGroupItem>?,
-    variable_height: Bool,
-    placeholder: String,
-    disabled: Bool,
-    read_only: Bool,
-    multiple: Bool,
-    inout open: Bool?,
-    close_on_select: Bool,
-    max_popup_height: Int,
-    empty_label: String,
-) wraps headless::Select {
-    event dismiss()
-    let option_pad_x = $AppTokens.space.sm
-    let grouped = (len(groups) > 0 && !virtualized) || (virtualized && rich_adapter != null)
-    col(
-        key: "select",
-        w: 100%,
-        value <=>? value,
-        open <=>? open,
-        multiple: multiple,
-        close_on_select: close_on_select,
-        query: query,
-        disabled: disabled,
-        read_only: read_only,
-        a11y_label: label,
-    ) {
-        row &trigger(
-            key: "select_trigger",
-            w: 100%,
-            align_y: .center,
-            skin: SelectTriggerSkin(invalid: invalid),
-            disabled: disabled,
-            read_only: read_only,
-            a11y_label: label,
-            described_by: &caption,
-            placeholder: placeholder,
-            aria_invalid: invalid,
-        ) as export part trigger: Skin<Paint, Typography> {
-            text &caption(
-                placeholder,
-                key: "select_value",
-                w: 1fr,
-                truncate: true,
-                selectable: false,
-            ) as export part value_label: Skin<Paint, Typography>
-            Icon(
-                glyph: $Icons.chevron_down,
-                size: 16dp,
-                color: $AppTokens.text.secondary,
-                a11y: .decorative,
-            ) @visual_from(&trigger, .disabled) {
-                when .disabled { color: $AppTokens.text.disabled }
-            }
-        }
-        SelectContent(
-            label: label,
-            max_height: max_popup_height * 1dp,
-            grouped: grouped,
-            virtualized: virtualized,
-        ) as export part content = content {
-            on dismiss => emit self::dismiss()
-            ChoiceRows(
-                items: options,
-                groups: groups,
-                virtualized: virtualized,
-                adapter: adapter,
-                rich_adapter: rich_adapter,
-                variable_height: variable_height,
-                pad_x: option_pad_x,
-            ) {
-                export part { group, group_label, group_separator, option, option_label }
-            }
-            if !virtualized {
-                for item in items key item {
-                    ChoiceRow(key_value: item, label: item, pad_x: option_pad_x)
-                        as export part option = option {
-                        export part option_label = option_label
-                    }
-                }
-            }
-            SelectEmpty(label: empty_label) as export part empty = empty
-        }
-    }
-}
-
 export component Select<K>(
     label: String = t("fret-ui-app-option"),
     show_label: Bool = true,
@@ -615,6 +546,8 @@ export component Select<K>(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
+    let option_pad_x = $AppTokens.space.sm
+    let grouped = (len(groups) > 0 && !virtualized) || (virtualized && rich_adapter != null)
     Field(
         label: show_label ? label : "",
         description: description,
@@ -626,38 +559,54 @@ export component Select<K>(
         ...root,
     ) as export part root = root: Skin<Paint> {
         fill(invalid) {
-            SelectControl::<K>(
+            SelectShell::<K>(
                 label: label,
-                invalid: invalid,
                 value <=>? value,
-                options: options,
-                groups: groups,
                 query: query,
-                items: items,
-                virtualized: virtualized,
-                adapter: adapter,
-                rich_adapter: rich_adapter,
-                variable_height: variable_height,
-                placeholder: placeholder,
                 disabled: disabled,
                 read_only: read_only,
                 multiple: multiple,
                 open <=>? open,
                 close_on_select: close_on_select,
-                max_popup_height: max_popup_height,
-                empty_label: empty_label,
             ) {
-                on dismiss => emit self::dismiss()
-                export part {
-                    trigger,
-                    value_label,
-                    content,
-                    group,
-                    group_label,
-                    group_separator,
-                    option,
-                    option_label,
-                    empty,
+                SelectTrigger(
+                    label: label,
+                    placeholder: placeholder,
+                    invalid: invalid,
+                    disabled: disabled,
+                    read_only: read_only,
+                ) {
+                    export part { trigger, value_label }
+                }
+                SelectContent(
+                    label: label,
+                    max_height: max_popup_height * 1dp,
+                    grouped: grouped,
+                    virtualized: virtualized,
+                ) {
+                    export part content = content
+                    on dismiss => emit self::dismiss()
+                    ChoiceRows(
+                        items: options,
+                        groups: groups,
+                        virtualized: virtualized,
+                        adapter: adapter,
+                        rich_adapter: rich_adapter,
+                        variable_height: variable_height,
+                        pad_x: option_pad_x,
+                    ) {
+                        export part { group, group_label, group_separator, option, option_label }
+                    }
+                    if !virtualized {
+                        for item in items key item {
+                            ChoiceRow(key_value: item, label: item, pad_x: option_pad_x) {
+                                export part { option, option_label }
+                            }
+                        }
+                    }
+                    SelectEmpty(label: empty_label) {
+                        export part empty = empty
+                    }
                 }
             }
         }

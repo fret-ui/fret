@@ -2090,7 +2090,12 @@ mod registry_authoring {
                 && let Some(iterable) = loop_node.source().and_then(|s| s.iterable())
                 && (name == "ChoiceRows"
                     || syntax.ancestors().filter_map(ast::Node::cast).any(|node| {
-                        node.name().is_some_and(|tag| tag.syntax().text().trim() == "scroll_view")
+                        node.name().is_some_and(|tag| {
+                            matches!(
+                                tag.syntax().text().trim(),
+                                "scroll_view" | "ComboboxList" | "ScrollableTabsList"
+                            )
+                        })
                     }))
             {
                 findings.push(format!("{name} eager {}", iterable.syntax().text().trim()));
@@ -2139,6 +2144,27 @@ component Bad(title: String = "Settings") {
 }
 "#);
         assert_eq!(findings.len(), 5, "{findings:?}");
+    }
+
+    #[test]
+    fn eager_loops_inside_scroll_wrapper_slots_are_audited() {
+        let findings = audit(r#"@fret(1)
+component BadWrappers() {
+    ComboboxList() {
+        for item in rows key item.id { text(item.label) }
+    }
+    ScrollableTabsList() {
+        for tab in tabs key tab.id { text(tab.label) }
+    }
+}
+"#);
+        assert_eq!(
+            findings,
+            vec![
+                "BadWrappers eager rows".to_owned(),
+                "BadWrappers eager tabs".to_owned(),
+            ]
+        );
     }
 
     #[test]

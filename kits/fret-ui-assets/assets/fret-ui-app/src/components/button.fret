@@ -3,6 +3,8 @@ import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_
 
 import { attached_buttons, attached_button_orientation } from "./button_group.fret"
 
+import { LayoutOrientation } from "./separator.fret"
+
 import { motion_instant, AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
@@ -430,6 +432,24 @@ export(package) fn button_height_limit(size: ButtonSize) -> Length = match size 
     _ => 80dp,
 }
 
+context inside_button_wrapper: Bool = false
+
+fn joined_selected_stroke(variant: ButtonVariant) -> Color {
+    match variant {
+        .Solid => $AppTokens.accent.selection_on_solid,
+        .Destructive | .DestructiveSolid => $AppTokens.contrast.high ? $AppTokens.accent.selection_on_solid : $AppTokens.text.primary,
+        _ => $AppTokens.accent.selection_mark,
+    }
+}
+
+fn joined_focus_inner_keyline(variant: ButtonVariant) -> Color {
+    match variant {
+        .Solid => $AppTokens.text.on_accent,
+        .Destructive | .DestructiveSolid => $AppTokens.status.danger_on_solid,
+        _ => $AppTokens.surface.raised,
+    }
+}
+
 export(package) component PressButton(
     label: String,
     variant: ButtonVariant,
@@ -448,13 +468,24 @@ export(package) component PressButton(
 ) wraps headless::Button {
     event activate()
     consume attached_buttons as joined
+    consume attached_button_orientation as joined_orientation
+    consume inside_button_wrapper as wrapped
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(icon_tier, coarse)
+    let filled_variant = variant == .Solid || variant == .Destructive || variant == .DestructiveSolid
     stack(
         key: "button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
-        w: full_width ? 100% : (size == .Icon ? icon_side : .fit),
+        w: full_width ? 100% : (
+            size == .Icon ? icon_side : (
+                !wrapped && joined_orientation == .Vertical ? clamp(
+                    app_target(coarse, 0dp),
+                    1fr,
+                    .unbounded,
+                ) : .fit
+            )
+        ),
         a11y_label: label,
         ...root,
         disabled: disabled,
@@ -485,7 +516,56 @@ export(package) component PressButton(
                 @transition(prop: .y, duration: 0ms, curve: .linear)
             }
         }
-        when joined { radius: 0dp }
+        when joined {
+            radius: 0dp
+            box_shadow: null
+            border_bottom_width: 0px
+            border_end_width: 0px
+            border_top_width: joined_orientation == .Vertical ? 1px : 0px
+            border_start_width: joined_orientation == .Horizontal ? 1px : 0px
+            when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
+            when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
+            when .selected && !.disabled {
+                box_shadow: { inset: true, spread: 2px, color: joined_selected_stroke(variant) }
+            }
+            when .invalid && !.disabled {
+                box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger }
+                when .selected {
+                    box_shadow: [
+                        { inset: true, spread: 4px, color: joined_selected_stroke(variant) },
+                        { inset: true, spread: 2px, color: $AppTokens.status.danger },
+                    ]
+                }
+            }
+            when .disabled && .high_contrast {
+                box_shadow: { inset: true, spread: 1px, color: $AppTokens.text.muted }
+            }
+            when .focus_visible && !.disabled {
+                z_index: 2
+                when filled_variant {
+                    outline: null
+                    when .invalid {
+                        box_shadow: [
+                            { inset: true, spread: 4px, color: joined_focus_inner_keyline(variant) },
+                            { inset: true, spread: 2px, color: $AppTokens.status.danger },
+                        ]
+                    }
+                    when !.invalid {
+                        box_shadow: [
+                            { inset: true, spread: 4px, color: joined_focus_inner_keyline(variant) },
+                            { inset: true, spread: 2px, color: $AppTokens.focus.edge_color },
+                        ]
+                    }
+                    when .high_contrast {
+                        box_shadow: [
+                            { inset: true, spread: 4px, color: $AppTokens.text.on_accent },
+                            { inset: true, spread: 3px, color: $AppTokens.border.focus },
+                            { inset: true, spread: 1px, color: $AppTokens.text.on_accent },
+                        ]
+                    }
+                }
+            }
+        }
         on press => emit self::activate()
         ButtonContent(label: label, loading: loading, size: size, variant: variant) {
             export part caption = caption
@@ -515,17 +595,22 @@ export component HoldButton(
 ) wraps headless::HoldButton {
     event activate()
     consume attached_buttons as joined
+    consume attached_button_orientation as joined_orientation
+    consume inside_button_wrapper as wrapped
     let full_width = block && size != .Icon
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
+    let filled_variant = variant == .Solid || variant == .Destructive || variant == .DestructiveSolid
     stack &trigger(
         key: "hold_button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
         w: full_width ? 100% : (
-            size == .Icon ? icon_side : clamp(
-                app_target($env.pointer_coarse, 0dp),
-                .fit,
-                .unbounded,
+            size == .Icon ? icon_side : (
+                !wrapped && joined_orientation == .Vertical ? clamp(
+                    app_target($env.pointer_coarse, 0dp),
+                    1fr,
+                    .unbounded,
+                ) : clamp(app_target($env.pointer_coarse, 0dp), .fit, .unbounded)
             )
         ),
         a11y_label: label,
@@ -555,7 +640,56 @@ export component HoldButton(
         when coarse && size != .Icon {
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))
         }
-        when joined { radius: 0dp }
+        when joined {
+            radius: 0dp
+            box_shadow: null
+            border_bottom_width: 0px
+            border_end_width: 0px
+            border_top_width: joined_orientation == .Vertical ? 1px : 0px
+            border_start_width: joined_orientation == .Horizontal ? 1px : 0px
+            when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
+            when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
+            when .selected && !.disabled {
+                box_shadow: { inset: true, spread: 2px, color: joined_selected_stroke(variant) }
+            }
+            when .invalid && !.disabled {
+                box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger }
+                when .selected {
+                    box_shadow: [
+                        { inset: true, spread: 4px, color: joined_selected_stroke(variant) },
+                        { inset: true, spread: 2px, color: $AppTokens.status.danger },
+                    ]
+                }
+            }
+            when .disabled && .high_contrast {
+                box_shadow: { inset: true, spread: 1px, color: $AppTokens.text.muted }
+            }
+            when .focus_visible && !.disabled {
+                z_index: 2
+                when filled_variant {
+                    outline: null
+                    when .invalid {
+                        box_shadow: [
+                            { inset: true, spread: 4px, color: joined_focus_inner_keyline(variant) },
+                            { inset: true, spread: 2px, color: $AppTokens.status.danger },
+                        ]
+                    }
+                    when !.invalid {
+                        box_shadow: [
+                            { inset: true, spread: 4px, color: joined_focus_inner_keyline(variant) },
+                            { inset: true, spread: 2px, color: $AppTokens.focus.edge_color },
+                        ]
+                    }
+                    when .high_contrast {
+                        box_shadow: [
+                            { inset: true, spread: 4px, color: $AppTokens.text.on_accent },
+                            { inset: true, spread: 3px, color: $AppTokens.border.focus },
+                            { inset: true, spread: 1px, color: $AppTokens.text.on_accent },
+                        ]
+                    }
+                }
+            }
+        }
         on press => emit self::activate()
         frame &hold_fill(
             key: "hold_fill",
@@ -635,8 +769,17 @@ export component Button(
     let full_width = block && size != .Icon
     let target_width = app_target($env.pointer_coarse, min_w)
     consume attached_button_orientation as joined_orientation
-    frame(w: full_width ? 100% : clamp(target_width, .fit, .unbounded), ...root)
-        as export part surface: Skin<Layout, Paint, Typography> {
+    frame(
+        w: full_width ? 100% : (
+            joined_orientation == .Vertical && size != .Icon ? clamp(target_width, 1fr, .unbounded) : clamp(
+                target_width,
+                .fit,
+                .unbounded,
+            )
+        ),
+        ...root,
+    ) as export part surface: Skin<Layout, Paint, Typography> {
+        provide inside_button_wrapper: true
         when joined_orientation == .Horizontal { margin_start: -1px }
         when joined_orientation == .Vertical { margin_top: -1px }
         if hold_ms == null {

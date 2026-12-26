@@ -5,17 +5,13 @@ import { app_target } from "../themes/comfortable.fret"
 
 import {
     AppTextSkin,
-    ValidatedAppControl,
     Button,
     ButtonVariant,
     ButtonSize,
     ButtonSkin,
     ButtonSizeSkin,
-    ActionButtonSkin,
-    action_button_height,
     button_extent,
     button_height_limit,
-    ButtonValidationSkin,
 } from "./button.fret"
 
 import {
@@ -118,11 +114,17 @@ export component AlertDialogContent(
     ) as export part content: Skin<Paint, Typography> {
         provide alert_dialog_size: size
         on dismiss => emit self::dismiss()
-        scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
-            col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
-                slot
-            }
+        slot header
+        scroll_view(
+            w: 100%,
+            h: clamp(0dp, .fit, 1fr),
+            gap: $AppTokens.space.md,
+            axis: .y,
+            overscroll: .contain,
+        ) as export part body: Skin<Paint> {
+            slot
         }
+        slot footer
     }
 }
 
@@ -310,23 +312,6 @@ export component AlertDialogAction(
     }
 }
 
-component SafeAction(label: String, request_cancel: Bool) {
-    event cancel()
-    row(
-        key: "confirm_dialog_cancel",
-        h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
-        skin: [ActionButtonSkin(variant: .Outline), ButtonValidationSkin(variant: .Outline)],
-        a11y_label: label,
-    ) as export part safe_action: Skin<Paint, Typography> {
-        on click => {
-            if request_cancel {
-                emit self::cancel()
-            }
-        }
-        text(label, selectable: false)
-    }
-}
-
 /// Confirmation of irreversible actions. The controller owns focus and dismissal.
 export component ConfirmDialog(
     inout open: Bool = false,
@@ -343,77 +328,43 @@ export component ConfirmDialog(
     request_cancel: Bool = false,
     dismiss_on_backdrop: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::AlertDialog {
+) {
     event open()
     event cancel()
     event confirm()
     event open_change()
-    let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
-    col(
+    AlertDialogRoot(
         key: "confirm_dialog",
         w: 100%,
-        gap: $AppTokens.space.sm,
-        skin: AppTextSkin,
         ...root,
         open <=>? open,
-        trigger_wrapper: attached,
-        delegate_open: request_open,
-        delegate_close: request_cancel,
-        delegate_dismiss: request_cancel,
-        allow_alert_backdrop: dismiss_on_backdrop,
-        scrim_color: scrim.color,
-        scrim_blur: scrim.blur,
-    ) as export part root: Skin<Paint> {
+        attached: attached,
+        request_open: request_open,
+        request_cancel: request_cancel,
+        dismiss_on_backdrop: dismiss_on_backdrop,
+    ) {
+        export part root = root
         on open_change => emit self::open_change()
-        row(
-            skin: ValidatedAppControl(coarse: $env.pointer_coarse),
-            display: attached ? .contents : .auto,
-            a11y_label: trigger_label,
-        ) as export part trigger: Skin<Paint, Typography> {
-            on click => {
+        AlertDialogTrigger(label: trigger_label, attached: attached) {
+            export part trigger = trigger
+            on open => {
                 if !open {
                     emit self::open()
                 }
             }
-            slot trigger {
-                if !attached {
-                    text(trigger_label, selectable: false)
+            fill => slot trigger
+        }
+        AlertDialogContent() {
+            export part { content, body }
+            on dismiss => emit self::cancel()
+            fill header {
+                AlertDialogHeader() {
+                    AlertDialogTitle(title: title)
                 }
             }
-        }
-        col(
-            key: "dialog_panel",
-            w: clamp(0dp, 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
-            h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 24dp))),
-            skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
-            gap: $AppTokens.space.md,
-            pad: $AppTokens.space.xl,
-            radius: $AppTokens.radius.lg,
-            anchor: .center,
-            labelled_by: &confirm_title,
-            described_by: &confirm_description,
-        ) as export part content: Skin<Paint, Typography> {
-            on dismiss => emit self::cancel()
-            text &confirm_title(
-                title,
-                key: "dialog_title",
-                skin: DialogTitleSkin,
-                selectable: false,
-            )
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 1fr),
-                gap: $AppTokens.space.md,
-                axis: .y,
-                overscroll: .contain,
-            ) as export part body: Skin<Paint> {
+            fill {
                 if description != "" && description != title {
-                    text &confirm_description(
-                        description,
-                        key: "dialog_description",
-                        skin: OverlayDescriptionSkin,
-                        selectable: true,
-                    )
+                    AlertDialogDescription(description: description)
                 }
                 if impact != "" {
                     frame(
@@ -435,20 +386,26 @@ export component ConfirmDialog(
                 }
                 slot body
             }
-            flow(w: 100%, dir: .row, wrap: true, distribute: .end, gap: $AppTokens.space.sm)
-                as export part footer: Skin<Paint> {
-                slot footer {
-                    SafeAction(label: cancel_label, request_cancel: request_cancel)
-                        as export part safe_action = safe_action {
-                        on cancel => emit self::cancel()
-                    }
-                    Button(
-                        label: confirm_label,
-                        min_w: 88dp,
-                        variant: destructive ? .DestructiveSolid : .Solid,
-                        hold_ms: confirm_hold_ms,
-                    ) {
-                        on activate => emit self::confirm()
+            fill footer {
+                AlertDialogFooter() {
+                    export part footer = footer
+                    slot footer {
+                        AlertDialogCancel(key: "confirm_dialog_cancel", label: cancel_label) {
+                            export part safe_action = safe_action
+                            on cancel => {
+                                if request_cancel {
+                                    emit self::cancel()
+                                }
+                            }
+                        }
+                        AlertDialogAction(
+                            label: confirm_label,
+                            destructive: destructive,
+                            hold_ms: confirm_hold_ms,
+                            auto_close: false,
+                        ) {
+                            on activate => emit self::confirm()
+                        }
                     }
                 }
             }
@@ -497,27 +454,23 @@ export component AlertDialog(
         on cancel => emit self::cancel()
         on open_change => emit self::open_change()
         on confirm => emit self::confirm()
-        fill trigger(relay: true) {
-            slot trigger {
-                if !attached {
-                    text(trigger_label, selectable: false)
+        fill trigger => slot trigger
+        fill body => slot body
+        fill footer {
+            AlertDialogCancel(key: "confirm_dialog_cancel", label: cancel_label) {
+                export part safe_action = safe_action
+                on cancel => {
+                    if request_cancel {
+                        emit self::cancel()
+                    }
                 }
             }
-        }
-        fill body {
-            slot body
-        }
-        fill footer {
-            SafeAction(label: cancel_label, request_cancel: request_cancel)
-                as export part safe_action = safe_action {
-                on cancel => emit self::cancel()
-            }
             slot actions {
-                Button(
+                AlertDialogAction(
                     label: confirm_label,
-                    min_w: 88dp,
-                    variant: destructive ? .DestructiveSolid : .Solid,
+                    destructive: destructive,
                     hold_ms: confirm_hold_ms,
+                    auto_close: false,
                 ) {
                     on activate => emit self::confirm()
                 }

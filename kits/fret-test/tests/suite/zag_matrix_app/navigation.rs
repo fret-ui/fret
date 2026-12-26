@@ -721,7 +721,7 @@ extern picked: RowKey?
         } else {
             let (raised, primary) = match theme {
                 "light" => ("#ffffff", "#0a0a0a"),
-                "dark" => ("#171717", "#fafafa"),
+                "dark" => ("#323232", "#fafafa"),
                 _ => unreachable!(),
             };
             let pill_style = ui

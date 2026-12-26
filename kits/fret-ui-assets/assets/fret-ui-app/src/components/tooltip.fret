@@ -7,7 +7,6 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import {
     AppTextSkin,
-    AppControl,
     ButtonSize,
     ButtonSizeSkin,
     ButtonSkin,
@@ -130,6 +129,52 @@ skin TooltipContentSkin {
     when .high_contrast { border: { width: 1px, color: $AppTokens.border.default } }
 }
 
+component TooltipTextContent(message: String) {
+    event dismiss()
+    text(
+        message,
+        key: "tooltip_content",
+        w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
+        h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+        skin: [TooltipContentSkin, PopupMotionSkin(tooltip: true)],
+        pad_x: $AppTokens.space.md,
+        pad_y: 6dp,
+        overflow_wrap: .anywhere,
+        selectable: false,
+        hit: .none,
+    ) as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+    }
+}
+
+component TooltipMessageContent(message: String, show_arrow: Bool = true) {
+    event dismiss()
+    consume tooltip_interactive as interactive
+    col(
+        key: "tooltip_content",
+        w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
+        h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
+        skin: [TooltipContentSkin, PopupMotionSkin(tooltip: true)],
+        pad_x: $AppTokens.space.md,
+        pad_y: 6dp,
+        a11y_label: message,
+        hit: interactive ? .opaque : .none,
+    ) as export part content: Skin<Paint, Typography> {
+        provide inverted_surface: true
+        on dismiss => emit self::dismiss()
+        if interactive {
+            scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+                text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
+            }
+        } else {
+            text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
+        }
+        if show_arrow {
+            PopupArrow(inverted: true) as export part arrow = arrow
+        }
+    }
+}
+
 export component TooltipContent(
     message: String = "",
     show_arrow: Bool = true,
@@ -151,12 +196,17 @@ export component TooltipContent(
         provide inverted_surface: true
         on dismiss => emit self::dismiss()
         if interactive {
-            scroll_view(h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
-                row(w: .fit, h: .fit, gap: $AppTokens.space.sm, align_y: .center) {
+            scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
+                row(
+                    w: clamp(0dp, .fit, 100%),
+                    h: .fit,
+                    gap: $AppTokens.space.sm,
+                    align_y: .center,
+                ) {
                     if message != "" {
                         text(
                             message,
-                            w: .fit,
+                            w: flex_fit(1),
                             overflow_wrap: .anywhere,
                             selectable: false,
                             hit: .none,
@@ -166,9 +216,15 @@ export component TooltipContent(
                 }
             }
         } else {
-            row(w: .fit, h: .fit, gap: $AppTokens.space.sm, align_y: .center) {
+            row(w: clamp(0dp, .fit, 100%), h: .fit, gap: $AppTokens.space.sm, align_y: .center) {
                 if message != "" {
-                    text(message, overflow_wrap: .anywhere, selectable: false, hit: .none)
+                    text(
+                        message,
+                        w: flex_fit(1),
+                        overflow_wrap: .anywhere,
+                        selectable: false,
+                        hit: .none,
+                    )
                 }
                 slot
             }
@@ -183,24 +239,6 @@ export component TooltipContent(
 
 export component TooltipArrow() {
     PopupArrow(inverted: true) as export part arrow = arrow
-}
-
-component HoverTrigger(label: String, attached: Bool) {
-    if attached {
-        row(key: "tooltip_trigger", w: .fit, hit: .passthrough)
-            as export part trigger: Skin<Paint, Typography> {
-            slot
-        }
-    } else {
-        row(
-            key: "tooltip_trigger",
-            skin: AppControl(coarse: $env.pointer_coarse),
-            align_y: .center,
-            a11y_label: label,
-        ) as export part trigger: Skin<Paint, Typography> {
-            slot
-        }
-    }
 }
 
 component TooltipCaption(label: String) {
@@ -228,8 +266,8 @@ export component Tooltip(
     col(key: message == "" ? "tooltip" : "tooltip_host", w: .fit, skin: AppTextSkin, ...root)
         as export part root: Skin<Paint> {
         if message == "" {
-            HoverTrigger(label: trigger_label, attached: attached)
-                as export part trigger = trigger {
+            TooltipTrigger(label: trigger_label, attached: attached) {
+                export part trigger = trigger
                 slot trigger(tooltip_text: message) {
                     if !attached {
                         TooltipCaption(label: trigger_label)
@@ -237,9 +275,7 @@ export component Tooltip(
                 }
             }
         } else {
-            TooltipPopup(
-                trigger_label: trigger_label,
-                message: message,
+            TooltipRoot(
                 delay: delay,
                 close_delay: close_delay,
                 attached: attached,
@@ -248,100 +284,28 @@ export component Tooltip(
                 align: align,
                 placement_gap: placement_gap,
                 placement_margin: placement_margin,
-                show_arrow: show_arrow,
                 only_when_truncated: only_when_truncated,
                 interactive: interactive,
                 follow_cursor: follow_cursor,
             ) {
-                export part { trigger, content, arrow }
-                fill trigger => slot {
-                    if !attached {
-                        TooltipCaption(label: trigger_label)
+                TooltipTrigger(label: trigger_label, attached: attached) {
+                    export part trigger = trigger
+                    slot trigger(tooltip_text: message) {
+                        if !attached {
+                            TooltipCaption(label: trigger_label)
+                        }
                     }
                 }
-            }
-        }
-    }
-}
-
-component TooltipPopup(
-    trigger_label: String,
-    message: String,
-    delay: Duration?,
-    close_delay: Duration,
-    attached: Bool,
-    warm_group: String,
-    side: PopupSide,
-    align: PopupAlign,
-    placement_gap: Int,
-    placement_margin: Int,
-    show_arrow: Bool,
-    only_when_truncated: Bool,
-    interactive: Bool,
-    follow_cursor: Bool,
-) wraps headless::Tooltip {
-    consume tooltip_delay as inherited_delay
-    consume tooltip_skip_delay as inherited_skip_delay
-    col(
-        key: "tooltip",
-        w: .fit,
-        delay: delay ?? 1ms * inherited_delay,
-        skip_delay_ms: inherited_skip_delay,
-        close_delay: close_delay,
-        warm_group: warm_group,
-        trigger_wrapper: attached,
-        side: anchor_side(side),
-        align: anchor_align(align),
-        placement_gap: 1dp * placement_gap,
-        placement_margin: 1dp * placement_margin,
-        only_when_truncated: only_when_truncated,
-        interactive: interactive,
-        follow_cursor: follow_cursor,
-    ) {
-        HoverTrigger(label: trigger_label, attached: attached) as export part trigger = trigger {
-            slot trigger(tooltip_text: message)
-        }
-        if interactive || show_arrow {
-            col(
-                w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
-                h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-                skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin(tooltip: true)],
-                pad_x: $AppTokens.space.md,
-                pad_y: 6dp,
-                a11y_label: message,
-                hit: interactive ? .opaque : .none,
-            ) as export part content: Skin<Paint, Typography> {
-                if interactive {
-                    scroll_view(h: clamp(0dp, .fit, 1fr)) {
-                        text(
-                            message,
-                            w: .fit,
-                            overflow_wrap: .anywhere,
-                            selectable: false,
-                            hit: .none,
-                        )
+                if !interactive && !show_arrow {
+                    TooltipTextContent(message: message) {
+                        export part content = content
                     }
                 } else {
-                    text(message, overflow_wrap: .anywhere, selectable: false, hit: .none)
-                }
-                if show_arrow {
-                    PopupArrow(inverted: true) as export part arrow = arrow
+                    TooltipMessageContent(message: message, show_arrow: show_arrow) {
+                        export part { content, arrow }
+                    }
                 }
             }
-        } else {
-            // Keep the passive description on the tooltip's semantic owner.
-            text(
-                message,
-                w: clamp(0dp, .fit, min(272dp, max(0dp, 100vw - 16dp))),
-                h: clamp(0dp, .fit, max(0dp, 100vh - 16dp)),
-                skin: [PopupSurfaceSkin(inverted: true), PopupMotionSkin(tooltip: true)],
-                pad_x: $AppTokens.space.md,
-                pad_y: 6dp,
-                overflow_wrap: .anywhere,
-                overflow: .clip,
-                hit: .none,
-                selectable: false,
-            ) as export part content: Skin<Paint, Typography>
         }
     }
 }
@@ -498,73 +462,38 @@ export component HoverCard(
     show_arrow: Bool = false,
     follow_cursor: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::HoverCard {
-    col &host(
-        key: "hover_card",
-        w: .fit,
-        skin: AppTextSkin,
-        ...root,
+) {
+    HoverCardRoot(
         delay: delay,
         close_delay: close_delay,
+        attached: attached,
         warm_group: warm_group,
-        side: anchor_side(side),
-        align: anchor_align(align),
-        placement_gap: 1dp * placement_gap,
-        placement_margin: 1dp * placement_margin,
+        side: side,
+        align: align,
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
         follow_cursor: follow_cursor,
-        trigger_wrapper: attached,
-    )
-        as export part root: Skin<Paint>
-        @portal_host(space: .local, clip: .surface, modal: .surface) {
-        HoverTrigger &trigger(label: trigger_label, attached: attached)
-            as export part trigger = trigger {
-            slot trigger {
-                if !attached {
-                    text(trigger_label, selectable: false)
-                }
-            }
+        ...root,
+    ) {
+        export part root = root
+        HoverCardTrigger(
+            key: "tooltip_trigger",
+            label: trigger_label,
+            variant: .Outline,
+            attached: attached,
+        ) {
+            export part trigger = trigger
+            fill => slot trigger
         }
-        col(
-            w: clamp(0dp, 272dp, max(0dp, 100vw - 16dp)),
-            h: clamp(0dp, .fit, min(400dp, max(0dp, 100vh - 16dp))),
-            skin: PopupPanelSkin,
-            labelled_by: &hover_card_title,
-            described_by: &hover_card_description,
-        )
-            as export part content: Skin<Paint, Typography>
-            @portal(to: &host)
-            @anchor_to(&trigger, collision: .flip_shift, size: .fit_available) {
-            scroll_view(
-                w: 100%,
-                h: clamp(0dp, .fit, 1fr),
-                gap: $AppTokens.space.sm,
-                axis: .y,
-                overscroll: .contain,
-            ) {
-                text &hover_card_title(
-                    title,
-                    key: "hover_card_title",
-                    w: 100%,
-                    h: .fit,
-                    skin: OverlayTitleSkin,
-                    overflow_wrap: .anywhere,
-                    selectable: false,
-                )
+        HoverCardContent(show_arrow: show_arrow) {
+            export part { content, arrow }
+            HoverCardHeader() {
+                HoverCardTitle(title: title)
                 if description != "" && description != title {
-                    text &hover_card_description(
-                        description,
-                        key: "hover_card_description",
-                        w: 100%,
-                        h: .fit,
-                        skin: OverlayDescriptionSkin,
-                        selectable: true,
-                    )
+                    HoverCardDescription(description: description)
                 }
-                slot
             }
-            if show_arrow {
-                PopupArrow() as export part arrow = arrow
-            }
+            slot
         }
     }
 }

@@ -92,22 +92,39 @@ export component CarouselRoot(
     }
 }
 
-export component CarouselContent(...root: Props<Layout, Paint, Motion, A11y>) {
+export component CarouselContent(
+    continuous: Bool = true,
+    ...root: Props<Layout, Paint, Motion, A11y>,
+) {
     consume carousel_orientation as orientation
     consume carousel_gap as gap
     let vertical = orientation == .vertical
     frame(w: 100%, h: vertical ? 240dp : .fit, overflow: .clip, ...root)
         as export part viewport: Skin<Paint> {
-        flow(
-            dir: vertical ? .col : .row,
-            wrap: false,
-            distribute: .start,
-            align: .stretch,
-            gap: gap,
-            w: 100%,
-            h: vertical ? 100% : .fit,
-        ) as export part carousel_track: Skin<Paint> {
-            slot
+        if continuous {
+            flow(
+                dir: vertical ? .col : .row,
+                wrap: false,
+                distribute: .start,
+                align: .stretch,
+                gap: gap,
+                w: 100%,
+                h: vertical ? 100% : .fit,
+            ) as export part carousel_track: Skin<Paint> {
+                slot
+            }
+        } else {
+            flow(
+                dir: vertical ? .col : .row,
+                wrap: false,
+                distribute: .start,
+                align: .stretch,
+                gap: gap,
+                w: 100%,
+                h: vertical ? 100% : .fit,
+            ) {
+                slot
+            }
         }
     }
 }
@@ -178,6 +195,7 @@ export component CarouselDot(
     label: String? = null,
     index: Int? = null,
     page_prefix: String = t("fret-ui-app-page"),
+    expand_selected: Bool = true,
     ...root: Props<Layout, Paint, Motion, A11y>,
 ) {
     let resolved_label: String? = label ?? (index == null ? null : f"{page_prefix} {index ?? 0}")
@@ -207,7 +225,7 @@ export component CarouselDot(
                     when .hover && !.selected && !.disabled { bg: $AppTokens.text.secondary }
                     when .pressed && !.disabled { bg: $AppTokens.accent.primary }
                     when .selected {
-                        w: 18dp
+                        when expand_selected { w: 18dp }
                         bg: $AppTokens.accent.primary
                     }
                 }
@@ -336,81 +354,46 @@ export component Carousel(
     autoplay: Number = 0.0,
     show_autoplay_toggle: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::Carousel {
+) {
     let per_page = max(1, slides_per_page)
     let per_move = clamp(1, slides_per_move ?? per_page, per_page)
     let page_count = len(slides) == 0 ? 0.0 : 1.0 + ceil(
         max(0, len(slides) - per_page) * 1.0 / per_move,
     )
-    col &carousel(
-        w: 100%,
-        gap: 16dp,
-        skin: AppTextSkin,
-        text_style: $AppTokens.font.body,
-        ...root,
+    CarouselRoot(
         page <=> page,
         orientation: vertical ? .vertical : .horizontal,
         wrap: wrap,
         slides_per_page: per_page,
         slides_per_move: per_move,
         autoplay: autoplay,
-        a11y_label: label,
         disabled: disabled,
-    ) as export part root: Skin<Paint, Typography> {
+        label: label,
+        page_prefix: page_prefix,
+        gap: 16dp,
+        ...root,
+    ) {
+        export part root = root
         if autoplay > 0.0 || show_autoplay_toggle {
-            row &autoplay_btn(
-                skin: AppControl(coarse: $env.pointer_coarse),
-                hit: .opaque,
-                a11y_label: autoplay > 0.0 ? pause_label : unavailable_label,
-            ) as export part autoplay_toggle: Skin<Paint> {
-                when .checked && !.pressed { bg: $AppTokens.accent.selection_subtle }
-                when .checked && .hover && !.pressed && !.disabled {
-                    bg: mix_color(
-                        $AppTokens.accent.selection_subtle,
-                        $AppTokens.accent.selection,
-                        0.10,
-                    )
-                }
-                when .checked && !.focus_visible { border_color: $AppTokens.accent.selection_mark }
-                when autoplay > 0.0 && .checked { a11y_label: start_label }
-                icon($Icons.pause, size: 16dp, hit: .none, a11y: .decorative)
-                    @visual_from(&autoplay_btn, .checked) {
-                    when autoplay > 0.0 && .checked { display: .none }
-                }
-                icon($Icons.play, size: 16dp, display: .none, hit: .none, a11y: .decorative)
-                    @visual_from(&autoplay_btn, .checked) {
-                    when autoplay > 0.0 && .checked { display: .auto }
-                }
-                text(
-                    autoplay > 0.0 ? pause_label : t("fret-ui-app-carousel-off"),
-                    selectable: false,
-                ) @visual_from(&autoplay_btn, .checked) {
-                    when autoplay > 0.0 && .checked { display: .none }
-                }
-                text(start_label, display: .none, selectable: false)
-                    @visual_from(&autoplay_btn, .checked) {
-                    when autoplay > 0.0 && .checked { display: .auto }
-                }
+            CarouselAutoplayToggle(
+                start_label: start_label,
+                pause_label: pause_label,
+                unavailable_label: unavailable_label,
+            ) {
+                export part autoplay_toggle = autoplay_toggle
             }
         }
-        flow(
-            dir: vertical ? .col : .row,
-            wrap: false,
-            align_y: .stretch,
-            gap: 16dp,
-            w: 100%,
-            overflow: .clip,
-        ) as part viewport {
+        CarouselContent(continuous: false) {
+            export part viewport = viewport
             for slide in slides key slide.id {
-                col(
-                    w: vertical ? 100% : 1fr,
+                CarouselItem(
+                    label: slide.label,
                     pad: bare ? 0dp : $AppTokens.space.md,
                     radius: $AppTokens.radius.md,
                     bg: bare ? #00000000 : $AppTokens.surface.elevated,
                     item_key: f"{slide.id}",
-                    hit: .opaque,
-                    a11y_label: slide.label,
-                ) as export part slide: Skin<Paint, Typography> {
+                ) {
+                    export part slide = slide
                     slot content(slide: slide) {
                         text(slide.label, selectable: false)
                     }
@@ -418,63 +401,25 @@ export component Carousel(
             }
         }
         flow(dir: .row, wrap: true, gap: $AppTokens.space.xs, align_y: .center, w: 100%) {
-            row(
-                skin: CarouselArrow(coarse: $env.pointer_coarse),
-                hit: .opaque,
-                a11y_label: previous_label,
-            ) as export part previous: Skin<Paint> {
-                icon(
-                    vertical ? $Icons.chevron_up : $Icons.chevron_left,
-                    size: 16dp,
-                    mirror_rtl: !vertical,
-                    hit: .none,
-                    a11y: .decorative,
-                )
+            CarouselPrevious(label: previous_label) {
+                export part previous = previous
             }
-            text(
-                f"{clamp(min(1.0, page_count), (&carousel.page ?? page) * 1.0, page_count):.0} / {page_count:.0}",
-                color: $AppTokens.text.secondary,
-                role: .status,
-                font_numeric: .tabular,
-                direction: .ltr,
-                selectable: false,
-            ) as export part status: Skin<Paint, Typography>
-            row(
-                skin: CarouselArrow(coarse: $env.pointer_coarse),
-                hit: .opaque,
-                a11y_label: next_label,
-            ) as export part next: Skin<Paint> {
-                icon(
-                    vertical ? $Icons.chevron_down : $Icons.chevron_right,
-                    size: 16dp,
-                    mirror_rtl: !vertical,
-                    hit: .none,
-                    a11y: .decorative,
-                )
+            CarouselStatus() {
+                export part status = status
+            }
+            CarouselNext(label: next_label) {
+                export part next = next
             }
             for slide, index in slides key slide.id {
                 if index % per_move == 0 && index * 1.0 / per_move < page_count {
                     let dot_page = floor(index * 1.0 / per_move) + 1.0
-                    let current = clamp(
-                        min(1.0, page_count),
-                        (&carousel.page ?? page) * 1.0,
-                        page_count,
-                    ) == dot_page
-                    frame(
-                        skin: SolidFocusSkin,
-                        size: $env.pointer_coarse ? 44dp : 24dp,
+                    CarouselDot(
+                        label: f"{page_prefix} {dot_page:.0}",
+                        page_prefix: page_prefix,
+                        expand_selected: false,
                         item_key: f"{slide.id}",
-                        a11y_label: f"{page_prefix} {dot_page:.0}",
-                    ) as export part dot: Skin<Paint> {
-                        frame(
-                            key: "carousel_dot",
-                            size: 7dp,
-                            anchor: .center,
-                            radius: $AppTokens.radius.pill,
-                            bg: current ? $AppTokens.accent.primary : $AppTokens.border.input,
-                            hit: .none,
-                            a11y: .decorative,
-                        )
+                    ) {
+                        export part dot = dot
                     }
                 }
             }

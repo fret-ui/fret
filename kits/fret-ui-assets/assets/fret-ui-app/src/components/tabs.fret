@@ -148,237 +148,58 @@ export component Tabs(
     variant: TabsVariant = .Segmented,
     scroll_bounce: ScrollBounce? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps headless::Tabs {
+) {
     event change(RowKey)
     event close(RowKey)
-    let underline = variant == .Underline
-    let vertical = orientation == .Vertical
-    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
-    flow(
-        key: "tabs",
-        dir: vertical ? .row : .col,
-        wrap: false,
-        w: 100%,
-        gap: $AppTokens.space.sm,
-        skin: AppTextSkin,
-        ...root,
-        value <=>? selected,
-        activation: activation == .Manual ? "manual" : "automatic",
-        orientation: orientation == .Vertical ? .vertical : .horizontal,
+    TabsRoot::<RowKey>(
+        selected <=>? selected,
+        label: label,
+        indicator_duration: indicator_duration,
+        activation: activation,
+        orientation: orientation,
         lock_close_width: lock_close_width,
-        keep_lifecycle: match keep_lifecycle {
-            .Keep => "keep",
-            .Release => "release",
-            .Destroy => "destroy",
-        },
-        selection_fallback: match selection_fallback {
-            .Adjacent => "adjacent",
-            .Recent => "recent",
-        },
-        indicator_duration: !underline || contrast || $env.prefers_reduced_motion ? 0 : indicator_duration,
-        a11y_label: label,
-    ) as export part root: Skin<Paint> {
-        on close(key: key) => emit self::close(key)
-        on change(key: next) => {
-            if let key = next {
-                emit self::change(key)
-            }
-        }
-        stack(
-            key: "tabs_content",
-            w: vertical ? clamp(
-                $env.pointer_coarse ? app_target(true, 0dp) + 2 * $AppDensityTokens.control.tray_pad + 2dp + 2px : 0dp,
-                .fit,
-                50%,
-            ) : underline ? 100% : clamp(0dp, .fit, 100%),
-            h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
-            isolation: .isolate,
-        ) @scroll_scope {
-            scroll_view &strip(
-                key: "tabs_list",
-                w: 100%,
-                h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
-                axis: vertical ? .y : .x,
-                scroll_bounce: scroll_bounce,
-                pad: underline ? 0dp : $AppDensityTokens.control.tray_pad,
-                bg: underline ? #00000000 : $AppTokens.surface.tab_tray,
-                border: {
-                    width: underline || !contrast ? 0px : 1px,
-                    color: contrast ? $AppTokens.border.subtle : #00000000,
-                },
-                radius: underline ? 0dp : $AppTokens.radius.lg,
-                focusable: false,
-                a11y_label: label,
-            ) as export part strip: Skin<Paint> {
-                when underline && !vertical {
-                    border_bottom_width: 1px
-                    border_bottom_color: $AppTokens.border.subtle
-                }
-                stack(w: vertical ? 100% : .fit, h: vertical ? .fit : 100%) {
-                    flow(
-                        w: vertical ? 100% : .fit,
-                        h: vertical ? .fit : 100%,
-                        dir: vertical ? .col : .row,
-                        wrap: false,
-                        gap: $AppDensityTokens.control.tray_gap,
-                        pad_start: underline && vertical ? 2dp : 0dp,
-                        pad_bottom: underline && !vertical ? 2dp : 0dp,
+        keep_lifecycle: keep_lifecycle,
+        selection_fallback: selection_fallback,
+        variant: variant,
+        close_prefix: close_prefix,
+        ...root,
+    ) {
+        export part root = root
+        on change(next) => emit self::change(next)
+        on close(key) => emit self::close(key)
+        ScrollableTabsList(label: label, scroll_bounce: scroll_bounce) {
+            export part { strip, indicator }
+            slot tabs {
+                for tab in items key tab.id {
+                    TabsTrigger::<RowKey>(
+                        value: tab.id,
+                        label: tab.label,
+                        disabled: tab.disabled,
+                        closable: tab.closable,
+                        dirty: tab.dirty,
                     ) {
-                        slot tabs {
-                            for tab in items key tab.id {
-                                stack &tab_row(
-                                    key: "tab",
-                                    w: vertical ? (
-                                        $env.pointer_coarse ? clamp(
-                                            app_target(true, 0dp),
-                                            .fit,
-                                            100%,
-                                        ) : 100%
-                                    ) : clamp(72dp, .fit, .unbounded),
-                                    skin: TabSkin(coarse: $env.pointer_coarse, variant: variant),
-                                    align_x: .center,
-                                    align_y: .center,
-                                    item_key: tab.id,
-                                    closable: tab.closable,
-                                    dirty: tab.dirty,
+                        export part { tab, dirty_indicator }
+                        fill close {
+                            if tab.closable {
+                                TabsClose::<RowKey>(
+                                    value: tab.id,
+                                    label: tab.label,
                                     disabled: tab.disabled,
-                                    hit: .opaque,
-                                    a11y_label: tab.label,
-                                ) as export part tab: Skin<Paint, Typography> {
-                                    if !underline && !tab.disabled {
-                                        frame(key: "tab_selection", skin: TabSelectionSkin)
-                                            @visual_from(
-                                                &tab_row,
-                                                .selected,
-                                                .disabled,
-                                                .pressed,
-                                                .focus_visible,
-                                            )
-                                            @flip(
-                                                key: "tab_selection",
-                                                duration: contrast || $env.prefers_reduced_motion ? 0ms : 160ms,
-                                                curve: .spring(105ms, 1.0),
-                                                mode: .redraw,
-                                            )
-                                    }
-                                    row(anchor: .center, align_y: .center, gap: 6dp) {
-                                        text(tab.label, key: "tab_label", selectable: false)
-                                        if tab.dirty {
-                                            frame(
-                                                key: "tab_dirty",
-                                                size: 6dp,
-                                                radius: $AppTokens.radius.pill,
-                                                bg: $AppTokens.accent.selection_mark,
-                                                item_key: tab.id,
-                                                hit: .none,
-                                                a11y: .decorative,
-                                            )
-                                                as export part dirty_indicator: Skin<Paint>
-                                                @visual_from(
-                                                    &tab_row,
-                                                    .selected,
-                                                    .pressed,
-                                                    .disabled,
-                                                ) {
-                                                when .selected && !.pressed && !.disabled {
-                                                    bg: contrast && !underline ? $AppTokens.text.on_accent : $AppTokens.accent.selection_mark
-                                                }
-                                                when .disabled { bg: $AppTokens.text.disabled }
-                                            }
-                                        }
-                                        if tab.closable {
-                                            frame &close_button(
-                                                key: "tab_close",
-                                                skin: SolidFocusSkin,
-                                                disabled: tab.disabled,
-                                                size: $env.pointer_coarse ? 28dp : 18dp,
-                                                hit_slop: $env.pointer_coarse ? 8dp : 3dp,
-                                                radius: $AppTokens.radius.xs,
-                                                color: $AppTokens.text.muted,
-                                                item_key: tab.id,
-                                                a11y_label: close_prefix == null ? t(
-                                                    "fret-ui-app-close-tab",
-                                                    args: { label: tab.label },
-                                                ) : f"{close_prefix ?? ""} {tab.label}",
-                                            )
-                                                as export part close: Skin<Paint>
-                                                @visual_from(&tab_row, .selected) {
-                                                // A selected high-contrast tab uses the accent surface.
-                                                when .high_contrast && !underline && .selected && !.hover && !.pressed && !.disabled {
-                                                    color: $AppTokens.text.on_accent
-                                                }
-                                                when .high_contrast && !underline && .selected && .focus_visible && !.disabled {
-                                                    outline: {
-                                                        width: 2px,
-                                                        color: $AppTokens.text.on_accent,
-                                                    }
-                                                }
-                                                when .hover && !.disabled {
-                                                    bg: $AppTokens.surface.hover;
-                                                    color: $AppTokens.text.primary
-                                                }
-                                                when .pressed && !.disabled {
-                                                    bg: $AppTokens.surface.pressed
-                                                    color: $AppTokens.text.primary
-                                                }
-                                                icon(
-                                                    $Icons.close,
-                                                    key: "close_icon",
-                                                    size: 12dp,
-                                                    anchor: .center,
-                                                    hit: .none,
-                                                    a11y: .decorative,
-                                                )
-                                                    @visual_from(
-                                                        &close_button,
-                                                        .hover,
-                                                        .pressed,
-                                                        .disabled,
-                                                    ) {
-                                                    when (.hover || .pressed) && !.disabled {
-                                                        color: $AppTokens.text.primary
-                                                    }
-                                                    when .disabled {
-                                                        color: $AppTokens.text.disabled
-                                                    }
-                                                }
-                                            }
-
-                                        }
-                                    }
+                                ) {
+                                    export part close = close
                                 }
                             }
                         }
                     }
-                    frame(
-                        key: "tabs_indicator",
-                        w: underline && vertical ? 2dp : 0dp,
-                        h: underline && !vertical ? 2dp : 0dp,
-                        opacity: underline ? 1.0 : 0.0,
-                        anchor: vertical ? .top_start : .bottom_start,
-                        bg: $AppTokens.accent.primary,
-                        radius: $AppTokens.radius.pill,
-                        a11y: .decorative,
-                        hit: .none,
-                    ) as export part indicator: Skin<Paint>
                 }
             }
-            ScrollEdgeFade(key: "tabs_fade", vertical: vertical)
-                @visual_from(&strip, .focus_visible)
         }
         for tab in items key tab.id {
-            col(
-                w: vertical ? 1fr : 100%,
-                gap: $AppTokens.space.sm,
-                item_key: tab.id,
-                a11y_label: tab.label,
-            ) as export part panel: Skin<Paint, Typography> {
-                when .focus_visible {
-                    outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
-                }
+            TabsContent::<RowKey>(value: tab.id, label: tab.label) {
+                export part panel = panel
                 slot panel(tab: tab) {
                     if tab.content != "" {
-                        text(tab.content, selectable: true)
+                        text(tab.content, color: $AppTokens.text.primary, selectable: true)
                     }
                 }
             }
@@ -486,6 +307,76 @@ export component TabsScrollArea(
     }
 }
 
+component TabsListInner(underline: Bool, vertical: Bool) {
+    stack(w: vertical ? 100% : .fit, h: vertical ? .fit : 100%) {
+        flow(
+            w: vertical ? 100% : .fit,
+            h: vertical ? .fit : 100%,
+            dir: vertical ? .col : .row,
+            wrap: false,
+            gap: $AppDensityTokens.control.tray_gap,
+            pad_start: underline && vertical ? 2dp : 0dp,
+            pad_bottom: underline && !vertical ? 2dp : 0dp,
+        ) {
+            slot
+        }
+        slot indicator {
+            TabsIndicator() {
+                export part indicator = indicator
+            }
+        }
+    }
+}
+
+component ScrollableTabsList(
+    label: String = t("fret-ui-app-tabs"),
+    scroll_bounce: ScrollBounce? = null,
+) {
+    consume tabs_variant as variant
+    consume tabs_orientation as orientation
+    let underline = variant == .Underline
+    let vertical = orientation == .Vertical
+    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
+    stack(
+        key: "tabs_content",
+        w: vertical ? clamp(
+            $env.pointer_coarse ? app_target(true, 0dp) + 2 * $AppDensityTokens.control.tray_pad + 2dp + 2px : 0dp,
+            .fit,
+            50%,
+        ) : underline ? 100% : clamp(0dp, .fit, 100%),
+        h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
+        isolation: .isolate,
+    ) @scroll_scope {
+        scroll_view &strip(
+            key: "tabs_list",
+            w: 100%,
+            h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
+            axis: vertical ? .y : .x,
+            scroll_bounce: scroll_bounce,
+            pad: underline ? 0dp : $AppDensityTokens.control.tray_pad,
+            bg: underline ? #00000000 : $AppTokens.surface.tab_tray,
+            border: {
+                width: underline || !contrast ? 0px : 1px,
+                color: contrast ? $AppTokens.border.subtle : #00000000,
+            },
+            radius: underline ? 0dp : $AppTokens.radius.lg,
+            focusable: false,
+            a11y_label: label,
+        ) as export part strip: Skin<Paint> {
+            when underline && !vertical {
+                border_bottom_width: 1px
+                border_bottom_color: $AppTokens.border.subtle
+            }
+            TabsListInner(underline: underline, vertical: vertical) {
+                export part indicator = indicator
+                fill => slot
+                fill indicator => slot indicator
+            }
+        }
+        ScrollEdgeFade(key: "tabs_fade", vertical: vertical) @visual_from(&strip, .focus_visible)
+    }
+}
+
 export component TabsList(
     label: String = t("fret-ui-app-tabs"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -517,23 +408,10 @@ export component TabsList(
             border_bottom_width: 1px
             border_bottom_color: $AppTokens.border.subtle
         }
-        stack(w: vertical ? 100% : .fit, h: vertical ? .fit : 100%) {
-            flow(
-                w: vertical ? 100% : .fit,
-                h: vertical ? .fit : 100%,
-                dir: vertical ? .col : .row,
-                wrap: false,
-                gap: $AppDensityTokens.control.tray_gap,
-                pad_start: underline && vertical ? 2dp : 0dp,
-                pad_bottom: underline && !vertical ? 2dp : 0dp,
-            ) {
-                slot
-            }
-            slot indicator {
-                if underline {
-                    TabsIndicator()
-                }
-            }
+        TabsListInner(underline: underline, vertical: vertical) {
+            export part indicator = indicator
+            fill => slot
+            fill indicator => slot indicator
         }
     }
 }
@@ -618,6 +496,7 @@ export component TabsContent<K>(
     col(
         w: vertical ? 1fr : 100%,
         gap: $AppTokens.space.sm,
+        color: $AppTokens.text.primary,
         ...root,
         item_key: value,
         a11y_label: label,

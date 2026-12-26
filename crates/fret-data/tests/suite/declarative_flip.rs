@@ -545,3 +545,205 @@ export component Main() {{ stack {{ frame &marker(skin: flag ? Arrival : Plain, 
         assert!(!scene.tree.can_retain_exit(marker));
     }
 }
+
+#[test]
+fn controller_flip_namespace_isolates_generic_skin_parts_nested_controllers_and_hot_reload() {
+    use fret_data::{patch::CustomTagSpec, schema::PartSpec};
+
+    const DIALOG_PARTS: [PartSpec; 2] = [
+        PartSpec::required("content").with_max_count(1),
+        PartSpec::optional("close"),
+    ];
+    const TABS_PARTS: [PartSpec; 2] = [PartSpec::at_least("tab", 1), PartSpec::optional("panel")];
+    let tags = [
+        CustomTagSpec::new("dialog", &[]).with_parts(&DIALOG_PARTS),
+        CustomTagSpec::new("tabs", &[]).with_parts(&TABS_PARTS),
+    ];
+
+    let source = r##"@fret(1)
+extern readonly selected: Int = "selected"
+component CustomPill(active: Bool) {
+    row(w: 80px, h: 30px) as export part surface: Skin<Paint> {
+        if active {
+            frame(w: 20px, h: 4px, bg: #f00) @flip(key: "selection", duration: 160ms, curve: .linear)
+        }
+    }
+}
+component DialogHost() wraps dialog {
+    dialog(w: 240px, h: 120px) {
+        col(w: 240px, h: 120px) as export part content: Skin<Paint> {
+            slot
+        }
+    }
+}
+component TabTrigger(active: Bool) {
+    row(w: 80px, h: 30px) as export part tab: Skin<Paint> {
+        if active {
+            frame(w: 20px, h: 4px, bg: #0f0) @flip(key: "selection", duration: 160ms, curve: .linear)
+        }
+    }
+}
+component TabsHost() wraps tabs {
+    tabs(w: 240px, h: 40px) {
+        row(w: 240px, h: 40px) {
+            slot
+        }
+    }
+}
+export component Main() {
+    col(w: 320px, h: 240px) {
+        DialogHost() {
+            CustomPill(active: selected == 1)
+            CustomPill(active: selected == 1)
+        }
+        TabsHost() {
+            TabTrigger(active: selected == 1)
+            TabTrigger(active: selected == 2)
+            DialogHost() {
+                TabTrigger(active: selected == 1)
+            }
+        }
+        TabsHost() {
+            TabTrigger(active: selected == 1)
+        }
+    }
+}
+"##;
+
+    let bundle = FretBundle::compile_single_module_with_tags(source, &tags).unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let selected_path = store.path("selected");
+    assert!(store.set(selected_path, UiValue::I64(1)));
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[selected_path])
+                .with_tags(&tags),
+        )
+        .unwrap();
+    let mut scene = Scene {
+        tree,
+        store,
+        mount,
+        text: TextLayoutCache::new(),
+        paint: PaintCache::default(),
+        draw: DrawList::default(),
+        epoch: 0,
+        now: 0,
+    };
+    scene.frame(0.0);
+
+    // Collect keyed FLIP nodes in tree order:
+    // 0, 1 = the two sibling CustomPills inside DialogHost (generic `surface` part)
+    // 2    = TabTrigger #1 inside outer TabsHost #1
+    // 3    = TabTrigger nested inside DialogHost inside TabsHost #1
+    // 4    = TabTrigger inside sibling TabsHost #2
+    let mut initial = Vec::new();
+    let mut stack = vec![scene.mount.root()];
+    while let Some(node) = stack.pop() {
+        if scene.tree.is_painted(node) && scene.tree.shared_element_key(node).is_some() {
+            initial.push(node);
+        }
+        for &child in scene.tree.children(node).iter().rev() {
+            stack.push(child);
+        }
+    }
+    assert_eq!(initial.len(), 5, "expected 5 keyed FLIP markers");
+    let keys: Vec<_> = initial
+        .iter()
+        .map(|&n| scene.tree.shared_element_key(n).unwrap())
+        .collect();
+
+    // 1. Two sibling CustomPills with generic `as export part surface` inside one DialogHost
+    //    MUST stay isolated (distinct keys).
+    assert_ne!(
+        keys[0], keys[1],
+        "sibling custom components with `as export part surface` must not share DialogHost FLIP namespace"
+    );
+    // 2. TabTrigger nested inside an inner DialogHost MUST NOT leap over DialogHost into outer TabsHost #1.
+    assert_ne!(
+        keys[3], keys[2],
+        "nested DialogHost boundary must isolate inner TabTrigger from outer TabsHost"
+    );
+    // 3. Separate sibling TabsHost instances MUST stay isolated from one another.
+    assert_ne!(
+        keys[4], keys[2],
+        "separate TabsHost instances must not share FLIP keys"
+    );
+
+    // 4. Switching selected 1 -> 2 hands off within TabsHost #1 using the SAME controller key!
+    let tabs1_key = keys[2];
+    scene.set("selected", UiValue::I64(2));
+    scene.frame(0.0);
+    let after_switch = scene.keyed(scene.mount.root());
+    assert_eq!(after_switch.len(), 1);
+    assert_eq!(
+        scene.tree.shared_element_key(after_switch[0]),
+        Some(tabs1_key),
+        "sibling TabTriggers inside the same TabsHost must share controller FLIP key"
+    );
+    assert!(
+        scene.tree.flip_state(after_switch[0]).is_some(),
+        "TabsHost #1 must animate FLIP handoff across TabTrigger instances"
+    );
+
+    // 5. Hot-reload (both full & streaming) keeps CustomPills isolated and TabsHost #1 shared.
+    scene.set("selected", UiValue::I64(1));
+    scene.frame(0.2);
+    for streaming in [false, true] {
+        let replacement = FretBundle::compile_single_module_with_tags(source, &tags).unwrap();
+        let extern_paths = [selected_path];
+        let options = BundleMountOptions::default()
+            .with_extern_paths(&extern_paths)
+            .with_tags(&tags);
+        if streaming {
+            scene
+                .mount
+                .reload_streaming(
+                    &replacement,
+                    "Main",
+                    &mut scene.tree,
+                    &mut scene.store,
+                    options,
+                )
+                .unwrap();
+        } else {
+            scene
+                .mount
+                .reload(
+                    &replacement,
+                    "Main",
+                    &mut scene.tree,
+                    &mut scene.store,
+                    options,
+                )
+                .unwrap();
+        }
+        scene.frame(0.0);
+        let mut post = Vec::new();
+        let mut stack = vec![scene.mount.root()];
+        while let Some(node) = stack.pop() {
+            if scene.tree.is_painted(node) && scene.tree.shared_element_key(node).is_some() {
+                post.push(node);
+            }
+            for &child in scene.tree.children(node).iter().rev() {
+                stack.push(child);
+            }
+        }
+        assert_eq!(post.len(), 5);
+        assert_ne!(
+            scene.tree.shared_element_key(post[0]),
+            scene.tree.shared_element_key(post[1]),
+            "reload(streaming={streaming}) must preserve sibling CustomPill isolation"
+        );
+        assert_ne!(
+            scene.tree.shared_element_key(post[3]),
+            scene.tree.shared_element_key(post[2]),
+            "reload(streaming={streaming}) must preserve nested DialogHost isolation"
+        );
+    }
+}

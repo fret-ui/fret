@@ -42,6 +42,27 @@ pub(crate) fn semantic_available(
         && tree.modal_allows(surface, target)
 }
 
+/// Returns whether `node` is live, non-exiting, within `root`, and semantically projectable
+/// across its entire ancestor chain up to `root`.
+pub(crate) fn semantic_relation_target(tree: &UiTree, root: NodeId, node: NodeId) -> bool {
+    use fret_core::semantics::SemanticsFlags as Flags;
+    if tree.kind(node).is_none()
+        || !crate::runtime::within(tree, node, root)
+        || !tree.is_available(node)
+        || tree.is_exiting_subtree(node)
+    {
+        return false;
+    }
+    std::iter::successors(Some(node), |&current| {
+        (current != root).then(|| tree.parent(current)).flatten()
+    })
+    .all(|current| {
+        let flags = tree.semantic_flags(current);
+        fret_core::NodeEligibility::projects_semantics(flags)
+            && !flags.intersects(Flags::HIDDEN | Flags::SECRET | Flags::AGENT_HIDDEN)
+    })
+}
+
 impl ControlState {
     pub(crate) fn writer_authority(&self, store: &DataStore) -> WriterAuthority {
         self.live_writer(store)

@@ -268,9 +268,7 @@ skin SidebarMenuButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
     line_height: 1.4x
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when current {
-        bg: $AppTokens.surface.raised
-        border_color: $AppTokens.accent.selection_mark
-        box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
+        bg: $AppTokens.surface.hover
         font_weight: 600
         when .hover && !.disabled { bg: $AppTokens.surface.hover }
     }

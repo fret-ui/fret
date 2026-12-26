@@ -16,8 +16,8 @@ use fret_test::FretTester;
 use fret_tooling::oracle::{OracleVerdict, inspect_overlay_tail_reachability};
 
 use super::{
-    Projection, accept, advance, center, commit, control, focus, frame, mount, mount_at, node,
-    part, parts, press, set, timer_wake,
+    Projection, accept, advance, center, commit, control, focus, frame, mount, mount_at,
+    move_pointer, node, part, parts, press, set, timer_wake,
 };
 use fret_test::test_support::live_access::LiveAccess;
 
@@ -258,7 +258,10 @@ fn select_drag_inside_dialog_flips_and_reopens_with_a_fresh_layer_generation() {
         .find(|&option| control(&ui, "select").part_key(option) == Some("JPEG"))
         .expect("JPEG option");
     let end = center(&ui, jpeg);
-    ui.dispatch(PointerPhase::Move([end[0] - start[0], end[1] - start[1]]).at(mouse, end));
+    // Advance one frame during drag so the deferred entrance timeline fades past 0 opacity
+    // before release starts the visible exit animation.
+    move_pointer(&mut ui, mouse, start, end);
+    assert!(ui.tree.style(panel).unwrap().opacity > 0.0);
     assert_eq!(ui.tree.state_attr(jpeg, "data-active"), Some("true"));
     assert!(ui.take_output().actions.is_empty());
     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(mouse, end));
@@ -498,11 +501,13 @@ export component Main() {
     let trigger = part(&ui, "hover_card", "trigger");
     let panel = part(&ui, "hover_card", "content");
     let tail = ui.tree.find_by_key(ui.root(), "tail").unwrap();
-    let scroll = ui.tree.parent(tail).unwrap();
     focus(&mut ui, trigger);
     let point = center(&ui, trigger);
     ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point));
     ui.pump_until_settled().unwrap();
+    let scroll = std::iter::successors(ui.tree.parent(tail), |&n| ui.tree.parent(n))
+        .find(|&n| ui.tree.scroll_limit(n)[1] > 0.0)
+        .expect("hover card scroll viewport");
     let native = Projection::new(&ui);
     let title = node(&ui, "hover_card_title");
     assert_eq!(native.node(panel).label(), None);

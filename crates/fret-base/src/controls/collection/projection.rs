@@ -21,6 +21,39 @@ fn authored_hidden(tree: &UiTree, node: NodeId) -> bool {
 }
 
 impl Collection {
+    pub(in crate::runtime) fn select_described_by(
+        &self,
+        tree: &UiTree,
+        control: &ControlState,
+    ) -> Option<NodeId> {
+        if self.kind != ControlKind::Select {
+            return None;
+        }
+        let trigger = self.parts.trigger?;
+        if tree
+            .authored_semantics(trigger)
+            .is_some_and(|s| s.described_by.is_some())
+        {
+            return None;
+        }
+        self.parts
+            .value_label
+            .filter(|&node| crate::controls::semantic_relation_target(tree, control.root, node))
+    }
+
+    pub(in crate::runtime) fn relation_targets_changed(
+        &self,
+        tree: &UiTree,
+        control: &ControlState,
+    ) -> bool {
+        self.kind == ControlKind::Select
+            && self.projected_described_by != self.select_described_by(tree, control)
+    }
+
+    pub(in crate::runtime) fn set_projected_described_by(&mut self, node: Option<NodeId>) {
+        self.projected_described_by = node;
+    }
+
     pub(crate) fn project(
         &self,
         projector: &ControlProjector,
@@ -740,6 +773,13 @@ impl Collection {
         }
         projection.semantics.actions = actions;
         if self.kind == ControlKind::Select && part == TRIGGER {
+            let described_by = self.select_described_by(tree, control);
+            if tree
+                .authored_semantics(node)
+                .is_none_or(|s| s.described_by.is_none())
+            {
+                projection.semantics.described_by = described_by;
+            }
             let label = self.value_label(&control.accepted);
             if let Some(existing) = tree
                 .control_semantics(node)

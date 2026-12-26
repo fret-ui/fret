@@ -315,9 +315,82 @@ impl Inputs<'_> {
             .is_some_and(|env| env.reduced_motion == Some(true))
     }
 
-    pub(super) fn component_namespace(&self) -> Option<u64> {
-        let scope = self.mount.instances.get(self.instance?)?.state_scope;
-        Some(self.mount.instances.get(scope)?.identity.streaming)
+    pub(super) fn flip_namespace(&self, node: &Retained) -> Option<u64> {
+        let own_scope = self.mount.instances.get(self.instance?)?.state_scope;
+        let own_id = self.mount.instances.get(own_scope)?.identity.streaming;
+        // A component that wraps its own controller always owns its FLIP namespace.
+        if node.wrapped_symbol.is_some() {
+            return Some(own_id);
+        }
+        let mut has_own_part = node.part_name.is_some();
+        let mut cursor = node.parent;
+        while let Some(parent_idx) = cursor {
+            let parent = self.mount.nodes.get(parent_idx)?;
+            let parent_scope = self.mount.instances.get(parent.instance)?.state_scope;
+            if parent_scope == own_scope {
+                if parent.wrapped_symbol.is_some() {
+                    return Some(own_id);
+                }
+                has_own_part |= parent.part_name.is_some();
+                cursor = parent.parent;
+            } else {
+                break;
+            }
+        }
+        if !has_own_part {
+            return Some(own_id);
+        }
+        let mut boundary = None;
+        while let Some(parent_idx) = cursor {
+            let parent = self.mount.nodes.get(parent_idx)?;
+            if let Some(spec) = crate::schema::registered_tag(&self.mount.tags, &parent.tag)
+                .filter(|spec| spec.is_part_boundary())
+            {
+                boundary = Some((parent, spec));
+                break;
+            }
+            // Arbitrary content mounted inside a controller's panel/content/body slot is
+            // never a sibling trigger/item of that controller.
+            if matches!(
+                parent.part_name.as_deref(),
+                Some("content" | "panel" | "body")
+            ) {
+                return Some(own_id);
+            }
+            cursor = parent.parent;
+        }
+        if let Some((parent, spec)) = boundary {
+            // Share the nearest enclosing controller's FLIP namespace only when this
+            // part component implements a repeatable controller-owned item/tab part
+            // (never generic visual skin parts like `surface` or container parts).
+            let is_owned_repeatable = |name: &str| {
+                !matches!(name, "content" | "panel" | "body" | "section" | "group")
+                    && spec
+                        .parts()
+                        .iter()
+                        .any(|part| part.name == name && part.max_count != Some(1))
+            };
+            let mut matched = node.part_name.as_deref().is_some_and(is_owned_repeatable);
+            let mut scan = node.parent;
+            while !matched {
+                let Some(parent_idx) = scan else { break };
+                let ancestor = self.mount.nodes.get(parent_idx)?;
+                let ancestor_scope = self.mount.instances.get(ancestor.instance)?.state_scope;
+                if ancestor_scope != own_scope {
+                    break;
+                }
+                matched = ancestor
+                    .part_name
+                    .as_deref()
+                    .is_some_and(is_owned_repeatable);
+                scan = ancestor.parent;
+            }
+            if matched {
+                let ctrl_scope = self.mount.instances.get(parent.instance)?.state_scope;
+                return Some(self.mount.instances.get(ctrl_scope)?.identity.streaming);
+            }
+        }
+        Some(own_id)
     }
 }
 

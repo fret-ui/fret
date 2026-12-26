@@ -2770,3 +2770,142 @@ export component Main() {
     );
     let _ = CONTROL_TAGS;
 }
+
+#[test]
+fn carousel_status_announcements_honor_manual_auto_hidden_and_empty_status() {
+    let source = r#"@fret(1)
+extern status_visible: Bool = "status_visible"
+extern status_text: String = "status_text"
+export component Main() {
+    state page: Int = 1
+    carousel(key: "car", w: 200px, h: 140px, page <=> page, autoplay: 1000, focus_mode: .all) {
+        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) as part viewport {
+            row(key: "track", w: 200px, h: 100px) as part carousel_track {
+                row(w: 200px, h: 100px, hit: .opaque) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) as part slide
+            }
+        }
+        row(key: "status_wrap", visible: status_visible) {
+            text(status_text, key: "status") as part status
+        }
+        button(key: "next_btn", w: 32px, h: 32px) as part next
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let status_visible = store.path("status_visible");
+    let status_text = store.path("status_text");
+    let _ = store.set(status_visible, UiValue::Bool(true));
+    let _ = store.set(status_text, UiValue::Str("1 / 3".into()));
+    let mut base = BaseRuntime::default();
+    let mut mount = base
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(source).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 300.0])));
+    base.sync_layout(&mut tree);
+    let mut announcements = tree.subscribe_a11y_announcements(mount.root());
+    let _ = announcements.pull(&tree);
+
+    let find = |tree: &UiTree, store: &DataStore, mount: &MountedBlueprint, key: &str| {
+        mount
+            .live_nodes()
+            .find(|&n| crate::fixture::matches_key(tree, store, mount, n, key))
+            .unwrap()
+    };
+
+    // 1. Autoplay tick stays silent (no tree.announce).
+    let mut now = 0u64;
+    let mut frame = 0u64;
+    let tick = |base: &mut BaseRuntime,
+                tree: &mut UiTree,
+                store: &mut DataStore,
+                mount: &mut MountedBlueprint,
+                now: &mut u64,
+                frame: &mut u64,
+                ms: u64| {
+        *frame += 1;
+        *now += ms * 1_000_000;
+        base.advance_with_timer_clock(
+            tree,
+            store,
+            FrameClockSample {
+                frame_epoch: *frame,
+                monotonic_ns: *now,
+                dt_seconds: (ms as f32) / 1000.0,
+            },
+        );
+        base.flush(tree, store, mount).unwrap();
+    };
+    tick(
+        &mut base, &mut tree, &mut store, &mut mount, &mut now, &mut frame, 1050,
+    );
+    assert!(
+        announcements.pull(&tree).is_empty(),
+        "autoplay step must remain silent"
+    );
+
+    // 2. Manual step with visible non-empty status relies on live status region (no duplicate announce).
+    let next_btn = find(&tree, &store, &mount, "next_btn");
+    assert!(tree.set_focus_in(mount.root(), next_btn));
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        mount.root(),
+        crate::common::key_down(KeyCode::Enter),
+        Default::default(),
+    );
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert!(
+        announcements.pull(&tree).is_empty(),
+        "manual step with visible live CarouselStatus must not double-announce"
+    );
+
+    // 3. Hiding CarouselStatus ancestor (`visible: false`) falls back to tree.announce on manual step!
+    let _ = store.set(status_visible, UiValue::Bool(false));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let car = find(&tree, &store, &mount, "car");
+    assert!(tree.set_focus_in(mount.root(), car));
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        mount.root(),
+        crate::common::key_down(KeyCode::Arrow(fret_core::NavDirection::Left)),
+        Default::default(),
+    );
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let hidden_msgs = announcements.pull(&tree);
+    assert!(
+        hidden_msgs
+            .iter()
+            .any(|m| m.text.contains("Page ") && m.text.contains(" of 3")),
+        "hidden CarouselStatus must fall back to tree.announce, got {hidden_msgs:?}"
+    );
+
+    // 4. Visible but empty CarouselStatus text also falls back to tree.announce!
+    let _ = store.set(status_visible, UiValue::Bool(true));
+    let _ = store.set(status_text, UiValue::Str("".into()));
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    base.dispatch(
+        &mut tree,
+        &mut store,
+        mount.root(),
+        crate::common::key_down(KeyCode::Arrow(fret_core::NavDirection::Right)),
+        Default::default(),
+    );
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    let empty_msgs = announcements.pull(&tree);
+    assert!(
+        empty_msgs
+            .iter()
+            .any(|m| m.text.contains("Page ") && m.text.contains(" of 3")),
+        "empty CarouselStatus must fall back to tree.announce, got {empty_msgs:?}"
+    );
+}

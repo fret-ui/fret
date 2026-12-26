@@ -1552,16 +1552,26 @@ impl BaseRuntime {
                     .filter(|&id| self.control_owned_by(id, instance)),
             );
             affected.extend(
-                std::iter::successors(tree.parent(node), |&node| tree.parent(node))
-                    .filter_map(|node| self.part_owner(node))
-                    .filter(|owner| {
-                        owner.part == registry::CONTENT
-                            && self.control_owned_by(owner.control, instance)
+                std::iter::successors(Some(node), |&node| tree.parent(node))
+                    .filter_map(|ancestor| {
+                        self.part_owner(ancestor)
+                            .filter(|owner| {
+                                self.control_owned_by(owner.control, instance)
+                                    && (owner.part == registry::CONTENT
+                                        || (owner.part == registry::TRIGGER
+                                            && matches!(
+                                                self.controls[owner.control].behavior,
+                                                Behavior::Collection(_)
+                                            )))
+                            })
+                            .map(|owner| owner.control)
+                            .or_else(|| {
+                                self.mount_control(instance, ancestor).filter(|&id| {
+                                    matches!(self.controls[id].behavior, Behavior::Collection(_))
+                                })
+                            })
                     })
-                    .filter_map(|owner| {
-                        self.ancestry_prop_change_affects_content(tree, store, owner.control)
-                            .then_some(owner.control)
-                    }),
+                    .filter(|&id| self.ancestry_prop_change_affects_content(tree, store, id)),
             );
             if let Some(owner) = self
                 .part_owner(node)
@@ -2811,6 +2821,15 @@ impl BaseRuntime {
         if let (Some(projector), Some(control)) = (&self.projector, self.controls.get(id)) {
             control.behavior.project(projector, tree, control);
         }
+        if let Some(control) = self.controls.get_mut(id) {
+            let described_by = match &control.behavior {
+                Behavior::Collection(collection) => collection.select_described_by(tree, control),
+                _ => None,
+            };
+            if let Behavior::Collection(collection) = &mut control.behavior {
+                collection.set_projected_described_by(described_by);
+            }
+        }
         self.schedule_collection_reveal(tree, id);
         self.sync_form(tree, id);
         let Some(control) = self.controls.get(id) else {
@@ -3119,7 +3138,6 @@ impl BaseRuntime {
             | Behavior::Form(_)
             | Behavior::Rating(_)
             | Behavior::Range(_)
-            | Behavior::Collection(_)
             | Behavior::Disclosure(_)
             | Behavior::Menus(_)
             | Behavior::Feedback(_)
@@ -3129,6 +3147,7 @@ impl BaseRuntime {
             | Behavior::SlotTransfer(_)
             | Behavior::Sortable(_)
             | Behavior::InputCapture(_) => false,
+            Behavior::Collection(collection) => collection.relation_targets_changed(tree, control),
             Behavior::Layers(layers) => {
                 self.layer_modal_exit_changed(tree, Some(store), id)
                     || layers.relation_targets_changed(tree, control)

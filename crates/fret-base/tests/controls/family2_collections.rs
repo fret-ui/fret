@@ -2206,3 +2206,142 @@ export component Row() {
         "unfocused inline replace_items must not snap back user scroll"
     );
 }
+
+#[test]
+fn select_described_by_tracks_value_label_visibility_exit_removal_and_reopen() {
+    let source = r#"@fret(1)
+extern show_label: Bool = "show_label"
+extern mount_label: Bool = "mount_label"
+extern hide_a11y: Bool = "hide_a11y"
+extern open_select: Bool = "open_select"
+export component Main() {
+    col(w: 300px, h: 200px) {
+        select(key: "collection", value: "alpha", open: open_select) {
+            row(key: "trigger", w: 180px, h: 36px) as part trigger {
+                row(key: "label_wrap", visible: show_label, a11y: hide_a11y ? .decorative : .auto) {
+                    if mount_label {
+                        text("Alpha", key: "val_label") as part value_label
+                    }
+                }
+            }
+            col(key: "popup", w: 180px) as part content {
+                row(key: "opt_a", item_key: "alpha", a11y_label: "Alpha") as part option {
+                    text("Alpha") as part option_label
+                }
+                row(key: "opt_b", item_key: "beta", a11y_label: "Beta") as part option {
+                    text("Beta") as part option_label
+                }
+            }
+        }
+    }
+}
+"#;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let show_label = store.path("show_label");
+    let mount_label = store.path("mount_label");
+    let hide_a11y = store.path("hide_a11y");
+    let open_select = store.path("open_select");
+    let _ = store.set(show_label, UiValue::Bool(true));
+    let _ = store.set(mount_label, UiValue::Bool(true));
+    let _ = store.set(hide_a11y, UiValue::Bool(false));
+    let _ = store.set(open_select, UiValue::Bool(false));
+    let mut runtime = BaseRuntime::default();
+    let mut mount = runtime
+        .mount(
+            &mut tree,
+            &mut store,
+            parse_blueprint(source).unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let layout = |tree: &mut UiTree| {
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([400.0, 300.0]))
+                .with_text(&mut TextLayoutCache::new(), 1.0),
+        );
+    };
+    layout(&mut tree);
+    let find = |tree: &UiTree, store: &DataStore, mount: &MountedBlueprint, key: &str| {
+        mount
+            .live_nodes()
+            .find(|&n| crate::fixture::matches_key(tree, store, mount, n, key))
+    };
+
+    // 1. Live, visible, semantically projectable value_label -> described_by points to it.
+    let trigger = find(&tree, &store, &mount, "trigger").unwrap();
+    let label = find(&tree, &store, &mount, "val_label").unwrap();
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        Some(label)
+    );
+
+    // 2. Hiding ancestor (`visible: false`) clears described_by immediately on flush.
+    let _ = store.set(show_label, UiValue::Bool(false));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        None
+    );
+
+    // 3. Restoring visibility restores described_by.
+    let _ = store.set(show_label, UiValue::Bool(true));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        Some(label)
+    );
+
+    // 4. Setting `a11y: .decorative` on ancestor clears described_by.
+    let _ = store.set(hide_a11y, UiValue::Bool(true));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        None
+    );
+    let _ = store.set(hide_a11y, UiValue::Bool(false));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        Some(label)
+    );
+
+    // 5. Removing value_label clears described_by; remounting and reopening restores it.
+    let _ = store.set(mount_label, UiValue::Bool(false));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        None
+    );
+
+    let _ = store.set(mount_label, UiValue::Bool(true));
+    let _ = store.set(open_select, UiValue::Bool(true));
+    runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
+    layout(&mut tree);
+    let new_label = find(&tree, &store, &mount, "val_label").unwrap();
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        Some(new_label)
+    );
+
+    // 6. Putting value_label's wrapper into exiting state while Select is open clears described_by
+    //    on overlay layout sync, and cancelling exit restores it.
+    let wrap = find(&tree, &store, &mount, "label_wrap").unwrap();
+    assert!(tree.reserve_exit_snapshots(4));
+    let ticket = tree
+        .begin_exit_snapshot(wrap, 1)
+        .expect("value_label wrapper must enter exit snapshot");
+    assert!(tree.is_exiting_subtree(new_label));
+    runtime.sync_overlay_layout(&mut tree, mount.root());
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        None
+    );
+    assert!(tree.cancel_exit_snapshot(ticket));
+    runtime.sync_overlay_layout(&mut tree, mount.root());
+    assert_eq!(
+        tree.control_semantics(trigger).and_then(|s| s.described_by),
+        Some(new_label)
+    );
+}

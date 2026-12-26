@@ -956,13 +956,14 @@ fn compound_wave_e2_themes_and_interactions() {
             &format!("{slug} active PaginationLink ink"),
         );
 
-        // Active expanded SidebarMenuButton: border/fill vs sidebar base AND foreground ink.
+        // Active expanded SidebarMenuButton: HC requires >= 3:1 selection border/fill; normal Light/Dark uses soft elevated pill without harsh white outline.
         let nav_overview_rect = ui.tree.bounds(keyed(&ui, "nav_overview")).unwrap();
+        let active_min_contrast = if slug.contains("high") { 3.0 } else { 1.04 };
         assert_border_or_fill_contrast_against_bg(
             &initial_capture,
             nav_overview_rect,
             base_luma,
-            3.0,
+            active_min_contrast,
             &format!("{slug} expanded active SidebarMenuButton"),
         );
         assert_foreground_ink_contrast(
@@ -1019,7 +1020,7 @@ fn compound_wave_e2_themes_and_interactions() {
             &collapsed_capture,
             collapsed_nav_rect,
             base_luma,
-            3.0,
+            active_min_contrast,
             &format!("{slug} collapsed active SidebarMenuButton"),
         );
         assert_foreground_ink_contrast(
@@ -2513,7 +2514,7 @@ export component Main() {
         &sb_cap,
         sb_ui.tree.bounds(keyed(&sb_ui, "iconless_active")).unwrap(),
         sb_base,
-        3.0,
-        "iconless_active collapsed SidebarMenuButton selection border",
+        1.04,
+        "iconless_active collapsed SidebarMenuButton active surface",
     );
 }

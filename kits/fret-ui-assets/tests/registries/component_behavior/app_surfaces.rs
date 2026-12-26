@@ -915,3 +915,209 @@ fn popover_tooltip_hover_card_arrow_and_placement_props() {
     .mount();
     assert_eq!(parts(&plain, "arrow").count(), 1);
 }
+
+#[test]
+fn p87_audit_regressions_masks_radio_layout_embedded_dialog_and_confirm_scroll() {
+    // 1. P2-1 bidirectional capability mask checks:
+    //    - Collapsible.content & Dialog.authored_close keep exact Skin<Paint> (Paint OK, Typography rejected).
+    //    - Combobox.loading, Combobox.empty, CollapsibleContent.content, DialogClose.close keep Skin<Paint, Typography>.
+    let mod_check = |body: &str| {
+        crate::package_fixtures::load_fixture(
+            &format!(
+                r#"@fret(1)
+import {{ AppTokens, Collapsible, CollapsibleContent, CollapsibleRoot, Combobox, Dialog, DialogClose, DialogContent, DialogRoot, light }} from "@fret_ui/app"
+export component Scene() {{
+    state open: Bool = true
+    col(w: 400dp, h: 300dp) @theme(apply: light) {{
+        {body}
+    }}
+}}"#
+            ),
+            &[],
+        )
+    };
+    assert!(
+        mod_check(r#"Collapsible(open <=> open, label: "Details") { override part content { bg: $AppTokens.surface.raised }; text("Body") }"#).is_ok(),
+        "Collapsible.content must accept Paint"
+    );
+    assert!(
+        mod_check(r#"Collapsible(open <=> open, label: "Details") { override part content { font_weight: 600 }; text("Body") }"#).is_err(),
+        "Collapsible.content must reject Typography (exact Skin<Paint> mask)"
+    );
+    assert!(
+        mod_check(r#"CollapsibleRoot(open <=> open) { CollapsibleContent() { override part content { font_weight: 600 }; text("Body") } }"#).is_ok(),
+        "CollapsibleContent.content must preserve Skin<Paint, Typography>"
+    );
+    assert!(
+        mod_check(r#"Dialog(open <=> open, show_cancel: true) { override part authored_close { bg: $AppTokens.surface.raised } }"#).is_ok(),
+        "Dialog.authored_close must accept Paint"
+    );
+    assert!(
+        mod_check(r#"Dialog(open <=> open, show_cancel: true) { override part authored_close { font_weight: 600 } }"#).is_err(),
+        "Dialog.authored_close must reject Typography (exact Skin<Paint> mask)"
+    );
+    assert!(
+        mod_check(r#"DialogRoot(open <=> open) { DialogContent() { DialogClose() { override part close { font_weight: 600 } } } }"#).is_ok(),
+        "DialogClose.close must preserve Skin<Paint, Typography>"
+    );
+    assert!(
+        mod_check(r#"Combobox(items: [], loading: true) { override part loading { font_weight: 600 }; override part empty { font_weight: 600 } }"#).is_ok(),
+        "Combobox.loading and Combobox.empty must preserve Skin<Paint, Typography>"
+    );
+
+    // 2. P1-2: Horizontal RadioGroup keeps its `col` root with label ABOVE the horizontal flow of items.
+    let rg = scene(
+        r#"state choice: RowKey? = 1u64
+        RadioGroup(
+            label: "Quality",
+            orientation: .Horizontal,
+            selected <=> choice,
+            items: [{ id: 1u64, label: "Draft" }, { id: 2u64, label: "Balanced" }, { id: 3u64, label: "High" }],
+        )"#,
+        [480, 160],
+    )
+    .mount();
+    let label_rect = rg.tree.visual_bounds(part(&rg, "label")).unwrap();
+    let items: Vec<_> = parts(&rg, "item")
+        .map(|n| rg.tree.visual_bounds(n).unwrap())
+        .collect();
+    assert_eq!(items.len(), 3);
+    assert!(
+        label_rect.y + label_rect.height <= items[0].y + 0.5,
+        "horizontal RadioGroup label ({label_rect:?}) must sit above item row ({:?})",
+        items[0]
+    );
+    assert!(
+        (items[0].y - items[1].y).abs() < 1.0 && items[0].x < items[1].x,
+        "horizontal RadioGroup items must flow horizontally on one row: {items:?}"
+    );
+
+    // 3. P2-2: Embedded Dialog `described_by` handles non-empty, empty, duplicate-of-title, and dynamic toggle.
+    let mut emb = SceneBuilder::new(
+        r#"@fret(1)
+import { Dialog, light } from "@fret_ui/app"
+extern desc: String = "desc"
+export component Scene() {
+    state opened: Bool = true
+    col(w: 480dp, h: 320dp) @theme(apply: light) {
+        Dialog(open <=> opened, presentation: .Embedded, title: "Settings", description: desc, show_cancel: true)
+    }
+}"#,
+        [480, 320],
+    )
+    .mount();
+    let desc_path = emb.store.path("desc");
+    // Empty -> None
+    let _ = emb.store.set(desc_path, fret_data::UiValue::Str("".into()));
+    emb.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        emb.tree
+            .authored_semantics(part(&emb, "content"))
+            .unwrap()
+            .described_by,
+        None
+    );
+    // Duplicate of title -> None
+    let _ = emb
+        .store
+        .set(desc_path, fret_data::UiValue::Str("Settings".into()));
+    emb.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        emb.tree
+            .authored_semantics(part(&emb, "content"))
+            .unwrap()
+            .described_by,
+        None
+    );
+    // Non-empty distinct -> Some(description node)
+    let _ = emb
+        .store
+        .set(desc_path, fret_data::UiValue::Str("Review changes.".into()));
+    emb.pump(Duration::ZERO).unwrap();
+    let desc_target = emb
+        .tree
+        .authored_semantics(part(&emb, "content"))
+        .unwrap()
+        .described_by
+        .expect("embedded Dialog with non-empty distinct description must bind described_by");
+    assert_eq!(
+        emb.tree.text_content(desc_target).map(|t| t.as_str()),
+        Some("Review changes.")
+    );
+    // Back to empty -> None
+    let _ = emb.store.set(desc_path, fret_data::UiValue::Str("".into()));
+    emb.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        emb.tree
+            .authored_semantics(part(&emb, "content"))
+            .unwrap()
+            .described_by,
+        None
+    );
+
+    // 4. P2-3: Embedded Dialog default Cancel button is natively focusable and closes via Tab + Enter / Space.
+    for key in [fret_core::KeyCode::Enter, fret_core::KeyCode::Space] {
+        let mut ui = scene(
+            r#"state opened: Bool = true
+            Dialog(open <=> opened, presentation: .Embedded, title: "Inline", show_cancel: true)"#,
+            [480, 320],
+        )
+        .mount();
+        let cancel = only(
+            &ui,
+            Finder::Label("Cancel").and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert!(ui.tree.set_focus_in(ui.root(), cancel));
+        assert_eq!(ui.tree.focused(), Some(cancel));
+        ui.dispatch(fret_core::InputEvent::KeyDown {
+            stroke: fret_core::KeyStroke::logical(key.clone(), Default::default()),
+            repeat: false,
+        });
+        ui.dispatch(fret_core::InputEvent::KeyUp {
+            stroke: fret_core::KeyStroke::logical(key.clone(), Default::default()),
+        });
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(
+            parts(&ui, "content").next().is_none(),
+            "Embedded Dialog Cancel button must close dialog on {key:?}"
+        );
+    }
+
+    // 5. P2-4: ConfirmDialog keeps only title pinned and scrolls long 2x descriptions on small viewports.
+    let long_desc = (1..=18)
+        .map(|i| format!("Consequence line {i}"))
+        .collect::<Vec<_>>()
+        .join("\\n");
+    let ui = scene(
+        &format!(
+            r#"state opened: Bool = true
+            ConfirmDialog(open <=> opened, title: "Delete workspace", description: "{long_desc}")"#
+        ),
+        [320, 280],
+    )
+    .font_scale(2.0)
+    .mount();
+    let panel_id = part(&ui, "content");
+    let panel = inside(&ui, panel_id, Rect::new(0.0, 0.0, 320.0, 280.0));
+    let viewport = part(&ui, "body");
+    let body = inside(&ui, viewport, panel);
+    let footer = inside(&ui, part(&ui, "footer"), panel);
+    let desc_id = ui
+        .tree
+        .control_semantics(panel_id)
+        .and_then(|s| s.described_by)
+        .expect("ConfirmDialog must project described_by to AlertDialogDescription");
+    assert_eq!(
+        scroll_parent(&ui, desc_id),
+        viewport,
+        "ConfirmDialog description must sit inside the scrollable body viewport"
+    );
+    assert!(
+        ui.tree.scroll_limit(viewport)[1] > 0.0,
+        "long 2x ConfirmDialog description must scroll inside small viewport"
+    );
+    assert!(
+        body.y + body.height <= footer.y + 0.5,
+        "ConfirmDialog footer ({footer:?}) must stay below scrollable body ({body:?}) and inside panel ({panel:?})"
+    );
+}

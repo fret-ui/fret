@@ -186,7 +186,8 @@ component RenderQuality(inout selected: String? = "Balanced") wraps headless::Ra
             ) as part item {
                 frame(key: "radio_indicator", skin: RadioIndicatorSkin)
                     @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
-                    frame(key: "radio_dot", skin: RadioDotSkin) @visual_from(&option, .checked)
+                    frame(key: "radio_dot", skin: RadioDotSkin)
+                        @visual_from(&option, .checked, .invalid, .disabled)
                 }
                 text(quality, selectable: false)
             }

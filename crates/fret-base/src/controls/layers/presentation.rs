@@ -203,7 +203,7 @@ impl Layers {
                 },
             );
             layer.placement_size = match self.kind {
-                ControlKind::Tooltip => {
+                ControlKind::Tooltip | ControlKind::HoverCard => {
                     PlacementSize::FIT_AVAILABLE_MAIN | PlacementSize::FIT_AVAILABLE_CROSS
                 }
                 ControlKind::Popover => PlacementSize::FIT_AVAILABLE_MAIN,
@@ -1355,9 +1355,15 @@ impl BaseRuntime {
                         return None;
                     }
                     let Behavior::Layers(layers) = &control.behavior else {
+                        let collection_relation = matches!(
+                            &control.behavior,
+                            Behavior::Collection(collection)
+                                if collection.relation_targets_changed(tree, control)
+                        );
                         return (self.menu_presence_changed(tree, id)
-                            || self.detached_collection(tree, id))
-                        .then_some(id);
+                            || self.detached_collection(tree, id)
+                            || collection_relation)
+                            .then_some(id);
                     };
                     let trigger = control
                         .part(TRIGGER)

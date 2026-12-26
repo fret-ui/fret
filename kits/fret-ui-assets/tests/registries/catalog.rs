@@ -459,12 +459,17 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSubContent, ContextMenuSubTrigger, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSubContent, DropdownMenuSubTrigger, Empty, FieldError, HoldButton, HoverCardArrow, IconButton, InputGroupButton, NumberField, PaginationLink, PinInput, PopoverArrow, SecretPinInput, Progress, RangeSlider, Select, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, light } from "@fret_ui/app"
+import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, AlertDialog, Collapsible, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, RadioGroup, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectItem, SelectRoot, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, TooltipContent, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
     state secret: Secret<String> = ""
     state limits: List<Number> = [20.0, 80.0]
+    state acc_open: String? = "a"
+    state col_open: Bool = true
+    state overlay_open: Bool = false
+    state choice: RowKey? = 1u64
+    state dm_open: Bool = false
     col(w: 640px, gap: 8px) @theme(apply: light) {
         HoldButton(label: "Hold to export")
         IconButton &close(icon: $Icons.close, a11y_label: "Close")
@@ -478,6 +483,46 @@ export component Story() {
         Progress &progress(label: "Export progress", value: 40)
         RangeSlider &range(label: "Export range", value <=> limits)
         Select &select(label: "Format", items: ["PNG", "JPEG"], value: "PNG")
+        SelectRoot::<String> &select_root(label: "Region", value: "us") {
+            SelectTrigger(label: "Region")
+            SelectContent(label: "Region") {
+                SelectItem::<String>(value: "us", label: "US")
+            }
+        }
+        AccordionRoot::<String>(expanded <=> acc_open, reveal_duration: 0) {
+            AccordionSection &acc_section(value: "a") {
+                AccordionTrigger &acc_trigger(label: "Details")
+                AccordionContent &acc_content() {
+                    text("Section body", selectable: false)
+                }
+            }
+        }
+        Collapsible &collapsible(open <=> col_open, reveal_duration: 0, label: "More") {
+            text("Collapsible body", selectable: false)
+        }
+        ConfirmDialog &confirm_dialog(open <=> overlay_open)
+        AlertDialog &alert_dialog(open <=> overlay_open)
+        DialogContent &dialog_content(w: 320dp, h: 120dp) {
+            text("Dialog body", selectable: false)
+        }
+        Sheet &sheet(open <=> overlay_open)
+        Drawer &drawer(open <=> overlay_open)
+        Menu &menu(items: [{ id: 1u64, label: "Copy" }])
+        ContextMenu &context_menu(items: [{ id: 1u64, label: "Paste" }])
+        Popover &popover(title: "Share")
+        HoverCard &hover_card(title: "Preview")
+        TooltipContent &tooltip_content(message: "Tip")
+        RadioGroup &radio_group(label: "Quality", selected <=> choice, items: [{ id: 1u64, label: "Draft" }])
+        SegmentedControl &segmented_control(selected <=> choice, items: [{ id: 1u64, label: "Day" }])
+        SegmentedControlRoot::<RowKey> &segmented_control_root(value <=> choice) {
+            SegmentedControlItem::<RowKey>(value: 1u64, label: "Day")
+        }
+        DropdownMenuRoot &dm_root(open <=> dm_open) {
+            DropdownMenuTrigger(label: "Actions")
+            DropdownMenuContent() {
+                DropdownMenuItem(label: "Copy")
+            }
+        }
         Submenu &submenu(item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
         CommandGroup &command_group(heading: "Actions") {
             CommandOption(item: { id: 1u64, label: "Export PNG" })
@@ -525,6 +570,7 @@ export component Story() {
                     DropdownMenuItem &dm_item(label: "Profile") {
                         DropdownMenuShortcut &dm_shortcut(chord: "Ctrl+P")
                     }
+                    DropdownMenuCheckboxItem &dm_checkbox(label: "Autosave", default_checked: true)
                 }
                 DropdownMenuSeparator &dm_sep()
                 DropdownMenuRadioGroup &dm_radio_group(value: "top") {
@@ -534,6 +580,12 @@ export component Story() {
                 DropdownMenuSubContent &dm_sub_content() {
                     DropdownMenuItem(label: "Email")
                 }
+                DropdownMenuSub &dm_sub() {
+                    DropdownMenuSubTrigger(label: "Share")
+                    DropdownMenuSubContent() {
+                        DropdownMenuItem(label: "Link")
+                    }
+                }
             }
             ContextMenuContent &cm_content() {
                 ContextMenuLabel &cm_label(label: "Actions")
@@ -541,6 +593,7 @@ export component Story() {
                     ContextMenuItem &cm_item(label: "Back") {
                         ContextMenuShortcut &cm_shortcut(chord: "Ctrl+[")
                     }
+                    ContextMenuCheckboxItem &cm_checkbox(label: "Grid", default_checked: true)
                 }
                 ContextMenuSeparator &cm_sep()
                 ContextMenuRadioGroup &cm_radio_group(value: "a") {
@@ -549,6 +602,12 @@ export component Story() {
                 ContextMenuSubTrigger &cm_sub_trigger(label: "More")
                 ContextMenuSubContent &cm_sub_content() {
                     ContextMenuItem(label: "Tools")
+                }
+                ContextMenuSub &cm_sub() {
+                    ContextMenuSubTrigger(label: "Extra")
+                    ContextMenuSubContent() {
+                        ContextMenuItem(label: "More")
+                    }
                 }
             }
         }
@@ -662,8 +721,71 @@ export component Story() {
         ("components/menu.fret", "Submenu", "submenu"),
         ("components/progress.fret", "Progress", "progress"),
         ("components/select.fret", "Select", "select"),
+        ("components/select.fret", "SelectRoot", "select_root"),
         ("components/select.fret", "ChoiceRow", "select"),
         ("components/select.fret", "ChoiceRows", "select"),
+        (
+            "components/accordion.fret",
+            "AccordionSection",
+            "acc_section",
+        ),
+        (
+            "components/accordion.fret",
+            "AccordionTrigger",
+            "acc_trigger",
+        ),
+        (
+            "components/accordion.fret",
+            "AccordionContent",
+            "acc_content",
+        ),
+        ("components/accordion.fret", "Collapsible", "collapsible"),
+        (
+            "components/confirm_dialog.fret",
+            "ConfirmDialog",
+            "confirm_dialog",
+        ),
+        (
+            "components/confirm_dialog.fret",
+            "AlertDialog",
+            "alert_dialog",
+        ),
+        ("components/dialog.fret", "DialogContent", "dialog_content"),
+        ("components/edge_overlays.fret", "Sheet", "sheet"),
+        ("components/edge_overlays.fret", "Drawer", "drawer"),
+        ("components/menu.fret", "Menu", "menu"),
+        ("components/menu.fret", "ContextMenu", "context_menu"),
+        ("components/menu.fret", "DropdownMenuRoot", "dm_root"),
+        (
+            "components/menu.fret",
+            "DropdownMenuCheckboxItem",
+            "dm_checkbox",
+        ),
+        ("components/menu.fret", "DropdownMenuSub", "dm_sub"),
+        (
+            "components/menu.fret",
+            "ContextMenuCheckboxItem",
+            "cm_checkbox",
+        ),
+        ("components/menu.fret", "ContextMenuSub", "cm_sub"),
+        ("components/popover.fret", "Popover", "popover"),
+        ("components/tooltip.fret", "HoverCard", "hover_card"),
+        (
+            "components/tooltip.fret",
+            "TooltipContent",
+            "tooltip_content",
+        ),
+        ("components/radio_group.fret", "RadioGroup", "radio_group"),
+        (
+            "components/segmented_control.fret",
+            "SegmentedControl",
+            "segmented_control",
+        ),
+        (
+            "components/segmented_control.fret",
+            "SegmentedControlRoot",
+            "segmented_control_root",
+        ),
         ("components/slider.fret", "RangeSlider", "range"),
         ("components/menu.fret", "DropdownMenuContent", "dm_content"),
         ("components/menu.fret", "DropdownMenuGroup", "dm_group"),

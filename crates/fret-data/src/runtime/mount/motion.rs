@@ -186,7 +186,7 @@ impl Projection {
                 let key = if track.key == 0 {
                     None
                 } else {
-                    let namespace = input.component_namespace().ok_or(rom::INVALID)?;
+                    let namespace = input.flip_namespace(node).ok_or(rom::INVALID)?;
                     let mut hash = fret_loader::Blake3Hasher::new();
                     hash.update(&input.mount.root.data().as_ffi().to_le_bytes());
                     hash.update(&namespace.to_le_bytes());

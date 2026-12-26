@@ -22,10 +22,12 @@ export component ButtonGroup(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     let vertical = orientation == .Vertical
+    let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     flow(
         dir: vertical ? .col : .row,
         wrap: false,
-        align_x: vertical ? .center : .start,
+        w: .fit,
+        align_x: vertical ? .stretch : .start,
         align_y: vertical ? .start : .center,
         gap: attached ? 0px : $AppTokens.space.xs,
         ...root,
@@ -35,9 +37,23 @@ export component ButtonGroup(
     ) as export part root: Skin<Layout, Paint> {
         when attached {
             radius: $AppTokens.radius.md
+            corner_smoothing: $AppTokens.radius.smoothing
             overflow: .clip
-            pad_start: vertical ? 0px : 1px
-            pad_top: vertical ? 1px : 0px
+            border: {
+                width: 1px,
+                color: disabled ? mix_color(
+                    $AppTokens.border.outline,
+                    $AppTokens.surface.raised,
+                    0.5,
+                ) : $AppTokens.border.outline,
+            }
+            when !disabled && !contrast {
+                box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
+            }
+            when disabled && contrast {
+                border_style: .dashed
+                border_color: $AppTokens.text.primary
+            }
         }
         provide attached_buttons: attached
         provide attached_button_orientation: attached ? orientation : null

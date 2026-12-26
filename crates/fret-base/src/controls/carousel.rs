@@ -725,7 +725,7 @@ impl Swipe {
 enum CarouselPhase {
     Idle,
     Dragging { remaining: Option<Duration> },
-    Settling,
+    Settling(bool),
     Autoplay { deadline: Duration },
     Paused { remaining: Option<Duration> },
 }
@@ -905,7 +905,8 @@ impl Carousel {
 
     fn live_status(&self) -> bool {
         match self.phase {
-            CarouselPhase::Autoplay { .. } | CarouselPhase::Settling => false,
+            CarouselPhase::Autoplay { .. } => false,
+            CarouselPhase::Settling(manual) => manual,
             CarouselPhase::Paused { .. } | CarouselPhase::Dragging { .. } => true,
             // Reaching the end of a non-looping rotation must not announce its last step.
             CarouselPhase::Idle => self.last_page.is_none_or(|page| page.manual),
@@ -3215,12 +3216,12 @@ impl Carousel {
             CarouselPhase::Paused { remaining } | CarouselPhase::Dragging { remaining } => {
                 remaining
             }
-            CarouselPhase::Idle | CarouselPhase::Settling => None,
+            CarouselPhase::Idle | CarouselPhase::Settling(_) => None,
         };
         if self.is_dragging() {
             CarouselPhase::Dragging { remaining }
         } else if self.is_settling() {
-            CarouselPhase::Settling
+            CarouselPhase::Settling(self.last_page.is_some_and(|page| page.manual))
         } else if self.autoplay_paused {
             CarouselPhase::Paused { remaining: None }
         } else if !eligible {
@@ -3255,7 +3256,10 @@ impl Carousel {
             ChangeReason::StepKey | ChangeReason::Drag | ChangeReason::TriggerToggle
         );
         let has_status = control.part(STATUS).is_some_and(|node| {
-            !matches!(tree.text_content(node), Some(fret_core::text::TextContent::Plain(text)) if text.is_empty())
+            crate::controls::semantic_relation_target(tree, root, node)
+                && tree
+                    .text_content(node)
+                    .is_none_or(|text| !text.as_str().is_empty())
         });
         let waiting = control.waiting_for_receipt();
         let rotating_write = !carousel.autoplay.is_zero()
@@ -3327,7 +3331,7 @@ impl Carousel {
         });
         let before = carousel.phase;
         carousel.phase = if rotating_write {
-            CarouselPhase::Settling
+            CarouselPhase::Settling(false)
         } else {
             carousel.next_phase(now, changed, eligible, interrupted)
         };
@@ -3340,7 +3344,7 @@ impl Carousel {
                 carousel.snap_settling_spring_to_target(tree);
                 presentation_changed = true;
                 carousel.phase = if rotating_write {
-                    CarouselPhase::Settling
+                    CarouselPhase::Settling(false)
                 } else {
                     carousel.next_phase(now, false, eligible, interrupted)
                 };
