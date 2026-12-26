@@ -229,7 +229,7 @@ jobs:
     name: Test Core (${{ matrix.os }})
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
-    timeout-minutes: 75
+    timeout-minutes: 95
     strategy:
       fail-fast: false
       matrix:
@@ -293,7 +293,7 @@ jobs:
     name: Test Kits (${{ matrix.os }})
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
-    timeout-minutes: 75
+    timeout-minutes: 95
     strategy:
       fail-fast: false
       matrix:

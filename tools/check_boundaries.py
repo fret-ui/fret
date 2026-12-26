@@ -369,7 +369,7 @@ HARDENED_SEAM_STRUCTS = {
     "crates/fret-core/src/input/mod.rs": ("DispatchOptions", "InputResponse"),
     "crates/fret-core/src/input/gamepad.rs": ("AxisSettings",),
     "crates/fret-render/src/visual.rs": ("QuadDecoration",),
-    "crates/fret-loader/src/admission.rs": ("MountProfile",),
+    "crates/fret-loader/src/admission.rs": ("AdmissionLimits", "MountProfile"),
     "crates/fret-compiler/src/lib.rs": ("CompileOptions", "CompileOutput"),
     "crates/fret-data/src/runtime/mount.rs": ("BundleMountOptions",),
     "crates/fret-data/src/environment.rs": ("SurfaceEnvironment",),
