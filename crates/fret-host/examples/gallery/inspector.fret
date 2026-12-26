@@ -17,17 +17,14 @@ import {
 } from "./chrome.fret"
 
 extern code_query: String = "showcase.inspector.query"
-
 extern readonly code_position: String? = "showcase.inspector.position"
-
 extern readonly code_format: String? = "showcase.inspector.format"
-
 extern readonly code_error: String? = "showcase.inspector.error"
+extern readonly code_modified: Bool? = "showcase.inspector.modified"
 
 action find_next() = "showcase.inspector.next"
-
 action find_previous() = "showcase.inspector.previous"
-
+action reset_story_code() = "showcase.inspector.reset_code"
 action copy_story_code() = "showcase.inspector.copy_code"
 
 const inspector_tab_items: List<ChoiceItem> = [
@@ -86,7 +83,10 @@ export component StoryInspectorBar(
             )
         }
         row(align_y: .center, gap: $AppTokens.space.sm) {
-            Badge(label: f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}", tone: .Success)
+            Badge(
+                label: f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}",
+                tone: .Success,
+            )
             SegmentedControl(
                 items: inspector_tab_items,
                 selected <=>? tab,
@@ -105,15 +105,25 @@ export component StoryCodePanel(uri: String) {
         gap: $AppTokens.space.md,
         bg: $AppTokens.surface.base,
     ) {
-        row(w: .fill, align_y: .center, gap: $AppTokens.space.sm) {
+        flow(dir: .row, wrap: true, w: .fill, align_y: .center, gap: $AppTokens.space.sm) {
             col(w: 1fr, gap: 2dp) {
-                text(
-                    "Story source",
-                    font_size: $AppTokens.font.size_md,
-                    font_weight: 600,
-                    color: $AppTokens.text.primary,
-                    selectable: false,
-                )
+                row(align_y: .center, gap: $AppTokens.space.sm) {
+                    text(
+                        "Story source",
+                        font_size: $AppTokens.font.size_md,
+                        font_weight: 600,
+                        color: $AppTokens.text.primary,
+                        selectable: false,
+                    )
+                    if code_modified ?? false {
+                        Badge(
+                            key: "story_code_modified",
+                            label: "Modified",
+                            tone: .Warning,
+                            dot: true,
+                        )
+                    }
+                }
                 text(
                     uri,
                     direction: .ltr,
@@ -124,35 +134,54 @@ export component StoryCodePanel(uri: String) {
                     selectable: true,
                 )
             }
-            SearchInput(
-                w: 216dp,
-                query <=> code_query,
-                label: "Find regular expression",
-                placeholder: "Find regex",
-                aria_invalid: (code_error ?? "") != "",
-            ) {
-                on submit => emit find_next()
-            }
-            Button(label: "Previous", size: .Sm, variant: .Ghost) {
-                on activate => emit find_previous()
-            }
-            Button(label: "Next", size: .Sm, variant: .Ghost) {
-                on activate => emit find_next()
-            }
-            Button(
-                label: "Copy source",
-                size: .Sm,
-                variant: .Outline,
-                test_id: "copy-story-source",
-            ) {
-                on activate => emit copy_story_code()
-                fill prefix {
-                    Icon(
-                        glyph: $Icons.copy,
-                        size: 13dp,
-                        color: $AppTokens.text.secondary,
-                        a11y: .decorative,
-                    )
+            row(align_y: .center, gap: $AppTokens.space.sm) {
+                SearchInput(
+                    w: 216dp,
+                    query <=> code_query,
+                    label: "Find regular expression",
+                    placeholder: "Find regex",
+                    aria_invalid: (code_error ?? "") != "",
+                ) {
+                    on submit => emit find_next()
+                }
+                Button(label: "Previous", size: .Sm, variant: .Ghost) {
+                    on activate => emit find_previous()
+                }
+                Button(label: "Next", size: .Sm, variant: .Ghost) {
+                    on activate => emit find_next()
+                }
+                Button(
+                    label: "Reset",
+                    size: .Sm,
+                    variant: (code_modified ?? false) ? .Outline : .Ghost,
+                    disabled: !(code_modified ?? false),
+                    test_id: "reset-story-source",
+                ) {
+                    on activate => emit reset_story_code()
+                    fill prefix {
+                        Icon(
+                            glyph: $Icons.reset,
+                            size: 13dp,
+                            color: $AppTokens.text.secondary,
+                            a11y: .decorative,
+                        )
+                    }
+                }
+                Button(
+                    label: "Copy source",
+                    size: .Sm,
+                    variant: .Outline,
+                    test_id: "copy-story-source",
+                ) {
+                    on activate => emit copy_story_code()
+                    fill prefix {
+                        Icon(
+                            glyph: $Icons.copy,
+                            size: 13dp,
+                            color: $AppTokens.text.secondary,
+                            a11y: .decorative,
+                        )
+                    }
                 }
             }
         }
@@ -165,7 +194,7 @@ export component StoryCodePanel(uri: String) {
             focusable: true,
             hit: .opaque,
             role: .group,
-            a11y_label: "Read-only story source",
+            a11y_label: "Editable story source sandbox",
         )
         row(
             w: .fill,
@@ -223,7 +252,13 @@ component PerfMetricCard(label: String, value: String, note: String) {
 }
 
 export component StoryPerfPanel(story_id: String, viewport_label: String) {
-    scroll_view(key: "story_perf_panel", w: .fill, h: 1fr, axis: .y, bg: $AppTokens.surface.base) {
+    scroll_view(
+        key: "story_perf_panel",
+        w: .fill,
+        h: 1fr,
+        axis: .y,
+        bg: $AppTokens.surface.base,
+    ) {
         col(w: .fill, h: .fit, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
             col(
                 w: 100%,

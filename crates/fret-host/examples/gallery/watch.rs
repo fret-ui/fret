@@ -96,6 +96,14 @@ impl Watch {
         })
     }
 
+    fn story_rel_path(&self, id: SurfaceId) -> Option<&str> {
+        self.catalog
+            .iter()
+            .enumerate()
+            .find(|(index, _)| story_surface_id(*index) == Some(id))
+            .map(|(_, story)| story.uri.rel_path())
+    }
+
     fn compile(&mut self, id: SurfaceId) -> Result<UiBlueprint> {
         let mut files = Vec::new();
         self.gallery.load("host-example/src", &mut files)?;
@@ -184,23 +192,31 @@ impl GalleryApp {
         if !self.mounts.contains_key(&id) {
             return Ok(());
         }
+        if let Some(rel_path) = watch.story_rel_path(id)
+            && let Some(raw) = code_highlight::load_story_source(rel_path)
+        {
+            self.story_sources.insert(id, raw);
+        }
         let blueprint = watch.compile(id)?;
         let mount = self.mounts.get_mut(&id).ok_or("missing watched mount")?;
         let mut result = Ok(());
+        let mut editor_removed = false;
         ui.controls.reload_with_mount_deltas(
             &mut ui.tree,
             &mut ui.store,
             mount,
             blueprint,
             |tree, store, mount, delta| {
-                if let Some(source) = self.story_sources.get(&id) {
-                    code_inspector::sync_mount(
+                if let Some(source) = self.story_sources.get(&id)
+                    && code_inspector::sync_mount(
                         self.editors.entry(id),
                         tree,
                         delta,
                         source,
                         self.theme,
-                    );
+                    )
+                {
+                    editor_removed = true;
                 }
                 if let Some(schedule) = self.date_times.get_mut(&id) {
                     schedule.sync(tree, mount, delta);
@@ -210,6 +226,14 @@ impl GalleryApp {
                 }
             },
         )?;
+        if let (Some(source), Some(editor)) =
+            (self.story_sources.get(&id), self.editors.get_mut(&id))
+        {
+            editor.sync_canonical_source(source, &mut ui.tree, &mut ui.store);
+            editor.publish(&mut ui.tree, &mut ui.store);
+        } else if editor_removed {
+            set_bool(&mut ui.store, code_inspector::MODIFIED, false);
+        }
         ui.root = mount.root();
         result?;
         let viewport = mount

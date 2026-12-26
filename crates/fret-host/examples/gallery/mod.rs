@@ -140,6 +140,16 @@ fn set_str(store: &mut DataStore, name: &str, value: &str) -> bool {
     store.set(path, text(value))
 }
 
+fn set_bool(store: &mut DataStore, name: &str, value: bool) -> bool {
+    if let Some(path) = store.find_path(name)
+        && store.get(path).and_then(UiValue::as_bool) == Some(value)
+    {
+        return false;
+    }
+    let path = store.path(name);
+    store.set(path, UiValue::Bool(value))
+}
+
 fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
@@ -752,6 +762,8 @@ struct GalleryApp {
     errors: Vec<String>,
     #[cfg(test)]
     fail_next_story_compile: Option<String>,
+    #[cfg(test)]
+    mock_clipboard: Option<String>,
 }
 
 impl GalleryApp {
@@ -1335,10 +1347,19 @@ impl HostApp for GalleryApp {
             editor.tick_drag(runtime, mount.root());
         }
         let mut collection_error = None;
+        let mut editor_removed = false;
         let mut schedule = self.date_times.get_mut(&id);
         runtime.flush_with_mount_deltas([&mut *mount], |tree, store, mount, delta| {
-            if let Some(source) = self.story_sources.get(&id) {
-                code_inspector::sync_mount(self.editors.entry(id), tree, delta, source, self.theme);
+            if let Some(source) = self.story_sources.get(&id)
+                && code_inspector::sync_mount(
+                    self.editors.entry(id),
+                    tree,
+                    delta,
+                    source,
+                    self.theme,
+                )
+            {
+                editor_removed = true;
             }
             if let Some(schedule) = schedule.as_deref_mut() {
                 schedule.sync(tree, mount, delta);
@@ -1349,6 +1370,9 @@ impl HostApp for GalleryApp {
                 collection_error.get_or_insert(error);
             }
         })?;
+        if editor_removed && !self.editors.contains_key(&id) {
+            set_bool(runtime.frame.store, code_inspector::MODIFIED, false);
+        }
         if runtime.has_flushed() {
             if let Some(schedule) = schedule {
                 schedule.project(runtime.frame.tree, runtime.frame.store, mount);
@@ -1595,6 +1619,13 @@ impl HostApp for GalleryApp {
         if let Some(editor) = self.editors.get_mut(&id)
             && let Some(event) = event
         {
+            #[cfg(test)]
+            if let Some(mock) = self.mock_clipboard.as_mut() {
+                editor.input(ui, event, response, mock, text_cache);
+            } else {
+                editor.input(ui, event, response, clipboard, text_cache);
+            }
+            #[cfg(not(test))]
             editor.input(ui, event, response, clipboard, text_cache);
         }
         if id == APP_SURFACE
@@ -1827,8 +1858,26 @@ impl HostApp for GalleryApp {
                         editor.find(ui, name.ends_with("next"), text_cache);
                     }
                 }
+                "showcase.inspector.reset_code" => {
+                    if let Some(editor) = self.editors.get_mut(&id)
+                        && editor.reset(ui, text_cache)
+                    {
+                        self.status = "Reset @fret(1) story source".into();
+                    }
+                }
                 "showcase.inspector.copy_code" => {
-                    if let Some(source) = self.story_sources.get(&id) {
+                    let live = self.editors.get(&id).map(|editor| editor.current_source());
+                    let source = live
+                        .as_deref()
+                        .or_else(|| self.story_sources.get(&id).map(String::as_str));
+                    if let Some(source) = source {
+                        #[cfg(test)]
+                        let copied = if let Some(mock) = self.mock_clipboard.as_mut() {
+                            code_inspector::ClipboardPort::set_text(mock, source)
+                        } else {
+                            clipboard.set_text(source).is_ok()
+                        };
+                        #[cfg(not(test))]
                         let copied = clipboard.set_text(source).is_ok();
                         self.status = if copied {
                             "Copied @fret(1) story source to clipboard".into()
@@ -2151,6 +2200,8 @@ fn gallery_app(
         errors: Vec::new(),
         #[cfg(test)]
         fail_next_story_compile: None,
+        #[cfg(test)]
+        mock_clipboard: None,
     }))
 }
 
@@ -2306,6 +2357,7 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
     seed_showcase_chrome(&mut store);
     story.seed(&mut store)?;
     set_str(&mut store, code_inspector::QUERY, "");
+    set_bool(&mut store, code_inspector::MODIFIED, false);
     if story.header.id == "studio.gallery" {
         store.path("studio.gallery.tint");
     }
@@ -2882,8 +2934,13 @@ impl HeadlessGallery {
 
     fn with_theme(theme: GalleryTheme) -> Result<(Self, GallerySurfaces)> {
         // Keep the headless stack gate on the full cold compile and mount path.
-        let (app, surfaces) =
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let (mut app, surfaces) =
             build_showcases(theme, compile_app_showcase()?, compile_studio_showcase()?)?;
+        #[cfg(test)]
+        {
+            app.mock_clipboard = Some(String::new());
+        }
         let gallery = Self {
             app,
             text_cache: headless_fonts(),
