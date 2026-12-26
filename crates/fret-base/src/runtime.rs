@@ -586,6 +586,7 @@ pub struct BaseRuntime {
     transient_toggles: Vec<ControlId>,
     hovered_ratings: SmallVec<[ControlId; 2]>,
     tree_views: FxHashSet<ControlId>,
+    tree_layout_work: Vec<ControlId>,
     authored_read_only: FxHashSet<NodeId>,
     delta: BaseDelta,
     authored_cues: FxHashMap<ControlId, (OccupantId, fret_core::CueTrigger)>,

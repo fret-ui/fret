@@ -21,7 +21,7 @@ export(package) skin InspectorSurfaceSkin {
     text_style: $StudioTokens.font.body
 }
 
-skin PropertyLabelSkin(modified: Bool = false, disabled: Bool = false) {
+export(package) skin PropertyLabelSkin(modified: Bool = false, disabled: Bool = false) {
     color: $StudioTokens.text.secondary
     when modified { color: $StudioTokens.text.primary }
     when disabled || .disabled { color: $StudioTokens.text.disabled }
@@ -94,7 +94,7 @@ component KeyframeDiamond(label: String, mark: KeyframeState) {
     ) {}
 }
 
-component PropertyActionButton(
+export(package) component PropertyActionButton(
     mark: KeyframeState = .None,
     field_name: String = "",
     label: String,
@@ -123,6 +123,7 @@ component PropertyActionButton(
                 glyph: icon,
                 size: 16dp,
                 color: disabled ? $StudioTokens.text.disabled : icon_color,
+                hit: .none,
                 a11y: .decorative,
             )
         }

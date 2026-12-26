@@ -1,0 +1,157 @@
+@fret(1)
+import { NamedIcon } from "@fret_ui/icons"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
+
+import {
+    MenuItem,
+    MenuPresentation,
+    MenuCheckRequest,
+    MenuBarEntries,
+    PluginMenu,
+} from "../context_menu.fret"
+
+import { MenuTriggerSkin } from "../context_menu.fret"
+
+import { ContextMenuAction, ContextMenuPopupContent } from "./context_menu.fret"
+
+context bar_group: String = "studio_menu_bar"
+
+export component MenuBarRoot(
+    label: String = t("fret-ui-studio-main-menu"),
+    icon_name: String? = null,
+    group: String = "studio_menu_bar",
+    presentations: List<MenuPresentation> = [],
+    menus: List<MenuItem> = [],
+    plugin_menus: List<PluginMenu> = [],
+    depth_label: String = t("fret-ui-studio-menu-depth"),
+    palette_label: String = t("fret-ui-studio-command-palette"),
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::MenuBar {
+    event select(key: RowKey)
+    event fallback(key: RowKey)
+    event check(request: MenuCheckRequest)
+
+    flow(
+        w: 1fr,
+        h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded),
+        wrap: true,
+        align_y: .center,
+        pad_x: $StudioTokens.space.sm,
+        gap: $StudioTokens.space.xs,
+        bg: $StudioTokens.surface.frame,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        border_bottom_width: $StudioTokens.border.divider_width,
+        border_bottom_color: $StudioTokens.border.subtle,
+        ...root,
+        value: 0u64,
+        a11y_label: label,
+    ) as export part studio_menu_bar_root: Skin<Paint> {
+        on select(key) => {
+            if let k = key {
+                emit self::select(k)
+            }
+        }
+        if let name = icon_name {
+            NamedIcon(name: name, color: $StudioTokens.text.primary, hit: .none, a11y: .decorative)
+        }
+        provide bar_group: group
+        slot
+        MenuBarEntries(
+            menus: menus,
+            presentations: presentations,
+            plugin_menus: plugin_menus,
+            group: group,
+            depth_label: depth_label,
+            palette_label: palette_label,
+        ) {
+            on select(key) => emit self::select(key)
+            on fallback(key) => emit self::fallback(key)
+            on check(request) => emit self::check(request)
+        }
+    }
+}
+
+export component MenuBarMenu(
+    inout open: Bool,
+    default_open: Bool = false,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event dismiss()
+    event select(RowKey)
+    consume bar_group as group
+    col(
+        w: .fit,
+        ...root,
+        value: 0u64,
+        menu_group: group,
+        open <=>? open,
+        default_open: default_open,
+        disabled: disabled,
+        close_on_select: close_on_select,
+    ) as export part entry: Skin<Paint> {
+        on open_change(open: next) => emit self::open_change(next)
+        on dismiss => emit self::dismiss()
+        on select(key) => {
+            if let k = key {
+                emit self::select(k)
+            }
+        }
+        slot
+    }
+}
+
+export component MenuBarTrigger(
+    label: String,
+    item_key: RowKey,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    row(
+        w: .fit,
+        skin: MenuTriggerSkin,
+        align_y: .center,
+        pad_x: $StudioTokens.space.md,
+        ...root,
+        item_key: item_key,
+        a11y_label: label,
+    ) as export part trigger: Skin<Paint> {
+        slot {
+            text(label, selectable: false)
+                as export part studio_menu_bar_trigger: Skin<Paint, Typography>
+        }
+    }
+}
+
+export component MenuBarContent(...root: Props<Layout, Paint, A11y>) {
+    ContextMenuPopupContent(...root) as export part content = content {
+        fill => slot
+    }
+}
+
+export component MenuBarItem(
+    label: String,
+    item_key: RowKey,
+    shortcut: String = "",
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event select(RowKey)
+    ContextMenuAction(
+        label: label,
+        item_key: item_key,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        on select(key) => emit self::select(key)
+        fill => slot
+    }
+}

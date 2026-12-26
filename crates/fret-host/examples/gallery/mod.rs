@@ -3649,6 +3649,33 @@ mod tests {
     }
 
     #[test]
+    fn compound_studio_s1_pin_and_disclosures_update_the_live_workbench() -> Result<()> {
+        use fret_core::semantics::SemanticsRole;
+        let (mut gallery, id, mut ui) = headless_story("studio.compound-s1")?;
+        let screen = UiSurface::Offscreen {
+            width: 1440.,
+            height: 960.,
+            scale_factor: 1.,
+        };
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        for label in ["Pin transform", "Unpin transform"] {
+            let button = verification::by_role_label(&ui, SemanticsRole::Button, label)?;
+            click_node(&mut gallery, id, &mut ui, button, screen)?;
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            verification::text_node(&ui, "Position X")?;
+        }
+        for visible in [false, true] {
+            let toggle =
+                verification::by_role_label(&ui, SemanticsRole::Button, "Expand or collapse")?;
+            click_node(&mut gallery, id, &mut ui, toggle, screen)?;
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            assert_eq!(verification::text_node(&ui, "Meridian").is_ok(), visible);
+            verification::text_node(&ui, "Key light")?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn combat_story_routes_pickup_and_cancel_through_the_gallery() -> Result<()> {
         let (mut gallery, id, mut ui) = headless_story("game.combat-and-rpg")?;
         let screen = UiSurface::Offscreen {

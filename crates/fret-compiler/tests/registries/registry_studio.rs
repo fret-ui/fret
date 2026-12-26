@@ -13,7 +13,7 @@ use crate::registry_support::{compile_clean_with_options, read_source, repo_root
 const STUDIO_PACKAGE: &str = "registries/fret-ui-studio";
 const ICONS_PACKAGE: &str = "registries/fret-ui-icons";
 
-const STUDIO_MODULES: [&str; 53] = [
+const STUDIO_MODULES: [&str; 61] = [
     "src/components/asset_grid.fret",
     "src/components/asset_picker_popover.fret",
     "src/components/asset_reference_field.fret",
@@ -21,6 +21,14 @@ const STUDIO_MODULES: [&str; 53] = [
     "src/components/canvas_editors.fret",
     "src/components/color_picker_popover.fret",
     "src/components/command_palette.fret",
+    "src/components/compound/context_menu.fret",
+    "src/components/compound/dock_tab_bar.fret",
+    "src/components/compound/inspector_section.fret",
+    "src/components/compound/menu_bar.fret",
+    "src/components/compound/property_row.fret",
+    "src/components/compound/s1.fret",
+    "src/components/compound/tool_strip.fret",
+    "src/components/compound/tree_outliner.fret",
     "src/components/context_menu.fret",
     "src/components/data_table.fret",
     "src/components/devtools.fret",
@@ -93,6 +101,7 @@ import {
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
     StudioScrollArea, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
     Vec4Row, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
+    ContextMenuPopupRoot, ContextMenuTarget, ContextMenuPopupContent, ContextMenuSubmenu, ContextMenuAction, ContextMenuCheck, ContextMenuRadio, DockTabBarRoot, DockTabBarStrip, DockTabBarTab, DockTabBarClose, DockTabBarPanel, DockTabBarTools, InspectorSectionRoot, InspectorSectionTrigger, InspectorSectionTitle, InspectorSectionTools, InspectorSectionContent, MenuBarRoot, MenuBarMenu, MenuBarTrigger, MenuBarContent, MenuBarItem, PropertyRowRoot, PropertyRowLabel, PropertyRowMarker, PropertyRowControl, PropertyRowActions, PropertyRowReason, ToolStripRoot, ToolStripGroup, ToolStripItem, ToolStripDivider, ToolStripOverflow, TreeOutlinerRoot, TreeOutlinerViewport, TreeOutlinerEntry, TreeOutlinerColumns, TreeOutlinerAccessories,
     StudioTokens, compact, slate_dark, studio_comfortable, studio_dark, studio_high_contrast, studio_light, touch,
 } from "@fret_ui/studio"
 
@@ -117,6 +126,45 @@ export component RegistryStudio() {
             Gallery(w: 1fr, h: 740dp, palette <=> palette, density <=> density)
             GalleryDensityPicker(density <=> density)
             GalleryTint()
+            ContextMenuPopupRoot()
+            ContextMenuTarget()
+            ContextMenuPopupContent()
+            ContextMenuSubmenu(item_key: 4u64, label: "View")
+            ContextMenuAction(item_key: 1u64, label: "Open")
+            ContextMenuCheck(item_key: 2u64, label: "Grid")
+            ContextMenuRadio(item_key: 3u64, label: "Solid", group: "shade")
+            DockTabBarRoot(default_active: 1u64)
+            DockTabBarStrip()
+            DockTabBarTab(value: 1u64, label: "Scene")
+            DockTabBarClose(value: 1u64, label: "Scene")
+            DockTabBarPanel(value: 1u64)
+            DockTabBarTools()
+            InspectorSectionRoot()
+            InspectorSectionTrigger()
+            InspectorSectionTitle()
+            InspectorSectionTools()
+            InspectorSectionContent()
+            MenuBarRoot()
+            MenuBarMenu()
+            MenuBarTrigger(item_key: 1u64, label: "View")
+            MenuBarContent()
+            MenuBarItem(item_key: 2u64, label: "Open")
+            PropertyRowRoot(label: "Radius")
+            PropertyRowLabel()
+            PropertyRowMarker()
+            PropertyRowControl()
+            PropertyRowActions()
+            PropertyRowReason()
+            ToolStripRoot()
+            ToolStripGroup()
+            ToolStripItem(item: {id: 1u64, label: "Move", checked: null, shortcut: null})
+            ToolStripDivider()
+            ToolStripOverflow(tools: [])
+            TreeOutlinerRoot()
+            TreeOutlinerViewport()
+            TreeOutlinerEntry(item: { id: 1u64, label: "Root" })
+            TreeOutlinerColumns()
+            TreeOutlinerAccessories()
             StudioScrollArea(h: 80dp) { fill { frame(h: 160dp) } }
             MenuBar(menus: [{ id: 1u64, label: "File", items: [{ id: 2u64, label: "Open scene" }] }])
             Breadcrumb(items: [{ id: 1u64, label: "Scenes" }, { id: 2u64, label: "Observatory" }])

@@ -19,7 +19,7 @@ export struct DockTab {
 
 keyframes dock_tab_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
-skin DockTabSkin(group_focused: Bool = true) {
+export(package) skin DockTabSkin(group_focused: Bool = true) {
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.primary
     border_bottom_width: 2px
@@ -46,10 +46,10 @@ skin DockTabSkin(group_focused: Bool = true) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-skin DockCloseSkin {
+export(package) skin DockCloseSkin {
     radius: $StudioTokens.radius.xs
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
+    when .hover && !.disabled { bg: $StudioTokens.accent.subtle }
+    when .pressed && !.disabled { bg: $StudioTokens.accent.active }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,

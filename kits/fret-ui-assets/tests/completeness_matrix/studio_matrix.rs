@@ -29,6 +29,10 @@ fn studio_bidirectional_exported_catalog_is_complete() {
     let mut coverage = ExecutedCoverage::new("fret-ui-studio");
 
     for (uri, viewport) in [
+        (
+            "@fret_ui/stories/src/studio/compound_s1.fret",
+            (1440.0, 960.0),
+        ),
         ("@fret_ui/stories/src/studio/workspace.fret", (960.0, 720.0)),
         ("@fret_ui/stories/src/studio/editors.fret", (960.0, 720.0)),
         ("@fret_ui/stories/src/studio/tools.fret", (960.0, 720.0)),
@@ -86,7 +90,51 @@ export component StudioExtras() {
         |_| DataStore::new(),
     );
 
-    coverage.assert_complete(&["TreeOutliner", "DopeSheet", "CurveEditor", "Gallery"]);
+    coverage.assert_complete(&[
+        "TreeOutliner",
+        "DopeSheet",
+        "CurveEditor",
+        "Gallery",
+        "ContextMenuPopupRoot",
+        "ContextMenuTarget",
+        "ContextMenuPopupContent",
+        "ContextMenuSubmenu",
+        "ContextMenuAction",
+        "ContextMenuCheck",
+        "ContextMenuRadio",
+        "DockTabBarRoot",
+        "DockTabBarStrip",
+        "DockTabBarTab",
+        "DockTabBarClose",
+        "DockTabBarPanel",
+        "DockTabBarTools",
+        "InspectorSectionRoot",
+        "InspectorSectionTrigger",
+        "InspectorSectionTitle",
+        "InspectorSectionTools",
+        "InspectorSectionContent",
+        "MenuBarRoot",
+        "MenuBarMenu",
+        "MenuBarTrigger",
+        "MenuBarContent",
+        "MenuBarItem",
+        "PropertyRowRoot",
+        "PropertyRowLabel",
+        "PropertyRowMarker",
+        "PropertyRowControl",
+        "PropertyRowActions",
+        "PropertyRowReason",
+        "ToolStripRoot",
+        "ToolStripGroup",
+        "ToolStripItem",
+        "ToolStripDivider",
+        "ToolStripOverflow",
+        "TreeOutlinerRoot",
+        "TreeOutlinerViewport",
+        "TreeOutlinerEntry",
+        "TreeOutlinerColumns",
+        "TreeOutlinerAccessories",
+    ]);
 }
 
 #[test]

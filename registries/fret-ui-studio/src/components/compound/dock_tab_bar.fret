@@ -1,0 +1,285 @@
+@fret(1)
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens } from "../../themes/density.fret"
+
+import { Icons } from "@fret_ui/icons"
+
+import { DockTabSkin, DockCloseSkin, DockReorderEdge, DockTab } from "../dock_tab_bar.fret"
+
+import { SortableRoot, SortableDragEvent, SortableMoveEvent } from "@fret_ui/app"
+
+keyframes tab_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
+
+export component DockTabBarRoot<K>(
+    inout active: K?,
+    default_active: K? = null,
+    label: String = t("fret-ui-studio-workspace"),
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Tabs {
+    event close(K)
+    event change(K?)
+    col(
+        w: 1fr,
+        bg: $StudioTokens.surface.frame,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        ...root,
+        value <=>? active,
+        default_value: default_active,
+        selection_fallback: .recent,
+        a11y_label: label,
+    ) as export part studio_dock_tab_bar_root: Skin<Paint> {
+        on close(key: key) => emit self::close(key)
+        on change(key: next) => emit self::change(next)
+        row(
+            w: 1fr,
+            h: max($StudioDensityTokens.density.chrome, 1.8rem),
+            align_y: .center,
+            border_bottom_width: 1px,
+            border_color: $StudioTokens.border.subtle,
+        ) {
+            scroll_view(w: 1fr, h: 100%, axis: .x, overscroll: .contain, focusable: false) {
+                slot strip
+            }
+            slot tools
+        }
+        slot
+    }
+}
+
+export component DockTabBarStrip(...root: Props<Layout, Paint, A11y>) {
+    row(w: .fit, h: 100%, ...root) as export part strip: Skin<Paint> {
+        slot
+    }
+}
+
+export component DockTabBarTab<K>(
+    value: K,
+    label: String,
+    dirty: Bool = false,
+    closable: Bool = false,
+    pinned: Bool = false,
+    disabled: Bool = false,
+    group_focused: Bool = true,
+    reorder_target: DockReorderEdge? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    let unsaved = t("fret-ui-studio-unsaved")
+    stack &dock_tab(
+        w: clamp(64dp, .fit, 240dp),
+        h: 1fr,
+        skin: DockTabSkin(group_focused: group_focused),
+        ...root,
+        item_key: value,
+        dirty: dirty,
+        disabled: disabled,
+        closable: closable,
+        a11y_label: dirty ? f"{label}, {unsaved}" : label,
+    )
+        @flip(
+            duration: $env.prefers_reduced_motion || $StudioTokens.high_contrast ? 0ms : $StudioTokens.motion.spring_snappy_response,
+            curve: .spring(
+                $StudioTokens.motion.spring_snappy_response,
+                $StudioTokens.motion.spring_snappy_damping,
+            ),
+        )
+        as export part tab: Skin<Paint> {
+        row(
+            w: clamp(0dp, .fit, 240dp),
+            h: 1fr,
+            align_y: .center,
+            pad_x: $StudioTokens.space.md,
+            gap: $StudioTokens.space.sm,
+        )
+            as export part studio_dock_tab_bar_tab: Skin<Paint, Motion>
+            @animation(
+                frames: tab_exit,
+                duration: $StudioTokens.motion.hover_duration,
+                track: "dock.exit",
+                curve: .ease_out,
+                phase: .exit,
+            ) {
+            if pinned {
+                icon($Icons.pin, size: 14dp, hit: .none, a11y: .decorative)
+            }
+            slot {
+                text(label, truncate: true, selectable: false)
+            }
+            if dirty || closable {
+                stack(size: closable ? $StudioDensityTokens.density.input : 6dp) {
+                    if dirty {
+                        frame(
+                            size: 6dp,
+                            anchor: .center,
+                            radius: $StudioTokens.radius.pill,
+                            bg: $StudioTokens.dirty.indicator,
+                            item_key: value,
+                            hit: .none,
+                            a11y: .decorative,
+                            display: closable && $env.pointer_coarse ? .none : .auto,
+                        ) as part dirty_indicator @visual_from(&dock_tab, .hover, .focused) {
+                            when .hover || .focused { display: closable ? .none : .auto }
+                        }
+                    }
+                    if closable {
+                        stack(size: .fill, display: dirty && !$env.pointer_coarse ? .none : .auto)
+                            @visual_from(&dock_tab, .hover, .focused) {
+                            when .hover || .focused { display: .auto }
+                            slot close {
+                                DockTabBarClose(value: value, label: label, disabled: disabled)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if reorder_target != null && !disabled {
+            frame(
+                w: 2px,
+                h: 1fr,
+                anchor: reorder_target == .Before ? .top_start : .top_end,
+                bg: $StudioTokens.accent.text,
+                hit: .none,
+                a11y: .decorative,
+            ) {}
+        }
+    }
+}
+
+export component DockTabBarClose<K>(
+    value: K,
+    label: String,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    frame(
+        size: $StudioDensityTokens.density.input,
+        align_x: .center,
+        align_y: .center,
+        skin: DockCloseSkin,
+        ...root,
+        item_key: value,
+        disabled: disabled,
+        a11y_label: t("fret-ui-studio-close-label", args: { label: label }),
+    ) as export part close: Skin<Paint> {
+        icon(
+            $Icons.close,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            size: 16dp,
+            hit: .none,
+            a11y: .decorative,
+        ) as export part studio_dock_tab_bar_close: Skin<Paint>
+    }
+}
+
+export component DockTabBarPanel<K>(value: K, ...root: Props<Layout, Paint, A11y>) {
+    col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root, item_key: value)
+        as export part panel: Skin<Paint> {
+        slot
+    }
+}
+
+// An independent order editor keeps Sortable from claiming Tabs' strip and close parts.
+export component DockTabBarTools(
+    reorder_tabs: List<DockTab> = [],
+    enabled: Bool = true,
+    preview_rejected: Bool = false,
+    preview_target: RowKey? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event drag_start(SortableDragEvent<RowKey>)
+    event drag_over(SortableMoveEvent<RowKey>)
+    event cancel(SortableDragEvent<RowKey>)
+    event reorder(SortableMoveEvent<RowKey>)
+    row(w: .fit, h: 100%, align_y: .center, ...root)
+        as export part studio_dock_tab_bar_tools: Skin<Paint> {
+        slot
+        if len(reorder_tabs) > 0 {
+            scroll_view(w: 200dp, h: 100%, axis: .x, overscroll: .contain, focusable: false) {
+                when $view.w < 480dp { w: 104dp }
+                SortableRoot::<RowKey>(
+                    orientation: .Horizontal,
+                    w: .fit,
+                    h: 100%,
+                    gap: 2dp,
+                    enabled: enabled,
+                    preview_rejected: preview_rejected,
+                    preview_target: preview_target,
+                ) {
+                    on drag_start(request) => emit self::drag_start(request)
+                    on drag_over(request) => emit self::drag_over(request)
+                    on cancel(request) => emit self::cancel(request)
+                    on reorder(request) => emit self::reorder(request)
+                    for tab in reorder_tabs key tab.id {
+                        row(
+                            w: .fit,
+                            h: 100%,
+                            item_key: tab.id,
+                            disabled: tab.disabled || !enabled,
+                            a11y_label: tab.label,
+                        ) as part sortable_item {
+                            row(
+                                w: clamp(44dp, .fit, 100dp),
+                                h: 100%,
+                                align_y: .center,
+                                pad_x: 4dp,
+                                gap: 4dp,
+                                skin: ReorderGrip,
+                                disabled: tab.disabled || !enabled,
+                                a11y_label: tab.label,
+                            ) as part sortable_handle {
+                                row(w: .fit, gap: 2dp, hit: .none, a11y: .decorative)
+                                    as export part studio_dock_tab_bar_grip: Skin<Paint> {
+                                    frame(
+                                        w: 2px,
+                                        h: 12dp,
+                                        bg: $StudioTokens.text.secondary,
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    ) {}
+                                    frame(
+                                        w: 2px,
+                                        h: 12dp,
+                                        bg: $StudioTokens.text.secondary,
+                                        hit: .none,
+                                        a11y: .decorative,
+                                    ) {}
+                                }
+                                text(
+                                    tab.label,
+                                    w: flex_fit(0),
+                                    truncate: true,
+                                    selectable: false,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+skin ReorderGrip {
+    bg: $StudioTokens.surface.section
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+    cursor: .grab
+    when .hover && !.disabled { bg: $StudioTokens.accent.subtle }
+    when (.pressed || .dragging) && !.disabled {
+        bg: $StudioTokens.accent.primary;
+        color: $StudioTokens.text.on_accent;
+        cursor: .grabbing
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled; cursor: .default }
+}

@@ -1,0 +1,301 @@
+@fret(1)
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { Icons } from "@fret_ui/icons"
+
+import {
+    StudioPopupSkin,
+    studio_popup_enter,
+    studio_popup_exit,
+} from "../asset_picker_popover.fret"
+
+import {
+    MenuRowSkin,
+    MenuTriggerSkin,
+    MenuCheckRequest,
+    PluginMenu,
+    MenuEntry,
+    MenuPresentation,
+    MenuItems,
+    PluginBranches,
+    PluginLevel,
+} from "../context_menu.fret"
+
+export component ContextMenuPopupRoot(
+    inout open: Bool,
+    default_open: Bool = false,
+    disabled: Bool = false,
+    menu_group: String? = null,
+    placement_point: (Number, Number)? = null,
+    close_on_select: Bool? = null,
+    label: String = t("fret-ui-studio-context-menu"),
+    plugin_menus: List<PluginMenu> = [],
+    items: List<MenuEntry> = [],
+    presentations: List<MenuPresentation> = [],
+    depth_label: String = t("fret-ui-studio-menu-depth"),
+    palette_label: String = t("fret-ui-studio-command-palette"),
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::ContextMenu {
+    event open()
+    event open_change(Bool)
+    event dismiss()
+    event select(RowKey)
+    event check(MenuCheckRequest)
+    event fallback(RowKey)
+    col(
+        w: .fit,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        value: 0u64,
+        menu_group: menu_group,
+        placement_point: placement_point,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        a11y_label: label,
+    ) as export part studio_context_menu_popup_root: Skin<Paint> {
+        on open_change(open: next) => {
+            emit self::open_change(next)
+            if next {
+                emit self::open()
+            }
+        }
+        on dismiss => emit self::dismiss()
+        on select(key) => {
+            if let k = key {
+                if len(items) == 0 && len(plugin_menus) == 0 {
+                    emit self::select(k)
+                }
+            }
+        }
+        slot target
+        slot {
+            ContextMenuPopupContent() {
+                PluginLevel(items: plugin_menus, close_on_select: close_on_select) {
+                    on select(key) => emit self::select(key)
+                    fill branch(children) {
+                        PluginBranches(
+                            items: children,
+                            depth_label: depth_label,
+                            palette_label: palette_label,
+                            close_on_select: close_on_select,
+                        ) {
+                            on select(key) => emit self::select(key)
+                            on fallback(key) => emit self::fallback(key)
+                        }
+                    }
+                }
+                MenuItems(
+                    start: len(plugin_menus),
+                    presentations: presentations,
+                    items: items,
+                    close_on_select: close_on_select,
+                ) {
+                    on select(key) => emit self::select(key)
+                    on check(request) => emit self::check(request)
+                }
+            }
+        }
+    }
+}
+
+export component ContextMenuTarget(
+    label: String = t("fret-ui-studio-context-menu"),
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    row(display: attached ? .contents : .auto, a11y_label: attached ? null : label, ...root)
+        as export part trigger: Skin<Paint> {
+        slot
+    }
+}
+
+export component ContextMenuPopupContent(...root: Props<Layout, Paint, A11y>) {
+    scroll_view(
+        w: clamp(min(192dp, 100vw), .fit, min(320dp, 100vw)),
+        h: clamp(0dp, .fit, 320dp),
+        axis: .y,
+        overscroll: .contain,
+        skin: StudioPopupSkin,
+        focusable: false,
+        ...root,
+    )
+        as export part content: Skin<Paint, Motion>
+        @animation(
+            frames: studio_popup_enter,
+            duration: $StudioTokens.motion.popup_enter,
+            track: "studio.popup.enter",
+            curve: .ease_out,
+            phase: .enter,
+        )
+        @animation(
+            frames: studio_popup_exit,
+            duration: $StudioTokens.motion.popup_exit,
+            track: "studio.popup.exit",
+            curve: .ease_out,
+            phase: .exit,
+        ) {
+        slot
+    }
+}
+
+export component ContextMenuSubmenu(
+    label: String,
+    item_key: RowKey,
+    inout open: Bool,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event dismiss()
+    event select(RowKey)
+    col(w: 1fr, h: .fit, ...root, value: item_key, open <=>? open, disabled: disabled)
+        as export part entry: Skin<Paint> {
+        on open_change(open: next) => emit self::open_change(next)
+        on dismiss => emit self::dismiss()
+        on select(key) => {
+            if let k = key {
+                emit self::select(k)
+            }
+        }
+        row(
+            w: 1fr,
+            align_y: .center,
+            skin: MenuTriggerSkin(nested: true),
+            item_key: item_key,
+            a11y_label: label,
+        ) as export part menu_sub_trigger: Skin<Paint> {
+            text(label, w: 1fr, truncate: true, selectable: false)
+                as export part studio_context_menu_submenu: Skin<Paint, Typography>
+            icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, hit: .none, a11y: .decorative)
+        }
+        ContextMenuPopupContent() {
+            fill => slot
+        }
+    }
+}
+
+export component ContextMenuAction(
+    label: String,
+    item_key: RowKey,
+    shortcut: String = "",
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::MenuItem {
+    event select(RowKey)
+
+    row &entry(
+        w: 1fr,
+        skin: MenuRowSkin,
+        align_y: .center,
+        gap: $StudioTokens.space.sm,
+        pad_x: $StudioTokens.space.sm,
+        ...root,
+        item_key: item_key,
+        arg: item_key,
+        a11y_label: label,
+        a11y_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+    ) as export part entry: Skin<Paint> {
+        on select => emit self::select(item_key)
+
+        slot {
+            text(label, w: 1fr, truncate: true, selectable: false)
+                as export part studio_context_menu_action: Skin<Paint, Typography>
+        }
+        if shortcut != "" {
+            text(shortcut, direction: .ltr, selectable: false)
+        }
+    }
+}
+
+export component ContextMenuCheck(
+    label: String,
+    item_key: RowKey,
+    inout checked: Bool,
+    default_checked: Bool = false,
+    shortcut: String = "",
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::MenuItemCheckbox {
+    event select(RowKey)
+    event check(MenuCheckRequest)
+    row &entry(
+        w: 1fr,
+        skin: MenuRowSkin,
+        align_y: .center,
+        gap: $StudioTokens.space.sm,
+        pad_x: $StudioTokens.space.sm,
+        ...root,
+        item_key: item_key,
+        a11y_label: label,
+        a11y_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        value <=>? checked,
+        default_value: default_checked,
+    ) as export part entry: Skin<Paint> {
+        on change(value) => emit self::check({ key: item_key, checked: value == true })
+        on click => emit self::select(item_key)
+        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
+            @visual_from(&entry, .checked) {
+            when .checked { opacity: 1.0 }
+        }
+        slot {
+            text(label, w: 1fr, truncate: true, selectable: false)
+                as export part studio_context_menu_check: Skin<Paint, Typography>
+        }
+        if shortcut != "" {
+            text(shortcut, direction: .ltr, selectable: false)
+        }
+    }
+}
+
+export component ContextMenuRadio(
+    label: String,
+    item_key: RowKey,
+    inout checked: Bool,
+    default_checked: Bool = false,
+    group: String,
+    shortcut: String = "",
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::MenuItemRadio {
+    event select(RowKey)
+    event check(MenuCheckRequest)
+    row &entry(
+        w: 1fr,
+        skin: MenuRowSkin,
+        align_y: .center,
+        gap: $StudioTokens.space.sm,
+        pad_x: $StudioTokens.space.sm,
+        ...root,
+        item_key: item_key,
+        a11y_label: label,
+        a11y_keyshortcuts: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        value <=>? checked,
+        default_value: default_checked,
+        group: group,
+        host_owned_group: is_provided(checked),
+    ) as export part entry: Skin<Paint> {
+        on change(value) => emit self::check({ key: item_key, checked: value == true })
+        on click => emit self::select(item_key)
+        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
+            @visual_from(&entry, .checked) {
+            when .checked { opacity: 1.0 }
+        }
+        slot {
+            text(label, w: 1fr, truncate: true, selectable: false)
+                as export part studio_context_menu_radio: Skin<Paint, Typography>
+        }
+        if shortcut != "" {
+            text(shortcut, direction: .ltr, selectable: false)
+        }
+    }
+}

@@ -296,7 +296,11 @@ pub(crate) const LISTBOX: ControlSpec = ControlSpec {
     kind: ControlKind::Listbox,
     sandbox_tag: SandboxTags::BOX,
     parts: &LIST_PARTS,
-    ports: &value_ports(VALUE),
+    ports: &[
+        value_ports(VALUE)[0],
+        value_ports(VALUE)[1],
+        action_port("select"),
+    ],
     schema_parts: &schema_parts(LIST_PARTS),
     properties: &[
         SELECTION_PROPERTIES[0],

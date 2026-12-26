@@ -1,0 +1,118 @@
+@fret(1)
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { IconButton } from "../icon_button.fret"
+
+import { DisclosureSkin } from "../inspector_section.fret"
+
+context section_label: String = ""
+
+export component InspectorSectionRoot(
+    label: String = t("fret-ui-studio-inspector"),
+    default_expanded: Bool = true,
+    inout expanded: Bool,
+    can_reset: Bool = false,
+    disabled: Bool = false,
+    reveal_duration: Duration = $StudioTokens.motion.hover_duration,
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::Collapsible {
+    event toggle(expanded: Bool)
+    event reset()
+    col(
+        w: 1fr,
+        bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        ...root,
+        disabled: disabled,
+        open <=>? expanded,
+        default_open: default_expanded,
+        atomic_change: is_provided(expanded),
+        reveal_duration: $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration,
+    ) as export part studio_inspector_section_root: Skin<Paint> {
+        provide section_label: label
+        on open_change(open) => emit self::toggle(open)
+        row(
+            w: 1fr,
+            align_y: .center,
+            pad_end: $StudioTokens.space.sm,
+            bg: $StudioTokens.surface.section,
+            border_bottom_width: $StudioTokens.border.divider_width,
+            border_color: $StudioTokens.border.default,
+        ) {
+            slot trigger {
+                InspectorSectionTrigger()
+            }
+            slot tools
+            if can_reset {
+                IconButton(
+                    label: t("fret-ui-studio-reset-label", args: { label: label }),
+                    icon: $Icons.reset,
+                    disabled: disabled,
+                ) {
+                    on activate => emit self::reset()
+                }
+            }
+        }
+        slot
+    }
+}
+
+export component InspectorSectionTrigger(
+    as_child: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    consume section_label as label
+    row &trigger(
+        w: 1fr,
+        display: as_child ? .contents : .auto,
+        align_y: .center,
+        pad_start: $StudioTokens.space.sm,
+        skin: DisclosureSkin,
+        ...root,
+        a11y_label: label,
+    ) as export part trigger: Skin<Paint> {
+        if !as_child {
+            stack(size: 16dp, hit: .none, a11y: .decorative)
+                as export part studio_inspector_section_trigger: Skin<Paint, Motion> {
+                icon(
+                    $Icons.chevron_right,
+                    size: 16dp,
+                    mirror_rtl: true,
+                    hit: .none,
+                    a11y: .decorative,
+                ) @visual_from(&trigger, .open) {
+                    when .open { opacity: 0.0 }
+                }
+                icon($Icons.chevron_down, size: 16dp, hit: .none, a11y: .decorative, opacity: 0.0)
+                    @visual_from(&trigger, .open) {
+                    when .open { opacity: 1.0 }
+                }
+            }
+        }
+        slot {
+            InspectorSectionTitle()
+        }
+    }
+}
+
+export component InspectorSectionTitle(...root: Props<Layout, Paint, Typography>) {
+    consume section_label as label
+    text(label, w: 1fr, truncate: true, font_weight: 600, selectable: false, ...root)
+        as export part studio_inspector_section_title: Skin<Paint, Typography>
+}
+
+export component InspectorSectionTools(...root: Props<Layout, Paint, A11y>) {
+    row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs, ...root)
+        as export part studio_inspector_section_tools: Skin<Paint> {
+        slot
+    }
+}
+
+export component InspectorSectionContent(...root: Props<Layout, Paint, A11y>) {
+    col(w: 1fr, gap: $StudioTokens.space.xs, ...root) as export part content: Skin<Paint, Motion> {
+        slot
+    }
+}

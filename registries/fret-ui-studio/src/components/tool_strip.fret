@@ -31,7 +31,7 @@ export fn primary_shortcut(key: String, macos: Bool) -> String {
     shortcut_with_modifiers(key, macos ? "⌘" : "Ctrl+")
 }
 
-fn tool_selected(item: ToolItem, exclusive: Bool, active_key: RowKey?) -> Bool {
+export(package) fn tool_selected(item: ToolItem, exclusive: Bool, active_key: RowKey?) -> Bool {
     exclusive || item.checked == null ? item.id == active_key : item.checked == true
 }
 
@@ -79,6 +79,7 @@ component ToolCaption(
             name: name,
             size: compact ? 16dp : $StudioTokens.control.icon_size,
             color: item.disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+            hit: .none,
             a11y: .decorative,
         )
     } else if let icon = item.icon {
@@ -136,6 +137,7 @@ component ToolButton(
         align_x: .center,
         align_y: .center,
         item_key: item.id,
+        arg: item.id,
         skin: ToolItemSkin(selected: selected, compact: compact),
         ...root,
         disabled: item.disabled,
@@ -267,7 +269,7 @@ component BoundaryExtent(
     }
 }
 
-component ToolGroupItem(
+export(package) component ToolGroupItem(
     icon_name: String?,
     item: ToolItem,
     binding: ShortcutBinding,
@@ -466,7 +468,7 @@ component OverflowTool(
     }
 }
 
-component ToolOverflow(
+export(package) component ToolOverflow(
     label: String,
     icon_names: List<String?> = [],
     bindings: List<ShortcutBinding> = [],

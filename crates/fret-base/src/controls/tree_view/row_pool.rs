@@ -220,6 +220,7 @@ pub(super) struct Rows {
     pub(super) drags: Vec<RowDrag>,
     pub(super) swipe: Option<RowSwipe>,
     window: Vec<usize>,
+    owner_scratch: Vec<NodeId>,
     window_scratch: Vec<usize>,
     values_scratch: Vec<(RowKey, [UiValue; 2])>,
     last_viewport: Option<RowViewport>,
@@ -492,6 +493,7 @@ impl Rows {
             drags: Vec::new(),
             swipe: None,
             window: Vec::new(),
+            owner_scratch: Vec::new(),
             window_scratch: Vec::new(),
             values_scratch: Vec::new(),
             last_viewport: None,
@@ -1745,7 +1747,13 @@ impl BaseRuntime {
                     .reveal_offset(tree, model, axis, *row_height, index)
                     .or(previous_scroll);
             }
-            let previous = published.unwrap_or_else(|| rows.by_node.keys().copied().collect());
+            // Retain the high-water mark even when window admission fails.
+            rows.owner_scratch.clear();
+            if let Some(nodes) = published {
+                rows.owner_scratch.extend(nodes);
+            } else {
+                rows.owner_scratch.extend(rows.by_node.keys().copied());
+            }
             let drag_kind = (*view_drag_kind).or(rows.skin.drag_kind);
             if rows.drag_kind != drag_kind {
                 for node in rows.draggable.drain().map(|(node, _)| node) {
@@ -1809,8 +1817,9 @@ impl BaseRuntime {
                 return Err(error);
             }
             rows.failed_window = None;
-            for node in previous
-                .into_iter()
+            for node in rows
+                .owner_scratch
+                .drain(..)
                 .filter(|node| !rows.by_node.contains_key(node))
             {
                 tree.clear_logical_focus_item(node);
@@ -1995,9 +2004,12 @@ impl BaseRuntime {
             return Ok(false);
         }
         let mut refreshed = false;
-        let mut trees: SmallVec<[_; 4]> = self.tree_views.iter().copied().collect();
+        let mut trees = std::mem::take(&mut self.tree_layout_work);
+        trees.clear();
+        trees.extend(self.tree_views.iter().copied());
         trees.sort_unstable();
-        for id in trees {
+        let mut result = Ok(());
+        for &id in &trees {
             let layout_changed = self.tree_view_needs_layout(tree, id);
             let retry = self
                 .tree_view_mut(id)
@@ -2019,13 +2031,17 @@ impl BaseRuntime {
                     // An unrelated store update can retry a failure the caller already saw.
                     Err(TreeViewError::Pool(VirtualRowPoolError::Blueprint(error)))
                         if !layout_changed && retry.as_deref() == Some(error.message.as_str()) => {}
-                    Err(error) => return Err(super::pool_reload::tree_admission_error(error)),
+                    Err(error) => {
+                        result = Err(super::pool_reload::tree_admission_error(error));
+                        break;
+                    }
                 }
             } else if let Some(view) = self.tree_view_mut(id) {
                 view.sync_row_drop_zones(tree, store);
             }
         }
-        Ok(refreshed)
+        self.tree_layout_work = trees;
+        result.map(|()| refreshed)
     }
 
     pub(in crate::runtime) fn retire_tree_view(

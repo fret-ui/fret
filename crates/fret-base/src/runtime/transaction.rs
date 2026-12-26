@@ -1600,6 +1600,17 @@ impl BaseRuntime {
         ) {
             Observation::Unchanged => {}
             Observation::External { value, revision } => {
+                // A different readback supersedes a discrete selection request. There
+                // is no separate host receipt for an authored change handler.
+                let control = &self.controls[id];
+                if matches!(
+                    control.spec.kind,
+                    ControlKind::TreeView | ControlKind::Listbox
+                ) && matches!(control.port, ValuePort::AuthoredControlled { .. })
+                    && control.waiting_for_receipt()
+                {
+                    self.cancel_edit(tree, id, true, ChangeReason::External);
+                }
                 self.publish_value_with_reason(
                     id,
                     value,
@@ -2582,8 +2593,11 @@ impl BaseRuntime {
         }
         if changed {
             let root = control.root;
-            let selection =
-                matches!(control.behavior, Behavior::TreeView(_)).then(|| control.accepted.clone());
+            let selection = matches!(
+                control.spec.kind,
+                ControlKind::TreeView | ControlKind::Listbox
+            )
+            .then(|| control.accepted.clone());
             let _ = tree.emit_cue(
                 control.root,
                 CueTrigger::ValueChange,

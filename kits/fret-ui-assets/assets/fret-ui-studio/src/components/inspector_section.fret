@@ -7,7 +7,7 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-skin DisclosureSkin {
+export(package) skin DisclosureSkin {
     h: clamp($StudioDensityTokens.density.section, .fit, 60dp)
     gap: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section

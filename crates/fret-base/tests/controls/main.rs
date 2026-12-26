@@ -11,6 +11,7 @@ mod combobox_multi;
 mod compound_menus;
 mod compound_overlays;
 mod compound_popovers;
+mod compound_studio_s1;
 mod compound_wave_d;
 mod compound_wave_e1;
 mod controller_mount_matrix;

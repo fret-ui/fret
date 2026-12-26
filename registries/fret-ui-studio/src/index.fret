@@ -13,6 +13,8 @@ export import "./components/color_picker_popover.fret"
 
 export import "./components/command_palette.fret"
 
+export import "./components/compound/s1.fret"
+
 export import "./components/context_menu.fret"
 
 export import "./components/data_table.fret"

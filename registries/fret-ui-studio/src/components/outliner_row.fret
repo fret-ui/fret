@@ -250,7 +250,7 @@ export component OutlinerRow(
                 ) {
                     text(label, w: flex_fit(0), truncate: true, max_lines: 1, selectable: false)
                         as export part label: Skin<Paint, Typography>
-                    text(label_suffix, w: .fit, max_lines: 1, selectable: false)
+                    text(label_suffix, direction: .ltr, w: .fit, max_lines: 1, selectable: false)
                 }
             }
             if editing {
@@ -360,13 +360,8 @@ export(package) component OutlinerPoolRow(
             }
         }
         stack(w: 1fr, h: .fit, pad_start: compact ? 0dp : $StudioTokens.space.sm) {
-            row(
-                w: 1fr,
-                direction: label_suffix == "" && $view.is_rtl ? .rtl : .ltr,
-                color: $StudioTokens.text.primary,
-                hit: .none,
-                a11y: .decorative,
-            ) @visual_from(&item, .disabled) {
+            row(w: 1fr, color: $StudioTokens.text.primary, hit: .none, a11y: .decorative)
+                @visual_from(&item, .disabled) {
                 when .disabled { color: $StudioTokens.text.disabled }
                 text(
                     label_suffix == "" ? label : label_stem,
@@ -378,7 +373,7 @@ export(package) component OutlinerPoolRow(
                 ) as export part label: Skin<Paint, Typography> {
                     when !variable_row_height { max_lines: 1 }
                 }
-                text(label_suffix, w: .fit, max_lines: 1, selectable: false)
+                text(label_suffix, direction: .ltr, w: .fit, max_lines: 1, selectable: false)
             }
             text_input(
                 w: 1fr,

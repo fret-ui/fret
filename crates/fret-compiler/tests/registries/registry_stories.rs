@@ -64,7 +64,7 @@ const WORKBENCHES: [(&str, &str); 3] = [
     ("app/preferences_workbench.fret", "PreferencesWorkbench"),
 ];
 
-const STORIES: [Story; 39] = [
+const STORIES: [Story; 40] = [
     Story {
         path: "app/app_shell.fret",
         id: "app.app-shell",
@@ -884,6 +884,55 @@ const STORIES: [Story; 39] = [
         fixture: None,
     },
     Story {
+        path: "studio/compound_s1.fret",
+        id: "studio.compound-s1",
+        alias: "StudioCompoundS1",
+        title: "Orbital scene workbench",
+        symbols: &[
+            "ContextMenuPopupRoot",
+            "ContextMenuTarget",
+            "ContextMenuPopupContent",
+            "ContextMenuSubmenu",
+            "ContextMenuAction",
+            "ContextMenuCheck",
+            "ContextMenuRadio",
+            "DockTabBarRoot",
+            "DockTabBarStrip",
+            "DockTabBarTab",
+            "DockTabBarClose",
+            "DockTabBarPanel",
+            "DockTabBarTools",
+            "InspectorSectionRoot",
+            "InspectorSectionTrigger",
+            "InspectorSectionTitle",
+            "InspectorSectionTools",
+            "InspectorSectionContent",
+            "MenuBarRoot",
+            "MenuBarMenu",
+            "MenuBarTrigger",
+            "MenuBarContent",
+            "MenuBarItem",
+            "PropertyRowRoot",
+            "PropertyRowLabel",
+            "PropertyRowMarker",
+            "PropertyRowControl",
+            "PropertyRowActions",
+            "PropertyRowReason",
+            "ToolStripRoot",
+            "ToolStripGroup",
+            "ToolStripItem",
+            "ToolStripDivider",
+            "ToolStripOverflow",
+            "TreeOutlinerRoot",
+            "TreeOutlinerViewport",
+            "TreeOutlinerEntry",
+            "TreeOutlinerColumns",
+            "TreeOutlinerAccessories",
+        ],
+        viewport: [1440, 960],
+        fixture: None,
+    },
+    Story {
         path: "studio/editors.fret",
         id: "studio.editors",
         alias: "StudioEditors",
@@ -1274,7 +1323,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 46);
+    assert_eq!(sources.len(), 47);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

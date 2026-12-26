@@ -1,0 +1,170 @@
+@fret(1)
+import { StudioTokens } from "../../themes/dark.fret"
+
+import { StudioDensityTokens, studio_target } from "../../themes/density.fret"
+
+import { Icons } from "@fret_ui/icons"
+
+import {
+    studio_aligned_labels,
+    studio_label_ratio,
+    PropertyEditor,
+    PropertyLabelSkin,
+    PropertyActionButton,
+    KeyframeState,
+    InspectorSurfaceSkin,
+} from "../property_row.fret"
+
+context property_name: String = ""
+
+context property_reason: String = ""
+
+context property_disabled: Bool = false
+
+context property_readonly: Bool = false
+
+context property_overridden: Bool = false
+
+export component PropertyRowRoot(
+    label: String,
+    reason: String = "",
+    overridden: Bool = false,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    consume studio_label_ratio as ratio
+    col(
+        w: 1fr,
+        skin: InspectorSurfaceSkin,
+        ...root,
+        split_scope: { ratio: ratio, min: 72dp, max: 220dp, min_field: 96dp, leaf_min: 0dp },
+    ) as export part studio_property_row_root: Skin<Paint> @container(axis: .inline) {
+        provide property_name: label
+        provide property_reason: reason
+        provide property_disabled: disabled
+        provide property_readonly: read_only
+        provide property_overridden: overridden
+        flow(w: 1fr, dir: .row, align_y: .center, gap: $StudioTokens.space.sm) {
+            when container.w < 300dp || $view.w < 300dp { dir: .col; align_y: .start }
+            slot label {
+                PropertyRowLabel()
+            }
+            row(w: 1fr, align_y: .center, gap: $StudioTokens.space.sm) {
+                col(w: 1fr, described_by: reason != "" ? &detail : null) {
+                    slot
+                }
+                slot actions
+            }
+        }
+        col &detail(w: 1fr) {
+            slot reason {
+                if reason != "" {
+                    PropertyRowReason()
+                }
+            }
+        }
+    }
+}
+
+export component PropertyRowLabel(...root: Props<Layout, Paint, A11y>) {
+    consume studio_aligned_labels as aligned
+    consume property_name as label
+    consume property_overridden as modified
+    consume property_disabled as disabled
+    let standalone: Size = clamp(72dp, 38%, 220dp)
+    row(
+        w: aligned ? .split_lead : standalone,
+        h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+        align_y: .center,
+        ...root,
+    ) as export part studio_property_row_label: Skin<Paint> {
+        when container.w < 300dp || $view.w < 300dp { w: 1fr }
+        slot marker {
+            PropertyRowMarker()
+        }
+        text(
+            label,
+            w: 1fr,
+            pad_start: $StudioTokens.space.sm,
+            skin: PropertyLabelSkin(modified: modified, disabled: disabled),
+            selectable: false,
+        ) as export part studio_property_row_caption: Skin<Paint, Typography>
+    }
+}
+
+export component PropertyRowMarker() {
+    consume property_overridden as overridden
+    frame(
+        w: 2px,
+        h: $StudioDensityTokens.density.row,
+        bg: overridden ? $StudioTokens.override.bar : #0000,
+        hit: .none,
+        a11y: .decorative,
+    ) as export part studio_property_row_marker: Skin<Paint> {}
+}
+
+export component PropertyRowControl(...root: Props<Layout, Paint, A11y>) {
+    consume property_name as label
+    consume property_disabled as disabled
+    consume property_readonly as read_only
+    consume property_reason as reason
+    PropertyEditor(w: 1fr, a11y_label: label, a11y_description: reason, ...root)
+        as export part studio_property_row_control: Skin<Paint> {
+        slot control(
+            field_label: label,
+            field_reason: reason,
+            field_disabled: disabled,
+            field_readonly: read_only,
+        )
+    }
+}
+
+export component PropertyRowActions(
+    keyframe_state: KeyframeState = .None,
+    can_reset: Bool = true,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event reset()
+    event keyframe()
+    consume property_name as label
+    consume property_overridden as overridden
+    consume property_disabled as disabled
+    consume property_readonly as read_only
+    let extent = studio_target($env.pointer_coarse, $StudioDensityTokens.density.row)
+    row(w: extent * 2, h: extent, align_x: .end, align_y: .center, ...root)
+        as export part studio_property_row_actions: Skin<Paint> {
+        slot {
+            PropertyActionButton(
+                mark: keyframe_state,
+                field_name: label,
+                label: t("fret-ui-studio-keyframe-label", args: { label: label }),
+                icon: $Icons.keyframe,
+                disabled: read_only || disabled || keyframe_state == .Driven,
+            ) {
+                on activate => emit self::keyframe()
+            }
+            if can_reset && overridden {
+                PropertyActionButton(
+                    label: t("fret-ui-studio-reset-label", args: { label: label }),
+                    icon: $Icons.reset,
+                    disabled: read_only || disabled,
+                ) {
+                    on activate => emit self::reset()
+                }
+            }
+        }
+    }
+}
+
+export component PropertyRowReason(...root: Props<Layout, Paint, Typography>) {
+    consume property_reason as reason
+    text(
+        reason,
+        w: 1fr,
+        pad_start: $StudioTokens.space.sm,
+        color: $StudioTokens.text.secondary,
+        selectable: true,
+        ...root,
+    ) as export part studio_property_row_reason: Skin<Paint, Typography>
+}

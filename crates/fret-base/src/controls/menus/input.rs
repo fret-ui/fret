@@ -296,7 +296,14 @@ impl BaseRuntime {
         let parent_result = if is_menu_item {
             self.enclosing_menu(tree, control_root).and_then(|owner| {
                 let owner_root = self.controls[owner].root;
-                self.emit_control_action(
+                // An explicit selection argument also belongs to the containing bar.
+                // Stop at the immediate popup so submenus and context menus stay isolated.
+                let bar = (menu.select_args.contains_key(&target)
+                    && self.controls[owner].spec.kind == ControlKind::Menu)
+                    .then(|| self.enclosing_menu(tree, owner_root))
+                    .flatten()
+                    .filter(|&id| self.controls[id].spec.kind == ControlKind::MenuBar);
+                let popup = self.emit_control_action(
                     tree,
                     owner,
                     crate::EditOrigin {
@@ -304,8 +311,21 @@ impl BaseRuntime {
                         ..origin
                     },
                     "select",
-                    payload,
-                )
+                    payload.clone(),
+                );
+                let bar = bar.and_then(|id| {
+                    self.emit_control_action(
+                        tree,
+                        id,
+                        crate::EditOrigin {
+                            target: self.controls[id].root,
+                            ..origin
+                        },
+                        "select",
+                        payload,
+                    )
+                });
+                popup.or(bar)
             })
         } else if target != control_root
             && self.controls[id].actions.contains_key(&("select", target))

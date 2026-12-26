@@ -343,15 +343,24 @@ export(package) component WorkbenchOutlinerSwipePoolRow() {
     }
 }
 
-component OutlinerInlineRows(show_guides: Bool, label: String, inout selection: List<RowKey> = []) wraps headless::Listbox {
+export(package) component OutlinerInlineRows(
+    show_guides: Bool,
+    label: String,
+    inout selection: List<RowKey> = [],
+) wraps headless::Listbox {
     event change(keys: List<RowKey>)
+    event select(keys: List<RowKey>)
 
-    col(w: 1fr, h: .fit, key: "outline-inline", value: selection, multiple: true, a11y_label: label)
-        as export part content: Skin<Layout, Paint> {
-        on change(keys) => {
-            emit write_intent(selection, keys)
-            emit self::change(keys)
-        }
+    col(
+        w: 1fr,
+        h: .fit,
+        key: "outline-inline",
+        value <=>? selection,
+        multiple: true,
+        a11y_label: label,
+    ) as export part content: Skin<Layout, Paint> {
+        on change(keys) => emit self::change(keys)
+        on select(keys) => emit self::select(keys)
         frame(
             key: "indent-step",
             w: show_guides ? $StudioTokens.space.xl + $StudioTokens.space.sm : 0dp,
@@ -452,9 +461,13 @@ export component TreeOutliner(
                         OutlinerInlineRows(
                             show_guides: show_guides,
                             label: label,
-                            selection <=>? selection,
+                            selection: selection,
                         ) as export part content = content: Skin<Layout, Paint> {
-                            on change(keys) => emit self::select(keys)
+                            // The facade publishes the proposal alongside the host write.
+                            on change(keys) => {
+                                emit write_intent(selection, keys)
+                                emit self::select(keys)
+                            }
                             fill {
                                 slot rows {
                                     for item in items ?? [] key item.id {

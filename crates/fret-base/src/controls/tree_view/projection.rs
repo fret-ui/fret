@@ -173,7 +173,7 @@ impl TreeView {
                 active: active == Some(key),
                 ..Default::default()
             };
-            row.attr("data-depth", info.depth.to_string());
+            row.attr("data-depth", smol_str::format_smolstr!("{}", info.depth));
             if tree_focused {
                 row.attr("data-tree-focused", "true");
             }

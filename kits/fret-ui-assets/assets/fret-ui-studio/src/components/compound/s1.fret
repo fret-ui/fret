@@ -1,0 +1,14 @@
+@fret(1)
+export import "./inspector_section.fret"
+
+export import "./property_row.fret"
+
+export import "./tool_strip.fret"
+
+export import "./menu_bar.fret"
+
+export import "./context_menu.fret"
+
+export import "./dock_tab_bar.fret"
+
+export import "./tree_outliner.fret"
