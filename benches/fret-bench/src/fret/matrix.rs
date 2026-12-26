@@ -431,12 +431,7 @@ fn scroll(id: &'static str) -> Report {
                             fixed_nodes: &[],
                             a11y_focused_item: None,
                         },
-                        |row| {
-                            Some(VirtualItem {
-                                key: row.to_string().into(),
-                                node: view.row_at(row),
-                            })
-                        },
+                        |row| Some(VirtualItem::new(row.to_string(), view.row_at(row))),
                     );
                     staged = Some(view.visible.clone());
                 }

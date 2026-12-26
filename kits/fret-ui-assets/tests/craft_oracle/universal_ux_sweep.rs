@@ -211,20 +211,12 @@ struct ZeroCoverageTicket {
     reason: &'static str,
 }
 
-const KNOWN_ZERO_COVERAGE_DEFECTS: &[ZeroCoverageTicket] = &[
-    ZeroCoverageTicket {
-        story_id: "game.tactical-hud",
-        mode: SweepMode::HighContrast,
-        owner: "Plan 92",
-        reason: "hud_high_contrast outline_width=2px expands upper HUD panels by +11.0dp (y=669.7 -> 680.7), pushing all 3 interactive inventory controls 0.7dp past the 680px story viewport (discovered=3, unreachable=3; pre-existing on HEAD efd24baaa1)",
-    },
-    ZeroCoverageTicket {
-        story_id: "game.tactical-hud",
-        mode: SweepMode::TextScale2x,
-        owner: "Plan 92",
-        reason: "2x text scale expands upper HUD blocks past the 680px story viewport, pushing all 3 interactive inventory controls off-screen (discovered=3, unreachable=3)",
-    },
-];
+const KNOWN_ZERO_COVERAGE_DEFECTS: &[ZeroCoverageTicket] = &[ZeroCoverageTicket {
+    story_id: "game.tactical-hud",
+    mode: SweepMode::TextScale2x,
+    owner: "Plan 92",
+    reason: "2x text scale expands upper HUD blocks past the 680px story viewport, pushing all 3 interactive inventory controls off-screen (discovered=3, unreachable=3)",
+}];
 
 /// Representative stories with a known legacy steady-state `pump(16ms)` allocation leak.
 /// Ratcheted on BOTH sides: fails if allocations regress above `max_expected_allocs` AND fails
