@@ -223,6 +223,28 @@ button.diagnostic:hover { text-decoration: underline; }
   .story-heading h2 { font-size: 20px; }
   .bento-grid { grid-template-columns: 1fr; }
 }
+@media (max-width: 760px) {
+  .workbench .nav-bar {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 8px 12px;
+  }
+  .workbench .nav-links {
+    height: auto;
+    order: 3;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line-2);
+    font-size: 12px;
+  }
+  .workbench .nav-links a {
+    padding: 4px 7px;
+  }
+}
 @media (max-width: 610px) {
   .pane-toolbar { padding-inline: 6px; gap: 4px; }
   .choose { flex-basis: 100%; }

@@ -167,13 +167,13 @@
   font-weight: 600;
 }
 .docs main strong { color: var(--fg); font-weight: 600; }
-.docs main a {
+.docs main a:not(.btn) {
   color: var(--link);
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--link) 35%, transparent);
   text-underline-offset: 3px;
 }
-.docs main a:hover {
+.docs main a:not(.btn):hover {
   color: var(--link-hover);
   text-decoration-color: currentColor;
 }
@@ -181,8 +181,20 @@
   text-decoration: none;
   color: var(--fg);
 }
+.docs main .btn:hover {
+  color: var(--fg);
+  background: var(--pill);
+  border-color: var(--faint);
+  text-decoration: none;
+}
 .docs main .btn-primary {
   color: var(--accent-fg);
+}
+.docs main .btn-primary:hover {
+  color: var(--accent-fg);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  text-decoration: none;
 }
 
 .docs main li p { margin: 0.36em 0; }
@@ -315,7 +327,7 @@
   font-size: 1.08rem;
   border-bottom: 1px solid var(--line-2);
 }
-.pillars a {
+.docs main .pillars a {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -326,14 +338,14 @@
   text-decoration: none;
   border-bottom: 1px solid var(--line-2);
 }
-.pillars a:last-child { border-bottom: 0; padding-bottom: 0; }
-.pillars a:hover { color: var(--fg); text-decoration: none; }
-.pillars a::after {
+.docs main .pillars a:last-child { border-bottom: 0; padding-bottom: 0; }
+.docs main .pillars a:hover { color: var(--fg); text-decoration: none; }
+.docs main .pillars a::after {
   content: '→';
   font-family: var(--mono);
   color: var(--faint);
 }
-.pillars a:hover::after { color: var(--fg); }
+.docs main .pillars a:hover::after { color: var(--fg); }
 
 /* Search Trigger & Quiet Frosted Dialog */
 .search-trigger,

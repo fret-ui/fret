@@ -244,7 +244,7 @@ def layout(name, title, body, headings, sections, origin=None):
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escape(title)} · Fret Docs</title>
   <link rel="icon" href="{root}assets/favicon.svg">
-  <script>(function(){{try{{var t=localStorage.getItem('fret-site-theme');if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
+  <script>(function(){{var t=null;try{{t=localStorage.getItem('fret-site-theme');}}catch(e){{}}if(t!=='dark'&&t!=='light'){{t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}}document.documentElement.dataset.theme=t;}})();</script>
   <link rel="stylesheet" href="{root}assets/style.css">
   <link rel="stylesheet" href="{root}assets/docs.css">
   <script src="{root}assets/theme.js" defer></script>

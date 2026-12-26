@@ -6,7 +6,7 @@
   <title>Streaming UI · Fret</title>
   <meta name="description" content="Drag a mortgage slider as soon as it appears. Keep holding it while the city comparisons arrive.">
   <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
-  <script>(function(){try{var t=localStorage.getItem('fret-site-theme');if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
   <link rel="stylesheet" href="../../assets/style.css">
   <link rel="stylesheet" href="../../assets/flagship.css">
   <script src="../../assets/theme.js" defer></script>

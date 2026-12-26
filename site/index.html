@@ -11,7 +11,7 @@
   <meta property="og:title" content="Fret · Hostless Retained UI in Rust">
   <meta property="og:description" content="Fret is a pure-Rust retained UI engine for game HUDs, 3D workbenches, and desktop tools. Embed it into your own frame loop and render pass.">
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
-  <script>(function(){try{var t=localStorage.getItem('fret-site-theme');if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
   <link rel="stylesheet" href="./assets/style.css">
   <script src="./assets/theme.js" defer></script>
 </head>
@@ -53,7 +53,7 @@
           <a class="btn" href="./demos/">Browse 8 Live Demos</a>
           <a class="btn" href="./docs/">Read Docs</a>
         </div>
-        <p class="hero-meta">cargo add fret · Hostless · Zero steady-state allocs · MIT OR Apache-2.0</p>
+        <p class="hero-meta">cargo add fret --features base,source · Hostless · Zero steady-state allocs · MIT OR Apache-2.0</p>
       </div>
 
       <figure class="hero-stage">
@@ -63,11 +63,19 @@
           data-zoom-caption="App settings dialog over a blurred Studio workspace · Dual-skin render fixture"
           aria-label="Inspect full-size dual-skin render fixture">
           <img src="./media/dual-dark.png" width="888" height="648" alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace">
-          <span class="zoom-hint" aria-hidden="true">Click to zoom</span>
         </button>
         <figcaption class="stage-caption">
           <span>App settings over a blurred Studio workspace · Dual-skin render fixture</span>
-          <a class="quiet-link" href="./demos/gallery/">Open interactive gallery <span aria-hidden="true">→</span></a>
+          <span class="stage-actions">
+            <button class="quiet-btn" type="button"
+              data-zoom-src="./media/dual-dark.png"
+              data-zoom-alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace"
+              data-zoom-caption="App settings dialog over a blurred Studio workspace · Dual-skin render fixture">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+              Zoom
+            </button>
+            <a class="quiet-link" href="./demos/gallery/">Open interactive gallery <span aria-hidden="true">→</span></a>
+          </span>
         </figcaption>
       </figure>
     </div>
@@ -87,18 +95,9 @@
 
         <div class="showcase-grid">
           <article class="showcase-card native-card" id="water_tracker" data-backend="both">
-            <div class="showcase-stage">
-              <a class="native-preview" href="./demos/water-tracker/">
-                <img src="./media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
-              </a>
-              <button class="stage-zoom" type="button"
-                data-zoom-src="./media/water_tracker_showcase.png"
-                data-zoom-alt="Pixel Art Water Tracker GPU capture"
-                data-zoom-caption="Pixel Art Water Tracker · Native GPU capture"
-                aria-label="Zoom Water Tracker capture" title="Zoom screenshot">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
-              </button>
-            </div>
+            <a class="native-preview" href="./demos/water-tracker/">
+              <img src="./media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
+            </a>
             <div class="demo-body">
               <div class="demo-meta">
                 <span class="badge badge-accent">WebGPU</span>
@@ -109,24 +108,24 @@
               <code class="cmd-chip">cargo run -p fret-host --example water_tracker</code>
               <div class="demo-foot">
                 <a class="btn btn-primary btn-sm" href="./demos/water-tracker/">Open Water Tracker <span aria-hidden="true">→</span></a>
-                <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source <span aria-hidden="true">↗</span></a>
+                <span class="demo-foot-links">
+                  <button class="quiet-btn" type="button"
+                    data-zoom-src="./media/water_tracker_showcase.png"
+                    data-zoom-alt="Pixel Art Water Tracker GPU capture"
+                    data-zoom-caption="Pixel Art Water Tracker · Native GPU capture">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+                    Zoom
+                  </button>
+                  <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source <span aria-hidden="true">↗</span></a>
+                </span>
               </div>
             </div>
           </article>
 
           <article class="showcase-card native-card" id="streaming_ui" data-backend="both">
-            <div class="showcase-stage">
-              <a class="native-preview" href="./demos/streaming-ui/">
-                <img src="./media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
-              </a>
-              <button class="stage-zoom" type="button"
-                data-zoom-src="./media/streaming_ui_showcase.png"
-                data-zoom-alt="Move Planner — Streaming UI GPU capture"
-                data-zoom-caption="Move Planner — Streaming UI · Native GPU capture"
-                aria-label="Zoom Streaming UI capture" title="Zoom screenshot">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
-              </button>
-            </div>
+            <a class="native-preview" href="./demos/streaming-ui/">
+              <img src="./media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
+            </a>
             <div class="demo-body">
               <div class="demo-meta">
                 <span class="badge badge-accent">WebGPU</span>
@@ -137,7 +136,16 @@
               <code class="cmd-chip">cargo run -p fret-host --example streaming_ui</code>
               <div class="demo-foot">
                 <a class="btn btn-primary btn-sm" href="./demos/streaming-ui/">Open Streaming UI <span aria-hidden="true">→</span></a>
-                <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source <span aria-hidden="true">↗</span></a>
+                <span class="demo-foot-links">
+                  <button class="quiet-btn" type="button"
+                    data-zoom-src="./media/streaming_ui_showcase.png"
+                    data-zoom-alt="Move Planner — Streaming UI GPU capture"
+                    data-zoom-caption="Move Planner — Streaming UI · Native GPU capture">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+                    Zoom
+                  </button>
+                  <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source <span aria-hidden="true">↗</span></a>
+                </span>
               </div>
             </div>
           </article>

@@ -205,7 +205,7 @@ async function main() {
     history.replaceState(null, '', url);
   };
   const syncTheme = bindPreferences((theme, rtl, scale, density, userInitiated) => {
-    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.previewTheme = theme;
     document.documentElement.dataset.density = density;
     view?.player.preferences(theme, rtl);
     try {
