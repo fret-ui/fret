@@ -37,9 +37,13 @@ skin AssetTriggerIconSkin {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-skin AssetPickerOptionSkin {
+skin AssetPickerOptionSkin(hc: Bool = false) {
     ...StudioOptionSkin
-    when .active && !.disabled {
+    when .active && !.disabled && !.pressed {
+        bg: $StudioTokens.surface.hover
+        border_color: $StudioTokens.border.subtle
+    }
+    when .active && !.disabled && (.high_contrast || hc) {
         box_shadow: {
             inset: true,
             spread: $StudioTokens.focus.width,
@@ -67,7 +71,7 @@ export component AssetPickerRow(
         w: 1fr,
         h: option_height($StudioDensityTokens.density.row, $view.text_a11y_scale, $view.hud_scale) * 1px,
         align_y: .center,
-        skin: AssetPickerOptionSkin,
+        skin: AssetPickerOptionSkin(hc: $StudioTokens.high_contrast),
         ...root,
         item_key: row_key,
         disabled: disabled,
@@ -107,7 +111,7 @@ export(package) component AssetPickerPoolRow() {
         w: 1fr,
         h: option_height($StudioDensityTokens.density.row, $view.text_a11y_scale, $view.hud_scale) * 1px,
         align_y: .center,
-        skin: AssetPickerOptionSkin,
+        skin: AssetPickerOptionSkin(hc: $StudioTokens.high_contrast),
         item_key: row_key,
     ) as export part item: Skin<Paint> {
         // TreeView owns the accessible name while the slot is bound to a result.
@@ -247,7 +251,7 @@ component InlinePickerResults(
     }
 }
 
-export(package) keyframes studio_popup_enter { from { opacity: 0.65 } to { opacity: 1.0 } }
+export(package) keyframes studio_popup_enter { from { y: -3dp } to { y: 0dp } }
 
 export(package) keyframes studio_popup_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 

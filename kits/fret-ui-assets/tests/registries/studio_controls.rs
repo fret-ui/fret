@@ -285,12 +285,19 @@ fn studio_asset_picker_empty_message_follows_the_host_results() {
             );
             let ring = ui.tree.style(results).unwrap().decoration.unwrap();
             assert!(ring.ring_width > 0.0);
-            let outline = ui.tree.style(active).unwrap().decoration.unwrap();
+            let active_style = ui.tree.style(active).unwrap();
+            let selected_style = ui.tree.style(row).unwrap();
+            assert_ne!(active_style.background, selected_style.background);
             assert!(
-                outline
-                    .shadows
-                    .iter()
-                    .any(|shadow| shadow.inset && shadow.spread == 2.0)
+                active_style.background.a > 0.0,
+                "active option must paint a visible hover fill without a duplicate focus ring"
+            );
+            assert!(
+                !active_style
+                    .decoration
+                    .as_ref()
+                    .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread > 0.0)),
+                "normal Dark/Light active option must not paint a duplicate focus-ring shadow"
             );
             cpu_preview::write(&ui, "studio-asset-picker-keyboard");
         }

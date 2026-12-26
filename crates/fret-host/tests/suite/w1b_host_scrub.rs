@@ -75,19 +75,20 @@ fn failed_lock_degrades_to_warp_suppresses_echoes_and_scrubs_infinitely() {
         mode,
         ContinuousGrabMode::Warp {
             anchor: [400.0, 300.0],
-            pending_warp: Some([400.0, 300.0]),
+            pending_warp: None,
         }
     );
     assert!(!grab.uses_device_motion());
     assert!(grab.is_warp());
-    assert_eq!(warps, vec![[400.0, 300.0]]);
+    // Non-edge press probes set_cursor_pos in place without yanking the visible cursor to center.
+    assert_eq!(warps, vec![origin]);
 
     // Raw DeviceEvent::PointerMotion must be suppressed in Warp mode (single displacement source).
     assert_eq!(grab.on_device_motion([50.0, 0.0]), None);
 
-    // Initial synthetic warp echo at the center anchor must produce zero displacement.
+    // Same-coordinate probe echo at the press origin produces zero displacement.
     assert_eq!(
-        grab.on_cursor_moved([400.0, 300.0], |p| {
+        grab.on_cursor_moved(origin, |p| {
             warps.push(p);
             true
         }),
@@ -96,14 +97,15 @@ fn failed_lock_degrades_to_warp_suppresses_echoes_and_scrubs_infinitely() {
 
     // Simulate > 10,000 px of continuous rightward scrubbing across an 800 px window.
     let mut total_dx = 0.0;
-    let mut cursor_x = 400.0;
+    let mut cursor_x = origin[0];
+    let mut cursor_y = origin[1];
     for _ in 0..60 {
         cursor_x += 220.0;
         if cursor_x >= 780.0 {
             cursor_x = 780.0;
         }
         let prev_warps = warps.len();
-        let delta = grab.on_cursor_moved([cursor_x, 300.0], |p| {
+        let delta = grab.on_cursor_moved([cursor_x, cursor_y], |p| {
             warps.push(p);
             true
         });
@@ -114,7 +116,7 @@ fn failed_lock_degrades_to_warp_suppresses_echoes_and_scrubs_infinitely() {
             let anchor = *warps.last().unwrap();
             // An in-flight pre-warp move near the edge must emit its tiny real delta without
             // spiking or cancelling the pending warp echo.
-            let pre_warp = grab.on_cursor_moved([782.0, 300.0], |p| {
+            let pre_warp = grab.on_cursor_moved([782.0, cursor_y], |p| {
                 warps.push(p);
                 true
             });
@@ -129,13 +131,14 @@ fn failed_lock_degrades_to_warp_suppresses_echoes_and_scrubs_infinitely() {
                 None
             );
             cursor_x = anchor[0];
+            cursor_y = anchor[1];
         }
     }
     assert_eq!(
-        total_dx, 11_460.0,
-        "expected exact 30*(220+160+2)=11460px infinite warp scrub, got {total_dx}"
+        total_dx, 11_440.0,
+        "expected exact 140+2 + 29*(220+160+2) + 220 = 11440px infinite warp scrub, got {total_dx}"
     );
-    assert_eq!(warps.len(), 31, "expected 1 initial + 30 edge warps");
+    assert_eq!(warps.len(), 31, "expected 1 initial probe + 30 edge warps");
 
     // Ending on release/Escape/blur restores the exact original press position.
     let restored = grab.end(
@@ -183,4 +186,53 @@ fn confined_grab_uses_each_finite_window_displacement_once() {
         Some([100.0, 80.0])
     );
     assert_eq!(grab.on_cursor_moved([108.0, 78.0], |_| false), None);
+}
+
+#[test]
+fn warp_fallback_warps_immediately_only_when_pressed_near_edge() {
+    let mut grab = ContinuousGrab::new();
+    let mut warps = Vec::new();
+    let edge_origin = [790.0, 310.0];
+    let mode = grab.begin(
+        Some(edge_origin),
+        [800.0, 600.0],
+        |m| m != CursorGrab::Lock,
+        |p| {
+            warps.push(p);
+            true
+        },
+    );
+    assert_eq!(
+        mode,
+        ContinuousGrabMode::Warp {
+            anchor: [400.0, 300.0],
+            pending_warp: Some([400.0, 300.0]),
+        }
+    );
+    assert_eq!(warps, vec![[400.0, 300.0]]);
+    assert_eq!(
+        grab.on_cursor_moved([400.0, 300.0], |p| {
+            warps.push(p);
+            true
+        }),
+        None
+    );
+    assert_eq!(
+        grab.on_cursor_moved([415.0, 300.0], |p| {
+            warps.push(p);
+            true
+        }),
+        Some([15.0, 0.0])
+    );
+    assert_eq!(
+        grab.end(
+            |_| true,
+            |p| {
+                warps.push(p);
+                true
+            }
+        ),
+        Some(edge_origin)
+    );
+    assert_eq!(warps.last().copied(), Some(edge_origin));
 }

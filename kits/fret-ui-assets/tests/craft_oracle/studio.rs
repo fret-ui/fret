@@ -2602,3 +2602,89 @@ fn studio_stories_compile_without_diagnostics() {
     // The seven published documents group the workbench components by workflow.
     assert!(stories >= 7, "only {stories} Studio stories were compiled");
 }
+
+#[test]
+fn studio_asset_picker_mid_enter_opaque_and_single_focus_ring() {
+    let source = r#"@fret(1)
+import { AssetPickerPopover, StudioTokens, studio_dark, studio_light, studio_high_contrast } from "@fret_ui/studio"
+export component Scene() {
+    state open: Bool = false
+    state query: String = ""
+    col(w: 100vw, h: 100vh, pad: 12dp, bg: $StudioTokens.surface.base) @theme(apply: THEME) {
+        AssetPickerPopover(
+            open <=> open,
+            query <=> query,
+            reference: "Stage",
+            items: [{ id: 1u64, label: "Stage" }, { id: 2u64, label: "Camera rig" }],
+        ) {
+            on open => set open = true
+            on dismiss => set open = false
+        }
+        text("Stage", color: $StudioTokens.text.secondary, font_family: $StudioTokens.font.mono)
+    }
+}"#;
+    for theme in ["studio_dark", "studio_light", "studio_high_contrast"] {
+        let scene = source.replace("THEME", theme);
+        let mut ui = SceneBuilder::new(&scene, [420, 360]).mount();
+        ui.click(&Finder::Label("Choose Asset"), true).unwrap();
+        // Inspect Frame 0 (t=0ms) and Mid-Enter (t=40ms), NOT only pump_until_settled!
+        for step in [Duration::ZERO, Duration::from_millis(40), Duration::from_millis(120)] {
+            ui.pump(step).unwrap();
+            let panel = keyed(&ui, "asset-picker-panel");
+            let opacity = ui.tree.style(panel).expect("panel style").opacity;
+            assert!(
+                opacity >= 0.99,
+                "{theme} at +{step:?}: popup enter must stay opaque (opacity={opacity:.3}) so underlying Inspector text never bleeds through"
+            );
+        }
+        // Activate the first option via keyboard navigation on the focused results listbox
+        // and verify active styling uses a clean hover fill without a duplicate focus-ring shadow
+        // in normal Dark/Light themes, while preserving an explicit inset ring in High Contrast.
+        key_down(&mut ui, KeyCode::Arrow(NavDirection::Down));
+        ui.pump(Duration::ZERO).unwrap();
+        let active_opt = Finder::Key("asset-picker-option")
+            .find(&ui.snapshot())
+            .into_iter()
+            .find(|&id| ui.tree.state_attr(id, "data-active") == Some("true"))
+            .unwrap_or_else(|| panic!("{theme}: expected an active option after ArrowDown"));
+        let opt_style = ui.tree.style(active_opt).expect("option style");
+        assert!(
+            opt_style.background.a > 0.0,
+            "{theme}: active option should paint a visible hover fill"
+        );
+        let has_inset_ring = opt_style
+            .decoration
+            .as_ref()
+            .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread > 0.));
+        if theme == "studio_high_contrast" {
+            assert!(
+                has_inset_ring,
+                "{theme}: active option should retain explicit high-contrast inset ring"
+            );
+        } else {
+            assert!(
+                !has_inset_ring,
+                "{theme}: active option must not paint a duplicate focus-ring box_shadow ({:?})",
+                opt_style.decoration
+            );
+        }
+        // Clicking search keeps focus exclusively on the search input without leaving
+        // a second focus-ring box painted on any option row.
+        let search = package_fixtures::part(&ui, "search");
+        ui.click(&Finder::Id(search), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.focused(), Some(search));
+        if theme != "studio_high_contrast" {
+            for option_id in Finder::Key("asset-picker-option").find(&ui.snapshot()) {
+                let style = ui.tree.style(option_id).expect("option style");
+                let has_ring = style.decoration.as_ref().is_some_and(|d| {
+                    d.ring_width > 0.0 || d.shadows.iter().any(|s| s.inset && s.spread > 0.)
+                });
+                assert!(
+                    !has_ring,
+                    "{theme}: option row must not paint a focus ring while search input is focused"
+                );
+            }
+        }
+    }
+}

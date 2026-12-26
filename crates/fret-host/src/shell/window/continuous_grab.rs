@@ -114,17 +114,31 @@ impl ContinuousGrab {
         }
 
         self.captured = grab(CursorGrab::Confine);
-        if let Some(anchor) = safe_anchor(self.bounds)
-            && set_cursor_pos(anchor)
-        {
-            if self.last_cursor.is_none() {
-                self.last_cursor = Some(anchor);
-            }
-            self.mode = ContinuousGrabMode::Warp {
-                anchor,
-                pending_warp: Some(anchor),
+        if let Some(anchor) = safe_anchor(self.bounds) {
+            let needs_initial_warp =
+                valid_origin.is_none_or(|origin| near_edge(origin, self.bounds, self.margin));
+            let probe_target = if needs_initial_warp {
+                anchor
+            } else {
+                valid_origin.unwrap()
             };
-            return self.mode;
+            if set_cursor_pos(probe_target) {
+                if needs_initial_warp {
+                    if self.last_cursor.is_none() {
+                        self.last_cursor = Some(anchor);
+                    }
+                    self.mode = ContinuousGrabMode::Warp {
+                        anchor,
+                        pending_warp: Some(anchor),
+                    };
+                } else {
+                    self.mode = ContinuousGrabMode::Warp {
+                        anchor,
+                        pending_warp: None,
+                    };
+                }
+                return self.mode;
+            }
         }
 
         if self.captured {
