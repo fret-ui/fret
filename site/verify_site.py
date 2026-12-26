@@ -110,15 +110,16 @@ REQUIRED_FILES = (
 )
 
 # Gzip byte ceilings for the optimized release binaries, allowing roughly 6-10%
-# growth over the measured @fret(1) v1 post-Plan-75 baseline
-# (fret_web_player: 5,856,778 B; studio_web: 507,401 B).
+# growth over the measured @fret(1) v1 post-Plan-86 baseline
+# (fret_web_player: 5,856,778 B; studio_web: 507,401 B;
+# phantom_hud_web: 5,063,850 B; three_kingdoms_web: 5,119,505 B).
 # Sandbox, Playground and the game demos include the source compiler. Playground
 # also serves the Gallery.
 WASM_BUNDLES = {
     "demos/sandbox/pkg/embedded_3d_sandbox": 7_650_000,
     "demos/playground/pkg/fret_web_player": 6_200_000,
-    "demos/phantom-hud/pkg/phantom_hud_web": 5_000_000,
-    "demos/three-kingdoms/pkg/three_kingdoms_web": 5_050_000,
+    "demos/phantom-hud/pkg/phantom_hud_web": 5_450_000,
+    "demos/three-kingdoms/pkg/three_kingdoms_web": 5_500_000,
     "demos/studio/pkg/studio_web": 560_000,
     # Release + wasm-bindgen gzip before wasm-opt: 5,457,049 and 5,659,140 bytes.
     "demos/water-tracker/pkg/water_tracker_web": 6_000_000,
