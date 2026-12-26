@@ -13,11 +13,16 @@ mod document;
 mod ergonomics;
 mod fold;
 mod geometry;
+mod grammar;
 mod history;
+mod minimap;
+mod projection;
 mod range_set;
+mod regex_nfa;
 mod rope;
 mod search;
 mod selection;
+mod surface;
 mod syntax;
 mod viewport;
 
@@ -34,17 +39,43 @@ pub use ergonomics::find_matching_bracket;
 pub use fold::{FoldMap, FoldRange};
 use fret_core::UiValue;
 pub use geometry::{EditorGeometry, EditorGeometryBuilder};
+pub use grammar::{
+    BuiltInLanguage, FoldKind, FretGrammar, GrammarTokenizer, HighlightSpan, JsonGrammar,
+    LanguageGrammar, PlainTextGrammar, RustGrammar, StructuralFold, WgslGrammar,
+    grammar_for_language,
+};
 pub use history::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_DEPTH, DEFAULT_MERGE_WINDOW_MS, HistoryConfig, HistoryGroupKind,
     HistoryStep, UndoHistory,
 };
+pub use minimap::{
+    DiagnosticSeverity, GitDiffKind, GitDiffMarker, MinimapConfig, MinimapInteraction,
+    MinimapMetrics, MinimapPaintInput, MinimapRenderer, MinimapTheme, OverviewMarker,
+    minimap_sampled_rows,
+};
+pub use projection::{
+    ActivePreedit, DEFAULT_MAX_PROJECTED_RUNS, DEFAULT_MAX_WINDOW_BYTES,
+    DEFAULT_SELECTION_PADDING_BYTES, WindowedA11yProjection, WindowedImeRequest,
+    WindowedImeSnapshot, WindowedProjectionConfig, WindowedTextRun,
+};
 pub use range_set::{CHUNK_SIZE, RangeEntry, RangeSet, RangeSetBuilder, RangeSetIter};
+pub use regex_nfa::{
+    LinearRegex, MAX_CAPTURE_GROUPS, MAX_COMPILED_STATES, RegexCaptures, RegexError, RegexOptions,
+    RegexScratch,
+};
 pub use rope::{
     LineCol, LineEnding, MAX_ROPE_BYTES, Rope, RopeChunks, RopeError, RopeSlice, TextSummary,
 };
-pub use search::{SearchMatch, SearchOptions};
+pub use search::{
+    DEFAULT_MAX_INDEXED_MATCHES, SearchMatch, SearchOptions, SearchQuery, SearchSession,
+};
 pub use selection::{MultiCursorEdit, SelectionRange, SelectionSet};
 use std::{cmp::Ordering, fmt};
+pub use surface::{
+    EditorBeforeInputEvent, EditorInputOutcome, EditorLayoutRegions, EditorModifiers,
+    EditorSurfaceConfig, EditorSurfaceHit, EditorSurfaceTheme, EditorViewportOverlay,
+    EditorViewportSurface, ShapedCacheStats, ShapedVisualLine,
+};
 pub use syntax::{FretTokenizer, HighlightState, HighlightTokenKind, LineTokenizer};
 pub use viewport::{
     LineExtentIndex, LineIndex, ProjectedCaret, ProjectedInlay, ProjectedLineDecoration,

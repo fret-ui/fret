@@ -1303,6 +1303,22 @@ pub(crate) fn snap_grapheme_floor_rope(rope: &Rope, offset: usize) -> usize {
     }
 }
 
+/// Snaps `offset` upward to a true extended grapheme boundary in `rope` (never splitting `\r\n`
+/// or extended grapheme clusters).
+pub(crate) fn snap_grapheme_ceil_rope(rope: &Rope, offset: usize) -> usize {
+    let total = rope.len_bytes();
+    let clamped = offset.min(total);
+    if clamped == 0 || clamped == total {
+        return clamped;
+    }
+    let floored = snap_grapheme_floor_rope(rope, clamped);
+    if floored < clamped {
+        next_grapheme_boundary_rope(rope, floored)
+    } else {
+        floored
+    }
+}
+
 /// Computes the preceding extended grapheme boundary before `offset` (handling `\r\n` atomically
 /// and clusters of arbitrary length `> 64 B`, ZWJ emoji, and RI runs).
 pub(crate) fn prev_grapheme_boundary_rope(rope: &Rope, offset: usize) -> usize {

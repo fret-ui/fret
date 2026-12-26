@@ -4,7 +4,7 @@ use fret_render::Color;
 use std::ops::Range;
 
 /// Semantic classes available to a host palette.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HighlightTokenKind {
     /// Language keyword.
@@ -26,6 +26,7 @@ pub enum HighlightTokenKind {
     /// Delimiter.
     Punctuation,
     /// Ordinary name.
+    #[default]
     Identifier,
     /// Error annotation.
     DiagnosticError,
@@ -60,6 +61,15 @@ impl HighlightState {
         &self.marks
     }
 
+    /// Incoming fingerprint of a cached line (`0` for line `0`).
+    pub fn incoming_fingerprint(&self, line: usize) -> u64 {
+        if line == 0 {
+            0
+        } else {
+            self.states.get(line - 1).copied().unwrap_or(0)
+        }
+    }
+
     /// Outgoing fingerprint of a cached line.
     pub fn fingerprint(&self, line: usize) -> Option<u64> {
         self.states.get(line).copied()
@@ -81,21 +91,28 @@ impl HighlightState {
         rope.line_count()
     }
 
-    /// Aligns cached line endings across edits, then stops each dirty run on state convergence.
-    pub fn apply_change_desc(
+    /// Aligns cached line endings across edits, stops each dirty run on state convergence, and
+    /// records the exact line ranges whose syntax tokens changed into `dirty_lines`.
+    pub fn apply_change_desc_dirty(
         &mut self,
         rope: &Rope,
         desc: &ChangeDesc,
         lexer: &impl LineTokenizer,
         style: impl Fn(Kind) -> Decoration,
+        dirty_lines: &mut Vec<Range<usize>>,
     ) -> usize {
-        if self.states.is_empty() || self.rope.len_bytes()!=desc.length() || rope.len_bytes()!=desc.new_length()
+        dirty_lines.clear();
+        if self.states.is_empty()
+            || self.rope.len_bytes() != desc.length()
+            || rope.len_bytes() != desc.new_length()
             // Avoid multiple tree descents per hunk when a full scan costs less.
-            || desc.sections().len()>64 && desc.sections().len()>rope.line_count()/2
+            || desc.sections().len() > 64 && desc.sections().len() > rope.line_count() / 2
         {
+            dirty_lines.push(0..rope.line_count());
             return self.rebuild(rope, lexer, style);
         }
         let Some(runs) = desc.line_runs(&self.rope, rope, false) else {
+            dirty_lines.push(0..rope.line_count());
             return self.rebuild(rope, lexer, style);
         };
         if runs.is_empty() {
@@ -125,12 +142,25 @@ impl HighlightState {
             if first < run.end {
                 through = self.refresh(first..run.end, lexer, &style, &mut add);
                 count += through - first;
+                dirty_lines.push(first..through);
                 let offset = |line| rope.line_start_byte(line).unwrap_or(rope.len_bytes());
                 dirty.push(offset(first)..offset(through));
             }
         }
         self.marks = self.marks.replace_token_runs(desc, &dirty, add.build());
         count
+    }
+
+    /// Aligns cached line endings across edits, then stops each dirty run on state convergence.
+    pub fn apply_change_desc(
+        &mut self,
+        rope: &Rope,
+        desc: &ChangeDesc,
+        lexer: &impl LineTokenizer,
+        style: impl Fn(Kind) -> Decoration,
+    ) -> usize {
+        let mut dirty_lines = Vec::new();
+        self.apply_change_desc_dirty(rope, desc, lexer, style, &mut dirty_lines)
     }
 
     fn refresh(
