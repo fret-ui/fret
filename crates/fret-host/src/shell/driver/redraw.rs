@@ -620,6 +620,7 @@ impl PaneFrame {
         } = self;
         let Some(update) = ui.begin_pane(surface, app, pane, mapping, text.font_scope(), now)
         else {
+            ui.tree.clear_surface_reveal_snap(ui.root);
             return Ok(PaneOutput {
                 next: false,
                 siblings: Vec::new(),
@@ -746,9 +747,14 @@ fn compose_dock_panes<A: HostApp>(
                        list: &mut DrawList,
                        text: &mut TextLayoutCache| {
                     let surface = surface.surface_id(dock, pane.item);
+                    let was_hidden = dock.placement(surface).is_none();
                     let (ui, _) = surfaces
                         .get_mut(&surface)
                         .ok_or(HostError::MissingSurface(surface))?;
+                    if was_hidden || ui.pane.is_unpainted() {
+                        ui.tree.mark_surface_reveal_snap(ui.root);
+                    }
+                    app.prepare_surface(surface, ui);
                     let input = prepare_pane(pane, surface, ui, app);
                     #[cfg(feature = "backend-cpu")]
                     let previous_revision = ui.list.revision();
@@ -864,10 +870,6 @@ fn compose_dock<A: HostApp>(
         (surfaces, app),
         (text, actions, siblings),
         |pane, surface, ui, app| {
-            if ui.pane.is_unpainted() {
-                ui.tree.mark_surface_reveal_snap(ui.root);
-            }
-            app.prepare_surface(surface, ui);
             if window.active == Some(surface) && !ui.virtual_clock_active() {
                 window.caret_clock.tick(ui, now);
             }

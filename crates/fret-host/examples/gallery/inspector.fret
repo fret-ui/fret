@@ -240,8 +240,8 @@ export component StoryPerfPanel(story_id: String, viewport_label: String) {
                     )
                     PerfMetricCard(
                         label: "STEADY-STATE ALLOC",
-                        value: perf_alloc ?? "0 B",
-                        note: "Per settled frame heap delta",
+                        value: perf_alloc ?? "0 B target",
+                        note: "Target steady-state heap budget",
                     )
                     PerfMetricCard(
                         label: "WAKE DEMAND",

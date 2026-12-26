@@ -574,6 +574,9 @@ impl DataStore {
                 }
             }
         }
+        for group in &mut *groups {
+            group.tree.begin_style_reconciliation();
+        }
         let projection = (|| -> Checked<()> {
             // Check every staged row occupant before changing any live mount or tree.
             for group in &*groups {
@@ -636,6 +639,9 @@ impl DataStore {
             }
             Ok(())
         })();
+        for group in &mut *groups {
+            group.tree.end_style_reconciliation();
+        }
         if let Err(error) = projection {
             for group in &mut *groups {
                 if let Some(input) = group.input.take() {

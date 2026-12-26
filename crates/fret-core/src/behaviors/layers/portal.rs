@@ -16,6 +16,7 @@ pub(crate) struct PortalPaintSpace {
     pub(crate) world: TransformSpace,
     pub(crate) panel_clip: Option<ClipBox>,
     pub(crate) surface_clip: Rect,
+    pub(crate) host_panel: Option<NodeId>,
 }
 
 /// Clipping boundary for a portal's presented content.
@@ -437,6 +438,31 @@ impl UiTree {
         Some(self.layers.portals.get(&root)?.host.panel())
     }
 
+    /// Returns `(host_panel, presenting_surface)` when `root` is an open portal whose content is
+    /// clipped to its host panel (without invoking `world_space` or recursive clip queries).
+    pub(crate) fn panel_clipped_portal_link(&self, root: NodeId) -> Option<(NodeId, NodeId)> {
+        let fallback = if let Some(entry) = self.layers.entry(root) {
+            let failed = entry.placement == PlacementStatus::Unprojectable;
+            if entry.placement == PlacementStatus::Hidden
+                || entry.layer.kind != LayerKind::Modal
+                    && (failed
+                        || self.layers.overlay_panel(root).is_some()
+                            && entry.placement == PlacementStatus::Pending)
+            {
+                return None;
+            }
+            failed && entry.layer.kind == LayerKind::Modal
+        } else {
+            false
+        };
+        let host = self.layers.portals.get(&root)?.host;
+        if !(host.clip == PortalClip::Panel || fallback && host.modal == PortalModal::Local) {
+            return None;
+        }
+        let surface = self.layer_surface(root)?;
+        Some((host.panel(), surface))
+    }
+
     fn portal_ancestor_surface_clip(&self, panel: NodeId, surface: NodeId) -> Option<Rect> {
         let viewport = self.placement_viewport(surface)?;
         let ancestor = self.clip_in_surface(panel)?;
@@ -445,62 +471,174 @@ impl UiTree {
             .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
     }
 
+    fn panel_surface_clip(
+        &self,
+        root: NodeId,
+        panel: NodeId,
+        surface: NodeId,
+        world: TransformSpace,
+        panel_clip: ClipBox,
+    ) -> Option<Rect> {
+        let ancestor = self.portal_ancestor_surface_clip(panel, surface)?;
+        let resolved = panel_clip.resolve(self.space_snap(root, world));
+        let clipped_local =
+            self.clip_local_rect_to_route_clips(panel, resolved.bounds, world.homography())?;
+        let projected = world.bounds(clipped_local)?;
+        projected
+            .intersection(ancestor)
+            .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+    }
+
     /// Computes the shared coordinate space and effective surface clip for a portal layer.
-    /// Panel-clipped local portals intersect the presenting surface viewport with all enclosing
-    /// ancestor scroll and overflow clips above `host.panel()`; surface-clipped (`space: .window`
-    /// or `clip: .surface`) portals clip only to the presenting surface viewport.
+    /// Panel-clipped local portals intersect the presenting surface viewport, all enclosing
+    /// ancestor scroll/overflow/clip-path bounds above `host.panel()`, and the projected host
+    /// panel bounds; surface-clipped (`clip: .surface` / [`PortalClip::Surface`]) portals clip
+    /// only to the presenting surface viewport.
     pub(crate) fn portal_paint_space(&self, root: NodeId) -> Option<PortalPaintSpace> {
         let (world, panel_clip) = self.portal_space(root)?;
         let surface = self.layer_surface(root)?;
         let viewport = self.placement_viewport(surface)?;
-        let surface_clip = if panel_clip.is_some() {
-            let host = self.portal_host(root)?;
-            self.portal_ancestor_surface_clip(host.panel(), surface)
-                .unwrap_or_default()
+        let (surface_clip, host_panel) = if let Some(clip) = panel_clip {
+            let panel = self.portal_host(root)?.panel();
+            let clipped = self
+                .panel_surface_clip(root, panel, surface, world, clip)
+                .unwrap_or_default();
+            (clipped, Some(panel))
         } else {
-            viewport
+            (viewport, None)
         };
         Some(PortalPaintSpace {
             world,
             panel_clip,
             surface_clip,
+            host_panel,
         })
     }
 
+    /// Resolves the live or exiting coordinate space and effective clip for a portal layer so
+    /// content, modal scrims, and backdrop blurs always share the exact same geometry snapshot.
+    /// Returns `(space, uses_frozen_ancestor_clips)`.
+    pub(crate) fn effective_portal_paint_space(
+        &self,
+        root: NodeId,
+    ) -> Option<(PortalPaintSpace, bool)> {
+        if self.portal_is_live(root)
+            && let Some(space) = self.portal_paint_space(root)
+        {
+            return Some((space, false));
+        }
+        let frozen = self.exit_snapshot_portal_space(root)?;
+        if let (Some(_), Some(panel)) = (frozen.panel_clip, frozen.host_panel)
+            && let Some((world, clip)) = self.portal_panel_space(panel)
+        {
+            let surface = self
+                .layer_surface(root)
+                .unwrap_or_else(|| self.layout_surface_root(panel));
+            let surface_clip = self
+                .panel_surface_clip(root, panel, surface, world, clip)
+                .unwrap_or_default();
+            return Some((
+                PortalPaintSpace {
+                    world,
+                    panel_clip: Some(clip),
+                    surface_clip,
+                    host_panel: Some(panel),
+                },
+                false,
+            ));
+        }
+        Some((frozen, true))
+    }
+
     /// Returns the effective surface-space clip rectangle for a panel-clipped local portal,
-    /// intersected with all enclosing ancestor scroll and overflow clips.
+    /// intersected with all enclosing ancestor clips and the projected host panel bounds.
     ///
-    /// Returns `None` for non-portal nodes and surface-clipped (`space: .window` / `clip: .surface`)
-    /// portals. Returns a zero-area rectangle when the portal host is clipped completely out of view.
+    /// Returns `None` for non-portal nodes and surface-clipped (`clip: .surface` /
+    /// [`PortalClip::Surface`]) portals. Returns a zero-area rectangle when the portal host is
+    /// clipped completely out of view.
     pub fn portal_panel_surface_clip(&self, root: NodeId) -> Option<Rect> {
         let space = self.portal_paint_space(root)?;
-        let panel_clip = space.panel_clip?;
+        space.panel_clip?;
+        Some(space.surface_clip)
+    }
+
+    /// Clips `local` (in `root`'s local coordinate space) against the full ancestor clip route of
+    /// a panel-clipped local portal, including rotated or polygonal clip ancestors and nested
+    /// enclosing local portals.
+    ///
+    /// Returns `None` for non-portal nodes and surface-clipped (`clip: .surface` /
+    /// [`PortalClip::Surface`]) portals. Returns a zero-area rectangle when `local` is completely
+    /// clipped out of view.
+    pub fn portal_panel_local_clip(&self, root: NodeId, local: Rect) -> Option<Rect> {
+        let space = self.portal_paint_space(root)?;
+        space.panel_clip?;
         if space.surface_clip.width <= 0.0 || space.surface_clip.height <= 0.0 {
             return Some(Rect::default());
         }
-        let panel_bounds = space
-            .world
-            .contour_bounds(panel_clip.resolve(self.space_snap(root, space.world)))?;
+        let world = self.world_space(root)?;
         Some(
-            panel_bounds
-                .intersection(space.surface_clip)
+            self.clip_local_rect_to_route_clips(root, local, world.homography())
                 .unwrap_or_default(),
         )
+    }
+
+    pub(crate) fn portal_modal_paint_space(&self, root: NodeId) -> Option<PortalPaintSpace> {
+        let panel = self.portal_modal_panel(root)?;
+        let surface = self.layer_surface(root)?;
+        let (world, clip) = self.portal_panel_space(panel)?;
+        let surface_clip = self
+            .panel_surface_clip(root, panel, surface, world, clip)
+            .unwrap_or_default();
+        Some(PortalPaintSpace {
+            world,
+            panel_clip: Some(clip),
+            surface_clip,
+            host_panel: Some(panel),
+        })
     }
 
     pub(crate) fn portal_modal_area(
         &self,
         root: NodeId,
-    ) -> Option<(Rect, TransformSpace, ClipBox)> {
-        let panel = self.portal_modal_panel(root)?;
-        let surface = self.layer_surface(root)?;
-        let surface_clip = self.portal_ancestor_surface_clip(panel, surface)?;
-        let visible = self
-            .node_to_surface(panel)?
-            .bounds(self.bounds(panel)?)?
-            .intersection(surface_clip)?;
-        let (world, clip) = self.portal_panel_space(panel)?;
-        Some((visible, world, clip))
+    ) -> Option<(Rect, TransformSpace, ClipBox, Option<NodeId>, bool)> {
+        if self.portal_is_live(root)
+            && let Some(space) = self.portal_modal_paint_space(root)
+        {
+            let clip = space.panel_clip?;
+            if space.surface_clip.width <= 0.0 || space.surface_clip.height <= 0.0 {
+                return None;
+            }
+            return Some((
+                space.surface_clip,
+                space.world,
+                clip,
+                space.host_panel,
+                false,
+            ));
+        }
+        let frozen = self
+            .exit_snapshot_portal_modal_space(root)
+            .or_else(|| self.exit_snapshot_portal_space(root))?;
+        let clip = frozen.panel_clip?;
+        if let Some(panel) = frozen.host_panel
+            && let Some((world, live_clip)) = self.portal_panel_space(panel)
+        {
+            let surface = self
+                .layer_surface(root)
+                .unwrap_or_else(|| self.layout_surface_root(panel));
+            let surface_clip = self.panel_surface_clip(root, panel, surface, world, live_clip)?;
+            return Some((surface_clip, world, live_clip, Some(panel), false));
+        }
+        if frozen.surface_clip.width <= 0.0 || frozen.surface_clip.height <= 0.0 {
+            return None;
+        }
+        Some((
+            frozen.surface_clip,
+            frozen.world,
+            clip,
+            frozen.host_panel,
+            true,
+        ))
     }
 
     pub(crate) fn portal_is_live(&self, root: NodeId) -> bool {
@@ -583,7 +721,7 @@ impl UiTree {
             .flatten()
     }
 
-    fn panel_padding_clip(&self, panel: NodeId) -> Option<ClipBox> {
+    pub(crate) fn panel_padding_clip(&self, panel: NodeId) -> Option<ClipBox> {
         let bounds = self.local_bounds(panel)?;
         Some(self.padding_clip(
             panel,
@@ -596,17 +734,20 @@ impl UiTree {
         let Some(host) = self.portal_host(root) else {
             return true;
         };
-        let Some(space) = self.portal_paint_space(root) else {
+        let Some((world, panel_clip)) = self.portal_space(root) else {
             return false;
         };
-        space.surface_clip.width > 0.0
-            && space.surface_clip.height > 0.0
-            && space.surface_clip.contains(point[0], point[1])
-            && space.panel_clip.is_none_or(|clip| {
+        let Some(viewport) = self
+            .layer_surface(root)
+            .and_then(|surface| self.placement_viewport(surface))
+        else {
+            return false;
+        };
+        viewport.contains(point[0], point[1])
+            && panel_clip.is_none_or(|clip| {
                 self.point_passes_clips(host.panel(), point)
-                    && space.world.unproject(point).is_some_and(|local| {
-                        clip.resolve(self.space_snap(root, space.world))
-                            .contains(local)
+                    && world.unproject(point).is_some_and(|local| {
+                        clip.resolve(self.space_snap(root, world)).contains(local)
                     })
             })
     }

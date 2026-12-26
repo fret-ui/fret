@@ -411,7 +411,7 @@ macro_rules! parse_enum {
 
 pub(crate) use parse_enum;
 
-mod exit;
+pub(crate) mod exit;
 pub use exit::{PanelExit, PanelPresence};
 mod mod_runtime;
 mod node;
@@ -1980,18 +1980,23 @@ impl UiTree {
         if let Some(display) = self.control_display.get_mut(id) {
             *display = std::mem::replace(&mut style.display, Display::None);
         }
-        let old_display = self.styles.flags[id].display;
-        let new_display = style.display;
+        let old_effective = self.styles.flags[id].display();
+        let query_display = self.styles.flags[id].query_display;
+        let new_effective = style::effective_display(
+            style.display,
+            query_display.unwrap_or(style.display_mode),
+            style.topology,
+        );
         let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
         let mut snap = self.transition_snap_for(id);
-        if new_display == Display::None {
+        if new_effective == Display::None {
             snap = crate::behaviors::TransitionSnap::All;
-        } else if old_display == Display::None && !starting {
+        } else if old_effective == Display::None && !starting {
             snap = crate::behaviors::TransitionSnap::All;
             self.note_subtree_reveal_snap(id);
         }
         self.motion
-            .retarget_style(id, &mut self.styles, &mut style, replace, snap);
+            .retarget_style(id, &mut self.styles, &mut style, replace, snap, starting);
         let clip_changed = self.styles.clip_path(id) != style.clip_path.as_ref();
         let old = self.styles.keys(id, self.layout.direction(id));
         let flags = self.styles.replace(id, style);
@@ -2072,13 +2077,16 @@ impl UiTree {
             return;
         }
         let old = self.styles.keys(id, self.layout.direction(id));
+        let old_effective = self.styles.flags[id].display();
         if self.styles.set_query_display(id, display) {
-            let new_display = self.styles.keys(id, self.layout.direction(id)).order.0;
-            if old.order.0 == Display::None
-                && new_display != Display::None
+            let new_effective = self.styles.flags[id].display();
+            if old_effective == Display::None
+                && new_effective != Display::None
                 && !self.pseudo_state(id).contains(PseudoState::STARTING)
             {
                 self.note_subtree_reveal_snap(id);
+            } else if old_effective != Display::None && new_effective == Display::None {
+                self.settle_node_transitions(id);
             }
             self.finish_style_change(id, old, PAINT_A11Y | DirtyFlags::HIT);
         }
@@ -2257,8 +2265,18 @@ impl UiTree {
             }
         }
         let old = self.styles.keys(id, self.layout.direction(id));
+        let old_effective = self.styles.flags[id].display();
         let previous_focus = self.focus_mode(id);
         if let Some(flags) = self.styles.apply_property(id, prop, value) {
+            let new_effective = self.styles.flags[id].display();
+            if old_effective == Display::None
+                && new_effective != Display::None
+                && !self.pseudo_state(id).contains(PseudoState::STARTING)
+            {
+                self.note_subtree_reveal_snap(id);
+            } else if old_effective != Display::None && new_effective == Display::None {
+                self.settle_node_transitions(id);
+            }
             if prop == "clip-path" && !flags.is_empty() {
                 self.request_placement_refresh(id);
             }
@@ -2754,7 +2772,9 @@ impl UiTree {
                 self.motion.glide_starts.remove(&id);
             }
             let snap = self.transition_snap_for(id);
-            self.motion.retarget_transform(id, old, &mut transform, snap);
+            let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
+            self.motion
+                .retarget_transform(id, old, &mut transform, snap, starting);
             Ok(self.write_transform(id, transform) || origin_changed)
         };
         pub(crate) fn center(&self, id: NodeId) -> [f32; 2] = {

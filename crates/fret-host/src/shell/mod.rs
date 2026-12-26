@@ -726,7 +726,9 @@ impl HostedSurface {
     }
 
     fn with_redraw_epoch<R>(&mut self, redraw: impl FnOnce(&mut Self) -> R) -> R {
+        self.tree.begin_style_reconciliation();
         let result = redraw(self);
+        self.tree.end_frame_style_reconciliation(self.root);
         self.close_frame_epoch();
         result
     }
@@ -2175,7 +2177,10 @@ impl HostSession {
             return Ok(Some(window));
         }
         self.restore_surface(app, surface)?;
-        let newly_revealed = self.window_for_surface(surface).is_none();
+        let newly_revealed = self.dock.as_ref().map_or_else(
+            || self.window_for_surface(surface).is_none(),
+            |dock| dock.placement(surface).is_none(),
+        );
         if let Some((ui, _)) = self.surfaces.get_mut(&surface) {
             if newly_revealed {
                 ui.tree.mark_surface_reveal_snap(ui.root);

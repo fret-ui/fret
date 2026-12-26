@@ -1,11 +1,15 @@
 use rustc_hash::FxHashSet;
 use slotmap::SparseSecondaryMap;
 
-use fret_render::{Affine2d, BlendMode, Rect};
+use fret_render::{Affine2d, BlendMode, ClipBox, ClipPolygon, PixelSnap, Rect};
+use smallvec::SmallVec;
 
 use crate::behaviors::PortalPaintSpace;
 use crate::runtime::{ExitSnapshotId, ExitingSnapshotQueue};
-use crate::{FlipMode, NodeId, NodeKind, OccupantId, PseudoState, UiTree, spatial::FlipProjection};
+use crate::{
+    FlipMode, NodeId, NodeKind, OccupantId, PseudoState, UiTree,
+    spatial::{FlipProjection, RouteClip, TransformSpace},
+};
 
 /// Presentation of a retained controller panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,10 +32,24 @@ pub struct PanelExit {
     epoch: u64,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum FrozenPortalClipShape {
+    Box(ClipBox, Option<PixelSnap>),
+    Polygon(ClipPolygon),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FrozenPortalClip {
+    pub(crate) world: TransformSpace,
+    pub(crate) shape: FrozenPortalClipShape,
+}
+
 #[derive(Debug)]
 struct FrozenLayer {
     bounds: Rect,
     portal_space: Option<PortalPaintSpace>,
+    modal_space: Option<PortalPaintSpace>,
+    ancestor_clips: SmallVec<[FrozenPortalClip; 2]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -290,6 +308,17 @@ impl UiTree {
         self.exit_snapshots.layers.get(id)?.portal_space
     }
 
+    pub(crate) fn exit_snapshot_portal_modal_space(&self, id: NodeId) -> Option<PortalPaintSpace> {
+        self.exit_snapshots.layers.get(id)?.modal_space
+    }
+
+    pub(crate) fn exit_snapshot_portal_clips(&self, id: NodeId) -> &[FrozenPortalClip] {
+        self.exit_snapshots
+            .layers
+            .get(id)
+            .map_or(&[], |layer| layer.ancestor_clips.as_slice())
+    }
+
     pub(crate) fn has_explicit_exit_snapshot(&self, root: NodeId) -> bool {
         self.exit_snapshots.tickets.contains_key(root)
     }
@@ -517,11 +546,35 @@ impl UiTree {
             // Placement already sampled the portal and its host. The opener may have
             // lost interaction when the containing branch entered exit.
             let portal_space = self.portal_paint_space(id);
+            let modal_space = self.portal_modal_paint_space(id);
+            let mut ancestor_clips = SmallVec::new();
+            let clip_panel = portal_space
+                .filter(|space| space.panel_clip.is_some())
+                .and_then(|space| space.host_panel)
+                .or_else(|| modal_space.and_then(|space| space.host_panel));
+            if let Some(panel) = clip_panel {
+                let _ = self.visit_route_clips(panel, true, &|_| false, &mut |clip, world| {
+                    if !clip.is_axis_aligned_rect(world) {
+                        let shape = match clip {
+                            RouteClip::Box(box_clip, snap) => {
+                                FrozenPortalClipShape::Box(box_clip, snap)
+                            }
+                            RouteClip::Polygon(poly) => {
+                                FrozenPortalClipShape::Polygon(poly.clone())
+                            }
+                        };
+                        ancestor_clips.push(FrozenPortalClip { world, shape });
+                    }
+                    Some(())
+                });
+            }
             self.exit_snapshots.layers.insert(
                 id,
                 FrozenLayer {
                     bounds,
                     portal_space,
+                    modal_space,
+                    ancestor_clips,
                 },
             );
         }

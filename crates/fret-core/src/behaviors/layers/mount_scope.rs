@@ -556,7 +556,7 @@ impl UiTree {
         if self.portal_modal_panel(root).is_some() {
             if !self
                 .portal_modal_area(root)
-                .is_some_and(|(visible, world, clip)| {
+                .is_some_and(|(visible, world, clip, _, _)| {
                     visible.contains(point[0], point[1])
                         && self
                             .portal_host(root)

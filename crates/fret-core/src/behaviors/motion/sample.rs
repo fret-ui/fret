@@ -269,6 +269,7 @@ impl UiTree {
         } else {
             super::TransitionSnap::None
         };
+        let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
         let mut transform = self.transform(id).unwrap_or_default();
         let channel = prop
             .transform(&mut transform)
@@ -277,7 +278,7 @@ impl UiTree {
         if retarget
             && self
                 .motion
-                .retarget(id, prop, channel.read(), value, snap_mode)
+                .retarget(id, prop, channel.read(), value, snap_mode, starting)
         {
             if glide_before.is_some_and(|before| self.translation_glide_state(id) != before) {
                 self.mark_dirty(id, DirtyFlags::PAINT);

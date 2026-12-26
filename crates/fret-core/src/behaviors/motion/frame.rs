@@ -395,7 +395,9 @@ impl UiTree {
             | self.tick_all_tooltips(dt)
             | self.tick_keymap(dt)
             | self.tick_text_effects(deltas[ClockDomain::Real.index()]);
-        self.motion.clear_snap_barriers();
+        if self.motion.reconciliation_depth == 0 {
+            self.motion.clear_snap_barriers();
+        }
         busy
     }
 

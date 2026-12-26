@@ -14,7 +14,8 @@ use smallvec::SmallVec;
 use crate::behaviors::{Layer, LayerKind};
 use crate::semantics::SemanticsFlags;
 use crate::spatial::{
-    PixelGrid, ProjectedBox, ProjectionDomain, ProjectionSpace, TransformSpace, snap_world,
+    PixelGrid, ProjectedBox, ProjectionDomain, ProjectionSpace, RouteClip, TransformSpace,
+    snap_world,
 };
 use crate::text::TextLayoutCache;
 use crate::tree::{TreeId, style::VisualStyle};
@@ -376,6 +377,7 @@ impl PreviewCache {
 struct PaintScope {
     end: usize,
     pops: [bool; 6],
+    extra_clips: u16,
     parent: PaintContext,
     overlay: Option<PaintOverlayContext>,
 }
@@ -927,7 +929,7 @@ fn extract_impl<const PUBLIC: bool>(
             };
             ctx = scope.parent;
             focus_clips.truncate(ctx.focus_clip_count);
-            if scope.pops == [false; 6] && scope.overlay.is_none() {
+            if scope.pops == [false; 6] && scope.extra_clips == 0 && scope.overlay.is_none() {
                 continue;
             }
             let mut pops = [
@@ -954,6 +956,9 @@ fn extract_impl<const PUBLIC: bool>(
                 }
             }
             out.extend_commands(pops.filter_map(|(cmd, pop)| pop.then_some(cmd)));
+            for _ in 0..scope.extra_clips {
+                out.push(PopClip);
+            }
         }
         let Some(&node) = order.get(index) else {
             if let Some(next) = remaining_previews.next() {
@@ -962,6 +967,7 @@ fn extract_impl<const PUBLIC: bool>(
                 scopes.push(PaintScope {
                     end: nodes.len(),
                     pops: [true, false, false, false, false, false],
+                    extra_clips: 0,
                     parent: ctx,
                     overlay: None,
                 });
@@ -1081,21 +1087,22 @@ fn extract_impl<const PUBLIC: bool>(
         {
             damage.mark(PaintKey::Scrim(id), out);
         }
-        let frozen_portal = tree.exit_snapshot_portal_space(id);
-        if preview.is_none() && (frozen_portal.is_some() || tree.portal_host(id).is_some()) {
+        let is_portal_root =
+            tree.exit_snapshot_portal_space(id).is_some() || tree.portal_host(id).is_some();
+        if preview.is_none() && is_portal_root {
             if let Some(scroll) = &mut scroll_paint {
                 scroll.unsupported = Some(ScrollPaintFallback::SurfaceLayers);
                 return;
             }
-            let Some(crate::behaviors::PortalPaintSpace {
-                world,
-                panel_clip,
-                surface_clip,
-            }) = frozen_portal.or_else(|| {
-                tree.portal_is_live(id)
-                    .then(|| tree.portal_paint_space(id))
-                    .flatten()
-            })
+            let Some((
+                crate::behaviors::PortalPaintSpace {
+                    world,
+                    panel_clip,
+                    surface_clip,
+                    host_panel,
+                },
+                uses_frozen_clips,
+            )) = tree.effective_portal_paint_space(id)
             else {
                 index = end;
                 continue;
@@ -1106,6 +1113,18 @@ fn extract_impl<const PUBLIC: bool>(
             }
             let surface_clip_box = ClipBox::rect(surface_clip);
             out.push(PushClip(ClipShape::Box(surface_clip_box)));
+            let extra_clips = if panel_clip.is_some() {
+                push_portal_ancestor_clips(
+                    tree,
+                    id,
+                    host_panel,
+                    uses_frozen_clips,
+                    out,
+                    track_focus_clips.then_some(&mut *focus_clips),
+                )
+            } else {
+                0
+            };
             out.push_transform(world.matrix());
             if let Some(clip) = panel_clip {
                 out.push(PushClip(ClipShape::Box(clip)));
@@ -1113,6 +1132,7 @@ fn extract_impl<const PUBLIC: bool>(
             scopes.push(PaintScope {
                 end,
                 pops: [false, true, false, false, false, false],
+                extra_clips,
                 parent: ctx,
                 overlay: None,
             });
@@ -1126,6 +1146,7 @@ fn extract_impl<const PUBLIC: bool>(
             scopes.push(PaintScope {
                 end,
                 pops: [false, panel_clip.is_some(), false, false, false, true],
+                extra_clips: 0,
                 parent: ctx,
                 overlay: None,
             });
@@ -1189,6 +1210,7 @@ fn extract_impl<const PUBLIC: bool>(
                             false,
                             panel_sample.local.is_some(),
                         ],
+                        extra_clips: 0,
                         parent: parent_ctx,
                         overlay: None,
                     });
@@ -1229,6 +1251,7 @@ fn extract_impl<const PUBLIC: bool>(
                     scopes.push(PaintScope {
                         end,
                         pops: [false, clip_box.is_some(), false, false, false, true],
+                        extra_clips: 0,
                         parent: parent_ctx,
                         overlay: None,
                     });
@@ -1267,6 +1290,7 @@ fn extract_impl<const PUBLIC: bool>(
                 scopes.push(PaintScope {
                     end,
                     pops: [false, clip_box.is_some(), false, false, false, true],
+                    extra_clips: 0,
                     parent: ctx,
                     overlay: None,
                 });
@@ -1332,6 +1356,7 @@ fn extract_impl<const PUBLIC: bool>(
                 scopes.push(PaintScope {
                     end,
                     pops: [false; 6],
+                    extra_clips: 0,
                     parent: ctx,
                     overlay: None,
                 });
@@ -1729,6 +1754,7 @@ fn extract_impl<const PUBLIC: bool>(
             scopes.push(PaintScope {
                 end,
                 pops,
+                extra_clips: 0,
                 parent: ctx,
                 overlay: paints_overlay.then_some(PaintOverlayContext {
                     node: id,
@@ -1812,6 +1838,8 @@ struct ModalScrim {
     extent: Option<NodeId>,
     bounds: Rect,
     panel_clip: Option<(TransformSpace, ClipBox)>,
+    portal_host_panel: Option<NodeId>,
+    portal_clips_frozen: bool,
     presence: f32,
 }
 
@@ -1943,10 +1971,14 @@ fn modal_scrims(tree: &UiTree, surface: NodeId, scrims: &mut Vec<ModalScrim>) {
             continue;
         }
         let extent = tree.layer_local_extent(layer.root);
-        let (bounds, panel_clip) = if extent.is_none() {
-            (viewport, None)
-        } else if tree.portal_modal_panel(layer.root).is_some() {
-            let Some((bounds, world, clip)) = tree.portal_modal_area(layer.root) else {
+        let (bounds, panel_clip, portal_host_panel, portal_clips_frozen) = if extent.is_none() {
+            (viewport, None, None, false)
+        } else if tree.portal_modal_panel(layer.root).is_some()
+            || tree.exit_snapshot_portal_space(layer.root).is_some()
+        {
+            let Some((bounds, world, clip, host_panel, frozen)) =
+                tree.portal_modal_area(layer.root)
+            else {
                 continue;
             };
             let contour = clip.resolve(tree.space_snap(layer.root, world));
@@ -1963,9 +1995,9 @@ fn modal_scrims(tree: &UiTree, surface: NodeId, scrims: &mut Vec<ModalScrim>) {
                 else {
                     continue;
                 };
-                (bounds, None)
+                (bounds, None, host_panel, frozen)
             } else {
-                (bounds, Some((world, clip)))
+                (bounds, Some((world, clip)), host_panel, frozen)
             }
         } else {
             let Some(bounds) = extent
@@ -1974,7 +2006,7 @@ fn modal_scrims(tree: &UiTree, surface: NodeId, scrims: &mut Vec<ModalScrim>) {
             else {
                 continue;
             };
-            (bounds, None)
+            (bounds, None, None, false)
         };
         let mut presence = paint_opacity(tree.styles.flags[layer.root].opacity)
             * paint_opacity(layer.scrim_opacity);
@@ -1994,6 +2026,8 @@ fn modal_scrims(tree: &UiTree, surface: NodeId, scrims: &mut Vec<ModalScrim>) {
                 extent,
                 bounds,
                 panel_clip,
+                portal_host_panel,
+                portal_clips_frozen,
                 presence,
             });
         }
@@ -2030,6 +2064,66 @@ impl ScrimRegion {
         .filter(|&bounds| isolation::has_area(bounds))
         .map(move |bounds| Self { bounds, ..self })
     }
+}
+
+fn push_portal_ancestor_clips(
+    tree: &UiTree,
+    portal_root: NodeId,
+    host_panel: Option<NodeId>,
+    frozen: bool,
+    out: &mut DrawList,
+    mut focus_clips: Option<&mut Vec<FocusClip>>,
+) -> u16 {
+    let mut pushed = 0u16;
+    if frozen {
+        for clip in tree.exit_snapshot_portal_clips(portal_root) {
+            out.push_transform(clip.world.matrix());
+            match &clip.shape {
+                crate::tree::exit::FrozenPortalClipShape::Box(box_clip, snap) => {
+                    out.push(PushClip(ClipShape::Box(*box_clip)));
+                    if let Some(clips) = focus_clips.as_deref_mut() {
+                        clips.push(FocusClip {
+                            contour: box_clip.resolve(*snap),
+                            inverse: clip.world.homography().inverse(),
+                        });
+                    }
+                }
+                crate::tree::exit::FrozenPortalClipShape::Polygon(poly) => {
+                    out.push_clip_polygon(poly.clone());
+                }
+            }
+            out.push(PopTransform);
+            pushed = pushed.saturating_add(1);
+        }
+        return pushed;
+    }
+    let Some(panel) = host_panel else {
+        return 0;
+    };
+    let _ = tree.visit_route_clips(panel, true, &|_| false, &mut |clip, world| {
+        if clip.is_axis_aligned_rect(world) {
+            return Some(());
+        }
+        out.push_transform(world.matrix());
+        match clip {
+            RouteClip::Box(box_clip, snap) => {
+                out.push(PushClip(ClipShape::Box(box_clip)));
+                if let Some(clips) = focus_clips.as_deref_mut() {
+                    clips.push(FocusClip {
+                        contour: box_clip.resolve(snap),
+                        inverse: world.homography().inverse(),
+                    });
+                }
+            }
+            RouteClip::Polygon(poly) => {
+                out.push_clip_polygon(poly.clone());
+            }
+        }
+        out.push(PopTransform);
+        pushed = pushed.saturating_add(1);
+        Some(())
+    });
+    pushed
 }
 
 // Keep each contribution at its own z position. Normalize the lower alpha for
@@ -2087,6 +2181,18 @@ fn paint_modal_scrim(
         if clip_local_extent {
             out.push(PushClip(ClipShape::Box(ClipBox::rect(scrim.bounds))));
         }
+        let extra_clips = if clip_local_extent {
+            push_portal_ancestor_clips(
+                tree,
+                scrim.layer.root,
+                scrim.portal_host_panel,
+                scrim.portal_clips_frozen,
+                out,
+                None,
+            )
+        } else {
+            0
+        };
         if let Some((world, clip)) = scrim.panel_clip {
             out.push_transform(world.matrix());
             out.push(PushClip(ClipShape::Box(clip)));
@@ -2112,6 +2218,9 @@ fn paint_modal_scrim(
             });
         }
         if scrim.panel_clip.is_some() {
+            out.push(PopClip);
+        }
+        for _ in 0..extra_clips {
             out.push(PopClip);
         }
         if clip_local_extent {

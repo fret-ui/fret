@@ -459,6 +459,7 @@ impl MountedBundle {
         self.refresh_event_inherited_themes();
         if !update.changed.is_empty() {
             self.motion_generation = self.motion_generation.wrapping_add(1);
+            tree.note_subtree_appearance_snap(self.root);
             if let Some(mut dirty) = self.invalidation.take() {
                 dirty.inherited_theme_changed(self, &update.changed);
                 self.invalidation = Some(dirty);
@@ -841,8 +842,10 @@ impl MountedBundle {
         let impact = capture_impact.then(|| {
             ReloadImpact::prepare(self, Some(&prepared), tree, store, None, |_| None, |_| None)
         });
-        let result = tree.defer_observer_invalidations(|tree| {
-            self.publish_replacement(prepared, tree, store, host_environment)
+        let result = tree.with_style_reconciliation(|tree| {
+            tree.defer_observer_invalidations(|tree| {
+                self.publish_replacement(prepared, tree, store, host_environment)
+            })
         });
         tree.flush_observer_invalidations();
         result?;

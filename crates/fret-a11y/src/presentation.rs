@@ -42,6 +42,12 @@ impl SemanticPresentation {
             let Some(opening) = tree.opening_id(layer.root) else {
                 continue;
             };
+            if tree
+                .portal_panel_surface_clip(layer.root)
+                .is_some_and(|clip| clip.width <= 0.0 || clip.height <= 0.0)
+            {
+                continue;
+            }
             let mut presented = false;
             let mut allowed = true;
             for (host, branch) in Self::presentation_route(tree, surface, owner, layer.root) {
@@ -132,12 +138,16 @@ impl SemanticPresentation {
             submenu_parents.insert(layer.root, owner);
             submenus.entry(owner).or_default().push(layer.root);
         }
+        let surface_modal = tree
+            .active_modal(surface)
+            .map(|layer| layer.root)
+            .filter(|root| modals.contains(root));
         Self {
             surface,
             roots,
             openings,
             modals,
-            surface_modal: tree.active_modal(surface).map(|layer| layer.root),
+            surface_modal,
             occluded,
             submenu_parents,
             submenus,

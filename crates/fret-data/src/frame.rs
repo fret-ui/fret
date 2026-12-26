@@ -499,58 +499,63 @@ impl SurfaceFrame<'_> {
 
     /// Flushes bindings, runs controller cleanup, advances time, then lays out and paints.
     pub fn step<'mount>(
-        self,
+        mut self,
         input: SurfaceFrameInput,
         mounts: impl IntoIterator<Item = &'mount mut MountedBlueprint>,
         prune_controllers: impl FnOnce(&mut UiTree),
     ) -> Result<SurfaceFrameResult, BlueprintError> {
-        self.tree.admit_anim_frame_requests(input.root);
-        self.text.prune_removed(self.tree);
-        if input.clock().is_some() {
-            input.catch_up_motion(self.tree);
-            let _ = self.tree.resolve_keymap_deadlines();
-        }
-        let mut mounts: SmallVec<[_; 8]> = mounts.into_iter().collect();
-        let publication = self.store.publish_mount_group(
-            self.tree,
-            mounts.iter_mut().map(|mount| &mut **mount),
-            Some(input),
-            false,
-        );
-        if let Some(epoch) = input.frame_epoch {
-            self.tree
-                .flush_diagnostics(epoch, fret_core::FrameStage::Publication);
-        }
-        publication?;
-        prune_controllers(self.tree);
-        for mount in &mut mounts {
-            mount.reset_virtual_feedback_budget();
-        }
-        self.try_finish_with_layout(input, |frame| {
-            frame.settle_layout_with_feedback(
-                input,
-                &mut mounts,
-                |_, input, tree, text| input.layout(tree, text),
-                |mounts, frame, allow_publication| {
-                    let pending = mounts
-                        .iter()
-                        .any(|mount| mount.has_pending_container_feedback(frame.tree, input.root));
-                    if pending && allow_publication {
-                        frame.store.publish_mount_layout_feedback(
-                            frame.tree,
-                            mounts.iter_mut().map(|mount| &mut **mount),
-                            [],
-                            &mut (),
-                        )?;
-                    }
-                    Ok::<_, BlueprintError>(pending)
-                },
-            )?;
-            for mount in &mut mounts {
-                mount.flush_scroll_progress(frame.tree, frame.store)?;
+        self.tree.begin_style_reconciliation();
+        let result = (|| {
+            self.tree.admit_anim_frame_requests(input.root);
+            self.text.prune_removed(self.tree);
+            if input.clock().is_some() {
+                input.catch_up_motion(self.tree);
+                let _ = self.tree.resolve_keymap_deadlines();
             }
-            Ok(None)
-        })
+            let mut mounts: SmallVec<[_; 8]> = mounts.into_iter().collect();
+            let publication = self.store.publish_mount_group(
+                self.tree,
+                mounts.iter_mut().map(|mount| &mut **mount),
+                Some(input),
+                false,
+            );
+            if let Some(epoch) = input.frame_epoch {
+                self.tree
+                    .flush_diagnostics(epoch, fret_core::FrameStage::Publication);
+            }
+            publication?;
+            prune_controllers(self.tree);
+            for mount in &mut mounts {
+                mount.reset_virtual_feedback_budget();
+            }
+            self.reborrow().try_finish_with_layout(input, |frame| {
+                frame.settle_layout_with_feedback(
+                    input,
+                    &mut mounts,
+                    |_, input, tree, text| input.layout(tree, text),
+                    |mounts, frame, allow_publication| {
+                        let pending = mounts.iter().any(|mount| {
+                            mount.has_pending_container_feedback(frame.tree, input.root)
+                        });
+                        if pending && allow_publication {
+                            frame.store.publish_mount_layout_feedback(
+                                frame.tree,
+                                mounts.iter_mut().map(|mount| &mut **mount),
+                                [],
+                                &mut (),
+                            )?;
+                        }
+                        Ok::<_, BlueprintError>(pending)
+                    },
+                )?;
+                for mount in &mut mounts {
+                    mount.flush_scroll_progress(frame.tree, frame.store)?;
+                }
+                Ok(None)
+            })
+        })();
+        self.tree.end_frame_style_reconciliation(input.root);
+        result
     }
 
     /// Presents an admitted frame with caller layout and an optional frame-local overlay.
@@ -700,9 +705,17 @@ impl SurfaceFrame<'_> {
     ) -> Result<SurfaceFrameResult, E> {
         use fret_core::{FrameStage, WakeDemand};
 
+        self.tree.begin_style_reconciliation();
         self.store.advance_frame(self.tree, input);
-        let overlay = layout(&mut self)?;
+        let overlay = match layout(&mut self) {
+            Ok(overlay) => overlay,
+            Err(err) => {
+                self.tree.end_frame_style_reconciliation(input.root);
+                return Err(err);
+            }
+        };
         self.store.sync_material_paint(self.tree);
+        self.tree.end_frame_style_reconciliation(input.root);
         self.tree.reconcile_active_pointer_hover();
         let now = self.tree.frame_monotonic_ns();
         let wake = if let Some(epoch) = input.frame_epoch

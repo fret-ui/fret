@@ -1,6 +1,6 @@
 //! Parent-relative layout geometry and its forward surface projection.
 
-use fret_render::{Affine2d, ClipBox, ClipContour, Homography2d, PixelSnap, Rect};
+use fret_render::{Affine2d, ClipBox, ClipContour, ClipPolygon, Homography2d, PixelSnap, Rect};
 use slotmap::SparseSecondaryMap;
 
 use crate::{
@@ -893,6 +893,100 @@ impl SpatialCache {
     }
 }
 
+/// One resolved clip contour along a node's paint/hit route in its owning transform space.
+pub(crate) enum RouteClip<'a> {
+    Box(ClipBox, Option<PixelSnap>),
+    Polygon(&'a ClipPolygon),
+}
+
+impl RouteClip<'_> {
+    pub(crate) fn is_axis_aligned_rect(&self, world: TransformSpace) -> bool {
+        let Self::Box(clip, _) = self else {
+            return false;
+        };
+        if clip.corners != fret_render::Corners::default() {
+            return false;
+        }
+        world.affine().is_some_and(|affine| {
+            let [sx, b, c, sy, _, _] = affine.to_cols_array();
+            b == 0.0 && c == 0.0 && sx > 0.0 && sy > 0.0
+        })
+    }
+}
+
+fn walk_ancestors_rev(
+    iter: &mut impl Iterator<Item = NodeId>,
+    visit: &mut dyn FnMut(NodeId) -> Option<()>,
+) -> Option<()> {
+    let mut chunk = [NodeId::default(); 32];
+    let mut len = 0;
+    while len < chunk.len() {
+        let Some(node) = iter.next() else {
+            break;
+        };
+        chunk[len] = node;
+        len += 1;
+    }
+    if len == chunk.len() {
+        walk_ancestors_rev(iter, visit)?;
+    }
+    for &node in chunk[..len].iter().rev() {
+        visit(node)?;
+    }
+    Some(())
+}
+
+#[derive(Clone, Copy)]
+struct PortalRouteLink {
+    panel: NodeId,
+    portal_root: NodeId,
+    surface: NodeId,
+}
+
+#[derive(Clone, Copy)]
+enum PortalWalkStep {
+    Outermost(NodeId),
+    Link(PortalRouteLink),
+}
+
+fn walk_portal_links_rev(
+    tree: &UiTree,
+    mut cur: NodeId,
+    remaining: usize,
+    visit: &mut dyn FnMut(PortalWalkStep, TransformSpace) -> Option<TransformSpace>,
+) -> Option<TransformSpace> {
+    let mut chunk = [PortalRouteLink {
+        panel: NodeId::default(),
+        portal_root: NodeId::default(),
+        surface: NodeId::default(),
+    }; 16];
+    let mut len = 0;
+    let mut budget = remaining;
+    while len < chunk.len() {
+        let root = tree.routed_root(cur);
+        let Some((panel, surface)) = tree.panel_clipped_portal_link(root) else {
+            let mut base = visit(PortalWalkStep::Outermost(cur), TransformSpace::IDENTITY)?;
+            for &link in chunk[..len].iter().rev() {
+                base = visit(PortalWalkStep::Link(link), base)?;
+            }
+            return Some(base);
+        };
+        budget = budget.checked_sub(1)?;
+        chunk[len] = PortalRouteLink {
+            panel,
+            portal_root: root,
+            surface,
+        };
+        len += 1;
+        cur = panel;
+    }
+    let mut base = walk_portal_links_rev(tree, cur, budget, visit)?;
+    for &link in chunk[..len].iter().rev() {
+        base = visit(PortalWalkStep::Link(link), base)?;
+    }
+    Some(base)
+}
+
 impl UiTree {
     /// Overrides a decorative node's paint in border-box coordinates. Hit testing,
     /// semantics, and layout continue to use the geometry without this transform.
@@ -1312,10 +1406,22 @@ impl UiTree {
         domain: ProjectionDomain,
         mut visit: impl FnMut(NodeId, ProjectedBox, ProjectionSpace) -> Option<()>,
     ) -> Option<()> {
-        let path: smallvec::SmallVec<[NodeId; 32]> = self.ancestors(id).collect();
+        self.visit_projected_ancestry_with_leaf(id, base, grid, domain, domain, &mut visit)
+    }
+
+    fn visit_projected_ancestry_with_leaf(
+        &self,
+        id: NodeId,
+        base: ProjectionSpace,
+        grid: Option<PixelGrid>,
+        ancestor_domain: ProjectionDomain,
+        leaf_domain: ProjectionDomain,
+        visit: &mut dyn FnMut(NodeId, ProjectedBox, ProjectionSpace) -> Option<()>,
+    ) -> Option<()> {
         let mut parent = base;
-        let mut origin = None;
-        for node in path.into_iter().rev() {
+        let mut origin: Option<[f32; 2]> = None;
+        let mut iter = self.ancestors(id);
+        walk_ancestors_rev(&mut iter, &mut |node| {
             #[cfg(test)]
             tests::PARENT_SPACE_VISITS.set(tests::PARENT_SPACE_VISITS.get() + 1);
             let bounds = match origin {
@@ -1324,12 +1430,17 @@ impl UiTree {
                     .or_else(|| Some(self.local_bounds(node)?.translated(origin)))?,
                 None => self.bounds(node)?,
             };
+            let domain = if node == id {
+                leaf_domain
+            } else {
+                ancestor_domain
+            };
             let sample = self.project_box(node, bounds, parent, grid, Some(domain));
             visit(node, sample, parent)?;
             origin = Some([bounds.x, bounds.y]);
             parent = self.scroll_projection(node, sample.space);
-        }
-        Some(())
+            Some(())
+        })
     }
 
     pub(crate) fn scroll_projection(&self, id: NodeId, space: ProjectionSpace) -> ProjectionSpace {
@@ -1660,64 +1771,170 @@ impl UiTree {
         Some(clip)
     }
 
-    fn visit_clip_contours(
+    /// Clips a local-space rectangle against every contour along `id`'s paint/hit route
+    /// (surface viewport, rounded/rotated/polygon ancestors, and enclosing panel-clipped portals).
+    pub(crate) fn clip_local_rect_to_route_clips(
         &self,
         id: NodeId,
-        clip_to_portal_viewport: bool,
-        except: impl Fn(NodeId) -> bool,
-        mut visit: impl FnMut(ClipContour<'_>, TransformSpace) -> Option<()>,
-    ) -> Option<()> {
-        self.visit_clip_contours_dyn(id, clip_to_portal_viewport, &except, &mut visit)
+        local: Rect,
+        plane: Homography2d,
+    ) -> Option<Rect> {
+        local.intersection(local)?;
+        let mut clip = local;
+        self.visit_clip_contours(
+            id,
+            true,
+            |_| false,
+            |contour, world| {
+                clip = clip_plane_to_contour(clip, plane, contour, world)?.intersection(clip)?;
+                if contour.polygon().is_some() {
+                    let relative = world.homography().inverse()?.compose(plane);
+                    let depths = mapped_depth_planes(plane, relative);
+                    let mut region = ConvexRegion::<16>::from_rect(clip)?;
+                    for depth in depths {
+                        region.clip(depth).ok()?;
+                    }
+                    for edge in contour_planes(relative, contour) {
+                        region.clip(edge).ok()?;
+                    }
+                    if !region.overlaps(false) || !region.inside_depths(&depths) {
+                        return None;
+                    }
+                    let poly_bounds = region.bounds(Some)?;
+                    clip = clip.intersection(poly_bounds)?;
+                }
+                Some(())
+            },
+        )?;
+        Some(clip)
     }
 
-    fn visit_clip_contours_dyn(
+    pub(crate) fn visit_route_clips(
         &self,
         id: NodeId,
         clip_to_portal_viewport: bool,
         except: &dyn Fn(NodeId) -> bool,
-        visit: &mut dyn FnMut(ClipContour<'_>, TransformSpace) -> Option<()>,
+        visit: &mut dyn FnMut(RouteClip<'_>, TransformSpace) -> Option<()>,
     ) -> Option<()> {
         self.local_bounds(id)?;
-        let root = self.routed_root(id);
-        if let Some(map) = self.surface_mapping(id).filter(|map| map.has_letterbox()) {
-            let [width, height] = map.logical_size();
-            let view = ClipBox::rect(Rect::new(0.0, 0.0, width, height));
-            visit(view.resolve(None), TransformSpace::IDENTITY)?;
-        }
-        let portal = self.portal_paint_space(root);
-        if let Some(space) = portal {
-            if let Some(panel) = space.panel_clip {
-                if let Some(host) = self.portal_host(root) {
-                    self.visit_clip_contours_dyn(
-                        host.panel(),
-                        clip_to_portal_viewport,
-                        except,
-                        visit,
+        let emit_letterbox =
+            |node: NodeId,
+             visit: &mut dyn FnMut(RouteClip<'_>, TransformSpace) -> Option<()>|
+             -> Option<()> {
+                if let Some(map) = self.surface_mapping(node).filter(|map| map.has_letterbox()) {
+                    let [width, height] = map.logical_size();
+                    let view = ClipBox::rect(Rect::new(0.0, 0.0, width, height));
+                    visit(RouteClip::Box(view, None), TransformSpace::IDENTITY)?;
+                }
+                Some(())
+            };
+
+        let visit_panel_segment =
+            |panel: NodeId,
+             base: TransformSpace,
+             next_portal_root: NodeId,
+             next_surface: NodeId,
+             visit: &mut dyn FnMut(RouteClip<'_>, TransformSpace) -> Option<()>|
+             -> Option<TransformSpace> {
+                self.local_bounds(panel)?;
+                emit_letterbox(panel, visit)?;
+                let mut panel_world = None;
+                self.visit_projected_ancestry_with_leaf(
+                    panel,
+                    ProjectionSpace::new(base),
+                    self.screen_snap(panel),
+                    ProjectionDomain::Content,
+                    ProjectionDomain::Border,
+                    &mut |node, sample, _| {
+                        let world = sample.space.world;
+                        if !except(node) {
+                            if let Some(authored) = self.styles.box_clip_path(node) {
+                                let polygon = authored.resolve(sample.draw_bounds())?;
+                                visit(RouteClip::Polygon(&polygon), world)?;
+                            }
+                            if node != panel
+                                && let Some(shape) = self.child_clip_shape(node, sample.outer)
+                            {
+                                visit(RouteClip::Box(sample.clip(shape), sample.snap), world)?;
+                            }
+                        }
+                        if node == panel {
+                            panel_world = Some(world.compose(TransformSpace::Affine(
+                                Affine2d::translation([sample.outer.x, sample.outer.y]),
+                            )));
+                        }
+                        Some(())
+                    },
+                )?;
+                let panel_world = panel_world?;
+                if clip_to_portal_viewport {
+                    let viewport = self.placement_viewport(next_surface)?;
+                    visit(
+                        RouteClip::Box(ClipBox::rect(viewport), None),
+                        TransformSpace::IDENTITY,
                     )?;
                 }
-                if clip_to_portal_viewport {
-                    let view = ClipBox::rect(space.surface_clip);
-                    visit(view.resolve(None), TransformSpace::IDENTITY)?;
-                }
+                let panel_clip = self.panel_padding_clip(panel)?;
                 visit(
-                    panel.resolve(self.space_snap(root, space.world)),
-                    space.world,
+                    RouteClip::Box(panel_clip, self.space_snap(next_portal_root, panel_world)),
+                    panel_world,
                 )?;
-            } else if clip_to_portal_viewport {
-                let view = ClipBox::rect(space.surface_clip);
-                visit(view.resolve(None), TransformSpace::IDENTITY)?;
+                Some(panel_world)
+            };
+
+        let root_of_id = self.routed_root(id);
+        let depth_budget = self.layers.len().saturating_add(1);
+        let base = if self.panel_clipped_portal_link(root_of_id).is_some() {
+            walk_portal_links_rev(self, id, depth_budget, &mut |step, cur_base| match step {
+                PortalWalkStep::Outermost(outermost_panel) => {
+                    let outer_root = self.routed_root(outermost_panel);
+                    if let Some((world, _)) = self.portal_space(outer_root) {
+                        if clip_to_portal_viewport
+                            && let Some(surface) = self.layer_surface(outer_root)
+                        {
+                            let viewport = self.placement_viewport(surface)?;
+                            visit(
+                                RouteClip::Box(ClipBox::rect(viewport), None),
+                                TransformSpace::IDENTITY,
+                            )?;
+                        }
+                        Some(world)
+                    } else if let Some(parent_panel) = self.portal_parent(outer_root) {
+                        self.world_space(parent_panel)
+                    } else {
+                        Some(TransformSpace::IDENTITY)
+                    }
+                }
+                PortalWalkStep::Link(link) => {
+                    visit_panel_segment(link.panel, cur_base, link.portal_root, link.surface, visit)
+                }
+            })?
+        } else {
+            emit_letterbox(id, visit)?;
+            if let Some((world, _)) = self.portal_space(root_of_id) {
+                if clip_to_portal_viewport && let Some(surface) = self.layer_surface(root_of_id) {
+                    let viewport = self.placement_viewport(surface)?;
+                    visit(
+                        RouteClip::Box(ClipBox::rect(viewport), None),
+                        TransformSpace::IDENTITY,
+                    )?;
+                }
+                world
+            } else if let Some(panel) = self.portal_parent(root_of_id) {
+                self.world_space(panel)?
+            } else {
+                TransformSpace::IDENTITY
             }
+        };
+
+        if self.panel_clipped_portal_link(root_of_id).is_some() {
+            emit_letterbox(id, visit)?;
         }
         let Some(deepest_clip) = self.ancestors(id).find(|&node| {
             self.styles.box_clip_path(node).is_some()
                 || node != id && self.styles.clip_axes(node) != [false; 2]
         }) else {
             return Some(());
-        };
-        let base = match (portal, self.portal_parent(root)) {
-            (Some(space), _) => space.world,
-            (None, Some(panel)) => self.world_space(panel)?,
-            (None, None) => TransformSpace::IDENTITY,
         };
         self.visit_projected_ancestry(
             deepest_clip,
@@ -1731,17 +1948,35 @@ impl UiTree {
                 let world = sample.space.world;
                 if let Some(authored) = self.styles.box_clip_path(node) {
                     let polygon = authored.resolve(sample.draw_bounds())?;
-                    visit(polygon.contour(), world)?;
+                    visit(RouteClip::Polygon(&polygon), world)?;
                 }
                 if node != id
                     && let Some(shape) = self.child_clip_shape(node, sample.outer)
                 {
-                    visit(sample.clip(shape).resolve(sample.snap), world)?;
+                    visit(RouteClip::Box(sample.clip(shape), sample.snap), world)?;
                 }
                 Some(())
             },
         )?;
         Some(())
+    }
+
+    fn visit_clip_contours(
+        &self,
+        id: NodeId,
+        clip_to_portal_viewport: bool,
+        except: impl Fn(NodeId) -> bool,
+        mut visit: impl FnMut(ClipContour<'_>, TransformSpace) -> Option<()>,
+    ) -> Option<()> {
+        self.visit_route_clips(
+            id,
+            clip_to_portal_viewport,
+            &except,
+            &mut |clip, world| match clip {
+                RouteClip::Box(box_clip, snap) => visit(box_clip.resolve(snap), world),
+                RouteClip::Polygon(polygon) => visit(polygon.contour(), world),
+            },
+        )
     }
 
     pub(crate) fn visible_anchor_rect(
@@ -2117,6 +2352,60 @@ mod tests {
             tree.clip_in_plane(anchor, Rect::new(-20.0, -100.0, 10.0, 200.0), Some(plane),),
             None,
         );
+    }
+
+    #[test]
+    fn nested_local_portals_traverse_ancestor_clips_linearly() {
+        use crate::{
+            SeatId,
+            behaviors::{Layer, LayerKind, OpenPresentation, PortalClip, PortalModal},
+        };
+
+        for depth in [1usize, 4, 8, 16] {
+            let mut tree = UiTree::new();
+            let clip_style = NodeStyle::default().with(|s| s.clip_children = true);
+            let root = tree.spawn(NodeKind::Box, clip_style.clone());
+            tree.set_bounds(root, Rect::new(0.0, 0.0, 400.0, 400.0));
+            let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+            let mut cur_parent = root;
+            let mut last_portal = root;
+            for level in 0..depth {
+                let panel = tree
+                    .spawn_child(cur_parent, NodeKind::Box, clip_style.clone())
+                    .unwrap();
+                let size = 380.0 - (level as f32) * 4.0;
+                tree.set_bounds(panel, Rect::new(0.0, 0.0, size, size));
+                let portal = tree
+                    .spawn_child(panel, NodeKind::Box, NodeStyle::default())
+                    .unwrap();
+                tree.set_bounds(portal, Rect::new(0.0, 0.0, size, size));
+                let host = tree
+                    .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+                    .unwrap();
+                tree.open_presentation(OpenPresentation::portal_panel(
+                    host,
+                    Layer::new(portal, LayerKind::Popover),
+                    seat,
+                ))
+                .unwrap();
+                cur_parent = portal;
+                last_portal = portal;
+            }
+            let leaf = tree
+                .spawn_child(last_portal, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+            tree.set_bounds(leaf, Rect::new(0.0, 0.0, 60.0, 60.0));
+
+            PARENT_SPACE_VISITS.set(0);
+            assert!(tree.point_passes_clips(leaf, [20.0, 20.0]));
+            let visits = PARENT_SPACE_VISITS.get();
+            // Linear O(depth): each level visits at most 2-3 nodes once (never exponential 2^depth).
+            let max_linear = 4 * depth + 8;
+            assert!(
+                visits <= max_linear,
+                "nested local portal depth={depth} must traverse linearly (<= {max_linear}), got {visits}"
+            );
+        }
     }
 }
 #[test]

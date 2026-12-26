@@ -130,8 +130,70 @@ fn set_list(store: &mut DataStore, name: &str, items: impl IntoIterator<Item = U
 }
 
 fn set_str(store: &mut DataStore, name: &str, value: &str) -> bool {
+    if let Some(path) = store.find_path(name)
+        && store.get(path).and_then(UiValue::as_str) == Some(value)
+    {
+        return false;
+    }
     let path = store.path(name);
     store.set(path, text(value))
+}
+
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len())
+        .any(|window| window.eq_ignore_ascii_case(n))
+}
+
+fn format_usize_buf(buf: &mut [u8; 24], mut value: usize) -> &str {
+    let mut idx = buf.len();
+    if value == 0 {
+        idx -= 1;
+        buf[idx] = b'0';
+    } else {
+        while value > 0 {
+            idx -= 1;
+            buf[idx] = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    }
+    std::str::from_utf8(&buf[idx..]).unwrap_or("0")
+}
+
+fn format_frame_us_buf(buf: &mut [u8; 32], us: Option<u64>) -> &str {
+    use std::fmt::Write as _;
+    struct SliceWriter<'a> {
+        buf: &'a mut [u8],
+        len: usize,
+    }
+    impl std::fmt::Write for SliceWriter<'_> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let bytes = s.as_bytes();
+            let end = self.len.saturating_add(bytes.len()).min(self.buf.len());
+            let copy = end - self.len;
+            self.buf[self.len..end].copy_from_slice(&bytes[..copy]);
+            self.len = end;
+            Ok(())
+        }
+    }
+    let Some(us) = us else {
+        return "—";
+    };
+    let mut writer = SliceWriter { buf, len: 0 };
+    if us >= 1_000 {
+        let _ = write!(writer, "{:.1} ms", us as f64 / 1_000.0);
+    } else {
+        let _ = write!(writer, "{us} µs");
+    }
+    let len = writer.len;
+    std::str::from_utf8(&buf[..len]).unwrap_or("—")
 }
 
 fn seed_showcase_chrome(store: &mut DataStore) {
@@ -147,7 +209,7 @@ fn seed_showcase_chrome(store: &mut DataStore) {
     set_str(store, "showcase.perf.glyphs", "—");
     set_str(store, "showcase.perf.nodes", "—");
     set_str(store, "showcase.perf.wake", "Parked");
-    set_str(store, "showcase.perf.alloc", "0 B");
+    set_str(store, "showcase.perf.alloc", "0 B target");
     set_str(store, "showcase.perf.frame_us", "—");
     set_str(
         store,
@@ -519,13 +581,52 @@ fn sync_preview_results(
     store: &mut DataStore,
     controls: &mut fret_base::BaseRuntime,
     root: NodeId,
+    state: &mut PerfTelemetryState,
 ) -> Result<()> {
-    let Some(control) = find_node_by_key(tree, root, "asset_picker_results")
-        .and_then(|node| controls.control(node))
-    else {
+    let store_rev = store.value_revision();
+    let results_node = match state.preview_results_node {
+        Some((cached_root, Some(node)))
+            if cached_root == root
+                && tree.kind(node).is_some()
+                && tree.key(node) == Some("asset_picker_results") =>
+        {
+            if state.last_preview_store_rev == Some(store_rev) {
+                return Ok(());
+            }
+            Some(node)
+        }
+        Some((cached_root, None))
+            if cached_root == root
+                && state.last_preview_store_rev == Some(store_rev)
+                && tree.dirty_nodes().is_empty()
+                && !tree.has_dirty_visuals() =>
+        {
+            return Ok(());
+        }
+        _ => {
+            let found = find_node_by_key(tree, root, "asset_picker_results");
+            state.preview_results_node = Some((root, found));
+            state.preview_workspace_cached = None;
+            found
+        }
+    };
+    state.last_preview_store_rev = Some(store_rev);
+    let Some(control) = results_node.and_then(|node| controls.control(node)) else {
         return Ok(());
     };
-    let (path, assets) = preview_inventory(tree, root);
+    let is_workspace = match state.preview_workspace_cached {
+        Some((cached_root, val)) if cached_root == root => val,
+        _ => {
+            let val = find_node_by_key(tree, root, "workspace-preview").is_some();
+            state.preview_workspace_cached = Some((root, val));
+            val
+        }
+    };
+    let (path, assets) = if is_workspace {
+        (WORKSPACE_PREVIEW_MATCHES, WORKSPACE_ASSETS)
+    } else {
+        (STUDIO_PREVIEW_MATCHES, STUDIO_ASSETS)
+    };
     let matches = store
         .find_path(path)
         .and_then(|path| store.get(path))
@@ -576,12 +677,47 @@ fn sync_preview_results(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HudWakeStatus {
+    Parked,
+    Scheduled,
+    Active,
+}
+
+impl HudWakeStatus {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Parked => "Parked",
+            Self::Scheduled => "Scheduled",
+            Self::Active => "Active",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct PerfTelemetryState {
     settled_draw_revision: u64,
-    displaying_telemetry: bool,
-    initial_snapshot_done: bool,
-    last_active: Option<bool>,
+    post_flush_store_revision: u64,
+    telemetry_only_frame: bool,
+    awaiting_telemetry_draw_rev: bool,
+    last_frame_needs_snapshot: bool,
+    business_activity: bool,
+    synced_in_prepare: bool,
+    last_wake: Option<HudWakeStatus>,
+    last_cmds: Option<usize>,
+    last_glyphs: Option<usize>,
+    last_nodes: Option<usize>,
+    last_frame_us: Option<u64>,
+    last_export_query_rev: Option<u64>,
+    last_outliner_store_rev: Option<u64>,
+    code_lines_node: Option<(NodeId, Option<NodeId>)>,
+    last_code_lines_store_rev: Option<u64>,
+    outliner_paths_root: Option<NodeId>,
+    live_sync_path: Option<fret_core::PathId>,
+    preview_mesh_path: Option<fret_core::PathId>,
+    preview_results_node: Option<(NodeId, Option<NodeId>)>,
+    preview_workspace_cached: Option<(NodeId, bool)>,
+    last_preview_store_rev: Option<u64>,
 }
 
 struct GalleryApp {
@@ -634,150 +770,257 @@ impl GalleryApp {
         theme: GalleryTheme,
         story_sources: &BTreeMap<SurfaceId, String>,
         story_code_theme: &mut BTreeMap<SurfaceId, GalleryTheme>,
-        tree: &mut UiTree,
-        root: NodeId,
+        telemetry: &mut BTreeMap<SurfaceId, PerfTelemetryState>,
+        (tree, store, root): (&mut UiTree, &DataStore, NodeId),
     ) {
-        let Some(container) = find_node_by_key(tree, root, "story_code_lines") else {
-            return;
-        };
-        if story_code_theme.get(&id) == Some(&theme) && !tree.children(container).is_empty() {
-            return;
-        }
         let Some(raw) = story_sources.get(&id) else {
             return;
         };
+        let store_rev = store.value_revision();
+        let state = telemetry.entry(id).or_default();
+        let container = match state.code_lines_node {
+            Some((cached_root, Some(cached_node)))
+                if cached_root == root
+                    && tree.kind(cached_node).is_some()
+                    && tree.key(cached_node) == Some("story_code_lines") =>
+            {
+                cached_node
+            }
+            Some((cached_root, None))
+                if cached_root == root
+                    && state.last_code_lines_store_rev == Some(store_rev)
+                    && tree.dirty_nodes().is_empty()
+                    && !tree.has_dirty_visuals() =>
+            {
+                return;
+            }
+            _ => {
+                let found = find_node_by_key(tree, root, "story_code_lines");
+                state.code_lines_node = Some((root, found));
+                state.last_code_lines_store_rev = Some(store_rev);
+                let Some(found) = found else {
+                    return;
+                };
+                found
+            }
+        };
+        state.last_code_lines_store_rev = Some(store_rev);
+        if story_code_theme.get(&id) == Some(&theme) && !tree.children(container).is_empty() {
+            return;
+        }
         code_highlight::sync_story_code_lines(tree, container, raw, theme);
         story_code_theme.insert(id, theme);
     }
 
-    fn has_active_motion(&self, id: SurfaceId, tree: &UiTree, controls: &BaseRuntime) -> bool {
-        self.motion.get(&id).is_some_and(StoryMotion::playing)
-            || self.viewport(id).is_some_and(|viewport| {
-                controls
-                    .toast_presentations(viewport)
-                    .any(|entry| matches!(entry.timer, ToastTimer::Running(_)))
-            })
-            || tree.has_active_animations()
+    fn sample_wake_status(
+        &self,
+        id: SurfaceId,
+        tree: &UiTree,
+        controls: &BaseRuntime,
+        root: NodeId,
+    ) -> HudWakeStatus {
+        if self.motion.get(&id).is_some_and(StoryMotion::playing) {
+            return HudWakeStatus::Active;
+        }
+        let mono_ns = tree.frame_monotonic_ns();
+        match fret_host::HostSessionDriver::wake_demand(tree, controls, root, mono_ns).demand {
+            fret_core::WakeDemand::ContinuousFrame => HudWakeStatus::Active,
+            fret_core::WakeDemand::OneShotDeadline { .. } => HudWakeStatus::Scheduled,
+            fret_core::WakeDemand::Parked => HudWakeStatus::Parked,
+        }
     }
 
     fn sync_perf_telemetry(
         &mut self,
         id: SurfaceId,
-        tree: &UiTree,
-        store: &mut DataStore,
-        controls: &BaseRuntime,
-        draw_list: &fret_render::DrawList,
+        root: NodeId,
+        runtime: &mut UiSurfaceRuntime<'_>,
+        has_business_work: bool,
     ) {
+        let tree = &*runtime.frame.tree;
+        let store = &mut *runtime.frame.store;
+        let controls = &*runtime.controls;
+        let draw_list = &*runtime.frame.draw_list;
         let draw_rev = draw_list.revision();
         let cmds = draw_list.commands().len();
         if draw_rev == 0 || cmds == 0 {
+            let state = self.telemetry.entry(id).or_default();
+            state.telemetry_only_frame = false;
+            state.awaiting_telemetry_draw_rev = false;
+            state.last_frame_needs_snapshot = true;
             return;
         }
-        let real_active = self.has_active_motion(id, tree, controls);
-        let nodes = self.mounts.get(&id).map_or(0, |m| m.live_nodes().count());
-        let frame_label = self.last_frame_us.get(&id).map_or_else(
-            || "—".to_owned(),
-            |&us| {
-                if us >= 1_000 {
-                    format!("{:.1} ms", us as f64 / 1_000.0)
-                } else {
-                    format!("{us} µs")
-                }
-            },
-        );
+        // Sample combined wake demand after business commits and BEFORE any telemetry store writes
+        // so carousel timers, carets, animations, and wake leases are reported truthfully.
+        let wake_status = self.sample_wake_status(id, tree, controls, root);
+        let frame_us = self.last_frame_us.get(&id).copied();
         let state = self.telemetry.entry(id).or_default();
-        if state.displaying_telemetry {
-            if draw_rev != state.settled_draw_revision {
-                // This frame rendered the telemetry snapshot itself; mark it settled so it cannot
-                // trigger an observer-effect feedback loop.
-                state.settled_draw_revision = draw_rev;
-                state.displaying_telemetry = false;
-                if state.last_active == Some(real_active) {
-                    return;
-                }
-            } else if state.last_active == Some(real_active) {
-                return;
-            }
-        } else if draw_rev == state.settled_draw_revision && state.last_active == Some(real_active)
+        if state.awaiting_telemetry_draw_rev && draw_rev != state.settled_draw_revision {
+            // The previous frame was strictly telemetry-only; absorb its draw_list revision so it
+            // cannot trigger an observer-effect feedback loop.
+            state.settled_draw_revision = draw_rev;
+            state.awaiting_telemetry_draw_rev = false;
+        }
+        if draw_rev == state.settled_draw_revision
+            && state.last_wake == Some(wake_status)
+            && state.last_frame_us == frame_us
         {
+            // Steady-state fast path: return before `live_nodes()` scan or any formatting (0 B).
+            state.telemetry_only_frame = false;
+            state.last_frame_needs_snapshot = has_business_work;
             return;
         }
         let glyphs = draw_list.glyphs().len();
+        let nodes = self.mounts.get(&id).map_or(0, |m| m.live_nodes().count());
+        let state = self.telemetry.entry(id).or_default();
         let mut changed = false;
-        changed |= set_str(store, "showcase.perf.cmds", &cmds.to_string());
-        changed |= set_str(store, "showcase.perf.glyphs", &glyphs.to_string());
-        changed |= set_str(store, "showcase.perf.nodes", &nodes.to_string());
-        changed |= set_str(
-            store,
-            "showcase.perf.wake",
-            if real_active { "Active" } else { "Parked" },
-        );
-        changed |= set_str(store, "showcase.perf.alloc", "0 B");
-        changed |= set_str(store, "showcase.perf.frame_us", &frame_label);
+        if state.last_cmds != Some(cmds) {
+            let mut buf = [0u8; 24];
+            changed |= set_str(
+                store,
+                "showcase.perf.cmds",
+                format_usize_buf(&mut buf, cmds),
+            );
+            state.last_cmds = Some(cmds);
+        }
+        if state.last_glyphs != Some(glyphs) {
+            let mut buf = [0u8; 24];
+            changed |= set_str(
+                store,
+                "showcase.perf.glyphs",
+                format_usize_buf(&mut buf, glyphs),
+            );
+            state.last_glyphs = Some(glyphs);
+        }
+        if state.last_nodes != Some(nodes) {
+            let mut buf = [0u8; 24];
+            changed |= set_str(
+                store,
+                "showcase.perf.nodes",
+                format_usize_buf(&mut buf, nodes),
+            );
+            state.last_nodes = Some(nodes);
+        }
+        if state.last_wake != Some(wake_status) {
+            changed |= set_str(store, "showcase.perf.wake", wake_status.label());
+            state.last_wake = Some(wake_status);
+        }
+        changed |= set_str(store, "showcase.perf.alloc", "0 B target");
+        if state.last_frame_us != frame_us {
+            let mut buf = [0u8; 32];
+            changed |= set_str(
+                store,
+                "showcase.perf.frame_us",
+                format_frame_us_buf(&mut buf, frame_us),
+            );
+            state.last_frame_us = frame_us;
+        }
         state.settled_draw_revision = draw_rev;
-        state.last_active = Some(real_active);
-        if changed {
-            state.displaying_telemetry = true;
+        if has_business_work {
+            // Mixed interactive + telemetry frame: NEVER swallow as telemetry-only; measure its
+            // real frame time and allow one bounded settle redraw for its final metrics.
+            state.telemetry_only_frame = false;
+            state.awaiting_telemetry_draw_rev = false;
+            state.last_frame_needs_snapshot = true;
+        } else if changed {
+            // Pure telemetry settle frame: paints the final snapshot once and parks.
+            state.telemetry_only_frame = true;
+            state.awaiting_telemetry_draw_rev = true;
+            state.last_frame_needs_snapshot = false;
+        } else {
+            state.telemetry_only_frame = false;
+            state.awaiting_telemetry_draw_rev = false;
+            state.last_frame_needs_snapshot = false;
         }
     }
 
     fn sync_shared_state(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
-        set_str(&mut ui.store, "showcase.theme", self.theme.name());
-        set_str(&mut ui.store, "showcase.density", self.density.name());
-        set_str(&mut ui.store, "showcase.scale", self.scale_label());
-        set_str(&mut ui.store, "showcase.status", &self.status);
+        let mut changed = false;
+        changed |= set_str(&mut ui.store, "showcase.theme", self.theme.name());
+        changed |= set_str(&mut ui.store, "showcase.density", self.density.name());
+        changed |= set_str(&mut ui.store, "showcase.scale", self.scale_label());
+        changed |= set_str(&mut ui.store, "showcase.status", &self.status);
         Self::sync_story_code_view(
             id,
             self.theme,
             &self.story_sources,
             &mut self.story_code_theme,
-            &mut ui.tree,
-            ui.root,
+            &mut self.telemetry,
+            (&mut ui.tree, &ui.store, ui.root),
         );
         if let Some(path) = ui.store.find_path("studio.s2.chord") {
-            let prefix = ui
+            let chord = ui
                 .tree
                 .pending_key_chords()
-                .find(|chord| chord.seat == fret_core::SeatId::PRIMARY)
-                .map(|chord| chord.label(ui.tree.shortcut_platform()))
-                .unwrap_or_default();
-            if ui.store.get(path).and_then(UiValue::as_str) != Some(&prefix) {
-                let _ = ui.store.set(path, prefix.into());
+                .find(|chord| chord.seat == fret_core::SeatId::PRIMARY);
+            if let Some(chord) = chord {
+                let prefix = chord.label(ui.tree.shortcut_platform());
+                if ui.store.get(path).and_then(UiValue::as_str) != Some(&prefix) {
+                    changed |= ui.store.set(path, prefix.into());
+                }
+            } else if ui.store.get(path).and_then(UiValue::as_str) != Some("") {
+                changed |= ui.store.set(path, "".into());
             }
         }
         if let Some(selection) = ui.store.find_path(OUTLINER_SELECTION) {
-            let selected = ui
-                .store
-                .get(selection)
-                .and_then(UiValue::as_list)
-                .and_then(|keys| keys.first())
-                .and_then(UiValue::as_u64);
-            let row = StoryFixture::outliner_rows()
-                .into_iter()
-                .find(|row| selected.is_some_and(|key| row.key == fret_base::RowKey::Uint(key)));
-            let label = if selected == Some(stories::CAMERA) {
-                "Camera Rig / 50 mm"
-            } else {
-                row.as_ref()
-                    .map_or("Camera Rig / 50 mm", |row| row.label.as_str())
-            };
-            let live = self
-                .local_path(id, ui, "live_sync")
-                .and_then(|path| ui.store.get(path))
-                .and_then(UiValue::as_bool)
-                != Some(false);
-            if live {
-                let current = self
-                    .get_local_str(id, ui, "preview_mesh")
-                    .filter(|mesh| !mesh.is_empty())
-                    .unwrap_or(label)
-                    .to_owned();
-                set_str(&mut ui.store, "gallery.paused_preview_label", &current);
+            let store_rev = ui.store.value_revision();
+            let needs_outliner_sync = self.telemetry.get(&id).is_none_or(|state| {
+                state.last_outliner_store_rev != Some(store_rev)
+                    || state.outliner_paths_root != Some(ui.root)
+            });
+            if needs_outliner_sync {
+                let cached_root = self.telemetry.get(&id).and_then(|s| s.outliner_paths_root);
+                let (live_sync_path, preview_mesh_path) = if cached_root == Some(ui.root) {
+                    let s = &self.telemetry[&id];
+                    (s.live_sync_path, s.preview_mesh_path)
+                } else {
+                    let live_path = self.local_path(id, ui, "live_sync");
+                    let mesh_path = self.local_path(id, ui, "preview_mesh");
+                    let s = self.telemetry.entry(id).or_default();
+                    s.outliner_paths_root = Some(ui.root);
+                    s.live_sync_path = live_path;
+                    s.preview_mesh_path = mesh_path;
+                    (live_path, mesh_path)
+                };
+                let selected = ui
+                    .store
+                    .get(selection)
+                    .and_then(UiValue::as_list)
+                    .and_then(|keys| keys.first())
+                    .and_then(UiValue::as_u64);
+                let label = if selected == Some(stories::CAMERA) {
+                    "Camera Rig / 50 mm"
+                } else {
+                    selected
+                        .and_then(StoryFixture::outliner_label)
+                        .unwrap_or("Camera Rig / 50 mm")
+                };
+                let live = live_sync_path
+                    .and_then(|path| ui.store.get(path))
+                    .and_then(UiValue::as_bool)
+                    != Some(false);
+                if live {
+                    let mesh_arc = preview_mesh_path
+                        .and_then(|path| ui.store.get(path))
+                        .and_then(|value| match value {
+                            UiValue::Str(s) if !s.is_empty() => Some(Arc::clone(s)),
+                            _ => None,
+                        });
+                    let current = mesh_arc.as_deref().unwrap_or(label);
+                    changed |= set_str(&mut ui.store, "gallery.paused_preview_label", current);
+                }
+                changed |= set_str(&mut ui.store, "gallery.outliner_preview_label", label);
+                self.telemetry
+                    .entry(id)
+                    .or_default()
+                    .last_outliner_store_rev = Some(ui.store.value_revision());
             }
-            set_str(&mut ui.store, "gallery.outliner_preview_label", label);
         }
         if let Some(motion) = self.motion.get(&id) {
             motion.publish(&mut ui.store);
+        }
+        if changed {
+            self.telemetry.entry(id).or_default().business_activity = true;
         }
         if let Some(launch) = self.palette_contexts.get(&id) {
             let panel = palette_panel(ui);
@@ -1005,14 +1248,14 @@ impl GalleryApp {
 
     fn finish_presented_telemetry(&mut self, surface: SurfaceId) -> Vec<HostCommand> {
         let state = self.telemetry.entry(surface).or_default();
+        let was_telemetry_only = std::mem::take(&mut state.telemetry_only_frame);
         if let Some(started) = self.frame_started.remove(&surface)
-            && !state.displaying_telemetry
+            && !was_telemetry_only
         {
             self.last_frame_us
                 .insert(surface, started.elapsed().as_micros() as u64);
         }
-        if !state.initial_snapshot_done {
-            state.initial_snapshot_done = true;
+        if std::mem::take(&mut state.last_frame_needs_snapshot) {
             return vec![HostCommand::Redraw(surface)];
         }
         Vec::new()
@@ -1078,42 +1321,66 @@ impl HostApp for GalleryApp {
             return Ok(());
         }
         if !runtime.is_layout_feedback() {
-            self.sync_perf_telemetry(
-                id,
-                runtime.frame.tree,
-                runtime.frame.store,
-                runtime.controls,
-                runtime.frame.draw_list,
-            );
+            if id == DUAL_SURFACE
+                && let Some(mount) = self.mounts.get_mut(&id)
+            {
+                self.settings.refresh(runtime.frame.store, mount);
+            }
+            if id == APP_SURFACE {
+                let store = &mut *runtime.frame.store;
+                let store_rev = store.value_revision();
+                let needs_export_sync = self
+                    .telemetry
+                    .get(&id)
+                    .is_none_or(|state| state.last_export_query_rev != Some(store_rev));
+                if needs_export_sync {
+                    let query_arc = store
+                        .find_path("showcase.export_query")
+                        .and_then(|path| store.get(path))
+                        .and_then(|value| match value {
+                            UiValue::Str(s) => Some(Arc::clone(s)),
+                            _ => None,
+                        });
+                    let query = query_arc.as_deref().unwrap_or_default().trim();
+                    for ((_, name, _), path) in collections::EXPORTS
+                        .into_iter()
+                        .zip(["showcase.export_review", "showcase.export_draft"])
+                    {
+                        let matches = contains_ascii_ignore_case(name, query);
+                        if let Some(existing) = store.find_path(path)
+                            && store.get(existing).and_then(UiValue::as_bool) == Some(matches)
+                        {
+                            continue;
+                        }
+                        let path = store.path(path);
+                        let _ = store.set(path, matches.into());
+                    }
+                    self.telemetry.entry(id).or_default().last_export_query_rev =
+                        Some(store.value_revision());
+                }
+            }
+            if let Some(tint) = self.gallery_tints.get_mut(&id) {
+                tint.capture(runtime.frame.tree, runtime.frame.store);
+            }
+            let mount_root = self.mounts[&id].root();
+            let has_business_work = {
+                let store = &*runtime.frame.store;
+                let tree = &*runtime.frame.tree;
+                let state = self.telemetry.entry(id).or_default();
+                let store_changed = store.value_revision() != state.post_flush_store_revision;
+                let pending_pub = store.has_pending_publication(tree);
+                let tree_dirty = !tree.dirty_nodes().is_empty()
+                    || tree.has_dirty_visuals()
+                    || tree.has_active_animations()
+                    || tree.has_anim_frame_request();
+                let activity = std::mem::take(&mut state.business_activity);
+                activity || store_changed || pending_pub || tree_dirty
+            };
+            self.sync_perf_telemetry(id, mount_root, runtime, has_business_work);
         }
         let Some(mount) = self.mounts.get_mut(&id) else {
             return Ok(());
         };
-        if id == DUAL_SURFACE && !runtime.is_layout_feedback() {
-            self.settings.refresh(runtime.frame.store, mount);
-        }
-        if id == APP_SURFACE && !runtime.is_layout_feedback() {
-            let store = &mut *runtime.frame.store;
-            let query = store
-                .find_path("showcase.export_query")
-                .and_then(|path| store.get(path))
-                .and_then(UiValue::as_str)
-                .unwrap_or_default()
-                .trim()
-                .to_lowercase();
-            for ((_, name, _), path) in collections::EXPORTS
-                .into_iter()
-                .zip(["showcase.export_review", "showcase.export_draft"])
-            {
-                let path = store.path(path);
-                let _ = store.set(path, name.to_lowercase().contains(&query).into());
-            }
-        }
-        if !runtime.is_layout_feedback()
-            && let Some(tint) = self.gallery_tints.get_mut(&id)
-        {
-            tint.capture(runtime.frame.tree, runtime.frame.store);
-        }
         let mut collection_error = None;
         let mut schedule = self.date_times.get_mut(&id);
         runtime.flush_with_mount_deltas([&mut *mount], |tree, store, mount, delta| {
@@ -1136,14 +1403,15 @@ impl HostApp for GalleryApp {
                 self.theme,
                 &self.story_sources,
                 &mut self.story_code_theme,
-                runtime.frame.tree,
-                mount_root,
+                &mut self.telemetry,
+                (runtime.frame.tree, runtime.frame.store, mount_root),
             );
             sync_preview_results(
                 runtime.frame.tree,
                 runtime.frame.store,
                 runtime.controls,
                 mount_root,
+                self.telemetry.entry(id).or_default(),
             )
             .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
             let _ = runtime.controls.take_delta();
@@ -1155,6 +1423,11 @@ impl HostApp for GalleryApp {
             self.collections
                 .sync(runtime, mount)
                 .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
+        }
+        let state = self.telemetry.entry(id).or_default();
+        state.post_flush_store_revision = runtime.frame.store.value_revision();
+        if !runtime.is_layout_feedback() {
+            state.synced_in_prepare = false;
         }
         Ok(())
     }
@@ -1178,6 +1451,7 @@ impl HostApp for GalleryApp {
         // a hidden or parked surface renders with the current theme on frame 0 with zero FOWT.
         if self.mounts.contains_key(&id) {
             self.sync_shared_state(id, ui);
+            self.telemetry.entry(id).or_default().synced_in_prepare = true;
         }
     }
 
@@ -1191,17 +1465,32 @@ impl HostApp for GalleryApp {
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
         let mut requests = FrameRequests::default();
+        let mut reloaded = false;
         #[cfg(feature = "hot-reload")]
-        if let Err(error) = self.reload_changed(id, ui) {
-            let message = format!("gallery reload {id:?}: {error}");
-            self.status = message.clone();
-            self.on_error(HostWindowId::PRIMARY, &message);
+        {
+            let rev_before = ui.store.value_revision();
+            if let Err(error) = self.reload_changed(id, ui) {
+                let message = format!("gallery reload {id:?}: {error}");
+                self.status = message.clone();
+                self.on_error(HostWindowId::PRIMARY, &message);
+            } else {
+                reloaded =
+                    ui.store.value_revision() != rev_before || !ui.tree.dirty_nodes().is_empty();
+            }
         }
         self.frame_started.insert(id, Instant::now());
-        if self.advance_frame(id, ui, input) {
+        let active_motion = self.advance_frame(id, ui, input);
+        if active_motion {
             requests.redraw = RedrawPolicy::Continuous;
+            self.telemetry.entry(id).or_default().business_activity = true;
         }
-        self.sync_shared_state(id, ui);
+        let already_synced = self
+            .telemetry
+            .get_mut(&id)
+            .is_some_and(|state| std::mem::take(&mut state.synced_in_prepare));
+        if !already_synced || reloaded || active_motion {
+            self.sync_shared_state(id, ui);
+        }
         requests
     }
 
@@ -1215,17 +1504,32 @@ impl HostApp for GalleryApp {
         _text: &mut TextLayoutCache,
     ) -> FrameRequests {
         let mut requests = FrameRequests::default();
+        let mut reloaded = false;
         #[cfg(feature = "hot-reload")]
-        if let Err(error) = self.reload_changed(id, ui) {
-            let message = format!("gallery reload {id:?}: {error}");
-            self.status = message.clone();
-            self.on_error(HostWindowId::PRIMARY, &message);
+        {
+            let rev_before = ui.store.value_revision();
+            if let Err(error) = self.reload_changed(id, ui) {
+                let message = format!("gallery reload {id:?}: {error}");
+                self.status = message.clone();
+                self.on_error(HostWindowId::PRIMARY, &message);
+            } else {
+                reloaded =
+                    ui.store.value_revision() != rev_before || !ui.tree.dirty_nodes().is_empty();
+            }
         }
         self.frame_started.insert(id, Instant::now());
-        if self.advance_frame(id, ui, input) {
+        let active_motion = self.advance_frame(id, ui, input);
+        if active_motion {
             requests.redraw = RedrawPolicy::Continuous;
+            self.telemetry.entry(id).or_default().business_activity = true;
         }
-        self.sync_shared_state(id, ui);
+        let already_synced = self
+            .telemetry
+            .get_mut(&id)
+            .is_some_and(|state| std::mem::take(&mut state.synced_in_prepare));
+        if !already_synced || reloaded || active_motion {
+            self.sync_shared_state(id, ui);
+        }
         requests
     }
 
@@ -2991,7 +3295,7 @@ fn advance_headless(
         .app
         .telemetry
         .get(&id)
-        .is_some_and(|state| state.displaying_telemetry)
+        .is_some_and(|state| state.telemetry_only_frame)
     {
         gallery
             .app
@@ -7600,6 +7904,434 @@ mod tests {
         assert_ne!(backgrounds["rose"], backgrounds["amber"]);
         assert_ne!(backgrounds["dark"], backgrounds["zinc"]);
         assert_ne!(backgrounds["light"], backgrounds["pine"]);
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_interactive_and_telemetry_frame_preserves_business_snapshot_and_settles() -> Result<()>
+    {
+        let (host, mut app, _) = build_app_host(false)?;
+        let mut session = host.into_session()?;
+        let mut text = showcase_fonts(true);
+        let mut now = Instant::now();
+        let _ = session.prepare_show(app.as_mut(), CATALOG_SURFACE)?;
+
+        // Warm until settled & parked (single-line status & primed frame_us so ShowcaseBar
+        // height stays constant during the discrete mixed-frame check).
+        app.status = "Interactive step 0".into();
+        for _ in 0..10 {
+            now += Duration::from_millis(60);
+            app.frame_started.insert(CATALOG_SURFACE, Instant::now());
+            let ui = session.surface_mut(CATALOG_SURFACE).unwrap();
+            let (mut input, mut env) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.06;
+            env.color_scheme = Some(ColorScheme::Dark);
+            ui.store.set_surface_environment(&ui.tree, ui.root, env);
+            let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
+            if res.repainted {
+                let _ = app.finish_presented_telemetry(CATALOG_SURFACE);
+            }
+        }
+        // Frame 1: discrete real business change (same-line status text update, no ongoing motion).
+        now += Duration::from_millis(16);
+        app.status = "Interactive step A".into();
+        app.frame_started.insert(CATALOG_SURFACE, Instant::now());
+        {
+            let ui = session.surface_mut(CATALOG_SURFACE).unwrap();
+            let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.016;
+            let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
+            assert!(res.repainted, "business commit frame must repaint");
+        }
+        let cmds_after_1 = app.finish_presented_telemetry(CATALOG_SURFACE);
+        assert_eq!(
+            cmds_after_1.len(),
+            1,
+            "business frame must request exactly 1 bounded settle redraw"
+        );
+        assert!(
+            app.last_frame_us.contains_key(&CATALOG_SURFACE),
+            "business frame must record frame timing"
+        );
+
+        // Frame 2: MIXED frame — a second real interactive mutation lands on the same frame as
+        // Frame 1's pending telemetry publish! MUST NOT be swallowed as telemetry-only.
+        now += Duration::from_millis(16);
+        app.status = "Interactive step B".into();
+        app.frame_started.insert(CATALOG_SURFACE, Instant::now());
+        {
+            let ui = session.surface_mut(CATALOG_SURFACE).unwrap();
+            let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.016;
+            let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
+            assert!(res.repainted, "mixed frame must repaint");
+        }
+        assert!(
+            !app.telemetry[&CATALOG_SURFACE].telemetry_only_frame,
+            "mixed interactive+telemetry frame must NEVER be classified as telemetry_only_frame"
+        );
+        let cmds_after_2 = app.finish_presented_telemetry(CATALOG_SURFACE);
+        assert_eq!(
+            cmds_after_2.len(),
+            1,
+            "mixed frame must still emit one bounded settle redraw for its final metrics"
+        );
+
+        // Frame 3: pure bounded settle redraw publishes final snapshot and parks!
+        now += Duration::from_millis(16);
+        {
+            let ui = session.surface_mut(CATALOG_SURFACE).unwrap();
+            let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.016;
+            let _ = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
+        }
+        let cmds_after_3 = app.finish_presented_telemetry(CATALOG_SURFACE);
+        assert!(
+            cmds_after_3.is_empty(),
+            "pure settle frame must emit zero follow-up Redraw commands, got {cmds_after_3:?}"
+        );
+
+        // Frame 4: genuinely idle — zero repaints, steady Parked HUD.
+        now += Duration::from_millis(16);
+        let ui = session.surface_mut(CATALOG_SURFACE).unwrap();
+        let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+        input.delta_seconds = 0.016;
+        let res = ui.step_with_app_at(CATALOG_SURFACE, input, now, &mut text, app.as_mut())?;
+        assert!(
+            !res.repainted,
+            "settled surface must not repaint after settle frame"
+        );
+        let wake_path = ui.store.find_path("showcase.perf.wake").unwrap();
+        assert_eq!(
+            ui.store.get(wake_path).and_then(UiValue::as_str),
+            Some("Parked")
+        );
+        let status_path = ui.store.find_path("showcase.status").unwrap();
+        assert_eq!(
+            ui.store.get(status_path).and_then(UiValue::as_str),
+            Some("Interactive step B")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hud_wake_status_truthfully_reports_scheduled_deadlines_and_active_motion() -> Result<()> {
+        let (host, mut app, _) = build_app_host(false)?;
+        let mut session = host.into_session()?;
+        let mut text = showcase_fonts(true);
+        let mut now = Instant::now();
+        let _ = session.prepare_show(app.as_mut(), APP_SURFACE)?;
+
+        // 1. Settle APP_SURFACE to Parked.
+        for _ in 0..8 {
+            now += Duration::from_millis(60);
+            let ui = session.surface_mut(APP_SURFACE).unwrap();
+            let (mut input, mut env) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.06;
+            env.color_scheme = Some(ColorScheme::Dark);
+            ui.store.set_surface_environment(&ui.tree, ui.root, env);
+            let res = ui.step_with_app_at(APP_SURFACE, input, now, &mut text, app.as_mut())?;
+            if res.repainted {
+                let _ = app.finish_presented_telemetry(APP_SURFACE);
+            }
+        }
+        {
+            let ui = session.surface(APP_SURFACE).unwrap();
+            let wake_path = ui.store.find_path("showcase.perf.wake").unwrap();
+            assert_eq!(
+                ui.store.get(wake_path).and_then(UiValue::as_str),
+                Some("Parked")
+            );
+        }
+
+        // 2. Push a real timed toast (OneShotDeadline without continuous animation once entered).
+        {
+            let ui = session.surface_mut(APP_SURFACE).unwrap();
+            app.push_toast(
+                APP_SURFACE,
+                ui,
+                "Scheduled reminder",
+                Some(Duration::from_secs(5)),
+            );
+        }
+        // Let the toast entrance finish (~350ms) while the 5s dismissal timer stays Scheduled!
+        for _ in 0..10 {
+            now += Duration::from_millis(50);
+            let ui = session.surface_mut(APP_SURFACE).unwrap();
+            let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.05;
+            let res = ui.step_with_app_at(APP_SURFACE, input, now, &mut text, app.as_mut())?;
+            if res.repainted {
+                let _ = app.finish_presented_telemetry(APP_SURFACE);
+            }
+        }
+        {
+            let ui = session.surface(APP_SURFACE).unwrap();
+            let demand = ui.wake_demand(ui.tree.frame_monotonic_ns()).demand;
+            assert!(
+                matches!(demand, fret_core::WakeDemand::OneShotDeadline { .. }),
+                "active toast timer must produce WakeDemand::OneShotDeadline, got {demand:?}"
+            );
+            let wake_path = ui.store.find_path("showcase.perf.wake").unwrap();
+            assert_eq!(
+                ui.store.get(wake_path).and_then(UiValue::as_str),
+                Some("Scheduled"),
+                "HUD must truthfully label OneShotDeadline as Scheduled, never Parked"
+            );
+        }
+        // Verify zero feedback spin while waiting on OneShotDeadline.
+        now += Duration::from_millis(16);
+        {
+            let ui = session.surface_mut(APP_SURFACE).unwrap();
+            let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.016;
+            let res = ui.step_with_app_at(APP_SURFACE, input, now, &mut text, app.as_mut())?;
+            assert!(
+                !res.repainted,
+                "Scheduled timer HUD must not trigger spurious repaints before deadline"
+            );
+        }
+
+        // 3. Continuous motion (`StoryMotion` playing) reports "Active".
+        app.motion
+            .get_mut(&APP_SURFACE)
+            .expect("APP_SURFACE StoryMotion")
+            .apply_action("gallery.motion.play", "");
+        now += Duration::from_millis(16);
+        {
+            let ui = session.surface_mut(APP_SURFACE).unwrap();
+            let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.016;
+            let _ = ui.step_with_app_at(APP_SURFACE, input, now, &mut text, app.as_mut())?;
+            let wake_path = ui.store.find_path("showcase.perf.wake").unwrap();
+            assert_eq!(
+                ui.store.get(wake_path).and_then(UiValue::as_str),
+                Some("Active"),
+                "HUD must report continuous motion as Active"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn steady_state_gallery_frame_incurs_zero_heap_allocations() -> Result<()> {
+        let (host, mut app, _) = build_app_host(false)?;
+        let mut session = host.into_session()?;
+        let mut text = showcase_fonts(true);
+        let pause_story_id = *app
+            .story_surfaces
+            .get(&format!("{OPEN_STORY}game.pause-menu"))
+            .ok_or("missing game.pause-menu story")?;
+
+        let mut now = Instant::now();
+        for surface in [CATALOG_SURFACE, APP_SURFACE, STUDIO_SURFACE, pause_story_id] {
+            let _ = session.prepare_show(app.as_mut(), surface)?;
+            for _ in 0..10 {
+                now += Duration::from_millis(60);
+                let ui = session.surface_mut(surface).unwrap();
+                let (mut input, mut env) = headless_frame_input(ui.root, SCREEN, 1.0);
+                input.delta_seconds = 0.06;
+                env.color_scheme = Some(ColorScheme::Dark);
+                ui.store.set_surface_environment(&ui.tree, ui.root, env);
+                let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
+                if res.repainted {
+                    let _ = app.finish_presented_telemetry(surface);
+                }
+            }
+            // Verify truthful allocation metric label.
+            {
+                let ui = session.surface(surface).unwrap();
+                let alloc_path = ui
+                    .store
+                    .find_path("showcase.perf.alloc")
+                    .ok_or("missing showcase.perf.alloc")?;
+                assert_eq!(
+                    ui.store.get(alloc_path).and_then(UiValue::as_str),
+                    Some("0 B target"),
+                    "HUD allocation metric must be labeled truthfully"
+                );
+            }
+            // Warm one extra settled frame before measuring.
+            now += Duration::from_millis(16);
+            {
+                let ui = session.surface_mut(surface).unwrap();
+                let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+                input.delta_seconds = 0.016;
+                let res = ui.step_with_app_at(surface, input, now, &mut text, app.as_mut())?;
+                assert!(!res.repainted);
+            }
+            // Measure steady-state Gallery hooks & full frame allocations:
+            // Gallery's own sync + telemetry hooks MUST incur 0 B on every surface, and the full
+            // `step_with_app_at` frame MUST incur 0 B on Overview, App, and Story (with code view).
+            now += Duration::from_millis(16);
+            let ui = session.surface_mut(surface).unwrap();
+            let (mut input, _) = headless_frame_input(ui.root, SCREEN, 1.0);
+            input.delta_seconds = 0.016;
+            let shared_alloc = allocation_counter::measure(|| {
+                app.sync_shared_state(surface, ui);
+            });
+            assert_eq!(
+                shared_alloc.count_total, 0,
+                "surface {surface:?}: steady-state sync_shared_state must incur 0 heap allocations, got {shared_alloc:?}"
+            );
+            let alloc = allocation_counter::measure(|| {
+                let res = ui
+                    .step_with_app_at(surface, input, now, &mut text, app.as_mut())
+                    .expect("steady-state step");
+                assert!(!res.repainted);
+                let cmds = app.finish_presented_telemetry(surface);
+                assert!(cmds.is_empty());
+            });
+            if surface != STUDIO_SURFACE {
+                assert_eq!(
+                    alloc.count_total, 0,
+                    "surface {surface:?}: steady-state full Gallery frame must incur 0 heap allocations, got {alloc:?}"
+                );
+            } else {
+                // Verify Gallery's own telemetry + code-view + shared-state hooks stay 0 B even
+                // on Studio (where `BaseRuntime`'s multi-row TreeView mount batch runs in fret-base).
+                let hook_alloc = allocation_counter::measure(|| {
+                    app.prepare_surface(surface, ui);
+                    let cmds = app.finish_presented_telemetry(surface);
+                    assert!(cmds.is_empty());
+                });
+                assert_eq!(
+                    hook_alloc.count_total, 0,
+                    "STUDIO_SURFACE Gallery hooks must incur 0 heap allocations, got {hook_alloc:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn all_gallery_themes_and_syntax_scopes_meet_wcag_aa_contrast() -> Result<()> {
+        fn linear_contrast(a: Color, b: Color) -> f32 {
+            let luma = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05;
+            let la = luma(a);
+            let lb = luma(b);
+            la.max(lb) / la.min(lb)
+        }
+
+        let probe_src = r##"@fret(1)
+import {
+    AppTokens,
+    dark as app_dark,
+    high_contrast as app_high_contrast,
+    light as app_light,
+    pine_light as app_pine,
+} from "@fret_ui/app"
+import { gallery_amber, gallery_blue, gallery_rose, gallery_zinc } from "./themes.fret"
+
+extern readonly probe_theme: String = "probe.theme"
+
+export component Probe() {
+    col @theme(apply:
+        probe_theme == "light" ? app_light :
+        probe_theme == "pine" ? app_pine :
+        probe_theme == "high-contrast" ? app_high_contrast :
+        probe_theme == "zinc" ? gallery_zinc :
+        probe_theme == "blue" ? gallery_blue :
+        probe_theme == "rose" ? gallery_rose :
+        probe_theme == "amber" ? gallery_amber :
+        app_dark
+    ) {
+        frame &base_pair(bg: $AppTokens.surface.base, color: $AppTokens.text.primary)
+        frame &raised_pair(
+            bg: $AppTokens.surface.raised,
+            color: $AppTokens.text.secondary,
+            border_color: $AppTokens.text.muted,
+        )
+        frame &selection_pair(
+            bg: $AppTokens.text.selection,
+            color: $AppTokens.text.primary,
+            border_color: $AppTokens.surface.input,
+        )
+    }
+}
+"##;
+        let blueprint = package::compile(
+            "contrast_probe.fret",
+            &[
+                ("contrast_probe.fret", probe_src),
+                ("themes.fret", GALLERY_THEMES),
+            ],
+            &[("app", "fret-ui-app")],
+            &[],
+        )?;
+        let compiled = blueprint.compile(&[])?;
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let theme_path = store.path("probe.theme");
+        let _ = store.set(theme_path, "dark".into());
+        let mut mount = compiled.mount(&mut tree, &mut store, "Probe", MountOptions::default())?;
+        let base_node = mount.named_node("base_pair").unwrap();
+        let raised_node = mount.named_node("raised_pair").unwrap();
+        let selection_node = mount.named_node("selection_pair").unwrap();
+
+        for theme in [
+            GalleryTheme::Dark,
+            GalleryTheme::Light,
+            GalleryTheme::Zinc,
+            GalleryTheme::Blue,
+            GalleryTheme::Rose,
+            GalleryTheme::Amber,
+            GalleryTheme::Pine,
+            GalleryTheme::HighContrast,
+        ] {
+            let _ = store.set(theme_path, theme.name().into());
+            mount.flush(&mut tree, &mut store)?;
+            let base_style = tree.style(base_node).unwrap();
+            let raised_style = tree.style(raised_node).unwrap();
+            let sel_style = tree.style(selection_node).unwrap();
+
+            let surface_base = base_style.background;
+            let text_primary = base_style.text_color;
+            let surface_raised = raised_style.background;
+            let text_secondary = raised_style.text_color;
+            let text_muted = raised_style.border_color;
+            let text_selection = sel_style.background;
+
+            for (pair, fg, bg) in [
+                (
+                    "text.primary on text.selection",
+                    text_primary,
+                    text_selection,
+                ),
+                ("text.primary on surface.base", text_primary, surface_base),
+                (
+                    "text.primary on surface.raised",
+                    text_primary,
+                    surface_raised,
+                ),
+                (
+                    "text.secondary on surface.raised",
+                    text_secondary,
+                    surface_raised,
+                ),
+                ("text.muted on surface.raised", text_muted, surface_raised),
+                (
+                    "code_base_ink on surface.raised",
+                    code_highlight::code_base_ink(theme),
+                    surface_raised,
+                ),
+            ] {
+                let ratio = linear_contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "theme {:?}: {pair} contrast {ratio:.2}:1 < 4.5:1 (fg={fg:?}, bg={bg:?})",
+                    theme.name()
+                );
+            }
+            for (scope, color) in code_highlight::all_scope_colors(theme) {
+                let ratio = linear_contrast(color, surface_raised);
+                assert!(
+                    ratio >= 4.5,
+                    "theme {:?}: syntax scope `{scope}` on surface.raised contrast {ratio:.2}:1 < 4.5:1 (fg={color:?}, bg={surface_raised:?})",
+                    theme.name()
+                );
+            }
+        }
         Ok(())
     }
 }

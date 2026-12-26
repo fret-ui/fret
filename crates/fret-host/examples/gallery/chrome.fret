@@ -355,7 +355,7 @@ export component ShowcaseBar(view: String) {
                             truncate: true,
                             selectable: false,
                         )
-                        Badge(label: perf_alloc ?? "0 B", tone: .Success)
+                        Badge(label: perf_alloc ?? "0 B target", tone: .Success)
                     }
                 }
             }

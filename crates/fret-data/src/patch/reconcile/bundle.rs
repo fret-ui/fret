@@ -841,6 +841,7 @@ impl MountedBlueprint {
         let surface = store
             .mount_presentation_surface(self.token)
             .unwrap_or(self.surface);
+        tree.begin_style_reconciliation();
         mount.sync_surface_environment(tree, store, surface);
         if replacement.is_some() && prepared.is_none() {
             mount.retire_positional_drags(tree);
@@ -864,7 +865,7 @@ impl MountedBlueprint {
             None => mount.flush_admitted(tree, store, None),
         }
         .err();
-        tree.finish_style_reconciliation();
+        tree.end_style_reconciliation();
         if let Some(error) = &self.bundle_projection_error {
             let source = replacement
                 .as_ref()
@@ -1265,5 +1266,322 @@ export component Main() {
             Color::from_hex("#101014").unwrap(),
             "hover transition starts from current dark bg before ticking"
         );
+    }
+
+    #[test]
+    fn same_frame_theme_switch_with_container_feedback_and_shared_tree_mounts_snap_then_hover_animates()
+     {
+        use crate::frame::{SurfaceFrame, SurfaceFrameInput};
+        use fret_core::{
+            PseudoState, layout::ViewportMetrics, paint::PaintCache, text::TextLayoutCache,
+        };
+        use fret_render::DrawList;
+
+        // 1. Same-frame theme switch + container.w breakpoint layout feedback via SurfaceFrame::step:
+        //    the container-feedback re-projection MUST still see the theme snap barrier!
+        let responsive = r##"@fret(1)
+extern readonly dark_mode: Bool = "app.dark"
+tokens Palette {
+    wide_bg: Color = #ffffff
+    narrow_bg: Color = #eeeeee
+    hover_bg: Color = #cccccc
+}
+theme dark for Palette {
+    wide_bg = #101014
+    narrow_bg = #1c1c24
+    hover_bg = #2c2c38
+}
+skin PanelSkin {
+    bg: $Palette.wide_bg
+    @transition(prop: .bg, duration: 200ms, curve: .linear)
+    when .hover { bg: $Palette.hover_bg }
+}
+export component Main() {
+    col(w: 100vw, h: 100vh) @container(axis: .inline) @theme(apply: dark_mode ? dark : null) {
+        frame &panel(skin: PanelSkin, w: 100%, h: 80px) {
+            when container.w < 500dp { bg: $Palette.narrow_bg }
+            when .hover { bg: $Palette.hover_bg }
+        }
+    }
+}
+"##;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let dark_path = store.path("app.dark");
+        let _ = store.set(dark_path, false.into());
+        let mut view = crate::parse_blueprint(responsive)
+            .unwrap()
+            .compile(&[])
+            .unwrap()
+            .mount(&mut tree, &mut store, "Main", MountOptions::default())
+            .unwrap();
+        let root = view.root();
+        let mut text = TextLayoutCache::new();
+        let mut paint_cache = PaintCache::new();
+        let mut draw_list = DrawList::new();
+        SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        }
+        .step(
+            SurfaceFrameInput::new(root, ViewportMetrics::new([800.0, 400.0]), 1.0, 0.016),
+            [&mut view],
+            |_| {},
+        )
+        .unwrap();
+        let panel = view.named_node("panel").unwrap();
+        assert_eq!(tree.bounds(root).unwrap().width, 800.0);
+        assert_eq!(tree.style(panel).unwrap().background, Color::WHITE);
+
+        // Simultaneously switch theme to dark AND resize viewport < 500dp so container feedback
+        // re-evaluates `when container.w < 500dp { bg: $Palette.narrow_bg }` AFTER advance_frame!
+        let _ = store.set(dark_path, true.into());
+        SurfaceFrame {
+            tree: &mut tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut paint_cache,
+            draw_list: &mut draw_list,
+        }
+        .step(
+            SurfaceFrameInput::new(root, ViewportMetrics::new([400.0, 400.0]), 1.0, 0.016),
+            [&mut view],
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(tree.bounds(root).unwrap().width, 400.0);
+        assert_eq!(
+            tree.style(panel).unwrap().background,
+            Color::from_hex("#1c1c24").unwrap(),
+            "same-frame theme switch + container.w feedback must snap atomically to dark narrow_bg"
+        );
+        assert!(
+            !tree.has_active_animations(),
+            "same-frame theme switch + container.w feedback must leave zero active bg transitions"
+        );
+
+        // Next independent hover transitions smoothly!
+        tree.set_pseudo_state(panel, PseudoState::HOVERED, true);
+        view.flush(&mut tree, &mut store).unwrap();
+        assert!(
+            tree.has_active_animations(),
+            "hover after theme+container feedback frame must animate smoothly"
+        );
+
+        // 2. Two mounts sharing one UiTree flushed together via `store.flush_mounts`:
+        //    Mount A must not clear Mount B's appearance snap barrier prematurely!
+        let dual_src = r##"@fret(1)
+tokens Palette { bg: Color = #ffffff }
+theme dark for Palette { bg = #111118 }
+export component Pane() {
+    frame &box(bg: $env.color_scheme == .dark ? #111118 : #ffffff)
+        @transition(prop: .bg, duration: 200ms, curve: .linear)
+}
+"##;
+        let (mut tree2, mut store2) = (UiTree::new(), DataStore::new());
+        let mut light_env =
+            crate::SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, 1.0);
+        light_env.color_scheme = Some(crate::ColorScheme::Light);
+        let module = crate::parse_blueprint(dual_src)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let mut mount_a = module
+            .mount(
+                &mut tree2,
+                &mut store2,
+                "Pane",
+                MountOptions {
+                    environment: crate::patch::EnvironmentScope::Initial(light_env),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut mount_b = module
+            .mount(
+                &mut tree2,
+                &mut store2,
+                "Pane",
+                MountOptions {
+                    environment: crate::patch::EnvironmentScope::Initial(light_env),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store2.set_surface_environment(&tree2, mount_a.root(), light_env);
+        store2.set_surface_environment(&tree2, mount_b.root(), light_env);
+        let box_a = mount_a.named_node("box").unwrap();
+        let box_b = mount_b.named_node("box").unwrap();
+        store2
+            .flush_mounts(&mut tree2, [&mut mount_a, &mut mount_b])
+            .unwrap();
+        assert_eq!(tree2.style(box_a).unwrap().background, Color::WHITE);
+        assert_eq!(tree2.style(box_b).unwrap().background, Color::WHITE);
+
+        let mut dark_env = light_env;
+        dark_env.color_scheme = Some(crate::ColorScheme::Dark);
+        store2.set_surface_environment(&tree2, mount_a.root(), dark_env);
+        store2.set_surface_environment(&tree2, mount_b.root(), dark_env);
+        store2
+            .flush_mounts(&mut tree2, [&mut mount_a, &mut mount_b])
+            .unwrap();
+        let expected_dark = Color::from_hex("#111118").unwrap();
+        assert_eq!(tree2.style(box_a).unwrap().background, expected_dark);
+        assert_eq!(
+            tree2.style(box_b).unwrap().background,
+            expected_dark,
+            "second mount sharing UiTree must also snap cleanly in shared flush_mounts batch"
+        );
+        assert!(!tree2.has_active_animations());
+    }
+
+    #[test]
+    fn cold_mount_and_direct_reload_leave_no_dangling_snap_barriers_for_first_hover() {
+        use fret_core::PseudoState;
+
+        let source = r##"@fret(1)
+tokens Palette {
+    bg: Color = #ffffff
+    hover: Color = #3366ff
+}
+theme dark for Palette {
+    bg = #101014
+    hover = #4488ff
+}
+skin HoverCard {
+    bg: $Palette.bg
+    @transition(prop: .bg, duration: 200ms, curve: .linear)
+    when .hover { bg: $Palette.hover }
+}
+export component Main() {
+    col @theme(apply: dark) {
+        frame &card(skin: HoverCard)
+    }
+}
+"##;
+        // 1. Cold mount with 0 idle ticks: very first hover MUST transition smoothly!
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let compiled = crate::parse_blueprint(source)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let bundle = compiled.bundle().unwrap();
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+            .unwrap();
+        let card = mount.named_node("card").unwrap();
+        assert_eq!(
+            tree.style(card).unwrap().background,
+            Color::from_hex("#101014").unwrap()
+        );
+        tree.set_pseudo_state(card, PseudoState::HOVERED, true);
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(
+            tree.has_active_animations(),
+            "cold mount with @theme must not leave dangling appearance snap barrier swallowing first hover"
+        );
+        let _ = tree.tick_animations(0.3);
+        tree.set_pseudo_state(card, PseudoState::HOVERED, false);
+        mount.flush(&mut tree, &mut store).unwrap();
+        let _ = tree.tick_animations(0.3);
+
+        // 2. Direct `MountedBundle::reload` with 0 idle ticks: next hover MUST transition smoothly!
+        let reloaded = crate::parse_blueprint(source)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let reloaded_bundle = reloaded.bundle().unwrap();
+        mount
+            .reload(
+                reloaded_bundle,
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default(),
+            )
+            .unwrap();
+        let card = mount.named_node("card").unwrap();
+        tree.set_pseudo_state(card, PseudoState::HOVERED, true);
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(
+            tree.has_active_animations(),
+            "direct MountedBundle::reload must not leave dangling appearance snap barrier swallowing first hover"
+        );
+    }
+
+    #[test]
+    fn inherited_set_themes_and_initial_environment_injection_snap_on_frame_zero() {
+        use crate::{ColorScheme, SurfaceEnvironment};
+        use fret_core::layout::ViewportMetrics;
+
+        // 1. Inherited theme switch via `MountedBlueprint::set_themes` snaps immediately!
+        let theme_src = r##"@fret(1)
+tokens Palette { bg: Color = #ffffff }
+theme night for Palette { bg = #0d1117 }
+export component Main() {
+    frame &box(bg: $Palette.bg) @transition(prop: .bg, duration: 200ms, curve: .linear)
+}
+"##;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut view = crate::parse_blueprint(theme_src)
+            .unwrap()
+            .compile(&[])
+            .unwrap()
+            .mount(&mut tree, &mut store, "Main", MountOptions::default())
+            .unwrap();
+        let node = view.named_node("box").unwrap();
+        assert_eq!(tree.style(node).unwrap().background, Color::WHITE);
+        view.set_themes(&mut tree, &mut store, [SmolStr::new("night")])
+            .unwrap();
+        assert_eq!(
+            tree.style(node).unwrap().background,
+            Color::from_hex("#0d1117").unwrap(),
+            "MountedBlueprint::set_themes must snap color transition immediately"
+        );
+        assert!(!tree.has_active_animations());
+
+        // 2. Initial environment injection (`None -> Some(high_contrast: true)`) snaps on frame 0!
+        let env_src = r##"@fret(1)
+skin HcCard {
+    bg: #f4f4f5
+    @transition(prop: .bg, duration: 200ms, curve: .linear)
+    when .high_contrast { bg: #000000 }
+}
+export component Main() {
+    frame &hc(skin: HcCard)
+}
+"##;
+        let (mut tree2, mut store2) = (UiTree::new(), DataStore::new());
+        let compiled_env = crate::parse_blueprint(env_src)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let bundle = compiled_env.bundle().unwrap();
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree2,
+                &mut store2,
+                BundleMountOptions::default(),
+            )
+            .unwrap();
+        let hc = mount.named_node("hc").unwrap();
+        assert_eq!(
+            tree2.style(hc).unwrap().background,
+            Color::from_hex("#f4f4f5").unwrap()
+        );
+        let mut hc_env = SurfaceEnvironment::new(ViewportMetrics::new([640.0, 480.0]), 1.0, 1.0);
+        hc_env.color_scheme = Some(ColorScheme::Dark);
+        hc_env.high_contrast = true;
+        store2.set_surface_environment(&tree2, mount.root(), hc_env);
+        mount.flush(&mut tree2, &mut store2).unwrap();
+        assert_eq!(
+            tree2.style(hc).unwrap().background,
+            Color::BLACK,
+            "initial None -> Some(high_contrast) environment injection must snap on frame 0"
+        );
+        assert!(!tree2.has_active_animations());
     }
 }

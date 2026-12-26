@@ -309,8 +309,8 @@ export component OverviewBentoWall(total_stories: String, category_summary: Stri
             )
             OverviewKpi(
                 label: "STEADY-STATE ALLOC",
-                value: perf_alloc ?? "0 B",
-                note: "Zero heap churn per settled frame",
+                value: perf_alloc ?? "0 B target",
+                note: "Target steady-state heap budget",
             )
             OverviewKpi(
                 label: "WAKE DEMAND",

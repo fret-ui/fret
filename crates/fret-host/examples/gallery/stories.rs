@@ -86,6 +86,16 @@ impl StoryFixture {
         }
     }
 
+    pub(super) fn outliner_label(key: u64) -> Option<&'static str> {
+        match key {
+            SCENE => Some("Scene root"),
+            CAMERA => Some("Camera Rig"),
+            KEY_LIGHT => Some("Key light"),
+            4 => Some("Stage"),
+            _ => None,
+        }
+    }
+
     pub(super) fn outliner_rows() -> [TreeRow<RowKey>; 4] {
         [
             (SCENE, "Scene root", None),

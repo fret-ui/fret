@@ -483,6 +483,9 @@ impl UiTree {
         if theme.hosts.get(&scope) != Some(&root) || self.is_exiting_snapshot(root) {
             return false;
         }
+        // Capture lexical descendants (including live portals and projected slots) BEFORE
+        // detaching the theme anchor, then arm subtree appearance snap via lexical ancestry.
+        self.note_theme_scope_changed(scope);
         self.theme_scopes.remove_anchor(root);
         self.note_subtree_appearance_snap(root);
         self.refresh_theme_subtree(root);
@@ -559,6 +562,22 @@ impl UiTree {
     /// Resolves the nearest active theme scope through lexical ancestry.
     pub fn node_theme_scope(&self, node: NodeId) -> Option<ThemeScopeId> {
         self.theme_scopes.scope(node, &self.links)
+    }
+
+    pub(crate) fn in_lexical_theme_subtree(&self, node: NodeId, root: NodeId) -> bool {
+        self.theme_scopes
+            .ancestry(node, &self.links)
+            .any(|id| id == root)
+    }
+
+    pub(crate) fn in_lexical_theme_subtrees(
+        &self,
+        node: NodeId,
+        roots: &FxHashSet<NodeId>,
+    ) -> bool {
+        self.theme_scopes
+            .ancestry(node, &self.links)
+            .any(|id| roots.contains(&id))
     }
 
     pub(crate) fn node_in_theme_scope(&self, node: NodeId, target: ThemeScopeId) -> bool {

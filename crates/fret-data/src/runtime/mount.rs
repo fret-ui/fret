@@ -1423,7 +1423,10 @@ impl FretBundle {
         )?;
         mount.host_environment = host_environment;
         mount.sandbox_surface = surface;
-        if let Err(error) = reload::MountCommitPipeline::publish_cold(&mut mount, tree, store) {
+        let cold_publish = tree.with_style_reconciliation(|tree| {
+            reload::MountCommitPipeline::publish_cold(&mut mount, tree, store)
+        });
+        if let Err(error) = cold_publish {
             mount.forget_choreography(store);
             mount.remove_sandbox_gpu_lease(store);
             let _ = tree.remove_subtree(mount.root);
@@ -2596,11 +2599,23 @@ impl MountedBundle {
         surface: NodeId,
         next: Option<crate::SurfaceEnvironment>,
     ) {
-        if let (Some(old), Some(next)) = (self.environment, next)
-            && (old.color_scheme != next.color_scheme
-                || old.high_contrast != next.high_contrast
-                || old.reduced_motion != next.reduced_motion)
-        {
+        let changed = match (self.environment, next) {
+            (Some(old), Some(next)) => {
+                old.color_scheme != next.color_scheme
+                    || old.high_contrast != next.high_contrast
+                    || old.reduced_motion != next.reduced_motion
+            }
+            (None, Some(next)) => {
+                next.high_contrast
+                    || next.reduced_motion == Some(true)
+                    || next.color_scheme.is_some()
+            }
+            (Some(old), None) => {
+                old.high_contrast || old.reduced_motion == Some(true) || old.color_scheme.is_some()
+            }
+            (None, None) => false,
+        };
+        if changed {
             tree.note_surface_appearance_changed(surface);
         }
         self.environment = next;
@@ -2697,6 +2712,7 @@ impl MountedBundle {
         if prepared.is_none() {
             self.admit_sandbox_surface(tree, store, surface, environment)?;
         }
+        tree.begin_style_reconciliation();
         self.apply_surface_environment(tree, surface, environment);
         if !tree.is_applying_layout_feedback() {
             let before = tree.frame_generation();
@@ -2706,7 +2722,7 @@ impl MountedBundle {
             }
         }
         let flush = self.flush_admitted(tree, store, prepared.map(|prepared| *prepared));
-        tree.finish_style_reconciliation();
+        tree.end_style_reconciliation();
         flush?;
         self.publish_sandbox_surface(store, tree, surface);
         self.presence_changes.clear();
@@ -2769,11 +2785,12 @@ impl MountedBundle {
                 self.admit_sandbox_surface(tree, store, surface, environment)?;
                 None
             };
+            tree.begin_style_reconciliation();
             self.apply_surface_environment(tree, surface, environment);
             self.reset_virtual_feedback_budget();
             tree.begin_mount_frame(None);
             let flush = self.flush_admitted(tree, store, prepared);
-            tree.finish_style_reconciliation();
+            tree.end_style_reconciliation();
             flush?;
             self.publish_sandbox_surface(store, tree, surface);
             return Ok(self.take_presence_changes());

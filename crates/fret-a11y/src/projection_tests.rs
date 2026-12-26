@@ -1101,3 +1101,393 @@ fn local_portal_bounds_clip_to_scrolled_ancestor_while_surface_portal_escapes() 
     );
     assert!(tree.close_presentation(escape));
 }
+
+#[test]
+fn offscreen_local_portal_unpublishes_lifts_occlusion_rejects_stale_targets_and_republishes() {
+    use fret_core::{
+        SeatId,
+        behaviors::{Layer, LayerKind, OpenPresentation, PortalClip, PortalModal},
+        layout::{FlexDirection, Length, Overflow, Position},
+        semantics::SemanticsActions,
+    };
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(400.0);
+            s.height = Length::Px(400.0);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let header_btn = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(80.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let mut header_sem = SemanticsNode::new(SemanticsRole::Button);
+    header_sem.label = Some("Header".into());
+    header_sem.actions = SemanticsActions::ACTIVATE | SemanticsActions::FOCUS;
+    set_semantics(&mut tree, header_btn, header_sem);
+
+    let scroller = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+                s.flex_direction = FlexDirection::Column;
+                s.clip_children = true;
+                s.overflow_y = Overflow::Scroll;
+            }),
+        )
+        .unwrap();
+    let panel = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let panel_bg_btn = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    let mut bg_sem = SemanticsNode::new(SemanticsRole::Button);
+    bg_sem.label = Some("Panel background".into());
+    bg_sem.actions = SemanticsActions::ACTIVATE | SemanticsActions::FOCUS;
+    set_semantics(&mut tree, panel_bg_btn, bg_sem);
+
+    let _spacer = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(600.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let local_modal = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(300.0);
+                s.height = Length::Px(320.0);
+            }),
+        )
+        .unwrap();
+    let mut modal_sem = SemanticsNode::new(SemanticsRole::Dialog);
+    modal_sem.label = Some("Local modal".into());
+    set_semantics(&mut tree, local_modal, modal_sem);
+    let modal_btn = tree
+        .spawn_child(
+            local_modal,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.0);
+                s.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    let mut modal_btn_sem = SemanticsNode::new(SemanticsRole::Button);
+    modal_btn_sem.label = Some("Resume".into());
+    modal_btn_sem.actions = SemanticsActions::ACTIVATE | SemanticsActions::FOCUS;
+    set_semantics(&mut tree, modal_btn, modal_btn_sem);
+
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let opening = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            host,
+            Layer::new(local_modal, LayerKind::Modal),
+            seat,
+        ))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+    let _ = tree.dispatch(
+        root,
+        fret_core::InputEvent::WindowFocus(true),
+        Default::default(),
+    );
+
+    let mut bridge = active_bridge();
+    let _initial = window_update(&mut bridge, &tree, root);
+    assert!(bridge.published_id(local_modal).is_some());
+    assert!(bridge.published_id(modal_btn).is_some());
+    assert!(
+        bridge.published_id(panel_bg_btn).is_none(),
+        "visible local modal must occlude its host panel"
+    );
+    let stale_target = {
+        let mut sem = tree.semantics_projection();
+        let scope = crate::SemanticPresentation::new(&tree, root, &mut sem);
+        scope
+            .target(&tree, modal_btn, &mut sem)
+            .expect("live target")
+    };
+
+    // Scroll completely out of view (offset=420 -> panel at y = 80 - 420 = -340..-20):
+    assert!(tree.set_scroll_offset(scroller, [0.0, 420.0]));
+    let _scrolled_out = window_update(&mut bridge, &tree, root);
+    assert!(
+        bridge.published_id(local_modal).is_none(),
+        "completely scrolled-out local portal must be unpublished from AccessKit"
+    );
+    assert!(
+        bridge.published_id(modal_btn).is_none(),
+        "descendants of scrolled-out local portal must be unpublished"
+    );
+    assert!(
+        bridge.published_id(panel_bg_btn).is_some(),
+        "modal occlusion must lift when scrolled-out local portal is excluded from presentation"
+    );
+    let windows = crate::VirtualWindows::default();
+    assert!(
+        stale_target.focus(&mut tree, root, &windows).is_none(),
+        "stale SemanticTarget for scrolled-out portal must be rejected"
+    );
+
+    // Scroll back into view -> cleanly re-publishes portal and re-applies modal occlusion!
+    assert!(tree.set_scroll_offset(scroller, [0.0, 100.0]));
+    let _scrolled_back = window_update(&mut bridge, &tree, root);
+    assert!(bridge.published_id(local_modal).is_some());
+    assert!(bridge.published_id(modal_btn).is_some());
+    assert!(bridge.published_id(panel_bg_btn).is_none());
+    assert!(tree.close_presentation(opening));
+}
+
+#[test]
+fn reparented_submenu_and_rotated_local_portal_compute_exact_clipped_accesskit_bounds() {
+    use fret_core::{
+        SeatId, Transform2d,
+        behaviors::{Layer, LayerKind, OpenPresentation, PortalClip, PortalModal},
+        layout::{FlexDirection, Length, Overflow, Position},
+    };
+
+    // 1. Reparented submenu (`parent.is_some()` under a parent Menu) clipped by enclosing scroll_view.
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(400.0);
+            s.height = Length::Px(400.0);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let _header = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(80.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let scroller = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+                s.flex_direction = FlexDirection::Column;
+                s.clip_children = true;
+                s.overflow_y = Overflow::Scroll;
+            }),
+        )
+        .unwrap();
+    let panel = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(320.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let _spacer = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(320.0);
+                s.height = Length::Px(500.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let parent_menu = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(140.0);
+                s.height = Length::Px(240.0);
+            }),
+        )
+        .unwrap();
+    set_semantics(
+        &mut tree,
+        parent_menu,
+        SemanticsNode::new(SemanticsRole::Menu),
+    );
+    let submenu = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(140.0);
+                s.height = Length::Px(240.0);
+            }),
+        )
+        .unwrap();
+    set_semantics(&mut tree, submenu, SemanticsNode::new(SemanticsRole::Menu));
+
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let o1 = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            host,
+            Layer::new(parent_menu, LayerKind::Menu),
+            seat,
+        ))
+        .unwrap();
+    let o2 = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            host,
+            Layer::new(submenu, LayerKind::Menu).with(|l| l.parent_layer = Some(parent_menu)),
+            seat,
+        ))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+    assert!(tree.set_scroll_offset(scroller, [0.0, 100.0]));
+
+    let mut bridge = active_bridge();
+    let update = window_update(&mut bridge, &tree, root);
+    let parent_id = bridge.published_id(parent_menu).expect("parent menu");
+    let sub_id = bridge.published_id(submenu).expect("reparented submenu");
+    assert!(
+        node(&update, parent_id).children().contains(&sub_id),
+        "submenu must be reparented under parent menu"
+    );
+    let sub_node = node(&update, sub_id);
+    assert!(
+        sub_node.clips_children(),
+        "reparented panel-clipped submenu must also clip children"
+    );
+    let parent_t = node(&update, parent_id)
+        .transform()
+        .copied()
+        .unwrap_or_default();
+    let sub_t = parent_t * sub_node.transform().copied().unwrap_or_default();
+    let sb = sub_node.bounds().expect("submenu bounds");
+    let sub_top = sub_t * accesskit::Point::new(sb.x0, sb.y0);
+    assert!(
+        sub_top.y >= 79.5,
+        "reparented submenu projected top must clip to scroll_view.top (80), got {sub_top:?}"
+    );
+    assert!(tree.close_presentation(o2));
+    assert!(tree.close_presentation(o1));
+
+    // 2. 45-degree rotated local portal clipped by enclosing viewport/container must trim
+    //    local bounds accurately (strictly tighter than full unclipped 160x160).
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(200.0);
+            s.height = Length::Px(200.0);
+            s.clip_children = true;
+        }),
+    );
+    let panel = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(160.0);
+                s.height = Length::Px(160.0);
+            }),
+        )
+        .unwrap();
+    let rotated_modal = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(160.0);
+                s.height = Length::Px(160.0);
+            }),
+        )
+        .unwrap();
+    set_semantics(
+        &mut tree,
+        rotated_modal,
+        SemanticsNode::new(SemanticsRole::Dialog),
+    );
+    tree.node_mut(panel)
+        .unwrap()
+        .set_transform(Transform2d {
+            translate: [110.0, 20.0],
+            rotation: std::f32::consts::FRAC_PI_4,
+            ..Default::default()
+        })
+        .unwrap();
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let opening = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            host,
+            Layer::new(rotated_modal, LayerKind::Modal),
+            seat,
+        ))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 200.0])));
+
+    let mut bridge = active_bridge();
+    let update = window_update(&mut bridge, &tree, root);
+    let mid = bridge.published_id(rotated_modal).expect("rotated modal");
+    let mb = node(&update, mid).bounds().expect("rotated modal bounds");
+    let area = (mb.x1 - mb.x0) * (mb.y1 - mb.y0);
+    assert!(
+        area > 0.0 && area < 160.0 * 160.0 - 100.0,
+        "rotated local portal clipped by x<=200 must tighten local bounds tightly, got {mb:?} (area={area})"
+    );
+    assert!(tree.close_presentation(opening));
+}

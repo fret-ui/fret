@@ -21,6 +21,7 @@ pub(super) struct TransitionTrack {
     pub(super) property: MotionProperty,
     pub(super) spec: TransitionSpec,
     pub(super) running: Option<CurveTrack>,
+    pub(super) from_starting_tick: Option<u64>,
     pub(super) remove_shadow_on_end: bool,
     pub(super) retained_for_reopen: bool,
     pub(super) temporary: bool,
@@ -159,6 +160,10 @@ pub(crate) struct MotionState {
     pub(super) appearance_snap_subtrees: FxHashSet<NodeId>,
     pub(super) reveal_snap_surfaces: FxHashSet<NodeId>,
     pub(super) reveal_snap_subtrees: FxHashSet<NodeId>,
+    pub(super) reconciliation_depth: u32,
+    pub(super) settle_active_scratch: Vec<NodeId>,
+    pub(super) settle_prop_scratch: Vec<MotionProperty>,
+    pub(super) settle_target_scratch: Vec<(NodeId, MotionProperty, Sample, bool)>,
 }
 
 #[derive(Debug, Clone, Copy)]

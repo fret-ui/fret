@@ -1,5 +1,6 @@
 use crate::{
-    DirtyFlags, NodeId, NodeKind, UiTree, UiValue, tree::MaterialParameters, value::update,
+    DirtyFlags, NodeId, NodeKind, PseudoState, UiTree, UiValue, tree::MaterialParameters,
+    value::update,
 };
 
 use super::{AnimationPlayer, AnimationSlot, MotionProperty, Sample};
@@ -283,11 +284,12 @@ impl UiTree {
             });
         let previous = self.read_material_sample(id, param);
         let snap_mode = self.transition_snap_for(id);
+        let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
         if !animated
             && matches!(self.kind(id), Some(NodeKind::Custom { .. }))
             && self
                 .motion
-                .retarget(id, property, previous, sample, snap_mode)
+                .retarget(id, property, previous, sample, snap_mode, starting)
         {
             self.prepare_material_payload(id);
             return true;

@@ -25,7 +25,7 @@ export theme gallery_zinc for AppTokens {
         muted = #9EAAB8
         disabled = #8B949E
         on_accent = #0F172A
-        selection = #6E7681
+        selection = #57606A
     }
     accent {
         primary = #E2E8F0
@@ -117,7 +117,7 @@ export theme gallery_blue for AppTokens {
         muted = #94A9C7
         disabled = #889BB8
         on_accent = #07101F
-        selection = #3B82F6
+        selection = #2563EB
     }
     accent {
         primary = #60A5FA
@@ -213,7 +213,7 @@ export theme gallery_rose for AppTokens {
         muted = #BE9DA9
         disabled = #AE8F9A
         on_accent = #150509
-        selection = #F43F5E
+        selection = #BE123C
     }
     accent {
         primary = #FB7185
@@ -309,7 +309,7 @@ export theme gallery_amber for AppTokens {
         muted = #BFA988
         disabled = #B19C7C
         on_accent = #140D04
-        selection = #D97706
+        selection = #9A4A0B
     }
     accent {
         primary = #F59E0B

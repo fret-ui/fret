@@ -58,8 +58,8 @@ fn scope_color(scope: Scope, theme: GalleryTheme) -> Color {
         | GalleryTheme::Blue
         | GalleryTheme::Rose
         | GalleryTheme::Amber => match scope {
-            Scope::Gutter => [113, 113, 122],
-            Scope::Comment => [161, 161, 170],
+            Scope::Gutter => [152, 152, 162],
+            Scope::Comment => [168, 168, 178],
             Scope::Keyword => [210, 175, 255],
             Scope::Attribute => [243, 188, 135],
             Scope::TagBuiltin => [244, 173, 186],
@@ -78,8 +78,8 @@ fn scope_color(scope: Scope, theme: GalleryTheme) -> Color {
             Scope::Punctuation => [184, 184, 194],
         },
         GalleryTheme::Light | GalleryTheme::Pine => match scope {
-            Scope::Gutter => [138, 146, 158],
-            Scope::Comment => [100, 116, 139],
+            Scope::Gutter => [96, 104, 116],
+            Scope::Comment => [90, 106, 128],
             Scope::Keyword => [124, 58, 237],
             Scope::Attribute => [180, 83, 9],
             Scope::TagBuiltin => [190, 24, 93],
@@ -90,7 +90,7 @@ fn scope_color(scope: Scope, theme: GalleryTheme) -> Color {
             Scope::Function => [37, 99, 235],
             Scope::Property => [113, 63, 18],
             Scope::Handle => [162, 28, 175],
-            Scope::TokenQuery => [13, 148, 136],
+            Scope::TokenQuery => [15, 118, 110],
             Scope::String => [21, 128, 61],
             Scope::Number => [194, 65, 12],
             Scope::ColorLit => [185, 28, 28],
@@ -362,7 +362,7 @@ fn gutter_divider_color(theme: GalleryTheme) -> Color {
     Color::from_srgb8(rgb[0], rgb[1], rgb[2], 255)
 }
 
-fn code_base_ink(theme: GalleryTheme) -> Color {
+pub(super) fn code_base_ink(theme: GalleryTheme) -> Color {
     let rgb = match theme {
         GalleryTheme::Dark => [244, 244, 245],
         GalleryTheme::Zinc => [240, 246, 252],
@@ -374,6 +374,33 @@ fn code_base_ink(theme: GalleryTheme) -> Color {
         GalleryTheme::HighContrast => [255, 255, 255],
     };
     Color::from_srgb8(rgb[0], rgb[1], rgb[2], 255)
+}
+
+#[cfg(test)]
+pub(super) fn all_scope_colors(theme: GalleryTheme) -> Vec<(&'static str, Color)> {
+    [
+        ("Gutter", Scope::Gutter),
+        ("Comment", Scope::Comment),
+        ("Keyword", Scope::Keyword),
+        ("Attribute", Scope::Attribute),
+        ("TagBuiltin", Scope::TagBuiltin),
+        ("Tag", Scope::Tag),
+        ("TypeBuiltin", Scope::TypeBuiltin),
+        ("Type", Scope::Type),
+        ("Constant", Scope::Constant),
+        ("Function", Scope::Function),
+        ("Property", Scope::Property),
+        ("Handle", Scope::Handle),
+        ("TokenQuery", Scope::TokenQuery),
+        ("String", Scope::String),
+        ("Number", Scope::Number),
+        ("ColorLit", Scope::ColorLit),
+        ("Operator", Scope::Operator),
+        ("Punctuation", Scope::Punctuation),
+    ]
+    .into_iter()
+    .map(|(name, scope)| (name, scope_color(scope, theme)))
+    .collect()
 }
 
 /// Populates `container` (`story_code_lines`) with one two-column flex row per logical line:

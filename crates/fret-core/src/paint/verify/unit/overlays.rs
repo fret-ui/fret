@@ -1127,7 +1127,7 @@ fn local_portal_panel_clips_paint_scrim_blur_exit_and_hits_to_scrolled_ancestor(
     assert_eq!(tree.hit_test(root, [50.0, 20.0]), Some(header_btn));
     assert!(tree.close_presentation(opening2));
 
-    // Verify surface-clipped portal (`PortalClip::Surface` / `@portal_host(space: .window)`)
+    // Verify surface-clipped portal (`PortalClip::Surface` / `clip: .surface`)
     // preserves top-layer escape semantics above the enclosing scroll_view.
     assert!(tree.set_scroll_offset(scroller, [0.0, 100.0]));
     let window_host = tree
@@ -1175,4 +1175,571 @@ fn local_portal_panel_clips_paint_scrim_blur_exit_and_hits_to_scrolled_ancestor(
     // Surface y of popover is (80 - 100) + 20 = 0..50, so [50, 20] hits the escaped popover!
     assert_eq!(tree.hit_test(root, [50.0, 20.0]), Some(popover));
     assert!(tree.close_presentation(escape_opening));
+}
+
+#[test]
+fn local_portal_replays_rounded_rotated_and_nested_ancestor_clips_in_paint_and_hit_test() {
+    use fret_core::{
+        Transform2d,
+        behaviors::{Layer, LayerKind, OpenPresentation, PortalClip, PortalModal},
+        layout::{Length, Position},
+    };
+    use fret_render::Corners;
+
+    // 1. Rounded-corner ancestor (`radius: 40dp` on `200x200`): corner `[2, 2]` must be clipped
+    //    in BOTH hit-testing and emitted paint/scrim clips, while `[100, 100]` passes both.
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(240.0);
+            s.height = Length::Px(240.0);
+        }),
+    );
+    let rounded = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(200.0);
+                s.height = Length::Px(200.0);
+                s.clip_children = true;
+                s.corners = Corners::all(40.0);
+            }),
+        )
+        .unwrap();
+    let panel = tree
+        .spawn_child(
+            rounded,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(200.0);
+                s.height = Length::Px(200.0);
+            }),
+        )
+        .unwrap();
+    let modal = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(200.0);
+                s.height = Length::Px(200.0);
+                s.background = Color::from_srgb8(20, 40, 90, 255);
+            }),
+        )
+        .unwrap();
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let layer = Layer::new(modal, LayerKind::Modal).with(|l| {
+        l.scrim_color = Color::from_srgb8(0, 0, 0, 128);
+        l.backdrop_blur = 6.0;
+    });
+    let opening = tree
+        .open_presentation(OpenPresentation::portal_panel(host, layer, seat))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([240.0, 240.0])));
+
+    // Corner [2, 2] lies outside the radius-40 corner arc; [100, 100] lies inside.
+    assert_ne!(tree.hit_test(root, [2.0, 2.0]), Some(modal));
+    assert!(!tree.point_passes_clips(modal, [2.0, 2.0]));
+    assert_eq!(tree.hit_test(root, [100.0, 100.0]), Some(modal));
+
+    let (mut text, mut cache, mut list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut list);
+    assert!(list.is_balanced());
+    let mut active_radii: Vec<Corners> = Vec::new();
+    let mut modal_saw_rounded = false;
+    let mut scrim_saw_rounded = false;
+    let mut blur_saw_rounded = false;
+    for cmd in list.commands() {
+        match cmd {
+            DrawCmd::PushClip(ClipShape::Box(clip)) => active_radii.push(clip.corners),
+            DrawCmd::PopClip => {
+                active_radii.pop();
+            }
+            DrawCmd::BackdropBlur { .. } => {
+                blur_saw_rounded = active_radii.iter().any(|c| c.top_left >= 39.5);
+            }
+            DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(0, 0, 0, 128) => {
+                scrim_saw_rounded = active_radii.iter().any(|c| c.top_left >= 39.5);
+            }
+            DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(20, 40, 90, 255) => {
+                modal_saw_rounded = active_radii.iter().any(|c| c.top_left >= 39.5);
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        modal_saw_rounded,
+        "portal content must replay rounded ancestor clip"
+    );
+    assert!(
+        scrim_saw_rounded,
+        "portal scrim must replay rounded ancestor clip"
+    );
+    assert!(
+        blur_saw_rounded,
+        "portal backdrop blur must replay rounded ancestor clip"
+    );
+    assert!(tree.close_presentation(opening));
+
+    // 2. 45-degree rotated clip ancestor + nested local portal: a corner inside the AABB
+    //    but outside the rotated diamond must be clipped in BOTH hit-test and paint.
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(300.0);
+            s.height = Length::Px(300.0);
+        }),
+    );
+    let rotated = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(120.0);
+                s.margin.left = Some(Length::Px(90.0));
+                s.margin.top = Length::Px(90.0);
+                s.clip_children = true;
+            }),
+        )
+        .unwrap();
+    let outer_panel = tree
+        .spawn_child(
+            rotated,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(120.0);
+            }),
+        )
+        .unwrap();
+    let outer_portal = tree
+        .spawn_child(
+            outer_panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(120.0);
+            }),
+        )
+        .unwrap();
+    let inner_panel = tree
+        .spawn_child(
+            outer_portal,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(120.0);
+            }),
+        )
+        .unwrap();
+    let inner_portal = tree
+        .spawn_child(
+            inner_panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(120.0);
+                s.height = Length::Px(120.0);
+                s.background = Color::from_srgb8(180, 90, 210, 255);
+            }),
+        )
+        .unwrap();
+    tree.set_transform(
+        rotated,
+        Transform2d {
+            rotation: std::f32::consts::FRAC_PI_4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let h1 = tree
+        .capture_portal_host(root, outer_panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let o1 = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            h1,
+            Layer::new(outer_portal, LayerKind::Popover),
+            seat,
+        ))
+        .unwrap();
+    let h2 = tree
+        .capture_portal_host(root, inner_panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let o2 = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            h2,
+            Layer::new(inner_portal, LayerKind::Popover),
+            seat,
+        ))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([300.0, 300.0])));
+
+    // Center [150, 150] is inside the 45-degree rotated diamond; [95, 95] is inside its AABB
+    // [65..235] but outside the diamond.
+    assert_eq!(tree.hit_test(root, [150.0, 150.0]), Some(inner_portal));
+    assert_ne!(tree.hit_test(root, [95.0, 95.0]), Some(inner_portal));
+    assert!(!tree.point_passes_clips(inner_portal, [95.0, 95.0]));
+
+    let mut rot_list = DrawList::new();
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut rot_list);
+    assert!(rot_list.is_balanced());
+    let mut transforms: Vec<[[f32; 4]; 4]> = Vec::new();
+    let mut pushed_rotated_clip = false;
+    for cmd in rot_list.commands() {
+        match cmd {
+            DrawCmd::PushTransform(id) => {
+                if let Some(&m) = rot_list.transform(*id) {
+                    transforms.push(m);
+                }
+            }
+            DrawCmd::PopTransform => {
+                transforms.pop();
+            }
+            DrawCmd::PushClip(ClipShape::Box(_))
+                if transforms
+                    .last()
+                    .is_some_and(|m| m[0][1].abs() > 0.1 || m[1][0].abs() > 0.1) =>
+            {
+                pushed_rotated_clip = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        pushed_rotated_clip,
+        "nested local portal under 45-degree rotated clip ancestor must push rotated clip transform"
+    );
+    assert!(tree.close_presentation(o2));
+    assert!(tree.close_presentation(o1));
+}
+
+#[test]
+fn offscreen_local_portal_culls_rotated_blurred_children_and_keeps_exiting_scrim_in_sync() {
+    use fret_core::{
+        Transform2d,
+        behaviors::{
+            Animation, KeyframeTrack, Layer, LayerKind, MotionProperty, OpenPresentation,
+            PortalClip, PortalModal,
+        },
+        layout::{FlexDirection, Length, Overflow, Position},
+    };
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(400.0);
+            s.height = Length::Px(400.0);
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    let _header = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(80.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let scroller = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(320.0);
+                s.flex_shrink = 0.0;
+                s.flex_direction = FlexDirection::Column;
+                s.clip_children = true;
+                s.overflow_y = Overflow::Scroll;
+            }),
+        )
+        .unwrap();
+    let panel = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(260.0);
+                s.height = Length::Px(200.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let _spacer = tree
+        .spawn_child(
+            scroller,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(260.0);
+                s.height = Length::Px(700.0);
+                s.flex_shrink = 0.0;
+            }),
+        )
+        .unwrap();
+    let modal = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.position = Position::Absolute;
+                s.width = Length::Px(260.0);
+                s.height = Length::Px(200.0);
+                s.background = Color::from_srgb8(15, 25, 40, 220);
+            }),
+        )
+        .unwrap();
+    let rotated_blur_child = tree
+        .spawn_child(
+            modal,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(100.0);
+                s.height = Length::Px(100.0);
+                s.background = Color::from_srgb8(210, 80, 120, 255);
+                s.backdrop_blur = 10.0;
+            }),
+        )
+        .unwrap();
+    tree.set_transform(
+        rotated_blur_child,
+        Transform2d {
+            rotation: std::f32::consts::FRAC_PI_4,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let layer = Layer::new(modal, LayerKind::Modal).with(|l| {
+        l.scrim_color = Color::from_srgb8(0, 0, 0, 140);
+        l.backdrop_blur = 8.0;
+    });
+    let opening = tree
+        .open_presentation(OpenPresentation::portal_panel(host, layer, seat))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 400.0])));
+
+    let (mut text, mut cache, mut list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+
+    // 1. Live scroll completely offscreen -> 0 portal/child/scrim/blur commands!
+    assert!(tree.set_scroll_offset(scroller, [0.0, 260.0]));
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut list);
+    assert!(list.is_balanced());
+    assert!(
+        !list
+            .commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::BackdropBlur { .. })
+                || matches!(
+                    cmd,
+                    DrawCmd::SdfQuad { fill, .. }
+                        if *fill == Color::from_srgb8(15, 25, 40, 220)
+                            || *fill == Color::from_srgb8(210, 80, 120, 255)
+                            || *fill == Color::from_srgb8(0, 0, 0, 140)
+                )),
+        "offscreen local portal with rotated+blurred child must emit 0 portal/scrim/blur cmds"
+    );
+
+    // 2. Scroll back in, begin exit animation, then scroll mid-exit and verify content + scrim +
+    //    blur stay synchronized, and full scroll-out mid-exit culls all three to 0 commands!
+    assert!(tree.set_scroll_offset(scroller, [0.0, 40.0]));
+    let exit_anim = std::sync::Arc::new(Animation {
+        tracks: vec![
+            KeyframeTrack::new(
+                MotionProperty::Opacity,
+                vec![(0.0, 1.0.into()), (0.3, 0.0.into())],
+            )
+            .unwrap(),
+        ],
+        ..Animation::default()
+    });
+    tree.set_exit_animation(modal, Some(exit_anim));
+    assert!(tree.retire_presentation(opening));
+    let _ = tree.tick_animations(0.05);
+
+    // Mid-exit scroll to 120dp -> visible band is y = 80..160 (panel 80-120 = -40..160).
+    assert!(tree.set_scroll_offset(scroller, [0.0, 120.0]));
+    let mut mid_list = DrawList::new();
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut mid_list);
+    assert!(mid_list.is_balanced());
+    let mut active_clips: Vec<Rect> = Vec::new();
+    let mut scrim_bounds = None;
+    let mut modal_clip = None;
+    let mut blur_bounds = None;
+    for cmd in mid_list.commands() {
+        match cmd {
+            DrawCmd::PushClip(ClipShape::Box(clip)) => active_clips.push(clip.bounds),
+            DrawCmd::PopClip => {
+                active_clips.pop();
+            }
+            DrawCmd::BackdropBlur { bounds, .. } if blur_bounds.is_none() => {
+                blur_bounds = Some(*bounds);
+            }
+            DrawCmd::SdfQuad { fill, bounds, .. }
+                if fill.r == 0.0 && fill.g == 0.0 && fill.b == 0.0 && fill.a > 0.0 =>
+            {
+                scrim_bounds = Some(*bounds);
+            }
+            DrawCmd::SdfQuad { fill, .. } if *fill == Color::from_srgb8(15, 25, 40, 220) => {
+                modal_clip = active_clips.first().copied();
+            }
+            _ => {}
+        }
+    }
+    let expected = Rect::new(0.0, 80.0, 260.0, 80.0);
+    assert_eq!(scrim_bounds, Some(expected));
+    assert_eq!(blur_bounds, Some(expected));
+    assert_eq!(modal_clip, Some(expected));
+
+    // Mid-exit full scroll-out (offset 260dp): content + scrim + blur ALL cull to 0 commands!
+    assert!(tree.set_scroll_offset(scroller, [0.0, 260.0]));
+    let mut gone_list = DrawList::new();
+    extract_draw_list_with_damage(&tree, root, &mut text, &mut cache, 1.0, &mut gone_list);
+    assert!(gone_list.is_balanced());
+    assert!(
+        !gone_list
+            .commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::BackdropBlur { .. })
+                || matches!(
+                    cmd,
+                    DrawCmd::SdfQuad { fill, .. }
+                        if *fill == Color::from_srgb8(15, 25, 40, 220)
+                            || *fill == Color::from_srgb8(210, 80, 120, 255)
+                            || *fill == Color::from_srgb8(0, 0, 0, 140)
+                )),
+        "mid-exit full scroll-out must cull exiting content, scrim, and backdrop blur together"
+    );
+    let _ = tree.tick_animations(0.5);
+}
+
+#[test]
+fn deep_ancestor_clip_chains_at_depth_33_and_64_incur_zero_steady_state_allocations() {
+    use fret_core::{
+        behaviors::{Layer, LayerKind, OpenPresentation, PortalClip, PortalModal},
+        layout::{Length, Position},
+    };
+
+    for depth in [33usize, 64usize] {
+        let mut tree = UiTree::new();
+        let clip_style = NodeStyle::default().with(|s| {
+            s.width = Length::Px(300.0);
+            s.height = Length::Px(300.0);
+            s.clip_children = true;
+        });
+        let root = tree.spawn(NodeKind::Box, clip_style.clone());
+        let mut cur = root;
+        for _ in 1..depth {
+            cur = tree
+                .spawn_child(cur, NodeKind::Box, clip_style.clone())
+                .unwrap();
+        }
+        let panel = tree
+            .spawn_child(
+                cur,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(200.0);
+                    s.height = Length::Px(200.0);
+                }),
+            )
+            .unwrap();
+        let outer_portal = tree
+            .spawn_child(
+                panel,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.position = Position::Absolute;
+                    s.width = Length::Px(180.0);
+                    s.height = Length::Px(180.0);
+                }),
+            )
+            .unwrap();
+        let inner_panel = tree
+            .spawn_child(
+                outer_portal,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(160.0);
+                    s.height = Length::Px(160.0);
+                }),
+            )
+            .unwrap();
+        let inner_portal = tree
+            .spawn_child(
+                inner_panel,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.position = Position::Absolute;
+                    s.width = Length::Px(140.0);
+                    s.height = Length::Px(140.0);
+                    s.background = Color::from_srgb8(40, 120, 200, 255);
+                }),
+            )
+            .unwrap();
+
+        let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+        let h1 = tree
+            .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+            .unwrap();
+        let o1 = tree
+            .open_presentation(OpenPresentation::portal_panel(
+                h1,
+                Layer::new(outer_portal, LayerKind::Popover),
+                seat,
+            ))
+            .unwrap();
+        let h2 = tree
+            .capture_portal_host(root, inner_panel, PortalClip::Panel, PortalModal::Local)
+            .unwrap();
+        let o2 = tree
+            .open_presentation(OpenPresentation::portal_panel(
+                h2,
+                Layer::new(inner_portal, LayerKind::Popover),
+                seat,
+            ))
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([300.0, 300.0])));
+
+        let (mut text, mut cache, mut list) =
+            (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+        // Warm PaintCache and DrawList buffers.
+        extract_draw_list_unobserved(&tree, root, &mut text, &mut cache, 1.0, &mut list);
+        extract_draw_list_unobserved(&tree, root, &mut text, &mut cache, 1.0, &mut list);
+        assert_eq!(tree.hit_test(root, [50.0, 50.0]), Some(inner_portal));
+
+        let info = allocation_counter::measure(|| {
+            for _ in 0..4 {
+                extract_draw_list_unobserved(&tree, root, &mut text, &mut cache, 1.0, &mut list);
+                assert_eq!(tree.hit_test(root, [50.0, 50.0]), Some(inner_portal));
+                assert!(tree.point_passes_clips(inner_portal, [50.0, 50.0]));
+                assert!(tree.portal_panel_surface_clip(inner_portal).is_some());
+            }
+        });
+        assert_eq!(
+            info.count_total, 0,
+            "depth={depth} deep clip chain + nested local portal must incur 0 steady-state allocs: {info:?}"
+        );
+        assert!(tree.close_presentation(o2));
+        assert!(tree.close_presentation(o1));
+    }
 }

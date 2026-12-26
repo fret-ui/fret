@@ -720,3 +720,139 @@ export component Main() {
     assert_eq!(stats.wake_count(), 1);
     assert_eq!(stats.wake_reason(), Some(PaneWakeReason::PendingWork));
 }
+
+#[test]
+fn dock_tab_re_reveal_a_b_a_snaps_hidden_data_changes_with_headless_parity() {
+    use fret_core::PseudoState;
+    use fret_data::parse_blueprint;
+
+    const TAB_A: SurfaceId = SurfaceId::ROOT;
+    const TAB_B: SurfaceId = SurfaceId(2);
+
+    let source = r##"@fret(1)
+extern readonly tone: String = "pane.tone"
+tokens PaneTokens { bg: Color = #f8f8fc }
+theme dark for PaneTokens { bg = #101018 }
+skin CardSkin {
+    bg: $PaneTokens.bg
+    @transition(prop: .bg, duration: 200ms, curve: .linear)
+    when .hover { bg: #3b82f6 }
+}
+export component Main() {
+    col @theme(apply: tone == "dark" ? dark : null) {
+        frame &card(skin: CardSkin, w: 120px, h: 60px)
+    }
+}
+"##;
+    let module = parse_blueprint(source).unwrap().compile(&[]).unwrap();
+
+    let mut tree_a = UiTree::new();
+    let mut store_a = fret_data::DataStore::new();
+    let tone_a = store_a.path("pane.tone");
+    assert!(store_a.set(tone_a, "light".into()));
+    let mount_a = module
+        .mount(
+            &mut tree_a,
+            &mut store_a,
+            "Main",
+            fret_data::patch::MountOptions::default(),
+        )
+        .unwrap();
+    let root_a = mount_a.root();
+    let card_a = mount_a.named_node("card").unwrap();
+    let ui_a = HostedSurface::new(tree_a, store_a, Default::default(), root_a);
+
+    let mut host =
+        HostSession::new_with_fonts(Default::default(), ui_a, crate::FontPolicy::BundledOnly);
+    assert!(host.add_tab(TAB_B, surface(), KeepLifecycle::Keep));
+    let item_a = ItemId::try_new(TAB_A.0).unwrap();
+    let item_b = ItemId::try_new(TAB_B.0).unwrap();
+    let layout = dockspace::DockLayout::single(dockspace::DockNode::tabs([item_a, item_b]));
+    host.set_dockspace(layout).unwrap();
+
+    struct DockParityApp {
+        mount_a: fret_data::patch::MountedBlueprint,
+        shared_tone: &'static str,
+        prepared: Vec<SurfaceId>,
+    }
+    impl HostApp for DockParityApp {
+        fn pane_scheduling(&self, _: SurfaceId) -> PaneScheduling {
+            PaneScheduling::OnDirty
+        }
+        fn frame_mounts(
+            &mut self,
+            surface: SurfaceId,
+        ) -> impl Iterator<Item = &mut fret_data::patch::MountedBlueprint> {
+            (surface == TAB_A).then_some(&mut self.mount_a).into_iter()
+        }
+        fn prepare_surface(&mut self, surface: SurfaceId, ui: &mut HostedSurface) {
+            self.prepared.push(surface);
+            if surface == TAB_A {
+                let path = ui.store.path("pane.tone");
+                let _ = ui.store.set(path, self.shared_tone.into());
+            }
+        }
+    }
+
+    let mut app = DockParityApp {
+        mount_a,
+        shared_tone: "light",
+        prepared: Vec::new(),
+    };
+    let coords = SurfaceCoordinates::new([600, 300], 1., 1.);
+
+    // 1. Initial frame with Tab A active -> light background, prepare_surface called in headless dock!
+    host.step_dock_frame_with_dt(&mut app, coords, 0.016)
+        .unwrap();
+    assert!(app.prepared.contains(&TAB_A));
+    assert_eq!(
+        host.surface(TAB_A)
+            .unwrap()
+            .tree
+            .style(card_a)
+            .unwrap()
+            .background,
+        fret_render::Color::from_hex("#f8f8fc").unwrap()
+    );
+
+    // 2. Switch to Tab B (hiding Tab A) and mutate shared tone to "dark" while A is hidden.
+    assert_eq!(host.prepare_show(&mut app, TAB_B).unwrap(), None);
+    host.step_dock_frame_with_dt(&mut app, coords, 0.016)
+        .unwrap();
+    app.shared_tone = "dark";
+    app.prepared.clear();
+
+    // 3. Re-reveal Tab A (`A -> B -> A`) via headless `step_dock_frame_with_dt` WITHOUT calling
+    //    `prepare_show` manually (simulating tab click directly in dockspace):
+    //    `compose_dock_panes` MUST detect `was_hidden`, invoke `prepare_surface`, and snap frame 0!
+    let dock = host.dock.as_mut().unwrap();
+    dock.show(TAB_A).unwrap();
+    host.step_dock_frame_with_dt(&mut app, coords, 0.016)
+        .unwrap();
+    assert!(
+        app.prepared.contains(&TAB_A),
+        "headless compose_dock_panes must invoke prepare_surface just like native dock frames"
+    );
+    let ui_a = host.surface(TAB_A).unwrap();
+    assert_eq!(
+        ui_a.tree.style(card_a).unwrap().background,
+        fret_render::Color::from_hex("#101018").unwrap(),
+        "re-revealed Tab A (A -> B -> A) must snap to hidden data change on frame 0"
+    );
+    assert!(
+        !ui_a.tree.has_active_animations(),
+        "re-revealed Tab A must not play a stale light-to-dark fade"
+    );
+
+    // 4. Subsequent hover on Tab A transitions smoothly!
+    host.surface_mut(TAB_A)
+        .unwrap()
+        .tree
+        .set_pseudo_state(card_a, PseudoState::HOVERED, true);
+    host.step_dock_frame_with_dt(&mut app, coords, 0.016)
+        .unwrap();
+    assert!(
+        host.surface(TAB_A).unwrap().tree.has_active_animations(),
+        "hover after A -> B -> A reveal frame must animate smoothly"
+    );
+}

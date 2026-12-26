@@ -289,26 +289,441 @@ fn display_none_to_visible_and_surface_reveal_snap_without_stale_transition() {
         "@starting reveal must still allow explicit enter transition"
     );
 
-    // Surface reveal snap settles in-flight motion and snaps restyles until frame tick.
-    tree.mark_surface_reveal_snap(root);
-    assert!(!tree.has_active_animations());
+    // Surface reveal snap settles stale pre-parked motion and snaps restyles until frame tick.
+    let _ = tree.tick_animations(0.016);
     tree.node_mut(child)
         .unwrap()
         .set_style(NodeStyle::default().with(|s| {
             s.background = Color::WHITE;
         }))
         .unwrap();
-    assert_eq!(tree.style(child).unwrap().background, Color::WHITE);
-    assert!(!tree.has_active_animations());
+    assert!(tree.has_active_animations());
     let _ = tree.tick_animations(0.016);
+    tree.mark_surface_reveal_snap(root);
+    assert!(!tree.has_active_animations());
     tree.node_mut(child)
         .unwrap()
         .set_style(NodeStyle::default().with(|s| {
             s.background = dark;
         }))
         .unwrap();
+    assert_eq!(tree.style(child).unwrap().background, dark);
+    assert!(!tree.has_active_animations());
+    let _ = tree.tick_animations(0.016);
+    tree.node_mut(child)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.background = Color::WHITE;
+        }))
+        .unwrap();
     assert!(
         tree.has_active_animations(),
         "after reveal frame ticks, normal transitions resume"
+    );
+}
+
+#[test]
+fn set_control_hidden_preserves_in_flight_transition_targets_on_unhide() {
+    use fret_render::Color;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let initial_bg = Color::from_srgb8(20, 40, 80, 255);
+    let target_bg = Color::from_srgb8(220, 60, 100, 255);
+    let node = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.background = initial_bg;
+                s.opacity = 0.2;
+            }),
+        )
+        .unwrap();
+    let spec = TransitionSpec {
+        duration: 0.4,
+        curve: Curve::Linear,
+    };
+    tree.set_transitions(
+        node,
+        &[
+            (MotionProperty::Background, spec),
+            (MotionProperty::Opacity, spec),
+        ],
+    );
+    tree.node_mut(node)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.background = target_bg;
+            s.opacity = 1.0;
+        }))
+        .unwrap();
+    // Advance mid-flight (25% through 400ms transition).
+    let _ = tree.tick_animations(0.1);
+    let mid_opacity = tree.style(node).unwrap().opacity;
+    assert!(mid_opacity > 0.25 && mid_opacity < 0.9, "mid={mid_opacity}");
+
+    // Hide via `set_control_hidden(true)` (partial edit carrying current sampled bg/opacity),
+    // wait, then unhide: exact final target bg and opacity MUST be restored!
+    tree.set_control_hidden(node, true);
+    let _ = tree.tick_animations(0.5);
+    tree.set_control_hidden(node, false);
+    assert_eq!(
+        tree.style(node).unwrap().background,
+        target_bg,
+        "set_control_hidden(true) must settle partial-edit transition to final target bg"
+    );
+    assert!(
+        (tree.style(node).unwrap().opacity - 1.0).abs() < 1e-4,
+        "set_control_hidden(true) must settle partial-edit transition to final target opacity, got {}",
+        tree.style(node).unwrap().opacity
+    );
+}
+
+#[test]
+fn effective_display_mode_query_and_apply_property_reveal_snap_correctly() {
+    use crate::layout::DisplayMode;
+    use fret_render::Color;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let dark = Color::from_srgb8(18, 22, 30, 255);
+    let spec = TransitionSpec {
+        duration: 0.2,
+        curve: Curve::Linear,
+    };
+
+    // 1. DisplayMode::None -> DisplayMode::Auto
+    let mode_box = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.display_mode = DisplayMode::None;
+                s.background = Color::WHITE;
+            }),
+        )
+        .unwrap();
+    let mode_child = tree
+        .spawn_child(
+            mode_box,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.background = Color::WHITE),
+        )
+        .unwrap();
+    tree.set_transitions(mode_box, &[(MotionProperty::Background, spec)]);
+    tree.set_transitions(mode_child, &[(MotionProperty::Background, spec)]);
+    tree.node_mut(mode_box)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.display_mode = DisplayMode::Auto;
+            s.background = dark;
+        }))
+        .unwrap();
+    tree.node_mut(mode_child)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| s.background = dark))
+        .unwrap();
+    assert_eq!(tree.style(mode_box).unwrap().background, dark);
+    assert_eq!(tree.style(mode_child).unwrap().background, dark);
+    assert!(!tree.has_active_animations());
+    let _ = tree.tick_animations(0.016);
+
+    // 2. publish_query_display(None -> Auto)
+    tree.publish_query_display(mode_box, Some(DisplayMode::None));
+    tree.publish_query_display(mode_box, Some(DisplayMode::Auto));
+    tree.node_mut(mode_child)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| s.background = Color::WHITE))
+        .unwrap();
+    assert_eq!(tree.style(mode_child).unwrap().background, Color::WHITE);
+    assert!(!tree.has_active_animations());
+    let _ = tree.tick_animations(0.016);
+
+    // 3. NodeMut::apply_property("display", "none" -> "flex")
+    assert!(
+        tree.node_mut(mode_box)
+            .unwrap()
+            .apply_property("display", &"none".into())
+    );
+    assert!(
+        tree.node_mut(mode_box)
+            .unwrap()
+            .apply_property("display", &"flex".into())
+    );
+    tree.node_mut(mode_child)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| s.background = dark))
+        .unwrap();
+    assert_eq!(tree.style(mode_child).unwrap().background, dark);
+    assert!(!tree.has_active_animations());
+}
+
+#[test]
+fn fresh_starting_enter_transitions_survive_surface_and_subtree_reveal_snaps() {
+    use crate::layout::Display;
+    use fret_render::Color;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let spec = TransitionSpec {
+        duration: 0.2,
+        curve: Curve::Linear,
+    };
+
+    // 1. First-open popup with explicit @starting survives mark_surface_reveal_snap on same tick.
+    let popup = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.opacity = 0.0),
+        )
+        .unwrap();
+    tree.set_transitions(popup, &[(MotionProperty::Opacity, spec)]);
+    tree.mark_starting(popup);
+    tree.node_mut(popup)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| s.opacity = 1.0))
+        .unwrap();
+    tree.mark_surface_reveal_snap(root);
+    assert!(
+        tree.has_active_animations(),
+        "fresh @starting enter transition on first-open popup must survive surface reveal snap"
+    );
+    let _ = tree.tick_animations(0.1);
+    let mid = tree.style(popup).unwrap().opacity;
+    assert!(
+        mid > 0.2 && mid < 0.85,
+        "popup @starting enter must interpolate live mid-transition, got {mid}"
+    );
+    let _ = tree.tick_animations(0.2);
+
+    // 2. Rapid reopen: hide -> mark_starting -> show + reveal snap preserves fresh enter.
+    tree.node_mut(popup)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.display = Display::None;
+            s.opacity = 0.0;
+        }))
+        .unwrap();
+    tree.mark_starting(popup);
+    tree.node_mut(popup)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.display = Display::Flex;
+            s.opacity = 1.0;
+        }))
+        .unwrap();
+    tree.mark_surface_reveal_snap(root);
+    assert!(tree.has_active_animations());
+    let _ = tree.tick_animations(0.1);
+    let reopen_mid = tree.style(popup).unwrap().opacity;
+    assert!(
+        reopen_mid > 0.2 && reopen_mid < 0.85,
+        "rapid reopen @starting enter must interpolate live, got {reopen_mid}"
+    );
+    let _ = tree.tick_animations(0.2);
+
+    // 3. Parent/child publish order: child publishes @starting enter BEFORE parent transitions
+    //    Display::None -> Flex (note_subtree_reveal_snap) — child's enter transition survives!
+    let parent = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.display = Display::None),
+        )
+        .unwrap();
+    let child = tree
+        .spawn_child(
+            parent,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.opacity = 0.0;
+                s.background = Color::WHITE;
+            }),
+        )
+        .unwrap();
+    tree.set_transitions(child, &[(MotionProperty::Opacity, spec)]);
+    tree.mark_starting(child);
+    tree.node_mut(child)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.opacity = 1.0;
+            s.background = Color::WHITE;
+        }))
+        .unwrap();
+    // Parent now reveals from Display::None -> Flex: must NOT kill child's fresh @starting enter!
+    tree.node_mut(parent)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| s.display = Display::Flex))
+        .unwrap();
+    assert!(
+        tree.has_active_animations(),
+        "parent Display::None -> Flex reveal must preserve child's fresh @starting enter"
+    );
+    let _ = tree.tick_animations(0.1);
+    let child_mid = tree.style(child).unwrap().opacity;
+    assert!(
+        child_mid > 0.2 && child_mid < 0.85,
+        "child @starting enter after parent reveal must interpolate live, got {child_mid}"
+    );
+}
+
+#[test]
+fn unmounting_theme_scope_snaps_lexical_portal_and_reparented_slot_descendants() {
+    use crate::{
+        SeatId,
+        behaviors::{Layer, LayerKind, OpenPresentation, PortalClip, PortalModal},
+        runtime::ThemeContextId,
+    };
+    use fret_render::Color;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let theme_host = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let panel = tree
+        .spawn_child(theme_host, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let portal = tree
+        .spawn_child(
+            panel,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.background = Color::WHITE),
+        )
+        .unwrap();
+    // Reparented slot mounted outside `theme_host` physically, linked lexically via set_node_theme_parent.
+    let slot_child = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.background = Color::WHITE),
+        )
+        .unwrap();
+    assert!(tree.set_node_theme_parent(slot_child, Some(theme_host)));
+
+    let scope = tree
+        .mount_theme_scope(theme_host, ThemeContextId(1), [1 << 2, 0, 0, 0])
+        .unwrap();
+    let _ = scope;
+    let _ = tree.tick_animations(0.016);
+
+    let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
+    let host = tree
+        .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
+        .unwrap();
+    let opening = tree
+        .open_presentation(OpenPresentation::portal_panel(
+            host,
+            Layer::new(portal, LayerKind::Popover),
+            seat,
+        ))
+        .unwrap();
+
+    let spec = TransitionSpec {
+        duration: 0.2,
+        curve: Curve::Linear,
+    };
+    tree.set_transitions(portal, &[(MotionProperty::Background, spec)]);
+    tree.set_transitions(slot_child, &[(MotionProperty::Background, spec)]);
+
+    // Start in-flight hover transitions on both portal and reparented slot before unmounting theme scope.
+    let hover = Color::from_srgb8(100, 120, 140, 255);
+    for id in [portal, slot_child] {
+        tree.node_mut(id)
+            .unwrap()
+            .set_style(NodeStyle::default().with(|s| s.background = hover))
+            .unwrap();
+    }
+    assert!(tree.has_active_animations());
+
+    // Unmounting theme scope MUST settle active appearance transitions and snap new theme writes
+    // on BOTH the live portal AND the lexically-linked reparented slot!
+    assert!(tree.unmount_theme_scope(theme_host));
+    assert!(
+        !tree.has_active_animations(),
+        "unmounting theme scope must settle in-flight appearance transitions on lexical portals & slots"
+    );
+    let fallback_bg = Color::from_srgb8(24, 28, 36, 255);
+    for id in [portal, slot_child] {
+        tree.node_mut(id)
+            .unwrap()
+            .set_style(NodeStyle::default().with(|s| s.background = fallback_bg))
+            .unwrap();
+        assert_eq!(
+            tree.style(id).unwrap().background,
+            fallback_bg,
+            "node {id:?} must snap immediately after theme scope unmount"
+        );
+    }
+    assert!(!tree.has_active_animations());
+    assert!(tree.close_presentation(opening));
+}
+
+#[test]
+fn settle_active_transitions_reuses_motion_scratch_with_zero_warmed_allocations() {
+    use fret_render::Color;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let spec = TransitionSpec {
+        duration: 0.3,
+        curve: Curve::Linear,
+    };
+    let mut nodes = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let id = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.background = Color::WHITE),
+            )
+            .unwrap();
+        tree.set_transitions(
+            id,
+            &[
+                (MotionProperty::Background, spec),
+                (MotionProperty::BorderColor, spec),
+                (MotionProperty::TextColor, spec),
+                (MotionProperty::Tint, spec),
+                (MotionProperty::Opacity, spec),
+            ],
+        );
+        nodes.push(id);
+    }
+
+    let start_batch = |tree: &mut UiTree, bg: Color| {
+        for &id in &nodes {
+            tree.node_mut(id)
+                .unwrap()
+                .set_style(NodeStyle::default().with(|s| {
+                    s.background = bg;
+                    s.border_color = bg;
+                    s.text_color = bg;
+                    s.tint = bg;
+                    s.opacity = 0.5;
+                }))
+                .unwrap();
+        }
+    };
+
+    // Warm the scratch buffers with 16 active nodes x 5 channels.
+    start_batch(&mut tree, Color::BLACK);
+    tree.note_surface_appearance_changed(root);
+    let _ = tree.tick_animations(0.016);
+    start_batch(&mut tree, Color::WHITE);
+    tree.note_surface_appearance_changed(root);
+    let _ = tree.tick_animations(0.016);
+
+    // Now start 16 active transitions and verify `note_surface_appearance_changed` allocates 0 bytes!
+    start_batch(&mut tree, Color::BLACK);
+    assert!(tree.has_active_animations());
+    let info = allocation_counter::measure(|| {
+        tree.note_surface_appearance_changed(root);
+    });
+    assert_eq!(
+        info.count_total, 0,
+        "warmed settle_active_transitions with 16 active nodes must allocate 0 bytes: {info:?}"
     );
 }

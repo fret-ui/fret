@@ -218,7 +218,7 @@ macro_rules! style_columns {
 
         $(
             #[derive(Debug, Clone, Copy)]
-            pub(crate) struct $row { $($bits: NodeBits, $qdisplay: Option<DisplayMode>,)? $(pub(crate) $field: $ty,)+ }
+            pub(crate) struct $row { $($bits: NodeBits, pub(crate) $qdisplay: Option<DisplayMode>,)? $(pub(crate) $field: $ty,)+ }
         )+
 
         impl NodeFlags {
@@ -914,7 +914,7 @@ style_columns! {
     }
 }
 
-fn effective_display(
+pub(crate) fn effective_display(
     legacy: Display,
     mode: DisplayMode,
     topology: Option<ContainerTopology>,

@@ -1322,7 +1322,7 @@ impl Accessibility {
                 node.set_column_count(columns);
             }
             place(&mut node, spatial(tree, id, parent));
-            if parent.is_none() && tree.portal_panel_surface_clip(id).is_some() {
+            if tree.portal_panel_surface_clip(id).is_some() {
                 node.set_clips_children();
             }
             project_links(&mut pass, &self.nodes, id, &semantic, &mut node);
@@ -1926,41 +1926,6 @@ fn surface_spatial(tree: &UiTree, id: NodeId) -> Option<Spatial> {
     }
 }
 
-fn clip_local_to_surface_rect(local: Rect, world: Affine, clip: Rect) -> Rect {
-    if clip.width <= 0.0 || clip.height <= 0.0 || world.determinant().abs() <= 1e-12 {
-        return Rect::default();
-    }
-    let inv = world.inverse();
-    let corners = [
-        (f64::from(clip.x), f64::from(clip.y)),
-        (f64::from(clip.x + clip.width), f64::from(clip.y)),
-        (f64::from(clip.x), f64::from(clip.y + clip.height)),
-        (
-            f64::from(clip.x + clip.width),
-            f64::from(clip.y + clip.height),
-        ),
-    ];
-    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for (x, y) in corners {
-        let p = inv * accesskit::Point::new(x, y);
-        min_x = min_x.min(p.x);
-        min_y = min_y.min(p.y);
-        max_x = max_x.max(p.x);
-        max_y = max_y.max(p.y);
-    }
-    if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
-        return Rect::default();
-    }
-    let clip_local = Rect::new(
-        min_x as f32,
-        min_y as f32,
-        (max_x - min_x).max(0.0) as f32,
-        (max_y - min_y).max(0.0) as f32,
-    );
-    local.intersection(clip_local).unwrap_or_default()
-}
-
 fn spatial(tree: &UiTree, id: NodeId, parent: Option<NodeId>) -> Spatial {
     // Nested menu layers are visually independent of their accessible parent.
     let reparented_layer = parent.is_some() && tree.layers().is_layer_root(id);
@@ -1978,12 +1943,8 @@ fn spatial(tree: &UiTree, id: NodeId, parent: Option<NodeId>) -> Spatial {
     let Some((rect, world)) = surface_spatial(tree, id) else {
         return (Rect::default(), Affine::IDENTITY);
     };
+    let rect = tree.portal_panel_local_clip(id, rect).unwrap_or(rect);
     let Some(parent) = parent else {
-        let rect = if let Some(clip) = tree.portal_panel_surface_clip(id) {
-            clip_local_to_surface_rect(rect, world, clip)
-        } else {
-            rect
-        };
         return (rect, world);
     };
     let parent_world = surface_spatial(tree, parent).map_or(Affine::IDENTITY, |(_, world)| world);
