@@ -54,6 +54,10 @@ pub struct TickSample {
     pub tick_cpu_us: f64,
     pub steady_alloc_bytes: u32,
     pub repainted: bool,
+    pub wake_parked: bool,
+    pub draw_commands: u32,
+    pub glyph_count: u32,
+    pub live_nodes: u32,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -106,6 +110,19 @@ impl WebPlayer {
         self.session.preferences(theme, rtl);
     }
 
+    /// Sets the live text scale factor within `[0.75, 2.5]` without remounting.
+    pub fn set_text_scale(&mut self, scale: f32) -> Result<f32, JsError> {
+        self.session.set_text_scale(scale).map_err(error)
+    }
+
+    /// Sets the active control density (`compact`, `regular`, `comfortable`, or `touch`).
+    pub fn set_density(&mut self, density: &str) -> Result<String, JsError> {
+        self.session
+            .set_density(density)
+            .map(str::to_owned)
+            .map_err(error)
+    }
+
     /// Configures named input roles before the first load. Keys are role names and values are seat IDs.
     pub fn set_input_roles(&mut self, roles: JsValue) -> Result<(), JsError> {
         self.session
@@ -156,6 +173,10 @@ impl WebPlayer {
             tick_cpu_us: elapsed,
             steady_alloc_bytes: bytes as u32,
             repainted: frame.repainted,
+            wake_parked: matches!(frame.wake, fret_core::WakeDemand::Parked),
+            draw_commands: self.session.list.commands().len() as u32,
+            glyph_count: self.session.list.glyphs().len() as u32,
+            live_nodes: self.session.live_node_count(),
         })
     }
 

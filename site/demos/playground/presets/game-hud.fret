@@ -1,44 +1,111 @@
 @fret(1)
 export tokens FlightTokens as hud {
-    surface: Color = #0c1820
-    panel: Color = #142630
-    track: Color = #2f4651
-    border: Color = #35535c
-    ink: Color = #e0f6f2
-    muted: Color = #9ac1c6
-    accent: Color = #57d4b7
-    hover: Color = #244653
-    pressed: Color = #1b3540
-    focus: Color = #f4c887
-    radius_xs: Length = 2dp
-    radius_dot: Length = 4dp
-    radius_md: Length = 5dp
+    surface: Color = #080d14
+    deck: Color = #0e1622
+    panel: Color = #131e2e
+    panel_elevated: Color = #18263a
+    track: Color = #1f3045
+    border: Color = #253850
+    border_strong: Color = #36506f
+    rim: Color = #ffffff18
+    shadow_key: Color = #00000066
+    shadow_ambient: Color = #00000038
+    ink: Color = #eef6fb
+    secondary: Color = #b5cad9
+    muted: Color = #7f9bb2
+    accent: Color = #2dd4bf
+    accent_end: Color = #38bdf8
+    accent_tint: Color = #2dd4bf20
+    accent_border: Color = #2dd4bf52
+    accent_on: Color = #06141a
+    accent_hover: Color = #5eead4
+    accent_pressed: Color = #14b8a6
+    amber: Color = #f59e0b
+    amber_end: Color = #fbbf24
+    amber_tint: Color = #f59e0b20
+    danger: Color = #fb7185
+    danger_tint: Color = #fb718524
+    danger_border: Color = #fb718566
+    input_bg: Color = #0b121c
+    hover: Color = #1b2b40
+    pressed: Color = #142133
+    focus: Color = #38bdf8
+    radius_xs: Length = 3dp
+    radius_sm: Length = 6dp
+    radius_md: Length = 10dp
+    radius_lg: Length = 14dp
+    radius_pill: Length = 999dp
+    micro_size: Length = 0.6875rem
     label_size: Length = 0.75rem
-    heading_size: Length = 1.625rem
+    body_size: Length = 0.875rem
+    metric_size: Length = 1.25rem
+    heading_size: Length = 1.5rem
+    motion_fast: Duration = 90ms
 }
 
 export theme light for FlightTokens {
-    surface = #dce7ea
-    panel = #f6fafb
-    track = #bdd0d8
-    border = #577984
-    ink = #19323d
-    muted = #365563
-    accent = #007f6b
-    hover = #d6e8ec
-    pressed = #bfd8de
-    focus = #894a0c
+    surface = #eef3f8
+    deck = #ffffff
+    panel = #f8fafc
+    panel_elevated = #ffffff
+    track = #dbe4ee
+    border = #cbd5e1
+    border_strong = #94a3b8
+    rim = #ffffffcc
+    shadow_key = #0f172a18
+    shadow_ambient = #0f172a0c
+    ink = #0f172a
+    secondary = #334155
+    muted = #52657a
+    accent = #0f766e
+    accent_end = #0369a1
+    accent_tint = #0f766e16
+    accent_border = #0f766e44
+    accent_on = #ffffff
+    accent_hover = #115e59
+    accent_pressed = #134e4a
+    amber = #d97706
+    amber_end = #f59e0b
+    amber_tint = #d977061a
+    danger = #dc2626
+    danger_tint = #dc262618
+    danger_border = #dc262655
+    input_bg = #ffffff
+    hover = #e2e8f0
+    pressed = #cbd5e1
+    focus = #0284c7
 }
 
 export theme high_contrast for FlightTokens {
-    surface = #000
-    panel = #000
-    track = #545454
-    border = #fff
-    ink = #fff
-    muted = #fff
-    hover = #263342
-    pressed = #17212b
+    surface = #000000
+    deck = #000000
+    panel = #0c0c0c
+    panel_elevated = #121212
+    track = #404040
+    border = #ffffff
+    border_strong = #ffffff
+    rim = #00000000
+    shadow_key = #00000000
+    shadow_ambient = #00000000
+    ink = #ffffff
+    secondary = #ffffff
+    muted = #e5e5e5
+    accent = #ffdf6b
+    accent_end = #ffdf6b
+    accent_tint = #292200
+    accent_border = #ffdf6b
+    accent_on = #000000
+    accent_hover = #ffe999
+    accent_pressed = #e6c245
+    amber = #ffdf6b
+    amber_end = #ffdf6b
+    amber_tint = #292200
+    danger = #ff8a8a
+    danger_tint = #330000
+    danger_border = #ff8a8a
+    input_bg = #000000
+    hover = #262626
+    pressed = #1a1a1a
     focus = #ffdf6b
 }
 
@@ -46,28 +113,127 @@ extern readonly shield_max: Int = "demo.shield_max"
 
 const shield_sample: Int = 68
 
-computed shield_reading: String = shield_max > 0 ? f"{shield_sample} / {shield_max}" : "FAULT · FALLBACK"
+computed shield_online: Bool = shield_max > 0
 
-computed shield_fill: Length = pct(shield_max > 0 ? ratio(shield_sample / shield_max) * 100.0 : 0.0)
+computed shield_reading: String = shield_online ? f"{shield_sample} / {shield_max}" : "FAULT · FALLBACK"
 
-skin ConsoleControl {
-    h: clamp(44dp, .fit, 72dp)
-    pad_x: 12dp
-    radius: $hud.radius_md
+computed shield_pct: String = shield_online ? f"{ratio(shield_sample / shield_max) * 100.0:.0}%" : "ERR"
+
+computed shield_fill: Length = pct(shield_online ? ratio(shield_sample / shield_max) * 100.0 : 0.0)
+
+skin InstrumentCard {
+    pad: 14dp
+    gap: 10dp
     bg: $hud.panel
+    radius: $hud.radius_md
+    corner_smoothing: 0.6
     border: { width: 1px, color: $hud.border }
-    when .hover && !.disabled { bg: $hud.hover }
-    when .pressed && !.disabled { bg: $hud.pressed }
-    when .focus_visible { outline: { width: 2dp, color: $hud.focus } }
+    when !.high_contrast {
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $hud.rim },
+            { offset_y: 8dp, blur: 20dp, spread: -6dp, color: $hud.shadow_key },
+            { offset_y: 2dp, blur: 6dp, color: $hud.shadow_ambient },
+        ]
+    }
 }
 
-component Meter(label: String, reading: String, tint: Color, level: Size) {
-    col(w: 1fr, pad: 10dp, gap: 6dp, bg: $hud.panel, radius: $hud.radius_md)
-        as export part surface: Skin<Paint> {
-        text(label, color: $hud.muted, font_size: $hud.label_size, selectable: false)
-        text(reading, w: .fill, truncate: true, selectable: false)
-        frame(w: .fill, h: 5dp, bg: $hud.track, radius: $hud.radius_xs, a11y: .decorative) {
-            frame(w: level, h: .fill, bg: tint, radius: $hud.radius_xs)
+skin CallsignField {
+    h: clamp(40dp, .fit, 64dp)
+    pad_x: 12dp
+    radius: $hud.radius_sm
+    corner_smoothing: 0.6
+    bg: $hud.input_bg
+    color: $hud.ink
+    border: { width: 1px, color: $hud.border_strong }
+    @transition(prop: .border_color, duration: $hud.motion_fast, curve: .ease_out)
+    when .hover && !.disabled { border_color: $hud.accent }
+    when .focus_visible {
+        border_color: $hud.focus
+        outline: { width: 2dp, offset: 1dp, color: $hud.focus }
+    }
+}
+
+skin PrimaryPulseControl {
+    h: clamp(40dp, .fit, 64dp)
+    pad_x: 16dp
+    gap: 10dp
+    radius: $hud.radius_sm
+    corner_smoothing: 0.6
+    bg: $hud.accent
+    color: $hud.accent_on
+    border: { width: 1px, color: $hud.accent_border }
+    @transition(prop: .bg, duration: $hud.motion_fast, curve: .ease_out)
+    when !.high_contrast {
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $hud.rim },
+            { offset_y: 4dp, blur: 14dp, spread: -4dp, color: $hud.shadow_key },
+        ]
+    }
+    when .hover && !.disabled { bg: $hud.accent_hover }
+    when .pressed && !.disabled {
+        bg: $hud.accent_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $hud.focus } }
+}
+
+component Meter(
+    label: String,
+    reading: String,
+    badge: String,
+    tint: Color,
+    tint_end: Color,
+    level: Size,
+) {
+    col(w: 1fr, skin: InstrumentCard) as export part surface: Skin<Paint> {
+        row(w: .fill, align_y: .center, gap: 8dp) {
+            row(w: 1fr, align_y: .center, gap: 6dp) {
+                frame(w: 6dp, h: 6dp, radius: $hud.radius_pill, bg: tint, a11y: .decorative)
+                text(
+                    label,
+                    color: $hud.muted,
+                    font_size: $hud.micro_size,
+                    font_weight: 600,
+                    letter_spacing: 0.8px,
+                    selectable: false,
+                )
+            }
+            frame(pad_x: 7dp, pad_y: 2dp, radius: $hud.radius_pill, bg: $hud.track) {
+                text(
+                    badge,
+                    direction: .ltr,
+                    font_size: $hud.micro_size,
+                    font_weight: 600,
+                    font_numeric: .tabular,
+                    color: $hud.secondary,
+                    selectable: false,
+                )
+            }
+        }
+        text(
+            reading,
+            w: .fill,
+            direction: .ltr,
+            font_size: $hud.metric_size,
+            font_weight: 700,
+            font_numeric: .tabular,
+            truncate: true,
+            selectable: false,
+        )
+        frame(
+            w: .fill,
+            h: 7dp,
+            bg: $hud.track,
+            radius: $hud.radius_pill,
+            overflow: .clip,
+            a11y: .decorative,
+        ) {
+            frame(
+                w: level,
+                h: .fill,
+                radius: $hud.radius_pill,
+                bg: linear_gradient(90deg, [(tint, 0%), (tint_end, 100%)]),
+            )
         }
     }
 }
@@ -76,20 +242,31 @@ component CallsignInput(inout! value: String) {
     text_input(
         w: .fill,
         align_y: .center,
-        skin: ConsoleControl,
+        skin: CallsignField,
         key: "callsign",
         a11y_label: "Squad callsign",
         value <=> value,
     ) as export part field: Skin<Paint>
 }
 
-component PulseButton(label: String) wraps headless::Button {
+component PulseButton(label: String, count: Int) wraps headless::Button {
     event activate()
 
-    row(skin: ConsoleControl, align_y: .center, a11y_label: label)
+    row(w: .fill, skin: PrimaryPulseControl, align_y: .center, a11y_label: label)
         as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        text(label, selectable: false)
+        text(label, w: 1fr, font_weight: 700, selectable: false)
+        frame(pad_x: 8dp, pad_y: 3dp, radius: $hud.radius_pill, bg: $hud.surface) {
+            text(
+                count < 10 ? f"0{count}" : f"{count}",
+                direction: .ltr,
+                font_size: $hud.label_size,
+                font_weight: 700,
+                font_numeric: .tabular,
+                color: $hud.accent,
+                selectable: false,
+            )
+        }
     }
 }
 
@@ -104,49 +281,149 @@ export component Demo() {
         gap: 14dp,
         bg: $hud.surface,
         color: $hud.ink,
+        font_size: $hud.body_size,
         line_height: 1.4x,
     )
         @theme(
             apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : FlightTokens,
         ) {
-        row(gap: 9dp, align_y: .center) {
-            frame(w: 8dp, h: 8dp, radius: $hud.radius_dot, bg: $hud.accent, a11y: .decorative)
-            text(
-                "FLIGHT TELEMETRY",
-                font_size: $hud.label_size,
-                color: $hud.muted,
-                selectable: false,
-            )
+        row(w: .fill, align_y: .center, gap: 12dp) {
+            col(w: 1fr, gap: 3dp) {
+                row(gap: 7dp, align_y: .center) {
+                    frame(
+                        w: 7dp,
+                        h: 7dp,
+                        radius: $hud.radius_pill,
+                        bg: shield_online ? $hud.accent : $hud.danger,
+                        a11y: .decorative,
+                    )
+                    text(
+                        "SEC-04 · FLIGHT TELEMETRY",
+                        font_size: $hud.micro_size,
+                        font_weight: 600,
+                        letter_spacing: 0.9px,
+                        color: $hud.muted,
+                        selectable: false,
+                    )
+                }
+                text(
+                    "Orbital Relay",
+                    font_size: $hud.heading_size,
+                    font_weight: 700,
+                    selectable: false,
+                )
+            }
+            row(
+                pad_x: 10dp,
+                pad_y: 5dp,
+                gap: 6dp,
+                align_y: .center,
+                radius: $hud.radius_pill,
+                bg: shield_online ? $hud.accent_tint : $hud.danger_tint,
+                border: {
+                    width: 1px,
+                    color: shield_online ? $hud.accent_border : $hud.danger_border,
+                },
+            ) {
+                text(
+                    shield_online ? "NOMINAL" : "FAULT SAFE",
+                    font_size: $hud.micro_size,
+                    font_weight: 700,
+                    letter_spacing: 0.6px,
+                    color: shield_online ? $hud.accent : $hud.danger,
+                    selectable: false,
+                )
+            }
         }
-        text("Orbital Relay", font_size: $hud.heading_size, font_weight: 700, selectable: false)
-        row &meters(w: .fill, gap: 8dp) {
+        row &meters(w: .fill, gap: 12dp) {
             // Meter order begins.
             Meter &shield(
                 label: "SHIELD",
                 reading: shield_reading,
+                badge: shield_pct,
                 tint: $hud.accent,
+                tint_end: $hud.accent_end,
                 level: shield_fill,
             )
-            Meter &reactor(label: "REACTOR", reading: "84 / 100", tint: $hud.focus, level: 84%)
+            Meter &reactor(
+                label: "REACTOR",
+                reading: "84 / 100",
+                badge: "84%",
+                tint: $hud.amber,
+                tint_end: $hud.amber_end,
+                level: 84%,
+            )
             // Meter order ends.
         }
         // At zero capacity this sample records a fault while the readout uses its fallback.
-        frame &signal(
+        col(
             w: .fill,
-            h: 2dp,
-            bg: $hud.accent,
-            opacity: (shield_max == 0 ? 0 : shield_sample) / shield_max,
-            a11y: .decorative,
-        )
-        text(
-            "SQUAD CALLSIGN · ENTER TO COMMIT",
-            color: $hud.muted,
-            font_size: $hud.label_size,
-            selectable: false,
-        )
-        CallsignInput &callsign(value <=> callsign using .enter)
-        PulseButton &ping(label: f"Send pulse  /  {pulses}") {
-            on activate => set pulses = pulses + 1
+            pad_x: 12dp,
+            pad_y: 8dp,
+            gap: 6dp,
+            bg: $hud.deck,
+            radius: $hud.radius_sm,
+            border: { width: 1px, color: $hud.border },
+        ) {
+            row(w: .fill, align_y: .center) {
+                text(
+                    "SIGNAL INTEGRITY",
+                    w: 1fr,
+                    font_size: $hud.micro_size,
+                    font_weight: 600,
+                    letter_spacing: 0.7px,
+                    color: $hud.muted,
+                    selectable: false,
+                )
+                text(
+                    f"UNIT · {callsign}",
+                    font_size: $hud.micro_size,
+                    font_weight: 600,
+                    color: $hud.secondary,
+                    selectable: false,
+                )
+            }
+            frame(w: .fill, h: 4dp, bg: $hud.track, radius: $hud.radius_pill, a11y: .decorative) {
+                frame &signal(
+                    w: .fill,
+                    h: .fill,
+                    radius: $hud.radius_pill,
+                    bg: linear_gradient(90deg, [($hud.accent, 0%), ($hud.accent_end, 100%)]),
+                    opacity: (shield_max == 0 ? 0 : shield_sample) / shield_max,
+                    a11y: .decorative,
+                )
+            }
+        }
+        col(w: .fill, skin: InstrumentCard, gap: 10dp) {
+            row(w: .fill, align_y: .center) {
+                text(
+                    "SQUAD CALLSIGN",
+                    w: 1fr,
+                    color: $hud.muted,
+                    font_size: $hud.micro_size,
+                    font_weight: 600,
+                    letter_spacing: 0.7px,
+                    selectable: false,
+                )
+                frame(
+                    pad_x: 7dp,
+                    pad_y: 2dp,
+                    radius: $hud.radius_xs,
+                    bg: $hud.deck,
+                    border: { width: 1px, color: $hud.border },
+                ) {
+                    text(
+                        "ENTER TO COMMIT",
+                        font_size: $hud.micro_size,
+                        color: $hud.muted,
+                        selectable: false,
+                    )
+                }
+            }
+            CallsignInput &callsign(value <=> callsign using .enter)
+            PulseButton &ping(label: "Transmit pulse", count: pulses) {
+                on activate => set pulses = pulses + 1
+            }
         }
         // Guard test anchor.
     }

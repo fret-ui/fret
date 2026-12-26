@@ -1,102 +1,360 @@
 @fret(1)
 export tokens GlassTokens as optics {
-    surface: Color = #10192c
-    ink: Color = #eff5f9
-    control: Color = #294166
-    hover: Color = #385582
-    focus: Color = #a5caff
-    backdrop: Color = oklch(0.36, 0.14, 248deg)
-    cool: Color = oklch(0.74, 0.19, 173deg)
-    warm: Color = oklch(0.76, 0.21, 40deg)
-    glass_bg: Color = #0b182caa
-    glass_border: Color = #ffffff70
-    radius_control: Length = 5dp
-    radius_glass: Length = 8dp
-    radius_stage: Length = 10dp
-    radius_orb: Length = 16dp
+    surface: Color = #090c14
+    card: Color = #101624
+    control: Color = #182235
+    hover: Color = #22304a
+    pressed: Color = #151e2e
+    border: Color = #24324a
+    border_strong: Color = #35496b
+    ink: Color = #f4f7fb
+    secondary: Color = #c5d1e2
+    muted: Color = #8fa3bf
+    accent: Color = #38bdf8
+    accent_on: Color = #06131c
+    accent_hover: Color = #7dd3fc
+    accent_pressed: Color = #0ea5e9
+    focus: Color = #7dd3fc
+    stage_top: Color = oklch(0.22, 0.07, 262deg)
+    stage_bottom: Color = oklch(0.16, 0.06, 215deg)
+    orb_cool: Color = oklch(0.76, 0.17, 172deg)
+    orb_warm: Color = oklch(0.75, 0.19, 38deg)
+    orb_violet: Color = oklch(0.68, 0.21, 295deg)
+    glass_bg: Color = #0c12209e
+    glass_border: Color = #ffffff44
+    glass_rim: Color = #ffffff28
+    glass_ink: Color = #f8fafc
+    glass_muted: Color = #cbd5e1
+    shadow_key: Color = #00000070
+    shadow_ambient: Color = #00000038
+    radius_sm: Length = 8dp
+    radius_md: Length = 12dp
+    radius_lg: Length = 16dp
+    radius_pill: Length = 999dp
+    micro_size: Length = 0.6875rem
     label_size: Length = 0.75rem
-    status_size: Length = 1.125rem
-    heading_size: Length = 1.5rem
+    body_size: Length = 0.875rem
+    status_size: Length = 1.25rem
+    heading_size: Length = 1.4375rem
+    motion_fast: Duration = 90ms
 }
 
-skin BlurButtonSkin {
-    h: clamp(44dp, .fit, 72dp)
-    pad_x: 12dp
-    radius: $optics.radius_control
+export theme light for GlassTokens {
+    surface = #f1f5f9
+    card = #ffffff
+    control = #e2e8f0
+    hover = #cbd5e1
+    pressed = #94a3b8
+    border = #cbd5e1
+    border_strong = #94a3b8
+    ink = #0f172a
+    secondary = #334155
+    muted = #52657a
+    accent = #0369a1
+    accent_on = #ffffff
+    accent_hover = #075985
+    accent_pressed = #0c4a6e
+    focus = #0369a1
+    stage_top = oklch(0.92, 0.03, 250deg)
+    stage_bottom = oklch(0.86, 0.05, 210deg)
+    orb_cool = oklch(0.72, 0.16, 174deg)
+    orb_warm = oklch(0.74, 0.18, 36deg)
+    orb_violet = oklch(0.66, 0.19, 292deg)
+    glass_bg = #ffffffa8
+    glass_border = #0f172a28
+    glass_rim = #ffffffcc
+    glass_ink = #0f172a
+    glass_muted = #334155
+    shadow_key = #0f172a24
+    shadow_ambient = #0f172a12
+}
+
+export theme high_contrast for GlassTokens {
+    surface = #000000
+    card = #000000
+    control = #121212
+    hover = #262626
+    pressed = #1a1a1a
+    border = #ffffff
+    border_strong = #ffffff
+    ink = #ffffff
+    secondary = #ffffff
+    muted = #e5e5e5
+    accent = #ffdf6b
+    accent_on = #000000
+    accent_hover = #ffe999
+    accent_pressed = #e6c245
+    focus = #ffdf6b
+    stage_top = #0a0a0a
+    stage_bottom = #0a0a0a
+    orb_cool = #2dd4bf
+    orb_warm = #fb923c
+    orb_violet = #c084fc
+    glass_bg = #000000ee
+    glass_border = #ffffff
+    glass_rim = #00000000
+    glass_ink = #ffffff
+    glass_muted = #ffffff
+    shadow_key = #00000000
+    shadow_ambient = #00000000
+}
+
+skin PrimaryBlurButtonSkin {
+    h: clamp(40dp, .fit, 64dp)
+    pad_x: 16dp
+    radius: $optics.radius_sm
+    corner_smoothing: 0.6
+    bg: $optics.accent
+    color: $optics.accent_on
+    border: { width: 1px, color: $optics.accent }
+    @transition(prop: .bg, duration: $optics.motion_fast, curve: .ease_out)
+    when .hover && !.disabled { bg: $optics.accent_hover }
+    when .pressed && !.disabled {
+        bg: $optics.accent_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .disabled { opacity: 0.5 }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $optics.focus } }
+}
+
+skin SecondaryBlurButtonSkin {
+    h: clamp(40dp, .fit, 64dp)
+    pad_x: 16dp
+    radius: $optics.radius_sm
+    corner_smoothing: 0.6
     bg: $optics.control
+    color: $optics.ink
+    border: { width: 1px, color: $optics.border_strong }
+    @transition(prop: .bg, duration: $optics.motion_fast, curve: .ease_out)
     when .hover && !.disabled { bg: $optics.hover }
-    when .focus_visible { outline: { width: 2dp, color: $optics.focus } }
+    when .pressed && !.disabled {
+        bg: $optics.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .disabled { opacity: 0.5 }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $optics.focus } }
 }
 
-component BlurButton() wraps headless::Button {
+component BlurButton(label: String, disabled: Bool = false) wraps headless::Button {
     event activate()
 
-    row(skin: BlurButtonSkin, align_y: .center) as export part trigger: Skin<Paint> {
+    row(
+        w: 1fr,
+        skin: PrimaryBlurButtonSkin,
+        align_x: .center,
+        align_y: .center,
+        disabled: disabled,
+        a11y_label: label,
+    ) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        text("Toggle blur", selectable: false)
+        text(label, font_weight: 600, selectable: false)
+    }
+}
+
+component IntensityButton(label: String, disabled: Bool = false) wraps headless::Button {
+    event activate()
+
+    row(
+        w: .fit,
+        skin: SecondaryBlurButtonSkin,
+        align_x: .center,
+        align_y: .center,
+        disabled: disabled,
+        a11y_label: label,
+    ) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        text(label, font_weight: 600, selectable: false)
+    }
+}
+
+component SwatchPill(label: String, swatch: Color) {
+    row(
+        pad_x: 8dp,
+        pad_y: 4dp,
+        gap: 6dp,
+        align_y: .center,
+        radius: $optics.radius_pill,
+        bg: $optics.card,
+        border: { width: 1px, color: $optics.border },
+    ) {
+        frame(w: 8dp, h: 8dp, radius: $optics.radius_pill, bg: swatch, a11y: .decorative)
+        text(
+            label,
+            direction: .ltr,
+            font_size: $optics.micro_size,
+            color: $optics.secondary,
+            selectable: false,
+        )
     }
 }
 
 export component Demo() {
     state frosted: Bool = true
+    state heavy: Bool = false
+    let blur_allowed = !$env.prefers_high_contrast && !$env.prefers_reduced_transparency
+    let effective_frosted = frosted && blur_allowed
 
-    col &optics(
+    scroll_view(
         w: $view.w,
         h: $view.h,
-        pad: 20dp,
-        gap: 12dp,
+        axis: .y,
         bg: $optics.surface,
         color: $optics.ink,
+        font_size: $optics.body_size,
         line_height: 1.4x,
-    ) {
-        text("Color & glass", font_size: $optics.heading_size, font_weight: 700, selectable: false)
-        stack &sample(
-            w: .fill,
-            h: 208dp,
-            bg: $optics.backdrop,
-            radius: $optics.radius_stage,
-            overflow: .clip,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : GlassTokens,
         ) {
-            frame(
-                w: 40%,
-                h: 135dp,
-                anchor: .top_start,
-                offset_x: 24dp,
-                offset_y: 18dp,
-                radius: $optics.radius_orb,
-                bg: $optics.cool,
-                a11y: .decorative,
-            )
-            frame(
-                w: 52%,
-                h: 113dp,
-                anchor: .bottom_end,
-                offset_x: -16dp,
-                offset_y: -24dp,
-                radius: $optics.radius_orb,
-                bg: $optics.warm,
-                a11y: .decorative,
-            )
-            col &glass(
-                w: 64%,
-                anchor: .center,
-                pad: 14dp,
-                gap: 6dp,
-                radius: $optics.radius_glass,
-                bg: $optics.glass_bg,
-                border: { width: 1px, color: $optics.glass_border },
-            ) as export part glass: Skin<Paint> {
-                when frosted { backdrop_blur: 12px }
-                text("OPTICAL SAMPLE", font_size: $optics.label_size, selectable: false)
-                text(
-                    frosted ? "12 px blur" : "Clear glass",
-                    font_size: $optics.status_size,
-                    selectable: false,
-                )
+        col &optics(w: .fill, h: .fit, pad: 22dp, gap: 14dp) {
+            row(w: .fill, align_y: .center, gap: 10dp) {
+                col(w: 1fr, gap: 2dp) {
+                    text(
+                        "PERCEPTUAL COLOR & OPTICS",
+                        font_size: $optics.micro_size,
+                        font_weight: 600,
+                        letter_spacing: 0.9px,
+                        color: $optics.muted,
+                        selectable: false,
+                    )
+                    text(
+                        "OKLCH Optical Glass",
+                        font_size: $optics.heading_size,
+                        font_weight: 700,
+                        selectable: false,
+                    )
+                }
+                frame(
+                    pad_x: 10dp,
+                    pad_y: 4dp,
+                    radius: $optics.radius_pill,
+                    bg: $optics.card,
+                    border: { width: 1px, color: $optics.border },
+                ) {
+                    text(
+                        !blur_allowed ? "Solid surface" : effective_frosted ? (
+                            heavy ? "20 px blur" : "12 px blur"
+                        ) : "Clear",
+                        direction: .ltr,
+                        font_size: $optics.label_size,
+                        font_weight: 600,
+                        font_numeric: .tabular,
+                        color: $optics.accent,
+                        selectable: false,
+                    )
+                }
             }
-        }
-        BlurButton &blur_switch() {
-            on activate => set frosted = !frosted
+            stack &sample(
+                w: .fill,
+                h: 248dp,
+                bg: linear_gradient(140deg, [($optics.stage_top, 0%), ($optics.stage_bottom, 100%)]),
+                radius: $optics.radius_lg,
+                corner_smoothing: 0.6,
+                border: { width: 1px, color: $optics.border },
+                overflow: .clip,
+            ) {
+                frame(
+                    w: 164dp,
+                    h: 164dp,
+                    anchor: .top_start,
+                    offset_x: 20dp,
+                    offset_y: 16dp,
+                    radius: $optics.radius_pill,
+                    bg: linear_gradient(
+                        135deg,
+                        [($optics.orb_cool, 0%), ($optics.orb_violet, 100%)],
+                    ),
+                    a11y: .decorative,
+                )
+                frame(
+                    w: 184dp,
+                    h: 184dp,
+                    anchor: .bottom_end,
+                    offset_x: -14dp,
+                    offset_y: -18dp,
+                    radius: $optics.radius_pill,
+                    bg: linear_gradient(
+                        135deg,
+                        [($optics.orb_warm, 0%), ($optics.orb_violet, 100%)],
+                    ),
+                    a11y: .decorative,
+                )
+                frame(
+                    w: 96dp,
+                    h: 96dp,
+                    anchor: .top_end,
+                    offset_x: -44dp,
+                    offset_y: 26dp,
+                    radius: $optics.radius_pill,
+                    bg: $optics.orb_violet,
+                    opacity: 0.85,
+                    a11y: .decorative,
+                )
+                col &glass(
+                    w: 74%,
+                    anchor: .center,
+                    pad: 18dp,
+                    gap: 8dp,
+                    radius: $optics.radius_md,
+                    corner_smoothing: 0.6,
+                    bg: $optics.glass_bg,
+                    color: $optics.glass_ink,
+                    border: { width: 1px, color: $optics.glass_border },
+                ) as export part glass: Skin<Paint> {
+                    when effective_frosted { backdrop_blur: heavy ? 20px : 12px }
+                    when !.high_contrast {
+                        box_shadow: [
+                            { offset_y: 1px, inset: true, color: $optics.glass_rim },
+                            { offset_y: 14dp, blur: 32dp, spread: -8dp, color: $optics.shadow_key },
+                            { offset_y: 4dp, blur: 10dp, color: $optics.shadow_ambient },
+                        ]
+                    }
+                    text(
+                        "OPTICAL SPECIMEN · OKLCH",
+                        font_size: $optics.micro_size,
+                        font_weight: 700,
+                        letter_spacing: 0.9px,
+                        color: $optics.glass_muted,
+                        selectable: false,
+                    )
+                    text(
+                        !blur_allowed ? "Reduced transparency active" : effective_frosted ? (
+                            heavy ? "20 px heavy frost" : "12 px frosted glass"
+                        ) : "Clear specular glass",
+                        font_size: $optics.status_size,
+                        font_weight: 700,
+                        selectable: false,
+                    )
+                    text(
+                        !blur_allowed ? "Backdrop blur disabled by high-contrast or reduced-transparency preferences." : "Single-pass backdrop blur over wide-gamut perceptual gradients.",
+                        font_size: $optics.label_size,
+                        color: $optics.glass_muted,
+                        selectable: false,
+                    )
+                }
+            }
+            flow(dir: .row, wrap: true, gap: 8dp) {
+                SwatchPill(label: "L 0.76 · 172°", swatch: $optics.orb_cool)
+                SwatchPill(label: "L 0.75 · 38°", swatch: $optics.orb_warm)
+                SwatchPill(label: "L 0.68 · 295°", swatch: $optics.orb_violet)
+            }
+            row(w: .fill, gap: 10dp) {
+                BlurButton &blur_switch(
+                    label: !blur_allowed ? "Blur locked off" : effective_frosted ? "Disable blur" : "Enable blur",
+                    disabled: !blur_allowed,
+                ) {
+                    on activate => set frosted = !frosted
+                }
+                IntensityButton(
+                    label: heavy ? "12 px blur" : "20 px blur",
+                    disabled: !blur_allowed,
+                ) {
+                    on activate => {
+                        set heavy = !heavy
+                        set frosted = true
+                    }
+                }
+            }
         }
     }
 }

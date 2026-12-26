@@ -1,0 +1,463 @@
+@fret(1)
+import {
+    AppTokens,
+    Badge,
+    Button,
+    CardFrame,
+    ChoiceItem,
+    Input,
+    Kbd,
+    ProgressBar,
+    SegmentedControl,
+    Slider,
+    Switch,
+} from "@fret_ui/app"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import {
+    change_density,
+    change_theme,
+    change_view,
+    chrome_open_palette,
+    chrome_palette_shortcut,
+    current_density,
+    current_scale,
+    current_theme,
+    perf_alloc,
+    perf_cmds,
+    perf_frame_us,
+    perf_glyphs,
+    perf_nodes,
+    perf_wake,
+} from "./chrome.fret"
+
+action open_story(String) = "showcase.open_story"
+
+const bento_modes: List<ChoiceItem> = [
+    { id: 1, label: "Build" },
+    { id: 2, label: "Preview" },
+    { id: 3, label: "Profile" },
+]
+
+export skin StoryCardSkin {
+    w: clamp(232dp, 1fr, 340dp)
+    h: clamp(118dp, .fit, 196dp)
+    pad: $AppTokens.space.md
+    gap: $AppTokens.space.xs
+    radius: $AppTokens.radius.lg
+    corner_smoothing: $AppTokens.radius.smoothing
+    bg: $AppTokens.surface.raised
+    border: { width: 1px, color: $AppTokens.border.subtle }
+    color: $AppTokens.text.primary
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
+    when !.high_contrast {
+        box_shadow: [
+            { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
+            { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
+        ]
+    }
+    when .hover {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.strong
+    }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } }
+}
+
+export component StoryCard(
+    story_id: String,
+    category: String,
+    title: String,
+    viewport_label: String,
+    summary: String,
+) wraps headless::Button {
+    col(skin: StoryCardSkin, a11y_label: f"Open story {title}") as export part trigger: Skin<Paint> {
+        on press => emit open_story(story_id)
+        row(w: 100%, align_y: .center, gap: $AppTokens.space.xs) {
+            Badge(label: category, tone: .Neutral)
+            text(
+                viewport_label,
+                w: 1fr,
+                text_align: .end,
+                direction: .ltr,
+                font_size: $AppTokens.font.size_xs,
+                text_style: $AppTokens.font.code,
+                color: $AppTokens.text.muted,
+                selectable: false,
+            )
+        }
+        text(
+            title,
+            w: 100%,
+            font_size: $AppTokens.font.size_md,
+            font_weight: 600,
+            color: $AppTokens.text.primary,
+            truncate: true,
+            selectable: false,
+        )
+        text(
+            story_id,
+            w: 100%,
+            direction: .ltr,
+            font_size: $AppTokens.font.size_xs,
+            text_style: $AppTokens.font.code,
+            color: $AppTokens.text.muted,
+            truncate: true,
+            selectable: false,
+        )
+        text(
+            summary,
+            w: 100%,
+            font_size: $AppTokens.font.size_xs,
+            color: $AppTokens.text.secondary,
+            max_lines: 2,
+            truncate: true,
+            selectable: false,
+        )
+    }
+}
+
+component OverviewKpi(label: String, value: String, note: String) {
+    col(
+        w: clamp(180dp, 1fr, 320dp),
+        pad: $AppTokens.space.md,
+        gap: $AppTokens.space.xs,
+        bg: $AppTokens.surface.raised,
+        radius: $AppTokens.radius.lg,
+        corner_smoothing: $AppTokens.radius.smoothing,
+        border: { width: 1px, color: $AppTokens.border.subtle },
+    ) {
+        text(
+            label,
+            font_size: $AppTokens.font.size_xs,
+            font_weight: 600,
+            color: $AppTokens.text.muted,
+            selectable: false,
+        )
+        text(
+            value,
+            w: 100%,
+            font_size: $AppTokens.font.size_xl,
+            font_weight: 700,
+            color: $AppTokens.text.primary,
+            truncate: true,
+            selectable: false,
+        )
+        text(
+            note,
+            w: 100%,
+            font_size: $AppTokens.font.size_xs,
+            color: $AppTokens.text.secondary,
+            truncate: true,
+            selectable: false,
+        )
+    }
+}
+
+component TokenSwatch(label: String, swatch: Color) {
+    col(w: 1fr, gap: 4dp, align_x: .center) {
+        frame(
+            w: 100%,
+            h: 28dp,
+            radius: $AppTokens.radius.md,
+            bg: swatch,
+            border: { width: 1px, color: $AppTokens.border.subtle },
+            a11y: .decorative,
+        )
+        text(
+            label,
+            w: 100%,
+            text_align: .center,
+            font_size: $AppTokens.font.size_2xs,
+            color: $AppTokens.text.muted,
+            truncate: true,
+            selectable: false,
+        )
+    }
+}
+
+component MiniPerfTile(label: String, value: String) {
+    col(
+        w: clamp(120dp, 1fr, 240dp),
+        pad: $AppTokens.space.sm,
+        gap: 2dp,
+        bg: $AppTokens.surface.elevated,
+        radius: $AppTokens.radius.md,
+        border: { width: 1px, color: $AppTokens.border.subtle },
+    ) {
+        text(
+            label,
+            font_size: $AppTokens.font.size_2xs,
+            font_weight: 600,
+            color: $AppTokens.text.muted,
+            selectable: false,
+        )
+        text(
+            value,
+            direction: .ltr,
+            font_size: $AppTokens.font.size_lg,
+            font_weight: 700,
+            text_style: $AppTokens.font.code,
+            color: $AppTokens.text.primary,
+            selectable: false,
+        )
+    }
+}
+
+export component OverviewBentoWall(total_stories: String, category_summary: String) {
+    state bento_mode: RowKey? = 2
+    state demo_blur: Bool = true
+    state demo_trace: Bool = true
+    state demo_quality: Number = 78.0
+    state demo_slug: String = "atlas-release"
+
+    col(key: "bento_overview_wall", w: 100%, gap: $AppTokens.space.lg) {
+        flow(
+            dir: .row,
+            wrap: true,
+            w: 100%,
+            pad: $AppTokens.space.lg,
+            gap: $AppTokens.space.md,
+            align_y: .center,
+            bg: $AppTokens.surface.raised,
+            radius: $AppTokens.radius.xl,
+            corner_smoothing: $AppTokens.radius.smoothing,
+            border: { width: 1px, color: $AppTokens.border.subtle },
+        ) {
+            col(w: clamp(280dp, 1fr, 680dp), gap: $AppTokens.space.xs) {
+                row(align_y: .center, gap: $AppTokens.space.sm) {
+                    frame(
+                        w: 8dp,
+                        h: 8dp,
+                        radius: $AppTokens.radius.pill,
+                        bg: $AppTokens.status.success,
+                        a11y: .decorative,
+                    )
+                    text(
+                        "@fret(1) · RETAINED UI · 0 B STEADY-STATE",
+                        font_size: $AppTokens.font.size_xs,
+                        font_weight: 600,
+                        color: $AppTokens.text.muted,
+                        selectable: false,
+                    )
+                    Badge(label: "Flagship Showcase", tone: .Info)
+                }
+                text(
+                    "Fret Component Gallery",
+                    font_size: $AppTokens.font.size_3xl,
+                    font_weight: 700,
+                    color: $AppTokens.text.primary,
+                    role: .heading,
+                    selectable: false,
+                )
+                text(
+                    "Pure-static typed skins, headless controllers, and zero-remount theme scopes across App, Studio, and 120 Hz Game HUD.",
+                    color: $AppTokens.text.secondary,
+                    selectable: true,
+                )
+            }
+            flow(dir: .row, wrap: true, gap: $AppTokens.space.sm, align_y: .center) {
+                Button(label: "App Showcase", size: .Sm, test_id: "bento-open-app") {
+                    on activate => emit change_view("app")
+                }
+                Button(
+                    label: "Studio Workbench",
+                    size: .Sm,
+                    variant: .Outline,
+                    test_id: "bento-open-studio",
+                ) {
+                    on activate => emit change_view("studio")
+                }
+                Button(
+                    label: "Command Search",
+                    size: .Sm,
+                    variant: .Secondary,
+                    test_id: "bento-open-palette",
+                ) {
+                    on activate => emit chrome_open_palette()
+                    fill prefix {
+                        Icon(
+                            glyph: $Icons.search,
+                            size: 13dp,
+                            color: $AppTokens.text.secondary,
+                            a11y: .decorative,
+                        )
+                    }
+                    fill suffix {
+                        Kbd(label: chrome_palette_shortcut ?? "Ctrl+Shift+P")
+                    }
+                }
+            }
+        }
+        flow(dir: .row, wrap: true, w: 100%, align_y: .stretch, gap: $AppTokens.space.md) {
+            OverviewKpi(
+                label: "LIVE STORIES",
+                value: total_stories,
+                note: category_summary,
+            )
+            OverviewKpi(
+                label: "STEADY-STATE ALLOC",
+                value: perf_alloc ?? "0 B",
+                note: "Zero heap churn per settled frame",
+            )
+            OverviewKpi(
+                label: "WAKE DEMAND",
+                value: perf_wake ?? "Parked",
+                note: "WakeDemand::Parked when idle",
+            )
+            OverviewKpi(
+                label: "ENVIRONMENT",
+                value: f"{current_theme ?? "dark"} · {current_scale ?? "1x"}",
+                note: f"Density: {current_density ?? "regular"} · {$view.is_rtl ? "RTL" : "LTR"}",
+            )
+        }
+        flow(dir: .row, wrap: true, w: 100%, gap: $AppTokens.space.lg, align_y: .stretch) {
+            col(w: clamp(300dp, 1.15fr, 620dp), gap: $AppTokens.space.lg) {
+                CardFrame(
+                    title: "Live Workspace Mini-App",
+                    description: "Interactive retained primitives driven by local typed state.",
+                    show_footer: false,
+                ) {
+                    SegmentedControl(
+                        items: bento_modes,
+                        selected <=> bento_mode,
+                        label: "Workspace mode",
+                    )
+                    Switch(label: "GPU backdrop blur", checked <=> demo_blur, block: true)
+                    Switch(label: "Zero-alloc trace", checked <=> demo_trace, block: true)
+                    Slider::<Number>(
+                        label: "Render quality",
+                        value <=> demo_quality,
+                        min: 25.0,
+                        max: 100.0,
+                    )
+                    ProgressBar(label: "Pipeline budget", value: demo_quality)
+                }
+                CardFrame(
+                    title: "Live Surface Perf HUD",
+                    description: "Real-time DrawList ABI and wake telemetry from this mounted surface.",
+                    show_footer: false,
+                ) {
+                    flow(dir: .row, wrap: true, w: 100%, gap: $AppTokens.space.sm) {
+                        MiniPerfTile(label: "DRAW CMDS", value: perf_cmds ?? "—")
+                        MiniPerfTile(label: "GLYPHS", value: perf_glyphs ?? "—")
+                        MiniPerfTile(label: "LIVE NODES", value: perf_nodes ?? "—")
+                        MiniPerfTile(label: "FRAME TIME", value: perf_frame_us ?? "—")
+                    }
+                    row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
+                        Badge(label: f"Wake: {perf_wake ?? "Parked"}", tone: .Success)
+                        text(
+                            "Lazy story bootstrap · 4 core surfaces mounted upfront",
+                            w: 1fr,
+                            font_size: $AppTokens.font.size_xs,
+                            color: $AppTokens.text.muted,
+                            truncate: true,
+                            selectable: false,
+                        )
+                    }
+                }
+            }
+            col(w: clamp(280dp, 1fr, 540dp), gap: $AppTokens.space.lg) {
+                CardFrame(
+                    title: "Theme & Token Studio",
+                    description: "Zero-remount @theme scopes across Dark, Light, Pine, and High Contrast.",
+                    show_footer: false,
+                ) {
+                    flow(dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                        Button(
+                            label: "Zinc Dark",
+                            size: .Xs,
+                            variant: current_theme == "dark" ? .Solid : .Outline,
+                            test_id: "bento-theme-dark",
+                        ) {
+                            on activate => emit change_theme("dark")
+                        }
+                        Button(
+                            label: "Zinc Light",
+                            size: .Xs,
+                            variant: current_theme == "light" ? .Solid : .Outline,
+                            test_id: "bento-theme-light",
+                        ) {
+                            on activate => emit change_theme("light")
+                        }
+                        Button(
+                            label: "Pine Light",
+                            size: .Xs,
+                            variant: current_theme == "pine" ? .Solid : .Outline,
+                            test_id: "bento-theme-pine",
+                        ) {
+                            on activate => emit change_theme("pine")
+                        }
+                        Button(
+                            label: "Contrast",
+                            size: .Xs,
+                            variant: current_theme == "high-contrast" ? .Solid : .Outline,
+                            test_id: "bento-theme-hc",
+                        ) {
+                            on activate => emit change_theme("high-contrast")
+                        }
+                    }
+                    flow(dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                        Button(
+                            label: "Compact",
+                            size: .Xs,
+                            variant: current_density == "compact" ? .Secondary : .Ghost,
+                            test_id: "bento-density-compact",
+                        ) {
+                            on activate => emit change_density("compact")
+                        }
+                        Button(
+                            label: "Regular",
+                            size: .Xs,
+                            variant: (current_density ?? "regular") == "regular" ? .Secondary : .Ghost,
+                            test_id: "bento-density-regular",
+                        ) {
+                            on activate => emit change_density("regular")
+                        }
+                        Button(
+                            label: "Comfortable",
+                            size: .Xs,
+                            variant: current_density == "comfortable" ? .Secondary : .Ghost,
+                            test_id: "bento-density-comfortable",
+                        ) {
+                            on activate => emit change_density("comfortable")
+                        }
+                    }
+                    row(w: 100%, gap: $AppTokens.space.xs) {
+                        TokenSwatch(label: "Accent", swatch: $AppTokens.accent.primary)
+                        TokenSwatch(label: "Info", swatch: $AppTokens.status.info_solid)
+                        TokenSwatch(label: "Success", swatch: $AppTokens.status.success_solid)
+                        TokenSwatch(label: "Warn", swatch: $AppTokens.status.warning_solid)
+                        TokenSwatch(label: "Danger", swatch: $AppTokens.status.danger_solid)
+                        TokenSwatch(label: "Surface", swatch: $AppTokens.surface.elevated)
+                    }
+                }
+                CardFrame(
+                    title: "Controls & Input Craft",
+                    description: "Button variants, semantic badges, inputs, and key chord hints.",
+                    show_footer: false,
+                ) {
+                    Input(label: "Release target", value <=> demo_slug)
+                    flow(dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                        Button(label: "Deploy", size: .Sm)
+                        Button(label: "Secondary", size: .Sm, variant: .Secondary)
+                        Button(label: "Outline", size: .Sm, variant: .Outline)
+                        Button(label: "Delete", size: .Sm, variant: .Destructive)
+                    }
+                    flow(dir: .row, wrap: true, gap: $AppTokens.space.xs, align_y: .center) {
+                        Badge(label: "Ready", tone: .Success)
+                        Badge(label: "Preview", tone: .Info)
+                        Badge(label: "Beta", tone: .Warning)
+                        Badge(label: "Guard", tone: .Danger)
+                        Kbd(label: "Tab")
+                        Kbd(label: "Esc")
+                    }
+                }
+            }
+        }
+    }
+}

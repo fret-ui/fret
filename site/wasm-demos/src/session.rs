@@ -28,16 +28,25 @@ use crate::source::{Diagnostic, PARSE_LIMITS, grant_assets};
 
 const MAX_PHYSICAL_EDGE: u32 = 2048;
 const MAX_SCALE: f32 = 2.0;
+pub(crate) const MIN_TEXT_SCALE: f32 = 0.75;
+pub(crate) const MAX_TEXT_SCALE: f32 = 2.5;
 const NAMESPACE: &str = "mod.browser";
 const SHIELD_PATH: &str = "demo.shield_max";
 const PRIVATE_PATH: &str = "demo.private_gauge";
 const TRACE_TOP_PATH: &str = "demo.trace_top";
+const THEME_PATH: &str = "showcase.theme";
+const DENSITY_PATH: &str = "showcase.density";
 const TRACE_ADAPTER: &str = "trace_rows";
 const ROW_COUNT: usize = 10_000;
-const ROW_HEIGHT: f32 = 26.0;
+const ROW_EXTENT_REM: f32 = 1.625;
+const BASE_REM_PX: f32 = 16.0;
 const TRACE_CAPACITY: usize = 32;
 const TRACE_OVERSCAN: usize = 2;
 const TRACE_VISIBLE: usize = 24;
+
+fn row_height_for_scale(text_scale: f32) -> f32 {
+    ROW_EXTENT_REM * BASE_REM_PX * text_scale
+}
 
 #[derive(Debug)]
 struct TraceRowOracle {
@@ -109,7 +118,25 @@ static PLAYGROUND_TAGS: LazyLock<Vec<CustomTagSpec>> = LazyLock::new(|| {
     tags
 });
 
-fn trace_window_snapshot(revision_num: u64, start: usize) -> (VirtualWindowSnapshot, usize) {
+fn cached_trace_label(cache: &mut [Option<UiValue>], index: usize) -> UiValue {
+    if let Some(slot) = cache.get_mut(index) {
+        if let Some(existing) = slot {
+            return existing.clone();
+        }
+        let formatted = UiValue::from(format!("{:05}  ·  Signal recorded", index + 1));
+        *slot = Some(formatted.clone());
+        formatted
+    } else {
+        UiValue::from(format!("{:05}  ·  Signal recorded", index + 1))
+    }
+}
+
+fn trace_window_snapshot(
+    revision_num: u64,
+    start: usize,
+    row_height: f32,
+    label_cache: &mut [Option<UiValue>],
+) -> (VirtualWindowSnapshot, usize) {
     let start = start.min(ROW_COUNT.saturating_sub(TRACE_VISIBLE));
     let end = (start + TRACE_VISIBLE).min(ROW_COUNT);
     let band_start = start.saturating_sub(TRACE_OVERSCAN);
@@ -124,12 +151,12 @@ fn trace_window_snapshot(revision_num: u64, start: usize) -> (VirtualWindowSnaps
         visible: start..end,
         sticky: Vec::new(),
         pinned: Vec::new(),
-        sizes: VirtualAxisSize::Fixed(ROW_HEIGHT),
+        sizes: VirtualAxisSize::Fixed(row_height),
     };
     let items = (band_start..band_end).map(|index| VirtualWindowItem {
         row: index,
         column: None,
-        value: UiValue::from(format!("{:05}  ·  Signal recorded", index + 1)),
+        value: cached_trace_label(label_cache, index),
         fields: Vec::new(),
     });
     let snapshot =
@@ -137,9 +164,12 @@ fn trace_window_snapshot(revision_num: u64, start: usize) -> (VirtualWindowSnaps
     (snapshot, band_start)
 }
 
-fn initial_virtual_adapters() -> VirtualAdapters {
+fn initial_virtual_adapters(
+    row_height: f32,
+    label_cache: &mut [Option<UiValue>],
+) -> VirtualAdapters {
     let mut adapters = VirtualAdapters::default();
-    let (snapshot, _) = trace_window_snapshot(1, 0);
+    let (snapshot, _) = trace_window_snapshot(1, 0, row_height, label_cache);
     adapters
         .insert(TRACE_ADAPTER, snapshot)
         .expect("trace adapter");
@@ -187,7 +217,10 @@ pub(crate) struct Session {
     pub(crate) policy: SandboxPolicy,
     pub(crate) size: Size,
     theme: ColorScheme,
+    theme_name: &'static str,
+    density: &'static str,
     contrast: bool,
+    text_scale: f32,
     pub(crate) text: TextLayoutCache,
     pub(crate) paint: PaintCache,
     pub(crate) list: DrawList,
@@ -195,7 +228,9 @@ pub(crate) struct Session {
     force_extract: bool,
     clock: FrameClockSample,
     trace_start: usize,
+    trace_row_height: f32,
     trace_revision: u64,
+    trace_labels: Vec<Option<UiValue>>,
 }
 
 impl Session {
@@ -229,7 +264,9 @@ impl Session {
                 .allow_read(SHIELD_PATH)
                 .allow_read(PRIVATE_PATH)
                 .allow_read(TRACE_ADAPTER)
-                .allow_read(TRACE_TOP_PATH);
+                .allow_read(TRACE_TOP_PATH)
+                .allow_read(THEME_PATH)
+                .allow_read(DENSITY_PATH);
             grant_assets(&mut policy);
             policy
         };
@@ -242,7 +279,10 @@ impl Session {
             policy,
             size: Size::new(640.0, 480.0, 1.0),
             theme: ColorScheme::Dark,
+            theme_name: "dark",
+            density: "regular",
             contrast: false,
+            text_scale: 1.0,
             text,
             paint,
             list: DrawList::new(),
@@ -254,7 +294,9 @@ impl Session {
                 monotonic_ns: 0,
             },
             trace_start: 0,
+            trace_row_height: row_height_for_scale(1.0),
             trace_revision: 1,
+            trace_labels: vec![None; ROW_COUNT],
         };
         session.set_shield_max(100);
         let private_gauge = session.store.path(PRIVATE_PATH);
@@ -263,15 +305,72 @@ impl Session {
         let _ = session
             .store
             .set(trace_top, UiValue::Length(Length::Px(0.0)));
+        let theme_path = session.store.path(THEME_PATH);
+        let _ = session
+            .store
+            .set(theme_path, UiValue::from(session.theme_name));
+        let density_path = session.store.path(DENSITY_PATH);
+        let _ = session
+            .store
+            .set(density_path, UiValue::from(session.density));
         session
     }
 
     fn environment(&self) -> SurfaceEnvironment {
         let mut env =
-            SurfaceEnvironment::new(self.size.viewport(), self.size.scale, self.size.scale);
+            SurfaceEnvironment::new(self.size.viewport(), self.size.scale, self.size.scale)
+                .with_font_scale(self.text_scale);
         env.color_scheme = Some(self.theme);
         env.high_contrast = self.contrast;
         env
+    }
+
+    pub(crate) fn set_text_scale(&mut self, scale: f32) -> Result<f32, String> {
+        if !scale.is_finite() || !(MIN_TEXT_SCALE..=MAX_TEXT_SCALE).contains(&scale) {
+            return Err(format!(
+                "Text scale must be finite and within {MIN_TEXT_SCALE}..={MAX_TEXT_SCALE} (got {scale})"
+            ));
+        }
+        if (self.text_scale - scale).abs() > f32::EPSILON {
+            self.text_scale = scale;
+            self.force_extract = true;
+            if let Some(mount) = &self.mount {
+                self.store.set_surface_environment(
+                    &self.tree,
+                    mount.presenting_surface(),
+                    self.environment(),
+                );
+            }
+            self.seed_virtual_rows();
+        }
+        Ok(self.text_scale)
+    }
+
+    pub(crate) fn set_density(&mut self, density: &str) -> Result<&'static str, String> {
+        let normalized = match density {
+            "compact" => "compact",
+            "regular" | "standard" => "regular",
+            "comfortable" => "comfortable",
+            "touch" => "touch",
+            other => {
+                return Err(format!(
+                    "Unknown density `{other}` (expected compact, regular, comfortable, or touch)"
+                ));
+            }
+        };
+        if self.density != normalized {
+            self.density = normalized;
+            self.force_extract = true;
+            let density_path = self.store.path(DENSITY_PATH);
+            let _ = self.store.set(density_path, UiValue::from(self.density));
+        }
+        Ok(self.density)
+    }
+
+    pub(crate) fn live_node_count(&self) -> u32 {
+        self.mount
+            .as_ref()
+            .map_or(0, |mount| mount.live_nodes().count() as u32)
     }
 
     pub(crate) fn resize(&mut self, size: Size) {
@@ -282,12 +381,18 @@ impl Session {
     }
 
     pub(crate) fn preferences(&mut self, theme: &str, rtl: bool) {
-        self.theme = if theme == "light" {
-            ColorScheme::Light
-        } else {
-            ColorScheme::Dark
+        let (scheme, contrast, canonical) = match theme {
+            "light" => (ColorScheme::Light, false, "light"),
+            "pine" => (ColorScheme::Light, false, "pine"),
+            "hc" | "high-contrast" => (ColorScheme::Dark, true, "high-contrast"),
+            _ => (ColorScheme::Dark, false, "dark"),
         };
-        self.contrast = theme == "hc";
+        self.theme = scheme;
+        self.contrast = contrast;
+        self.theme_name = canonical;
+        self.force_extract = true;
+        let theme_path = self.store.path(THEME_PATH);
+        let _ = self.store.set(theme_path, UiValue::from(self.theme_name));
         let (locale, direction) = if rtl {
             ("he", Direction::Rtl)
         } else {
@@ -336,6 +441,9 @@ impl Session {
             self.base
                 .reload(&mut self.tree, &mut self.store, mount, blueprint)?;
         } else {
+            let row_height = row_height_for_scale(self.text_scale);
+            self.trace_row_height = row_height;
+            let virtual_adapters = initial_virtual_adapters(row_height, &mut self.trace_labels);
             let options = MountOptions {
                 namespace: Some(MountId(NAMESPACE.into())),
                 track_changes: true,
@@ -345,7 +453,7 @@ impl Session {
                     .map(|(name, seat)| (name.as_str().into(), *seat))
                     .collect(),
                 environment: EnvironmentScope::Initial(self.environment()),
-                virtual_adapters: Some(initial_virtual_adapters()),
+                virtual_adapters: Some(virtual_adapters),
                 ..Default::default()
             };
             let mut mount = BlueprintDraft::new(blueprint)
@@ -444,22 +552,29 @@ impl Session {
         let Some(viewport) = self.tree.find_by_key(root, "trace-viewport") else {
             return;
         };
+        let row_height = row_height_for_scale(self.text_scale);
         let scroll_y = self.tree.scroll_offset(viewport)[1].max(0.0);
         let start =
-            ((scroll_y / ROW_HEIGHT).floor() as usize).min(ROW_COUNT.saturating_sub(TRACE_VISIBLE));
-        if start == self.trace_start {
+            ((scroll_y / row_height).floor() as usize).min(ROW_COUNT.saturating_sub(TRACE_VISIBLE));
+        if start == self.trace_start && (row_height - self.trace_row_height).abs() <= f32::EPSILON {
             return;
         }
         self.trace_start = start;
+        self.trace_row_height = row_height;
         self.trace_revision += 1;
-        let (snapshot, band_start) = trace_window_snapshot(self.trace_revision, start);
+        let (snapshot, band_start) = trace_window_snapshot(
+            self.trace_revision,
+            start,
+            row_height,
+            &mut self.trace_labels,
+        );
         if let Some(mount) = self.mount.as_mut() {
             let _ = mount.set_virtual_adapter(TRACE_ADAPTER, snapshot);
         }
         let trace_top = self.store.path(TRACE_TOP_PATH);
         let _ = self.store.set(
             trace_top,
-            UiValue::Length(Length::Px(band_start as f32 * ROW_HEIGHT)),
+            UiValue::Length(Length::Px(band_start as f32 * row_height)),
         );
     }
 

@@ -29,7 +29,7 @@
     <h1 class="visually-hidden">Live Playground</h1>
     <div class="player-toolbar">
       <div class="pane-actions choose">
-        <button class="btn" id="explorer-toggle" aria-controls="explorer" aria-expanded="true" aria-label="Toggle explorer" title="Toggle explorer"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg></button>
+        <button class="btn" id="explorer-toggle" aria-controls="explorer" aria-expanded="true" aria-label="Toggle explorer" title="Toggle explorer"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"></rect><path d="M8 3v14"></path></svg></button>
         <select class="btn" id="preset" aria-label="Story or preset">
           <optgroup label="Playground presets">
             <option value="game-hud">Game UI Mod Showcase</option>
@@ -40,6 +40,7 @@
           </optgroup>
           <optgroup id="gallery-presets" label="Gallery stories"></optgroup>
         </select>
+        <button class="btn cmdk-trigger" id="cmdk-trigger" type="button" title="Quick jump to any preset or story"><span>Jump…</span><kbd>Ctrl+K</kbd></button>
       </div>
       <div class="pane-actions edit-tools">
         <label><input type="checkbox" id="auto-apply" checked>Auto-apply</label>
@@ -54,6 +55,12 @@
           <button class="btn" data-theme-choice="hc" aria-pressed="false" title="High contrast">HC</button>
         </div>
         <button class="btn" id="rtl" aria-pressed="false">RTL</button>
+        <select class="btn" id="text-scale" aria-label="Text scale" title="Text scale">
+          <option value="1">1×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option>
+        </select>
         <select class="btn" id="viewport" aria-label="Viewport">
           <option value="0">Auto</option>
           <option value="390">Mobile 390</option>
@@ -133,14 +140,23 @@
           <span id="canvas-keys" class="visually-hidden">Tab moves between Fret controls. Shift plus Escape returns to the toolbar.</span>
           <div class="telemetry" aria-label="Live hardware telemetry">
             <span id="backend-name">Auto</span>
+            <span id="wake-state" class="wake-pill" title="Runtime wake demand">Parked</span>
             <span id="tick-cpu" title="Tick CPU">—</span>
             <span title="Rust allocations during a settled tick"><span id="alloc-bytes">—</span> alloc</span>
             <span><span id="draw-calls">—</span> draws</span>
+            <span title="DrawList commands"><span id="draw-commands">—</span> cmds</span>
             <span title="Pipeline switches"><span id="pso-switches">—</span> PSOs</span>
           </div>
         </section>
       </div>
     </div>
   </main>
+  <div id="cmdk-modal" class="cmdk-backdrop" hidden role="dialog" aria-modal="true" aria-label="Quick navigation">
+    <div class="cmdk-dialog">
+      <input id="cmdk-input" type="search" placeholder="Jump to a preset or gallery story…" aria-label="Search presets and stories">
+      <div id="cmdk-list" class="cmdk-list" role="listbox"></div>
+      <p id="cmdk-empty" class="cmdk-empty" hidden>No matching presets or stories</p>
+    </div>
+  </div>
 </body>
 </html>

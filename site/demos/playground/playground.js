@@ -1,4 +1,4 @@
-import {PlayerView, bindPreferences, params, readAsset, routeMode, showError} from '../../assets/player.js';
+import {PlayerView, bindCommandPalette, bindPreferences, params, readAsset, routeMode, showError} from '../../assets/player.js';
 
 import {displayLines, jump, report, selectSample} from './editor.js';
 import {bindViewport, sidebar, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
@@ -311,7 +311,19 @@ async function main() {
       return null;
     }
   };
-  const preferences = bindPreferences((theme, rtl) => view?.player.preferences(theme, rtl));
+  const preferences = bindPreferences((theme, rtl, scale, density) => {
+    view?.player.preferences(theme, rtl);
+    try {
+      view?.player.set_text_scale?.(scale);
+    } catch (error) {
+      showError(status, error);
+    }
+    try {
+      view?.player.set_density?.(density);
+    } catch (error) {
+      showError(status, error);
+    }
+  });
   auto.addEventListener('change', () => {
     clearTimeout(debounce);
     if (auto.checked) update();
@@ -376,6 +388,14 @@ async function main() {
     preset.value = id;
     return reloadOfficialPreset();
   }, status);
+  bindCommandPalette(
+    () => samples,
+    ({id}) => {
+      if (id === preset.value) return;
+      preset.value = id;
+      reloadOfficialPreset();
+    },
+  );
   selectSample(preset.value);
 
   for (const button of guardButtons) {
@@ -430,12 +450,19 @@ async function main() {
   const tickCpu = document.querySelector('#tick-cpu');
   const alloc = document.querySelector('#alloc-bytes');
   const draw = document.querySelector('#draw-calls');
+  const drawCommandsEl = document.querySelector('#draw-commands');
   const pso = document.querySelector('#pso-switches');
-  view = await PlayerView.load('playground', ({cpu, bytes, repainted, drawCalls, psoSwitches}) => {
+  const wakeState = document.querySelector('#wake-state');
+  view = await PlayerView.load('playground', ({cpu, bytes, repainted, wakeParked, drawCommands, drawCalls, psoSwitches}) => {
     tickCpu.textContent = `${number.format(cpu)} µs`;
     if (!repainted) alloc.textContent = `${number.format(bytes)} B`;
     draw.textContent = drawCalls == null ? '—' : number.format(drawCalls);
+    if (drawCommandsEl) drawCommandsEl.textContent = drawCommands == null ? '—' : number.format(drawCommands);
     pso.textContent = psoSwitches == null ? '—' : number.format(psoSwitches);
+    if (wakeState) {
+      wakeState.textContent = wakeParked ? 'Parked' : 'Active';
+      wakeState.dataset.parked = String(Boolean(wakeParked));
+    }
     if (faultCheck) {
       const faults = view.player.zero_divisor_faults() - faultCheck.previous;
       guardStatus.textContent = faults > 0

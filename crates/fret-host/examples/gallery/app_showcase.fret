@@ -1,16 +1,30 @@
 @fret(1)
-import { AppTokens, TableRowSkin, TableCellSkin, dark, high_contrast, light } from "@fret_ui/app"
+import {
+    AppTokens,
+    TableRowSkin,
+    TableCellSkin,
+    compact as app_compact,
+    comfortable as app_comfortable,
+    dark,
+    high_contrast,
+    light,
+    pine_light,
+    regular as app_regular,
+} from "@fret_ui/app"
 
 import { Gallery } from "@fret_ui/app/gallery"
 
-import { ShowcaseBar, current_theme } from "./chrome.fret"
+import { ShowcaseBar, current_density, current_theme } from "./chrome.fret"
 
 extern render_quality: String? = "gallery.render_quality"
 
 export component AppShowcase() {
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $AppTokens.surface.base)
         @theme(
-            apply: current_theme == "light" ? light : current_theme == "high-contrast" ? high_contrast : dark,
+            apply: [
+                current_theme == "light" ? light : current_theme == "pine" ? pine_light : current_theme == "high-contrast" ? high_contrast : dark,
+                current_density == "compact" ? app_compact : current_density == "comfortable" ? app_comfortable : app_regular,
+            ],
         ) {
         ShowcaseBar(view: "app")
         Gallery(hosted_collections: true, selected_render_quality <=> render_quality, h: 1fr)

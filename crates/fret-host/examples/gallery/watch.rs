@@ -128,8 +128,9 @@ impl Watch {
         let mut manifest = format!(
             "[package]\nname = \"host_example\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/{entry}\"\n\n[dependencies]\n"
         );
-        let registries = if id == APP_SURFACE {
-            &REGISTRIES[..1]
+        let app_registries = [("app", "fret-ui-app"), ("icons", "fret-ui-icons")];
+        let registries: &[(&str, &str)] = if id == APP_SURFACE {
+            &app_registries
         } else {
             REGISTRIES
         };

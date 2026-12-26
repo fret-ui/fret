@@ -68,10 +68,12 @@ export function sidebar(stories, choose, status) {
 
 export const companions = ['host.rs', 'story.toml', 'stories/locales/en.ftl'];
 
-export function previewParams(url, {theme, rtl}, width) {
-  for (const key of ['theme', 'dir', 'width']) url.searchParams.delete(key);
+export function previewParams(url, {theme, rtl, scale = 1, density = 'regular'}, width) {
+  for (const key of ['theme', 'dir', 'scale', 'density', 'width']) url.searchParams.delete(key);
   if (theme !== 'dark') url.searchParams.set('theme', theme);
+  if (density && density !== 'regular') url.searchParams.set('density', density);
   if (rtl) url.searchParams.set('dir', 'rtl');
+  if (scale && scale !== 1) url.searchParams.set('scale', String(scale));
   if (Number(width)) url.searchParams.set('width', width);
 }
 

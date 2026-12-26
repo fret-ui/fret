@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Interactive Fret component stories with standalone @fret(1) source.">
+  <meta name="description" content="Interactive Fret component stories with Bento overview, live customizer, syntax-highlighted @fret(1) source, and hardware Perf HUD.">
   <title>Component Gallery · Fret</title>
   <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../../assets/style.css">
@@ -28,71 +28,182 @@
   <main>
     <div class="player-toolbar">
       <div class="pane-actions choose">
-        <button class="btn" id="explorer-toggle" aria-controls="explorer" aria-expanded="true" aria-label="Toggle explorer" title="Toggle explorer"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg></button>
+        <button class="btn" id="explorer-toggle" aria-controls="explorer" aria-expanded="true" aria-label="Toggle explorer" title="Toggle explorer"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"></rect><path d="M8 3v14"></path></svg></button>
         <h1>Component Gallery</h1>
+        <div class="themes mode-switch" role="group" aria-label="Gallery view">
+          <button class="btn" id="mode-overview" type="button" aria-pressed="false">Overview</button>
+          <button class="btn" id="mode-story" type="button" aria-pressed="true">Inspector</button>
+        </div>
+        <button class="btn cmdk-trigger" id="cmdk-trigger" type="button" title="Quick jump to any story"><span>Search…</span><kbd>Ctrl+K</kbd></button>
       </div>
       <div class="pane-actions preview-tools" role="group" aria-label="Preview controls">
         <div class="themes" role="group" aria-label="Theme">
-          <button class="btn" data-theme-choice="dark" aria-pressed="true">Dark</button>
-          <button class="btn" data-theme-choice="light" aria-pressed="false">Light</button>
-          <button class="btn" data-theme-choice="hc" aria-pressed="false" title="High contrast">HC</button>
+          <button class="btn" type="button" data-theme-choice="dark" aria-pressed="true">Dark</button>
+          <button class="btn" type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button class="btn" type="button" data-theme-choice="pine" aria-pressed="false">Pine</button>
+          <button class="btn" type="button" data-theme-choice="hc" aria-pressed="false" title="High contrast">HC</button>
         </div>
-        <button class="btn" id="rtl" aria-pressed="false">RTL</button>
-        <select class="btn" id="story-width" aria-label="Viewport">
-          <option value="0">Auto</option>
-          <option value="390">Mobile 390</option>
-          <option value="768">Tablet 768</option>
-        </select>
-        <button class="btn" id="backend-toggle" disabled>WebGPU ⇄ Canvas2D</button>
+        <div class="customizer-wrap">
+          <button class="btn" id="customizer-toggle" type="button" aria-expanded="false" aria-controls="customizer-popover">Customize</button>
+          <div class="customizer-popover" id="customizer-popover" hidden>
+            <div class="customizer-row">
+              <span>Density</span>
+              <div class="themes" role="group" aria-label="Control density">
+                <button class="btn" type="button" data-density-choice="compact" aria-pressed="false">Compact</button>
+                <button class="btn" type="button" data-density-choice="regular" aria-pressed="true">Regular</button>
+                <button class="btn" type="button" data-density-choice="comfortable" aria-pressed="false">Comfy</button>
+              </div>
+            </div>
+            <div class="customizer-row">
+              <span>Direction</span>
+              <button class="btn" id="rtl" type="button" aria-pressed="false">RTL</button>
+            </div>
+            <div class="customizer-row">
+              <span>Text scale</span>
+              <div class="themes" role="group" aria-label="Text scale">
+                <button class="btn" type="button" data-scale-choice="1" aria-pressed="true">1×</button>
+                <button class="btn" type="button" data-scale-choice="1.25" aria-pressed="false">1.25×</button>
+                <button class="btn" type="button" data-scale-choice="1.5" aria-pressed="false">1.5×</button>
+                <button class="btn" type="button" data-scale-choice="2" aria-pressed="false">2×</button>
+              </div>
+            </div>
+            <div class="customizer-row">
+              <span>Viewport</span>
+              <select class="btn" id="story-width" aria-label="Viewport">
+                <option value="0">Auto</option>
+                <option value="390">Mobile 390</option>
+                <option value="768">Tablet 768</option>
+              </select>
+            </div>
+            <div class="customizer-row">
+              <span>Renderer</span>
+              <button class="btn" id="backend-toggle" type="button" disabled>WebGPU ⇄ Canvas2D</button>
+            </div>
+          </div>
+        </div>
+        <button class="btn" id="story-reset" type="button">Reset</button>
       </div>
-      <button class="btn" id="story-reset">Reset</button>
     </div>
     <div class="workspace">
       <aside class="story-list" id="explorer" aria-label="Explorer">
         <h2>Explorer</h2>
-        <input id="story-search" type="search" placeholder="Search stories" aria-label="Search stories">
+        <input id="story-search" type="search" placeholder="Filter stories" aria-label="Search stories">
+        <button class="story-button overview-nav" id="nav-bento" type="button" aria-pressed="false">Bento Overview</button>
         <div id="story-groups"></div>
         <p id="no-matches" hidden>No matches</p>
       </aside>
       <div class="story-detail">
-        <div class="story-heading">
-          <h2 id="story-title">Project settings</h2>
-          <a class="btn btn-sm btn-primary" id="story-edit" href="../playground/?story=app">Open in Workbench ↗</a>
-        </div>
-        <p id="story-hint"></p>
-        <div class="workbench-panel preview-panel">
-          <div class="preview-area gallery-preview">
-            <div id="surface" class="player-surface" tabindex="0" aria-label="Interactive Fret component story" aria-describedby="canvas-keys">
-              <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
-              <div id="player-placeholder" class="player-placeholder">
-                <p>Loading the Fret player…</p>
-                <img id="gallery-fallback" src="./previews/app.png" alt="Project settings" hidden>
-              </div>
-            </div>
-          </div>
-          <div class="preview-status">
-            <span id="backend-name">Auto</span><span id="fps">— FPS</span><span id="dimensions"></span>
-            <span id="player-status" role="status">Starting the browser runtime…</span>
-            <span id="canvas-keys" class="visually-hidden">Use Tab to move between Fret controls and Shift plus Escape to return to the toolbar.</span>
-          </div>
-        </div>
-        <section class="workbench-panel story-source" aria-label="Story source">
-          <div class="pane-toolbar">
-            <div id="source-tabs" role="tablist" aria-label="Source files">
-              <button role="tab" id="tab-story" aria-controls="source-code" aria-selected="true">story.fret</button>
-              <button role="tab" id="tab-host" aria-controls="source-code" aria-selected="false" tabindex="-1">host.rs</button>
-              <button role="tab" id="tab-package" aria-controls="source-code" aria-selected="false" tabindex="-1">story.toml</button>
-              <button role="tab" id="tab-catalog" aria-controls="source-code" aria-selected="false" tabindex="-1">en.ftl</button>
+        <section id="gallery-overview" class="bento-overview" hidden aria-label="Bento showcase overview">
+          <div class="bento-hero">
+            <div class="bento-hero-copy">
+              <span class="bento-kicker">@fret(1) · RETAINED UI · 0 B STEADY-STATE</span>
+              <h2>Interactive Component Showcase</h2>
+              <p>Inspect standalone <code>@fret(1)</code> stories live in WebGPU or Canvas2D, switch themes and text scale without remounting, and verify hardware telemetry.</p>
             </div>
             <div class="pane-actions">
-              <button type="button" class="btn btn-sm" id="copy-source">Copy</button>
-              <a id="story-source" href="https://github.com/fret-ui/fret/blob/main/site/demos/gallery/stories/app.fret">GitHub source</a>
+              <button class="btn btn-primary" id="overview-open-active" type="button">Open Inspector</button>
+              <a class="btn" href="../playground/">Live Playground ↗</a>
             </div>
           </div>
-          <pre id="source-code" role="tabpanel" aria-labelledby="tab-story" tabindex="0"></pre>
+          <div class="bento-kpis">
+            <div class="bento-kpi">
+              <span class="bento-kpi-label">Live Stories</span>
+              <strong id="kpi-stories">6</strong>
+              <span class="bento-kpi-note">App · Studio · Game · Motion · RTL</span>
+            </div>
+            <div class="bento-kpi">
+              <span class="bento-kpi-label">Steady Alloc</span>
+              <strong id="kpi-alloc">0 B</strong>
+              <span class="bento-kpi-note">Zero steady-state heap traffic</span>
+            </div>
+            <div class="bento-kpi">
+              <span class="bento-kpi-label">Wake Demand</span>
+              <strong id="kpi-wake">Parked</strong>
+              <span class="bento-kpi-note">Idle GPU + CPU quiescence</span>
+            </div>
+            <div class="bento-kpi">
+              <span class="bento-kpi-label">Environment</span>
+              <strong id="kpi-env">Dark · 1× · LTR</strong>
+              <span class="bento-kpi-note">Zero-remount customizer</span>
+            </div>
+          </div>
+          <div id="bento-grid" class="bento-grid"></div>
         </section>
+        <div id="gallery-inspector">
+          <div class="story-heading">
+            <div>
+              <h2 id="story-title">Project settings</h2>
+              <p id="story-hint"></p>
+            </div>
+            <div class="pane-actions">
+              <div class="inspector-tabs" role="tablist" aria-label="Story views">
+                <button type="button" role="tab" id="view-tab-preview" tabindex="0" aria-selected="true" aria-controls="panel-preview">Preview</button>
+                <button type="button" role="tab" id="view-tab-code" tabindex="-1" aria-selected="false" aria-controls="panel-code">Code</button>
+                <button type="button" role="tab" id="view-tab-perf" tabindex="-1" aria-selected="false" aria-controls="panel-perf">Perf HUD</button>
+              </div>
+              <a class="btn btn-sm btn-primary" id="story-edit" href="../playground/?story=app">Open in Workbench ↗</a>
+            </div>
+          </div>
+          <div id="panel-preview" class="workbench-panel preview-panel is-active" role="tabpanel" aria-labelledby="view-tab-preview" aria-hidden="false">
+            <div class="preview-area gallery-preview">
+              <div id="surface" class="player-surface" tabindex="0" aria-label="Interactive Fret component story" aria-describedby="canvas-keys">
+                <textarea id="ime-input" class="ime-input" tabindex="-1" aria-label="Fret canvas text input" autocomplete="off" autocapitalize="off" spellcheck="false" rows="1"></textarea>
+                <div id="player-placeholder" class="player-placeholder">
+                  <p>Loading the Fret player…</p>
+                  <img id="gallery-fallback" src="./previews/app.png" alt="Project settings" hidden>
+                </div>
+              </div>
+            </div>
+            <div class="preview-status">
+              <span id="backend-name">Auto</span>
+              <span id="fps">— FPS</span>
+              <span id="gallery-wake" class="wake-pill">Parked</span>
+              <span id="dimensions"></span>
+              <span id="player-status" role="status">Starting the browser runtime…</span>
+              <span id="canvas-keys" class="visually-hidden">Use Tab to move between Fret controls and Shift plus Escape to return to the toolbar.</span>
+            </div>
+          </div>
+          <section id="panel-perf" class="workbench-panel perf-hud-panel" role="tabpanel" aria-labelledby="view-tab-perf" hidden aria-hidden="true">
+            <div class="pane-toolbar">
+              <h2>Hardware &amp; Retained Runtime Perf HUD</h2>
+              <span class="wake-pill" id="perf-wake-badge">WakeDemand::Parked</span>
+            </div>
+            <div class="perf-grid">
+              <div class="perf-metric"><span>Tick CPU</span><strong id="perf-cpu">—</strong></div>
+              <div class="perf-metric"><span>Steady Alloc</span><strong id="perf-alloc">—</strong></div>
+              <div class="perf-metric"><span>Draw Calls</span><strong id="perf-draws">—</strong></div>
+              <div class="perf-metric"><span>Draw Commands</span><strong id="perf-cmds">—</strong></div>
+              <div class="perf-metric"><span>Glyphs Shaped</span><strong id="perf-glyphs">—</strong></div>
+              <div class="perf-metric"><span>Live Nodes</span><strong id="perf-nodes">—</strong></div>
+              <div class="perf-metric"><span>PSO Switches</span><strong id="perf-psos">—</strong></div>
+              <div class="perf-metric"><span>Frame Rate</span><strong id="perf-fps">—</strong></div>
+            </div>
+          </section>
+          <section id="panel-code" class="workbench-panel story-source" role="tabpanel" aria-labelledby="view-tab-code" hidden aria-hidden="true">
+            <div class="pane-toolbar">
+              <div id="source-tabs" role="tablist" aria-label="Source files">
+                <button role="tab" id="tab-story" aria-controls="source-code" aria-selected="true">story.fret</button>
+                <button role="tab" id="tab-host" aria-controls="source-code" aria-selected="false" tabindex="-1">host.rs</button>
+                <button role="tab" id="tab-package" aria-controls="source-code" aria-selected="false" tabindex="-1">story.toml</button>
+                <button role="tab" id="tab-catalog" aria-controls="source-code" aria-selected="false" tabindex="-1">en.ftl</button>
+              </div>
+              <div class="pane-actions">
+                <button type="button" class="btn btn-sm" id="copy-source">Copy</button>
+                <a id="story-source" href="https://github.com/fret-ui/fret/blob/main/site/demos/gallery/stories/app.fret">GitHub source</a>
+              </div>
+            </div>
+            <pre id="source-code" role="tabpanel" aria-labelledby="tab-story" tabindex="0"></pre>
+          </section>
+        </div>
       </div>
     </div>
   </main>
+  <div id="cmdk-modal" class="cmdk-backdrop" hidden role="dialog" aria-modal="true" aria-label="Quick navigation">
+    <div class="cmdk-dialog">
+      <input id="cmdk-input" type="search" placeholder="Jump to a story or category…" aria-label="Search stories">
+      <div id="cmdk-list" class="cmdk-list" role="listbox"></div>
+      <p id="cmdk-empty" class="cmdk-empty" hidden>No matching stories</p>
+    </div>
+  </div>
 </body>
 </html>

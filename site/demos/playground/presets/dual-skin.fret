@@ -1,39 +1,159 @@
 @fret(1)
 export tokens StudioTokens as studio {
-    surface: Color = #18202d
-    status: Color = #232e40
-    ink: Color = #e6edf7
-    muted: Color = #a9b9ce
-    radius_md: Length = 6dp
+    surface: Color = #0b0e14
+    card: Color = #121722
+    elevated: Color = #1a2232
+    border: Color = #253044
+    rim: Color = #ffffff14
+    shadow_key: Color = #00000066
+    ink: Color = #f1f5f9
+    secondary: Color = #b6c4d8
+    muted: Color = #8295b0
+    accent: Color = #38bdf8
+    accent_end: Color = #818cf8
+    accent_tint: Color = #38bdf822
+    accent_border: Color = #38bdf850
+    radius_sm: Length = 6dp
+    radius_md: Length = 10dp
+    radius_lg: Length = 14dp
+    radius_pill: Length = 999dp
+    micro_size: Length = 0.6875rem
+    label_size: Length = 0.75rem
+    body_size: Length = 0.875rem
     heading_size: Length = 1.375rem
 }
 
 export tokens AppTokens as app {
-    surface: Color = #222f40
-    field: Color = #182537
-    ink: Color = #edf5ff
-    border: Color = #657c97
-    focus: Color = #a5caff
-    radius_sm: Length = 6dp
-    radius_lg: Length = 8dp
+    surface: Color = #151922
+    card: Color = #1c222e
+    field: Color = #11151d
+    handle: Color = #242c3b
+    handle_hover: Color = #2f3a4f
+    handle_pressed: Color = #1b2230
+    ink: Color = #f4f7fb
+    secondary: Color = #c5d1e0
+    muted: Color = #8e9eb4
+    border: Color = #334155
+    border_subtle: Color = #253041
+    accent: Color = #6366f1
+    accent_tint: Color = #6366f124
+    accent_pressed_tint: Color = #6366f13c
+    focus: Color = #818cf8
+    rim: Color = #ffffff14
+    shadow_key: Color = #00000055
+    radius_xs: Length = 5dp
+    radius_sm: Length = 8dp
+    radius_lg: Length = 14dp
+    radius_pill: Length = 999dp
+    motion_fast: Duration = 90ms
 }
 
 export theme light for AppTokens {
-    surface = #e8eff9
-    field = #fff
-    ink = #172c44
-    border = #687d95
-    focus = #235f9d
+    surface = #f8fafc
+    card = #ffffff
+    field = #ffffff
+    handle = #f1f5f9
+    handle_hover = #e2e8f0
+    handle_pressed = #cbd5e1
+    ink = #0f172a
+    secondary = #334155
+    muted = #475569
+    border = #cbd5e1
+    border_subtle = #e2e8f0
+    accent = #4338ca
+    accent_tint = #4338ca14
+    accent_pressed_tint = #4338ca28
+    focus = #4f46e5
+    rim = #ffffffcc
+    shadow_key = #0f172a1c
+}
+
+export theme high_contrast for AppTokens {
+    surface = #000000
+    card = #000000
+    field = #000000
+    handle = #1a1a1a
+    handle_hover = #333333
+    handle_pressed = #404040
+    ink = #ffffff
+    secondary = #ffffff
+    muted = #e5e5e5
+    border = #ffffff
+    border_subtle = #ffffff
+    accent = #ffdf6b
+    accent_tint = #292200
+    accent_pressed_tint = #473b00
+    focus = #ffdf6b
+    rim = #00000000
+    shadow_key = #00000000
+}
+
+skin AppInspectorCard {
+    pad: 16dp
+    gap: 12dp
+    bg: $app.card
+    color: $app.ink
+    radius: $app.radius_lg
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $app.border_subtle }
+    when !.high_contrast {
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $app.rim },
+            { offset_y: 12dp, blur: 28dp, spread: -8dp, color: $app.shadow_key },
+        ]
+    }
 }
 
 skin AppField {
-    h: clamp(44dp, .fit, 72dp)
-    pad_x: 10dp
+    h: clamp(38dp, .fit, 64dp)
+    pad_x: 11dp
     bg: $app.field
     color: $app.ink
     radius: $app.radius_sm
+    corner_smoothing: 0.6
     border: { width: 1px, color: $app.border }
-    when .focus_visible { outline: { width: 2dp, color: $app.focus } }
+    @transition(prop: .border_color, duration: $app.motion_fast, curve: .ease_out)
+    when .hover && !.disabled { border_color: $app.focus }
+    when .focus_visible {
+        border_color: $app.focus
+        outline: { width: 2dp, offset: 1dp, color: $app.focus }
+    }
+}
+
+skin ScrubHandleSkin {
+    w: 36dp
+    h: clamp(38dp, .fit, 64dp)
+    bg: $app.handle
+    color: $app.secondary
+    radius: $app.radius_sm
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $app.border }
+    @transition(prop: .bg, duration: $app.motion_fast, curve: .ease_out)
+    when .hover && !.disabled { bg: $app.handle_hover }
+    when .pressed && !.disabled {
+        bg: $app.handle_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+}
+
+skin PresetChipSkin(active: Bool = false) {
+    h: clamp(28dp, .fit, 44dp)
+    pad_x: 10dp
+    radius: $app.radius_pill
+    bg: $app.handle
+    color: $app.secondary
+    border: { width: 1px, color: $app.border_subtle }
+    when active {
+        bg: $app.accent_tint
+        color: $app.accent
+        border_color: $app.accent
+    }
+    when .hover && !.disabled && !active { bg: $app.handle_hover }
+    when .pressed && !.disabled {
+        bg: active ? $app.accent_pressed_tint : $app.handle_pressed
+        border_color: active ? $app.accent : $app.border
+    }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $app.focus } }
 }
 
 component ProjectInput(inout! value: String) {
@@ -47,12 +167,43 @@ component ProjectInput(inout! value: String) {
 }
 
 component SampleNumber(inout! value: Number, min: Number = 1.0, max: Number = 64.0) wraps headless::DragNumber {
-    row(w: .fill, value <=> value, min: min, max: max, step: 1.0, integer: true, align_y: .center) {
-        frame(w: 32dp, h: 32dp, align_x: .center, align_y: .center) as part handle {
-            text("↔", selectable: false, hit: .none)
+    row(
+        w: .fill,
+        gap: 6dp,
+        value <=> value,
+        min: min,
+        max: max,
+        step: 1.0,
+        integer: true,
+        align_y: .center,
+    ) {
+        frame(skin: ScrubHandleSkin, align_x: .center, align_y: .center) as part handle {
+            text("↔", font_weight: 600, selectable: false, hit: .none)
         }
-        text_input(w: 1fr, direction: .ltr, skin: AppField, a11y_label: "Samples")
-            as export part input: Skin<Paint, Typography>
+        text_input(
+            w: 1fr,
+            direction: .ltr,
+            font_numeric: .tabular,
+            skin: AppField,
+            a11y_label: "Samples",
+        ) as export part input: Skin<Paint, Typography>
+    }
+}
+
+component SampleChip(label: String, active: Bool) wraps headless::Button {
+    event activate()
+
+    row(skin: PresetChipSkin(active: active), align_y: .center, a11y_label: f"{label} samples")
+        as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        text(
+            label,
+            direction: .ltr,
+            font_size: $studio.label_size,
+            font_weight: 600,
+            font_numeric: .tabular,
+            selectable: false,
+        )
     }
 }
 
@@ -60,46 +211,169 @@ export component Demo() {
     state project: String = "Atlas"
     state samples: Number = 8.0
 
-    col &workspace(
+    scroll_view(
         w: $view.w,
         h: $view.h,
-        pad: 20dp,
-        gap: 12dp,
+        axis: .y,
         bg: $studio.surface,
         color: $studio.ink,
+        font_size: $studio.body_size,
         line_height: 1.4x,
     ) {
-        text(
-            "Two skins, one surface",
-            font_size: $studio.heading_size,
-            font_weight: 650,
-            selectable: false,
-        )
-        row(
-            w: .fill,
-            pad: 10dp,
-            gap: 8dp,
-            align_y: .center,
-            bg: $studio.status,
-            radius: $studio.radius_md,
-        ) {
-            text(project, w: 1fr, truncate: true, selectable: false)
-            text(f"{samples:.0} samples", color: $studio.muted, selectable: false)
-        }
-        grid(
-            w: .fill,
-            cols: [.fit, 1fr],
-            pad: 12dp,
-            gap: 10dp,
-            align_y: .center,
-            bg: $app.surface,
-            color: $app.ink,
-            radius: $app.radius_lg,
-        ) @theme(apply: light) {
-            text("Project name", selectable: false)
-            ProjectInput &project_name(value <=> project)
-            text("Samples", selectable: false)
-            SampleNumber &sample_count(value <=> samples)
+        col &workspace(w: .fill, h: .fit, pad: 20dp, gap: 14dp) {
+            row(w: .fill, align_y: .center, gap: 10dp) {
+                col(w: 1fr, gap: 2dp) {
+                    text(
+                        "SCOPED @THEME COEXISTENCE",
+                        font_size: $studio.micro_size,
+                        font_weight: 600,
+                        letter_spacing: 0.9px,
+                        color: $studio.muted,
+                        selectable: false,
+                    )
+                    text(
+                        "Two skins, one surface",
+                        font_size: $studio.heading_size,
+                        font_weight: 700,
+                        selectable: false,
+                    )
+                }
+                frame(
+                    pad_x: 9dp,
+                    pad_y: 4dp,
+                    radius: $studio.radius_pill,
+                    bg: $studio.accent_tint,
+                    border: { width: 1px, color: $studio.accent_border },
+                ) {
+                    text(
+                        "STUDIO + APP",
+                        font_size: $studio.micro_size,
+                        font_weight: 700,
+                        letter_spacing: 0.6px,
+                        color: $studio.accent,
+                        selectable: false,
+                    )
+                }
+            }
+            col(
+                w: .fill,
+                pad: 14dp,
+                gap: 10dp,
+                bg: $studio.card,
+                radius: $studio.radius_md,
+                corner_smoothing: 0.6,
+                border: { width: 1px, color: $studio.border },
+            ) {
+                row(w: .fill, align_y: .center, gap: 8dp) {
+                    frame(
+                        w: 7dp,
+                        h: 7dp,
+                        radius: $studio.radius_pill,
+                        bg: $studio.accent,
+                        a11y: .decorative,
+                    )
+                    text(project, w: 1fr, font_weight: 700, truncate: true, selectable: false)
+                    frame(
+                        pad_x: 8dp,
+                        pad_y: 2dp,
+                        radius: $studio.radius_pill,
+                        bg: $studio.elevated,
+                    ) {
+                        text(
+                            f"{samples:.0} SPP",
+                            direction: .ltr,
+                            font_size: $studio.label_size,
+                            font_weight: 600,
+                            font_numeric: .tabular,
+                            color: $studio.accent,
+                            selectable: false,
+                        )
+                    }
+                }
+                frame(
+                    w: .fill,
+                    h: 6dp,
+                    bg: $studio.elevated,
+                    radius: $studio.radius_pill,
+                    overflow: .clip,
+                    a11y: .decorative,
+                ) {
+                    frame(
+                        w: pct(ratio(samples / 64.0) * 100.0),
+                        h: .fill,
+                        radius: $studio.radius_pill,
+                        bg: linear_gradient(
+                            90deg,
+                            [($studio.accent, 0%), ($studio.accent_end, 100%)],
+                        ),
+                    )
+                }
+                row(w: .fill, align_y: .center) {
+                    text(
+                        "Studio dark viewport telemetry",
+                        w: 1fr,
+                        font_size: $studio.label_size,
+                        color: $studio.muted,
+                        selectable: false,
+                    )
+                    text(
+                        f"~{samples * 2.5:.0} ms / frame",
+                        direction: .ltr,
+                        font_size: $studio.label_size,
+                        font_numeric: .tabular,
+                        color: $studio.secondary,
+                        selectable: false,
+                    )
+                }
+            }
+            col(w: .fill, skin: AppInspectorCard)
+                @theme(apply: $env.prefers_high_contrast ? high_contrast : light) {
+                row(w: .fill, align_y: .center) {
+                    col(w: 1fr, gap: 2dp) {
+                        text(
+                            "APP INSPECTOR · @theme(apply: light)",
+                            font_size: $studio.micro_size,
+                            font_weight: 700,
+                            letter_spacing: 0.7px,
+                            color: $app.accent,
+                            selectable: false,
+                        )
+                        text(
+                            "Edit below to drive the Studio header in real time.",
+                            font_size: $studio.label_size,
+                            color: $app.muted,
+                            selectable: false,
+                        )
+                    }
+                }
+                grid(w: .fill, cols: [.fit, 1fr], gap: 10dp, align_y: .center) {
+                    text("Project", font_weight: 500, color: $app.secondary, selectable: false)
+                    ProjectInput &project_name(value <=> project)
+                    text("Samples", font_weight: 500, color: $app.secondary, selectable: false)
+                    SampleNumber &sample_count(value <=> samples)
+                }
+                row(w: .fill, gap: 6dp, align_y: .center) {
+                    text(
+                        "Presets",
+                        w: 1fr,
+                        font_size: $studio.label_size,
+                        color: $app.muted,
+                        selectable: false,
+                    )
+                    SampleChip(label: "8", active: samples == 8.0) {
+                        on activate => set samples = 8.0
+                    }
+                    SampleChip(label: "16", active: samples == 16.0) {
+                        on activate => set samples = 16.0
+                    }
+                    SampleChip(label: "32", active: samples == 32.0) {
+                        on activate => set samples = 32.0
+                    }
+                    SampleChip(label: "64", active: samples == 64.0) {
+                        on activate => set samples = 64.0
+                    }
+                }
+            }
         }
     }
 }

@@ -25,32 +25,259 @@ export function routeMode(mode) {
 
 export function bindPreferences(apply) {
   const choices = [...document.querySelectorAll('[data-theme-choice]')];
+  const densityChoices = [...document.querySelectorAll('[data-density-choice]')];
+  const scaleChoices = [...document.querySelectorAll('[data-scale-choice]')];
+  const scaleSelect = document.querySelector('#text-scale');
   const rtlButton = document.querySelector('#rtl');
-  const themes = ['dark', 'light', 'hc'];
+  const themes = ['dark', 'light', 'pine', 'hc'];
+  const densities = ['compact', 'regular', 'comfortable'];
+  const scales = [1, 1.25, 1.5, 2];
   let theme = params.get('theme');
   if (!themes.includes(theme)) theme = 'dark';
+  let density = params.get('density');
+  if (!densities.includes(density)) density = 'regular';
   let rtl = params.get('dir') === 'rtl';
-  const sync = () => {
+  const parsedScale = Number(params.get('scale'));
+  let scale = scales.includes(parsedScale) ? parsedScale : 1;
+  const sync = (userInitiated = false) => {
     for (const button of choices) button.setAttribute('aria-pressed', String(button.dataset.themeChoice === theme));
+    for (const button of densityChoices) button.setAttribute('aria-pressed', String(button.dataset.densityChoice === density));
+    for (const button of scaleChoices) button.setAttribute('aria-pressed', String(Number(button.dataset.scaleChoice) === scale));
+    if (scaleSelect) scaleSelect.value = String(scale);
     rtlButton?.setAttribute('aria-pressed', String(rtl));
-    apply(theme, rtl);
+    apply(theme, rtl, scale, density, userInitiated);
   };
   for (const button of choices) {
     button.addEventListener('click', () => {
-      theme = button.dataset.themeChoice;
-      sync();
+      const next = button.dataset.themeChoice;
+      if (themes.includes(next)) {
+        theme = next;
+        sync(true);
+      }
     });
   }
-  rtlButton?.addEventListener('click', () => { rtl = !rtl; sync(); });
-  window.addEventListener('message', (event) => {
-    if ((event.source === window.parent || event.source === window) && themes.includes(event.data?.theme)) {
-      theme = event.data.theme;
-      sync();
+  for (const button of densityChoices) {
+    button.addEventListener('click', () => {
+      const next = button.dataset.densityChoice;
+      if (densities.includes(next)) {
+        density = next;
+        sync(true);
+      }
+    });
+  }
+  for (const button of scaleChoices) {
+    button.addEventListener('click', () => {
+      const next = Number(button.dataset.scaleChoice);
+      if (scales.includes(next)) {
+        scale = next;
+        sync(true);
+      }
+    });
+  }
+  scaleSelect?.addEventListener('change', () => {
+    const next = Number(scaleSelect.value);
+    if (scales.includes(next)) {
+      scale = next;
+      sync(true);
     }
   });
-  sync.state = () => ({theme, rtl});
-  sync();
+  rtlButton?.addEventListener('click', () => { rtl = !rtl; sync(true); });
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent && event.source !== window) return;
+    let changed = false;
+    if (themes.includes(event.data?.theme)) {
+      theme = event.data.theme;
+      changed = true;
+    }
+    if (densities.includes(event.data?.density)) {
+      density = event.data.density;
+      changed = true;
+    }
+    if (changed) sync(true);
+  });
+  sync.state = () => ({theme, rtl, scale, density});
+  sync(false);
   return sync;
+}
+
+export function bindCustomizerPopover() {
+  const trigger = document.querySelector('#customizer-toggle');
+  const popover = document.querySelector('#customizer-popover');
+  if (!trigger || !popover) return;
+  const setOpen = (open) => {
+    popover.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+  };
+  trigger.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setOpen(popover.hidden);
+  });
+  document.addEventListener('click', (event) => {
+    if (!popover.hidden && !popover.contains(event.target) && event.target !== trigger) {
+      setOpen(false);
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !popover.hidden) {
+      setOpen(false);
+      trigger.focus();
+    }
+  });
+}
+
+export function bindCommandPalette(getItems, onSelect) {
+  const trigger = document.querySelector('#cmdk-trigger');
+  const modal = document.querySelector('#cmdk-modal');
+  const input = document.querySelector('#cmdk-input');
+  const list = document.querySelector('#cmdk-list');
+  const empty = document.querySelector('#cmdk-empty');
+  if (!modal || !input || !list) return {open: () => {}, close: () => {}};
+
+  const isMac = /^(mac|iphone|ipad|ipod)/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+  const kbd = trigger?.querySelector('kbd');
+  if (kbd) kbd.textContent = isMac ? '⌘K' : 'Ctrl+K';
+
+  let visible = [];
+  let active = 0;
+  let opener = null;
+
+  const focusables = () => [...modal.querySelectorAll(
+    'input:not([disabled]):not([hidden]), button:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"]):not([hidden])'
+  )].filter((el) => el.offsetParent !== null);
+
+  const isEditable = (target) => target instanceof HTMLElement && (
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'INPUT' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  );
+
+  const render = () => {
+    const q = input.value.trim().toLowerCase();
+    const items = getItems();
+    visible = items.filter((item) =>
+      !q || [item.title, item.category, item.id, item.hint || ''].join(' ').toLowerCase().includes(q)
+    );
+    active = Math.min(active, Math.max(0, visible.length - 1));
+    list.replaceChildren(...visible.map((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cmdk-item';
+      btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-selected', String(idx === active));
+      const title = document.createElement('span');
+      title.className = 'cmdk-item-title';
+      title.textContent = item.title;
+      const meta = document.createElement('span');
+      meta.className = 'cmdk-item-meta';
+      meta.textContent = item.category;
+      btn.append(title, meta);
+      btn.addEventListener('mouseenter', () => {
+        active = idx;
+        updateActive();
+      });
+      btn.addEventListener('focus', () => {
+        active = idx;
+        updateActive();
+      });
+      btn.addEventListener('click', () => {
+        close(false);
+        onSelect(item);
+      });
+      return btn;
+    }));
+    if (empty) empty.hidden = visible.length > 0;
+  };
+
+  const updateActive = () => {
+    [...list.children].forEach((el, idx) => {
+      el.setAttribute('aria-selected', String(idx === active));
+      if (idx === active) el.scrollIntoView({block: 'nearest'});
+    });
+  };
+
+  const open = () => {
+    if (!modal.hidden) return;
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modal.hidden = false;
+    input.value = '';
+    active = 0;
+    render();
+    input.focus();
+  };
+
+  const close = (restoreFocus = true) => {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    const returnTarget = opener;
+    opener = null;
+    if (restoreFocus && returnTarget && returnTarget.isConnected) {
+      returnTarget.focus();
+    }
+  };
+
+  trigger?.addEventListener('click', open);
+  modal.addEventListener('click', (event) => {
+    if (event.target === modal) close(true);
+  });
+  input.addEventListener('input', () => {
+    active = 0;
+    render();
+  });
+  modal.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    if (event.key === 'Tab') {
+      const items = focusables();
+      if (!items.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (visible.length) {
+        active = (active + 1) % visible.length;
+        updateActive();
+      }
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (visible.length) {
+        active = (active - 1 + visible.length) % visible.length;
+        updateActive();
+      }
+    } else if (event.key === 'Enter' && document.activeElement === input && visible[active]) {
+      event.preventDefault();
+      const chosen = visible[active];
+      close(false);
+      onSelect(chosen);
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (modal.hidden && isEditable(event.target)) return;
+      event.preventDefault();
+      if (modal.hidden) open();
+      else close(true);
+    }
+  });
+  return {open, close};
 }
 
 function modifiers(event) {
@@ -227,6 +454,10 @@ export class PlayerView {
         const repainted = tick.repainted;
         const cpu = tick.tick_cpu_us;
         const bytes = tick.steady_alloc_bytes;
+        const wakeParked = tick.wake_parked;
+        const drawCommands = tick.draw_commands;
+        const glyphCount = tick.glyph_count;
+        const liveNodes = tick.live_nodes;
         tick.free();
         this.present(now);
         if (repainted && this.surface.contains(document.activeElement)) this.syncEditor();
@@ -235,7 +466,18 @@ export class PlayerView {
           const fps = Math.round(1000 * this.sampleFrames / (now - this.lastSampleAt));
           this.sampleFrames = 0;
           this.lastSampleAt = now;
-          this.onSample({fps, cpu, bytes, repainted, drawCalls: this.drawCalls, psoSwitches: this.psoSwitches});
+          this.onSample({
+            fps,
+            cpu,
+            bytes,
+            repainted,
+            wakeParked,
+            drawCommands,
+            glyphCount,
+            liveNodes,
+            drawCalls: this.drawCalls,
+            psoSwitches: this.psoSwitches,
+          });
         }
         if (this.frameError) {
           this.frameError = null;
@@ -324,7 +566,13 @@ export class PlayerView {
         if (!this.active || event.isComposing || event.keyCode === 229) return;
         if (type === 'keydown' && event.key === 'Escape' && event.shiftKey) {
           event.preventDefault();
-          this.toggle.focus();
+          const toolbarTarget = [
+            document.querySelector('#customizer-toggle'),
+            document.querySelector('#preset'),
+            document.querySelector('#explorer-toggle'),
+            this.toggle,
+          ].find((el) => el && !el.disabled && !el.hidden);
+          toolbarTarget?.focus();
           return;
         }
         const flags = this.player.keyboard(event.key, event.code, modifiers(event), type === 'keydown', event.repeat);

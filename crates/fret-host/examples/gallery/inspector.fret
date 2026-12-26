@@ -1,0 +1,266 @@
+@fret(1)
+import { AppTokens, Badge, Button, ChoiceItem, SegmentedControl } from "@fret_ui/app"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import {
+    change_view,
+    current_density,
+    current_scale,
+    current_theme,
+    perf_alloc,
+    perf_cmds,
+    perf_frame_us,
+    perf_glyphs,
+    perf_nodes,
+    perf_wake,
+} from "./chrome.fret"
+
+action copy_story_code() = "showcase.inspector.copy_code"
+
+const inspector_tab_items: List<ChoiceItem> = [
+    { id: 1, label: "Preview" },
+    { id: 2, label: "Code" },
+    { id: 3, label: "Perf HUD" },
+]
+
+export component StoryInspectorBar(
+    title: String,
+    story_id: String,
+    viewport_label: String,
+    inout tab: RowKey? = 1,
+) {
+    flow(
+        key: "story_inspector_bar",
+        dir: .row,
+        wrap: true,
+        w: .fill,
+        align_y: .center,
+        gap: $AppTokens.space.sm,
+        pad_x: $AppTokens.space.lg,
+        pad_y: $AppTokens.space.xs,
+        bg: $AppTokens.surface.base,
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+    ) {
+        row(w: 1fr, align_y: .center, gap: $AppTokens.space.sm) {
+            Button(label: "Overview", size: .Xs, variant: .Ghost, test_id: "story-back-overview") {
+                on activate => emit change_view("catalog")
+                fill prefix {
+                    Icon(
+                        glyph: $Icons.chevron_left,
+                        size: 13dp,
+                        mirror_rtl: true,
+                        color: $AppTokens.text.secondary,
+                        a11y: .decorative,
+                    )
+                }
+            }
+            text(
+                title,
+                font_size: $AppTokens.font.size_md,
+                font_weight: 600,
+                color: $AppTokens.text.primary,
+                truncate: true,
+                selectable: false,
+            )
+            Badge(label: story_id, tone: .Neutral)
+            text(
+                viewport_label,
+                direction: .ltr,
+                font_size: $AppTokens.font.size_xs,
+                text_style: $AppTokens.font.code,
+                color: $AppTokens.text.muted,
+                selectable: false,
+            )
+        }
+        row(align_y: .center, gap: $AppTokens.space.sm) {
+            SegmentedControl(
+                items: inspector_tab_items,
+                selected <=>? tab,
+                label: "Story inspector",
+            )
+            Badge(
+                label: f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}",
+                tone: .Success,
+            )
+        }
+    }
+}
+
+export component StoryCodePanel(uri: String) {
+    col(
+        key: "story_code_panel",
+        w: .fill,
+        h: 1fr,
+        pad: $AppTokens.space.lg,
+        gap: $AppTokens.space.md,
+        bg: $AppTokens.surface.base,
+    ) {
+        row(w: .fill, align_y: .center, gap: $AppTokens.space.sm) {
+            col(w: 1fr, gap: 2dp) {
+                text(
+                    "Syntax-highlighted @fret(1) source",
+                    font_size: $AppTokens.font.size_md,
+                    font_weight: 600,
+                    color: $AppTokens.text.primary,
+                    selectable: false,
+                )
+                text(
+                    uri,
+                    direction: .ltr,
+                    font_size: $AppTokens.font.size_xs,
+                    text_style: $AppTokens.font.code,
+                    color: $AppTokens.text.muted,
+                    truncate: true,
+                    selectable: true,
+                )
+            }
+            Badge(label: "@fret(1)", tone: .Info)
+            Button(
+                label: "Copy source",
+                size: .Sm,
+                variant: .Outline,
+                test_id: "copy-story-source",
+            ) {
+                on activate => emit copy_story_code()
+                fill prefix {
+                    Icon(
+                        glyph: $Icons.copy,
+                        size: 13dp,
+                        color: $AppTokens.text.secondary,
+                        a11y: .decorative,
+                    )
+                }
+            }
+        }
+        scroll_view(
+            w: .fill,
+            h: 1fr,
+            axis: .y,
+            pad_y: $AppTokens.space.sm,
+            bg: $AppTokens.surface.raised,
+            radius: $AppTokens.radius.lg,
+            border: { width: 1px, color: $AppTokens.border.subtle },
+        ) {
+            col(
+                key: "story_code_lines",
+                w: .fill,
+                h: .fit,
+                direction: .ltr,
+                text_style: $AppTokens.font.code,
+                font_size: $AppTokens.font.size_sm,
+                line_height: 1.55x,
+                color: $AppTokens.text.primary,
+            )
+        }
+    }
+}
+
+component PerfMetricCard(label: String, value: String, note: String) {
+    col(
+        w: clamp(196dp, 1fr, 320dp),
+        pad: $AppTokens.space.md,
+        gap: $AppTokens.space.xs,
+        bg: $AppTokens.surface.raised,
+        radius: $AppTokens.radius.lg,
+        border: { width: 1px, color: $AppTokens.border.subtle },
+    ) {
+        text(
+            label,
+            font_size: $AppTokens.font.size_xs,
+            font_weight: 600,
+            color: $AppTokens.text.muted,
+            selectable: false,
+        )
+        text(
+            value,
+            direction: .ltr,
+            font_size: $AppTokens.font.size_2xl,
+            font_weight: 700,
+            text_style: $AppTokens.font.code,
+            color: $AppTokens.text.primary,
+            selectable: true,
+        )
+        text(
+            note,
+            font_size: $AppTokens.font.size_xs,
+            color: $AppTokens.text.secondary,
+            selectable: false,
+        )
+    }
+}
+
+export component StoryPerfPanel(story_id: String, viewport_label: String) {
+    scroll_view(
+        key: "story_perf_panel",
+        w: .fill,
+        h: 1fr,
+        axis: .y,
+        bg: $AppTokens.surface.base,
+    ) {
+        col(w: .fill, h: .fit, pad: $AppTokens.space.xl, gap: $AppTokens.space.lg) {
+            col(
+                w: 100%,
+                pad: $AppTokens.space.lg,
+                gap: $AppTokens.space.md,
+                bg: $AppTokens.surface.raised,
+                radius: $AppTokens.radius.xl,
+                border: { width: 1px, color: $AppTokens.border.subtle },
+            ) {
+                col(w: 100%, gap: $AppTokens.space.xs) {
+                    text(
+                        "Retained Runtime Perf HUD",
+                        font_size: $AppTokens.font.size_lg,
+                        font_weight: 600,
+                        color: $AppTokens.text.primary,
+                        selectable: false,
+                    )
+                    text(
+                        f"Live instrumentation for {story_id} ({viewport_label}) — zero remount across theme, density, scale, and RTL.",
+                        font_size: $AppTokens.font.size_sm,
+                        color: $AppTokens.text.secondary,
+                        selectable: true,
+                    )
+                }
+                flow(w: 100%, dir: .row, wrap: true, align_y: .stretch, gap: $AppTokens.space.md) {
+                    PerfMetricCard(
+                        label: "DRAW COMMANDS",
+                        value: perf_cmds ?? "—",
+                        note: "Submitted in unified DrawList ABI",
+                    )
+                    PerfMetricCard(
+                        label: "GLYPHS SHAPED",
+                        value: perf_glyphs ?? "—",
+                        note: "Cached in TextLayoutCache",
+                    )
+                    PerfMetricCard(
+                        label: "RETAINED NODES",
+                        value: perf_nodes ?? "—",
+                        note: "Live SoA tree entries",
+                    )
+                    PerfMetricCard(
+                        label: "STEADY-STATE ALLOC",
+                        value: perf_alloc ?? "0 B",
+                        note: "Per settled frame heap delta",
+                    )
+                    PerfMetricCard(
+                        label: "WAKE DEMAND",
+                        value: perf_wake ?? "Parked",
+                        note: "WakeDemand::Parked when idle",
+                    )
+                    PerfMetricCard(
+                        label: "FRAME STEP TIME",
+                        value: perf_frame_us ?? "—",
+                        note: "Host layout + paint pipeline",
+                    )
+                }
+                flow(w: 100%, dir: .row, wrap: true, gap: $AppTokens.space.sm, align_y: .center) {
+                    Badge(label: f"Theme: {current_theme ?? "dark"}", tone: .Neutral)
+                    Badge(label: f"Density: {current_density ?? "regular"}", tone: .Neutral)
+                    Badge(label: f"Scale: {current_scale ?? "1x"}", tone: .Neutral)
+                    Badge(label: $view.is_rtl ? "Direction: RTL" : "Direction: LTR", tone: .Info)
+                }
+            }
+        }
+    }
+}

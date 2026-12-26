@@ -2,21 +2,89 @@
 extern readonly trace_rows: VirtualAdapter<String>
 
 export tokens TraceTokens as trace {
-    surface: Color = #0e1c2a
-    viewport: Color = #132639
-    hover: Color = #2b425b
-    ink: Color = #dcf1ff
-    muted: Color = #a7c4db
-    radius_sm: Length = 4dp
-    radius_md: Length = 6dp
+    surface: Color = #090b10
+    chrome: Color = #10141d
+    viewport: Color = #0d1119
+    hover: Color = #182233
+    border: Color = #1e293b
+    divider: Color = #161f2e
+    rim: Color = #ffffff14
+    shadow_key: Color = #00000066
+    ink: Color = #e2eef8
+    secondary: Color = #a7bcd0
+    muted: Color = #758ca6
+    accent: Color = #34d399
+    accent_tint: Color = #34d3991e
+    accent_border: Color = #34d3994d
+    info: Color = #38bdf8
+    info_tint: Color = #38bdf81c
+    radius_sm: Length = 5dp
+    radius_md: Length = 10dp
+    radius_pill: Length = 999dp
+    micro_size: Length = 0.6875rem
     label_size: Length = 0.75rem
-    heading_size: Length = 1.4375rem
+    body_size: Length = 0.8125rem
+    heading_size: Length = 1.375rem
+    motion_fast: Duration = 70ms
+}
+
+export theme light for TraceTokens {
+    surface = #f1f5f9
+    chrome = #f8fafc
+    viewport = #ffffff
+    hover = #e2e8f0
+    border = #cbd5e1
+    divider = #e2e8f0
+    rim = #ffffffcc
+    shadow_key = #0f172a18
+    ink = #0f172a
+    secondary = #334155
+    muted = #475569
+    accent = #065f46
+    accent_tint = #065f4614
+    accent_border = #065f4644
+    info = #075985
+    info_tint = #07598514
+}
+
+export theme high_contrast for TraceTokens {
+    surface = #000000
+    chrome = #0d0d0d
+    viewport = #000000
+    hover = #262626
+    border = #ffffff
+    divider = #525252
+    rim = #00000000
+    shadow_key = #00000000
+    ink = #ffffff
+    secondary = #ffffff
+    muted = #e5e5e5
+    accent = #ffdf6b
+    accent_tint = #292200
+    accent_border = #ffdf6b
+    info = #ffdf6b
+    info_tint = #292200
 }
 
 skin TraceRow {
-    pad_x: 8dp
-    radius: $trace.radius_sm
+    pad_x: 12dp
+    gap: 10dp
+    border_bottom: { width: 1px, color: $trace.divider }
+    @transition(prop: .bg, duration: $trace.motion_fast, curve: .ease_out)
     when .hover && !.disabled { bg: $trace.hover }
+}
+
+component StatPill(label: String, tint: Color, fill_bg: Color) {
+    frame(pad_x: 8dp, pad_y: 3dp, radius: $trace.radius_pill, bg: fill_bg) {
+        text(
+            label,
+            direction: .ltr,
+            font_size: $trace.micro_size,
+            font_weight: 600,
+            color: tint,
+            selectable: false,
+        )
+    }
 }
 
 export component Demo() {
@@ -24,32 +92,133 @@ export component Demo() {
     col &terminal(
         w: $view.w,
         h: $view.h,
-        pad: 16dp,
-        gap: 8dp,
+        pad: 18dp,
+        gap: 12dp,
         bg: $trace.surface,
         color: $trace.ink,
+        font_size: $trace.body_size,
         line_height: 1.4x,
-    ) {
-        text("Event trace", font_size: $trace.heading_size, font_weight: 700, selectable: false)
-        text(
-            "10,000 rows · 32-slot virtual window",
-            font_size: $trace.label_size,
-            color: $trace.muted,
-            selectable: false,
-        )
-        scroll_view &viewport(
-            key: "trace-viewport",
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : TraceTokens,
+        ) {
+        row(w: .fill, align_y: .center, gap: 10dp) {
+            col(w: 1fr, gap: 2dp) {
+                row(gap: 7dp, align_y: .center) {
+                    frame(
+                        w: 7dp,
+                        h: 7dp,
+                        radius: $trace.radius_pill,
+                        bg: $trace.accent,
+                        a11y: .decorative,
+                    )
+                    text(
+                        "VIRTUALIZED TELEMETRY STREAM",
+                        font_size: $trace.micro_size,
+                        font_weight: 600,
+                        letter_spacing: 0.9px,
+                        color: $trace.muted,
+                        selectable: false,
+                    )
+                }
+                text(
+                    "Event trace",
+                    font_size: $trace.heading_size,
+                    font_weight: 700,
+                    selectable: false,
+                )
+            }
+            flow(dir: .row, wrap: true, gap: 6dp) {
+                StatPill(label: "10,000 rows", tint: $trace.info, fill_bg: $trace.info_tint)
+                StatPill(label: "32 slots", tint: $trace.accent, fill_bg: $trace.accent_tint)
+            }
+        }
+        col(
             w: .fill,
             h: 1fr,
-            axis: .y,
-            pad: 6dp,
             bg: $trace.viewport,
             radius: $trace.radius_md,
+            corner_smoothing: 0.6,
+            border: { width: 1px, color: $trace.border },
+            overflow: .clip,
         ) {
-            for entry in @virtual(trace_rows, extent: row_extent, capacity: 32, overscan: 2) {
-                row(w: .fill, h: row_extent, align_y: .center, skin: TraceRow) {
-                    text(entry, w: 1fr, truncate: true, selectable: true)
+            row(
+                w: .fill,
+                pad_x: 12dp,
+                pad_y: 8dp,
+                bg: $trace.chrome,
+                border_bottom: { width: 1px, color: $trace.border },
+                align_y: .center,
+            ) {
+                text(
+                    "SEQ · SIGNAL EVENT",
+                    w: 1fr,
+                    font_size: $trace.micro_size,
+                    font_weight: 600,
+                    letter_spacing: 0.8px,
+                    color: $trace.muted,
+                    selectable: false,
+                )
+                text(
+                    "O(1) WINDOW",
+                    font_size: $trace.micro_size,
+                    font_weight: 600,
+                    letter_spacing: 0.7px,
+                    color: $trace.accent,
+                    selectable: false,
+                )
+            }
+            scroll_view &viewport(
+                key: "trace-viewport",
+                w: .fill,
+                h: 1fr,
+                axis: .y,
+                bg: $trace.viewport,
+            ) {
+                for entry in @virtual(trace_rows, extent: row_extent, capacity: 32, overscan: 2) {
+                    row(w: .fill, h: row_extent, align_y: .center, skin: TraceRow) {
+                        frame(
+                            w: 5dp,
+                            h: 5dp,
+                            radius: $trace.radius_pill,
+                            bg: $trace.accent,
+                            a11y: .decorative,
+                        )
+                        text(
+                            entry,
+                            w: 1fr,
+                            direction: .ltr,
+                            font_numeric: .tabular,
+                            truncate: true,
+                            selectable: true,
+                        )
+                    }
                 }
+            }
+            row(
+                w: .fill,
+                pad_x: 12dp,
+                pad_y: 6dp,
+                bg: $trace.chrome,
+                border_top: { width: 1px, color: $trace.border },
+                align_y: .center,
+            ) {
+                text(
+                    "Scroll to stream 10,000 rows through 32 recycled slots",
+                    w: 1fr,
+                    font_size: $trace.label_size,
+                    color: $trace.muted,
+                    truncate: true,
+                    selectable: false,
+                )
+                text(
+                    "0 B steady",
+                    direction: .ltr,
+                    font_size: $trace.micro_size,
+                    font_weight: 600,
+                    color: $trace.secondary,
+                    selectable: false,
+                )
             }
         }
     }

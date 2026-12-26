@@ -1,88 +1,373 @@
 @fret(1)
 export tokens DispatchTokens as desk {
-    surface: Color = #152033
-    control: Color = #233247
-    hover: Color = #31465f
-    ink: Color = #f0f5fe
-    muted: Color = #a5c8ed
-    focus: Color = #8fd6ff
-    radius_md: Length = 6dp
-    heading_size: Length = 1.4375rem
+    surface: Color = #09090b
+    card: Color = #111114
+    elevated: Color = #18181c
+    control: Color = #141418
+    hover: Color = #23232a
+    pressed: Color = #2c2c35
+    border: Color = #27272a
+    border_strong: Color = #3f3f46
+    rim: Color = #ffffff16
+    shadow_key: Color = #00000066
+    shadow_ambient: Color = #00000033
+    ink: Color = #fafafa
+    secondary: Color = #d4d4d8
+    muted: Color = #a1a1aa
+    accent: Color = #4f46e5
+    accent_hover: Color = #5b52e8
+    accent_pressed: Color = #3730a3
+    accent_tint: Color = #6366f124
+    accent_border: Color = #818cf866
+    accent_on: Color = #ffffff
+    accent_ink: Color = #a5b4fc
+    success: Color = #34d399
+    success_tint: Color = #34d39920
+    success_border: Color = #34d39952
+    amber: Color = #fbbf24
+    amber_tint: Color = #fbbf2420
+    amber_border: Color = #fbbf2455
+    focus: Color = #818cf8
+    radius_xs: Length = 4dp
+    radius_sm: Length = 7dp
+    radius_md: Length = 10dp
+    radius_lg: Length = 14dp
+    radius_pill: Length = 999dp
+    micro_size: Length = 0.6875rem
+    label_size: Length = 0.75rem
+    body_size: Length = 0.875rem
+    heading_size: Length = 1.375rem
+    motion_fast: Duration = 90ms
 }
 
 export theme light for DispatchTokens {
-    surface = #e8eff6
-    control = #fff
-    hover = #dce9f6
-    ink = #1b334e
-    muted = #244c77
-    focus = #215f9d
+    surface = #f4f4f5
+    card = #ffffff
+    elevated = #f8fafc
+    control = #ffffff
+    hover = #f1f5f9
+    pressed = #e2e8f0
+    border = #e4e4e7
+    border_strong = #cbd5e1
+    rim = #ffffffcc
+    shadow_key = #09090b14
+    shadow_ambient = #09090b0a
+    ink = #09090b
+    secondary = #3f3f46
+    muted = #52525b
+    accent = #4f46e5
+    accent_hover = #4338ca
+    accent_pressed = #3730a3
+    accent_tint = #4f46e514
+    accent_border = #4f46e544
+    accent_on = #ffffff
+    accent_ink = #4338ca
+    success = #059669
+    success_tint = #05966916
+    success_border = #05966944
+    amber = #b45309
+    amber_tint = #d9770616
+    amber_border = #d9770644
+    focus = #4f46e5
 }
 
 export theme high_contrast for DispatchTokens {
-    surface = #000
-    control = #1a1a1a
-    hover = #343434
-    ink = #fff
-    muted = #fff
+    surface = #000000
+    card = #000000
+    elevated = #121212
+    control = #000000
+    hover = #262626
+    pressed = #1a1a1a
+    border = #ffffff
+    border_strong = #ffffff
+    rim = #00000000
+    shadow_key = #00000000
+    shadow_ambient = #00000000
+    ink = #ffffff
+    secondary = #ffffff
+    muted = #e5e5e5
+    accent = #ffdf6b
+    accent_hover = #ffe999
+    accent_pressed = #e6c245
+    accent_tint = #292200
+    accent_border = #ffdf6b
+    accent_on = #000000
+    accent_ink = #ffdf6b
+    success = #7ef5c4
+    success_tint = #00291b
+    success_border = #7ef5c4
+    amber = #ffdf6b
+    amber_tint = #292200
+    amber_border = #ffdf6b
     focus = #ffdf6b
 }
 
-skin DispatchControl {
-    h: clamp(44dp, .fit, 72dp)
-    pad_x: 14dp
+skin ComposerCard {
+    pad: 18dp
+    gap: 14dp
+    bg: $desk.card
+    radius: $desk.radius_lg
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $desk.border }
+    when !.high_contrast {
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $desk.rim },
+            { offset_y: 12dp, blur: 28dp, spread: -8dp, color: $desk.shadow_key },
+            { offset_y: 2dp, blur: 6dp, color: $desk.shadow_ambient },
+        ]
+    }
+}
+
+skin DispatchInputSkin {
+    h: clamp(42dp, .fit, 68dp)
+    pad_x: 13dp
     bg: $desk.control
-    radius: $desk.radius_md
-    when .hover && !.disabled { bg: $desk.hover }
-    when .focus_visible { outline: { width: 2dp, color: $desk.focus } }
+    color: $desk.ink
+    radius: $desk.radius_sm
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $desk.border_strong }
+    @transition(prop: .border_color, duration: $desk.motion_fast, curve: .ease_out)
+    when .hover && !.disabled { border_color: $desk.focus }
+    when .focus_visible {
+        border_color: $desk.focus
+        outline: { width: 2dp, offset: 1dp, color: $desk.focus }
+    }
+}
+
+skin PrimaryActionSkin {
+    h: clamp(40dp, .fit, 64dp)
+    pad_x: 16dp
+    gap: 10dp
+    bg: $desk.accent
+    color: $desk.accent_on
+    radius: $desk.radius_sm
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $desk.accent_border }
+    @transition(prop: .bg, duration: $desk.motion_fast, curve: .ease_out)
+    when !.high_contrast {
+        box_shadow: [
+            { offset_y: 1px, inset: true, color: $desk.rim },
+            { offset_y: 4dp, blur: 12dp, spread: -4dp, color: $desk.shadow_key },
+        ]
+    }
+    when .hover && !.disabled { bg: $desk.accent_hover }
+    when .pressed && !.disabled {
+        bg: $desk.accent_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $desk.focus } }
+}
+
+skin PriorityPillSkin(selected: Bool = false, urgent: Bool = false) {
+    h: clamp(32dp, .fit, 48dp)
+    pad_x: 12dp
+    radius: $desk.radius_pill
+    bg: $desk.elevated
+    color: $desk.secondary
+    border: { width: 1px, color: $desk.border }
+    when selected && !urgent {
+        bg: $desk.accent_tint
+        color: $desk.accent_ink
+        border_color: $desk.accent_border
+    }
+    when selected && urgent {
+        bg: $desk.amber_tint
+        color: $desk.amber
+        border_color: $desk.amber_border
+    }
+    when .hover && !.disabled && !selected { bg: $desk.hover }
+    when .pressed && !.disabled { bg: $desk.pressed }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $desk.focus } }
 }
 
 component DispatchInput(inout! value: String) {
     text_input(
         w: .fill,
-        skin: DispatchControl,
+        skin: DispatchInputSkin,
         align_y: .center,
         a11y_label: "Dispatch note",
         value <=> value,
     ) as export part field: Skin<Paint>
 }
 
+component PriorityToggle(label: String, selected: Bool, urgent: Bool = false) wraps headless::Button {
+    event activate()
+
+    row(
+        skin: PriorityPillSkin(selected: selected, urgent: urgent),
+        align_y: .center,
+        a11y_label: label,
+    ) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        text(label, font_size: $desk.label_size, font_weight: 600, selectable: false)
+    }
+}
+
 component AcknowledgeButton(count: Int) wraps headless::Button {
     event activate()
 
-    row(skin: DispatchControl, align_y: .center) as export part trigger: Skin<Paint> {
+    row(w: 1fr, skin: PrimaryActionSkin, align_y: .center, a11y_label: "Acknowledge dispatch")
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        text(f"Acknowledge   {count}", selectable: false)
+        text("Acknowledge", w: 1fr, font_weight: 600, selectable: false)
+        frame(pad_x: 8dp, pad_y: 3dp, radius: $desk.radius_pill, bg: $desk.surface) {
+            text(
+                f"{count}",
+                direction: .ltr,
+                font_size: $desk.label_size,
+                font_weight: 700,
+                font_numeric: .tabular,
+                color: $desk.accent_ink,
+                selectable: false,
+            )
+        }
     }
 }
 
 export component Demo() {
     state note: String = "Hold position"
     state count: Int = 0
+    state urgent: Bool = false
 
-    col &desk(
+    scroll_view(
         w: $view.w,
         h: $view.h,
-        pad: 20dp,
-        gap: 14dp,
+        axis: .y,
         bg: $desk.surface,
         color: $desk.ink,
+        font_size: $desk.body_size,
         line_height: 1.4x,
     )
         @theme(
             apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : DispatchTokens,
         ) {
-        text("Dispatch note", font_size: $desk.heading_size, font_weight: 650, selectable: false)
-        DispatchInput &draft(value <=> note using .enter)
-        text(
-            f"Committed: {note}",
-            w: .fill,
-            color: $desk.muted,
-            overflow_wrap: .anywhere,
-            selectable: true,
-        )
-        AcknowledgeButton &counter(count: count) {
-            on activate => set count = count + 1
+        col &desk(w: .fill, h: .fit, pad: 22dp, gap: 16dp) {
+            row(w: .fill, align_y: .center, gap: 10dp) {
+                col(w: 1fr, gap: 3dp) {
+                    row(gap: 7dp, align_y: .center) {
+                        frame(
+                            w: 7dp,
+                            h: 7dp,
+                            radius: $desk.radius_pill,
+                            bg: $desk.success,
+                            a11y: .decorative,
+                        )
+                        text(
+                            "LIVE STATE RETENTION",
+                            font_size: $desk.micro_size,
+                            font_weight: 600,
+                            letter_spacing: 0.9px,
+                            color: $desk.muted,
+                            selectable: false,
+                        )
+                    }
+                    text(
+                        "Dispatch composer",
+                        font_size: $desk.heading_size,
+                        font_weight: 700,
+                        selectable: false,
+                    )
+                }
+                row(
+                    pad_x: 9dp,
+                    pad_y: 4dp,
+                    radius: $desk.radius_pill,
+                    bg: $desk.success_tint,
+                    border: { width: 1px, color: $desk.success_border },
+                ) {
+                    text(
+                        "PATCH-SAFE",
+                        font_size: $desk.micro_size,
+                        font_weight: 700,
+                        letter_spacing: 0.6px,
+                        color: $desk.success,
+                        selectable: false,
+                    )
+                }
+            }
+            col(w: .fill, skin: ComposerCard) {
+                col(
+                    w: .fill,
+                    pad: 12dp,
+                    gap: 4dp,
+                    bg: $desk.elevated,
+                    radius: $desk.radius_md,
+                    border: { width: 1px, color: $desk.border },
+                ) {
+                    row(w: .fill, align_y: .center) {
+                        text(
+                            "COMMITTED PAYLOAD",
+                            w: 1fr,
+                            font_size: $desk.micro_size,
+                            font_weight: 600,
+                            letter_spacing: 0.7px,
+                            color: $desk.muted,
+                            selectable: false,
+                        )
+                        text(
+                            urgent ? "URGENT" : "ROUTINE",
+                            font_size: $desk.micro_size,
+                            font_weight: 700,
+                            color: urgent ? $desk.amber : $desk.muted,
+                            selectable: false,
+                        )
+                    }
+                    text(
+                        f"Committed: {note}",
+                        w: .fill,
+                        color: $desk.ink,
+                        font_weight: 500,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    )
+                }
+                col(w: .fill, gap: 7dp) {
+                    row(w: .fill, align_y: .center) {
+                        text(
+                            "DRAFT MESSAGE",
+                            w: 1fr,
+                            font_size: $desk.micro_size,
+                            font_weight: 600,
+                            letter_spacing: 0.7px,
+                            color: $desk.muted,
+                            selectable: false,
+                        )
+                        frame(
+                            pad_x: 7dp,
+                            pad_y: 2dp,
+                            radius: $desk.radius_xs,
+                            bg: $desk.elevated,
+                            border: { width: 1px, color: $desk.border },
+                        ) {
+                            text(
+                                "ENTER TO COMMIT",
+                                font_size: $desk.micro_size,
+                                color: $desk.muted,
+                                selectable: false,
+                            )
+                        }
+                    }
+                    DispatchInput &draft(value <=> note using .enter)
+                    text(
+                        "Type a draft without pressing Enter, then edit this source file: focus and unsaved text stay intact.",
+                        w: .fill,
+                        font_size: $desk.label_size,
+                        color: $desk.muted,
+                        selectable: false,
+                    )
+                }
+                row(w: .fill, gap: 8dp, align_y: .center) {
+                    PriorityToggle(label: "Routine", selected: !urgent, urgent: false) {
+                        on activate => set urgent = false
+                    }
+                    PriorityToggle(label: "Urgent", selected: urgent, urgent: true) {
+                        on activate => set urgent = true
+                    }
+                    AcknowledgeButton &counter(count: count) {
+                        on activate => set count = count + 1
+                    }
+                }
+            }
         }
     }
 }

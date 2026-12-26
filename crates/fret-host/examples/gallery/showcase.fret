@@ -12,20 +12,22 @@ import {
     compact,
     studio_comfortable,
     touch,
-    GalleryDensity,
-    GalleryDensityPicker,
 } from "@fret_ui/studio"
 
 import { GalleryCommandPalette } from "@fret_ui/stories/app/_command_palette.fret"
 
-import { ShowcaseBar, current_theme } from "./chrome.fret"
+import { ShowcaseBar, change_density, current_density, current_theme } from "./chrome.fret"
 
 export import { GalleryOutlinerRow } from "./outliner_row.fret"
 
 import {
+    compact as app_compact,
+    comfortable as app_comfortable,
     dark as app_dark,
     light as app_light,
+    pine_light as app_pine,
     high_contrast as app_high_contrast,
+    regular as app_regular,
 } from "@fret_ui/app"
 
 struct ShowcaseSettings {
@@ -47,18 +49,45 @@ action settings_saved() = "preview.settings.save"
 
 action settings_undone() = "preview.settings.undo"
 
+component StudioDensityChip(label: String, value: String, active: Bool) {
+    Button(
+        label: label,
+        size: .Xs,
+        variant: active ? .Secondary : .Ghost,
+        selected: active,
+        test_id: f"studio-density-{value}",
+    ) {
+        on activate => emit change_density(value)
+    }
+}
+
 export component StudioShowcase() {
-    state density: GalleryDensity = .Standard
+    let active_density = current_density ?? "regular"
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $StudioTokens.surface.base)
         @theme(
             apply: [
-                current_theme == "light" ? app_light : current_theme == "high-contrast" ? app_high_contrast : app_dark,
-                current_theme == "light" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
-                density == .Compact ? compact : density == .Comfortable ? studio_comfortable : density == .Touch ? touch : studio_standard,
+                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : app_dark,
+                current_theme == "light" || current_theme == "pine" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
+                active_density == "compact" ? app_compact : active_density == "comfortable" || active_density == "touch" ? app_comfortable : app_regular,
+                active_density == "compact" ? compact : active_density == "comfortable" ? studio_comfortable : active_density == "touch" ? touch : studio_standard,
             ],
         ) {
         ShowcaseBar(view: "studio")
-        GalleryDensityPicker(density <=> density)
+        flow(
+            key: "studio_density_bar",
+            wrap: true,
+            gap: $StudioTokens.space.xs,
+            pad_x: $StudioTokens.space.md,
+            pad_y: 4dp,
+            bg: $StudioTokens.surface.track,
+            role: .group,
+            a11y_label: "Studio density",
+        ) {
+            StudioDensityChip(label: "Compact", value: "compact", active: active_density == "compact")
+            StudioDensityChip(label: "Regular", value: "regular", active: active_density == "regular")
+            StudioDensityChip(label: "Comfortable", value: "comfortable", active: active_density == "comfortable")
+            StudioDensityChip(label: "Touch", value: "touch", active: active_density == "touch")
+        }
         col(w: .fill, h: 1fr, pad: 8dp) {
             StudioGallery()
         }
@@ -74,12 +103,15 @@ export component DualShowcase() {
     state draft_name: String = ""
     state draft_samples: String = ""
     state live_sync: Bool = true
+    let active_density = current_density ?? "regular"
 
     col(key: "showcase_root", w: 100vw, h: 100vh, bg: $StudioTokens.surface.base)
         @theme(
             apply: [
-                current_theme == "light" ? app_light : current_theme == "high-contrast" ? app_high_contrast : app_dark,
-                current_theme == "light" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
+                current_theme == "light" ? app_light : current_theme == "pine" ? app_pine : current_theme == "high-contrast" ? app_high_contrast : app_dark,
+                current_theme == "light" || current_theme == "pine" ? studio_light : current_theme == "high-contrast" ? studio_high_contrast : studio_dark,
+                active_density == "compact" ? app_compact : active_density == "comfortable" || active_density == "touch" ? app_comfortable : app_regular,
+                active_density == "compact" ? compact : active_density == "comfortable" ? studio_comfortable : active_density == "touch" ? touch : studio_standard,
             ],
         ) {
         ShowcaseBar(view: "dual")

@@ -1,15 +1,49 @@
 @fret(1)
-import { AppTokens, Button } from "@fret_ui/app"
+import {
+    AppTokens,
+    Badge,
+    Button,
+    Kbd,
+    PopoverContent,
+    PopoverRoot,
+    PopoverTrigger,
+} from "@fret_ui/app"
+
+import { Icon, Icons } from "@fret_ui/icons"
 
 extern readonly status: String? = "showcase.status"
 
 export(package) extern readonly current_theme: String? = "showcase.theme"
 
-action change_view(String) = "showcase.view"
+export(package) extern readonly current_density: String? = "showcase.density"
 
-action change_direction() = "showcase.dir"
+export(package) extern readonly current_scale: String? = "showcase.scale"
 
-action change_theme(String) = "showcase.theme"
+export(package) extern readonly chrome_palette_shortcut: String? = "showcase.chrome.palette_shortcut"
+
+export(package) extern readonly perf_cmds: String? = "showcase.perf.cmds"
+
+export(package) extern readonly perf_glyphs: String? = "showcase.perf.glyphs"
+
+export(package) extern readonly perf_nodes: String? = "showcase.perf.nodes"
+
+export(package) extern readonly perf_wake: String? = "showcase.perf.wake"
+
+export(package) extern readonly perf_alloc: String? = "showcase.perf.alloc"
+
+export(package) extern readonly perf_frame_us: String? = "showcase.perf.frame_us"
+
+export(package) action change_view(String) = "showcase.view"
+
+export(package) action change_direction() = "showcase.dir"
+
+export(package) action change_theme(String) = "showcase.theme"
+
+export(package) action change_density(String) = "showcase.density"
+
+export(package) action change_scale(String) = "showcase.scale"
+
+export(package) action chrome_open_palette() = "showcase.chrome.palette.open"
 
 component ShowcaseButton(
     label: String,
@@ -29,7 +63,28 @@ component ShowcaseButton(
     }
 }
 
+component CustomizerChip(
+    label: String,
+    active: Bool,
+    test_id: String,
+    a11y_label: String? = null,
+) {
+    event activate()
+    Button(
+        label: label,
+        a11y_label: a11y_label,
+        size: .Xs,
+        variant: active ? .Solid : .Outline,
+        selected: active,
+        test_id: test_id,
+    ) {
+        on activate => emit self::activate()
+    }
+}
+
 export component ShowcaseBar(view: String) {
+    state customizer_open: Bool = false
+
     flow &showcase_bar(
         dir: .row,
         wrap: true,
@@ -41,6 +96,7 @@ export component ShowcaseBar(view: String) {
         pad_y: $AppTokens.space.sm,
         pad_x: $AppTokens.space.lg,
         bg: $AppTokens.surface.raised,
+        color: $AppTokens.text.primary,
         border_bottom: { width: 1dp, color: $AppTokens.border.subtle },
     ) {
         flow(
@@ -52,6 +108,13 @@ export component ShowcaseBar(view: String) {
             role: .navigation,
             a11y_label: "Registry view",
         ) {
+            ShowcaseButton(
+                test_id: "nav-catalog",
+                label: "Overview",
+                selected: view == "catalog" || view == "story",
+            ) {
+                on activate => emit change_view("catalog")
+            }
             ShowcaseButton(test_id: "nav-app", label: "App", selected: view == "app") {
                 on activate => emit change_view("app")
             }
@@ -60,13 +123,6 @@ export component ShowcaseBar(view: String) {
             }
             ShowcaseButton(test_id: "nav-dual", label: "Dual", selected: view == "dual") {
                 on activate => emit change_view("dual")
-            }
-            ShowcaseButton(
-                test_id: "nav-catalog",
-                label: "All Stories",
-                selected: view == "catalog" || view == "story",
-            ) {
-                on activate => emit change_view("catalog")
             }
         }
         text &showcase_status(
@@ -89,6 +145,193 @@ export component ShowcaseBar(view: String) {
             role: .group,
             a11y_label: "Appearance",
         ) {
+            Button(
+                label: "Search",
+                size: .Sm,
+                variant: .Outline,
+                test_id: "nav-palette",
+            ) {
+                on activate => emit chrome_open_palette()
+                fill prefix {
+                    Icon(
+                        glyph: $Icons.search,
+                        size: 13dp,
+                        color: $AppTokens.text.secondary,
+                        a11y: .decorative,
+                    )
+                }
+                fill suffix {
+                    Kbd(label: chrome_palette_shortcut ?? "Ctrl+Shift+P")
+                }
+            }
+            PopoverRoot(
+                open <=> customizer_open,
+                side: .Bottom,
+                align: .End,
+                placement_gap: 6,
+            ) {
+                PopoverTrigger(
+                    label: "Customize",
+                    size: .Sm,
+                    variant: .Outline,
+                    color: $AppTokens.text.primary,
+                    test_id: "customizer-trigger",
+                ) {
+                    Icon(
+                        glyph: $Icons.sliders,
+                        size: 13dp,
+                        color: $AppTokens.text.secondary,
+                        a11y: .decorative,
+                        hit: .none,
+                    )
+                    text("Customize", color: $AppTokens.text.primary, selectable: false)
+                }
+                PopoverContent(w: clamp(0dp, 312dp, max(0dp, 100vw - 16dp))) {
+                    col(w: 100%, gap: 2dp) {
+                        text(
+                            "Live Customizer",
+                            font_size: $AppTokens.font.size_md,
+                            font_weight: 600,
+                            color: $AppTokens.text.primary,
+                            selectable: false,
+                        )
+                        text(
+                            "Switch theme, density, scale, and direction without remounting.",
+                            font_size: $AppTokens.font.size_xs,
+                            color: $AppTokens.text.secondary,
+                            selectable: false,
+                        )
+                    }
+                    col(w: 100%, gap: $AppTokens.space.xs) {
+                        text(
+                            "Theme palette",
+                            font_size: $AppTokens.font.size_xs,
+                            font_weight: 600,
+                            color: $AppTokens.text.muted,
+                            selectable: false,
+                        )
+                        flow(dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                            CustomizerChip(
+                                label: "Dark",
+                                a11y_label: "Palette: Dark",
+                                active: (current_theme ?? "dark") == "dark",
+                                test_id: "customizer-theme-dark",
+                            ) {
+                                on activate => emit change_theme("dark")
+                            }
+                            CustomizerChip(
+                                label: "Light",
+                                a11y_label: "Palette: Light",
+                                active: current_theme == "light",
+                                test_id: "customizer-theme-light",
+                            ) {
+                                on activate => emit change_theme("light")
+                            }
+                            CustomizerChip(
+                                label: "Pine",
+                                active: current_theme == "pine",
+                                test_id: "customizer-theme-pine",
+                            ) {
+                                on activate => emit change_theme("pine")
+                            }
+                            CustomizerChip(
+                                label: "Contrast",
+                                a11y_label: "Palette: Contrast",
+                                active: current_theme == "high-contrast",
+                                test_id: "customizer-theme-hc",
+                            ) {
+                                on activate => emit change_theme("high-contrast")
+                            }
+                        }
+                    }
+                    frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+                    col(w: 100%, gap: $AppTokens.space.xs) {
+                        text(
+                            "Control density",
+                            font_size: $AppTokens.font.size_xs,
+                            font_weight: 600,
+                            color: $AppTokens.text.muted,
+                            selectable: false,
+                        )
+                        flow(dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                            CustomizerChip(
+                                label: "Compact",
+                                active: current_density == "compact",
+                                test_id: "customizer-density-compact",
+                            ) {
+                                on activate => emit change_density("compact")
+                            }
+                            CustomizerChip(
+                                label: "Regular",
+                                active: (current_density ?? "regular") == "regular",
+                                test_id: "customizer-density-regular",
+                            ) {
+                                on activate => emit change_density("regular")
+                            }
+                            CustomizerChip(
+                                label: "Comfortable",
+                                active: current_density == "comfortable",
+                                test_id: "customizer-density-comfortable",
+                            ) {
+                                on activate => emit change_density("comfortable")
+                            }
+                        }
+                    }
+                    frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+                    col(w: 100%, gap: $AppTokens.space.xs) {
+                        text(
+                            "Text & UI scale",
+                            font_size: $AppTokens.font.size_xs,
+                            font_weight: 600,
+                            color: $AppTokens.text.muted,
+                            selectable: false,
+                        )
+                        flow(dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                            CustomizerChip(
+                                label: "1×",
+                                active: (current_scale ?? "1x") == "1x",
+                                test_id: "customizer-scale-1x",
+                            ) {
+                                on activate => emit change_scale("1x")
+                            }
+                            CustomizerChip(
+                                label: "1.25×",
+                                active: current_scale == "1.25x",
+                                test_id: "customizer-scale-1.25x",
+                            ) {
+                                on activate => emit change_scale("1.25x")
+                            }
+                            CustomizerChip(
+                                label: "1.5×",
+                                active: current_scale == "1.5x",
+                                test_id: "customizer-scale-1.5x",
+                            ) {
+                                on activate => emit change_scale("1.5x")
+                            }
+                            CustomizerChip(
+                                label: "2×",
+                                active: current_scale == "2x",
+                                test_id: "customizer-scale-2x",
+                            ) {
+                                on activate => emit change_scale("2x")
+                            }
+                        }
+                    }
+                    frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
+                    row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
+                        text(
+                            f"{perf_cmds ?? "—"} cmds · {perf_wake ?? "Parked"}",
+                            w: 1fr,
+                            font_size: $AppTokens.font.size_xs,
+                            text_style: $AppTokens.font.code,
+                            color: $AppTokens.text.muted,
+                            truncate: true,
+                            selectable: false,
+                        )
+                        Badge(label: perf_alloc ?? "0 B", tone: .Success)
+                    }
+                }
+            }
             ShowcaseButton(test_id: "dir-toggle", label: $view.is_rtl ? "RTL" : "LTR") {
                 on activate => emit change_direction()
             }
