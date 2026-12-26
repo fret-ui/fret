@@ -77,6 +77,8 @@ macro_rules! index_traits {
         impl<T> Clone for $ty<T> {fn clone(&self)->Self{*self}}
         impl<T> Eq for $ty<T> {}
         impl<T> PartialEq for $ty<T>{fn eq(&self,rhs:&Self)->bool{ $(self.$field == rhs.$field)&&+ }}
+        impl<T> PartialOrd for $ty<T>{fn partial_cmp(&self,rhs:&Self)->Option<std::cmp::Ordering>{Some(self.cmp(rhs))}}
+        impl<T> Ord for $ty<T>{fn cmp(&self,rhs:&Self)->std::cmp::Ordering{ ($(self.$field,)+).cmp(&($(rhs.$field,)+)) }}
         impl<T> Hash for $ty<T>{fn hash<H:Hasher>(&self,h:&mut H){$(self.$field.hash(h);)+}}
         impl<T> fmt::Debug for $ty<T>{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{f.debug_tuple(stringify!($ty))$(.field(&self.$field))+.finish()}}
     }

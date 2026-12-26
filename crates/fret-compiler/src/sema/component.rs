@@ -1,0 +1,2646 @@
+//! Demand-driven `ComponentContract` and `ComponentSummary` computation over Arena HIR.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use crate::{
+    CompilerDiagnostic, ParameterDirection, PublicTypeGraph, SlotCardinality, SlotContract,
+    SlotField, Taint,
+    hir::{
+        AttachmentKind, Block, BodyHir, BranchCondition, Control, Declaration, ExprId, ForwardKind,
+        HirArg, HirAttr, HirExpr, HirNode, HirStmt, HostBranch, InoutMode, ItemKind,
+        ModuleSnapshot, NodeId, OwnerId, RenderedHost, SlotHostProjection, SlotId,
+        SlotSurfaceContract, Visibility,
+        wire_table::{ControllerTypeId, WireRole},
+    },
+    query::{FileId, PackageId},
+    sema::{
+        body_path_string, checked_span, dot_member_name, hash_bytes_64, nominal_name, owner_span,
+        resolve::{
+            HirResolver, ModuleScope, SemaUniverse, SkinSummary, extract_param_handles,
+            extract_type_params, is_root_props_param, public_default_fingerprint, schema_subst,
+        },
+        resolve_caps, resolve_controller_tag,
+        types::{ConstValue, NominalOrigin, TypeId, TypeSubst},
+        unwrap_group,
+    },
+};
+use fret_loader::schema::{CAP_MOTION, CAP_PAINT, CAP_TYPOGRAPHY};
+use fret_syntax::BuiltinDirective;
+
+const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
+const MAX_RECURSION_CLONES: usize = 32;
+
+/// Bounded flow-root cardinality (`0`, `1`, or `>= 2` / dynamic).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub struct FlowCardinality {
+    /// Minimum flow roots produced (`0`, `1`, or `2` meaning `>= 2`).
+    pub min: u8,
+    /// Maximum flow roots produced (`0`, `1`, or `2` meaning `>= 2`).
+    pub max: u8,
+}
+
+impl FlowCardinality {
+    /// Zero flow roots (e.g. `@portal` or empty branch).
+    pub const ZERO: Self = Self { min: 0, max: 0 };
+    /// Exactly one flow root.
+    pub const ONE: Self = Self { min: 1, max: 1 };
+    /// Zero, one, or multiple flow roots.
+    pub const ANY: Self = Self { min: 0, max: 2 };
+
+    /// Sequential composition of two sibling flow items.
+    pub const fn add(self, other: Self) -> Self {
+        let min = self.min + other.min;
+        let max = self.max + other.max;
+        Self {
+            min: if min > 2 { 2 } else { min },
+            max: if max > 2 { 2 } else { max },
+        }
+    }
+
+    /// Alternative composition across exclusive conditional branches.
+    pub const fn either(self, other: Self) -> Self {
+        Self {
+            min: if self.min < other.min {
+                self.min
+            } else {
+                other.min
+            },
+            max: if self.max > other.max {
+                self.max
+            } else {
+                other.max
+            },
+        }
+    }
+}
+
+/// Public summary of one component parameter (input or `inout` channel).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParamSummary {
+    /// Parameter name.
+    pub name: String,
+    /// Human-readable resolved type label.
+    pub ty_label: String,
+    /// Canonical `PublicTypeGraph` type ID.
+    pub public_type: String,
+    /// Read/write binding direction (`In`, `Inout`, `RequiredInout`).
+    pub direction: ParameterDirection,
+    /// Whether a default expression is declared.
+    pub has_default: bool,
+    /// Taint classification of the parameter type.
+    pub taint: Taint,
+    /// Whether the parameter preserves `NonPercentLength`.
+    pub non_percent: bool,
+    /// Public default expression + folded value fingerprint.
+    pub default_fingerprint: Option<String>,
+}
+
+impl ParamSummary {
+    /// True if callers must supply this parameter or writable channel.
+    pub fn required(&self) -> bool {
+        self.direction.required(self.has_default)
+    }
+}
+
+/// Public summary of one component `out` port.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OutputSummary {
+    /// Output name.
+    pub name: String,
+    /// Human-readable resolved type label.
+    pub ty_label: String,
+    /// Canonical `PublicTypeGraph` type ID.
+    pub public_type: String,
+    /// Taint classification.
+    pub taint: Taint,
+    /// Whether the output preserves `NonPercentLength`.
+    pub non_percent: bool,
+}
+
+/// One typed payload element in a component `event` or forwarded `export on`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EventFieldSummary {
+    /// Optional field label (`None` for positional payloads).
+    pub name: Option<String>,
+    /// Human-readable resolved type label.
+    pub ty_label: String,
+    /// Canonical `PublicTypeGraph` type ID.
+    pub public_type: String,
+    /// Taint classification.
+    pub taint: Taint,
+}
+
+/// Body-fingerprint-free rendered host semantics for early cutoff.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct SlotHostSemantics {
+    /// Whether every branch has a proven uniform rendered host.
+    pub is_uniform: bool,
+    /// Number of proven rendered host branches (`0` means unknown).
+    pub branch_count: u32,
+    /// Whether any branch resets typography inheritance.
+    pub any_typography_reset: bool,
+    /// Whether any branch resets backdrop inheritance.
+    pub any_backdrop_reset: bool,
+}
+
+/// Public and structural summary of one component slot (direct or delegated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SlotContractSummary {
+    /// Target slot name (`""` for the default unnamed slot).
+    pub name: String,
+    /// Ordered payload fields `(name, ty_label, taint)`.
+    pub fields: Vec<(String, String, Taint)>,
+    /// Whether callers must supply a fill.
+    pub required: bool,
+    /// Whether at least one branch provides a fallback body.
+    pub has_fallback: bool,
+    /// Flow-root cardinality accepted at fills.
+    pub cardinality: SlotCardinality,
+    /// Flow-root cardinality produced by fallback bodies.
+    pub fallback_cardinality: FlowCardinality,
+    /// Whether anchored directly or through delegation.
+    pub anchored: bool,
+    /// Whether instantiated inside a loop or repeatable slot.
+    pub repeatable: bool,
+    /// Unique part attached to the fill root, when unambiguous.
+    pub part: Option<String>,
+    /// All parts attached across declaration and delegation sites.
+    pub parts: BTreeSet<String>,
+    /// Style capability mask required on the fill root.
+    pub capability_mask: u8,
+    /// Aggregated taint of slot payload fields.
+    pub payload_taint: Taint,
+    /// Body-fingerprint-independent host projection summary.
+    pub host_semantics: SlotHostSemantics,
+}
+
+impl Default for SlotContractSummary {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            fields: Vec::new(),
+            required: false,
+            has_fallback: false,
+            cardinality: SlotCardinality::Any,
+            fallback_cardinality: FlowCardinality::ZERO,
+            anchored: false,
+            repeatable: false,
+            part: None,
+            parts: BTreeSet::new(),
+            capability_mask: 0,
+            payload_taint: Taint::Public,
+            host_semantics: SlotHostSemantics::default(),
+        }
+    }
+}
+
+impl SlotContractSummary {
+    /// Projects this summary into the canonical [`SlotContract`] record.
+    pub fn to_slot_contract(&self) -> SlotContract {
+        SlotContract {
+            name: self.name.clone(),
+            fields: self
+                .fields
+                .iter()
+                .map(|(name, ty, _)| SlotField {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                })
+                .collect(),
+            required: self.required,
+            has_fallback: self.has_fallback,
+            cardinality: self.cardinality,
+            anchored: self.anchored,
+            repeatable: self.repeatable,
+            part: self.part.clone(),
+            parts: self.parts.clone(),
+            capability_mask: self.capability_mask,
+        }
+    }
+}
+
+/// Terminal root node reached by forwarding `...root: Props<...>`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ForwardedRootSummary {
+    /// File declaring the terminal native tag.
+    pub file: FileId,
+    /// Terminal native tag spelling.
+    pub tag: String,
+    /// Intersection of `...root` capability grants along the chain.
+    pub capability_mask: u8,
+}
+
+/// Controller binding declared via `wraps headless::*`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct WrappedControllerSummary {
+    /// Authored path (e.g. `"headless::Button"`, `"headless::Tabs::Panel"`).
+    pub path: String,
+    /// Matched canonical 50-controller ID from `hir::wire_table::CONTROLLERS`, if built-in.
+    pub controller_id: Option<ControllerTypeId>,
+    /// Canonical runtime controller tag (matches `CONTROL_TAGS` / native tags), if built-in.
+    pub controller_tag: Option<String>,
+    /// Subrole wire endpoint when 3-segment `headless::Controller::Role` is used.
+    pub wire_role: Option<WireRole>,
+    /// True if wrapping `headless::TextInput` or `headless::TextArea`.
+    pub is_text_input: bool,
+    /// True if wrapping single-line `headless::TextInput`.
+    pub is_single_line_input: bool,
+}
+
+/// Aggregated `Secret<T>` taint surface of a component.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ComponentTaintSummary {
+    /// Per-parameter taint classification.
+    pub params: BTreeMap<String, Taint>,
+    /// Per-output taint classification.
+    pub outputs: BTreeMap<String, Taint>,
+    /// Per-event maximum payload taint.
+    pub events: BTreeMap<String, Taint>,
+    /// Per-slot maximum payload taint.
+    pub slots: BTreeMap<String, Taint>,
+    /// Whether any input/output/event/slot carries secrets.
+    pub accepts_secret: bool,
+    /// Whether internal secret text requires extrinsic parent `(width, height)`.
+    pub secret_layout_requirements: (bool, bool),
+}
+
+/// Body-fingerprint-independent contract of one component declaration.
+///
+/// Downstream callers depend on this query so private style/body edits that preserve
+/// the contract cut off invalidation cleanly (`0` downstream recomputes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ComponentContract {
+    /// Owning declaration identity.
+    pub owner: OwnerId,
+    /// Owning package identity.
+    pub package: PackageId,
+    /// Authored component name.
+    pub name: String,
+    /// Visibility (`Private`, `Package`, `Public`).
+    pub visibility: Visibility,
+    /// Generic type parameter names in declaration order.
+    pub type_parameters: Vec<String>,
+    /// Named parameters (excluding `...root: Props<...>`).
+    pub parameters: BTreeMap<String, ParamSummary>,
+    /// `out` ports keyed by name.
+    pub outputs: BTreeMap<String, OutputSummary>,
+    /// Declared and forwarded (`export on`) events keyed by outer name.
+    pub events: BTreeMap<String, Vec<EventFieldSummary>>,
+    /// Declared and forwarded (`export part`) visual parts and their capability masks.
+    pub parts: BTreeMap<String, u8>,
+    /// Declared `...root: Props<...>` capability mask, if present.
+    pub root_capability_mask: Option<u8>,
+    /// Terminal native tag and intersected grant for `...root` forwarding.
+    pub forwarded_root: Option<ForwardedRootSummary>,
+    /// Effective slot contracts keyed by slot name (`""` for default slot).
+    pub slots: BTreeMap<String, SlotContractSummary>,
+    /// Exact flow-root cardinality of the component body.
+    pub flow_roots: FlowCardinality,
+    /// True iff `flow_roots == FlowCardinality::ONE`.
+    pub single_flow_root: bool,
+    /// Slot name when the sole flow root is a direct or delegated slot.
+    pub root_slot: Option<String>,
+    /// True when the verified single root node lacks `@portal_host` (transitively).
+    pub root_lacks_portal_host: bool,
+    /// Controller binding from `wraps ...`, if present.
+    pub wraps: Option<WrappedControllerSummary>,
+    /// Bounded recursion limit from `@max_depth`, if present.
+    pub max_depth: Option<u8>,
+    /// Direct component callees referenced in this component's body.
+    pub callees: BTreeSet<OwnerId>,
+    /// Worst-case parent sizing axes at each slot site inside this component.
+    pub slot_parent_axes: BTreeMap<String, crate::sema::taint::Axes>,
+    /// Taint summary across all component ports and secret text layout requirements.
+    pub taint_surface: ComponentTaintSummary,
+}
+
+/// Complete demand-driven summary of one component declaration, including live
+/// rendered-host slot projections and a deterministic structural digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ComponentSummary {
+    /// Body-fingerprint-independent contract (parameters, outputs, events, slots, parts, flow roots, wraps, taint).
+    pub contract: ComponentContract,
+    /// Rendered-host slot projections keyed by slot name (`""` for default slot).
+    pub slot_host_projections: BTreeMap<String, SlotHostProjection>,
+    /// Full lexical + rendered slot surface contracts keyed by slot name.
+    pub slot_surface_contracts: BTreeMap<String, SlotSurfaceContract>,
+    /// Diagnostics emitted while computing structural/contract facts for this component.
+    pub diagnostics: Vec<CompilerDiagnostic>,
+    /// Deterministic structural BLAKE3-64 digest of this summary.
+    pub digest: u64,
+}
+
+impl ComponentSummary {
+    /// Convenience accessor for the component's owning declaration identity.
+    pub const fn owner(&self) -> OwnerId {
+        self.contract.owner
+    }
+
+    /// Convenience accessor for the component's authored name.
+    pub fn name(&self) -> &str {
+        &self.contract.name
+    }
+
+    /// Convenience accessor for `single_flow_root`.
+    pub const fn single_flow_root(&self) -> bool {
+        self.contract.single_flow_root
+    }
+
+    /// Convenience accessor for `root_slot`.
+    pub fn root_slot(&self) -> Option<&str> {
+        self.contract.root_slot.as_deref()
+    }
+
+    /// Convenience accessor for `root_lacks_portal_host`.
+    pub const fn root_lacks_portal_host(&self) -> bool {
+        self.contract.root_lacks_portal_host
+    }
+
+    /// Convenience accessor for `wraps` controller binding.
+    pub fn wraps(&self) -> Option<&WrappedControllerSummary> {
+        self.contract.wraps.as_ref()
+    }
+}
+
+/// Discovers direct component callees and delegated-slot callees referenced in `body`.
+pub fn direct_component_callees(
+    body: &BodyHir,
+    scope: &ModuleScope,
+) -> (BTreeSet<OwnerId>, BTreeSet<OwnerId>) {
+    let mut callees = BTreeSet::new();
+    let mut delegated_callees = BTreeSet::new();
+    for (_, node) in body.nodes().iter() {
+        let Some(tag) = nominal_name(body, node.tag) else {
+            continue;
+        };
+        let Some(sym) = scope.resolve(&tag) else {
+            continue;
+        };
+        if sym.kind != ItemKind::Component {
+            continue;
+        }
+        callees.insert(sym.owner);
+        if node_has_slot_delegation(body, node) {
+            delegated_callees.insert(sym.owner);
+        }
+    }
+    (callees, delegated_callees)
+}
+
+fn node_has_slot_delegation(body: &BodyHir, node: &HirNode) -> bool {
+    let Some(node_body) = node_body_block(body, node) else {
+        return false;
+    };
+    body.block(node_body).unwrap_or_default().iter().any(|s| {
+        matches!(*s, HirStmt::Forward(fid) if body.forwards().get(fid).is_some_and(|f| f.kind == ForwardKind::Slot))
+    })
+}
+
+/// Extracts `@max_depth(limit)` or `@max_depth(limit, remaining)` from a component body.
+pub fn extract_max_depth(body: &BodyHir) -> Option<(u8, Option<String>)> {
+    for stmt in body.block(body.root().fields).unwrap_or_default() {
+        if let HirStmt::Declare(Declaration::MaxDepth, block) = *stmt {
+            let stmts = body.block(block).unwrap_or_default();
+            let limit = stmts.iter().find_map(|s| match *s {
+                HirStmt::Modifier(sym) => body.text(sym)?.parse::<u8>().ok(),
+                _ => None,
+            })?;
+            let binder = stmts.iter().find_map(|s| match *s {
+                HirStmt::Binder(sym) => body.text(sym).map(str::to_owned),
+                _ => None,
+            });
+            return Some((limit, binder));
+        }
+    }
+    None
+}
+
+/// Extracts the `ComponentBody` block of a component declaration.
+pub(crate) fn component_body_block(body: &BodyHir) -> Option<Block> {
+    body.block(body.root().fields)?
+        .iter()
+        .find_map(|s| match *s {
+            HirStmt::Control(Control::Scope, b) => Some(b),
+            _ => None,
+        })
+}
+
+/// Extracts the `Actuals` block of a `HirNode`.
+pub(crate) fn node_actuals_block(body: &BodyHir, node: &HirNode) -> Option<Block> {
+    body.block(node.children)?.iter().find_map(|s| match *s {
+        HirStmt::Control(Control::Actuals, b) => Some(b),
+        _ => None,
+    })
+}
+
+/// Extracts the `NodeBody` block of a `HirNode`.
+pub(crate) fn node_body_block(body: &BodyHir, node: &HirNode) -> Option<Block> {
+    body.block(node.children)?.iter().find_map(|s| match *s {
+        HirStmt::Control(Control::Scope, b) => Some(b),
+        _ => None,
+    })
+}
+
+/// Returns true if `node` carries the specified built-in directive (actuals, trailing, or standalone in body).
+pub(crate) fn node_has_directive(body: &BodyHir, node: &HirNode, target: BuiltinDirective) -> bool {
+    let check_stmt = |stmt: &HirStmt| -> bool {
+        if let HirStmt::Attach(aid) = *stmt
+            && let Some(att) = body.attachments().get(aid)
+        {
+            return att.kind == AttachmentKind::Directive(target);
+        }
+        false
+    };
+    for stmt in body.block(node.children).unwrap_or_default() {
+        if check_stmt(stmt) {
+            return true;
+        }
+        if let HirStmt::Control(Control::Actuals | Control::Scope, b) = *stmt
+            && body.block(b).unwrap_or_default().iter().any(check_stmt)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true if `node` carries `@theme(apply: ...)`.
+fn node_has_theme_apply(body: &BodyHir, node: &HirNode) -> bool {
+    let check_stmt = |stmt: &HirStmt| -> bool {
+        if let HirStmt::Attach(aid) = *stmt
+            && let Some(att) = body.attachments().get(aid)
+        {
+            return matches!(att.kind, AttachmentKind::ThemeApply(_));
+        }
+        false
+    };
+    for stmt in body.block(node.children).unwrap_or_default() {
+        if check_stmt(stmt) {
+            return true;
+        }
+        if let HirStmt::Control(Control::Actuals | Control::Scope, b) = *stmt
+            && body.block(b).unwrap_or_default().iter().any(check_stmt)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the last expression assigned to named property `key_name` in a node's actuals or direct body.
+pub(crate) fn node_prop_expr(body: &BodyHir, node: &HirNode, key_name: &str) -> Option<ExprId> {
+    let mut found = None;
+    for stmt in body.block(node.children).unwrap_or_default() {
+        if let HirStmt::Control(Control::Actuals, actuals) = *stmt {
+            for item in body.block(actuals).unwrap_or_default() {
+                if let HirStmt::Attr(aid) = *item {
+                    match body.attrs().get(aid) {
+                        Some(HirAttr::Property(Some(sym), expr))
+                            if body.text(*sym) == Some(key_name) =>
+                        {
+                            found = Some(*expr);
+                        }
+                        Some(HirAttr::Binding(sym, _, b)) if body.text(*sym) == Some(key_name) => {
+                            if let Some(expr) =
+                                body.block(*b)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .find_map(|s| match *s {
+                                        HirStmt::Expr(e) => Some(e),
+                                        _ => None,
+                                    })
+                            {
+                                found = Some(expr);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn node_is_display_contents(body: &BodyHir, node: &HirNode) -> bool {
+    node_prop_expr(body, node, "display").and_then(|e| dot_member_name(body, e)) == Some("contents")
+}
+
+/// Computes `ComponentContract`, live `SlotHostProjection`s, and `ComponentSummary` for `owner`.
+pub fn compute_component_summary(
+    universe: &SemaUniverse<'_>,
+    owner: OwnerId,
+    callee_summaries: &BTreeMap<OwnerId, Arc<ComponentSummary>>,
+) -> Option<ComponentSummary> {
+    let (snapshot, item_id, body) = universe.body(owner)?;
+    let header = snapshot.items().items().get(item_id)?;
+    let scope = universe.scope(owner.file)?;
+    let name = snapshot
+        .items()
+        .name(item_id)
+        .unwrap_or_default()
+        .to_owned();
+    let visibility = header.visibility;
+
+    let mut resolver = HirResolver::new(universe);
+    let mut public_graph = PublicTypeGraph::default();
+    let nominal_id_fn = |origin: NominalOrigin, n: &str| -> String {
+        let mut h = crate::Blake3Hasher::new();
+        h.update(&origin.package.raw().to_le_bytes());
+        h.update(&origin.owner.file.raw().to_le_bytes());
+        h.update(&origin.owner.local.canonical_name.to_le_bytes());
+        h.update(n.as_bytes());
+        let bytes = h.finalize();
+        let mut s = String::from("@");
+        for b in bytes.iter().take(16) {
+            use std::fmt::Write;
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    };
+
+    let type_parameters = extract_type_params(body);
+    let subst = schema_subst(&mut resolver.types, owner, &type_parameters);
+
+    // 1. Parameters & `...root: Props<...>`
+    let mut parameters = BTreeMap::new();
+    let mut param_types = BTreeMap::new();
+    let mut root_capability_mask = None;
+    let mut taint_surface = ComponentTaintSummary::default();
+
+    for (pid, param) in extract_param_handles(body) {
+        if is_root_props_param(&param) {
+            if let Some(caps) = param.caps {
+                let (mask, unknown) = resolve_caps(body, caps);
+                for (cap_h, cap_name) in unknown {
+                    resolver.error_at(
+                        owner,
+                        cap_h,
+                        "E412",
+                        format!("unknown style capability `{cap_name}`"),
+                    );
+                }
+                root_capability_mask = Some(mask);
+            }
+            continue;
+        }
+        let pname = body.text(param.name).unwrap_or_default().to_owned();
+        let direction = match param.inout {
+            Some(InoutMode::Required) => ParameterDirection::RequiredInout,
+            Some(InoutMode::PureRelay | InoutMode::LocalState(_)) => ParameterDirection::Inout,
+            None => ParameterDirection::In,
+        };
+        if direction == ParameterDirection::RequiredInout && param.default.is_some() {
+            resolver.error_at(owner, pid, "E414", "inout! cannot declare a default");
+        }
+        let (ty, non_percent) = match param.ty {
+            Some(t) => {
+                let resolved = match resolver.resolve_hir_type(owner, body, t, &subst) {
+                    Ok(ty) => ty,
+                    Err(err) => {
+                        resolver.error_at(owner, t, err.code(), err.message());
+                        resolver.types.unknown()
+                    }
+                };
+                let np = resolver.is_non_percent_hir_type(owner.file, body, t);
+                (resolved, np)
+            }
+            None => (resolver.types.unknown(), false),
+        };
+        let taint = resolver.types.taint(ty);
+        if taint != Taint::Public {
+            taint_surface.accepts_secret = true;
+        }
+        taint_surface.params.insert(pname.clone(), taint);
+        param_types.insert(pname.clone(), ty);
+
+        let default_fingerprint = param.default.and_then(|def_expr| {
+            let folded =
+                resolver.eval_const_expr(owner, body, def_expr, &BTreeMap::new(), Some(ty));
+            public_default_fingerprint(body, def_expr, folded.as_ref())
+        });
+        let public_type =
+            resolver
+                .types
+                .project_public_type(ty, non_percent, nominal_id_fn, &mut public_graph);
+        parameters.insert(
+            pname.clone(),
+            ParamSummary {
+                name: pname,
+                ty_label: resolver.types.label(ty),
+                public_type,
+                direction,
+                has_default: param.default.is_some(),
+                taint,
+                non_percent,
+                default_fingerprint,
+            },
+        );
+    }
+
+    // 2. `wraps` controller binding & `@max_depth`
+    let wraps = extract_wraps(body);
+    let max_depth = extract_max_depth(body).map(|(limit, _)| limit);
+
+    // 3. Direct callees
+    let (callees, _) = direct_component_callees(body, scope);
+
+    // 4. Component body: outputs, declared events, forwarded events, parts, slots, flow roots, host projections
+    let mut outputs = BTreeMap::new();
+    let mut events = BTreeMap::<String, Vec<EventFieldSummary>>::new();
+    let mut parts = BTreeMap::<String, u8>::new();
+    let mut slots_acc = BTreeMap::<String, SlotAcc>::new();
+    let mut host_branches =
+        BTreeMap::<String, Vec<(Vec<BranchCondition>, Option<RenderedHost>)>>::new();
+    let mut slot_decl_handles = BTreeMap::<String, SlotId>::new();
+    let mut flow_roots = FlowCardinality::ZERO;
+    let mut root_slot = None;
+    let mut verified_root_node = None;
+    let mut root_lacks_portal_host = false;
+    let mut forwarded_root = None;
+
+    if let Some(comp_body) = component_body_block(body) {
+        // 4a. Collect `out` and `event` declarations.
+        for stmt in body.block(comp_body).unwrap_or_default() {
+            match *stmt {
+                HirStmt::Declare(Declaration::Output, oblock) => {
+                    let ostmts = body.block(oblock).unwrap_or_default();
+                    let oname = ostmts
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Binder(sym) => body.text(sym).map(str::to_owned),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let ty_h = ostmts.iter().find_map(|s| match *s {
+                        HirStmt::Type(t) => Some(t),
+                        _ => None,
+                    });
+                    let (ty, non_percent) = match ty_h {
+                        Some(t) => (
+                            resolver
+                                .resolve_hir_type(owner, body, t, &subst)
+                                .unwrap_or_else(|_| resolver.types.unknown()),
+                            resolver.is_non_percent_hir_type(owner.file, body, t),
+                        ),
+                        None => (resolver.types.unknown(), false),
+                    };
+                    let taint = resolver.types.taint(ty);
+                    if taint != Taint::Public {
+                        taint_surface.accepts_secret = true;
+                    }
+                    taint_surface.outputs.insert(oname.clone(), taint);
+                    let public_type = resolver.types.project_public_type(
+                        ty,
+                        non_percent,
+                        nominal_id_fn,
+                        &mut public_graph,
+                    );
+                    outputs.insert(
+                        oname.clone(),
+                        OutputSummary {
+                            name: oname,
+                            ty_label: resolver.types.label(ty),
+                            public_type,
+                            taint,
+                            non_percent,
+                        },
+                    );
+                }
+                HirStmt::Declare(Declaration::Event, eblock) => {
+                    let estmts = body.block(eblock).unwrap_or_default();
+                    let ename = estmts
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Binder(sym) => body.text(sym).map(str::to_owned),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let fields = resolve_event_fields(
+                        &mut resolver,
+                        owner,
+                        body,
+                        estmts,
+                        &subst,
+                        &mut public_graph,
+                        nominal_id_fn,
+                    );
+                    let max_taint = fields.iter().fold(Taint::Public, |acc, f| {
+                        crate::sema::taint::TaintFirewall::join(acc, f.taint)
+                    });
+                    if max_taint != Taint::Public {
+                        taint_surface.accepts_secret = true;
+                    }
+                    taint_surface.events.insert(ename.clone(), max_taint);
+                    events.insert(ename, fields);
+                }
+                _ => {}
+            }
+        }
+
+        // 4b. Collect local slot declarations & delegations, parts, and forwarded events.
+        let mut ctx = SlotWalkCtx {
+            universe,
+            snapshot,
+            owner,
+            body,
+            scope,
+            param_types: &param_types,
+            resolver: &mut resolver,
+            callee_summaries,
+            events: &mut events,
+            parts: &mut parts,
+            slots: &mut slots_acc,
+            host_branches: &mut host_branches,
+            slot_decl_handles: &mut slot_decl_handles,
+            ancestor_skins: Vec::new(),
+            branch_stack: Vec::new(),
+            enclosing_host: None,
+            in_repeated: false,
+            local_types: param_types.clone(),
+        };
+        ctx.walk_block(comp_body, false);
+
+        // 4c. Compute fallback cardinalities and flow-root cardinality.
+        let slot_exact_map: BTreeMap<String, bool> = slots_acc
+            .iter()
+            .map(|(k, v)| (k.clone(), v.exact))
+            .collect();
+        let flow = HirFlow {
+            body,
+            scope,
+            universe,
+            slot_exact: &slot_exact_map,
+        };
+        // Compute fallback cardinality for each slot & delegation.
+        collect_fallback_cardinalities(&flow, body, comp_body, &mut slots_acc);
+
+        flow_roots = flow.block(comp_body);
+        root_slot = flow.root_slot(comp_body);
+
+        // 4d. Verified single root node, forwarded root, and portal host tracking.
+        let flow_items: Vec<HirStmt> = body
+            .block(comp_body)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|s| is_flow_stmt(*s))
+            .collect();
+        if let [HirStmt::Node(root_id)] = flow_items.as_slice()
+            && flow_roots == FlowCardinality::ONE
+        {
+            verified_root_node = Some(*root_id);
+        }
+        if let Some(root_id) = verified_root_node
+            && let Some(root_node) = body.nodes().get(root_id)
+        {
+            let root_tag = nominal_name(body, root_node.tag).unwrap_or_default();
+            let root_callee = scope
+                .resolve(&root_tag)
+                .filter(|s| s.kind == ItemKind::Component)
+                .map(|s| s.owner);
+            let has_portal_host = node_has_directive(body, root_node, BuiltinDirective::PortalHost);
+            root_lacks_portal_host = !has_portal_host
+                && root_callee.is_none_or(|c| {
+                    universe
+                        .component_contracts
+                        .get(&c)
+                        .is_none_or(|contract| contract.root_lacks_portal_host)
+                });
+            if let Some(root_caps) = root_capability_mask {
+                let spread_on_root = node_has_root_spread(body, root_node);
+                if spread_on_root {
+                    if let Some(callee_owner) = root_callee {
+                        if let Some(callee_contract) =
+                            universe.component_contracts.get(&callee_owner)
+                            && let Some(inner) = &callee_contract.forwarded_root
+                        {
+                            forwarded_root = Some(ForwardedRootSummary {
+                                file: inner.file,
+                                tag: inner.tag.clone(),
+                                capability_mask: inner.capability_mask & root_caps,
+                            });
+                        }
+                    } else if !root_tag.is_empty() {
+                        forwarded_root = Some(ForwardedRootSummary {
+                            file: owner.file,
+                            tag: root_tag,
+                            capability_mask: root_caps,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Finalize slots & SlotHostProjection / SlotSurfaceContract
+    let mut slots = BTreeMap::new();
+    let mut slot_host_projections = BTreeMap::new();
+    let mut slot_surface_contracts = BTreeMap::new();
+
+    for (slot_name, acc) in slots_acc {
+        let branches = host_branches.remove(&slot_name).unwrap_or_default();
+        let (projection, host_semantics) = build_host_projection(branches);
+        if let Some(sid) = slot_decl_handles.get(&slot_name)
+            && let Some(qualified_slot) = owner.qualify(snapshot, *sid)
+        {
+            let surface = SlotSurfaceContract::new(qualified_slot, owner, owner)
+                .with_host(projection.clone());
+            slot_surface_contracts.insert(slot_name.clone(), surface);
+        }
+        slot_host_projections.insert(slot_name.clone(), projection);
+
+        let part = if acc.parts.len() == 1 {
+            acc.parts.iter().next().cloned()
+        } else {
+            None
+        };
+        let payload_taint = acc.fields.iter().fold(Taint::Public, |t, (_, _, ft)| {
+            crate::sema::taint::TaintFirewall::join(t, *ft)
+        });
+        if payload_taint != Taint::Public {
+            taint_surface.accepts_secret = true;
+        }
+        taint_surface.slots.insert(slot_name.clone(), payload_taint);
+
+        slots.insert(
+            slot_name.clone(),
+            SlotContractSummary {
+                name: slot_name,
+                fields: acc.fields,
+                required: acc.exact && !acc.can_omit,
+                has_fallback: acc.has_fallback,
+                cardinality: if acc.exact {
+                    SlotCardinality::ExactOne
+                } else {
+                    SlotCardinality::Any
+                },
+                fallback_cardinality: acc.fallback_cardinality,
+                anchored: acc.anchored,
+                repeatable: acc.repeatable,
+                part,
+                parts: acc.parts,
+                capability_mask: acc.capability_mask,
+                payload_taint,
+                host_semantics,
+            },
+        );
+    }
+
+    // Update event taint map with any forwarded events too.
+    for (ename, efields) in &events {
+        let max_taint = efields.iter().fold(Taint::Public, |acc, f| {
+            crate::sema::taint::TaintFirewall::join(acc, f.taint)
+        });
+        if max_taint != Taint::Public {
+            taint_surface.accepts_secret = true;
+        }
+        taint_surface
+            .events
+            .entry(ename.clone())
+            .or_insert(max_taint);
+    }
+
+    // 6. Run typed expression & taint check for this component to obtain exact
+    // `secret_layout_requirements` and refined slot payload types.
+    let mut diags = resolver.diagnostics;
+    let body_out = crate::sema::expr::check_component_body(
+        universe,
+        owner,
+        &param_types,
+        wraps.as_ref(),
+        verified_root_node,
+    );
+    taint_surface.secret_layout_requirements = body_out.taint.layout_requirements;
+    // Refine any `<unresolved>` slot field types with typed body results.
+    for (sname, typed_fields) in &body_out.slot_payload_types {
+        if let Some(slot) = slots.get_mut(sname) {
+            for (slot_field, (_, ty_label, taint)) in slot.fields.iter_mut().zip(typed_fields) {
+                if slot_field.1 == "<unresolved>" || slot_field.1.is_empty() {
+                    slot_field.1 = ty_label.clone();
+                    slot_field.2 = *taint;
+                }
+            }
+            let payload_taint = slot.fields.iter().fold(Taint::Public, |acc, (_, _, t)| {
+                crate::sema::taint::TaintFirewall::join(acc, *t)
+            });
+            slot.payload_taint = payload_taint;
+            taint_surface.slots.insert(sname.clone(), payload_taint);
+            if payload_taint != Taint::Public {
+                taint_surface.accepts_secret = true;
+            }
+        }
+    }
+    diags.extend(body_out.diagnostics);
+
+    let contract = ComponentContract {
+        owner,
+        package: scope.package,
+        name,
+        visibility,
+        type_parameters,
+        parameters,
+        outputs,
+        events,
+        parts,
+        root_capability_mask,
+        forwarded_root,
+        slots,
+        flow_roots,
+        single_flow_root: flow_roots == FlowCardinality::ONE,
+        root_slot,
+        root_lacks_portal_host,
+        wraps,
+        max_depth,
+        callees,
+        slot_parent_axes: body_out.slot_parent_axes,
+        taint_surface,
+    };
+
+    let digest = digest_component_summary(&contract, &slot_host_projections);
+    Some(ComponentSummary {
+        contract,
+        slot_host_projections,
+        slot_surface_contracts,
+        diagnostics: diags,
+        digest,
+    })
+}
+
+fn digest_component_summary(
+    contract: &ComponentContract,
+    projections: &BTreeMap<String, SlotHostProjection>,
+) -> u64 {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(contract.name.as_bytes());
+    bytes.push(0);
+    bytes.push(contract.visibility as u8);
+    bytes.push(u8::from(contract.single_flow_root));
+    bytes.push(contract.flow_roots.min);
+    bytes.push(contract.flow_roots.max);
+    bytes.push(u8::from(contract.root_lacks_portal_host));
+    if let Some(rs) = &contract.root_slot {
+        bytes.push(1);
+        bytes.extend_from_slice(rs.as_bytes());
+    } else {
+        bytes.push(0);
+    }
+    bytes.push(contract.root_capability_mask.unwrap_or(0));
+    bytes.push(u8::from(contract.root_capability_mask.is_some()));
+    if let Some(fr) = &contract.forwarded_root {
+        bytes.push(1);
+        bytes.extend_from_slice(fr.tag.as_bytes());
+        bytes.push(fr.capability_mask);
+    } else {
+        bytes.push(0);
+    }
+    if let Some(w) = &contract.wraps {
+        bytes.push(1);
+        bytes.extend_from_slice(w.path.as_bytes());
+        if let Some(wr) = w.wire_role {
+            bytes.push(wr.controller.0);
+            bytes.push(wr.role.0);
+        }
+    } else {
+        bytes.push(0);
+    }
+    for (k, p) in &contract.parameters {
+        bytes.extend_from_slice(k.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(p.ty_label.as_bytes());
+        bytes.push(p.direction as u8);
+        bytes.push(u8::from(p.has_default));
+        bytes.push(p.taint as u8);
+        if let Some(fp) = &p.default_fingerprint {
+            bytes.extend_from_slice(fp.as_bytes());
+        }
+    }
+    for (k, o) in &contract.outputs {
+        bytes.extend_from_slice(k.as_bytes());
+        bytes.extend_from_slice(o.ty_label.as_bytes());
+        bytes.push(o.taint as u8);
+    }
+    for (k, ev) in &contract.events {
+        bytes.extend_from_slice(k.as_bytes());
+        for f in ev {
+            if let Some(n) = &f.name {
+                bytes.extend_from_slice(n.as_bytes());
+            }
+            bytes.extend_from_slice(f.ty_label.as_bytes());
+            bytes.push(f.taint as u8);
+        }
+    }
+    for (k, &caps) in &contract.parts {
+        bytes.extend_from_slice(k.as_bytes());
+        bytes.push(caps);
+    }
+    for (k, s) in &contract.slots {
+        bytes.extend_from_slice(k.as_bytes());
+        bytes.push(u8::from(s.required));
+        bytes.push(u8::from(s.has_fallback));
+        bytes.push(u8::from(s.cardinality == SlotCardinality::ExactOne));
+        bytes.push(s.fallback_cardinality.min);
+        bytes.push(s.fallback_cardinality.max);
+        bytes.push(u8::from(s.anchored));
+        bytes.push(u8::from(s.repeatable));
+        bytes.push(s.capability_mask);
+        bytes.push(s.payload_taint as u8);
+        for (fnm, fty, ft) in &s.fields {
+            bytes.extend_from_slice(fnm.as_bytes());
+            bytes.extend_from_slice(fty.as_bytes());
+            bytes.push(*ft as u8);
+        }
+        for p in &s.parts {
+            bytes.extend_from_slice(p.as_bytes());
+        }
+    }
+    bytes.push(u8::from(contract.taint_surface.accepts_secret));
+    bytes.push(u8::from(
+        contract.taint_surface.secret_layout_requirements.0,
+    ));
+    bytes.push(u8::from(
+        contract.taint_surface.secret_layout_requirements.1,
+    ));
+    for (k, proj) in projections {
+        bytes.extend_from_slice(k.as_bytes());
+        match proj {
+            SlotHostProjection::Unknown => bytes.push(0),
+            SlotHostProjection::Uniform(h) => {
+                bytes.push(1);
+                bytes.push(u8::from(h.typography_reset));
+                bytes.push(u8::from(h.backdrop_reset));
+            }
+            SlotHostProjection::MultiBranch(bs) => {
+                bytes.push(2);
+                bytes.extend_from_slice(&(bs.len() as u32).to_le_bytes());
+                for b in bs.iter() {
+                    bytes.push(u8::from(b.host.typography_reset));
+                    bytes.push(u8::from(b.host.backdrop_reset));
+                    bytes.extend_from_slice(&(b.conditions.len() as u32).to_le_bytes());
+                }
+            }
+        }
+    }
+    hash_bytes_64(&bytes)
+}
+
+fn extract_wraps(body: &BodyHir) -> Option<WrappedControllerSummary> {
+    for stmt in body.block(body.root().fields).unwrap_or_default() {
+        if let HirStmt::Wraps(expr_id, wire_role) = *stmt {
+            let path = body_path_string(body, expr_id).unwrap_or_default();
+            let (controller_id, controller_tag) = match resolve_controller_tag(&path) {
+                Some((id, tag)) => (id.map(ControllerTypeId), Some(tag.to_owned())),
+                None => (None, None),
+            };
+            let is_single_line_input = matches!(controller_tag.as_deref(), Some("text_input"));
+            let is_text_input =
+                matches!(controller_tag.as_deref(), Some("text_input" | "text_area"));
+            return Some(WrappedControllerSummary {
+                path,
+                controller_id,
+                controller_tag,
+                wire_role,
+                is_text_input,
+                is_single_line_input,
+            });
+        }
+    }
+    None
+}
+
+fn resolve_event_fields(
+    resolver: &mut HirResolver<'_>,
+    owner: OwnerId,
+    body: &BodyHir,
+    estmts: &[HirStmt],
+    subst: &TypeSubst,
+    public_graph: &mut PublicTypeGraph,
+    nominal_id_fn: impl Fn(NominalOrigin, &str) -> String + Copy,
+) -> Vec<EventFieldSummary> {
+    let Some(pblock) = estmts.iter().find_map(|s| match *s {
+        HirStmt::Declare(Declaration::Payload, b) => Some(b),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let pstmts = body.block(pblock).unwrap_or_default();
+    if let Some(pos_ty) = pstmts.iter().find_map(|s| match *s {
+        HirStmt::Type(t) => Some(t),
+        _ => None,
+    }) {
+        let ty = resolver
+            .resolve_hir_type(owner, body, pos_ty, subst)
+            .unwrap_or_else(|_| resolver.types.unknown());
+        let public_type =
+            resolver
+                .types
+                .project_public_type(ty, false, nominal_id_fn, public_graph);
+        return vec![EventFieldSummary {
+            name: None,
+            ty_label: resolver.types.label(ty),
+            public_type,
+            taint: resolver.types.taint(ty),
+        }];
+    }
+    let mut fields = Vec::new();
+    for stmt in pstmts {
+        if let HirStmt::Declare(Declaration::Field, fblock) = *stmt {
+            let fstmts = body.block(fblock).unwrap_or_default();
+            let fname = fstmts.iter().find_map(|s| match *s {
+                HirStmt::Label(sym) | HirStmt::Binder(sym) => body.text(sym).map(str::to_owned),
+                _ => None,
+            });
+            let ty = fstmts
+                .iter()
+                .find_map(|s| match *s {
+                    HirStmt::Type(t) => Some(t),
+                    _ => None,
+                })
+                .map(|t| {
+                    resolver
+                        .resolve_hir_type(owner, body, t, subst)
+                        .unwrap_or_else(|_| resolver.types.unknown())
+                })
+                .unwrap_or_else(|| resolver.types.unknown());
+            let public_type =
+                resolver
+                    .types
+                    .project_public_type(ty, false, nominal_id_fn, public_graph);
+            fields.push(EventFieldSummary {
+                name: fname,
+                ty_label: resolver.types.label(ty),
+                public_type,
+                taint: resolver.types.taint(ty),
+            });
+        }
+    }
+    fields
+}
+
+#[derive(Default, Clone)]
+struct SlotAcc {
+    fields: Vec<(String, String, Taint)>,
+    exact: bool,
+    anchored: bool,
+    repeatable: bool,
+    can_omit: bool,
+    has_fallback: bool,
+    parts: BTreeSet<String>,
+    capability_mask: u8,
+    fallback_cardinality: FlowCardinality,
+    fallback_seen: bool,
+}
+
+impl SlotAcc {
+    fn merge(&mut self, other: Self) {
+        if self.fields.is_empty() {
+            self.fields = other.fields;
+        }
+        self.exact |= other.exact;
+        self.anchored |= other.anchored;
+        self.repeatable |= other.repeatable;
+        self.can_omit &= other.can_omit;
+        self.has_fallback |= other.has_fallback;
+        self.parts.extend(other.parts);
+        self.capability_mask |= other.capability_mask;
+        if other.fallback_seen {
+            if self.fallback_seen {
+                self.fallback_cardinality =
+                    self.fallback_cardinality.either(other.fallback_cardinality);
+            } else {
+                self.fallback_cardinality = other.fallback_cardinality;
+                self.fallback_seen = true;
+            }
+        }
+    }
+}
+
+type HostBranchesMap = BTreeMap<String, Vec<(Vec<BranchCondition>, Option<RenderedHost>)>>;
+
+struct SlotWalkCtx<'a, 'b> {
+    universe: &'a SemaUniverse<'a>,
+    snapshot: &'a ModuleSnapshot,
+    owner: OwnerId,
+    body: &'a BodyHir,
+    scope: &'a ModuleScope,
+    param_types: &'a BTreeMap<String, TypeId>,
+    resolver: &'b mut HirResolver<'a>,
+    callee_summaries: &'a BTreeMap<OwnerId, Arc<ComponentSummary>>,
+    events: &'b mut BTreeMap<String, Vec<EventFieldSummary>>,
+    parts: &'b mut BTreeMap<String, u8>,
+    slots: &'b mut BTreeMap<String, SlotAcc>,
+    host_branches: &'b mut HostBranchesMap,
+    slot_decl_handles: &'b mut BTreeMap<String, SlotId>,
+    ancestor_skins: Vec<Vec<SkinSummary>>,
+    branch_stack: Vec<BranchCondition>,
+    enclosing_host: Option<RenderedHost>,
+    in_repeated: bool,
+    local_types: BTreeMap<String, TypeId>,
+}
+
+impl SlotWalkCtx<'_, '_> {
+    fn walk_block(&mut self, block: Block, exclusive: bool) {
+        let saved_locals = self.local_types.clone();
+        for stmt in self.body.block(block).unwrap_or_default() {
+            self.walk_stmt(*stmt, exclusive);
+        }
+        self.local_types = saved_locals;
+    }
+
+    fn walk_stmt(&mut self, stmt: HirStmt, _exclusive: bool) {
+        match stmt {
+            HirStmt::Node(nid) => self.walk_node(nid),
+            HirStmt::Slot(sid) => self.record_slot_decl(sid),
+            HirStmt::Control(Control::If, b) => self.walk_if(b),
+            HirStmt::Control(Control::Match, b) => self.walk_match(b),
+            HirStmt::Control(Control::For, b) => {
+                let prev = self.in_repeated;
+                self.in_repeated = true;
+                for item in self.body.block(b).unwrap_or_default() {
+                    if let HirStmt::Control(Control::Scope, body_b) = *item {
+                        self.walk_block(body_b, false);
+                    }
+                }
+                self.in_repeated = prev;
+            }
+            HirStmt::Control(Control::Scope, b) => self.walk_block(b, false),
+            HirStmt::Declare(Declaration::Let | Declaration::State | Declaration::Computed, b) => {
+                let stmts = self.body.block(b).unwrap_or_default();
+                let ty = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Type(t) => self
+                        .resolver
+                        .resolve_hir_type(self.owner, self.body, t, &TypeSubst::new())
+                        .ok(),
+                    _ => None,
+                });
+                if let Some(ty) = ty {
+                    for s in stmts {
+                        if let HirStmt::Binder(sym) = *s
+                            && let Some(n) = self.body.text(sym)
+                        {
+                            self.local_types.insert(n.to_owned(), ty);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_if(&mut self, block: Block) {
+        let stmts = self.body.block(block).unwrap_or_default();
+        let mut cond_expr: Option<ExprId> = None;
+        let mut scopes = Vec::new();
+        let mut else_block = None;
+        for s in stmts {
+            match *s {
+                HirStmt::Control(Control::Scope, b) => scopes.push(b),
+                HirStmt::Control(Control::Else, b) => else_block = Some(b),
+                _ => {}
+            }
+        }
+        if let Some(&cond_scope) = scopes.first() {
+            for cs in self.body.block(cond_scope).unwrap_or_default() {
+                match *cs {
+                    HirStmt::Expr(e) => cond_expr = Some(e),
+                    HirStmt::Control(Control::IfLet, ilb) => {
+                        cond_expr =
+                            self.body.block(ilb).unwrap_or_default().iter().find_map(
+                                |x| match *x {
+                                    HirStmt::Expr(e) => Some(e),
+                                    _ => None,
+                                },
+                            );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let qualified_cond = cond_expr.and_then(|e| self.owner.qualify(self.snapshot, e));
+        // Then branch
+        if let Some(&then_body) = scopes.get(1) {
+            if let Some(qc) = qualified_cond {
+                self.branch_stack.push(BranchCondition::WhenTrue(qc));
+            }
+            self.walk_block(then_body, true);
+            if qualified_cond.is_some() {
+                self.branch_stack.pop();
+            }
+        }
+        // Else branch
+        if let Some(eb) = else_block {
+            if let Some(qc) = qualified_cond {
+                self.branch_stack.push(BranchCondition::WhenFalse(qc));
+            }
+            for es in self.body.block(eb).unwrap_or_default() {
+                match *es {
+                    HirStmt::Control(Control::Scope, body_b) => self.walk_block(body_b, true),
+                    HirStmt::Control(Control::If, nested) => self.walk_if(nested),
+                    _ => {}
+                }
+            }
+            if qualified_cond.is_some() {
+                self.branch_stack.pop();
+            }
+        }
+    }
+
+    fn walk_match(&mut self, block: Block) {
+        let stmts = self.body.block(block).unwrap_or_default();
+        let scrutinee = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => Some(e),
+            _ => None,
+        });
+        let qualified_input = scrutinee.and_then(|e| self.owner.qualify(self.snapshot, e));
+        let mut arm_index = 0u32;
+        for s in stmts {
+            if let HirStmt::Control(Control::Arm, ab) = *s {
+                if let Some(qi) = qualified_input {
+                    self.branch_stack.push(BranchCondition::MatchArm {
+                        input: qi,
+                        arm_index,
+                    });
+                }
+                for item in self.body.block(ab).unwrap_or_default() {
+                    if let HirStmt::Control(Control::Scope, body_b) = *item {
+                        self.walk_block(body_b, true);
+                    }
+                }
+                if qualified_input.is_some() {
+                    self.branch_stack.pop();
+                }
+                arm_index += 1;
+            }
+        }
+    }
+
+    fn walk_node(&mut self, nid: NodeId) {
+        let Some(node) = self.body.nodes().get(nid) else {
+            return;
+        };
+        let tag = nominal_name(self.body, node.tag).unwrap_or_default();
+        let callee_owner = self
+            .scope
+            .resolve(&tag)
+            .filter(|s| s.kind == ItemKind::Component)
+            .map(|s| s.owner);
+        let callee_contract = callee_owner.and_then(|c| self.universe.component_contracts.get(&c));
+
+        // 1. Collect `as [export] part` declarations on this node.
+        for stmt in self.body.block(node.children).unwrap_or_default() {
+            if let HirStmt::Part(pid) = *stmt
+                && let Some(part) = self.body.parts().get(pid)
+                && part.exported
+                && let Some(pname) = self.body.text(part.name)
+            {
+                let requested = part.caps.map(|c| resolve_caps(self.body, c).0);
+                let caps = if let Some(inner_sym) = part.inner
+                    && let Some(inner_name) = self.body.text(inner_sym)
+                {
+                    let inner_caps = callee_contract
+                        .and_then(|c| c.parts.get(inner_name).copied())
+                        .unwrap_or(NATIVE_PART_CAPS);
+                    requested.unwrap_or(inner_caps)
+                } else if let Some(callee) = callee_contract {
+                    requested
+                        .or(callee.root_capability_mask)
+                        .unwrap_or(NATIVE_PART_CAPS)
+                } else {
+                    requested.unwrap_or(NATIVE_PART_CAPS)
+                };
+                self.parts.entry(pname.to_owned()).or_insert(caps);
+            }
+        }
+
+        // 2. Collect attached skins on this node for ancestor part cap propagation.
+        let attached = collect_attached_skins(self.universe, self.owner.file, self.body, node);
+        self.ancestor_skins.push(attached);
+
+        // 3. Compute rendered host if this is a native non-contents node.
+        let prev_host = self.enclosing_host;
+        if callee_owner.is_none()
+            && !node_is_display_contents(self.body, node)
+            && let Some(qualified_node) = self.owner.qualify(self.snapshot, nid)
+        {
+            let (typo_reset, backdrop_reset) = node_visual_resets(self.body, node);
+            self.enclosing_host = Some(RenderedHost::new(
+                qualified_node,
+                typo_reset,
+                backdrop_reset,
+            ));
+        }
+
+        // 4. Walk node body: exported parts, exported events, fills, slot delegations, children.
+        if let Some(body_block) = node_body_block(self.body, node) {
+            for stmt in self.body.block(body_block).unwrap_or_default() {
+                match *stmt {
+                    HirStmt::Forward(fid) => {
+                        self.handle_forward(fid, callee_owner, callee_contract.map(Arc::as_ref));
+                    }
+                    HirStmt::Control(Control::ExportGroup(kind), gb) => {
+                        for gs in self.body.block(gb).unwrap_or_default() {
+                            if let HirStmt::Forward(fid) = *gs {
+                                let _ = kind;
+                                self.handle_forward(
+                                    fid,
+                                    callee_owner,
+                                    callee_contract.map(Arc::as_ref),
+                                );
+                            }
+                        }
+                    }
+                    HirStmt::Control(Control::Fill(_), fb) => {
+                        self.handle_fill(fb, callee_contract.map(Arc::as_ref));
+                    }
+                    other => {
+                        // Free flow children fill the callee's default slot `""` if calling a component.
+                        let callee_default_repeated = callee_contract
+                            .and_then(|c| c.slots.get(""))
+                            .is_some_and(|s| s.repeatable);
+                        let prev_rep = self.in_repeated;
+                        self.in_repeated |= callee_default_repeated;
+                        self.walk_stmt(other, false);
+                        self.in_repeated = prev_rep;
+                    }
+                }
+            }
+        }
+
+        self.enclosing_host = prev_host;
+        self.ancestor_skins.pop();
+    }
+
+    fn handle_forward(
+        &mut self,
+        fid: crate::hir::Handle<crate::hir::Forward>,
+        callee_owner: Option<OwnerId>,
+        callee: Option<&ComponentContract>,
+    ) {
+        let Some(fwd) = self.body.forwards().get(fid) else {
+            return;
+        };
+        match fwd.kind {
+            ForwardKind::Part => {
+                let Some(outer) = fwd.effective_outer.and_then(|s| self.body.text(s)) else {
+                    return;
+                };
+                let inner = fwd.inner.and_then(|s| self.body.text(s)).unwrap_or(outer);
+                let requested = fwd.caps.map(|c| resolve_caps(self.body, c).0);
+                if let Some(&inner_caps) = callee.and_then(|c| c.parts.get(inner)) {
+                    let caps = requested.unwrap_or(inner_caps);
+                    self.parts.entry(outer.to_owned()).or_insert(caps);
+                }
+            }
+            ForwardKind::Event => {
+                let Some(outer) = fwd.effective_outer.and_then(|s| self.body.text(s)) else {
+                    return;
+                };
+                let inner = fwd.inner.and_then(|s| self.body.text(s)).unwrap_or(outer);
+                if let Some(inner_fields) = callee.and_then(|c| c.events.get(inner)) {
+                    self.events
+                        .entry(outer.to_owned())
+                        .or_insert_with(|| inner_fields.clone());
+                }
+            }
+            ForwardKind::Slot => {
+                let inner_name = fwd
+                    .inner
+                    .and_then(|s| self.body.text(s))
+                    .unwrap_or_default();
+                let outer_name = fwd
+                    .effective_outer
+                    .and_then(|s| self.body.text(s))
+                    .unwrap_or(inner_name)
+                    .to_owned();
+                let mut acc = if let Some(target) = callee.and_then(|c| c.slots.get(inner_name)) {
+                    SlotAcc {
+                        fields: target.fields.clone(),
+                        exact: target.cardinality == SlotCardinality::ExactOne,
+                        anchored: target.anchored,
+                        repeatable: target.repeatable || self.in_repeated,
+                        can_omit: target.has_fallback || !target.required,
+                        has_fallback: target.has_fallback,
+                        parts: target.parts.clone(),
+                        capability_mask: target.capability_mask,
+                        fallback_cardinality: target.fallback_cardinality,
+                        fallback_seen: true,
+                    }
+                } else {
+                    SlotAcc {
+                        repeatable: self.in_repeated,
+                        ..SlotAcc::default()
+                    }
+                };
+
+                // Inspect delegation scope (`Control::Scope` inside `fwd.payload`).
+                let mut explicit_fallback_block = None;
+                for s in self.body.block(fwd.payload).unwrap_or_default() {
+                    if let HirStmt::Control(Control::Scope, dblock) = *s {
+                        for ds in self.body.block(dblock).unwrap_or_default() {
+                            match *ds {
+                                HirStmt::Control(Control::Payload(true), args_b) => {
+                                    let explicit = self.parse_slot_args(args_b);
+                                    acc.fields = explicit.fields;
+                                    acc.anchored |= explicit.anchored;
+                                    acc.exact |= explicit.exact;
+                                    acc.parts.extend(explicit.parts);
+                                }
+                                HirStmt::Control(Control::Scope, fb_b) => {
+                                    acc.has_fallback = true;
+                                    acc.can_omit = true;
+                                    explicit_fallback_block = Some(fb_b);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                for part in &acc.parts {
+                    acc.capability_mask |= self.ancestor_part_cap_mask(part);
+                }
+
+                // Propagate rendered host projection from callee summary if available.
+                let mut propagated_host = false;
+                if let Some(c_owner) = callee_owner
+                    && let Some(c_sum) = self.callee_summaries.get(&c_owner)
+                    && let Some(c_proj) = c_sum.slot_host_projections.get(inner_name)
+                {
+                    match c_proj {
+                        SlotHostProjection::Uniform(host) => {
+                            self.host_branches
+                                .entry(outer_name.clone())
+                                .or_default()
+                                .push((self.branch_stack.clone(), Some(*host)));
+                            propagated_host = true;
+                        }
+                        SlotHostProjection::MultiBranch(branches) => {
+                            for b in branches.iter() {
+                                let mut conds = self.branch_stack.clone();
+                                conds.extend(b.conditions.iter().copied());
+                                self.host_branches
+                                    .entry(outer_name.clone())
+                                    .or_default()
+                                    .push((conds, Some(b.host)));
+                            }
+                            propagated_host = true;
+                        }
+                        SlotHostProjection::Unknown => {}
+                    }
+                }
+                if !propagated_host {
+                    self.host_branches
+                        .entry(outer_name.clone())
+                        .or_default()
+                        .push((self.branch_stack.clone(), self.enclosing_host));
+                }
+
+                if let Some(existing) = self.slots.get_mut(&outer_name) {
+                    existing.merge(acc);
+                } else {
+                    self.slots.insert(outer_name, acc);
+                }
+
+                if let Some(fb_b) = explicit_fallback_block {
+                    self.walk_block(fb_b, false);
+                }
+            }
+        }
+    }
+
+    fn handle_fill(&mut self, fb: Block, callee: Option<&ComponentContract>) {
+        let stmts = self.body.block(fb).unwrap_or_default();
+        let fill_name = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Label(sym) => self.body.text(sym),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let is_legacy_relay = stmts
+            .iter()
+            .any(|s| matches!(*s, HirStmt::Control(Control::Bind(true), _)));
+        let dest = callee.and_then(|c| c.slots.get(fill_name));
+        let prev_rep = self.in_repeated;
+        if dest.is_some_and(|d| d.repeatable) {
+            self.in_repeated = true;
+        }
+        for s in stmts {
+            if let HirStmt::Control(Control::Scope, body_b) = *s {
+                if is_legacy_relay && let Some(dest) = dest {
+                    // Legacy relay forwards inner slot constraints onto nested `slot` declarations.
+                    for inner in self.body.block(body_b).unwrap_or_default() {
+                        if let HirStmt::Slot(sid) = *inner
+                            && let Some(slot) = self.body.slots().get(sid)
+                        {
+                            let sname = slot
+                                .name
+                                .and_then(|n| self.body.text(n))
+                                .unwrap_or_default()
+                                .to_owned();
+                            self.record_slot_decl(sid);
+                            if let Some(acc) = self.slots.get_mut(&sname) {
+                                acc.exact |= dest.cardinality == SlotCardinality::ExactOne;
+                                acc.anchored |= dest.anchored;
+                                acc.repeatable |= dest.repeatable;
+                                acc.parts.extend(dest.parts.iter().cloned());
+                                acc.capability_mask |= dest.capability_mask;
+                            }
+                            continue;
+                        }
+                        self.walk_stmt(*inner, false);
+                    }
+                } else {
+                    self.walk_block(body_b, false);
+                }
+            }
+        }
+        self.in_repeated = prev_rep;
+    }
+
+    fn record_slot_decl(&mut self, sid: SlotId) {
+        let Some(slot) = self.body.slots().get(sid) else {
+            return;
+        };
+        let slot_name = slot
+            .name
+            .and_then(|n| self.body.text(n))
+            .unwrap_or_default()
+            .to_owned();
+        self.slot_decl_handles
+            .entry(slot_name.clone())
+            .or_insert(sid);
+
+        let mut acc = SlotAcc {
+            repeatable: self.in_repeated,
+            has_fallback: slot.has_fallback,
+            can_omit: slot.has_fallback,
+            ..SlotAcc::default()
+        };
+        let mut fallback_block = None;
+        for s in self.body.block(slot.contract).unwrap_or_default() {
+            match *s {
+                HirStmt::Control(Control::Payload(true), args_b) => {
+                    let parsed = self.parse_slot_args(args_b);
+                    acc.fields = parsed.fields;
+                    acc.anchored = parsed.anchored;
+                    acc.exact = parsed.exact;
+                    acc.parts = parsed.parts;
+                }
+                HirStmt::Control(Control::Scope, fb_b) => {
+                    fallback_block = Some(fb_b);
+                }
+                _ => {}
+            }
+        }
+        for part in &acc.parts {
+            acc.capability_mask |= self.ancestor_part_cap_mask(part);
+        }
+
+        self.host_branches
+            .entry(slot_name.clone())
+            .or_default()
+            .push((self.branch_stack.clone(), self.enclosing_host));
+
+        if let Some(existing) = self.slots.get_mut(&slot_name) {
+            existing.merge(acc);
+        } else {
+            self.slots.insert(slot_name, acc);
+        }
+        if let Some(fb_b) = fallback_block {
+            self.walk_block(fb_b, false);
+        }
+    }
+
+    fn parse_slot_args(&mut self, args_block: Block) -> SlotAcc {
+        let mut acc = SlotAcc::default();
+        let mut has_handle = false;
+        for item in self.body.block(args_block).unwrap_or_default() {
+            if let HirStmt::Control(Control::Payload(false), arg_b) = *item {
+                let stmts = self.body.block(arg_b).unwrap_or_default();
+                let key = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Label(sym) | HirStmt::Binder(sym) => self.body.text(sym),
+                    _ => None,
+                });
+                match key {
+                    Some("anchor") => acc.anchored = true,
+                    Some("handle") => has_handle = true,
+                    Some("part") => {
+                        if let Some(part_name) = stmts
+                            .iter()
+                            .filter_map(|s| match *s {
+                                HirStmt::Label(sym) => self.body.text(sym),
+                                _ => None,
+                            })
+                            .nth(1)
+                        {
+                            acc.parts.insert(part_name.to_owned());
+                        }
+                    }
+                    Some("relay") => {}
+                    Some(param_name) => {
+                        let expr = stmts.iter().find_map(|s| match *s {
+                            HirStmt::Expr(e) => Some(e),
+                            _ => None,
+                        });
+                        let (ty_label, taint) = expr
+                            .map(|e| self.quick_slot_expr_type(e))
+                            .unwrap_or_else(|| ("<unresolved>".to_owned(), Taint::Public));
+                        acc.fields.push((param_name.to_owned(), ty_label, taint));
+                    }
+                    None => {}
+                }
+            }
+        }
+        acc.exact = acc.anchored || has_handle || !acc.parts.is_empty();
+        acc
+    }
+
+    fn quick_slot_expr_type(&self, expr_id: ExprId) -> (String, Taint) {
+        let expr_id = unwrap_group(self.body, expr_id);
+        let Some(expr) = self.body.exprs().get(expr_id) else {
+            return ("<unresolved>".to_owned(), Taint::Public);
+        };
+        match *expr {
+            HirExpr::Ident(sym) => {
+                if let Some(name) = self.body.text(sym)
+                    && let Some(&ty) = self
+                        .local_types
+                        .get(name)
+                        .or_else(|| self.param_types.get(name))
+                {
+                    return (self.resolver.types.label(ty), self.resolver.types.taint(ty));
+                }
+                ("<unresolved>".to_owned(), Taint::Public)
+            }
+            HirExpr::Literal(crate::hir::Literal::Str(_) | crate::hir::Literal::RawStr(_)) => {
+                ("String".to_owned(), Taint::Public)
+            }
+            HirExpr::Literal(crate::hir::Literal::Bool(_)) => ("Bool".to_owned(), Taint::Public),
+            HirExpr::Literal(crate::hir::Literal::Int(_)) => ("Int".to_owned(), Taint::Public),
+            HirExpr::Literal(crate::hir::Literal::U64(_)) => ("u64".to_owned(), Taint::Public),
+            HirExpr::Literal(crate::hir::Literal::Float(_)) => ("Number".to_owned(), Taint::Public),
+            HirExpr::Literal(crate::hir::Literal::Color(_)) => ("Color".to_owned(), Taint::Public),
+            HirExpr::FmtString(_) => ("String".to_owned(), Taint::Public),
+            _ => ("<unresolved>".to_owned(), Taint::Public),
+        }
+    }
+
+    fn ancestor_part_cap_mask(&self, part: &str) -> u8 {
+        let mut mask = 0u8;
+        for skins in &self.ancestor_skins {
+            for skin in skins {
+                if let Some(&caps) = skin.part_caps.get(part) {
+                    mask |= caps;
+                }
+            }
+        }
+        mask
+    }
+}
+
+fn node_visual_resets(body: &BodyHir, node: &HirNode) -> (bool, bool) {
+    let mut typo_reset = false;
+    let mut backdrop_reset = node_has_theme_apply(body, node);
+    if let Some(actuals) = node_actuals_block(body, node) {
+        for stmt in body.block(actuals).unwrap_or_default() {
+            if let HirStmt::Attr(aid) = *stmt
+                && let Some(HirAttr::Property(Some(k), e)) = body.attrs().get(aid)
+                && let Some(prop) = body.text(*k)
+            {
+                match prop {
+                    "typography_boundary" if dot_member_name(body, *e) == Some("reset") => {
+                        typo_reset = true;
+                    }
+                    "color" | "font_size" | "font_family" | "font_weight" | "line_height"
+                    | "letter_spacing" => {
+                        typo_reset = true;
+                    }
+                    "bg" | "bg_gradient" | "backdrop_blur"
+                        if dot_member_name(body, *e) != Some("transparent") =>
+                    {
+                        backdrop_reset = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (typo_reset, backdrop_reset)
+}
+
+fn collect_attached_skins(
+    universe: &SemaUniverse<'_>,
+    file: FileId,
+    body: &BodyHir,
+    node: &HirNode,
+) -> Vec<SkinSummary> {
+    let Some(skin_expr) = node_prop_expr(body, node, "skin") else {
+        return Vec::new();
+    };
+    let mut pending = vec![skin_expr];
+    let mut out = Vec::new();
+    while let Some(eid) = pending.pop() {
+        let eid = unwrap_group(body, eid);
+        let Some(expr) = body.exprs().get(eid) else {
+            continue;
+        };
+        let mut name_expr = None;
+        match *expr {
+            HirExpr::Ident(_) | HirExpr::Path(_) | HirExpr::Specialized(_) => {
+                name_expr = Some(eid);
+            }
+            HirExpr::Call { callee, .. } => name_expr = Some(callee),
+            HirExpr::List(args) => {
+                for arg in args.get(body.args()).unwrap_or_default() {
+                    match *arg {
+                        HirArg::Value(e) | HirArg::Spread(e) => pending.push(e),
+                        _ => {}
+                    }
+                }
+            }
+            HirExpr::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                pending.push(then_expr);
+                pending.push(else_expr);
+            }
+            HirExpr::Binary {
+                op: crate::hir::BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            } => {
+                pending.push(lhs);
+                pending.push(rhs);
+            }
+            HirExpr::Match { arms, .. } => {
+                for arm in body.block(arms).unwrap_or_default() {
+                    if let HirStmt::ValueArm(ab) = *arm
+                        && let Some(HirStmt::Expr(e)) = body.block(ab).unwrap_or_default().last()
+                    {
+                        pending.push(*e);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(ne) = name_expr
+            && let Some(name) = body_path_string(body, ne)
+            && let Some(sym) = universe.resolve(file, &name)
+            && sym.kind == ItemKind::Skin
+            && let Some(skin) = universe.skins.get(&sym.owner)
+        {
+            out.push(skin.clone());
+        }
+    }
+    out
+}
+
+fn build_host_projection(
+    branches: Vec<(Vec<BranchCondition>, Option<RenderedHost>)>,
+) -> (SlotHostProjection, SlotHostSemantics) {
+    if branches.is_empty() || branches.iter().any(|(_, host)| host.is_none()) {
+        return (SlotHostProjection::Unknown, SlotHostSemantics::default());
+    }
+    let resolved: Vec<HostBranch> = branches
+        .into_iter()
+        .filter_map(|(conds, host)| {
+            let host = host?;
+            let conds: Box<[BranchCondition]> = if conds.is_empty() {
+                Box::from([BranchCondition::Unconditional])
+            } else {
+                conds.into_boxed_slice()
+            };
+            Some(HostBranch::new(conds, host))
+        })
+        .collect();
+    if resolved.is_empty() {
+        return (SlotHostProjection::Unknown, SlotHostSemantics::default());
+    }
+    let any_typography_reset = resolved.iter().any(|b| b.host.typography_reset);
+    let any_backdrop_reset = resolved.iter().any(|b| b.host.backdrop_reset);
+    let first_host = resolved[0].host;
+    let all_unconditional_same = resolved
+        .iter()
+        .all(|b| b.host == first_host && b.conditions.as_ref() == [BranchCondition::Unconditional]);
+    if all_unconditional_same {
+        (
+            SlotHostProjection::Uniform(first_host),
+            SlotHostSemantics {
+                is_uniform: true,
+                branch_count: 1,
+                any_typography_reset,
+                any_backdrop_reset,
+            },
+        )
+    } else {
+        let count = resolved.len() as u32;
+        (
+            SlotHostProjection::MultiBranch(Arc::from(resolved)),
+            SlotHostSemantics {
+                is_uniform: false,
+                branch_count: count,
+                any_typography_reset,
+                any_backdrop_reset,
+            },
+        )
+    }
+}
+
+fn is_flow_stmt(stmt: HirStmt) -> bool {
+    matches!(
+        stmt,
+        HirStmt::Node(_)
+            | HirStmt::Slot(_)
+            | HirStmt::Control(Control::If | Control::Match | Control::For, _)
+    )
+}
+
+fn node_has_root_spread(body: &BodyHir, node: &HirNode) -> bool {
+    let Some(actuals) = node_actuals_block(body, node) else {
+        return false;
+    };
+    body.block(actuals).unwrap_or_default().iter().any(|s| {
+        matches!(*s, HirStmt::Attr(aid) if matches!(body.attrs().get(aid), Some(HirAttr::Spread(_))))
+    })
+}
+
+struct HirFlow<'a> {
+    body: &'a BodyHir,
+    scope: &'a ModuleScope,
+    universe: &'a SemaUniverse<'a>,
+    slot_exact: &'a BTreeMap<String, bool>,
+}
+
+impl HirFlow<'_> {
+    fn block(&self, b: Block) -> FlowCardinality {
+        self.body
+            .block(b)
+            .unwrap_or_default()
+            .iter()
+            .fold(FlowCardinality::ZERO, |acc, s| acc.add(self.stmt(*s)))
+    }
+
+    fn stmt(&self, stmt: HirStmt) -> FlowCardinality {
+        match stmt {
+            HirStmt::Node(nid) => self.node(nid),
+            HirStmt::Control(Control::If, b) => self.if_node(b),
+            HirStmt::Control(Control::Match, b) => self.match_node(b),
+            HirStmt::Control(Control::For, _) => FlowCardinality::ANY,
+            HirStmt::Control(Control::Scope, b) => self.block(b),
+            HirStmt::Slot(sid) => {
+                let name = self
+                    .body
+                    .slots()
+                    .get(sid)
+                    .and_then(|s| s.name)
+                    .and_then(|n| self.body.text(n))
+                    .unwrap_or_default();
+                if self.slot_exact.get(name).copied().unwrap_or(false) {
+                    FlowCardinality::ONE
+                } else {
+                    FlowCardinality::ANY
+                }
+            }
+            HirStmt::Forward(fid) => {
+                if let Some(f) = self.body.forwards().get(fid)
+                    && f.kind == ForwardKind::Slot
+                {
+                    let name = f
+                        .effective_outer
+                        .and_then(|n| self.body.text(n))
+                        .unwrap_or_default();
+                    if self.slot_exact.get(name).copied().unwrap_or(false) {
+                        FlowCardinality::ONE
+                    } else {
+                        FlowCardinality::ANY
+                    }
+                } else {
+                    FlowCardinality::ZERO
+                }
+            }
+            _ => FlowCardinality::ZERO,
+        }
+    }
+
+    fn if_node(&self, b: Block) -> FlowCardinality {
+        let stmts = self.body.block(b).unwrap_or_default();
+        let scopes: Vec<Block> = stmts
+            .iter()
+            .filter_map(|s| match *s {
+                HirStmt::Control(Control::Scope, sc) => Some(sc),
+                _ => None,
+            })
+            .collect();
+        let then_card = scopes
+            .get(1)
+            .map_or(FlowCardinality::ZERO, |&sc| self.block(sc));
+        let else_card = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Control(Control::Else, eb) => Some(eb),
+                _ => None,
+            })
+            .map_or(FlowCardinality::ZERO, |eb| {
+                self.body
+                    .block(eb)
+                    .unwrap_or_default()
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Control(Control::Scope, sc) => Some(self.block(sc)),
+                        HirStmt::Control(Control::If, nested) => Some(self.if_node(nested)),
+                        _ => None,
+                    })
+                    .unwrap_or(FlowCardinality::ZERO)
+            });
+        then_card.either(else_card)
+    }
+
+    fn match_node(&self, b: Block) -> FlowCardinality {
+        self.body
+            .block(b)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| match *s {
+                HirStmt::Control(Control::Arm, ab) => Some(
+                    self.body
+                        .block(ab)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|x| match *x {
+                            HirStmt::Control(Control::Scope, sc) => Some(self.block(sc)),
+                            _ => None,
+                        })
+                        .unwrap_or(FlowCardinality::ZERO),
+                ),
+                _ => None,
+            })
+            .reduce(FlowCardinality::either)
+            .unwrap_or(FlowCardinality::ZERO)
+    }
+
+    fn node(&self, nid: NodeId) -> FlowCardinality {
+        let Some(node) = self.body.nodes().get(nid) else {
+            return FlowCardinality::ANY;
+        };
+        if node_has_directive(self.body, node, BuiltinDirective::Portal) {
+            return FlowCardinality::ZERO;
+        }
+        if node_is_display_contents(self.body, node) {
+            return node_body_block(self.body, node)
+                .map_or(FlowCardinality::ZERO, |b| self.block(b));
+        }
+        let Some(tag) = nominal_name(self.body, node.tag) else {
+            return FlowCardinality::ONE;
+        };
+        let Some(callee_sym) = self
+            .scope
+            .resolve(&tag)
+            .filter(|s| s.kind == ItemKind::Component)
+        else {
+            return FlowCardinality::ONE;
+        };
+        let Some(callee) = self.universe.component_contracts.get(&callee_sym.owner) else {
+            return FlowCardinality::ONE;
+        };
+        if let Some(root_slot) = &callee.root_slot {
+            if let Some(card) = self.find_fill_cardinality(node, root_slot) {
+                return card;
+            }
+            return callee
+                .slots
+                .get(root_slot)
+                .map_or(FlowCardinality::ANY, |s| s.fallback_cardinality);
+        }
+        callee.flow_roots
+    }
+
+    fn find_fill_cardinality(&self, node: &HirNode, target_slot: &str) -> Option<FlowCardinality> {
+        let body_b = node_body_block(self.body, node)?;
+        let stmts = self.body.block(body_b)?;
+        let mut free_items = Vec::new();
+        let mut has_any = false;
+        for &stmt in stmts {
+            has_any = true;
+            match stmt {
+                HirStmt::Control(Control::Fill(_), fb) => {
+                    let fstmts = self.body.block(fb).unwrap_or_default();
+                    let name = fstmts
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Label(sym) => self.body.text(sym),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    if name == target_slot {
+                        let card = fstmts
+                            .iter()
+                            .find_map(|s| match *s {
+                                HirStmt::Control(Control::Scope, sc) => Some(self.block(sc)),
+                                _ => None,
+                            })
+                            .unwrap_or(FlowCardinality::ZERO);
+                        return Some(card);
+                    }
+                }
+                HirStmt::Forward(fid) => {
+                    if let Some(f) = self.body.forwards().get(fid)
+                        && f.kind == ForwardKind::Slot
+                    {
+                        let inner = f.inner.and_then(|s| self.body.text(s)).unwrap_or_default();
+                        if inner == target_slot {
+                            return Some(self.stmt(stmt));
+                        }
+                    }
+                }
+                other if is_flow_stmt(other) => free_items.push(other),
+                _ => {}
+            }
+        }
+        if target_slot.is_empty() && (!free_items.is_empty() || !has_any) {
+            return Some(
+                free_items
+                    .into_iter()
+                    .fold(FlowCardinality::ZERO, |acc, s| acc.add(self.stmt(s))),
+            );
+        }
+        None
+    }
+
+    fn root_slot(&self, comp_body: Block) -> Option<String> {
+        let mut items = self
+            .body
+            .block(comp_body)?
+            .iter()
+            .copied()
+            .filter(|s| is_flow_stmt(*s));
+        let root = items.next().filter(|_| items.next().is_none())?;
+        match root {
+            HirStmt::Slot(sid) => Some(
+                self.body
+                    .slots()
+                    .get(sid)?
+                    .name
+                    .and_then(|n| self.body.text(n))
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            HirStmt::Node(nid) => {
+                let node = self.body.nodes().get(nid)?;
+                if node_has_directive(self.body, node, BuiltinDirective::Portal) {
+                    return None;
+                }
+                let tag = nominal_name(self.body, node.tag)?;
+                let callee_sym = self
+                    .scope
+                    .resolve(&tag)
+                    .filter(|s| s.kind == ItemKind::Component)?;
+                let inner_slot = self
+                    .universe
+                    .component_contracts
+                    .get(&callee_sym.owner)?
+                    .root_slot
+                    .as_deref()?;
+                let body_b = node_body_block(self.body, node)?;
+                for &s in self.body.block(body_b)? {
+                    if let HirStmt::Forward(fid) = s
+                        && let Some(f) = self.body.forwards().get(fid)
+                        && f.kind == ForwardKind::Slot
+                    {
+                        let inner = f.inner.and_then(|n| self.body.text(n)).unwrap_or_default();
+                        if inner == inner_slot {
+                            return Some(
+                                f.effective_outer
+                                    .and_then(|n| self.body.text(n))
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+fn collect_fallback_cardinalities(
+    flow: &HirFlow<'_>,
+    body: &BodyHir,
+    block: Block,
+    slots: &mut BTreeMap<String, SlotAcc>,
+) {
+    for &stmt in body.block(block).unwrap_or_default() {
+        match stmt {
+            HirStmt::Slot(sid) => {
+                if let Some(slot) = body.slots().get(sid) {
+                    let sname = slot
+                        .name
+                        .and_then(|n| body.text(n))
+                        .unwrap_or_default()
+                        .to_owned();
+                    let fb = body
+                        .block(slot.contract)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Control(Control::Scope, sc) => Some(sc),
+                            _ => None,
+                        });
+                    let card = fb.map_or(FlowCardinality::ZERO, |sc| flow.block(sc));
+                    if let Some(acc) = slots.get_mut(&sname) {
+                        if acc.fallback_seen {
+                            acc.fallback_cardinality = acc.fallback_cardinality.either(card);
+                        } else {
+                            acc.fallback_cardinality = card;
+                            acc.fallback_seen = true;
+                        }
+                    }
+                    if let Some(sc) = fb {
+                        collect_fallback_cardinalities(flow, body, sc, slots);
+                    }
+                }
+            }
+            HirStmt::Forward(fid) => {
+                if let Some(fwd) = body.forwards().get(fid)
+                    && fwd.kind == ForwardKind::Slot
+                {
+                    let outer = fwd
+                        .effective_outer
+                        .and_then(|n| body.text(n))
+                        .unwrap_or_default()
+                        .to_owned();
+                    for s in body.block(fwd.payload).unwrap_or_default() {
+                        if let HirStmt::Control(Control::Scope, dblock) = *s {
+                            for ds in body.block(dblock).unwrap_or_default() {
+                                if let HirStmt::Control(Control::Scope, fb_b) = *ds {
+                                    let card = flow.block(fb_b);
+                                    if let Some(acc) = slots.get_mut(&outer) {
+                                        if acc.fallback_seen {
+                                            acc.fallback_cardinality =
+                                                acc.fallback_cardinality.either(card);
+                                        } else {
+                                            acc.fallback_cardinality = card;
+                                            acc.fallback_seen = true;
+                                        }
+                                    }
+                                    collect_fallback_cardinalities(flow, body, fb_b, slots);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HirStmt::Node(nid) => {
+                if let Some(node) = body.nodes().get(nid)
+                    && let Some(nb) = node_body_block(body, node)
+                {
+                    collect_fallback_cardinalities(flow, body, nb, slots);
+                }
+            }
+            HirStmt::Control(_, b) => {
+                collect_fallback_cardinalities(flow, body, b, slots);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Computes strongly connected components in topological (callee-first) order and validates
+/// unbounded vs `@max_depth`-bounded component recursion (`E216`).
+pub fn analyze_component_dag(
+    graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>,
+    universe: &SemaUniverse<'_>,
+) -> (Vec<OwnerId>, Vec<CompilerDiagnostic>) {
+    let sccs = kosaraju_sccs(graph);
+    let mut diagnostics = Vec::new();
+    let mut order = Vec::with_capacity(graph.len());
+
+    // Kosaraju produces SCCs in topological order from callers -> callees when built from `graph`;
+    // reverse so callees come BEFORE callers.
+    for group in sccs.into_iter().rev() {
+        let is_cyclic = group.len() > 1
+            || group
+                .first()
+                .is_some_and(|first| graph.get(first).is_some_and(|deps| deps.contains(first)));
+        if is_cyclic {
+            let bounds: BTreeMap<OwnerId, (u8, Option<String>)> = group
+                .iter()
+                .filter_map(|&owner| {
+                    let (_, _, body) = universe.body(owner)?;
+                    let (limit, binder) = extract_max_depth(body)?;
+                    (1..=8).contains(&limit).then_some((owner, (limit, binder)))
+                })
+                .collect();
+            if bounds.len() < group.len() {
+                for &owner in &group {
+                    if let Some(snap) = universe.snapshot(owner.file) {
+                        diagnostics.push(CompilerDiagnostic::error(
+                            "E216",
+                            universe.path(owner.file),
+                            owner_span(snap, owner),
+                            "component call graph contains a cycle",
+                        ));
+                    }
+                }
+            } else {
+                let group_set: BTreeSet<OwnerId> = group.iter().copied().collect();
+                for &owner in &group {
+                    let mut memo = BTreeMap::new();
+                    let cost = check_bounded_recursion(
+                        universe,
+                        owner,
+                        0,
+                        &group_set,
+                        &bounds,
+                        &mut memo,
+                        &mut diagnostics,
+                    );
+                    if cost > MAX_RECURSION_CLONES
+                        && let Some(snap) = universe.snapshot(owner.file)
+                    {
+                        diagnostics.push(CompilerDiagnostic::error(
+                            "E216",
+                            universe.path(owner.file),
+                            owner_span(snap, owner),
+                            format!(
+                                "recursive component expansion exceeds the {MAX_RECURSION_CLONES}-template limit"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        order.extend(group);
+    }
+    (order, diagnostics)
+}
+
+fn check_bounded_recursion(
+    universe: &SemaUniverse<'_>,
+    owner: OwnerId,
+    depth: u8,
+    group: &BTreeSet<OwnerId>,
+    bounds: &BTreeMap<OwnerId, (u8, Option<String>)>,
+    memo: &mut BTreeMap<(OwnerId, u8), usize>,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+) -> usize {
+    if let Some(&cost) = memo.get(&(owner, depth)) {
+        return cost;
+    }
+    let Some((limit, binder)) = bounds.get(&owner) else {
+        return 1;
+    };
+    let Some((snap, _, body)) = universe.body(owner) else {
+        return 1;
+    };
+    let Some(scope) = universe.scope(owner.file) else {
+        return 1;
+    };
+    let remaining = limit.saturating_sub(depth).saturating_sub(1);
+    let mut surviving = Vec::new();
+    if let Some(comp_body) = component_body_block(body) {
+        collect_surviving_nodes(
+            body,
+            comp_body,
+            binder.as_deref(),
+            i64::from(remaining),
+            &mut surviving,
+        );
+    }
+    let mut cost = 1usize;
+    for nid in surviving {
+        let Some(node) = body.nodes().get(nid) else {
+            continue;
+        };
+        let Some(tag) = nominal_name(body, node.tag) else {
+            continue;
+        };
+        let Some(callee) = scope
+            .resolve(&tag)
+            .filter(|s| s.kind == ItemKind::Component)
+            .map(|s| s.owner)
+        else {
+            continue;
+        };
+        if !group.contains(&callee) {
+            continue;
+        }
+        let callee_limit = bounds.get(&callee).map_or(0, |(l, _)| *l);
+        if remaining == 0 || depth + 1 >= callee_limit {
+            diagnostics.push(CompilerDiagnostic::error(
+                "E216",
+                universe.path(owner.file),
+                checked_span(snap, owner, nid),
+                format!(
+                    "recursive component call survives @max_depth specialization at depth #{depth}; guard it with the remaining depth"
+                ),
+            ));
+            continue;
+        }
+        let sub = check_bounded_recursion(
+            universe,
+            callee,
+            depth + 1,
+            group,
+            bounds,
+            memo,
+            diagnostics,
+        );
+        cost = (cost + sub).min(MAX_RECURSION_CLONES + 1);
+    }
+    memo.insert((owner, depth), cost);
+    cost
+}
+
+fn collect_surviving_nodes(
+    body: &BodyHir,
+    block: Block,
+    binder: Option<&str>,
+    remaining: i64,
+    out: &mut Vec<NodeId>,
+) {
+    for &stmt in body.block(block).unwrap_or_default() {
+        match stmt {
+            HirStmt::Node(nid) => {
+                out.push(nid);
+                if let Some(node) = body.nodes().get(nid)
+                    && let Some(nb) = node_body_block(body, node)
+                {
+                    collect_surviving_nodes(body, nb, binder, remaining, out);
+                }
+            }
+            HirStmt::Control(Control::If, ib) => {
+                let stmts = body.block(ib).unwrap_or_default();
+                let scopes: Vec<Block> = stmts
+                    .iter()
+                    .filter_map(|s| match *s {
+                        HirStmt::Control(Control::Scope, sc) => Some(sc),
+                        _ => None,
+                    })
+                    .collect();
+                let cond_val = scopes.first().and_then(|&cb| {
+                    body.block(cb)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Expr(e) => eval_depth_cond(body, e, binder, remaining),
+                            _ => None,
+                        })
+                });
+                if cond_val != Some(false)
+                    && let Some(&then_b) = scopes.get(1)
+                {
+                    collect_surviving_nodes(body, then_b, binder, remaining, out);
+                }
+                if cond_val != Some(true)
+                    && let Some(HirStmt::Control(Control::Else, eb)) = stmts
+                        .iter()
+                        .find(|s| matches!(s, HirStmt::Control(Control::Else, _)))
+                {
+                    collect_surviving_nodes(body, *eb, binder, remaining, out);
+                }
+            }
+            HirStmt::Control(_, b) => {
+                collect_surviving_nodes(body, b, binder, remaining, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn eval_depth_cond(
+    body: &BodyHir,
+    expr_id: ExprId,
+    binder: Option<&str>,
+    remaining: i64,
+) -> Option<bool> {
+    match eval_depth_val(body, expr_id, binder, remaining)? {
+        ConstValue::Bool(b) => Some(b),
+        _ => None,
+    }
+}
+
+fn eval_depth_val(
+    body: &BodyHir,
+    expr_id: ExprId,
+    binder: Option<&str>,
+    remaining: i64,
+) -> Option<ConstValue> {
+    let expr_id = unwrap_group(body, expr_id);
+    match *body.exprs().get(expr_id)? {
+        HirExpr::Ident(sym) if binder == body.text(sym) => Some(ConstValue::Int(remaining)),
+        HirExpr::Literal(crate::hir::Literal::Bool(b)) => Some(ConstValue::Bool(b)),
+        HirExpr::Literal(crate::hir::Literal::Int(sym)) => Some(ConstValue::Int(
+            body.text(sym)?.replace('_', "").parse().ok()?,
+        )),
+        HirExpr::Unary {
+            op: crate::hir::UnaryOp::Not,
+            expr,
+        } => match eval_depth_val(body, expr, binder, remaining)? {
+            ConstValue::Bool(b) => Some(ConstValue::Bool(!b)),
+            _ => None,
+        },
+        HirExpr::Binary { op, lhs, rhs } => {
+            let l = eval_depth_val(body, lhs, binder, remaining)?;
+            let r = eval_depth_val(body, rhs, binder, remaining)?;
+            use crate::hir::BinaryOp as Op;
+            match (op, l, r) {
+                (Op::And, ConstValue::Bool(a), ConstValue::Bool(b)) => {
+                    Some(ConstValue::Bool(a && b))
+                }
+                (Op::Or, ConstValue::Bool(a), ConstValue::Bool(b)) => {
+                    Some(ConstValue::Bool(a || b))
+                }
+                (Op::Equal, a, b) => Some(ConstValue::Bool(a == b)),
+                (Op::NotEqual, a, b) => Some(ConstValue::Bool(a != b)),
+                (Op::Less, ConstValue::Int(a), ConstValue::Int(b)) => Some(ConstValue::Bool(a < b)),
+                (Op::LessEqual, ConstValue::Int(a), ConstValue::Int(b)) => {
+                    Some(ConstValue::Bool(a <= b))
+                }
+                (Op::Greater, ConstValue::Int(a), ConstValue::Int(b)) => {
+                    Some(ConstValue::Bool(a > b))
+                }
+                (Op::GreaterEqual, ConstValue::Int(a), ConstValue::Int(b)) => {
+                    Some(ConstValue::Bool(a >= b))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
+    let mut rev: BTreeMap<OwnerId, Vec<OwnerId>> = BTreeMap::new();
+    for (&u, edges) in graph {
+        rev.entry(u).or_default();
+        for &v in edges {
+            if graph.contains_key(&v) {
+                rev.entry(v).or_default().push(u);
+            }
+        }
+    }
+    let mut visited = BTreeSet::new();
+    let mut order = Vec::with_capacity(graph.len());
+    for &root in graph.keys() {
+        if visited.contains(&root) {
+            continue;
+        }
+        let mut stack = vec![(root, false)];
+        while let Some((u, exit)) = stack.pop() {
+            if exit {
+                order.push(u);
+            } else if visited.insert(u) {
+                stack.push((u, true));
+                if let Some(edges) = graph.get(&u) {
+                    for &v in edges {
+                        if graph.contains_key(&v) && !visited.contains(&v) {
+                            stack.push((v, false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    visited.clear();
+    let mut sccs = Vec::new();
+    for root in order.into_iter().rev() {
+        if visited.contains(&root) {
+            continue;
+        }
+        let mut group = Vec::new();
+        let mut stack = vec![root];
+        while let Some(u) = stack.pop() {
+            if visited.insert(u) {
+                group.push(u);
+                if let Some(parents) = rev.get(&u) {
+                    for &p in parents {
+                        if !visited.contains(&p) {
+                            stack.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        group.sort();
+        sccs.push(group);
+    }
+    sccs
+}

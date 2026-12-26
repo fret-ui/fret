@@ -1,0 +1,1133 @@
+//! Arena-backed HIR type graph, generic inference, and constant value domain.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    PublicType, PublicTypeGraph, Taint,
+    hir::{BodyHir, Handle, HirStmt, HirType, OwnerId},
+    query::PackageId,
+};
+use fret_loader::schema::PRELUDE_ENUMS;
+
+/// Dense identifier into a [`TypeArena`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeId(u32);
+
+impl TypeId {
+    /// Zero-based arena index.
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    pub(crate) const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+/// Origin identity of a nominal declaration (`struct`, `enum`, or `tokens`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub struct NominalOrigin {
+    /// Owning declaration identity.
+    pub owner: OwnerId,
+    /// Owning package identity (distinguishes cross-package exhaustiveness).
+    pub package: PackageId,
+}
+
+impl NominalOrigin {
+    /// Constructs a nominal origin pairing declaration and package identity.
+    pub const fn new(owner: OwnerId, package: PackageId) -> Self {
+        Self { owner, package }
+    }
+}
+
+/// Built-in scalar and resource primitives in `@fret(1)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PrimitiveType {
+    /// `Bool`.
+    Bool,
+    /// `Int`.
+    Int,
+    /// `u64` / `RowKey`.
+    U64,
+    /// `Number`.
+    Number,
+    /// `Ratio`.
+    Ratio,
+    /// `RatioScale`.
+    RatioScale,
+    /// `Length`.
+    Length,
+    /// `Angle`.
+    Angle,
+    /// `Duration`.
+    Duration,
+    /// `Color`.
+    Color,
+    /// `Gradient`.
+    Gradient,
+    /// `String`.
+    String,
+    /// `RichSpan`.
+    RichSpan,
+    /// `RichText`.
+    RichText,
+    /// `Size`.
+    Size,
+    /// `TrackSize`.
+    TrackSize,
+    /// `AssetRef<Icon>`.
+    AssetIcon,
+    /// `AssetRef<Image>`.
+    AssetImage,
+    /// `AssetRef<Cue>`.
+    AssetCue,
+    /// `AssetRef<Font>`.
+    AssetFont,
+    /// `AssetRef<Cursor>`.
+    AssetCursor,
+    /// `null` literal type.
+    Null,
+}
+
+impl PrimitiveType {
+    /// Canonical source spelling of this primitive type.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bool => "Bool",
+            Self::Int => "Int",
+            Self::U64 => "u64",
+            Self::Number => "Number",
+            Self::Ratio => "Ratio",
+            Self::RatioScale => "RatioScale",
+            Self::Length => "Length",
+            Self::Angle => "Angle",
+            Self::Duration => "Duration",
+            Self::Color => "Color",
+            Self::Gradient => "Gradient",
+            Self::String => "String",
+            Self::RichSpan => "RichSpan",
+            Self::RichText => "RichText",
+            Self::Size => "Size",
+            Self::TrackSize => "TrackSize",
+            Self::AssetIcon => "AssetRef<Icon>",
+            Self::AssetImage => "AssetRef<Image>",
+            Self::AssetCue => "AssetRef<Cue>",
+            Self::AssetFont => "AssetRef<Font>",
+            Self::AssetCursor => "AssetRef<Cursor>",
+            Self::Null => "null",
+        }
+    }
+
+    /// Looks up a built-in scalar type name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "Bool" => Self::Bool,
+            "Int" => Self::Int,
+            "u64" | "RowKey" => Self::U64,
+            "Number" => Self::Number,
+            "Ratio" => Self::Ratio,
+            "RatioScale" => Self::RatioScale,
+            "Length" | "NonPercentLength" => Self::Length,
+            "Angle" => Self::Angle,
+            "Duration" => Self::Duration,
+            "Color" => Self::Color,
+            "Gradient" => Self::Gradient,
+            "String" => Self::String,
+            "RichSpan" => Self::RichSpan,
+            "RichText" => Self::RichText,
+            "Size" => Self::Size,
+            "TrackSize" => Self::TrackSize,
+            _ => return None,
+        })
+    }
+
+    /// True for `Int`, `Number`, and `Ratio`.
+    pub const fn is_ordinary_numeric(self) -> bool {
+        matches!(self, Self::Int | Self::Number | Self::Ratio)
+    }
+
+    /// True for `Length`, `Angle`, and `Duration`.
+    pub const fn is_dimensional(self) -> bool {
+        matches!(self, Self::Length | Self::Angle | Self::Duration)
+    }
+}
+
+/// Kind of nominal definition registered in [`TypeArena`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NominalKind {
+    /// Nominal `struct`.
+    Struct,
+    /// Nominal `enum`.
+    Enum,
+    /// Built-in prelude enum (e.g. `AnchorSide`, `ColorScheme`).
+    PreludeEnum,
+}
+
+/// Instantiated nominal definition stored in [`TypeArena`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub struct NominalDef {
+    /// Structural kind (`Struct`, `Enum`, `PreludeEnum`).
+    pub kind: NominalKind,
+    /// Declaration name.
+    pub name: String,
+    /// Source origin (`None` for prelude enums and synthetic built-in records like `TextStyle`).
+    pub origin: Option<NominalOrigin>,
+    /// Concrete type arguments supplied at instantiation.
+    pub type_args: Vec<TypeId>,
+    /// Field or variant members. For unit enum variants, the payload type is `None`.
+    pub members: Vec<(String, Option<TypeId>)>,
+}
+
+/// Interned semantic type node in [`TypeArena`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TypeKind {
+    /// Built-in scalar or asset primitive.
+    Primitive(PrimitiveType),
+    /// Generic type parameter scoped to a declaration (ordinal + spelling).
+    TypeParam {
+        /// Owning declaration.
+        owner: OwnerId,
+        /// Zero-based position in the parameter list.
+        position: u16,
+        /// Authored parameter name.
+        name: String,
+    },
+    /// Nullable option `T?`.
+    Option(TypeId),
+    /// `List<T>`.
+    List(TypeId),
+    /// `Secret<T>` opaque taint envelope.
+    Secret(TypeId),
+    /// `VirtualAdapter<T>`.
+    VirtualAdapter(TypeId),
+    /// Tuple `(T0, T1, ...)`.
+    Tuple(Vec<TypeId>),
+    /// Anonymous structural record `{ k0: T0, ... }`.
+    Record(Vec<(String, TypeId)>),
+    /// Instantiated nominal struct or enum.
+    Nominal(NominalDef),
+    /// Unresolved / error recovery placeholder.
+    Unknown,
+}
+
+/// Failure raised during HIR type construction or resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TypeError {
+    /// Type name not found or argument arity mismatch (`E201`).
+    Unknown,
+    /// Nested `Secret<Secret<T>>` (`E506`).
+    NestedSecret,
+    /// Cyclic type alias or infinite generic recursion (`E216`).
+    Cycle,
+}
+
+impl TypeError {
+    /// Canonical diagnostic code for this type error.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Unknown => "E201",
+            Self::NestedSecret => "E506",
+            Self::Cycle => "E216",
+        }
+    }
+
+    /// Canonical diagnostic message for this type error.
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown type or invalid number of type arguments",
+            Self::NestedSecret => "a Secret cannot directly wrap another Secret",
+            Self::Cycle => "type alias or generic specialization is recursive",
+        }
+    }
+}
+
+/// Generic substitution map from type parameter names to resolved [`TypeId`]s.
+pub type TypeSubst = BTreeMap<String, TypeId>;
+
+/// Interned type table used by semantic resolution, taint checking, and public API projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeArena {
+    types: Vec<TypeKind>,
+    intern: BTreeMap<TypeKind, TypeId>,
+    nominal_by_key: BTreeMap<(NominalOrigin, Vec<TypeId>), TypeId>,
+}
+
+impl Default for TypeArena {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TypeArena {
+    /// Creates an empty type arena pre-seeded with built-in primitives.
+    pub fn new() -> Self {
+        let mut arena = Self {
+            types: Vec::new(),
+            intern: BTreeMap::new(),
+            nominal_by_key: BTreeMap::new(),
+        };
+        // Pre-seed primitives so common lookups are fast and stable.
+        for prim in [
+            PrimitiveType::Bool,
+            PrimitiveType::Int,
+            PrimitiveType::U64,
+            PrimitiveType::Number,
+            PrimitiveType::Ratio,
+            PrimitiveType::RatioScale,
+            PrimitiveType::Length,
+            PrimitiveType::Angle,
+            PrimitiveType::Duration,
+            PrimitiveType::Color,
+            PrimitiveType::Gradient,
+            PrimitiveType::String,
+            PrimitiveType::RichSpan,
+            PrimitiveType::RichText,
+            PrimitiveType::Size,
+            PrimitiveType::TrackSize,
+            PrimitiveType::AssetIcon,
+            PrimitiveType::AssetImage,
+            PrimitiveType::AssetCue,
+            PrimitiveType::AssetFont,
+            PrimitiveType::AssetCursor,
+            PrimitiveType::Null,
+        ] {
+            arena.intern(TypeKind::Primitive(prim));
+        }
+        arena.intern(TypeKind::Unknown);
+        arena
+    }
+
+    /// Interns a [`TypeKind`] and returns its stable [`TypeId`].
+    pub fn intern(&mut self, kind: TypeKind) -> TypeId {
+        if let Some(&id) = self.intern.get(&kind) {
+            return id;
+        }
+        let id = TypeId::from_raw(self.types.len() as u32);
+        self.types.push(kind.clone());
+        self.intern.insert(kind, id);
+        id
+    }
+
+    /// Looks up the [`TypeKind`] for `id`.
+    pub fn get(&self, id: TypeId) -> &TypeKind {
+        self.types.get(id.index()).unwrap_or(&TypeKind::Unknown)
+    }
+
+    /// Returns the [`TypeId`] of a built-in primitive.
+    pub fn primitive(&mut self, prim: PrimitiveType) -> TypeId {
+        self.intern(TypeKind::Primitive(prim))
+    }
+
+    /// Returns the `Unknown` recovery placeholder type.
+    pub fn unknown(&mut self) -> TypeId {
+        self.intern(TypeKind::Unknown)
+    }
+
+    /// Returns a declaration-scoped generic parameter type.
+    pub fn type_param(&mut self, owner: OwnerId, position: u16, name: String) -> TypeId {
+        self.intern(TypeKind::TypeParam {
+            owner,
+            position,
+            name,
+        })
+    }
+
+    /// Wraps `inner` as nullable `T?` (idempotent if already nullable or `Null`).
+    pub fn option(&mut self, inner: TypeId) -> TypeId {
+        if matches!(
+            self.get(inner),
+            TypeKind::Option(_) | TypeKind::Primitive(PrimitiveType::Null)
+        ) {
+            return inner;
+        }
+        self.intern(TypeKind::Option(inner))
+    }
+
+    /// Strips outer optionality (`T?` -> `T`).
+    pub fn strip_option(&self, ty: TypeId) -> TypeId {
+        match *self.get(ty) {
+            TypeKind::Option(inner) => inner,
+            _ => ty,
+        }
+    }
+
+    /// True if `ty` is directly nullable (`T?` or `null`).
+    pub fn is_option(&self, ty: TypeId) -> bool {
+        matches!(
+            self.get(ty),
+            TypeKind::Option(_) | TypeKind::Primitive(PrimitiveType::Null)
+        )
+    }
+
+    /// True if `ty` is `null` literal type.
+    pub fn is_null(&self, ty: TypeId) -> bool {
+        matches!(self.get(ty), TypeKind::Primitive(PrimitiveType::Null))
+    }
+
+    /// True if `ty` is `Unknown`.
+    pub fn is_unknown(&self, ty: TypeId) -> bool {
+        matches!(self.get(ty), TypeKind::Unknown)
+    }
+
+    /// Constructs `List<elem>`.
+    pub fn list(&mut self, elem: TypeId) -> TypeId {
+        self.intern(TypeKind::List(elem))
+    }
+
+    /// Constructs `VirtualAdapter<elem>`.
+    pub fn virtual_adapter(&mut self, elem: TypeId) -> TypeId {
+        self.intern(TypeKind::VirtualAdapter(elem))
+    }
+
+    /// Constructs a tuple type `(T0, T1, ...)`.
+    pub fn tuple(&mut self, items: Vec<TypeId>) -> TypeId {
+        self.intern(TypeKind::Tuple(items))
+    }
+
+    /// Constructs an anonymous record type `{ k0: T0, ... }`.
+    pub fn record(&mut self, fields: Vec<(String, TypeId)>) -> TypeId {
+        self.intern(TypeKind::Record(fields))
+    }
+
+    /// Constructs `Secret<inner>`, rejecting nested `Secret<Secret<T>>` (`E506`).
+    pub fn secret(&mut self, inner: TypeId) -> Result<TypeId, TypeError> {
+        if self.secret_inner(inner).is_some() {
+            return Err(TypeError::NestedSecret);
+        }
+        Ok(self.intern(TypeKind::Secret(inner)))
+    }
+
+    /// Lifts `ty` into an outer `Secret<...>` envelope (converting `Secret<T>?` into `Secret<T?>`).
+    pub fn lift_secret(&mut self, ty: TypeId) -> Result<TypeId, TypeError> {
+        if let Some(inner) = self.secret_inner(ty) {
+            if self.is_option(ty) {
+                let opt = self.option(inner);
+                self.secret(opt)
+            } else {
+                Ok(ty)
+            }
+        } else {
+            self.secret(ty)
+        }
+    }
+
+    /// Returns the inner `T` when `ty` is `Secret<T>` or `Secret<T>?`.
+    pub fn secret_inner(&self, ty: TypeId) -> Option<TypeId> {
+        match *self.get(self.strip_option(ty)) {
+            TypeKind::Secret(inner) => Some(inner),
+            _ => None,
+        }
+    }
+
+    /// True when `ty` is nullable at the outer layer (`T?`, `Secret<T>?`) or inner secret layer (`Secret<T?>`).
+    pub fn is_any_nullable(&self, ty: TypeId) -> bool {
+        self.is_option(ty)
+            || self
+                .secret_inner(ty)
+                .is_some_and(|inner| self.is_option(inner))
+    }
+
+    /// Returns the primitive kind if `ty` (stripped of option/secret as requested) is primitive.
+    pub fn as_primitive(&self, ty: TypeId) -> Option<PrimitiveType> {
+        match *self.get(ty) {
+            TypeKind::Primitive(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Returns the element type of `List<T>` or `VirtualAdapter<T>` (stripping outer option).
+    pub fn list_elem(&self, ty: TypeId) -> Option<TypeId> {
+        match *self.get(self.strip_option(ty)) {
+            TypeKind::List(elem) | TypeKind::VirtualAdapter(elem) => Some(elem),
+            _ => None,
+        }
+    }
+
+    /// True if `ty` is `VirtualAdapter<T>`.
+    pub fn is_virtual_adapter(&self, ty: TypeId) -> bool {
+        matches!(self.get(self.strip_option(ty)), TypeKind::VirtualAdapter(_))
+    }
+
+    /// Interns a built-in prelude enum by name (e.g. `AnchorSide`, `ColorScheme`).
+    pub fn prelude_enum(&mut self, name: &str) -> Option<TypeId> {
+        let &(canonical, cases) = PRELUDE_ENUMS.iter().find(|(n, _)| *n == name)?;
+        let members = cases.iter().map(|&c| (c.to_owned(), None)).collect();
+        Some(self.intern(TypeKind::Nominal(NominalDef {
+            kind: NominalKind::PreludeEnum,
+            name: canonical.to_owned(),
+            origin: None,
+            type_args: Vec::new(),
+            members,
+        })))
+    }
+
+    /// Interns the built-in `TextStyle` structural record.
+    pub fn text_style(&mut self) -> TypeId {
+        let string = self.primitive(PrimitiveType::String);
+        let length = self.primitive(PrimitiveType::Length);
+        let int = self.primitive(PrimitiveType::Int);
+        let ratio_scale = self.primitive(PrimitiveType::RatioScale);
+        let opt_string = self.option(string);
+        let opt_length = self.option(length);
+        let opt_int = self.option(int);
+        let opt_ratio = self.option(ratio_scale);
+        self.intern(TypeKind::Nominal(NominalDef {
+            kind: NominalKind::Struct,
+            name: "TextStyle".to_owned(),
+            origin: None,
+            type_args: Vec::new(),
+            members: vec![
+                ("font_family".to_owned(), Some(opt_string)),
+                ("font_size".to_owned(), Some(opt_length)),
+                ("font_weight".to_owned(), Some(opt_int)),
+                ("letter_spacing".to_owned(), Some(opt_length)),
+                ("line_height".to_owned(), Some(opt_ratio)),
+            ],
+        }))
+    }
+
+    /// Interns the built-in `VirtualCell<T>` record.
+    pub fn virtual_cell(&mut self, elem: TypeId) -> TypeId {
+        let int = self.primitive(PrimitiveType::Int);
+        self.intern(TypeKind::Nominal(NominalDef {
+            kind: NominalKind::Struct,
+            name: "VirtualCell".to_owned(),
+            origin: None,
+            type_args: vec![elem],
+            members: vec![
+                ("row".to_owned(), Some(int)),
+                ("col".to_owned(), Some(int)),
+                ("value".to_owned(), Some(elem)),
+            ],
+        }))
+    }
+
+    /// Registers or retrieves a placeholder nominal handle to allow recursive nominal types.
+    pub fn begin_nominal(
+        &mut self,
+        origin: NominalOrigin,
+        type_args: Vec<TypeId>,
+        kind: NominalKind,
+        name: String,
+    ) -> (TypeId, bool) {
+        let key = (origin, type_args.clone());
+        if let Some(&id) = self.nominal_by_key.get(&key) {
+            return (id, false);
+        }
+        let id = TypeId::from_raw(self.types.len() as u32);
+        self.types.push(TypeKind::Nominal(NominalDef {
+            kind,
+            name,
+            origin: Some(origin),
+            type_args,
+            members: Vec::new(),
+        }));
+        self.nominal_by_key.insert(key, id);
+        (id, true)
+    }
+
+    /// Completes the member list of an in-progress nominal instantiation.
+    pub fn finish_nominal(&mut self, id: TypeId, members: Vec<(String, Option<TypeId>)>) {
+        if let Some(TypeKind::Nominal(def)) = self.types.get_mut(id.index()) {
+            def.members = members;
+        }
+    }
+
+    /// Looks up a field on a struct, record, or tuple type (stripping option).
+    pub fn field(&self, ty: TypeId, member: &str) -> Option<(usize, TypeId)> {
+        match self.get(self.strip_option(ty)) {
+            TypeKind::Nominal(def) if def.kind == NominalKind::Struct => def
+                .members
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _))| name == member)
+                .and_then(|(i, (_, t))| Some((i, (*t)?))),
+            TypeKind::Record(fields) => fields
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _))| name == member)
+                .map(|(i, (_, t))| (i, *t)),
+            TypeKind::Tuple(items) => {
+                let idx: usize = member.parse().ok()?;
+                items.get(idx).copied().map(|t| (idx, t))
+            }
+            _ => None,
+        }
+    }
+
+    /// Looks up an enum variant and its optional payload type.
+    pub fn variant(&self, ty: TypeId, variant_name: &str) -> Option<(u16, Option<TypeId>)> {
+        let TypeKind::Nominal(def) = self.get(self.strip_option(ty)) else {
+            return None;
+        };
+        if !matches!(def.kind, NominalKind::Enum | NominalKind::PreludeEnum) {
+            return None;
+        }
+        let (index, (_, payload)) = def
+            .members
+            .iter()
+            .enumerate()
+            .find(|(_, (name, _))| name == variant_name)?;
+        Some((u16::try_from(index).ok()?, *payload))
+    }
+
+    /// Returns true if `ty` is an enum (nominal or prelude).
+    pub fn is_enum(&self, ty: TypeId) -> bool {
+        matches!(
+            self.get(self.strip_option(ty)),
+            TypeKind::Nominal(def) if matches!(def.kind, NominalKind::Enum | NominalKind::PreludeEnum)
+        )
+    }
+
+    /// Returns true if `ty` is a unit-only enum (every variant has no payload).
+    pub fn is_unit_enum(&self, ty: TypeId) -> bool {
+        matches!(
+            self.get(self.strip_option(ty)),
+            TypeKind::Nominal(def)
+                if matches!(def.kind, NominalKind::Enum | NominalKind::PreludeEnum)
+                    && def.members.iter().all(|(_, payload)| payload.is_none())
+        )
+    }
+
+    /// Computes the exact ADR-0006 taint level of `ty`:
+    /// - `OuterSecret` when `ty` is `Secret<T>` (not wrapped in outer `?`).
+    /// - `ContainsSecret` when `ty` is `Secret<T>?` or transitively contains a `Secret<U>` field/element.
+    /// - `Public` otherwise.
+    pub fn taint(&self, ty: TypeId) -> Taint {
+        if matches!(self.get(ty), TypeKind::Secret(_)) {
+            return Taint::OuterSecret;
+        }
+        let mut visited = BTreeSet::new();
+        let mut work = vec![ty];
+        while let Some(current) = work.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            match self.get(current) {
+                TypeKind::Secret(_) => return Taint::ContainsSecret,
+                TypeKind::Option(inner)
+                | TypeKind::List(inner)
+                | TypeKind::VirtualAdapter(inner) => work.push(*inner),
+                TypeKind::Tuple(items) => work.extend(items.iter().copied()),
+                TypeKind::Record(fields) => work.extend(fields.iter().map(|(_, t)| *t)),
+                TypeKind::Nominal(def) => {
+                    work.extend(def.members.iter().filter_map(|(_, t)| *t));
+                    work.extend(def.type_args.iter().copied());
+                }
+                TypeKind::Primitive(_) | TypeKind::TypeParam { .. } | TypeKind::Unknown => {}
+            }
+        }
+        Taint::Public
+    }
+
+    /// True if `value` is directly assignable to `slot` without coercion or secret lifting.
+    pub fn assignable_direct(&self, value: TypeId, slot: TypeId) -> bool {
+        if value == slot || self.is_unknown(value) || self.is_unknown(slot) {
+            return true;
+        }
+        if self.is_null(value) && self.is_option(slot) {
+            return true;
+        }
+        if let TypeKind::Option(inner) = *self.get(slot)
+            && !self.is_option(value)
+            && value == inner
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Joins two branch types (`if`/`ternary`/`match`/`??`) when compatible.
+    pub fn merge_branch_types(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        if a == b {
+            return Some(a);
+        }
+        if self.is_unknown(a) {
+            return Some(b);
+        }
+        if self.is_unknown(b) {
+            return Some(a);
+        }
+        if self.is_null(a) {
+            return Some(self.option(b));
+        }
+        if self.is_null(b) {
+            return Some(self.option(a));
+        }
+        if self.strip_option(a) == self.strip_option(b) {
+            return Some(self.option(self.strip_option(a)));
+        }
+        None
+    }
+
+    /// Formats a human-readable source spelling for `ty`.
+    pub fn label(&self, ty: TypeId) -> String {
+        let mut out = String::new();
+        self.write_label(ty, &mut out, 0);
+        out
+    }
+
+    fn write_label(&self, ty: TypeId, out: &mut String, depth: usize) {
+        if depth >= 64 || out.len() >= 4096 {
+            out.push_str("...");
+            return;
+        }
+        match self.get(ty) {
+            TypeKind::Primitive(p) => out.push_str(p.label()),
+            TypeKind::TypeParam { name, .. } => out.push_str(name),
+            TypeKind::Option(inner) => {
+                self.write_label(*inner, out, depth + 1);
+                out.push('?');
+            }
+            TypeKind::List(elem) => {
+                out.push_str("List<");
+                self.write_label(*elem, out, depth + 1);
+                out.push('>');
+            }
+            TypeKind::Secret(inner) => {
+                out.push_str("Secret<");
+                self.write_label(*inner, out, depth + 1);
+                out.push('>');
+            }
+            TypeKind::VirtualAdapter(elem) => {
+                out.push_str("VirtualAdapter<");
+                self.write_label(*elem, out, depth + 1);
+                out.push('>');
+            }
+            TypeKind::Tuple(items) => {
+                out.push('(');
+                for (i, &item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.write_label(item, out, depth + 1);
+                }
+                out.push(')');
+            }
+            TypeKind::Record(fields) => {
+                out.push('{');
+                for (i, (name, field_ty)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(name);
+                    out.push_str(": ");
+                    self.write_label(*field_ty, out, depth + 1);
+                }
+                out.push('}');
+            }
+            TypeKind::Nominal(def) => {
+                out.push_str(&def.name);
+                if !def.type_args.is_empty() {
+                    out.push('<');
+                    for (i, &arg) in def.type_args.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        self.write_label(arg, out, depth + 1);
+                    }
+                    out.push('>');
+                }
+            }
+            TypeKind::Unknown => out.push_str("<unresolved>"),
+        }
+    }
+
+    /// Projects `ty` into a canonical [`PublicTypeGraph`] node and returns its type ID string.
+    pub fn project_public_type(
+        &self,
+        ty: TypeId,
+        non_percent: bool,
+        mut nominal_id: impl FnMut(NominalOrigin, &str) -> String,
+        graph: &mut PublicTypeGraph,
+    ) -> String {
+        let mut ids = BTreeMap::<TypeId, String>::new();
+        let mut stack = vec![(ty, false)];
+        while let Some((current, expanded)) = stack.pop() {
+            if ids.contains_key(&current) {
+                continue;
+            }
+            if !expanded {
+                stack.push((current, true));
+                match self.get(current) {
+                    TypeKind::Option(inner)
+                    | TypeKind::List(inner)
+                    | TypeKind::Secret(inner)
+                    | TypeKind::VirtualAdapter(inner) => stack.push((*inner, false)),
+                    TypeKind::Tuple(items) => {
+                        stack.extend(items.iter().copied().map(|t| (t, false)));
+                    }
+                    TypeKind::Record(fields) => {
+                        stack.extend(fields.iter().map(|(_, t)| (*t, false)));
+                    }
+                    TypeKind::Nominal(def) => {
+                        stack.extend(def.type_args.iter().copied().map(|t| (t, false)));
+                    }
+                    TypeKind::Primitive(_) | TypeKind::TypeParam { .. } | TypeKind::Unknown => {}
+                }
+                continue;
+            }
+            let link = |t: TypeId| ids.get(&t).cloned().unwrap_or_default();
+            let node = match self.get(current) {
+                TypeKind::Primitive(PrimitiveType::Length) if non_percent => {
+                    PublicType::Atom("NonPercentLength".to_owned())
+                }
+                TypeKind::Primitive(p) => PublicType::Atom(p.label().to_owned()),
+                TypeKind::TypeParam { position, .. } => {
+                    PublicType::Parameter(usize::from(*position))
+                }
+                TypeKind::Option(inner) => PublicType::Option(link(*inner)),
+                TypeKind::List(elem) => PublicType::List(link(*elem)),
+                TypeKind::Secret(inner) => PublicType::Secret(link(*inner)),
+                TypeKind::VirtualAdapter(elem) => PublicType::VirtualAdapter(link(*elem)),
+                TypeKind::Tuple(items) => {
+                    PublicType::Tuple(items.iter().copied().map(link).collect())
+                }
+                TypeKind::Record(fields) => PublicType::Record(
+                    fields
+                        .iter()
+                        .map(|(name, t)| (name.clone(), link(*t)))
+                        .collect(),
+                ),
+                TypeKind::Nominal(def) => {
+                    if let Some(origin) = def.origin {
+                        PublicType::Nominal {
+                            declaration: nominal_id(origin, &def.name),
+                            arguments: def.type_args.iter().copied().map(link).collect(),
+                        }
+                    } else {
+                        PublicType::Atom(def.name.clone())
+                    }
+                }
+                TypeKind::Unknown => PublicType::Atom("<unresolved>".to_owned()),
+            };
+            let id = node.id();
+            graph.nodes.entry(id.clone()).or_insert(node);
+            ids.insert(current, id);
+        }
+        ids.remove(&ty).unwrap_or_default()
+    }
+
+    /// Infers generic type arguments by matching a syntactic [`HirType`] against a concrete `value` type.
+    pub fn infer_from_hir_type(
+        &self,
+        body: &BodyHir,
+        hir_ty: Handle<HirType>,
+        value: TypeId,
+        type_params: &[String],
+        bound: &mut TypeSubst,
+        resolve_nominal: &impl Fn(&str) -> Option<NominalOrigin>,
+    ) {
+        if self.is_null(value) || self.is_unknown(value) {
+            return;
+        }
+        let Some(ty) = body.types().get(hir_ty) else {
+            return;
+        };
+        match *ty {
+            HirType::Group(block, nullable) => {
+                let inner_val = if nullable {
+                    self.strip_option(value)
+                } else {
+                    value
+                };
+                if let Some(HirStmt::Type(inner)) = body.block(block).and_then(|s| s.first()) {
+                    self.infer_from_hir_type(
+                        body,
+                        *inner,
+                        inner_val,
+                        type_params,
+                        bound,
+                        resolve_nominal,
+                    );
+                }
+            }
+            HirType::Tuple(block, nullable) => {
+                let inner_val = if nullable {
+                    self.strip_option(value)
+                } else {
+                    value
+                };
+                if let TypeKind::Tuple(items) = self.get(inner_val).clone() {
+                    let elems: Vec<_> = body
+                        .block(block)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|s| match *s {
+                            HirStmt::Type(t) => Some(t),
+                            _ => None,
+                        })
+                        .collect();
+                    if elems.len() == items.len() {
+                        for (elem_hir, elem_val) in elems.into_iter().zip(items) {
+                            self.infer_from_hir_type(
+                                body,
+                                elem_hir,
+                                elem_val,
+                                type_params,
+                                bound,
+                                resolve_nominal,
+                            );
+                        }
+                    }
+                }
+            }
+            HirType::Named {
+                path,
+                args,
+                nullable,
+            } => {
+                let inner_val = if nullable {
+                    self.strip_option(value)
+                } else {
+                    value
+                };
+                let Some(name) = super::nominal_name(body, path) else {
+                    return;
+                };
+                let arg_types: Vec<_> = body
+                    .block(args)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|s| match *s {
+                        HirStmt::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                if arg_types.is_empty() {
+                    if type_params.iter().any(|p| p == &name) {
+                        bound.entry(name).or_insert(inner_val);
+                    }
+                    return;
+                }
+                match (name.as_str(), arg_types.as_slice()) {
+                    ("List", &[elem_hir]) => {
+                        if let TypeKind::List(elem_val) = *self.get(inner_val) {
+                            self.infer_from_hir_type(
+                                body,
+                                elem_hir,
+                                elem_val,
+                                type_params,
+                                bound,
+                                resolve_nominal,
+                            );
+                        }
+                    }
+                    ("VirtualAdapter", &[elem_hir]) => {
+                        if let TypeKind::VirtualAdapter(elem_val) = *self.get(inner_val) {
+                            self.infer_from_hir_type(
+                                body,
+                                elem_hir,
+                                elem_val,
+                                type_params,
+                                bound,
+                                resolve_nominal,
+                            );
+                        }
+                    }
+                    ("Secret", &[elem_hir]) => {
+                        let unwrapped = self.secret_inner(inner_val).unwrap_or(inner_val);
+                        self.infer_from_hir_type(
+                            body,
+                            elem_hir,
+                            unwrapped,
+                            type_params,
+                            bound,
+                            resolve_nominal,
+                        );
+                    }
+                    _ => {
+                        if let Some(expected_origin) = resolve_nominal(&name)
+                            && let TypeKind::Nominal(def) = self.get(inner_val).clone()
+                            && def.origin == Some(expected_origin)
+                            && def.type_args.len() == arg_types.len()
+                        {
+                            for (arg_hir, arg_val) in arg_types.into_iter().zip(def.type_args) {
+                                self.infer_from_hir_type(
+                                    body,
+                                    arg_hir,
+                                    arg_val,
+                                    type_params,
+                                    bound,
+                                    resolve_nominal,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            HirType::Error => {}
+        }
+    }
+}
+
+/// Canonical folded compile-time value used for constants, tokens, themes, and `@max_depth`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConstValue {
+    /// Boolean value.
+    Bool(bool),
+    /// Signed 64-bit integer.
+    Int(i64),
+    /// Unsigned 64-bit integer.
+    U64(u64),
+    /// IEEE-754 `f64` bit pattern (`Number`, `Ratio`, `RatioScale`, `Angle`, `Duration`).
+    FloatBits(u64),
+    /// Tagged length `(unit_tag, f32_bits)` matching ABI v1 length encoding.
+    Length {
+        /// ABI length unit tag (`LEN_TAG_*` or `LENGTH_PERCENT`).
+        unit_tag: u32,
+        /// Magnitude in `f32::to_bits()`.
+        value_bits: u32,
+    },
+    /// RGBA color channel `f32::to_bits()`.
+    Color([u32; 4]),
+    /// Decoded UTF-8 string.
+    String(String),
+    /// Enum variant tag and optional payload.
+    Enum {
+        /// Variant ordinal.
+        variant: u16,
+        /// Variant name.
+        name: String,
+        /// Optional folded payload.
+        payload: Option<Box<ConstValue>>,
+    },
+    /// Tuple of folded values.
+    Tuple(Vec<ConstValue>),
+    /// Record/struct of folded field values.
+    Record(BTreeMap<String, ConstValue>),
+    /// List of folded values.
+    List(Vec<ConstValue>),
+    /// `null`.
+    Null,
+}
+
+/// ABI unit tag for parent-relative percent lengths.
+pub const LENGTH_UNIT_PERCENT: u32 = 6;
+/// ABI tag for fractional `fr` sizes.
+pub const SIZE_UNIT_FR: u32 = 2;
+
+impl ConstValue {
+    /// Constructs a canonical `FloatBits` value (normalizing `-0.0` to `+0.0`).
+    pub fn float(v: f64) -> Self {
+        let normalized = if v == 0.0 { 0.0 } else { v };
+        Self::FloatBits(normalized.to_bits())
+    }
+
+    /// Extracts an `f64` from `Int` or `FloatBits`.
+    pub fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::Int(i) => Some(i as f64),
+            Self::FloatBits(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
+    }
+
+    /// Returns true if this value is or contains a percent-unit length.
+    pub fn contains_percent_length(&self) -> bool {
+        match self {
+            Self::Length { unit_tag, .. } => *unit_tag == LENGTH_UNIT_PERCENT,
+            Self::Tuple(items) | Self::List(items) => {
+                items.iter().any(Self::contains_percent_length)
+            }
+            Self::Record(fields) => fields.values().any(Self::contains_percent_length),
+            Self::Enum {
+                payload: Some(p), ..
+            } => p.contains_percent_length(),
+            _ => false,
+        }
+    }
+
+    /// Encodes a deterministic content digest for public default fingerprinting.
+    pub fn digest(&self) -> u64 {
+        let mut hasher = crate::Blake3Hasher::new();
+        self.hash_into(&mut hasher);
+        let bytes = hasher.finalize();
+        u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ])
+    }
+
+    fn hash_into(&self, hasher: &mut crate::Blake3Hasher) {
+        match self {
+            Self::Bool(b) => {
+                hasher.update(&[1, u8::from(*b)]);
+            }
+            Self::Int(v) => {
+                hasher.update(&[2]);
+                hasher.update(&v.to_le_bytes());
+            }
+            Self::U64(v) => {
+                hasher.update(&[3]);
+                hasher.update(&v.to_le_bytes());
+            }
+            Self::FloatBits(bits) => {
+                hasher.update(&[4]);
+                hasher.update(&bits.to_le_bytes());
+            }
+            Self::Length {
+                unit_tag,
+                value_bits,
+            } => {
+                hasher.update(&[5]);
+                hasher.update(&unit_tag.to_le_bytes());
+                hasher.update(&value_bits.to_le_bytes());
+            }
+            Self::Color(rgba) => {
+                hasher.update(&[6]);
+                for c in rgba {
+                    hasher.update(&c.to_le_bytes());
+                }
+            }
+            Self::String(s) => {
+                hasher.update(&[7]);
+                hasher.update(&(s.len() as u64).to_le_bytes());
+                hasher.update(s.as_bytes());
+            }
+            Self::Enum {
+                variant,
+                name,
+                payload,
+            } => {
+                hasher.update(&[8]);
+                hasher.update(&variant.to_le_bytes());
+                hasher.update(&(name.len() as u64).to_le_bytes());
+                hasher.update(name.as_bytes());
+                if let Some(p) = payload {
+                    hasher.update(&[1]);
+                    p.hash_into(hasher);
+                } else {
+                    hasher.update(&[0]);
+                }
+            }
+            Self::Tuple(items) => {
+                hasher.update(&[9]);
+                hasher.update(&(items.len() as u64).to_le_bytes());
+                for item in items {
+                    item.hash_into(hasher);
+                }
+            }
+            Self::Record(fields) => {
+                hasher.update(&[10]);
+                hasher.update(&(fields.len() as u64).to_le_bytes());
+                for (k, v) in fields {
+                    hasher.update(&(k.len() as u64).to_le_bytes());
+                    hasher.update(k.as_bytes());
+                    v.hash_into(hasher);
+                }
+            }
+            Self::List(items) => {
+                hasher.update(&[11]);
+                hasher.update(&(items.len() as u64).to_le_bytes());
+                for item in items {
+                    item.hash_into(hasher);
+                }
+            }
+            Self::Null => {
+                hasher.update(&[12]);
+            }
+        }
+    }
+}

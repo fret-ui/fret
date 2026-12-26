@@ -1,0 +1,3967 @@
+//! Typed HIR expression and statement resolution with ADR-0006 `Secret<T>` taint firewall.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{
+    CompilerDiagnostic, Taint,
+    hir::{
+        BindOp, Block, BodyHir, Control, Declaration, ExprId, ForwardKind, Handle, HirArg, HirAttr,
+        HirExpr, HirNode, HirPattern, HirStmt, HirType, ItemKind, Literal, ModuleSnapshot, NodeId,
+        OwnerId,
+    },
+    sema::{
+        body_path_string, checked_span,
+        component::{
+            WrappedControllerSummary, component_body_block, node_actuals_block, node_body_block,
+        },
+        dot_member_name, nominal_name, nominal_type_args, owner_span, path_type_args,
+        resolve::{
+            HirResolver, ResolvedSymbol, SemaUniverse, extract_fn_params, extract_param_handles,
+            extract_type_params, is_root_props_param, schema_subst,
+        },
+        split_numeric,
+        taint::{Axes, Axis, BodyTaintFacts, TaintFirewall, TaintSink},
+        token_key_segment,
+        types::{NominalKind, PrimitiveType, TypeArena, TypeId, TypeKind, TypeSubst},
+        unwrap_group,
+    },
+};
+use fret_loader::schema::{AuthoringSchema, QueryRoot};
+
+const PSEUDO_STATES: [&str; 15] = [
+    "hover",
+    "pressed",
+    "focused",
+    "focus_visible",
+    "disabled",
+    "readonly",
+    "rtl",
+    "selected",
+    "checked",
+    "indeterminate",
+    "open",
+    "active",
+    "dragging",
+    "drop_target",
+    "invalid",
+];
+
+/// Resolution target of an identifier or call expression inside a checked body.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BindingTarget {
+    /// Local variable (`let`, `state`, `computed`, `out`, `consume`, `for`, pattern, fill/on binder).
+    Local(String),
+    /// Component, function, or skin parameter.
+    Param(String),
+    /// Resolved module or imported declaration.
+    Declaration(OwnerId, ItemKind),
+    /// Built-in function, query, or dot-enum keyword.
+    Builtin(String),
+    /// Enum variant constructor `(enum_name, variant_name)`.
+    EnumVariant(String, String),
+}
+
+/// Type and binding resolution results for one [`BodyHir`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TypedBody {
+    /// Per-expression resolved type label indexed by `ExprId::index()`.
+    pub expr_type_labels: Vec<Option<String>>,
+    /// Per-expression taint level indexed by `ExprId::index()`.
+    pub expr_taints: Vec<Taint>,
+    /// Resolved identifier/call binding targets keyed by `ExprId::index()`.
+    pub binding_targets: BTreeMap<usize, BindingTarget>,
+    /// Secret text layout requirements `(width_from_parent, height_from_parent)`.
+    pub secret_layout_requirements: (bool, bool),
+}
+
+/// Complete output of checking one body (typed map + taint facts + diagnostics).
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct BodyCheckOutput {
+    /// Expression types and binding targets.
+    pub typed: TypedBody,
+    /// Taint summary and locked secret hosts.
+    pub taint: BodyTaintFacts,
+    /// Typed slot payload fields `(slot_name => [(field_name, ty_label, taint)])`.
+    pub slot_payload_types: BTreeMap<String, Vec<(String, String, Taint)>>,
+    /// Worst-case parent axes at each slot site inside this component.
+    pub slot_parent_axes: BTreeMap<String, Axes>,
+    /// Diagnostics emitted during body checking.
+    pub diagnostics: Vec<CompilerDiagnostic>,
+}
+
+/// Checks a component body with symbolic (or concrete) parameter types and returns its [`BodyCheckOutput`].
+pub fn check_component_body(
+    universe: &SemaUniverse<'_>,
+    owner: OwnerId,
+    _initial_param_types: &BTreeMap<String, TypeId>,
+    wraps: Option<&WrappedControllerSummary>,
+    verified_root: Option<NodeId>,
+) -> BodyCheckOutput {
+    let Some((snapshot, _, body)) = universe.body(owner) else {
+        return BodyCheckOutput::default();
+    };
+    let mut checker = ExprChecker::new(universe, owner, snapshot, body, 0);
+    let type_params = extract_type_params(body);
+    let subst = schema_subst(&mut checker.resolver.types, owner, &type_params);
+    checker.check_component_with_subst(&subst, wraps, verified_root, (Axis::Parent, Axis::Parent));
+    checker.finish()
+}
+
+/// Checks a top-level `fn`, `const`, `state`, `computed`, `context`, `skin`, `keyframes`,
+/// `keymap`, or `mod_override` body.
+pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> BodyCheckOutput {
+    let Some((snapshot, _, body)) = universe.body(owner) else {
+        return BodyCheckOutput::default();
+    };
+    let mut checker = ExprChecker::new(universe, owner, snapshot, body, 0);
+    match body.root().kind {
+        ItemKind::Fn => checker.check_fn_decl(),
+        ItemKind::Const
+        | ItemKind::PureAlias
+        | ItemKind::State
+        | ItemKind::Computed
+        | ItemKind::Context => {
+            checker.check_value_decl();
+        }
+        ItemKind::Skin => checker.check_skin_decl(),
+        ItemKind::Keyframes | ItemKind::Keymap | ItemKind::ModOverride => {
+            checker.check_block_stmts(body.root().fields, &mut LocalEnv::default(), false);
+        }
+        _ => {}
+    }
+    checker.finish()
+}
+
+#[derive(Debug, Clone)]
+struct LocalBinding {
+    ty: TypeId,
+    writable: bool,
+    is_param: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LocalEnv {
+    locals: BTreeMap<String, LocalBinding>,
+    subst: TypeSubst,
+    parent_axes: Axes,
+    secret_host_root: Option<(NodeId, bool)>,
+    secret_sink_node: Option<&'static str>,
+    attached_component: Option<(OwnerId, TypeSubst, Axes)>,
+    component_events: BTreeMap<String, Vec<(Option<String>, TypeId)>>,
+    in_pseudo: bool,
+}
+
+impl LocalEnv {
+    fn bind(
+        &mut self,
+        name: String,
+        ty: TypeId,
+        writable: bool,
+        _is_channel: bool,
+        is_param: bool,
+    ) {
+        if name != "_" && !name.is_empty() {
+            self.locals.insert(
+                name,
+                LocalBinding {
+                    ty,
+                    writable,
+                    is_param,
+                },
+            );
+        }
+    }
+}
+
+struct ExprChecker<'a> {
+    universe: &'a SemaUniverse<'a>,
+    owner: OwnerId,
+    snapshot: &'a ModuleSnapshot,
+    body: &'a BodyHir,
+    resolver: HirResolver<'a>,
+    expr_types: Vec<Option<TypeId>>,
+    binding_targets: BTreeMap<usize, BindingTarget>,
+    secret_hosts: Vec<crate::hir::OwnerQualified<HirNode>>,
+    layout_requirements: (bool, bool),
+    slot_payloads: BTreeMap<String, Vec<(String, TypeId)>>,
+    slot_axes: BTreeMap<String, Axes>,
+    instantiation_depth: usize,
+}
+
+impl<'a> ExprChecker<'a> {
+    fn new(
+        universe: &'a SemaUniverse<'a>,
+        owner: OwnerId,
+        snapshot: &'a ModuleSnapshot,
+        body: &'a BodyHir,
+        instantiation_depth: usize,
+    ) -> Self {
+        let len = body.exprs().len();
+        Self {
+            universe,
+            owner,
+            snapshot,
+            body,
+            resolver: HirResolver::new(universe),
+            expr_types: vec![None; len],
+            binding_targets: BTreeMap::new(),
+            secret_hosts: Vec::new(),
+            layout_requirements: (false, false),
+            slot_payloads: BTreeMap::new(),
+            slot_axes: BTreeMap::new(),
+            instantiation_depth,
+        }
+    }
+
+    fn expr_span(&self, expr_id: ExprId) -> Option<(u32, u32)> {
+        checked_span(self.snapshot, self.owner, expr_id)
+    }
+
+    fn push_error(&mut self, span: Option<(u32, u32)>, code: &str, message: impl Into<String>) {
+        self.resolver.diagnostics.push(CompilerDiagnostic::error(
+            code,
+            self.universe.path(self.owner.file),
+            span,
+            message,
+        ));
+    }
+
+    fn finish(mut self) -> BodyCheckOutput {
+        let expr_taints: Vec<Taint> = self
+            .expr_types
+            .iter()
+            .map(|t| t.map_or(Taint::Public, |ty| self.resolver.types.taint(ty)))
+            .collect();
+        let expr_type_labels: Vec<Option<String>> = self
+            .expr_types
+            .iter()
+            .map(|t| t.map(|ty| self.resolver.types.label(ty)))
+            .collect();
+        let slot_payload_types = self
+            .slot_payloads
+            .into_iter()
+            .map(|(slot_name, fields)| {
+                let mapped = fields
+                    .into_iter()
+                    .map(|(fname, ty)| {
+                        (
+                            fname,
+                            self.resolver.types.label(ty),
+                            self.resolver.types.taint(ty),
+                        )
+                    })
+                    .collect();
+                (slot_name, mapped)
+            })
+            .collect();
+        let diagnostics = std::mem::take(&mut self.resolver.diagnostics);
+        BodyCheckOutput {
+            typed: TypedBody {
+                expr_type_labels,
+                expr_taints: expr_taints.clone(),
+                binding_targets: self.binding_targets,
+                secret_layout_requirements: self.layout_requirements,
+            },
+            taint: BodyTaintFacts {
+                expr_taints,
+                secret_hosts: self.secret_hosts,
+                layout_requirements: self.layout_requirements,
+            },
+            slot_payload_types,
+            slot_parent_axes: self.slot_axes,
+            diagnostics,
+        }
+    }
+
+    fn check_fn_decl(&mut self) {
+        let type_params = extract_type_params(self.body);
+        let subst = schema_subst(&mut self.resolver.types, self.owner, &type_params);
+        self.check_fn_with_subst(&subst);
+    }
+
+    fn check_fn_with_subst(&mut self, subst: &TypeSubst) -> Option<TypeId> {
+        let mut env = LocalEnv {
+            subst: subst.clone(),
+            ..LocalEnv::default()
+        };
+        for param in extract_fn_params(self.body) {
+            let pname = self.body.text(param.name).unwrap_or_default().to_owned();
+            let ty = param
+                .ty
+                .and_then(|t| {
+                    self.resolver
+                        .resolve_hir_type(self.owner, self.body, t, subst)
+                        .ok()
+                })
+                .unwrap_or_else(|| self.resolver.types.unknown());
+            if let Some(def) = param.default {
+                self.check_expr_assigned(def, &env, ty);
+            }
+            env.bind(pname, ty, false, false, true);
+        }
+        let ret_ty = self
+            .body
+            .block(self.body.root().fields)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Type(t) => Some(t),
+                _ => None,
+            })
+            .and_then(|t| {
+                self.resolver
+                    .resolve_hir_type(self.owner, self.body, t, subst)
+                    .ok()
+            });
+        let body_expr = self
+            .body
+            .block(self.body.root().fields)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Expr(e) => Some(e),
+                _ => None,
+            });
+        if let Some(expr_id) = body_expr {
+            if let Some(expected) = ret_ty {
+                self.check_expr_assigned(expr_id, &env, expected);
+            } else {
+                self.check_expr(expr_id, &env, None);
+            }
+        }
+        ret_ty
+    }
+
+    fn check_value_decl(&mut self) {
+        let env = LocalEnv::default();
+        let stmts = self.body.block(self.body.root().fields).unwrap_or_default();
+        let expected = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Type(t) => Some(t),
+                _ => None,
+            })
+            .and_then(|t| {
+                self.resolver
+                    .resolve_hir_type(self.owner, self.body, t, &env.subst)
+                    .ok()
+            });
+        if let Some(expr_id) = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => Some(e),
+            _ => None,
+        }) {
+            if let Some(ty) = expected {
+                self.check_expr_assigned(expr_id, &env, ty);
+            } else {
+                self.check_expr(expr_id, &env, None);
+            }
+        }
+    }
+
+    fn check_skin_decl(&mut self) {
+        let mut env = LocalEnv {
+            in_pseudo: true,
+            ..LocalEnv::default()
+        };
+        for stmt in self.body.block(self.body.root().fields).unwrap_or_default() {
+            match *stmt {
+                HirStmt::Param(pid) => {
+                    if let Some(p) = self.body.params().get(pid) {
+                        let pname = self.body.text(p.name).unwrap_or_default().to_owned();
+                        let ty =
+                            p.ty.and_then(|t| {
+                                self.resolver
+                                    .resolve_hir_type(self.owner, self.body, t, &env.subst)
+                                    .ok()
+                            })
+                            .unwrap_or_else(|| self.resolver.types.unknown());
+                        if let Some(def) = p.default {
+                            self.check_expr_assigned(def, &env, ty);
+                        }
+                        env.bind(pname, ty, false, false, true);
+                    }
+                }
+                HirStmt::Skin(sid) => {
+                    if let Some(skin) = self.body.skins().get(sid) {
+                        self.check_block_stmts(skin.effects, &mut env, true);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_component_with_subst(
+        &mut self,
+        subst: &TypeSubst,
+        wraps: Option<&WrappedControllerSummary>,
+        verified_root: Option<NodeId>,
+        parent_axes: Axes,
+    ) {
+        let mut env = LocalEnv {
+            subst: subst.clone(),
+            parent_axes,
+            ..LocalEnv::default()
+        };
+        let mut accepts_secret = false;
+        for (_, param) in extract_param_handles(self.body) {
+            if is_root_props_param(&param) {
+                continue;
+            }
+            let pname = self.body.text(param.name).unwrap_or_default().to_owned();
+            let ty = param
+                .ty
+                .and_then(|t| {
+                    self.resolver
+                        .resolve_hir_type(self.owner, self.body, t, subst)
+                        .ok()
+                })
+                .unwrap_or_else(|| self.resolver.types.unknown());
+            if self.resolver.types.taint(ty) != Taint::Public {
+                accepts_secret = true;
+            }
+            if let Some(def) = param.default {
+                self.check_expr_assigned(def, &env, ty);
+            }
+            let writable = param.inout.is_some();
+            let is_channel = param.inout.is_some();
+            env.bind(pname, ty, writable, is_channel, true);
+        }
+
+        if let Some(w) = wraps
+            && w.is_text_input
+            && accepts_secret
+            && let Some(root_id) = verified_root
+        {
+            env.secret_host_root = Some((root_id, w.is_single_line_input));
+        }
+
+        let Some(comp_body) = component_body_block(self.body) else {
+            return;
+        };
+
+        // Pre-register component events and state/computed/out declarations so forward references work.
+        for stmt in self.body.block(comp_body).unwrap_or_default() {
+            if let HirStmt::Declare(Declaration::Event, eblock) = *stmt {
+                let estmts = self.body.block(eblock).unwrap_or_default();
+                let ename = estmts
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Binder(sym) => self.body.text(sym).map(str::to_owned),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let fields = self.resolve_event_payload_types(estmts, subst);
+                env.component_events.insert(ename, fields);
+            }
+        }
+
+        self.check_block_stmts(comp_body, &mut env, false);
+    }
+
+    fn resolve_event_payload_types(
+        &mut self,
+        estmts: &[HirStmt],
+        subst: &TypeSubst,
+    ) -> Vec<(Option<String>, TypeId)> {
+        let Some(pblock) = estmts.iter().find_map(|s| match *s {
+            HirStmt::Declare(Declaration::Payload, b) => Some(b),
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        let pstmts = self.body.block(pblock).unwrap_or_default();
+        if let Some(pos_ty) = pstmts.iter().find_map(|s| match *s {
+            HirStmt::Type(t) => Some(t),
+            _ => None,
+        }) {
+            let ty = self
+                .resolver
+                .resolve_hir_type(self.owner, self.body, pos_ty, subst)
+                .unwrap_or_else(|_| self.resolver.types.unknown());
+            return vec![(None, ty)];
+        }
+        let mut fields = Vec::new();
+        for stmt in pstmts {
+            if let HirStmt::Declare(Declaration::Field, fblock) = *stmt {
+                let fstmts = self.body.block(fblock).unwrap_or_default();
+                let fname = fstmts.iter().find_map(|s| match *s {
+                    HirStmt::Label(sym) | HirStmt::Binder(sym) => {
+                        self.body.text(sym).map(str::to_owned)
+                    }
+                    _ => None,
+                });
+                let ty = fstmts
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .and_then(|t| {
+                        self.resolver
+                            .resolve_hir_type(self.owner, self.body, t, subst)
+                            .ok()
+                    })
+                    .unwrap_or_else(|| self.resolver.types.unknown());
+                fields.push((fname, ty));
+            }
+        }
+        fields
+    }
+
+    fn check_block_stmts(&mut self, block: Block, env: &mut LocalEnv, in_style: bool) {
+        for &stmt in self.body.block(block).unwrap_or_default() {
+            self.check_stmt(stmt, env, in_style);
+        }
+    }
+
+    fn check_stmt(&mut self, stmt: HirStmt, env: &mut LocalEnv, in_style: bool) {
+        match stmt {
+            HirStmt::Declare(Declaration::Let, b) => {
+                let stmts = self.body.block(b).unwrap_or_default();
+                let pat = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Pattern(p) => Some(p),
+                    _ => None,
+                });
+                let expected = stmts
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .and_then(|t| {
+                        self.resolver
+                            .resolve_hir_type(self.owner, self.body, t, &env.subst)
+                            .ok()
+                    });
+                let expr_id = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                });
+                if let Some(eid) = expr_id {
+                    let ty = match expected {
+                        Some(exp) => self.check_expr_assigned(eid, env, exp),
+                        None => self.check_expr(eid, env, None),
+                    };
+                    if let Some(p) = pat {
+                        self.bind_pattern(p, ty, env);
+                    }
+                }
+            }
+            HirStmt::Declare(
+                kind @ (Declaration::State | Declaration::Computed | Declaration::Output),
+                b,
+            ) => {
+                let stmts = self.body.block(b).unwrap_or_default();
+                let name = stmts
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Binder(sym) => self.body.text(sym).map(str::to_owned),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let expected = stmts
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .and_then(|t| {
+                        self.resolver
+                            .resolve_hir_type(self.owner, self.body, t, &env.subst)
+                            .ok()
+                    });
+                let init = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                });
+                let ty = if let Some(eid) = init {
+                    match expected {
+                        Some(exp) => self.check_expr_assigned(eid, env, exp),
+                        None => self.check_expr(eid, env, None),
+                    }
+                } else {
+                    expected.unwrap_or_else(|| self.resolver.types.unknown())
+                };
+                env.bind(name, ty, kind == Declaration::State, false, false);
+            }
+            HirStmt::Node(nid) => self.check_node(nid, env),
+            HirStmt::Slot(sid) => self.check_slot_stmt(sid, env),
+            HirStmt::Forward(fid) => self.check_forward_stmt(fid, env),
+            HirStmt::Control(Control::Fill(_), fb) => self.check_fill_stmt(fb, env),
+            HirStmt::Control(Control::If, ib) => self.check_if_stmt(ib, env, in_style),
+            HirStmt::Control(Control::Match, mb) => self.check_match_stmt(mb, env, in_style),
+            HirStmt::Control(Control::For, fb) => self.check_for_stmt(fb, env),
+            HirStmt::Control(Control::Provide(op), pb) => self.check_provide_stmt(op, pb, env),
+            HirStmt::Control(Control::Consume(is_inout), cb) => {
+                self.check_consume_stmt(is_inout, cb, env);
+            }
+            HirStmt::Control(Control::On(_), ob) => self.check_on_stmt(ob, env),
+            HirStmt::Control(Control::Emit, eb) => self.check_emit_stmt(eb, env),
+            HirStmt::Control(Control::WriteIntent, wb) => self.check_write_intent_stmt(wb, env),
+            HirStmt::Control(Control::Set, sb) => self.check_set_stmt(sb, env),
+            HirStmt::Control(Control::CommandContext, cb) => {
+                for s in self.body.block(cb).unwrap_or_default() {
+                    if let HirStmt::Attr(aid) = *s
+                        && let Some(HirAttr::Property(_, eid)) = self.body.attrs().get(aid)
+                    {
+                        let ty = self.check_expr(*eid, env, None);
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            ty,
+                            TaintSink::CommandContext,
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, *eid),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                }
+            }
+            HirStmt::Rule(rid) => {
+                if let Some(rule) = self.body.rules().get(rid) {
+                    let mut cond_env = env.clone();
+                    cond_env.in_pseudo = true;
+                    let bool_ty = self.prim(PrimitiveType::Bool);
+                    let cond_ty = self.check_expr(rule.condition, &cond_env, Some(bool_ty));
+                    TaintFirewall::check_sink(
+                        &self.resolver.types,
+                        cond_ty,
+                        TaintSink::ControlFlowCondition,
+                        self.universe.path(self.owner.file),
+                        checked_span(self.snapshot, self.owner, rule.condition),
+                        &mut self.resolver.diagnostics,
+                    );
+                    let mut body_env = env.clone();
+                    self.check_block_stmts(rule.effects, &mut body_env, true);
+                }
+            }
+            HirStmt::Attr(aid) => {
+                if let Some(HirAttr::Property(key, eid)) = self.body.attrs().get(aid) {
+                    let prop = key.and_then(|s| self.body.text(s)).unwrap_or_default();
+                    let sink_ty = env.secret_sink_node.and_then(|node_name| {
+                        secret_sink_type_for(node_name, prop, &mut self.resolver.types)
+                    });
+                    if let Some(expected) = sink_ty {
+                        let ty = self.check_expr(*eid, env, Some(expected));
+                        self.check_secret_sink_type(*eid, ty, expected);
+                    } else {
+                        let hint = self.property_hint(prop);
+                        let ty = self.check_expr(*eid, env, hint);
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            ty,
+                            TaintSink::StyleOrGeometryProp(prop),
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, *eid),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                }
+            }
+            HirStmt::Control(
+                Control::Override | Control::Part | Control::Scope | Control::Handler,
+                b,
+            ) => {
+                let mut nested = env.clone();
+                self.check_block_stmts(b, &mut nested, in_style);
+            }
+            HirStmt::Motion(crate::hir::Motion::Choreography, cb) => {
+                for s in self.body.block(cb).unwrap_or_default() {
+                    if let HirStmt::Expr(eid) = *s {
+                        let ty = self.check_expr(eid, env, None);
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            ty,
+                            TaintSink::DiscriminantOrNullCheck("a choreography scrutinee"),
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, eid),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn check_node(&mut self, nid: NodeId, env: &LocalEnv) {
+        let Some(node) = self.body.nodes().get(nid) else {
+            return;
+        };
+        let tag = nominal_name(self.body, node.tag).unwrap_or_default();
+        let callee_sym = self
+            .universe
+            .resolve(self.owner.file, &tag)
+            .filter(|s| s.kind == ItemKind::Component);
+        let callee_owner = callee_sym.as_ref().map(|s| s.owner);
+
+        // Prepare callee parameter info & generic substitution.
+        let mut callee_params: BTreeMap<String, (Option<Handle<HirType>>, bool, bool)> =
+            BTreeMap::new();
+        let mut callee_generics = Vec::new();
+        let mut callee_subst = TypeSubst::new();
+        let mut callee_body_ref: Option<&BodyHir> = None;
+
+        if let Some(c_owner) = callee_owner
+            && let Some((_, _, c_body)) = self.universe.body(c_owner)
+        {
+            callee_body_ref = Some(c_body);
+            callee_generics = extract_type_params(c_body);
+            let explicit_args = nominal_type_args(self.body, node.tag);
+            for (gname, arg_ty_h) in callee_generics.iter().zip(explicit_args) {
+                if let Ok(resolved) = self
+                    .resolver
+                    .resolve_hir_type(self.owner, self.body, arg_ty_h, &env.subst)
+                {
+                    callee_subst.insert(gname.clone(), resolved);
+                }
+            }
+            for (_, p) in extract_param_handles(c_body) {
+                if is_root_props_param(&p) {
+                    continue;
+                }
+                let pname = c_body.text(p.name).unwrap_or_default().to_owned();
+                callee_params.insert(pname, (p.ty, p.inout.is_some(), p.default.is_some()));
+            }
+        }
+
+        // Check node actuals.
+        let mut seen_props: BTreeMap<String, (ExprId, TypeId)> = BTreeMap::new();
+        let mut saw_secret_text_prop = false;
+        let single_line_input = matches!(tag.as_str(), "TextInput" | "text_input");
+        let secret_sink_node = match tag.as_str() {
+            "text" => Some("text"),
+            "rich_text" => Some("rich_text"),
+            "TextInput" | "text_input" => Some("text_input"),
+            "TextArea" | "text_area" => Some("text_area"),
+            _ => None,
+        };
+
+        if let Some(actuals) = node_actuals_block(self.body, node) {
+            for stmt in self.body.block(actuals).unwrap_or_default() {
+                if let HirStmt::Attr(aid) = *stmt
+                    && let Some(attr) = self.body.attrs().get(aid)
+                {
+                    match *attr {
+                        HirAttr::Property(key_sym, eid) => {
+                            let k = key_sym
+                                .and_then(|s| self.body.text(s))
+                                .unwrap_or_else(|| positional_prop_name(&tag))
+                                .to_owned();
+                            let ty =
+                                if let (Some(c_owner), Some(c_body), Some(&(param_ty_h, _, _))) =
+                                    (callee_owner, callee_body_ref, callee_params.get(&k))
+                                {
+                                    if let Some(th) = param_ty_h
+                                        && !callee_generics.is_empty()
+                                    {
+                                        let inferred = self.check_expr(eid, env, None);
+                                        self.resolver.infer_hir_type_args(
+                                            c_owner.file,
+                                            c_body,
+                                            th,
+                                            inferred,
+                                            &callee_generics,
+                                            &mut callee_subst,
+                                        );
+                                        if let Ok(expected) = self.resolver.resolve_hir_type(
+                                            c_owner,
+                                            c_body,
+                                            th,
+                                            &callee_subst,
+                                        ) {
+                                            self.assign_value(eid, inferred, expected)
+                                        } else {
+                                            inferred
+                                        }
+                                    } else if let Some(th) = param_ty_h {
+                                        if let Ok(expected) = self.resolver.resolve_hir_type(
+                                            c_owner,
+                                            c_body,
+                                            th,
+                                            &callee_subst,
+                                        ) {
+                                            self.check_expr_assigned(eid, env, expected)
+                                        } else {
+                                            self.check_expr(eid, env, None)
+                                        }
+                                    } else {
+                                        self.check_expr(eid, env, None)
+                                    }
+                                } else if let Some(sink_ty) = secret_sink_node.and_then(|n| {
+                                    secret_sink_type_for(n, &k, &mut self.resolver.types)
+                                }) {
+                                    let ty = self.check_expr(eid, env, Some(sink_ty));
+                                    self.check_secret_sink_type(eid, ty, sink_ty);
+                                    if self.resolver.types.taint(ty) == Taint::OuterSecret {
+                                        saw_secret_text_prop = true;
+                                    }
+                                    ty
+                                } else if k == "skin" {
+                                    self.check_skin_prop_expr(eid, env)
+                                } else {
+                                    let hint = self.property_hint(&k);
+                                    let ty = self.check_expr(eid, env, hint);
+                                    TaintFirewall::check_sink(
+                                        &self.resolver.types,
+                                        ty,
+                                        TaintSink::StyleOrGeometryProp(&k),
+                                        self.universe.path(self.owner.file),
+                                        checked_span(self.snapshot, self.owner, eid),
+                                        &mut self.resolver.diagnostics,
+                                    );
+                                    ty
+                                };
+                            seen_props.insert(k, (eid, ty));
+                        }
+                        HirAttr::Binding(key_sym, op, bblock) => {
+                            let k = self.body.text(key_sym).unwrap_or_default().to_owned();
+                            let expected =
+                                if let (Some(c_owner), Some(c_body), Some(&(Some(th), _, _))) =
+                                    (callee_owner, callee_body_ref, callee_params.get(&k))
+                                {
+                                    self.resolver
+                                        .resolve_hir_type(c_owner, c_body, th, &callee_subst)
+                                        .ok()
+                                } else {
+                                    None
+                                };
+                            self.check_channel_binding_block(op, bblock, env, expected);
+                        }
+                        HirAttr::Spread(_) => {}
+                    }
+                }
+            }
+        }
+
+        // Compute axes of this node for child/secret-text containment.
+        let (parent_w, parent_h) = env.parent_axes;
+        let axis_for = |prop_key: &str, parent: Axis, this: &ExprChecker<'_>| -> Axis {
+            seen_props
+                .get(prop_key)
+                .or_else(|| seen_props.get("size"))
+                .map_or(Axis::Intrinsic, |&(eid, ty)| {
+                    TaintFirewall::classify_axis_expr(
+                        this.body,
+                        eid,
+                        ty,
+                        None,
+                        &this.resolver.types,
+                        parent,
+                    )
+                })
+        };
+        let width = axis_for("w", parent_w, self);
+        let height = axis_for("h", parent_h, self);
+
+        // Check generic or concrete callee component!
+        let mut instantiated_slot_axes = None;
+        if let Some(c_owner) = callee_owner {
+            if !callee_generics.is_empty()
+                && !callee_subst.is_empty()
+                && self.instantiation_depth < 8
+                && let Some((c_snap, _, c_body)) = self.universe.body(c_owner)
+            {
+                // Re-check generic component body with concrete substituted types so
+                // generics can NEVER launder `Secret<T>`!
+                let mut sub = ExprChecker::new(
+                    self.universe,
+                    c_owner,
+                    c_snap,
+                    c_body,
+                    self.instantiation_depth + 1,
+                );
+                let c_wraps = self
+                    .universe
+                    .component_contracts
+                    .get(&c_owner)
+                    .and_then(|c| c.wraps.clone());
+                let mut sub_subst = TypeSubst::new();
+                for (k, &v) in &callee_subst {
+                    let copied =
+                        copy_type_between(&self.resolver.types, v, &mut sub.resolver.types);
+                    sub_subst.insert(k.clone(), copied);
+                }
+                sub.check_component_with_subst(&sub_subst, c_wraps.as_ref(), None, env.parent_axes);
+                let out = sub.finish();
+                instantiated_slot_axes = Some(out.slot_parent_axes);
+                self.resolver.diagnostics.extend(out.diagnostics);
+                self.propagate_callee_secret_axes(
+                    nid,
+                    out.taint.layout_requirements,
+                    env.parent_axes,
+                );
+            } else if let Some(contract) = self.universe.component_contracts.get(&c_owner) {
+                self.propagate_callee_secret_axes(
+                    nid,
+                    contract.taint_surface.secret_layout_requirements,
+                    env.parent_axes,
+                );
+            }
+        }
+
+        // Check secret text / wrapped TextInput containment on this node.
+        let wrapped_secret = env.secret_host_root.filter(|&(root_id, _)| root_id == nid);
+        let one_line = match seen_props.get("max_lines") {
+            Some(&(eid, ty)) if !self.resolver.types.is_null(ty) => {
+                matches!(
+                    self.body.exprs().get(unwrap_group(self.body, eid)),
+                    Some(HirExpr::Literal(Literal::Int(s))) if self.body.text(*s) == Some("1")
+                )
+            }
+            _ => {
+                single_line_input
+                    || wrapped_secret.is_some_and(|(_, sl)| sl)
+                    || seen_props.get("truncate").is_some_and(|&(eid, _)| {
+                        matches!(
+                            self.body.exprs().get(unwrap_group(self.body, eid)),
+                            Some(HirExpr::Literal(Literal::Bool(true)))
+                        )
+                    })
+            }
+        };
+        if saw_secret_text_prop || wrapped_secret.is_some() {
+            let eff_h = if one_line { Axis::Extrinsic } else { height };
+            if let Some((req_w, req_h)) = TaintFirewall::require_secret_axes(
+                (width, eff_h),
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, nid),
+                &mut self.resolver.diagnostics,
+            ) {
+                self.layout_requirements.0 |= req_w;
+                self.layout_requirements.1 |= req_h;
+                if let Some(q) = self.owner.qualify(self.snapshot, nid) {
+                    self.secret_hosts.push(q);
+                }
+            }
+        }
+
+        // Recurse into NodeBody with updated child axes & attached component context.
+        if let Some(body_b) = node_body_block(self.body, node) {
+            let mut child_env = env.clone();
+            child_env.secret_sink_node = secret_sink_node;
+            child_env.attached_component =
+                callee_owner.map(|c| (c, callee_subst.clone(), env.parent_axes));
+            child_env.parent_axes = if let Some(c_owner) = callee_owner {
+                let slot_ax = instantiated_slot_axes
+                    .as_ref()
+                    .and_then(|m| m.get("").copied())
+                    .or_else(|| {
+                        self.universe
+                            .component_contracts
+                            .get(&c_owner)
+                            .and_then(|c| c.slot_parent_axes.get("").copied())
+                    })
+                    .unwrap_or((Axis::Parent, Axis::Parent));
+                combine_slot_axes(slot_ax, env.parent_axes)
+            } else {
+                TaintFirewall::child_axes(
+                    &tag,
+                    self.body,
+                    seen_props.get("display").map(|&(e, _)| e),
+                    seen_props.get("wrap").map(|&(e, _)| e),
+                    seen_props.get("dir").map(|&(e, _)| e),
+                    (width, height),
+                    env.parent_axes,
+                )
+            };
+            self.check_block_stmts(body_b, &mut child_env, false);
+        }
+    }
+
+    fn propagate_callee_secret_axes(&mut self, nid: NodeId, req: (bool, bool), parent_axes: Axes) {
+        if !req.0 && !req.1 {
+            return;
+        }
+        let check = (
+            if req.0 {
+                parent_axes.0
+            } else {
+                Axis::Extrinsic
+            },
+            if req.1 {
+                parent_axes.1
+            } else {
+                Axis::Extrinsic
+            },
+        );
+        if let Some((rw, rh)) = TaintFirewall::require_secret_axes(
+            check,
+            self.universe.path(self.owner.file),
+            checked_span(self.snapshot, self.owner, nid),
+            &mut self.resolver.diagnostics,
+        ) {
+            self.layout_requirements.0 |= rw;
+            self.layout_requirements.1 |= rh;
+        }
+    }
+
+    fn check_secret_sink_type(&mut self, eid: ExprId, ty: TypeId, sink_ty: TypeId) {
+        if self.resolver.types.is_unknown(ty) {
+            return;
+        }
+        let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
+        let is_rich = self.resolver.types.as_primitive(sink_ty) == Some(PrimitiveType::RichText);
+        let inner_is_str = self.resolver.types.as_primitive(inner) == Some(PrimitiveType::String);
+        if self.resolver.types.is_any_nullable(ty)
+            || (inner != sink_ty && !(is_rich && inner_is_str))
+        {
+            self.push_error(
+                self.expr_span(eid),
+                "E205",
+                "text content has an incompatible or nullable type",
+            );
+        }
+    }
+
+    fn check_skin_prop_expr(&mut self, eid: ExprId, env: &LocalEnv) -> TypeId {
+        let eid = unwrap_group(self.body, eid);
+        let Some(expr) = self.body.exprs().get(eid) else {
+            return self.resolver.types.unknown();
+        };
+        match *expr {
+            HirExpr::List(args) => {
+                for arg in args.get(self.body.args()).unwrap_or_default() {
+                    if let HirArg::Value(e) = *arg {
+                        self.check_skin_prop_expr(e, env);
+                    }
+                }
+                self.prim(PrimitiveType::U64)
+            }
+            HirExpr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let bool_ty = self.prim(PrimitiveType::Bool);
+                let cty = self.check_expr(cond, env, Some(bool_ty));
+                TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    cty,
+                    TaintSink::ControlFlowCondition,
+                    self.universe.path(self.owner.file),
+                    checked_span(self.snapshot, self.owner, cond),
+                    &mut self.resolver.diagnostics,
+                );
+                self.check_skin_prop_expr(then_expr, env);
+                self.check_skin_prop_expr(else_expr, env);
+                self.prim(PrimitiveType::U64)
+            }
+            _ => self.check_expr(eid, env, None),
+        }
+    }
+
+    fn check_slot_stmt(&mut self, sid: crate::hir::SlotId, env: &LocalEnv) {
+        let Some(slot) = self.body.slots().get(sid) else {
+            return;
+        };
+        let slot_name = slot
+            .name
+            .and_then(|n| self.body.text(n))
+            .unwrap_or_default()
+            .to_owned();
+        // Record worst-case parent axes for this slot across all branches.
+        self.slot_axes
+            .entry(slot_name.clone())
+            .and_modify(|prev| {
+                prev.0 = prev.0.worst(env.parent_axes.0);
+                prev.1 = prev.1.worst(env.parent_axes.1);
+            })
+            .or_insert(env.parent_axes);
+
+        let mut payload = Vec::new();
+        for stmt in self.body.block(slot.contract).unwrap_or_default() {
+            match *stmt {
+                HirStmt::Control(Control::Payload(true), args_b) => {
+                    for arg_stmt in self.body.block(args_b).unwrap_or_default() {
+                        if let HirStmt::Control(Control::Payload(false), item_b) = *arg_stmt {
+                            let stmts = self.body.block(item_b).unwrap_or_default();
+                            let key = stmts.iter().find_map(|s| match *s {
+                                HirStmt::Label(sym) | HirStmt::Binder(sym) => self.body.text(sym),
+                                _ => None,
+                            });
+                            if matches!(key, Some("anchor" | "handle" | "part" | "relay")) {
+                                continue;
+                            }
+                            if let (Some(k), Some(eid)) = (
+                                key,
+                                stmts.iter().find_map(|s| match *s {
+                                    HirStmt::Expr(e) => Some(e),
+                                    _ => None,
+                                }),
+                            ) {
+                                let ty = self.check_expr(eid, env, None);
+                                payload.push((k.to_owned(), ty));
+                            }
+                        }
+                    }
+                }
+                HirStmt::Control(Control::Scope, fb_b) => {
+                    let mut fb_env = env.clone();
+                    self.check_block_stmts(fb_b, &mut fb_env, false);
+                }
+                _ => {}
+            }
+        }
+        if !payload.is_empty() {
+            self.slot_payloads.insert(slot_name, payload);
+        }
+    }
+
+    fn check_forward_stmt(&mut self, fid: Handle<crate::hir::Forward>, env: &LocalEnv) {
+        let Some(fwd) = self.body.forwards().get(fid) else {
+            return;
+        };
+        if fwd.kind != ForwardKind::Slot {
+            return;
+        }
+        for s in self.body.block(fwd.payload).unwrap_or_default() {
+            if let HirStmt::Control(Control::Scope, dblock) = *s {
+                for ds in self.body.block(dblock).unwrap_or_default() {
+                    if let HirStmt::Control(Control::Scope, fb_b) = *ds {
+                        let mut fb_env = env.clone();
+                        self.check_block_stmts(fb_b, &mut fb_env, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_fill_stmt(&mut self, fb: Block, env: &LocalEnv) {
+        let stmts = self.body.block(fb).unwrap_or_default();
+        let fill_name = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Label(sym) => self.body.text(sym),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        let mut fill_env = env.clone();
+        // Resolve callee's slot payload types (O(1) from ComponentContract for non-generic callees;
+        // bounded sub-instantiation only for generic callees with concrete type arguments).
+        let mut callee_fields: Vec<(String, TypeId)> = Vec::new();
+        if let Some((c_owner, ref c_subst, call_parent)) = env.attached_component {
+            if !c_subst.is_empty()
+                && self.instantiation_depth < 4
+                && c_owner != self.owner
+                && let Some((c_snap, _, c_body)) = self.universe.body(c_owner)
+            {
+                let mut sub = ExprChecker::new(
+                    self.universe,
+                    c_owner,
+                    c_snap,
+                    c_body,
+                    self.instantiation_depth + 1,
+                );
+                let mut copied_subst = TypeSubst::new();
+                for (k, &v) in c_subst {
+                    let copied =
+                        copy_type_between(&self.resolver.types, v, &mut sub.resolver.types);
+                    copied_subst.insert(k.clone(), copied);
+                }
+                sub.check_component_with_subst(
+                    &copied_subst,
+                    None,
+                    None,
+                    (Axis::Parent, Axis::Parent),
+                );
+                if let Some(&slot_ax) = sub.slot_axes.get(fill_name) {
+                    fill_env.parent_axes = combine_slot_axes(slot_ax, call_parent);
+                }
+                if let Some(fields) = sub.slot_payloads.get(fill_name) {
+                    for (fname, fty) in fields {
+                        let copied =
+                            copy_type_between(&sub.resolver.types, *fty, &mut self.resolver.types);
+                        callee_fields.push((fname.clone(), copied));
+                    }
+                }
+            } else if let Some(c_contract) = self.universe.component_contracts.get(&c_owner) {
+                if let Some(&slot_ax) = c_contract.slot_parent_axes.get(fill_name) {
+                    fill_env.parent_axes = combine_slot_axes(slot_ax, call_parent);
+                }
+                if let Some(slot_contract) = c_contract.slots.get(fill_name) {
+                    for (fname, ty_label, taint) in &slot_contract.fields {
+                        let fty = self.resolve_type_label(c_owner.file, ty_label, *taint);
+                        callee_fields.push((fname.clone(), fty));
+                    }
+                }
+            }
+        }
+
+        // Bind fill arguments.
+        let mut pos_idx = 0usize;
+        for s in stmts {
+            if let HirStmt::Control(Control::Bind(is_relay), arg_b) = *s {
+                if is_relay {
+                    continue;
+                }
+                let astmts = self.body.block(arg_b).unwrap_or_default();
+                let key = astmts.iter().find_map(|x| match *x {
+                    HirStmt::Label(sym) => self.body.text(sym),
+                    _ => None,
+                });
+                let binder = astmts.iter().find_map(|x| match *x {
+                    HirStmt::Binder(sym) => self.body.text(sym),
+                    _ => None,
+                });
+                let ty = if let Some(k) = key {
+                    callee_fields
+                        .iter()
+                        .find(|(fnm, _)| fnm == k)
+                        .map(|(_, t)| *t)
+                } else {
+                    callee_fields.get(pos_idx).map(|(_, t)| *t)
+                }
+                .unwrap_or_else(|| self.resolver.types.unknown());
+                pos_idx += 1;
+                if let Some(bname) = binder {
+                    fill_env.bind(bname.to_owned(), ty, false, false, false);
+                }
+            }
+        }
+
+        for s in stmts {
+            if let HirStmt::Control(Control::Scope, body_b) = *s {
+                self.check_block_stmts(body_b, &mut fill_env, false);
+            }
+        }
+    }
+
+    fn check_if_stmt(&mut self, ib: Block, env: &LocalEnv, in_style: bool) {
+        let stmts = self.body.block(ib).unwrap_or_default();
+        let scopes: Vec<Block> = stmts
+            .iter()
+            .filter_map(|s| match *s {
+                HirStmt::Control(Control::Scope, sc) => Some(sc),
+                _ => None,
+            })
+            .collect();
+        let mut yes_env = env.clone();
+        if let Some(&cond_b) = scopes.first() {
+            for cs in self.body.block(cond_b).unwrap_or_default() {
+                match *cs {
+                    HirStmt::Expr(eid) => {
+                        let bool_ty = self.prim(PrimitiveType::Bool);
+                        let ty = self.check_expr(eid, env, Some(bool_ty));
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            ty,
+                            TaintSink::ControlFlowCondition,
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, eid),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                    HirStmt::Control(Control::IfLet, ilb) => {
+                        let ilstmts = self.body.block(ilb).unwrap_or_default();
+                        let pat = ilstmts.iter().find_map(|x| match *x {
+                            HirStmt::Pattern(p) => Some(p),
+                            _ => None,
+                        });
+                        let expr = ilstmts.iter().find_map(|x| match *x {
+                            HirStmt::Expr(e) => Some(e),
+                            _ => None,
+                        });
+                        // Scrutinee is evaluated in outer `env` BEFORE introducing pattern binders!
+                        if let Some(eid) = expr {
+                            let scr_ty = self.check_expr(eid, env, None);
+                            if TaintFirewall::check_sink(
+                                &self.resolver.types,
+                                scr_ty,
+                                TaintSink::DiscriminantOrNullCheck("an if let scrutinee"),
+                                self.universe.path(self.owner.file),
+                                checked_span(self.snapshot, self.owner, eid),
+                                &mut self.resolver.diagnostics,
+                            ) && let Some(p) = pat
+                            {
+                                let unwrapped = if self.resolver.types.is_option(scr_ty) {
+                                    self.resolver.types.strip_option(scr_ty)
+                                } else {
+                                    scr_ty
+                                };
+                                self.bind_match_pattern(p, unwrapped, &mut yes_env);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(&then_b) = scopes.get(1) {
+            self.check_block_stmts(then_b, &mut yes_env, in_style);
+        }
+        for s in stmts {
+            if let HirStmt::Control(Control::Else, eb) = *s {
+                let mut no_env = env.clone();
+                for es in self.body.block(eb).unwrap_or_default() {
+                    match *es {
+                        HirStmt::Control(Control::Scope | Control::Handler, body_b) => {
+                            self.check_block_stmts(body_b, &mut no_env, in_style);
+                        }
+                        HirStmt::Control(Control::If, nested) => {
+                            self.check_if_stmt(nested, &no_env, in_style);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_match_stmt(&mut self, mb: Block, env: &LocalEnv, in_style: bool) {
+        let stmts = self.body.block(mb).unwrap_or_default();
+        let scrutinee_id = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => Some(e),
+            _ => None,
+        });
+        let scr_ty = match scrutinee_id {
+            Some(eid) => {
+                let ty = self.check_expr(eid, env, None);
+                TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    ty,
+                    TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
+                    self.universe.path(self.owner.file),
+                    checked_span(self.snapshot, self.owner, eid),
+                    &mut self.resolver.diagnostics,
+                );
+                ty
+            }
+            None => self.resolver.types.unknown(),
+        };
+
+        let mut arm_pats = Vec::new();
+        for s in stmts {
+            if let HirStmt::Control(Control::Arm, ab) = *s {
+                let mut arm_env = env.clone();
+                let astmts = self.body.block(ab).unwrap_or_default();
+                if let Some(pat) = astmts.iter().find_map(|x| match *x {
+                    HirStmt::Pattern(p) => Some(p),
+                    _ => None,
+                }) {
+                    arm_pats.push(pat);
+                    self.bind_match_pattern(pat, scr_ty, &mut arm_env);
+                }
+                for item in astmts {
+                    if !matches!(item, HirStmt::Pattern(_)) {
+                        self.check_stmt(*item, &mut arm_env, in_style);
+                    }
+                }
+            }
+        }
+        if let Some(eid) = scrutinee_id {
+            self.check_match_exhaustiveness(eid, scr_ty, &arm_pats);
+        }
+    }
+
+    fn check_for_stmt(&mut self, fb: Block, env: &LocalEnv) {
+        let stmts = self.body.block(fb).unwrap_or_default();
+        let patterns: Vec<Handle<HirPattern>> = stmts
+            .iter()
+            .filter_map(|s| match *s {
+                HirStmt::Pattern(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let mut elem_ty = self.resolver.types.unknown();
+        let mut key_expr = None;
+
+        if let Some(src_b) = stmts.iter().find_map(|s| match *s {
+            HirStmt::Control(Control::Source, sb) => Some(sb),
+            _ => None,
+        }) {
+            let sstmts = self.body.block(src_b).unwrap_or_default();
+            let mut expr_iter = sstmts.iter().filter_map(|s| match *s {
+                HirStmt::Expr(e) => Some(e),
+                _ => None,
+            });
+            let virtual_att = sstmts.iter().find_map(|s| match *s {
+                HirStmt::Attach(aid) => self.body.attachments().get(aid),
+                _ => None,
+            });
+            let iter_expr = if let Some(att) = virtual_att {
+                att.args
+                    .get(self.body.args())
+                    .unwrap_or_default()
+                    .iter()
+                    .find_map(|a| match *a {
+                        HirArg::Value(e) => Some(e),
+                        _ => None,
+                    })
+            } else {
+                expr_iter.next()
+            };
+            key_expr = expr_iter.next();
+            if let Some(eid) = iter_expr {
+                let iter_ty = self.check_expr(eid, env, None);
+                if TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    iter_ty,
+                    TaintSink::CollectionStructure("iteration"),
+                    self.universe.path(self.owner.file),
+                    checked_span(self.snapshot, self.owner, eid),
+                    &mut self.resolver.diagnostics,
+                ) && let Some(el) = self.resolver.types.list_elem(iter_ty)
+                {
+                    elem_ty = el;
+                }
+            }
+        }
+
+        let mut loop_env = env.clone();
+        if let Some(&item_pat) = patterns.first() {
+            self.bind_pattern(item_pat, elem_ty, &mut loop_env);
+        }
+        if let Some(&idx_pat) = patterns.get(1) {
+            let int_ty = self.prim(PrimitiveType::Int);
+            self.bind_pattern(idx_pat, int_ty, &mut loop_env);
+        }
+        if let Some(keid) = key_expr {
+            let kty = self.check_expr(keid, &loop_env, None);
+            TaintFirewall::check_sink(
+                &self.resolver.types,
+                kty,
+                TaintSink::KeyOrIndex("a retained list key"),
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, keid),
+                &mut self.resolver.diagnostics,
+            );
+        }
+        for s in stmts {
+            if let HirStmt::Control(Control::Scope, body_b) = *s {
+                self.check_block_stmts(body_b, &mut loop_env, false);
+            }
+        }
+    }
+
+    fn check_provide_stmt(&mut self, op: BindOp, pb: Block, env: &LocalEnv) {
+        let stmts = self.body.block(pb).unwrap_or_default();
+        let ctx_name = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => body_path_string(self.body, e),
+            HirStmt::Binder(sym) => self.body.text(sym).map(str::to_owned),
+            _ => None,
+        });
+        let expected_ty = ctx_name
+            .as_deref()
+            .and_then(|n| self.resolve_context_type(n));
+        match op {
+            BindOp::Writable => {
+                if let Some(pblock) = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Control(Control::Place, b) => Some(b),
+                    _ => None,
+                }) {
+                    let place_ty = self.check_place_block(pblock, env);
+                    if let Some(exp) = expected_ty {
+                        TaintFirewall::check_channel_taint(
+                            &self.resolver.types,
+                            place_ty,
+                            exp,
+                            self.universe.path(self.owner.file),
+                            owner_span(self.snapshot, self.owner),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                }
+            }
+            BindOp::Forward => {
+                // In `provide ctx <=>? expr`, the context name may be the first expr (if path)
+                // and the forwarded expression is the last expr.
+                let val_expr = stmts.iter().rev().find_map(|s| match *s {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                });
+                if let Some(eid) = val_expr {
+                    self.check_forward_channel_expr(eid, env, expected_ty);
+                }
+            }
+            BindOp::Value => {
+                let val_expr = stmts.iter().rev().find_map(|s| match *s {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                });
+                if let Some(eid) = val_expr {
+                    if let Some(exp) = expected_ty {
+                        self.check_expr_assigned(eid, env, exp);
+                    } else {
+                        self.check_expr(eid, env, None);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_consume_stmt(&mut self, is_inout: bool, cb: Block, env: &mut LocalEnv) {
+        let stmts = self.body.block(cb).unwrap_or_default();
+        let mut names = Vec::new();
+        for s in stmts {
+            match *s {
+                HirStmt::Binder(sym) => {
+                    if let Some(t) = self.body.text(sym) {
+                        names.push(t.to_owned());
+                    }
+                }
+                HirStmt::Expr(e) if names.is_empty() => {
+                    if let Some(p) = body_path_string(self.body, e) {
+                        names.push(p);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx_name = names.first().map(String::as_str).unwrap_or_default();
+        let local_name = names.get(1).cloned().unwrap_or_else(|| ctx_name.to_owned());
+        let ctx_ty = self
+            .resolve_context_type(ctx_name)
+            .unwrap_or_else(|| self.resolver.types.unknown());
+        if let Some(ann_h) = stmts.iter().find_map(|s| match *s {
+            HirStmt::Type(t) => Some(t),
+            _ => None,
+        }) && let Ok(ann_ty) = self
+            .resolver
+            .resolve_hir_type(self.owner, self.body, ann_h, &env.subst)
+        {
+            TaintFirewall::check_channel_taint(
+                &self.resolver.types,
+                ann_ty,
+                ctx_ty,
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, ann_h),
+                &mut self.resolver.diagnostics,
+            );
+        }
+        if let Some(def_e) = stmts
+            .iter()
+            .rev()
+            .find_map(|s| match *s {
+                HirStmt::Expr(e) => Some(e),
+                _ => None,
+            })
+            .filter(|&e| body_path_string(self.body, e).as_deref() != Some(ctx_name))
+        {
+            self.check_expr_assigned(def_e, env, ctx_ty);
+        }
+        env.bind(local_name, ctx_ty, is_inout, true, false);
+    }
+
+    fn resolve_context_type(&mut self, name: &str) -> Option<TypeId> {
+        let sym = self
+            .universe
+            .resolve(self.owner.file, name)
+            .filter(|s| s.kind == ItemKind::Context)?;
+        let (_, _, body) = self.universe.body(sym.owner)?;
+        let th = body
+            .block(body.root().fields)?
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Type(t) => Some(t),
+                _ => None,
+            })?;
+        self.resolver
+            .resolve_hir_type(sym.owner, body, th, &TypeSubst::new())
+            .ok()
+    }
+
+    fn check_channel_binding_block(
+        &mut self,
+        op: BindOp,
+        bblock: Block,
+        env: &LocalEnv,
+        expected: Option<TypeId>,
+    ) {
+        let stmts = self.body.block(bblock).unwrap_or_default();
+        match op {
+            BindOp::Writable => {
+                if let Some(pb) = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Control(Control::Place, b) => Some(b),
+                    _ => None,
+                }) {
+                    let place_ty = self.check_place_block(pb, env);
+                    if let Some(exp) = expected {
+                        TaintFirewall::check_channel_taint(
+                            &self.resolver.types,
+                            place_ty,
+                            exp,
+                            self.universe.path(self.owner.file),
+                            owner_span(self.snapshot, self.owner),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                }
+            }
+            BindOp::Forward => {
+                if let Some(eid) = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                }) {
+                    self.check_forward_channel_expr(eid, env, expected);
+                }
+            }
+            BindOp::Value => {
+                if let Some(eid) = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                }) {
+                    if let Some(exp) = expected {
+                        self.check_expr_assigned(eid, env, exp);
+                    } else {
+                        self.check_expr(eid, env, None);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_forward_channel_expr(
+        &mut self,
+        eid: ExprId,
+        env: &LocalEnv,
+        expected: Option<TypeId>,
+    ) {
+        // In `a ?? b` channel forwarding, every channel arm must match the exact expected taint.
+        let mut cur = unwrap_group(self.body, eid);
+        loop {
+            if let Some(HirExpr::Binary {
+                op: crate::hir::BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            }) = self.body.exprs().get(cur)
+            {
+                let lhs_ty = self.check_expr(*lhs, env, None);
+                if let Some(exp) = expected {
+                    TaintFirewall::check_channel_taint(
+                        &self.resolver.types,
+                        lhs_ty,
+                        exp,
+                        self.universe.path(self.owner.file),
+                        checked_span(self.snapshot, self.owner, *lhs),
+                        &mut self.resolver.diagnostics,
+                    );
+                }
+                cur = unwrap_group(self.body, *rhs);
+            } else {
+                let tail_ty = self.check_expr(cur, env, expected);
+                if let Some(exp) = expected {
+                    // If the tail is a writable place (variable/field) on `provide`, exact taint must match;
+                    // if it's a literal fallback like `"idle"` for `Reader(value <=>? upstream.value ?? "idle")`,
+                    // assign_value lifts public literal to `Secret<String>` cleanly.
+                    let is_place = self.is_writable_expr(cur, env);
+                    if is_place {
+                        TaintFirewall::check_channel_taint(
+                            &self.resolver.types,
+                            tail_ty,
+                            exp,
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, cur),
+                            &mut self.resolver.diagnostics,
+                        );
+                    } else {
+                        self.assign_value(cur, tail_ty, exp);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    fn is_writable_expr(&self, eid: ExprId, env: &LocalEnv) -> bool {
+        let eid = unwrap_group(self.body, eid);
+        match self.body.exprs().get(eid) {
+            Some(HirExpr::Ident(sym)) => self
+                .body
+                .text(*sym)
+                .and_then(|n| env.locals.get(n))
+                .is_some_and(|l| l.writable),
+            Some(HirExpr::Field {
+                base,
+                optional: false,
+                ..
+            }) => self.is_writable_expr(*base, env),
+            _ => false,
+        }
+    }
+
+    fn check_place_block(&mut self, pblock: Block, env: &LocalEnv) -> TypeId {
+        let stmts = self.body.block(pblock).unwrap_or_default();
+        let root_expr = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => Some(e),
+            _ => None,
+        });
+        let mut ty = match root_expr {
+            Some(e) => self.check_expr(e, env, None),
+            None => self.resolver.types.unknown(),
+        };
+        for s in stmts {
+            match *s {
+                HirStmt::Control(Control::Field, fb) => {
+                    if let Some(member) =
+                        self.body
+                            .block(fb)
+                            .unwrap_or_default()
+                            .iter()
+                            .find_map(|x| match *x {
+                                HirStmt::Modifier(sym)
+                                | HirStmt::Label(sym)
+                                | HirStmt::Binder(sym) => self.body.text(sym),
+                                _ => None,
+                            })
+                        && let Some((_, field_ty)) = self
+                            .resolver
+                            .types
+                            .field(self.resolver.types.secret_inner(ty).unwrap_or(ty), member)
+                    {
+                        ty = TaintFirewall::project_field_type(
+                            &mut self.resolver.types,
+                            ty,
+                            field_ty,
+                        )
+                        .unwrap_or(field_ty);
+                    }
+                }
+                HirStmt::Control(Control::Index, ib) => {
+                    if let Some(idx_e) =
+                        self.body
+                            .block(ib)
+                            .unwrap_or_default()
+                            .iter()
+                            .find_map(|x| match *x {
+                                HirStmt::Expr(e) => Some(e),
+                                _ => None,
+                            })
+                    {
+                        let idx_ty = self.check_expr(idx_e, env, None);
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            idx_ty,
+                            TaintSink::KeyOrIndex("a list index"),
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, idx_e),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                    if let Some(el) = self.resolver.types.list_elem(ty) {
+                        ty = el;
+                    }
+                }
+                _ => {}
+            }
+        }
+        ty
+    }
+
+    fn check_on_stmt(&mut self, ob: Block, env: &LocalEnv) {
+        let stmts = self.body.block(ob).unwrap_or_default();
+        let event_name = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Label(sym) => self.body.text(sym),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        // Resolve payload field types from attached component (with generic substitution!).
+        let mut fields: Vec<(Option<String>, TypeId)> = Vec::new();
+        if let Some((c_owner, ref c_subst, _)) = env.attached_component
+            && let Some((_, _, c_body)) = self.universe.body(c_owner)
+            && let Some(c_comp_body) = component_body_block(c_body)
+        {
+            for cs in c_body.block(c_comp_body).unwrap_or_default() {
+                if let HirStmt::Declare(Declaration::Event, eb) = *cs {
+                    let estmts = c_body.block(eb).unwrap_or_default();
+                    let ename = estmts
+                        .iter()
+                        .find_map(|x| match *x {
+                            HirStmt::Binder(sym) => c_body.text(sym),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    if ename == event_name {
+                        fields =
+                            self.resolve_foreign_event_fields(c_owner, c_body, estmts, c_subst);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut handler_env = env.clone();
+        let mut pos_idx = 0usize;
+        for s in stmts {
+            if let HirStmt::Control(Control::Bind(is_rest), bb) = *s {
+                if is_rest {
+                    continue;
+                }
+                let bstmts = self.body.block(bb).unwrap_or_default();
+                let key = bstmts.iter().find_map(|x| match *x {
+                    HirStmt::Label(sym) => self.body.text(sym),
+                    _ => None,
+                });
+                let binder = bstmts.iter().find_map(|x| match *x {
+                    HirStmt::Binder(sym) => self.body.text(sym),
+                    _ => None,
+                });
+                let ty = if let Some(k) = key {
+                    fields
+                        .iter()
+                        .find(|(fnm, _)| fnm.as_deref() == Some(k))
+                        .map(|(_, t)| *t)
+                } else {
+                    fields.get(pos_idx).map(|(_, t)| *t)
+                }
+                .unwrap_or_else(|| self.resolver.types.unknown());
+                pos_idx += 1;
+                if let Some(bname) = binder {
+                    handler_env.bind(bname.to_owned(), ty, false, false, false);
+                }
+            }
+        }
+        for s in stmts {
+            if !matches!(s, HirStmt::Label(_) | HirStmt::Control(Control::Bind(_), _)) {
+                self.check_stmt(*s, &mut handler_env, false);
+            }
+        }
+    }
+
+    fn resolve_foreign_event_fields(
+        &mut self,
+        c_owner: OwnerId,
+        c_body: &BodyHir,
+        estmts: &[HirStmt],
+        c_subst: &TypeSubst,
+    ) -> Vec<(Option<String>, TypeId)> {
+        let Some(pblock) = estmts.iter().find_map(|s| match *s {
+            HirStmt::Declare(Declaration::Payload, b) => Some(b),
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        let pstmts = c_body.block(pblock).unwrap_or_default();
+        if let Some(pos_ty) = pstmts.iter().find_map(|s| match *s {
+            HirStmt::Type(t) => Some(t),
+            _ => None,
+        }) {
+            let ty = self
+                .resolver
+                .resolve_hir_type(c_owner, c_body, pos_ty, c_subst)
+                .unwrap_or_else(|_| self.resolver.types.unknown());
+            return vec![(None, ty)];
+        }
+        let mut out = Vec::new();
+        for s in pstmts {
+            if let HirStmt::Declare(Declaration::Field, fb) = *s {
+                let fstmts = c_body.block(fb).unwrap_or_default();
+                let fname = fstmts.iter().find_map(|x| match *x {
+                    HirStmt::Label(sym) | HirStmt::Binder(sym) => {
+                        c_body.text(sym).map(str::to_owned)
+                    }
+                    _ => None,
+                });
+                let ty = fstmts
+                    .iter()
+                    .find_map(|x| match *x {
+                        HirStmt::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .and_then(|t| {
+                        self.resolver
+                            .resolve_hir_type(c_owner, c_body, t, c_subst)
+                            .ok()
+                    })
+                    .unwrap_or_else(|| self.resolver.types.unknown());
+                out.push((fname, ty));
+            }
+        }
+        out
+    }
+
+    fn check_emit_stmt(&mut self, eb: Block, env: &LocalEnv) {
+        let stmts = self.body.block(eb).unwrap_or_default();
+        let target_name = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Expr(e) => body_path_string(self.body, e),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        // Resolve host action or component event payload fields.
+        let expected_fields: Option<Vec<(Option<String>, TypeId)>> = if let Some(sym) = self
+            .universe
+            .resolve(self.owner.file, &target_name)
+            .filter(|s| s.kind == ItemKind::Action)
+        {
+            self.resolve_action_payload_fields(&sym)
+        } else {
+            let ev = target_name.strip_prefix("self::").unwrap_or(&target_name);
+            env.component_events.get(ev).cloned()
+        };
+
+        let mut written = BTreeSet::new();
+        let mut arg_index = 0usize;
+        for s in stmts {
+            if let HirStmt::Argument(aid) = *s
+                && let Some(arg) = self.body.args().get(aid.index())
+            {
+                let (key, eid) = match *arg {
+                    HirArg::Named(k, e) => (self.body.text(k), e),
+                    HirArg::Value(e) => (None, e),
+                    _ => continue,
+                };
+                if let Some(ref fields) = expected_fields {
+                    let matched = if let Some(k) = key {
+                        fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, (fnm, _))| fnm.as_deref() == Some(k))
+                    } else {
+                        fields.get(arg_index).map(|pair| (arg_index, pair))
+                    };
+                    if let Some((idx, (_, expected_ty))) = matched {
+                        written.insert(idx);
+                        self.check_expr_assigned(eid, env, *expected_ty);
+                    } else {
+                        self.push_error(
+                            self.expr_span(eid),
+                            "E205",
+                            "unknown action or event payload argument",
+                        );
+                    }
+                } else {
+                    self.check_expr(eid, env, None);
+                }
+                arg_index += 1;
+            }
+        }
+    }
+
+    fn resolve_action_payload_fields(
+        &mut self,
+        sym: &ResolvedSymbol,
+    ) -> Option<Vec<(Option<String>, TypeId)>> {
+        let (_, _, body) = self.universe.body(sym.owner)?;
+        let stmts = if let Some(member) = &sym.bus_member {
+            // Find `Declare(Action, b)` inside the bus whose binder matches `member`.
+            body.block(body.root().fields)?
+                .iter()
+                .find_map(|s| match *s {
+                    HirStmt::Declare(Declaration::Action, b) => {
+                        let bstmts = body.block(b)?;
+                        let bname = bstmts.iter().find_map(|x| match *x {
+                            HirStmt::Binder(n) => body.text(n),
+                            _ => None,
+                        })?;
+                        (bname == member).then_some(bstmts)
+                    }
+                    _ => None,
+                })?
+        } else {
+            body.block(body.root().fields)?
+        };
+        Some(self.resolve_foreign_event_fields(sym.owner, body, stmts, &TypeSubst::new()))
+    }
+
+    fn check_write_intent_stmt(&mut self, wb: Block, env: &LocalEnv) {
+        let stmts = self.body.block(wb).unwrap_or_default();
+        let mut first_ty = None;
+        for s in stmts {
+            if let HirStmt::Control(Control::Targets, tb) = *s {
+                for ts in self.body.block(tb).unwrap_or_default() {
+                    if let HirStmt::Control(Control::Place, pb) = *ts {
+                        let ty = self.check_place_block(pb, env);
+                        if let Some(expected) = first_ty {
+                            TaintFirewall::check_channel_taint(
+                                &self.resolver.types,
+                                ty,
+                                expected,
+                                self.universe.path(self.owner.file),
+                                owner_span(self.snapshot, self.owner),
+                                &mut self.resolver.diagnostics,
+                            );
+                        } else {
+                            first_ty = Some(ty);
+                        }
+                    }
+                }
+            }
+        }
+        for s in stmts {
+            if let HirStmt::Expr(eid) = *s {
+                if let Some(exp) = first_ty {
+                    self.check_expr_assigned(eid, env, exp);
+                } else {
+                    self.check_expr(eid, env, None);
+                }
+            }
+        }
+    }
+
+    fn check_set_stmt(&mut self, sb: Block, env: &LocalEnv) {
+        let stmts = self.body.block(sb).unwrap_or_default();
+        let place_ty = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Control(Control::Place, pb) => Some(pb),
+                _ => None,
+            })
+            .map(|pb| self.check_place_block(pb, env));
+        if let Some(eid) = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => Some(e),
+            _ => None,
+        }) {
+            if let Some(exp) = place_ty {
+                self.check_expr_assigned(eid, env, exp);
+            } else {
+                self.check_expr(eid, env, None);
+            }
+        }
+    }
+
+    fn prim(&mut self, p: PrimitiveType) -> TypeId {
+        self.resolver.types.primitive(p)
+    }
+
+    fn resolve_type_label(
+        &mut self,
+        file: crate::query::FileId,
+        label: &str,
+        taint: Taint,
+    ) -> TypeId {
+        let s = label.trim();
+        if s.is_empty() || s == "<unresolved>" {
+            let u = self.resolver.types.unknown();
+            return if taint == Taint::OuterSecret {
+                self.resolver.types.secret(u).unwrap_or(u)
+            } else {
+                u
+            };
+        }
+        if let Some(inner) = s.strip_suffix('?') {
+            let base = self.resolve_type_label(file, inner, Taint::Public);
+            return self.resolver.types.option(base);
+        }
+        if let Some(inner) = s.strip_prefix("Secret<").and_then(|r| r.strip_suffix('>')) {
+            let base = self.resolve_type_label(file, inner, Taint::Public);
+            return self.resolver.types.secret(base).unwrap_or(base);
+        }
+        if let Some(inner) = s.strip_prefix("List<").and_then(|r| r.strip_suffix('>')) {
+            let base = self.resolve_type_label(file, inner, Taint::Public);
+            return self.resolver.types.list(base);
+        }
+        if let Ok(resolved) = self
+            .resolver
+            .resolve_named_type(file, s, &[], &TypeSubst::new())
+        {
+            return resolved;
+        }
+        let u = self.resolver.types.unknown();
+        if taint == Taint::OuterSecret {
+            self.resolver.types.secret(u).unwrap_or(u)
+        } else {
+            u
+        }
+    }
+
+    fn check_expr_assigned(&mut self, expr_id: ExprId, env: &LocalEnv, expected: TypeId) -> TypeId {
+        let ty = self.check_expr(expr_id, env, Some(expected));
+        self.assign_value(expr_id, ty, expected)
+    }
+
+    fn assign_value(&mut self, expr_id: ExprId, source: TypeId, slot: TypeId) -> TypeId {
+        if self.resolver.types.assignable_direct(source, slot) {
+            return slot;
+        }
+        let dest_base = self.resolver.types.strip_option(slot);
+        // Secret auto-lifting (`T` -> `Secret<T>` when `T` is not OuterSecret).
+        if self.resolver.types.secret_inner(dest_base).is_some()
+            && self.resolver.types.taint(source) != Taint::OuterSecret
+            && !self.resolver.types.is_null(source)
+            && let Ok(lifted) = self.resolver.types.lift_secret(source)
+            && lifted == dest_base
+        {
+            return slot;
+        }
+        // Standard numeric / length coercions (`Int|Ratio -> Number`, `Length -> Size|TrackSize`).
+        if !self.resolver.types.is_option(source) {
+            let s_inner = self.resolver.types.secret_inner(source).unwrap_or(source);
+            let d_inner = self
+                .resolver
+                .types
+                .secret_inner(dest_base)
+                .unwrap_or(dest_base);
+            let can_coerce = matches!(
+                (
+                    self.resolver.types.as_primitive(s_inner),
+                    self.resolver.types.as_primitive(d_inner)
+                ),
+                (
+                    Some(PrimitiveType::Int | PrimitiveType::Ratio),
+                    Some(PrimitiveType::Number)
+                ) | (
+                    Some(PrimitiveType::Length),
+                    Some(PrimitiveType::Size | PrimitiveType::TrackSize)
+                )
+            );
+            if can_coerce && (source == s_inner || dest_base != d_inner) {
+                return slot;
+            }
+        }
+        // Check taint firewall rejection: secret flowing into a public destination!
+        if self.resolver.types.taint(source) != Taint::Public
+            && self.resolver.types.taint(slot) == Taint::Public
+        {
+            TaintFirewall::check_sink(
+                &self.resolver.types,
+                source,
+                TaintSink::PublicDestination,
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, expr_id),
+                &mut self.resolver.diagnostics,
+            );
+            return slot;
+        }
+        source
+    }
+
+    fn check_expr(&mut self, expr_id: ExprId, env: &LocalEnv, expected: Option<TypeId>) -> TypeId {
+        let want = expected.map(|ty| {
+            let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
+            self.resolver.types.strip_option(inner)
+        });
+        let Some(&expr) = self.body.exprs().get(expr_id) else {
+            return self.resolver.types.unknown();
+        };
+        let ty = match expr {
+            HirExpr::Error => self.resolver.types.unknown(),
+            HirExpr::Group(inner) => self.check_expr(inner, env, expected),
+            HirExpr::Literal(lit) => self.check_literal(lit, want),
+            HirExpr::Ident(sym) => self.check_ident(expr_id, sym, env),
+            HirExpr::Path(_) | HirExpr::Specialized(_) => self.check_path_expr(expr_id, env),
+            HirExpr::TokenRef(segs, ns) => self.check_token_ref(expr_id, segs, ns),
+            HirExpr::HandleRef(_) => self.prim(PrimitiveType::U64),
+            HirExpr::DotMember { name, args, .. } => self.check_dot_member(name, args, env, want),
+            HirExpr::Unary { op, expr: sub } => self.check_unary(expr_id, op, sub, env, want),
+            HirExpr::Binary { op, lhs, rhs } => self.check_binary(expr_id, op, lhs, rhs, env, want),
+            HirExpr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => self.check_ternary(expr_id, cond, then_expr, else_expr, env, want),
+            HirExpr::Field {
+                base,
+                field,
+                optional,
+            } => self.check_field(expr_id, base, field, optional, env),
+            HirExpr::Index {
+                base,
+                index,
+                optional,
+            } => self.check_index(expr_id, base, index, optional, env),
+            HirExpr::List(args) => self.check_list(args, env, want),
+            HirExpr::Tuple(args) => self.check_tuple(args, env, want),
+            HirExpr::Record(args) => self.check_record(args, env, want),
+            HirExpr::FmtString(args) => self.check_fmt_string(expr_id, args, env),
+            HirExpr::Call { callee, args } => self.check_call(expr_id, callee, args, env, want),
+            HirExpr::Match { input, arms } => self.check_match_expr(input, arms, env, want),
+            HirExpr::Block(block) => {
+                let mut inner = env.clone();
+                let mut last = None;
+                for &stmt in self.body.block(block).unwrap_or_default() {
+                    if let HirStmt::Expr(e) = stmt {
+                        last = Some(e);
+                    } else {
+                        self.check_stmt(stmt, &mut inner, false);
+                    }
+                }
+                match last {
+                    Some(e) => self.check_expr(e, &inner, expected),
+                    None => self.resolver.types.unknown(),
+                }
+            }
+            HirExpr::Lambda { body: body_e, .. } => self.check_expr(body_e, env, want),
+        };
+        if let Some(slot) = self.expr_types.get_mut(expr_id.index()) {
+            *slot = Some(ty);
+        }
+        ty
+    }
+
+    fn check_literal(&mut self, lit: Literal, want: Option<TypeId>) -> TypeId {
+        let want_prim = want.and_then(|t| self.resolver.types.as_primitive(t));
+        match lit {
+            Literal::Bool(_) => self.prim(PrimitiveType::Bool),
+            Literal::Null => self.prim(PrimitiveType::Null),
+            Literal::Color(_) => self.prim(PrimitiveType::Color),
+            Literal::U64(_) => self.prim(PrimitiveType::U64),
+            Literal::Str(_) | Literal::RawStr(_) => {
+                if let Some(
+                    p @ (PrimitiveType::AssetIcon
+                    | PrimitiveType::AssetImage
+                    | PrimitiveType::AssetCue
+                    | PrimitiveType::AssetFont
+                    | PrimitiveType::AssetCursor),
+                ) = want_prim
+                {
+                    self.prim(p)
+                } else {
+                    self.prim(PrimitiveType::String)
+                }
+            }
+            Literal::Float(_) => {
+                if want_prim == Some(PrimitiveType::Ratio) {
+                    self.prim(PrimitiveType::Ratio)
+                } else {
+                    self.prim(PrimitiveType::Number)
+                }
+            }
+            Literal::Int(sym) => {
+                let zero = self.body.text(sym) == Some("0");
+                match want_prim {
+                    Some(PrimitiveType::U64) => self.prim(PrimitiveType::U64),
+                    Some(PrimitiveType::Number) => self.prim(PrimitiveType::Number),
+                    Some(PrimitiveType::Ratio) if zero => self.prim(PrimitiveType::Ratio),
+                    Some(
+                        p @ (PrimitiveType::Length
+                        | PrimitiveType::Size
+                        | PrimitiveType::TrackSize
+                        | PrimitiveType::Duration
+                        | PrimitiveType::Angle),
+                    ) if zero => self.prim(p),
+                    _ => self.prim(PrimitiveType::Int),
+                }
+            }
+            Literal::Length(sym) => {
+                let suffix = self
+                    .body
+                    .text(sym)
+                    .and_then(split_numeric)
+                    .map_or("", |(_, s)| s);
+                match suffix {
+                    "x" => self.prim(PrimitiveType::RatioScale),
+                    "ms" | "s" => self.prim(PrimitiveType::Duration),
+                    "deg" | "rad" | "turn" => self.prim(PrimitiveType::Angle),
+                    "fr" => {
+                        if want_prim == Some(PrimitiveType::TrackSize) {
+                            self.prim(PrimitiveType::TrackSize)
+                        } else {
+                            self.prim(PrimitiveType::Size)
+                        }
+                    }
+                    "%" if want_prim == Some(PrimitiveType::Ratio) => {
+                        self.prim(PrimitiveType::Ratio)
+                    }
+                    _ => match want_prim {
+                        Some(PrimitiveType::Size) => self.prim(PrimitiveType::Size),
+                        Some(PrimitiveType::TrackSize) => self.prim(PrimitiveType::TrackSize),
+                        _ => self.prim(PrimitiveType::Length),
+                    },
+                }
+            }
+        }
+    }
+
+    fn check_ident(&mut self, expr_id: ExprId, sym: crate::hir::Symbol, env: &LocalEnv) -> TypeId {
+        let Some(name) = self.body.text(sym) else {
+            return self.resolver.types.unknown();
+        };
+        if let Some(local) = env.locals.get(name) {
+            self.binding_targets.insert(
+                expr_id.index(),
+                if local.is_param {
+                    BindingTarget::Param(name.to_owned())
+                } else {
+                    BindingTarget::Local(name.to_owned())
+                },
+            );
+            return local.ty;
+        }
+        self.resolve_global_value(expr_id, name, env)
+    }
+
+    fn check_path_expr(&mut self, expr_id: ExprId, env: &LocalEnv) -> TypeId {
+        let Some(name) = body_path_string(self.body, expr_id) else {
+            return self.resolver.types.unknown();
+        };
+        self.resolve_global_value(expr_id, &name, env)
+    }
+
+    fn resolve_global_value(&mut self, expr_id: ExprId, name: &str, env: &LocalEnv) -> TypeId {
+        if let Some(sym) = self.universe.resolve(self.owner.file, name) {
+            self.binding_targets.insert(
+                expr_id.index(),
+                BindingTarget::Declaration(sym.owner, sym.kind),
+            );
+            return match sym.kind {
+                ItemKind::Skin | ItemKind::Tokens | ItemKind::Theme | ItemKind::Keyframes => {
+                    self.prim(PrimitiveType::U64)
+                }
+                ItemKind::Const
+                | ItemKind::PureAlias
+                | ItemKind::State
+                | ItemKind::Computed
+                | ItemKind::Context
+                | ItemKind::Extern => self.resolve_decl_value_type(&sym),
+                _ => self.resolver.types.unknown(),
+            };
+        }
+        if let Some((owner_name, variant_name)) = name.rsplit_once("::")
+            && let Ok(ty) =
+                self.resolver
+                    .resolve_named_type(self.owner.file, owner_name, &[], &env.subst)
+            && self.resolver.types.variant(ty, variant_name).is_some()
+        {
+            self.binding_targets.insert(
+                expr_id.index(),
+                BindingTarget::EnumVariant(owner_name.to_owned(), variant_name.to_owned()),
+            );
+            return ty;
+        }
+        self.resolver.types.unknown()
+    }
+
+    fn resolve_decl_value_type(&mut self, sym: &ResolvedSymbol) -> TypeId {
+        let Some((_, _, body)) = self.universe.body(sym.owner) else {
+            return self.resolver.types.unknown();
+        };
+        let stmts = if let Some(member) = &sym.bus_member {
+            let found = body
+                .block(body.root().fields)
+                .unwrap_or_default()
+                .iter()
+                .find_map(|s| match *s {
+                    HirStmt::Declare(Declaration::Extern, b) => {
+                        let bstmts = body.block(b)?;
+                        let bname = bstmts.iter().find_map(|x| match *x {
+                            HirStmt::Binder(n) => body.text(n),
+                            _ => None,
+                        })?;
+                        (bname == member).then_some(bstmts)
+                    }
+                    _ => None,
+                });
+            match found {
+                Some(s) => s,
+                None => return self.resolver.types.unknown(),
+            }
+        } else {
+            body.block(body.root().fields).unwrap_or_default()
+        };
+        let is_secret_mod = stmts
+            .iter()
+            .any(|s| matches!(*s, HirStmt::Modifier(m) if body.text(m) == Some("secret")));
+        if let Some(th) = stmts.iter().find_map(|s| match *s {
+            HirStmt::Type(t) => Some(t),
+            _ => None,
+        }) && let Ok(ty) = self
+            .resolver
+            .resolve_hir_type(sym.owner, body, th, &TypeSubst::new())
+        {
+            return if is_secret_mod {
+                self.resolver.types.secret(ty).unwrap_or(ty)
+            } else {
+                ty
+            };
+        }
+        self.resolver.types.unknown()
+    }
+
+    fn check_token_ref(
+        &mut self,
+        expr_id: ExprId,
+        segs: crate::hir::Slice<crate::hir::Symbol>,
+        ns: u16,
+    ) -> TypeId {
+        let Some(names) = segs.get(self.body.names()) else {
+            return self.resolver.types.unknown();
+        };
+        let head_len = usize::from(ns) + 1;
+        let mut schema_name = String::new();
+        for (i, &sym) in names.iter().take(head_len).enumerate() {
+            if i > 0 {
+                schema_name.push_str("::");
+            }
+            if let Some(t) = self.body.text(sym) {
+                schema_name.push_str(t);
+            }
+        }
+        let mut key = String::new();
+        for &sym in names.iter().skip(head_len) {
+            if let Some(t) = self.body.text(sym) {
+                key.push_str(&token_key_segment(t));
+            }
+        }
+        if matches!(schema_name.as_str(), "view" | "env") {
+            let root = if schema_name == "view" {
+                QueryRoot::View
+            } else {
+                QueryRoot::Env
+            };
+            if root == QueryRoot::Env && key == ".color_scheme" {
+                let cs = self
+                    .resolver
+                    .types
+                    .prelude_enum("ColorScheme")
+                    .unwrap_or_else(|| self.resolver.types.unknown());
+                return self.resolver.types.option(cs);
+            }
+            if let Some(field) = key
+                .strip_prefix('.')
+                .and_then(|k| AuthoringSchema::query_field(root, k))
+            {
+                return self.type_from_abi_id(field.type_id);
+            }
+            return self.resolver.types.unknown();
+        }
+        let Some(sym) = self
+            .universe
+            .resolve(self.owner.file, &schema_name)
+            .filter(|s| s.kind == ItemKind::Tokens)
+        else {
+            return self.resolver.types.unknown();
+        };
+        self.binding_targets.insert(
+            expr_id.index(),
+            BindingTarget::Declaration(sym.owner, sym.kind),
+        );
+        let Some((_, _, schema_body)) = self.universe.body(sym.owner) else {
+            return self.resolver.types.unknown();
+        };
+        let mut fields = BTreeMap::new();
+        crate::sema::resolve::collect_token_fields(
+            schema_body,
+            schema_body.root().fields,
+            "",
+            &mut fields,
+        );
+        if let Some(&(th, _)) = fields.get(&key) {
+            self.resolver
+                .resolve_hir_type(sym.owner, schema_body, th, &TypeSubst::new())
+                .unwrap_or_else(|_| self.resolver.types.unknown())
+        } else {
+            self.resolver.types.unknown()
+        }
+    }
+
+    fn type_from_abi_id(&mut self, abi: u16) -> TypeId {
+        use fret_loader::*;
+        let is_opt = abi & NULLABLE_TYPE_BIT != 0;
+        let base = abi & !NULLABLE_TYPE_BIT;
+        let prim = match base {
+            TY_BOOL_ID => PrimitiveType::Bool,
+            TY_INT_ID => PrimitiveType::Int,
+            TY_U64_ID => PrimitiveType::U64,
+            TY_NUMBER_ID => PrimitiveType::Number,
+            TY_RATIO_ID => PrimitiveType::Ratio,
+            TY_RATIO_SCALE_ID => PrimitiveType::RatioScale,
+            TY_LENGTH_ID => PrimitiveType::Length,
+            TY_ANGLE_ID => PrimitiveType::Angle,
+            TY_DURATION_ID => PrimitiveType::Duration,
+            TY_COLOR_ID => PrimitiveType::Color,
+            TY_GRADIENT_ID => PrimitiveType::Gradient,
+            TY_STRING_ID => PrimitiveType::String,
+            TY_RICH_SPAN_ID => PrimitiveType::RichSpan,
+            TY_RICH_TEXT_ID => PrimitiveType::RichText,
+            TY_SIZE_SPEC_ID => PrimitiveType::Size,
+            TY_TRACK_SIZE_ID => PrimitiveType::TrackSize,
+            _ => return self.resolver.types.unknown(),
+        };
+        let ty = self.prim(prim);
+        if is_opt {
+            self.resolver.types.option(ty)
+        } else {
+            ty
+        }
+    }
+
+    fn check_dot_member(
+        &mut self,
+        name: crate::hir::Symbol,
+        args: crate::hir::Slice<HirArg>,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let member = self.body.text(name).unwrap_or_default();
+        if let Some(ty) = want
+            && self.resolver.types.is_enum(ty)
+            && let Some((_, payload_ty)) = self.resolver.types.variant(ty, member)
+        {
+            for arg in args.get(self.body.args()).unwrap_or_default() {
+                match *arg {
+                    HirArg::Value(e) => {
+                        if let Some(pt) = payload_ty {
+                            self.check_expr_assigned(e, env, pt);
+                        } else {
+                            self.check_expr(e, env, None);
+                        }
+                    }
+                    HirArg::Named(k, e) => {
+                        let hint = payload_ty.and_then(|pt| {
+                            self.resolver
+                                .types
+                                .field(pt, self.body.text(k).unwrap_or_default())
+                                .map(|(_, ft)| ft)
+                        });
+                        if let Some(h) = hint {
+                            self.check_expr_assigned(e, env, h);
+                        } else {
+                            self.check_expr(e, env, None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return ty;
+        }
+        if matches!(member, "high_contrast" | "reduced_motion")
+            && (env.in_pseudo || want == Some(self.prim(PrimitiveType::Bool)))
+        {
+            return self.prim(PrimitiveType::Bool);
+        }
+        if PSEUDO_STATES.contains(&member)
+            && (env.in_pseudo || want == Some(self.prim(PrimitiveType::Bool)))
+        {
+            return self.prim(PrimitiveType::Bool);
+        }
+        if want == Some(self.prim(PrimitiveType::TrackSize)) && member == "fit" {
+            return self.prim(PrimitiveType::TrackSize);
+        }
+        if want == Some(self.prim(PrimitiveType::Size))
+            && matches!(member, "fit" | "fill" | "auto" | "split_lead" | "unbounded")
+        {
+            return self.prim(PrimitiveType::Size);
+        }
+        for arg in args.get(self.body.args()).unwrap_or_default() {
+            match *arg {
+                HirArg::Value(e) | HirArg::Named(_, e) => {
+                    self.check_expr(e, env, None);
+                }
+                _ => {}
+            }
+        }
+        self.prim(PrimitiveType::U64)
+    }
+
+    fn check_unary(
+        &mut self,
+        expr_id: ExprId,
+        op: crate::hir::UnaryOp,
+        sub: ExprId,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let sub_ty = self.check_expr(sub, env, want);
+        let secret = self.resolver.types.secret_inner(sub_ty);
+        let inner = secret.unwrap_or(sub_ty);
+        let out = match op {
+            crate::hir::UnaryOp::Not => self.prim(PrimitiveType::Bool),
+            crate::hir::UnaryOp::Negate => {
+                if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::Ratio) {
+                    self.prim(PrimitiveType::Number)
+                } else {
+                    inner
+                }
+            }
+        };
+        if secret.is_some() {
+            match self.resolver.types.lift_secret(out) {
+                Ok(t) => t,
+                Err(err) => {
+                    self.push_error(self.expr_span(expr_id), err.code(), err.message());
+                    out
+                }
+            }
+        } else {
+            out
+        }
+    }
+
+    fn check_binary(
+        &mut self,
+        expr_id: ExprId,
+        op: crate::hir::BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        use crate::hir::BinaryOp as Op;
+        if matches!(op, Op::And | Op::Or) {
+            let bool_ty = self.prim(PrimitiveType::Bool);
+            let l = self.check_expr(lhs, env, Some(bool_ty));
+            TaintFirewall::check_sink(
+                &self.resolver.types,
+                l,
+                TaintSink::ControlFlowCondition,
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, lhs),
+                &mut self.resolver.diagnostics,
+            );
+            let r = self.check_expr(rhs, env, Some(bool_ty));
+            TaintFirewall::check_sink(
+                &self.resolver.types,
+                r,
+                TaintSink::ControlFlowCondition,
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, rhs),
+                &mut self.resolver.diagnostics,
+            );
+            return bool_ty;
+        }
+        let left_ty = self.check_expr(lhs, env, want);
+        let left_inner = self
+            .resolver
+            .types
+            .strip_option(self.resolver.types.secret_inner(left_ty).unwrap_or(left_ty));
+        let right_hint = if !self.resolver.types.is_null(left_ty)
+            && !matches!(op, Op::Multiply | Op::Divide | Op::Remainder)
+        {
+            Some(left_inner)
+        } else if op == Op::Coalesce {
+            want
+        } else {
+            None
+        };
+        let mut right_ty = self.check_expr(rhs, env, right_hint);
+
+        if op == Op::Coalesce {
+            if !TaintFirewall::check_sink(
+                &self.resolver.types,
+                left_ty,
+                TaintSink::DiscriminantOrNullCheck("the null check of ??"),
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, expr_id),
+                &mut self.resolver.diagnostics,
+            ) {
+                return self.resolver.types.unknown();
+            }
+            if !self.resolver.types.is_option(left_ty) {
+                return left_ty;
+            }
+            if self.resolver.types.is_null(left_ty) {
+                return right_ty;
+            }
+            let present = self.resolver.types.strip_option(left_ty);
+            if self.resolver.types.secret_inner(present).is_some()
+                && !self.resolver.types.is_null(right_ty)
+                && !self.resolver.types.is_option(right_ty)
+            {
+                right_ty = self.assign_value(rhs, right_ty, present);
+            }
+            return self
+                .resolver
+                .types
+                .merge_branch_types(present, right_ty)
+                .unwrap_or(present);
+        }
+
+        // Null comparison (`x == null` / `x != null`).
+        if matches!(op, Op::Equal | Op::NotEqual)
+            && (self.resolver.types.is_null(left_ty) || self.resolver.types.is_null(right_ty))
+        {
+            let target = if self.resolver.types.is_null(left_ty) {
+                right_ty
+            } else {
+                left_ty
+            };
+            TaintFirewall::check_sink(
+                &self.resolver.types,
+                target,
+                TaintSink::DiscriminantOrNullCheck("a null check"),
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, expr_id),
+                &mut self.resolver.diagnostics,
+            );
+            return self.prim(PrimitiveType::Bool);
+        }
+
+        let secret = self.resolver.types.taint(left_ty) != Taint::Public
+            || self.resolver.types.taint(right_ty) != Taint::Public;
+        let right_inner = self.resolver.types.strip_option(
+            self.resolver
+                .types
+                .secret_inner(right_ty)
+                .unwrap_or(right_ty),
+        );
+
+        let out = if matches!(
+            op,
+            Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
+        ) {
+            self.prim(PrimitiveType::Bool)
+        } else {
+            let lp = self.resolver.types.as_primitive(left_inner);
+            let rp = self.resolver.types.as_primitive(right_inner);
+            match (lp, rp, op) {
+                (Some(a), Some(b), _) if a.is_ordinary_numeric() && b.is_ordinary_numeric() => {
+                    if a == PrimitiveType::Int && b == PrimitiveType::Int && op != Op::Divide {
+                        self.prim(PrimitiveType::Int)
+                    } else {
+                        self.prim(PrimitiveType::Number)
+                    }
+                }
+                (Some(PrimitiveType::U64), Some(PrimitiveType::U64), _) => {
+                    self.prim(PrimitiveType::U64)
+                }
+                (Some(a), Some(b), Op::Add | Op::Subtract) if a == b && a.is_dimensional() => {
+                    self.prim(a)
+                }
+                (Some(a), Some(b), Op::Multiply | Op::Divide)
+                    if a.is_dimensional() && b.is_ordinary_numeric() =>
+                {
+                    self.prim(a)
+                }
+                (Some(a), Some(b), Op::Multiply)
+                    if a.is_ordinary_numeric() && b.is_dimensional() =>
+                {
+                    self.prim(b)
+                }
+                (Some(a), Some(b), Op::Divide) if a == b && a.is_dimensional() => {
+                    self.prim(PrimitiveType::Number)
+                }
+                _ => left_inner,
+            }
+        };
+
+        if secret {
+            self.resolver.types.lift_secret(out).unwrap_or(out)
+        } else {
+            out
+        }
+    }
+
+    fn check_ternary(
+        &mut self,
+        expr_id: ExprId,
+        cond: ExprId,
+        then_expr: ExprId,
+        else_expr: ExprId,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let bool_ty = self.prim(PrimitiveType::Bool);
+        let cty = self.check_expr(cond, env, Some(bool_ty));
+        TaintFirewall::check_sink(
+            &self.resolver.types,
+            cty,
+            TaintSink::ControlFlowCondition,
+            self.universe.path(self.owner.file),
+            checked_span(self.snapshot, self.owner, cond),
+            &mut self.resolver.diagnostics,
+        );
+        let mut yes = self.check_expr(then_expr, env, want);
+        let mut no = self.check_expr(else_expr, env, want);
+        if self.resolver.types.merge_branch_types(yes, no).is_none() {
+            if self.resolver.types.taint(yes) == Taint::OuterSecret
+                && !self.resolver.types.is_null(no)
+            {
+                no = self.assign_value(else_expr, no, yes);
+            } else if self.resolver.types.taint(no) == Taint::OuterSecret
+                && !self.resolver.types.is_null(yes)
+            {
+                yes = self.assign_value(then_expr, yes, no);
+            }
+        }
+        self.resolver
+            .types
+            .merge_branch_types(yes, no)
+            .unwrap_or_else(|| {
+                let _ = expr_id;
+                yes
+            })
+    }
+
+    fn check_field(
+        &mut self,
+        expr_id: ExprId,
+        base: ExprId,
+        field_sym: crate::hir::Symbol,
+        _optional: bool,
+        env: &LocalEnv,
+    ) -> TypeId {
+        let member = self.body.text(field_sym).unwrap_or_default();
+        if let Some(HirExpr::Ident(sym)) = self.body.exprs().get(unwrap_group(self.body, base)) {
+            match self.body.text(*sym) {
+                Some("scroll") => {
+                    if let Some(f) = AuthoringSchema::query_field(QueryRoot::Scroll, member) {
+                        return self.type_from_abi_id(f.type_id);
+                    }
+                    return self.resolver.types.unknown();
+                }
+                Some("container") => {
+                    if let Some(f) = AuthoringSchema::query_field(QueryRoot::Container, member) {
+                        return self.type_from_abi_id(f.type_id);
+                    }
+                    return self.resolver.types.unknown();
+                }
+                _ => {}
+            }
+        }
+        if let Some(HirExpr::HandleRef(_)) = self.body.exprs().get(unwrap_group(self.body, base)) {
+            return self.resolver.types.unknown();
+        }
+        let mut recv_ty = self.check_expr(base, env, None);
+        for seg in member.split('.') {
+            let inner = self.resolver.types.secret_inner(recv_ty).unwrap_or(recv_ty);
+            if let Some((_, field_ty)) = self.resolver.types.field(inner, seg) {
+                recv_ty =
+                    TaintFirewall::project_field_type(&mut self.resolver.types, recv_ty, field_ty)
+                        .unwrap_or_else(|err| {
+                            self.push_error(self.expr_span(expr_id), err.code(), err.message());
+                            field_ty
+                        });
+            } else {
+                return self.resolver.types.unknown();
+            }
+        }
+        recv_ty
+    }
+
+    fn check_index(
+        &mut self,
+        expr_id: ExprId,
+        base: ExprId,
+        index: ExprId,
+        _optional: bool,
+        env: &LocalEnv,
+    ) -> TypeId {
+        let list_ty = self.check_expr(base, env, None);
+        let idx_ty = self.check_expr(index, env, None);
+        let list_ok = TaintFirewall::check_sink(
+            &self.resolver.types,
+            list_ty,
+            TaintSink::CollectionStructure("a list index operation"),
+            self.universe.path(self.owner.file),
+            checked_span(self.snapshot, self.owner, expr_id),
+            &mut self.resolver.diagnostics,
+        );
+        let idx_ok = TaintFirewall::check_sink(
+            &self.resolver.types,
+            idx_ty,
+            TaintSink::KeyOrIndex("a list index"),
+            self.universe.path(self.owner.file),
+            checked_span(self.snapshot, self.owner, expr_id),
+            &mut self.resolver.diagnostics,
+        );
+        if !list_ok || !idx_ok {
+            return self.resolver.types.unknown();
+        }
+        let Some(elem) = self.resolver.types.list_elem(list_ty) else {
+            return self.resolver.types.unknown();
+        };
+        if self.resolver.types.is_option(list_ty) {
+            self.resolver.types.option(elem)
+        } else {
+            elem
+        }
+    }
+
+    fn check_list(
+        &mut self,
+        args: crate::hir::Slice<HirArg>,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let mut elem = want.and_then(|w| self.resolver.types.list_elem(w));
+        for arg in args.get(self.body.args()).unwrap_or_default() {
+            match *arg {
+                HirArg::Spread(e) => {
+                    let st = self.check_expr(e, env, None);
+                    TaintFirewall::check_sink(
+                        &self.resolver.types,
+                        st,
+                        TaintSink::CollectionStructure("a list spread"),
+                        self.universe.path(self.owner.file),
+                        checked_span(self.snapshot, self.owner, e),
+                        &mut self.resolver.diagnostics,
+                    );
+                    if elem.is_none() {
+                        elem = self.resolver.types.list_elem(st);
+                    }
+                }
+                HirArg::Value(e) => {
+                    let vt = self.check_expr(e, env, elem);
+                    if elem.is_none() {
+                        elem = Some(vt);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let elem_ty = elem.unwrap_or_else(|| self.resolver.types.unknown());
+        self.resolver.types.list(elem_ty)
+    }
+
+    fn check_tuple(
+        &mut self,
+        args: crate::hir::Slice<HirArg>,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let want_items = want.and_then(|w| match self.resolver.types.get(w) {
+            TypeKind::Tuple(items) => Some(items.clone()),
+            _ => None,
+        });
+        let mut out = Vec::new();
+        for (i, arg) in args
+            .get(self.body.args())
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            if let HirArg::Value(e) = *arg {
+                let hint = want_items.as_ref().and_then(|items| items.get(i).copied());
+                out.push(self.check_expr(e, env, hint));
+            }
+        }
+        self.resolver.types.tuple(out)
+    }
+
+    fn check_record(
+        &mut self,
+        args: crate::hir::Slice<HirArg>,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let want_fields: Option<Vec<(String, TypeId)>> =
+            want.and_then(|w| match self.resolver.types.get(w) {
+                TypeKind::Nominal(def) if def.kind == NominalKind::Struct => Some(
+                    def.members
+                        .iter()
+                        .filter_map(|(n, t)| Some((n.clone(), (*t)?)))
+                        .collect(),
+                ),
+                TypeKind::Record(fields) => Some(fields.clone()),
+                _ => None,
+            });
+        let mut fields = BTreeMap::new();
+        for arg in args.get(self.body.args()).unwrap_or_default() {
+            match *arg {
+                HirArg::Named(k, e) => {
+                    let fname = self.body.text(k).unwrap_or_default().to_owned();
+                    let hint = want_fields
+                        .as_ref()
+                        .and_then(|wf| wf.iter().find(|(n, _)| n == &fname).map(|(_, t)| *t));
+                    let fty = match hint {
+                        Some(h) => self.check_expr_assigned(e, env, h),
+                        None => self.check_expr(e, env, None),
+                    };
+                    fields.insert(fname, fty);
+                }
+                HirArg::Spread(e) => {
+                    let st = self.check_expr(e, env, None);
+                    TaintFirewall::check_sink(
+                        &self.resolver.types,
+                        st,
+                        TaintSink::CollectionStructure("a record spread"),
+                        self.universe.path(self.owner.file),
+                        checked_span(self.snapshot, self.owner, e),
+                        &mut self.resolver.diagnostics,
+                    );
+                    if let TypeKind::Nominal(def) = self
+                        .resolver
+                        .types
+                        .get(self.resolver.types.strip_option(st))
+                        .clone()
+                        && def.kind == NominalKind::Struct
+                    {
+                        for (n, t) in def.members {
+                            if let Some(ft) = t {
+                                fields.insert(n, ft);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(w) = want
+            && want_fields.is_some()
+        {
+            return w;
+        }
+        self.resolver.types.record(fields.into_iter().collect())
+    }
+
+    fn check_fmt_string(
+        &mut self,
+        expr_id: ExprId,
+        args: crate::hir::Slice<HirArg>,
+        env: &LocalEnv,
+    ) -> TypeId {
+        let mut any_secret = false;
+        for arg in args.get(self.body.args()).unwrap_or_default() {
+            if let HirArg::Interpolate(eid, precision) = *arg {
+                let ty = self.check_expr(eid, env, None);
+                if !self.resolver.types.is_unknown(ty) {
+                    let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
+                    let prim = self.resolver.types.as_primitive(inner);
+                    let valid_scalar = matches!(
+                        prim,
+                        Some(
+                            PrimitiveType::String
+                                | PrimitiveType::Int
+                                | PrimitiveType::U64
+                                | PrimitiveType::Number
+                                | PrimitiveType::Ratio
+                                | PrimitiveType::Bool
+                        )
+                    );
+                    let valid_prec = precision.is_none()
+                        || matches!(prim, Some(PrimitiveType::Number | PrimitiveType::Ratio));
+                    if self.resolver.types.is_option(ty)
+                        || self.resolver.types.is_option(inner)
+                        || !valid_scalar
+                        || !valid_prec
+                    {
+                        self.push_error(
+                            self.expr_span(eid),
+                            "E210",
+                            "format requires a non-null scalar, with precision only on Number or Ratio",
+                        );
+                    }
+                }
+                if self.resolver.types.taint(ty) == Taint::OuterSecret {
+                    any_secret = true;
+                }
+            }
+        }
+        let str_ty = self.prim(PrimitiveType::String);
+        if any_secret {
+            self.resolver.types.secret(str_ty).unwrap_or_else(|err| {
+                self.push_error(self.expr_span(expr_id), err.code(), err.message());
+                str_ty
+            })
+        } else {
+            str_ty
+        }
+    }
+
+    fn check_call(
+        &mut self,
+        expr_id: ExprId,
+        callee: ExprId,
+        args: crate::hir::Slice<HirArg>,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let name = body_path_string(self.body, callee).unwrap_or_default();
+        let arg_slice: Vec<HirArg> = args.get(self.body.args()).unwrap_or_default().to_vec();
+
+        // Special built-in calls.
+        match name.as_str() {
+            "is_provided" => {
+                self.binding_targets
+                    .insert(expr_id.index(), BindingTarget::Builtin(name));
+                return self.prim(PrimitiveType::Bool);
+            }
+            "secret" => {
+                self.binding_targets
+                    .insert(expr_id.index(), BindingTarget::Builtin(name));
+                if let Some(HirArg::Value(e)) = arg_slice.first() {
+                    let ty = self.check_expr(*e, env, None);
+                    return self.resolver.types.lift_secret(ty).unwrap_or(ty);
+                }
+                return self.resolver.types.unknown();
+            }
+            "span" => return self.check_span_call(expr_id, &arg_slice, env),
+            "rich" => return self.check_rich_call(expr_id, &arg_slice, env),
+            "t" => {
+                self.binding_targets
+                    .insert(expr_id.index(), BindingTarget::Builtin(name));
+                for arg in &arg_slice {
+                    if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
+                        let ty = self.check_expr(e, env, None);
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            ty,
+                            TaintSink::StyleOrGeometryProp("localization"),
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, e),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                }
+                return self.prim(PrimitiveType::String);
+            }
+            "input_prompt" => {
+                self.binding_targets
+                    .insert(expr_id.index(), BindingTarget::Builtin(name));
+                return self.prim(PrimitiveType::RichText);
+            }
+            "asset" => {
+                self.binding_targets
+                    .insert(expr_id.index(), BindingTarget::Builtin(name));
+                let target = want.unwrap_or_else(|| self.prim(PrimitiveType::AssetImage));
+                if let Some(HirArg::Value(e)) = arg_slice.first() {
+                    return self.check_expr(*e, env, Some(target));
+                }
+                return target;
+            }
+            "find_key" | "contains" => {
+                return self.check_bounded_lookup(expr_id, &name, &arg_slice, env);
+            }
+            _ => {}
+        }
+
+        // Module/imported `fn` or `skin` resolution (NOT shadowed by local parameter names!).
+        if let Some(sym) = self.universe.resolve(self.owner.file, &name) {
+            self.binding_targets.insert(
+                expr_id.index(),
+                BindingTarget::Declaration(sym.owner, sym.kind),
+            );
+            if sym.kind == ItemKind::Fn {
+                return self.check_user_fn_call(expr_id, callee, &sym, &arg_slice, env);
+            }
+            if sym.kind == ItemKind::Skin {
+                for arg in &arg_slice {
+                    if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
+                        let ty = self.check_expr(e, env, None);
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            ty,
+                            TaintSink::SkinSelector,
+                            self.universe.path(self.owner.file),
+                            checked_span(self.snapshot, self.owner, e),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                }
+                return self.prim(PrimitiveType::U64);
+            }
+        }
+
+        // Qualified enum variant constructor (`Enum::Variant(...)`).
+        if let Some((owner_name, variant_name)) = name.rsplit_once("::")
+            && let Ok(ty) =
+                self.resolver
+                    .resolve_named_type(self.owner.file, owner_name, &[], &env.subst)
+            && self.resolver.types.is_enum(ty)
+        {
+            for arg in &arg_slice {
+                if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
+                    self.check_expr(e, env, None);
+                }
+            }
+            self.binding_targets.insert(
+                expr_id.index(),
+                BindingTarget::EnumVariant(owner_name.to_owned(), variant_name.to_owned()),
+            );
+            return ty;
+        }
+
+        // Built-in prelude math/color/size/track functions.
+        self.check_prelude_call(expr_id, &name, &arg_slice, env, want)
+    }
+
+    fn check_span_call(&mut self, expr_id: ExprId, args: &[HirArg], env: &LocalEnv) -> TypeId {
+        let mut text_ty = None;
+        for (i, arg) in args.iter().enumerate() {
+            let (key, eid) = match *arg {
+                HirArg::Named(k, e) => (self.body.text(k).unwrap_or_default(), e),
+                HirArg::Value(e) => (if i == 0 { "text" } else { "" }, e),
+                _ => continue,
+            };
+            if key == "text" {
+                let ty = self.check_expr(eid, env, None);
+                let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
+                if !self.resolver.types.is_unknown(ty)
+                    && (self.resolver.types.is_any_nullable(ty)
+                        || self.resolver.types.as_primitive(inner) != Some(PrimitiveType::String))
+                {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        "span requires non-null String text",
+                    );
+                }
+                text_ty = Some(ty);
+            } else {
+                let hint = self.property_hint(key);
+                let ty = self.check_expr(eid, env, hint);
+                TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    ty,
+                    TaintSink::StyleOrGeometryProp(key),
+                    self.universe.path(self.owner.file),
+                    checked_span(self.snapshot, self.owner, eid),
+                    &mut self.resolver.diagnostics,
+                );
+            }
+        }
+        let span_ty = self.prim(PrimitiveType::RichSpan);
+        if text_ty.is_some_and(|t| self.resolver.types.taint(t) != Taint::Public) {
+            self.resolver.types.secret(span_ty).unwrap_or(span_ty)
+        } else {
+            span_ty
+        }
+    }
+
+    fn check_rich_call(&mut self, expr_id: ExprId, args: &[HirArg], env: &LocalEnv) -> TypeId {
+        let rich_ty = self.prim(PrimitiveType::RichText);
+        let Some(HirArg::Value(arg_e)) = args.first() else {
+            return rich_ty;
+        };
+        let unwrapped = unwrap_group(self.body, *arg_e);
+        if let Some(HirExpr::List(list_args)) = self.body.exprs().get(unwrapped) {
+            let mut any_secret = false;
+            for item in list_args.get(self.body.args()).unwrap_or_default() {
+                if let HirArg::Value(e) = *item {
+                    let ty = self.check_expr(e, env, None);
+                    let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
+                    if !self.resolver.types.is_unknown(ty)
+                        && (self.resolver.types.is_any_nullable(ty)
+                            || self.resolver.types.as_primitive(inner)
+                                != Some(PrimitiveType::RichSpan))
+                    {
+                        self.push_error(
+                            self.expr_span(expr_id),
+                            "E205",
+                            "rich requires a list of non-null RichSpan",
+                        );
+                    }
+                    if self.resolver.types.taint(ty) == Taint::OuterSecret {
+                        any_secret = true;
+                    }
+                }
+            }
+            return if any_secret {
+                self.resolver.types.secret(rich_ty).unwrap_or(rich_ty)
+            } else {
+                rich_ty
+            };
+        }
+        let ty = self.check_expr(*arg_e, env, None);
+        if self.resolver.types.taint(ty) != Taint::Public {
+            self.resolver.types.secret(rich_ty).unwrap_or(rich_ty)
+        } else {
+            rich_ty
+        }
+    }
+
+    fn check_bounded_lookup(
+        &mut self,
+        expr_id: ExprId,
+        name: &str,
+        args: &[HirArg],
+        env: &LocalEnv,
+    ) -> TypeId {
+        let mut arg_exprs = Vec::new();
+        for arg in args {
+            if let HirArg::Value(e) = *arg {
+                arg_exprs.push(e);
+            }
+        }
+        let list_ty = arg_exprs
+            .first()
+            .map(|&e| {
+                let t = self.check_expr(e, env, None);
+                TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    t,
+                    TaintSink::CollectionStructure("bounded lookup"),
+                    self.universe.path(self.owner.file),
+                    checked_span(self.snapshot, self.owner, e),
+                    &mut self.resolver.diagnostics,
+                );
+                t
+            })
+            .unwrap_or_else(|| self.resolver.types.unknown());
+        if let Some(&key_e) = arg_exprs.last() {
+            let kty = self.check_expr(key_e, env, None);
+            TaintFirewall::check_sink(
+                &self.resolver.types,
+                kty,
+                TaintSink::KeyOrIndex("a bounded lookup key"),
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, key_e),
+                &mut self.resolver.diagnostics,
+            );
+        }
+        let _ = expr_id;
+        if name == "contains" {
+            self.prim(PrimitiveType::Bool)
+        } else {
+            let elem = self
+                .resolver
+                .types
+                .list_elem(list_ty)
+                .unwrap_or_else(|| self.resolver.types.unknown());
+            self.resolver.types.option(elem)
+        }
+    }
+
+    fn check_user_fn_call(
+        &mut self,
+        _expr_id: ExprId,
+        callee: ExprId,
+        sym: &ResolvedSymbol,
+        args: &[HirArg],
+        env: &LocalEnv,
+    ) -> TypeId {
+        let Some((fn_snap, _, fn_body)) = self.universe.body(sym.owner) else {
+            return self.resolver.types.unknown();
+        };
+        let generics = extract_type_params(fn_body);
+        let params = extract_fn_params(fn_body);
+        let mut subst = TypeSubst::new();
+        for (g, th) in generics.iter().zip(path_type_args(self.body, callee)) {
+            if let Ok(t) = self
+                .resolver
+                .resolve_hir_type(self.owner, self.body, th, &env.subst)
+            {
+                subst.insert(g.clone(), t);
+            }
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let (key, eid) = match *arg {
+                HirArg::Named(k, e) => (self.body.text(k), e),
+                HirArg::Value(e) => (None, e),
+                _ => continue,
+            };
+            let param = if let Some(k) = key {
+                params.iter().find(|p| fn_body.text(p.name) == Some(k))
+            } else {
+                params.get(i)
+            };
+            let val_ty = self.check_expr(eid, env, None);
+            if let Some(p) = param
+                && let Some(th) = p.ty
+            {
+                if !generics.is_empty() {
+                    self.resolver.infer_hir_type_args(
+                        sym.owner.file,
+                        fn_body,
+                        th,
+                        val_ty,
+                        &generics,
+                        &mut subst,
+                    );
+                }
+                if let Ok(expected) = self
+                    .resolver
+                    .resolve_hir_type(sym.owner, fn_body, th, &subst)
+                {
+                    self.assign_value(eid, val_ty, expected);
+                }
+            }
+        }
+        // Re-check instantiated generic function body with concrete types so generics
+        // cannot launder `Secret<T>`!
+        if !generics.is_empty() && !subst.is_empty() && self.instantiation_depth < 8 {
+            let mut sub = ExprChecker::new(
+                self.universe,
+                sym.owner,
+                fn_snap,
+                fn_body,
+                self.instantiation_depth + 1,
+            );
+            // Copy concrete substituted types into sub's arena.
+            let mut sub_subst = TypeSubst::new();
+            for (k, &v) in &subst {
+                let copied = copy_type_between(&self.resolver.types, v, &mut sub.resolver.types);
+                sub_subst.insert(k.clone(), copied);
+            }
+            sub.check_fn_with_subst(&sub_subst);
+            let out = sub.finish();
+            self.resolver.diagnostics.extend(out.diagnostics);
+        }
+        fn_body
+            .block(fn_body.root().fields)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Type(t) => Some(t),
+                _ => None,
+            })
+            .and_then(|t| {
+                self.resolver
+                    .resolve_hir_type(sym.owner, fn_body, t, &subst)
+                    .ok()
+            })
+            .unwrap_or_else(|| self.resolver.types.unknown())
+    }
+
+    fn check_prelude_call(
+        &mut self,
+        expr_id: ExprId,
+        name: &str,
+        args: &[HirArg],
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let mut val_tys = Vec::new();
+        for arg in args {
+            if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
+                val_tys.push(self.check_expr(e, env, None));
+            }
+        }
+        let any_tainted = val_tys
+            .iter()
+            .any(|&t| self.resolver.types.taint(t) != Taint::Public);
+        let first = val_tys.first().copied();
+        let inner_first = first.map(|t| self.resolver.types.secret_inner(t).unwrap_or(t));
+
+        let is_layout_or_paint = matches!(
+            name,
+            "linear_rgba"
+                | "srgba"
+                | "oklch"
+                | "with_alpha"
+                | "mix_color"
+                | "linear_gradient"
+                | "radial_gradient"
+                | "conic_gradient"
+                | "fr"
+                | "flex_fit"
+                | "fit_content"
+                | "minmax"
+                | "repeat"
+        ) || (name == "clamp"
+            && (want == Some(self.prim(PrimitiveType::Size))
+                || val_tys
+                    .iter()
+                    .any(|&t| self.resolver.types.as_primitive(t) == Some(PrimitiveType::Size))));
+
+        if is_layout_or_paint && any_tainted {
+            let tainted_ty = val_tys
+                .iter()
+                .copied()
+                .find(|&t| self.resolver.types.taint(t) != Taint::Public)
+                .unwrap_or_else(|| self.resolver.types.unknown());
+            TaintFirewall::check_sink(
+                &self.resolver.types,
+                tainted_ty,
+                TaintSink::LayoutOrPaintConstructor,
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, expr_id),
+                &mut self.resolver.diagnostics,
+            );
+            return self.resolver.types.unknown();
+        }
+
+        let base_out = match name {
+            "ratio" => self.prim(PrimitiveType::Ratio),
+            "abs" | "min" | "max" => {
+                inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
+            }
+            "round" | "floor" | "ceil" | "sin" | "cos" | "inverse_lerp" => {
+                self.prim(PrimitiveType::Number)
+            }
+            "atan2" => self.prim(PrimitiveType::Angle),
+            "lerp" | "remap" => inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number)),
+            "clamp" => {
+                if want == Some(self.prim(PrimitiveType::Size)) {
+                    self.prim(PrimitiveType::Size)
+                } else {
+                    inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
+                }
+            }
+            "fr" => {
+                if want == Some(self.prim(PrimitiveType::TrackSize)) {
+                    self.prim(PrimitiveType::TrackSize)
+                } else {
+                    self.prim(PrimitiveType::Size)
+                }
+            }
+            "flex_fit" => self.prim(PrimitiveType::Size),
+            "pct" => self.prim(PrimitiveType::Length),
+            "fit_content" | "minmax" | "repeat" => self.prim(PrimitiveType::TrackSize),
+            "linear_rgba" | "srgba" | "oklch" | "with_alpha" | "mix_color" => {
+                self.prim(PrimitiveType::Color)
+            }
+            "linear_gradient" | "radial_gradient" | "conic_gradient" => {
+                self.prim(PrimitiveType::Gradient)
+            }
+            "key_chord_caption" | "key_chord_aria" | "key_chord_spoken" => {
+                self.prim(PrimitiveType::String)
+            }
+            "len" => {
+                let int_ty = self.prim(PrimitiveType::Int);
+                return if first.is_some_and(|t| self.resolver.types.taint(t) == Taint::OuterSecret)
+                {
+                    self.resolver.types.secret(int_ty).unwrap_or(int_ty)
+                } else {
+                    int_ty
+                };
+            }
+            _ => return self.resolver.types.unknown(),
+        };
+        if any_tainted {
+            self.resolver
+                .types
+                .lift_secret(base_out)
+                .unwrap_or(base_out)
+        } else {
+            base_out
+        }
+    }
+
+    fn check_match_expr(
+        &mut self,
+        input: ExprId,
+        arms: Block,
+        env: &LocalEnv,
+        want: Option<TypeId>,
+    ) -> TypeId {
+        let scr_ty = self.check_expr(input, env, None);
+        TaintFirewall::check_sink(
+            &self.resolver.types,
+            scr_ty,
+            TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
+            self.universe.path(self.owner.file),
+            checked_span(self.snapshot, self.owner, input),
+            &mut self.resolver.diagnostics,
+        );
+        let mut joined: Option<TypeId> = None;
+        let mut arm_pats = Vec::new();
+        for stmt in self.body.block(arms).unwrap_or_default() {
+            if let HirStmt::ValueArm(ab) = *stmt {
+                let astmts = self.body.block(ab).unwrap_or_default();
+                let mut arm_env = env.clone();
+                if let Some(HirStmt::Pattern(p)) = astmts.first() {
+                    arm_pats.push(*p);
+                    self.bind_match_pattern(*p, scr_ty, &mut arm_env);
+                }
+                if let Some(HirStmt::Expr(val_e)) = astmts.get(1) {
+                    let vty = self.check_expr(*val_e, &arm_env, want);
+                    joined = match joined {
+                        None => Some(vty),
+                        Some(prev) => self
+                            .resolver
+                            .types
+                            .merge_branch_types(prev, vty)
+                            .or(Some(prev)),
+                    };
+                }
+            }
+        }
+        self.check_match_exhaustiveness(input, scr_ty, &arm_pats);
+        joined.unwrap_or_else(|| self.resolver.types.unknown())
+    }
+
+    fn check_match_exhaustiveness(
+        &mut self,
+        scrutinee: ExprId,
+        scr_ty: TypeId,
+        pats: &[Handle<HirPattern>],
+    ) {
+        let base_ty = self.resolver.types.strip_option(scr_ty);
+        let TypeKind::Nominal(def) = self.resolver.types.get(base_ty).clone() else {
+            return;
+        };
+        if def.kind != NominalKind::Enum {
+            return;
+        }
+        let caller_pkg = self.universe.scope(self.owner.file).map(|s| s.package);
+        let is_external = def
+            .origin
+            .zip(caller_pkg)
+            .is_some_and(|(orig, pkg)| orig.package != pkg);
+        let mut has_wildcard = false;
+        let mut covered = BTreeSet::new();
+        let mut covers_null = false;
+        for &p in pats {
+            self.collect_pattern_coverage(p, &mut has_wildcard, &mut covered, &mut covers_null);
+        }
+        if is_external && !has_wildcard {
+            self.push_error(
+                self.expr_span(scrutinee),
+                "E206",
+                format!(
+                    "match on external enum `{}` requires a wildcard `_` arm for cross-package exhaustiveness",
+                    def.name
+                ),
+            );
+            return;
+        }
+        if !has_wildcard {
+            let missing_null = self.resolver.types.is_option(scr_ty) && !covers_null;
+            let missing_variant = def
+                .members
+                .iter()
+                .any(|(v, _)| !covered.contains(v.as_str()));
+            if missing_null || missing_variant {
+                self.push_error(
+                    self.expr_span(scrutinee),
+                    "E206",
+                    format!("non-exhaustive match on enum `{}`", def.name),
+                );
+            }
+        }
+    }
+
+    fn collect_pattern_coverage(
+        &self,
+        pat_id: Handle<HirPattern>,
+        has_wildcard: &mut bool,
+        covered: &mut BTreeSet<String>,
+        covers_null: &mut bool,
+    ) {
+        let Some(pat) = self.body.patterns().get(pat_id) else {
+            return;
+        };
+        match *pat {
+            HirPattern::Bind(_) | HirPattern::Rest => *has_wildcard = true,
+            HirPattern::Literal(Literal::Null, _) => *covers_null = true,
+            HirPattern::Alternative(b) => {
+                for s in self.body.block(b).unwrap_or_default() {
+                    if let HirStmt::Pattern(p) = *s {
+                        self.collect_pattern_coverage(p, has_wildcard, covered, covers_null);
+                    }
+                }
+            }
+            HirPattern::Variant(eid, _, _) => {
+                if let Some(m) = dot_member_name(self.body, eid) {
+                    covered.insert(m.to_owned());
+                } else if let Some(path) = body_path_string(self.body, eid) {
+                    let v = path.rsplit("::").next().unwrap_or(&path);
+                    covered.insert(v.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn bind_pattern(&mut self, pat_id: Handle<HirPattern>, ty: TypeId, env: &mut LocalEnv) {
+        let Some(pat) = self.body.patterns().get(pat_id) else {
+            return;
+        };
+        match *pat {
+            HirPattern::Bind(sym) => {
+                if let Some(name) = self.body.text(sym) {
+                    env.bind(name.to_owned(), ty, false, false, false);
+                }
+            }
+            HirPattern::Tuple(block) => {
+                let elems: Vec<Handle<HirPattern>> = self
+                    .body
+                    .block(block)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|s| match *s {
+                        HirStmt::Pattern(p) => Some(p),
+                        _ => None,
+                    })
+                    .collect();
+                for (i, p) in elems.into_iter().enumerate() {
+                    let field_ty = self
+                        .resolver
+                        .types
+                        .field(
+                            self.resolver.types.secret_inner(ty).unwrap_or(ty),
+                            &i.to_string(),
+                        )
+                        .map(|(_, ft)| {
+                            TaintFirewall::project_field_type(&mut self.resolver.types, ty, ft)
+                                .unwrap_or(ft)
+                        })
+                        .unwrap_or_else(|| self.resolver.types.unknown());
+                    self.bind_pattern(p, field_ty, env);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn bind_match_pattern(
+        &mut self,
+        pat_id: Handle<HirPattern>,
+        scr_ty: TypeId,
+        env: &mut LocalEnv,
+    ) {
+        let Some(pat) = self.body.patterns().get(pat_id) else {
+            return;
+        };
+        match *pat {
+            HirPattern::Bind(sym) => {
+                if let Some(name) = self.body.text(sym) {
+                    env.bind(name.to_owned(), scr_ty, false, false, false);
+                }
+            }
+            HirPattern::Tuple(_block) => self.bind_pattern(pat_id, scr_ty, env),
+            HirPattern::Alternative(block) => {
+                if let Some(HirStmt::Pattern(first)) =
+                    self.body.block(block).unwrap_or_default().first()
+                {
+                    self.bind_match_pattern(*first, scr_ty, env);
+                }
+            }
+            HirPattern::Variant(eid, args_b, _) => {
+                let variant_name =
+                    dot_member_name(self.body, eid)
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            body_path_string(self.body, eid)
+                                .map(|p| p.rsplit("::").next().unwrap_or(&p).to_owned())
+                        });
+                let payload_ty = variant_name
+                    .as_deref()
+                    .and_then(|v| self.resolver.types.variant(scr_ty, v))
+                    .and_then(|(_, p)| p);
+                for s in self.body.block(args_b).unwrap_or_default() {
+                    if let HirStmt::Pattern(arg_p) = *s {
+                        match self.body.patterns().get(arg_p).copied() {
+                            Some(HirPattern::Named(field_sym, inner_p)) => {
+                                let fname = self.body.text(field_sym).unwrap_or_default();
+                                let fty = payload_ty
+                                    .and_then(|pt| self.resolver.types.field(pt, fname))
+                                    .map(|(_, t)| t)
+                                    .unwrap_or_else(|| self.resolver.types.unknown());
+                                self.bind_match_pattern(inner_p, fty, env);
+                            }
+                            Some(HirPattern::Rest) => {}
+                            Some(_) => {
+                                let fty =
+                                    payload_ty.unwrap_or_else(|| self.resolver.types.unknown());
+                                self.bind_match_pattern(arg_p, fty, env);
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn property_hint(&mut self, prop: &str) -> Option<TypeId> {
+        let (prim, nullable) = match prop {
+            "w" | "h" | "size" | "len" => (PrimitiveType::Size, false),
+            "padding"
+            | "pad"
+            | "pad_x"
+            | "pad_y"
+            | "pad_start"
+            | "pad_end"
+            | "pad_top"
+            | "pad_bottom"
+            | "gap"
+            | "gap_x"
+            | "gap_y"
+            | "width"
+            | "height"
+            | "radius"
+            | "offset"
+            | "offset_x"
+            | "offset_y"
+            | "spread"
+            | "font_size"
+            | "letter_spacing"
+            | "extent"
+            | "min"
+            | "max"
+            | "blur"
+            | "backdrop_blur"
+            | "filter_blur"
+            | "margin"
+            | "margin_x"
+            | "margin_y"
+            | "margin_start"
+            | "margin_end"
+            | "margin_top"
+            | "margin_bottom"
+            | "inset"
+            | "inset_start"
+            | "inset_end"
+            | "inset_top"
+            | "inset_bottom"
+            | "row_gap"
+            | "column_gap"
+            | "border_width"
+            | "border_x_width"
+            | "border_y_width"
+            | "border_start_width"
+            | "border_end_width"
+            | "border_left_width"
+            | "border_right_width"
+            | "border_top_width"
+            | "border_bottom_width"
+            | "radius_top_start"
+            | "radius_top_end"
+            | "radius_bottom_start"
+            | "radius_bottom_end"
+            | "hit_slop"
+            | "x"
+            | "y"
+            | "stroke_width" => (PrimitiveType::Length, false),
+            "color" | "border_color" | "tint" | "fill" | "bg" => (PrimitiveType::Color, false),
+            "text_gradient" | "border_gradient" | "bg_gradient" => (PrimitiveType::Gradient, true),
+            "fallback_color" => (PrimitiveType::Color, true),
+            "min_lines" | "font_weight" | "max_lines" | "iterations_count" | "grid_col"
+            | "grid_row" | "col_span" | "row_span" | "max_length" => (PrimitiveType::Int, false),
+            "caret_blink_ms" | "visible_chars" => (PrimitiveType::Int, true),
+            "aspect_ratio" | "visible_ratio" | "radial_fill" | "backdrop_saturation" => {
+                (PrimitiveType::Number, true)
+            }
+            "opacity" | "scale" | "scale_x" | "scale_y" | "inset_scale" | "origin_x"
+            | "origin_y" => (PrimitiveType::Number, false),
+            "ratio" | "corner_smoothing" => (PrimitiveType::Ratio, false),
+            "line_height" => (PrimitiveType::RatioScale, false),
+            "rotate" | "radial_start_angle" => (PrimitiveType::Angle, false),
+            "font_family" => (PrimitiveType::String, false),
+            "path"
+            | "lang"
+            | "text_effect"
+            | "color_matrix"
+            | "filter"
+            | "a11y_label"
+            | "aria_label"
+            | "a11y_description"
+            | "aria_description"
+            | "a11y_keyshortcuts"
+            | "aria_keyshortcuts"
+            | "aria_roledescription" => (PrimitiveType::String, true),
+            "duration" | "delay" => (PrimitiveType::Duration, false),
+            "src" => (PrimitiveType::AssetImage, false),
+            "icon" => (PrimitiveType::AssetIcon, false),
+            "texture" | "fallback_texture" => (PrimitiveType::AssetImage, true),
+            "dense"
+            | "reverse"
+            | "cross_stretch"
+            | "selectable"
+            | "remember"
+            | "select_all_on_focus"
+            | "deselect_on_focus_loss"
+            | "middle_mouse_paste"
+            | "primary_enter_submit"
+            | "clear_on_escape"
+            | "omit_center"
+            | "radial_clockwise"
+            | "mirror_rtl"
+            | "aria_hidden"
+            | "aria_invalid"
+            | "a11y_invalid"
+            | "aria_busy"
+            | "truncate"
+            | "wrap" => (PrimitiveType::Bool, false),
+            "aria_expanded" | "aria_pressed" | "aria_required" => (PrimitiveType::Bool, true),
+            "ime_purpose" | "input_mode" | "enter_key_hint" | "a11y" | "role" | "a11y_role"
+            | "a11y_live" | "aria_live" | "bg_clip" | "border_style" | "touch_action"
+            | "safe_area" | "fill_rule" | "stroke_linecap" | "stroke_linejoin" => {
+                (PrimitiveType::U64, false)
+            }
+            "aria_errormessage" | "aria_orientation" | "aria_sort" | "forward_focus"
+            | "clear_text" => (PrimitiveType::U64, true),
+            _ => return None,
+        };
+        let ty = self.prim(prim);
+        Some(if nullable {
+            self.resolver.types.option(ty)
+        } else {
+            ty
+        })
+    }
+}
+
+fn positional_prop_name(tag: &str) -> &'static str {
+    match tag {
+        "text" => "text",
+        "rich_text" => "rich_text",
+        "icon" => "icon",
+        "image" => "src",
+        "spacer" => "len",
+        _ => "",
+    }
+}
+
+fn secret_sink_type_for(node_name: &str, prop: &str, types: &mut TypeArena) -> Option<TypeId> {
+    match (node_name, prop) {
+        ("text", "text" | "value" | "content") => Some(types.primitive(PrimitiveType::String)),
+        ("rich_text", "rich_text" | "text" | "value" | "content") => {
+            Some(types.primitive(PrimitiveType::RichText))
+        }
+        ("text_input" | "text_area", "value" | "text") => {
+            Some(types.primitive(PrimitiveType::String))
+        }
+        _ => None,
+    }
+}
+
+fn combine_slot_axes(slot_axes: Axes, call_parent: Axes) -> Axes {
+    let resolve_axis = |slot_ax: Axis, parent: Axis| -> Axis {
+        match slot_ax {
+            Axis::Extrinsic => Axis::Extrinsic,
+            Axis::Intrinsic => Axis::Intrinsic,
+            Axis::Parent => parent,
+        }
+    };
+    (
+        resolve_axis(slot_axes.0, call_parent.0),
+        resolve_axis(slot_axes.1, call_parent.1),
+    )
+}
+
+fn copy_type_between(src: &TypeArena, ty: TypeId, dst: &mut TypeArena) -> TypeId {
+    match src.get(ty).clone() {
+        TypeKind::Primitive(p) => dst.primitive(p),
+        TypeKind::Unknown => dst.unknown(),
+        TypeKind::TypeParam {
+            owner,
+            position,
+            name,
+        } => dst.type_param(owner, position, name),
+        TypeKind::Option(inner) => {
+            let i = copy_type_between(src, inner, dst);
+            dst.option(i)
+        }
+        TypeKind::List(elem) => {
+            let e = copy_type_between(src, elem, dst);
+            dst.list(e)
+        }
+        TypeKind::VirtualAdapter(elem) => {
+            let e = copy_type_between(src, elem, dst);
+            dst.virtual_adapter(e)
+        }
+        TypeKind::Secret(inner) => {
+            let i = copy_type_between(src, inner, dst);
+            dst.secret(i).unwrap_or(i)
+        }
+        TypeKind::Tuple(items) => {
+            let mapped = items
+                .into_iter()
+                .map(|t| copy_type_between(src, t, dst))
+                .collect();
+            dst.tuple(mapped)
+        }
+        TypeKind::Record(fields) => {
+            let mapped = fields
+                .into_iter()
+                .map(|(n, t)| (n, copy_type_between(src, t, dst)))
+                .collect();
+            dst.record(mapped)
+        }
+        TypeKind::Nominal(def) => {
+            let args: Vec<_> = def
+                .type_args
+                .into_iter()
+                .map(|t| copy_type_between(src, t, dst))
+                .collect();
+            if let Some(origin) = def.origin {
+                let (id, fresh) = dst.begin_nominal(origin, args, def.kind, def.name);
+                if fresh {
+                    let members = def
+                        .members
+                        .into_iter()
+                        .map(|(n, t)| (n, t.map(|mt| copy_type_between(src, mt, dst))))
+                        .collect();
+                    dst.finish_nominal(id, members);
+                }
+                id
+            } else {
+                let members = def
+                    .members
+                    .into_iter()
+                    .map(|(n, t)| (n, t.map(|mt| copy_type_between(src, mt, dst))))
+                    .collect();
+                dst.intern(TypeKind::Nominal(crate::sema::types::NominalDef {
+                    kind: def.kind,
+                    name: def.name,
+                    origin: None,
+                    type_args: args,
+                    members,
+                }))
+            }
+        }
+    }
+}

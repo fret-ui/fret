@@ -1,7 +1,7 @@
 use super::{Arena, Handle, Slice};
 
 /// Kinds of declarations that can introduce an item in a module.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum ItemKind {
     /// component declaration.
@@ -68,7 +68,7 @@ pub enum Visibility {
 pub struct LocalDeclFingerprint(pub u64);
 /// A stable kind/name pair and the ordinal among identical binders only.
 /// Item key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub struct ItemKey {
     /// Kind.

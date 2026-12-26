@@ -770,7 +770,7 @@ pub enum ExactDigest {
 }
 
 /// Owner identity is stable across unrelated insertions in a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub struct OwnerId {
     /// File.
@@ -788,6 +788,16 @@ pub struct OwnerQualified<T> {
     /// Index in that declaration only.
     pub id: Handle<T>,
     body: u64,
+}
+impl<T: PartialEq + Eq> PartialOrd for OwnerQualified<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl<T: Eq> Ord for OwnerQualified<T> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.owner, self.id, self.body).cmp(&(other.owner, other.id, other.body))
+    }
 }
 impl OwnerId {
     /// Combine a session file with a declaration identity.

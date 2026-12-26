@@ -14,6 +14,7 @@ pub mod manifest;
 mod material;
 mod public_interface;
 pub mod query;
+pub mod sema;
 pub mod streaming;
 
 pub use cache::{CacheStats, CompiledPackageCache};

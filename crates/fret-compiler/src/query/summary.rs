@@ -1,0 +1,958 @@
+//! Demand-driven semantic, `ComponentContract`, and `ComponentSummary` DAG queries on [`QueryDb`].
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use super::{FileId, MemoKey, QueryDb, QueryError, QueryKind as Q, Value, extract};
+use crate::{
+    CompilerDiagnostic,
+    hir::{ItemKind, ModuleSnapshot, OwnerId, Visibility},
+    sema::{
+        ComponentContract, ComponentSummary, HirResolver, ModuleItemTable, ModuleScope,
+        ModuleSemantics, SemaUniverse, SkinSummary,
+        component::{analyze_component_dag, compute_component_summary, direct_component_callees},
+        expr::{TypedBody, check_component_body, check_non_component_body},
+        resolve::build_module_scope,
+        sort_dedup_diagnostics,
+    },
+};
+
+type UniverseFiles = (
+    BTreeMap<FileId, ModuleSnapshot>,
+    BTreeMap<FileId, Arc<ModuleScope>>,
+    BTreeMap<FileId, String>,
+    BTreeMap<OwnerId, SkinSummary>,
+);
+
+impl QueryDb {
+    /// Computes the content fingerprint of a single declaration `owner`, enabling
+    /// item-level early cutoff when sibling declarations in the same file change.
+    pub fn item_body_fingerprint(&mut self, owner: OwnerId) -> Result<u64, QueryError> {
+        self.request(|db| db.item_body_inner(owner))
+    }
+
+    pub(super) fn item_body_inner(&mut self, owner: OwnerId) -> Result<u64, QueryError> {
+        if let Some(v) = self.current(MemoKey::Item(Q::ItemBody, owner)) {
+            return Ok(extract!(v, ItemBody));
+        }
+        let tree = self.items(owner.file)?;
+        let hir = self.bodies(owner.file)?;
+        let item_id = tree
+            .items()
+            .iter()
+            .find_map(|(id, h)| (h.key == owner.local).then_some(id))
+            .ok_or(QueryError::InconsistentValue)?;
+        let fp = hir
+            .body(item_id)
+            .ok_or(QueryError::InconsistentValue)?
+            .fingerprint();
+        Ok(extract!(
+            self.stage(
+                MemoKey::Item(Q::ItemBody, owner),
+                &[MemoKey::File(Q::Hir, owner.file)],
+                |_| Ok(Value::ItemBody(fp))
+            )?,
+            ItemBody
+        ))
+    }
+
+    /// Resolves the lexical, package-visible, and public binding scope for `file`.
+    pub fn module_scope(&mut self, file: FileId) -> Result<Arc<ModuleScope>, QueryError> {
+        self.request(|db| db.module_scope_inner(file))
+    }
+
+    pub(super) fn module_scope_inner(
+        &mut self,
+        root: FileId,
+    ) -> Result<Arc<ModuleScope>, QueryError> {
+        enum Task {
+            Visit(FileId),
+            Finish(FileId, Arc<crate::hir::ItemTree>, Arc<[FileId]>),
+        }
+        let mut done: BTreeMap<FileId, Arc<ModuleScope>> = BTreeMap::new();
+        let mut active: BTreeMap<FileId, usize> = BTreeMap::new();
+        let mut path: Vec<(Q, FileId)> = Vec::new();
+        let mut work = vec![Task::Visit(root)];
+
+        while let Some(task) = work.pop() {
+            match task {
+                Task::Visit(f) => {
+                    if done.contains_key(&f) {
+                        continue;
+                    }
+                    if let Some(v) = self.current(MemoKey::File(Q::ModuleScope, f)) {
+                        done.insert(f, extract!(v, ModuleScope));
+                        continue;
+                    }
+                    if let Some(&start) = active.get(&f) {
+                        path.push((Q::ModuleScope, f));
+                        return Err(QueryError::Cycle(path[start..].to_vec()));
+                    }
+                    active.insert(f, path.len());
+                    path.push((Q::ModuleScope, f));
+                    let tree = self.items(f)?;
+                    let (_, targets) = self.manifest_bindings(f)?;
+                    work.push(Task::Finish(f, tree, targets.clone()));
+                    work.extend(targets.iter().rev().copied().map(Task::Visit));
+                }
+                Task::Finish(f, tree, targets) => {
+                    active.remove(&f);
+                    path.pop();
+                    let mut edges =
+                        vec![MemoKey::File(Q::ItemTree, f), MemoKey::File(Q::Manifest, f)];
+                    // Include individual Bus item bodies so editing component bodies never
+                    // invalidates ModuleScope.
+                    for (_, header) in tree.items().iter() {
+                        if header.key.kind == ItemKind::Bus {
+                            let bus_owner = OwnerId::new(f, header.key);
+                            let _ = self.item_body_inner(bus_owner)?;
+                            edges.push(MemoKey::Item(Q::ItemBody, bus_owner));
+                        }
+                    }
+                    for &dep in targets.iter() {
+                        edges.push(MemoKey::File(Q::ModuleScope, dep));
+                    }
+                    let key = MemoKey::File(Q::ModuleScope, f);
+                    let mut precomputed = None;
+                    if self.needs_compute(key, &edges)? {
+                        let snap = ModuleSnapshot::new(f, self.lower(f)?);
+                        let mut direct_imports = BTreeMap::new();
+                        for ((_, import_path), &dep) in tree.imports().zip(targets.iter()) {
+                            direct_imports.insert(import_path.to_owned(), dep);
+                        }
+                        let mut upstream = BTreeMap::new();
+                        for &dep in targets.iter() {
+                            let scope = done.get(&dep).ok_or(QueryError::InconsistentValue)?;
+                            upstream.insert(dep, scope.clone());
+                        }
+                        let pkg = self.package(f);
+                        let path_label = self.file_path(f);
+                        precomputed = Some(Arc::new(build_module_scope(
+                            f,
+                            pkg,
+                            &path_label,
+                            &snap,
+                            &direct_imports,
+                            &upstream,
+                        )));
+                    }
+                    let scope = extract!(
+                        self.stage(key, &edges, |_| {
+                            Ok(Value::ModuleScope(
+                                precomputed.take().ok_or(QueryError::InconsistentValue)?,
+                            ))
+                        })?,
+                        ModuleScope
+                    );
+                    done.insert(f, scope);
+                }
+            }
+        }
+        done.remove(&root).ok_or(QueryError::InconsistentValue)
+    }
+
+    /// Resolves non-component declaration signatures, tokens, themes, skins, and constants for `file`.
+    pub fn module_item_table(&mut self, file: FileId) -> Result<Arc<ModuleItemTable>, QueryError> {
+        self.request(|db| db.module_item_table_inner(file))
+    }
+
+    pub(super) fn module_item_table_inner(
+        &mut self,
+        root: FileId,
+    ) -> Result<Arc<ModuleItemTable>, QueryError> {
+        enum Task {
+            Visit(FileId),
+            Finish(FileId, Arc<crate::hir::ItemTree>, Arc<[FileId]>),
+        }
+        let mut done: BTreeMap<FileId, Arc<ModuleItemTable>> = BTreeMap::new();
+        let mut active: BTreeMap<FileId, usize> = BTreeMap::new();
+        let mut path: Vec<(Q, FileId)> = Vec::new();
+        let mut work = vec![Task::Visit(root)];
+
+        while let Some(task) = work.pop() {
+            match task {
+                Task::Visit(f) => {
+                    if done.contains_key(&f) {
+                        continue;
+                    }
+                    if let Some(v) = self.current(MemoKey::File(Q::ModuleItemTable, f)) {
+                        done.insert(f, extract!(v, ModuleItemTable));
+                        continue;
+                    }
+                    if let Some(&start) = active.get(&f) {
+                        path.push((Q::ModuleItemTable, f));
+                        return Err(QueryError::Cycle(path[start..].to_vec()));
+                    }
+                    active.insert(f, path.len());
+                    path.push((Q::ModuleItemTable, f));
+                    let tree = self.items(f)?;
+                    let _ = self.module_scope_inner(f)?;
+                    let (_, targets) = self.manifest_bindings(f)?;
+                    work.push(Task::Finish(f, tree, targets.clone()));
+                    work.extend(targets.iter().rev().copied().map(Task::Visit));
+                }
+                Task::Finish(f, tree, targets) => {
+                    active.remove(&f);
+                    path.pop();
+                    let mut edges = vec![
+                        MemoKey::File(Q::ItemTree, f),
+                        MemoKey::File(Q::ModuleScope, f),
+                    ];
+                    // Depend ONLY on non-component item bodies so component body edits
+                    // trigger 0 recomputations of ModuleItemTable!
+                    let mut exported_fn_digests = BTreeMap::new();
+                    for (_, header) in tree.items().iter() {
+                        if header.import.is_some()
+                            || header.key.kind == ItemKind::Component
+                            || header.key.kind == ItemKind::Directive
+                        {
+                            continue;
+                        }
+                        let owner = OwnerId::new(f, header.key);
+                        let body_fp = self.item_body_inner(owner)?;
+                        if header.key.kind == ItemKind::Fn
+                            && header.visibility != Visibility::Private
+                        {
+                            exported_fn_digests.insert(owner, body_fp);
+                        }
+                        edges.push(MemoKey::Item(Q::ItemBody, owner));
+                    }
+                    for &dep in targets.iter() {
+                        edges.push(MemoKey::File(Q::ModuleItemTable, dep));
+                    }
+                    let key = MemoKey::File(Q::ModuleItemTable, f);
+                    let mut precomputed = None;
+                    if self.needs_compute(key, &edges)? {
+                        let (snapshots, scopes, paths, _) = self.collect_reachable_files(f)?;
+                        let empty_contracts = BTreeMap::new();
+                        let empty_skins = BTreeMap::new();
+                        let universe = SemaUniverse {
+                            snapshots: &snapshots,
+                            scopes: &scopes,
+                            paths: &paths,
+                            component_contracts: &empty_contracts,
+                            skins: &empty_skins,
+                        };
+                        let mut resolver = HirResolver::new(&universe);
+                        let mut table = resolver.build_module_item_table(f, self.package(f));
+                        table.exported_fn_digests = exported_fn_digests;
+                        precomputed = Some(Arc::new(table));
+                    }
+                    let table = extract!(
+                        self.stage(key, &edges, |_| {
+                            Ok(Value::ModuleItemTable(
+                                precomputed.take().ok_or(QueryError::InconsistentValue)?,
+                            ))
+                        })?,
+                        ModuleItemTable
+                    );
+                    done.insert(f, table);
+                }
+            }
+        }
+        done.remove(&root).ok_or(QueryError::InconsistentValue)
+    }
+
+    /// Computes non-component semantic and taint diagnostics for `file` with early cutoff.
+    pub(super) fn module_non_component_diagnostics_inner(
+        &mut self,
+        file: FileId,
+    ) -> Result<Arc<[CompilerDiagnostic]>, QueryError> {
+        let key = MemoKey::File(Q::ModuleDiagnostics, file);
+        if let Some(v) = self.current(key) {
+            return Ok(extract!(v, ModuleDiagnostics));
+        }
+        let tree = self.items(file)?;
+        let _ = self.module_scope_inner(file)?;
+        let _ = self.module_item_table_inner(file)?;
+        let mut edges = vec![
+            MemoKey::File(Q::ItemTree, file),
+            MemoKey::File(Q::ModuleScope, file),
+            MemoKey::File(Q::ModuleItemTable, file),
+        ];
+        let mut owners = Vec::new();
+        for (_, header) in tree.items().iter() {
+            if header.import.is_some()
+                || header.key.kind == ItemKind::Component
+                || header.key.kind == ItemKind::Directive
+            {
+                continue;
+            }
+            let owner = OwnerId::new(file, header.key);
+            let _ = self.item_body_inner(owner)?;
+            edges.push(MemoKey::Item(Q::ItemBody, owner));
+            owners.push(owner);
+        }
+        let mut precomputed = None;
+        if self.needs_compute(key, &edges)? {
+            let (snapshots, scopes, paths, skins) = self.collect_reachable_files(file)?;
+            let empty_contracts = BTreeMap::new();
+            let universe = SemaUniverse {
+                snapshots: &snapshots,
+                scopes: &scopes,
+                paths: &paths,
+                component_contracts: &empty_contracts,
+                skins: &skins,
+            };
+            let mut diags = Vec::new();
+            for owner in owners {
+                let out = check_non_component_body(&universe, owner);
+                diags.extend(out.diagnostics);
+            }
+            sort_dedup_diagnostics(&mut diags);
+            precomputed = Some(Arc::<[CompilerDiagnostic]>::from(diags));
+        }
+        Ok(extract!(
+            self.stage(key, &edges, |_| {
+                Ok(Value::ModuleDiagnostics(
+                    precomputed.take().ok_or(QueryError::InconsistentValue)?,
+                ))
+            })?,
+            ModuleDiagnostics
+        ))
+    }
+
+    /// Computes the body-fingerprint-independent [`ComponentContract`] for `owner`.
+    pub fn component_contract(
+        &mut self,
+        owner: OwnerId,
+    ) -> Result<Arc<ComponentContract>, QueryError> {
+        self.request(|db| db.component_contract_inner(owner))
+    }
+
+    /// Computes the complete [`ComponentSummary`] (including live rendered-host slot
+    /// projections and structural digest) for `owner`.
+    pub fn component_summary(
+        &mut self,
+        owner: OwnerId,
+    ) -> Result<Arc<ComponentSummary>, QueryError> {
+        self.request(|db| db.component_summary_inner(owner))
+    }
+
+    /// Computes all [`ComponentSummary`] records declared in `file`, in canonical `OwnerId` order.
+    pub fn file_component_summaries(
+        &mut self,
+        file: FileId,
+    ) -> Result<Arc<[Arc<ComponentSummary>]>, QueryError> {
+        self.request(|db| {
+            let tree = db.items(file)?;
+            let mut owners: Vec<OwnerId> = tree
+                .items()
+                .iter()
+                .filter_map(|(_, h)| {
+                    (h.import.is_none() && h.key.kind == ItemKind::Component)
+                        .then_some(OwnerId::new(file, h.key))
+                })
+                .collect();
+            owners.sort();
+            let mut out = Vec::with_capacity(owners.len());
+            for owner in owners {
+                out.push(db.component_summary_inner(owner)?);
+            }
+            Ok(Arc::from(out))
+        })
+    }
+
+    /// Runs full semantic checking (item signatures, typed bodies, taint firewall, and
+    /// component summaries) for `file`.
+    pub fn module_semantics(&mut self, file: FileId) -> Result<Arc<ModuleSemantics>, QueryError> {
+        self.request(|db| db.module_semantics_inner(file))
+    }
+
+    fn module_semantics_inner(&mut self, file: FileId) -> Result<Arc<ModuleSemantics>, QueryError> {
+        let key = MemoKey::File(Q::ModuleSemantics, file);
+        if let Some(v) = self.current(key) {
+            return Ok(extract!(v, ModuleSema));
+        }
+        let tree = self.items(file)?;
+        let scope = self.module_scope_inner(file)?;
+        let items = self.module_item_table_inner(file)?;
+        let mut edges = vec![
+            MemoKey::File(Q::ItemTree, file),
+            MemoKey::File(Q::Hir, file),
+            MemoKey::File(Q::ModuleScope, file),
+            MemoKey::File(Q::ModuleItemTable, file),
+        ];
+        let mut comp_owners = Vec::new();
+        let mut non_comp_owners = Vec::new();
+        let mut comp_summaries = BTreeMap::new();
+        for (_, header) in tree.items().iter() {
+            if header.import.is_some() || header.key.kind == ItemKind::Directive {
+                continue;
+            }
+            let owner = OwnerId::new(file, header.key);
+            if header.key.kind == ItemKind::Component {
+                let summary = self.component_summary_inner(owner)?;
+                edges.push(MemoKey::Item(Q::ComponentSummary, owner));
+                comp_summaries.insert(owner, summary);
+                comp_owners.push(owner);
+            } else {
+                non_comp_owners.push(owner);
+            }
+        }
+        let mut precomputed = None;
+        if self.needs_compute(key, &edges)? {
+            let (snapshots, scopes, paths, skins) = self.collect_reachable_files(file)?;
+            let mut contracts = BTreeMap::new();
+            for (&c, s) in &comp_summaries {
+                contracts.insert(c, Arc::new(s.contract.clone()));
+                for &callee in &s.contract.callees {
+                    if let Ok(cc) = self.component_contract_inner(callee) {
+                        contracts.insert(callee, cc);
+                    }
+                }
+            }
+            let universe = SemaUniverse {
+                snapshots: &snapshots,
+                scopes: &scopes,
+                paths: &paths,
+                component_contracts: &contracts,
+                skins: &skins,
+            };
+            let mut bodies: BTreeMap<OwnerId, Arc<TypedBody>> = BTreeMap::new();
+            let mut diagnostics = Vec::new();
+            diagnostics.extend(scope.diagnostics.iter().cloned());
+            diagnostics.extend(items.diagnostics.iter().cloned());
+            for owner in non_comp_owners {
+                let out = check_non_component_body(&universe, owner);
+                diagnostics.extend(out.diagnostics);
+                bodies.insert(owner, Arc::new(out.typed));
+            }
+            for owner in comp_owners {
+                if let Some(summary) = comp_summaries.get(&owner) {
+                    diagnostics.extend(summary.diagnostics.iter().cloned());
+                    let out = check_component_body(
+                        &universe,
+                        owner,
+                        &BTreeMap::new(),
+                        summary.wraps(),
+                        None,
+                    );
+                    bodies.insert(owner, Arc::new(out.typed));
+                }
+            }
+            sort_dedup_diagnostics(&mut diagnostics);
+            precomputed = Some(Arc::new(ModuleSemantics {
+                file,
+                package: self.package(file),
+                items: items.clone(),
+                bodies,
+                diagnostics,
+            }));
+        }
+        Ok(extract!(
+            self.stage(key, &edges, |_| {
+                Ok(Value::ModuleSema(
+                    precomputed.take().ok_or(QueryError::InconsistentValue)?,
+                ))
+            })?,
+            ModuleSema
+        ))
+    }
+
+    pub(super) fn component_contract_inner(
+        &mut self,
+        owner: OwnerId,
+    ) -> Result<Arc<ComponentContract>, QueryError> {
+        if let Some(v) = self.current(MemoKey::Item(Q::ComponentContract, owner)) {
+            return Ok(extract!(v, CompContract));
+        }
+        self.evaluate_component_dag(owner, false)?;
+        let v = self
+            .current(MemoKey::Item(Q::ComponentContract, owner))
+            .ok_or(QueryError::InconsistentValue)?;
+        Ok(extract!(v, CompContract))
+    }
+
+    pub(super) fn component_summary_inner(
+        &mut self,
+        owner: OwnerId,
+    ) -> Result<Arc<ComponentSummary>, QueryError> {
+        if let Some(v) = self.current(MemoKey::Item(Q::ComponentSummary, owner)) {
+            return Ok(extract!(v, CompSummary));
+        }
+        self.evaluate_component_dag(owner, true)?;
+        let v = self
+            .current(MemoKey::Item(Q::ComponentSummary, owner))
+            .ok_or(QueryError::InconsistentValue)?;
+        Ok(extract!(v, CompSummary))
+    }
+
+    /// Evaluates the reachable component call subgraph rooted at `root` in bottom-up
+    /// Kosaraju SCC order, handling `@max_depth` recursive cycles cleanly while preserving
+    /// strict per-component early cutoff on every acyclic component.
+    fn evaluate_component_dag(
+        &mut self,
+        root: OwnerId,
+        need_root_summary: bool,
+    ) -> Result<(), QueryError> {
+        // 1. Discover reachable component call graph using only ComponentBody + ModuleScope.
+        let mut graph: BTreeMap<OwnerId, BTreeSet<OwnerId>> = BTreeMap::new();
+        let mut delegated_map: BTreeMap<OwnerId, BTreeSet<OwnerId>> = BTreeMap::new();
+        let mut need_summary: BTreeSet<OwnerId> = BTreeSet::new();
+        if need_root_summary {
+            need_summary.insert(root);
+        }
+        let mut stack = vec![root];
+        while let Some(c) = stack.pop() {
+            if graph.contains_key(&c) {
+                continue;
+            }
+            let _ = self.item_body_inner(c)?;
+            let tree = self.items(c.file)?;
+            let hir = self.bodies(c.file)?;
+            let item_id = tree
+                .items()
+                .iter()
+                .find_map(|(id, h)| (h.key == c.local).then_some(id))
+                .ok_or(QueryError::InconsistentValue)?;
+            let body = hir.body(item_id).ok_or(QueryError::InconsistentValue)?;
+            let scope = self.module_scope_inner(c.file)?;
+            let _ = self.module_item_table_inner(c.file)?;
+            let (callees, delegated) = direct_component_callees(body, &scope);
+            // If `c` needs its summary AND delegates a slot from `d`, then `d` also needs its summary.
+            if need_summary.contains(&c) {
+                for &d in &delegated {
+                    need_summary.insert(d);
+                }
+            }
+            for &callee in &callees {
+                if !graph.contains_key(&callee) {
+                    stack.push(callee);
+                }
+            }
+            graph.insert(c, callees);
+            delegated_map.insert(c, delegated);
+        }
+        // Propagate `need_summary` backwards along delegated edges in case an already-visited
+        // node became a delegated target from a later-discovered caller.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (&caller, dels) in &delegated_map {
+                if need_summary.contains(&caller) {
+                    for &d in dels {
+                        if need_summary.insert(d) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Partition into SCCs in callee-first topological order.
+        let sccs = component_sccs(&graph);
+
+        for group in sccs {
+            let is_cyclic = group.len() > 1
+                || group
+                    .first()
+                    .is_some_and(|first| graph.get(first).is_some_and(|deps| deps.contains(first)));
+            if !is_cyclic {
+                let c = group[0];
+                let callees = graph.get(&c).cloned().unwrap_or_default();
+                let delegated = delegated_map.get(&c).cloned().unwrap_or_default();
+                let want_summary = need_summary.contains(&c);
+                self.eval_acyclic_component(c, &callees, &delegated, want_summary)?;
+            } else {
+                self.eval_cyclic_scc(&group, &graph, &delegated_map, &need_summary)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_acyclic_component(
+        &mut self,
+        owner: OwnerId,
+        callees: &BTreeSet<OwnerId>,
+        delegated: &BTreeSet<OwnerId>,
+        want_summary: bool,
+    ) -> Result<(), QueryError> {
+        let contract_key = MemoKey::Item(Q::ComponentContract, owner);
+        let summary_key = MemoKey::Item(Q::ComponentSummary, owner);
+
+        // Fetch already-computed downstream callee contracts (and summaries ONLY for delegated callees).
+        let mut callee_contracts = BTreeMap::new();
+        let mut callee_summaries = BTreeMap::new();
+        let mut contract_edges = vec![
+            MemoKey::Item(Q::ItemBody, owner),
+            MemoKey::File(Q::ModuleScope, owner.file),
+            MemoKey::File(Q::ModuleItemTable, owner.file),
+        ];
+        for &callee in callees {
+            let cc = self
+                .current(MemoKey::Item(Q::ComponentContract, callee))
+                .ok_or(QueryError::InconsistentValue)?;
+            let cc = extract!(cc, CompContract);
+            contract_edges.push(MemoKey::Item(Q::ComponentContract, callee));
+            // Generic callees re-check their body during instantiation, so depend on their body too.
+            if !cc.type_parameters.is_empty() {
+                let _ = self.item_body_inner(callee)?;
+                contract_edges.push(MemoKey::Item(Q::ItemBody, callee));
+            }
+            callee_contracts.insert(callee, cc);
+        }
+        let mut summary_edges = contract_edges.clone();
+        if want_summary {
+            for &del in delegated {
+                let cs = self
+                    .current(MemoKey::Item(Q::ComponentSummary, del))
+                    .ok_or(QueryError::InconsistentValue)?;
+                let cs = extract!(cs, CompSummary);
+                summary_edges.push(MemoKey::Item(Q::ComponentSummary, del));
+                callee_summaries.insert(del, cs);
+            }
+        }
+
+        let contract_stale = self.needs_compute(contract_key, &contract_edges)?;
+        let summary_stale = want_summary && self.needs_compute(summary_key, &summary_edges)?;
+
+        let mut computed_contract: Option<Arc<ComponentContract>> = None;
+        let mut computed_summary: Option<Arc<ComponentSummary>> = None;
+
+        if contract_stale || summary_stale {
+            let (snapshots, scopes, paths, skins) =
+                self.collect_component_universe_files(owner, callees)?;
+            let universe = SemaUniverse {
+                snapshots: &snapshots,
+                scopes: &scopes,
+                paths: &paths,
+                component_contracts: &callee_contracts,
+                skins: &skins,
+            };
+            let summary = compute_component_summary(&universe, owner, &callee_summaries)
+                .ok_or(QueryError::InconsistentValue)?;
+            computed_contract = Some(Arc::new(summary.contract.clone()));
+            computed_summary = Some(Arc::new(summary));
+        }
+
+        self.stage(contract_key, &contract_edges, |_| {
+            Ok(Value::CompContract(
+                computed_contract
+                    .take()
+                    .ok_or(QueryError::InconsistentValue)?,
+            ))
+        })?;
+
+        if want_summary {
+            self.stage(summary_key, &summary_edges, |_| {
+                Ok(Value::CompSummary(
+                    computed_summary
+                        .take()
+                        .ok_or(QueryError::InconsistentValue)?,
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn eval_cyclic_scc(
+        &mut self,
+        group: &[OwnerId],
+        graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>,
+        delegated_map: &BTreeMap<OwnerId, BTreeSet<OwnerId>>,
+        need_summary: &BTreeSet<OwnerId>,
+    ) -> Result<(), QueryError> {
+        let group_set: BTreeSet<OwnerId> = group.iter().copied().collect();
+        let mut shared_edges = Vec::new();
+        let mut files = BTreeSet::new();
+        let mut ext_callees = BTreeSet::new();
+        let mut ext_contracts = BTreeMap::new();
+        let mut ext_summaries = BTreeMap::new();
+
+        for &member in group {
+            shared_edges.push(MemoKey::Item(Q::ItemBody, member));
+            if files.insert(member.file) {
+                shared_edges.push(MemoKey::File(Q::ModuleScope, member.file));
+                shared_edges.push(MemoKey::File(Q::ModuleItemTable, member.file));
+            }
+            if let Some(callees) = graph.get(&member) {
+                for &callee in callees {
+                    if !group_set.contains(&callee) && ext_callees.insert(callee) {
+                        let cc = self
+                            .current(MemoKey::Item(Q::ComponentContract, callee))
+                            .ok_or(QueryError::InconsistentValue)?;
+                        let cc = extract!(cc, CompContract);
+                        shared_edges.push(MemoKey::Item(Q::ComponentContract, callee));
+                        if !cc.type_parameters.is_empty() {
+                            let _ = self.item_body_inner(callee)?;
+                            shared_edges.push(MemoKey::Item(Q::ItemBody, callee));
+                        }
+                        ext_contracts.insert(callee, cc);
+                    }
+                }
+            }
+            if need_summary.contains(&member)
+                && let Some(dels) = delegated_map.get(&member)
+            {
+                for &del in dels {
+                    if !group_set.contains(&del) && !ext_summaries.contains_key(&del) {
+                        let cs = self
+                            .current(MemoKey::Item(Q::ComponentSummary, del))
+                            .ok_or(QueryError::InconsistentValue)?;
+                        let cs = extract!(cs, CompSummary);
+                        shared_edges.push(MemoKey::Item(Q::ComponentSummary, del));
+                        ext_summaries.insert(del, cs);
+                    }
+                }
+            }
+        }
+
+        let mut any_stale = false;
+        for &member in group {
+            if self.needs_compute(MemoKey::Item(Q::ComponentContract, member), &shared_edges)? {
+                any_stale = true;
+            }
+            if need_summary.contains(&member)
+                && self.needs_compute(MemoKey::Item(Q::ComponentSummary, member), &shared_edges)?
+            {
+                any_stale = true;
+            }
+        }
+
+        let mut final_summaries: BTreeMap<OwnerId, ComponentSummary> = BTreeMap::new();
+        if any_stale {
+            let mut all_callees = ext_callees.clone();
+            all_callees.extend(group.iter().copied());
+            let mut snapshots = BTreeMap::new();
+            let mut scopes = BTreeMap::new();
+            let mut paths = BTreeMap::new();
+            let mut skins = BTreeMap::new();
+            for &member in group {
+                let (sn, sc, pa, sk) =
+                    self.collect_component_universe_files(member, &all_callees)?;
+                snapshots.extend(sn);
+                scopes.extend(sc);
+                paths.extend(pa);
+                skins.extend(sk);
+            }
+
+            // Build restricted SCC subgraph for bounded-recursion E216 validation.
+            let mut scc_graph = BTreeMap::new();
+            for &member in group {
+                let intra = graph
+                    .get(&member)
+                    .map(|s| s.intersection(&group_set).copied().collect())
+                    .unwrap_or_default();
+                scc_graph.insert(member, intra);
+            }
+
+            // Two-pass fixed point over the cyclic SCC.
+            let mut contracts = ext_contracts.clone();
+            let mut summaries_arc = ext_summaries.clone();
+            let mut scc_diags: BTreeMap<OwnerId, Vec<CompilerDiagnostic>> = BTreeMap::new();
+            {
+                let universe = SemaUniverse {
+                    snapshots: &snapshots,
+                    scopes: &scopes,
+                    paths: &paths,
+                    component_contracts: &contracts,
+                    skins: &skins,
+                };
+                let (_, diags) = analyze_component_dag(&scc_graph, &universe);
+                for diag in diags {
+                    // Attach to matching member by file path (or first member).
+                    let target = group
+                        .iter()
+                        .copied()
+                        .find(|m| {
+                            paths.get(&m.file).map(String::as_str) == Some(diag.path.as_str())
+                        })
+                        .unwrap_or(group[0]);
+                    scc_diags.entry(target).or_default().push(diag);
+                }
+            }
+            for pass in 0..2 {
+                let mut next_contracts = ext_contracts.clone();
+                let mut next_summaries = ext_summaries.clone();
+                let universe = SemaUniverse {
+                    snapshots: &snapshots,
+                    scopes: &scopes,
+                    paths: &paths,
+                    component_contracts: &contracts,
+                    skins: &skins,
+                };
+                for &member in group {
+                    let mut sum = compute_component_summary(&universe, member, &summaries_arc)
+                        .ok_or(QueryError::InconsistentValue)?;
+                    if pass == 1
+                        && let Some(extra) = scc_diags.get(&member)
+                    {
+                        sum.diagnostics.extend(extra.iter().cloned());
+                        sort_dedup_diagnostics(&mut sum.diagnostics);
+                        sum.digest = recompute_summary_digest(&sum);
+                    }
+                    next_contracts.insert(member, Arc::new(sum.contract.clone()));
+                    next_summaries.insert(member, Arc::new(sum.clone()));
+                    if pass == 1 {
+                        final_summaries.insert(member, sum);
+                    }
+                }
+                contracts = next_contracts;
+                summaries_arc = next_summaries;
+            }
+        }
+
+        for &member in group {
+            let mut contract_opt = final_summaries
+                .get(&member)
+                .map(|s| Arc::new(s.contract.clone()));
+            self.stage(
+                MemoKey::Item(Q::ComponentContract, member),
+                &shared_edges,
+                |_| {
+                    Ok(Value::CompContract(
+                        contract_opt.take().ok_or(QueryError::InconsistentValue)?,
+                    ))
+                },
+            )?;
+            if need_summary.contains(&member) {
+                let mut summary_opt = final_summaries.remove(&member).map(Arc::new);
+                self.stage(
+                    MemoKey::Item(Q::ComponentSummary, member),
+                    &shared_edges,
+                    |_| {
+                        Ok(Value::CompSummary(
+                            summary_opt.take().ok_or(QueryError::InconsistentValue)?,
+                        ))
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_component_universe_files(
+        &mut self,
+        owner: OwnerId,
+        callees: &BTreeSet<OwnerId>,
+    ) -> Result<UniverseFiles, QueryError> {
+        let mut seeds = BTreeSet::new();
+        seeds.insert(owner.file);
+        for &callee in callees {
+            seeds.insert(callee.file);
+        }
+        self.collect_reachable_from_seeds(&seeds)
+    }
+
+    pub(super) fn collect_reachable_files(
+        &mut self,
+        root: FileId,
+    ) -> Result<UniverseFiles, QueryError> {
+        let mut seeds = BTreeSet::new();
+        seeds.insert(root);
+        self.collect_reachable_from_seeds(&seeds)
+    }
+
+    fn collect_reachable_from_seeds(
+        &mut self,
+        seeds: &BTreeSet<FileId>,
+    ) -> Result<UniverseFiles, QueryError> {
+        let mut snapshots = BTreeMap::new();
+        let mut scopes = BTreeMap::new();
+        let mut paths = BTreeMap::new();
+        let mut skins = BTreeMap::new();
+        let mut stack: Vec<FileId> = seeds.iter().copied().collect();
+
+        while let Some(f) = stack.pop() {
+            if snapshots.contains_key(&f) {
+                continue;
+            }
+            let snap = ModuleSnapshot::new(f, self.lower(f)?);
+            let scope = self.module_scope_inner(f)?;
+            // Reuse already-staged ModuleItemTable skins when present to avoid re-entering
+            // `module_item_table_inner` while `module_item_table_inner` itself is building.
+            if let Some(v) = self.current(MemoKey::File(Q::ModuleItemTable, f)) {
+                let table = extract!(v, ModuleItemTable);
+                for (&s_owner, skin) in &table.skins {
+                    skins.insert(s_owner, skin.clone());
+                }
+            }
+            for &dep in scope.direct_imports.values() {
+                if !snapshots.contains_key(&dep) {
+                    stack.push(dep);
+                }
+            }
+            paths.insert(f, self.file_path(f));
+            snapshots.insert(f, snap);
+            scopes.insert(f, scope);
+        }
+        Ok((snapshots, scopes, paths, skins))
+    }
+}
+
+fn component_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
+    let mut rev: BTreeMap<OwnerId, Vec<OwnerId>> = BTreeMap::new();
+    for (&u, edges) in graph {
+        rev.entry(u).or_default();
+        for &v in edges {
+            if graph.contains_key(&v) {
+                rev.entry(v).or_default().push(u);
+            }
+        }
+    }
+    let mut visited = BTreeSet::new();
+    let mut order = Vec::with_capacity(graph.len());
+    for &root in graph.keys() {
+        if visited.contains(&root) {
+            continue;
+        }
+        let mut stack = vec![(root, false)];
+        while let Some((u, exit)) = stack.pop() {
+            if exit {
+                order.push(u);
+            } else if visited.insert(u) {
+                stack.push((u, true));
+                if let Some(edges) = graph.get(&u) {
+                    for &v in edges {
+                        if graph.contains_key(&v) && !visited.contains(&v) {
+                            stack.push((v, false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    visited.clear();
+    let mut sccs = Vec::new();
+    for root in order.into_iter().rev() {
+        if visited.contains(&root) {
+            continue;
+        }
+        let mut group = Vec::new();
+        let mut stack = vec![root];
+        while let Some(u) = stack.pop() {
+            if visited.insert(u) {
+                group.push(u);
+                if let Some(parents) = rev.get(&u) {
+                    for &p in parents {
+                        if !visited.contains(&p) {
+                            stack.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        group.sort();
+        sccs.push(group);
+    }
+    // Reverse so callees appear before callers.
+    sccs.reverse();
+    sccs
+}
+
+fn recompute_summary_digest(summary: &ComponentSummary) -> u64 {
+    let mut hasher = crate::Blake3Hasher::new();
+    hasher.update(&summary.digest.to_le_bytes());
+    for diag in &summary.diagnostics {
+        hasher.update(diag.code.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(diag.path.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(diag.message.as_bytes());
+        hasher.update(&[0]);
+    }
+    u64::from_le_bytes(hasher.finalize()[..8].try_into().unwrap_or([0; 8]))
+}
