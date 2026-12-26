@@ -425,6 +425,8 @@ fn aura_expiry_updates_duration_stacks_and_border_without_rekeying_effects() {
     assert_ne!(paint.border_color, warning_border);
     assert_eq!(painted_text_count(&ui, "×3"), 0);
     silent(&mut ui);
+    ui.pump_until_settled().unwrap();
+    silent(&mut ui);
     assert_parked(&ui);
 }
 

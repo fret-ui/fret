@@ -380,12 +380,10 @@ component ItemSlotCaption(
     }
 }
 
-export component ItemSlotQuantity(count: Int, ...root: Props<Layout, Paint, Typography>) {
+component ItemSlotQuantityText(count: Int, ...root: Props<Layout, Paint, Typography>) {
     text(
         f"×{count}",
         display: count > 1 ? .auto : .none,
-        anchor: .top_end,
-        margin_top: 4dp,
         font_numeric: .tabular,
         direction: .ltr,
         selectable: false,
@@ -393,6 +391,11 @@ export component ItemSlotQuantity(count: Int, ...root: Props<Layout, Paint, Typo
         a11y: .decorative,
         ...root,
     ) as export part game_item_slot_quantity: Skin<Paint, Typography>
+}
+
+export component ItemSlotQuantity(count: Int, ...root: Props<Layout, Paint, Typography>) {
+    ItemSlotQuantityText(count: count, anchor: .top_end, margin_top: 4dp, ...root)
+        as export part game_item_slot_quantity = game_item_slot_quantity: Skin<Paint, Typography>
 }
 
 export component ItemSlotCooldown(fraction: Number? = null, ...root: Props<Layout, Paint>) {
@@ -442,12 +445,7 @@ component ItemSlotStatus(activation: SlotActivation, quantity: Int) {
         align_y: .center,
     ) {
         if quantity > 1 {
-            ItemSlotQuantity(
-                count: quantity,
-                margin_top: 0dp,
-                truncate: true,
-                color: $GameTokens.muted,
-            )
+            ItemSlotQuantityText(count: quantity, truncate: true, color: $GameTokens.muted)
         }
         text(
             activation.badge,

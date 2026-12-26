@@ -4,8 +4,7 @@ import { GameTokens } from "../tokens.fret"
 import { GameViewportTokens } from "../themes/desktop.fret"
 
 import {
-    PauseMenuShellRoot,
-    PauseMenuShellScrim,
+    PauseMenuShellHost,
     PauseMenuSurface,
     PauseMenuShellTitle,
     PauseMenuShellStatus,
@@ -27,41 +26,38 @@ export component PauseMenuShell(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event dismiss()
-    PauseMenuShellRoot(
+    PauseMenuShellHost(
         title: title,
         open: open,
         reduced_transparency: reduced_transparency,
         dismiss_on_escape: dismiss_on_escape,
         host_width: host_width,
         host_height: host_height,
+        scrim_surface: true,
         ...root,
-    ) as export part root = game_pause_menu_shell_root {
+    ) as export part root = game_pause_menu_shell_root: Skin<Paint> {
+        export part scrim = scrim: Skin<Paint, Motion>
         on dismiss => emit self::dismiss()
         fill content => slot content
         fill {
-            PauseMenuShellScrim(
-                reduced_transparency: reduced_transparency,
-                pad_x: $GameTokens.space_lg * $GameViewportTokens.scale,
-            ) as export part scrim = game_pause_menu_shell_scrim {
-                PauseMenuSurface(
-                    pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
-                    pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
-                    line_height: 1.2x,
-                ) as export part panel = game_pause_menu_shell_panel {
-                    PauseMenuShellTitle()
-                    if status != "" {
-                        PauseMenuShellStatus(label: status)
-                            as export part status = game_pause_menu_shell_status
-                    }
-                    PauseMenuShellActions() {
-                        fill => slot actions
-                    }
-                    if controller_hint != "" || keyboard_hint != "" {
-                        PauseMenuShellHints(
-                            controller_hint: controller_hint,
-                            keyboard_hint: keyboard_hint,
-                        ) as export part hints = game_pause_menu_shell_hints
-                    }
+            PauseMenuSurface(
+                pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
+                pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
+                line_height: 1.2x,
+            ) as export part panel = game_pause_menu_shell_panel {
+                PauseMenuShellTitle()
+                if status != "" {
+                    PauseMenuShellStatus(label: status)
+                        as export part status = game_pause_menu_shell_status
+                }
+                PauseMenuShellActions() {
+                    fill => slot actions
+                }
+                if controller_hint != "" || keyboard_hint != "" {
+                    PauseMenuShellHints(
+                        controller_hint: controller_hint,
+                        keyboard_hint: keyboard_hint,
+                    ) as export part hints = game_pause_menu_shell_hints
                 }
             }
         }

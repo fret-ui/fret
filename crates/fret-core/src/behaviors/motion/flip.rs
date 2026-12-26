@@ -1234,6 +1234,23 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn retire_flips_where(&mut self, mut predicate: impl FnMut(&Self, NodeId) -> bool) {
+        if self.motion.flips.tracks.is_empty() {
+            return;
+        }
+        let mut retired = std::mem::take(&mut self.motion.flips.changed_scratch);
+        retired.clear();
+        for &id in self.motion.flips.tracks.keys() {
+            if predicate(self, id) {
+                retired.push(id);
+            }
+        }
+        for id in retired.drain(..) {
+            self.retire_flip_occupant(id);
+        }
+        self.motion.flips.changed_scratch = retired;
+    }
+
     pub(crate) fn retire_subtree_flips(&mut self, roots: &[NodeId]) {
         if roots.is_empty() || self.motion.flips.tracks.is_empty() {
             return;

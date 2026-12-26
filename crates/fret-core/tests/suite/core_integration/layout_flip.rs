@@ -255,3 +255,164 @@ fn nine_flips_move_and_complete_without_warmed_allocations_or_layout() {
     }
     assert!(!tree.has_active_animations());
 }
+
+#[test]
+fn scroll_into_view_targets_resting_layout_during_active_flip() {
+    use fret_core::layout::Overflow;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(100.0);
+            s.height = Length::Px(40.0);
+            s.overflow_x = Overflow::Scroll;
+        }),
+    );
+    let content = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(400.0);
+                s.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    let item = tree
+        .spawn_child(content, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    place(&mut tree, item, [120.0, 0.0, 80.0, 40.0]);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 40.0])));
+    tree.set_layout_transition(
+        item,
+        Some(TransitionSpec {
+            duration: 0.4,
+            curve: Curve::Linear,
+        }),
+    );
+
+    // Move item further right so a FLIP starts from x=120 toward resting x=300.
+    place(&mut tree, item, [300.0, 0.0, 80.0, 40.0]);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 40.0])));
+    assert!(tree.flip_state(item).is_some());
+    assert!((tree.visual_bounds(item).unwrap().x - 120.0).abs() < 0.01);
+
+    // Revealing while FLIP is mid-flight must scroll to the resting box (300..380 -> scroll 280).
+    assert!(tree.scroll_into_view(root, item));
+    assert!((tree.scroll_offset(root)[0] - 280.0).abs() < 0.01);
+
+    // Once FLIP settles, the revealed item lands cleanly inside the [0..100] viewport.
+    assert!(tree.tick_animations(0.4));
+    assert!(tree.flip_state(item).is_none());
+    let settled = tree.visual_bounds(item).unwrap();
+    assert!((settled.x - 20.0).abs() < 0.01, "{settled:?}");
+    assert!((settled.width - 80.0).abs() < 0.01, "{settled:?}");
+}
+
+#[test]
+fn deferred_first_layout_feedback_suppresses_provisional_flip_then_allows_subsequent_flip() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let node = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.set_layout_transition(
+        node,
+        Some(TransitionSpec {
+            duration: 0.3,
+            curve: Curve::Linear,
+        }),
+    );
+
+    // Coupled initial layout + container-query feedback pass before first paint must not FLIP.
+    tree.with_deferred_pointer_hover(|tree| {
+        place(tree, node, [10.0, 10.0, 120.0, 30.0]);
+        layout(tree);
+        assert!(tree.flip_state(node).is_none());
+        place(tree, node, [10.0, 10.0, 90.0, 30.0]);
+        layout(tree);
+        assert!(tree.flip_state(node).is_none());
+    });
+    assert!(tree.flip_state(node).is_none());
+    assert_eq!(displayed(&tree, node), [10.0, 10.0, 90.0, 30.0]);
+
+    // Subsequent layout changes after the initial settle must FLIP normally.
+    tree.with_deferred_pointer_hover(|tree| {
+        place(tree, node, [50.0, 10.0, 90.0, 30.0]);
+        layout(tree);
+    });
+    assert!(tree.flip_state(node).is_some());
+    assert_eq!(displayed(&tree, node), [10.0, 10.0, 90.0, 30.0]);
+}
+
+#[test]
+fn direction_flip_retires_active_flip_and_snaps_mirrored_layout() {
+    use fret_core::layout::{Direction, FlexDirection};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(200.0);
+            s.height = Length::Px(40.0);
+            s.flex_direction = FlexDirection::Row;
+        }),
+    );
+    let first = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(60.0);
+                s.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    let second = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(80.0);
+                s.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    for id in [first, second] {
+        tree.set_layout_transition(
+            id,
+            Some(TransitionSpec {
+                duration: 0.4,
+                curve: Curve::Linear,
+            }),
+        );
+    }
+
+    let metrics = ViewportMetrics::new([200.0, 40.0]);
+    tree.layout(LayoutPass::new(metrics).with_direction(Direction::Ltr));
+    assert_eq!(tree.bounds(first).unwrap().x, 0.0);
+    assert_eq!(tree.bounds(second).unwrap().x, 60.0);
+
+    // Start an active FLIP in LTR first.
+    tree.node_mut(first)
+        .unwrap()
+        .edit_style(|s| s.width = Length::Px(40.0))
+        .unwrap();
+    tree.layout(LayoutPass::new(metrics).with_direction(Direction::Ltr));
+    assert!(tree.flip_state(first).is_some());
+    assert!(tree.flip_state(second).is_some());
+
+    // Flipping layout direction to RTL must retire active FLIPs and snap directly to RTL boxes.
+    tree.layout(LayoutPass::new(metrics).with_direction(Direction::Rtl));
+    assert!(tree.flip_state(first).is_none());
+    assert!(tree.flip_state(second).is_none());
+    assert_eq!(
+        tree.visual_bounds(first).unwrap().x,
+        tree.bounds(first).unwrap().x
+    );
+    assert_eq!(
+        tree.visual_bounds(second).unwrap().x,
+        tree.bounds(second).unwrap().x
+    );
+}

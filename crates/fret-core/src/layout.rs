@@ -1596,6 +1596,7 @@ pub(crate) struct LayoutState {
     stack: Vec<NodeId>,
     changed: Vec<NodeId>,
     flip_pre_pass: Vec<(NodeId, usize, Rect, Option<[f32; 2]>)>,
+    provisional_layout_nodes: Vec<NodeId>,
     overlay_posts: Vec<presentation::DeferredLayoutPost>,
     overlay_scroll_geometry: FxHashMap<NodeId, ScrollGeometry>,
     solve_roots: FxHashSet<NodeId>,
@@ -1787,6 +1788,11 @@ impl LayoutState {
         release_column(record, "layout.stack", self.stack);
         release_column(record, "layout.changed", self.changed);
         release_column(record, "layout.flip_pre_pass", self.flip_pre_pass);
+        release_column(
+            record,
+            "layout.provisional_layout_nodes",
+            self.provisional_layout_nodes,
+        );
         release_column(record, "layout.overlay_posts", self.overlay_posts);
         release_column(
             record,
@@ -2924,6 +2930,20 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn clear_provisional_layout_nodes(&mut self) {
+        if self.layout.provisional_layout_nodes.is_empty() {
+            return;
+        }
+        let mut nodes = std::mem::take(&mut self.layout.provisional_layout_nodes);
+        for id in nodes.drain(..) {
+            if let Some(entry) = self.layout.nodes.get_mut(id) {
+                entry.flags.remove(LayoutFlags::PROVISIONAL_LAYOUT);
+            }
+        }
+        nodes.shrink_to(WARM_SCRATCH_CAPACITY);
+        self.layout.provisional_layout_nodes = nodes;
+    }
+
     /// Returns the last measured natural extent along `axis` (0 = width, 1 = height)
     /// recorded during an active reveal pass.
     pub fn reveal_natural_extent(&self, node: NodeId, axis: usize) -> Option<f32> {
@@ -3522,7 +3542,7 @@ fn layout_surface(
             tree,
             scope,
             None,
-            (metrics, false),
+            (metrics, false, false),
             &mut measure,
             &mut on_layout,
         );
@@ -3640,7 +3660,13 @@ fn layout_surface(
     layout.measures.shrink_to(scratch_capacity);
     layout.defer_overlay_posts(&tree.layers);
     let mut bounds_changed = tree.with_layout_geometry_feedback(|tree| {
-        let changed = publish_layout(tree, scope, &mut on_layout, Some(scratch_capacity));
+        let changed = publish_layout(
+            tree,
+            scope,
+            &mut on_layout,
+            Some(scratch_capacity),
+            direction_changed,
+        );
         tree.restore_scroll_anchors(anchors);
         tree.compensate_pop_layout_exits(scope.surface, true);
         tree.refresh_layout_sticky_offsets(None);
@@ -3657,7 +3683,7 @@ fn layout_surface(
         tree,
         scope,
         Some(&candidates),
-        (metrics, external),
+        (metrics, external, direction_changed),
         &mut measure,
         &mut on_layout,
     );
@@ -3693,7 +3719,7 @@ fn layout_placements(
     tree: &mut UiTree,
     scope: &LayoutScope,
     candidates: Option<&FxHashSet<NodeId>>,
-    (metrics, external): (ViewportMetrics, bool),
+    (metrics, external, direction_changed): (ViewportMetrics, bool, bool),
     measure: &mut impl FnMut(LeafMeasureInput<'_>) -> LeafMeasurement,
     on_layout: &mut impl FnMut(&UiTree, NodeId),
 ) -> (bool, bool) {
@@ -3724,8 +3750,9 @@ fn layout_placements(
 
         // The post queue spans both solves so each node publishes its final geometry once.
         if (queued || remeasured)
-            && tree
-                .with_layout_geometry_feedback(|tree| publish_layout(tree, scope, on_layout, None))
+            && tree.with_layout_geometry_feedback(|tree| {
+                publish_layout(tree, scope, on_layout, None, direction_changed)
+            })
         {
             changed = true;
             tree.invalidate_affines();
@@ -3747,8 +3774,9 @@ fn layout_placements(
         Some(metrics_changed)
     });
     if tree.layout.resume_overlay_posts(None) {
-        changed |=
-            tree.with_layout_geometry_feedback(|tree| publish_layout(tree, scope, on_layout, None));
+        changed |= tree.with_layout_geometry_feedback(|tree| {
+            publish_layout(tree, scope, on_layout, None, direction_changed)
+        });
     }
     (solved, changed)
 }
@@ -4113,11 +4141,15 @@ fn publish_layout(
     scope: &LayoutScope,
     on_layout: &mut impl FnMut(&UiTree, NodeId),
     scratch_capacity: Option<usize>,
+    snap_flips: bool,
 ) -> bool {
     let mut changed = std::mem::take(&mut tree.layout.changed);
     let mut flip_pre = std::mem::take(&mut tree.layout.flip_pre_pass);
     flip_pre.clear();
-    let collect_flips = tree.motion.flips.has_specs() && !changed.is_empty();
+    if snap_flips {
+        tree.retire_flips_where(|tree, id| scope.includes(&tree.layout.nodes, &tree.layers, id));
+    }
+    let collect_flips = !snap_flips && tree.motion.flips.has_specs() && !changed.is_empty();
     if collect_flips {
         for &id in &changed {
             if let Some(entry) = tree.layout.nodes.get_mut(id) {
@@ -4125,7 +4157,14 @@ fn publish_layout(
             }
         }
         for id in tree.motion.flips.spec_nodes() {
-            if tree.layout.is_exiting(id) || !scope.includes(&tree.layout.nodes, &tree.layers, id) {
+            if tree.layout.is_exiting(id)
+                || tree
+                    .layout
+                    .nodes
+                    .get(id)
+                    .is_some_and(|entry| entry.flags.contains(LayoutFlags::PROVISIONAL_LAYOUT))
+                || !scope.includes(&tree.layout.nodes, &tree.layers, id)
+            {
                 continue;
             }
             let mut affected = false;
@@ -4155,6 +4194,7 @@ fn publish_layout(
             flip_pre.push((id, depth, old_local, old_parent_origin));
         }
     }
+    let defer_new_flips = tree.pointer_hover_is_deferred();
     let mut bounds_changed = false;
     let revision = tree.layout.next_geometry_revision();
     let mut last_surface = None;
@@ -4164,6 +4204,10 @@ fn publish_layout(
         } else {
             tree.layout.overlay_scroll_geometry.remove(&id)
         };
+        let is_first_layout = defer_new_flips
+            && tree
+                .local_bounds(id)
+                .is_none_or(|rect| rect.width <= 0.0 || rect.height <= 0.0);
         let Some(entry) = tree.layout.nodes.get_mut(id) else {
             continue;
         };
@@ -4175,6 +4219,14 @@ fn publish_layout(
         let bounds = layout_rect(entry.measured);
         let scroll_changed =
             previous_scroll.is_some_and(|old| old != ScrollGeometry::from(entry.measured));
+        let mark_provisional =
+            is_first_layout && !entry.flags.contains(LayoutFlags::PROVISIONAL_LAYOUT);
+        if mark_provisional {
+            entry.flags.insert(LayoutFlags::PROVISIONAL_LAYOUT);
+        }
+        if mark_provisional {
+            tree.layout.provisional_layout_nodes.push(id);
+        }
         let geometry_changed = tree.write_local_bounds_in_layout(id, bounds, true);
         if !geometry_changed {
             // Paint also uses the published padding, border, gutter, direction and reveal box.

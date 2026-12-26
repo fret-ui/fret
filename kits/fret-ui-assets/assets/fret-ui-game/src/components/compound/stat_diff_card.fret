@@ -77,13 +77,15 @@ export component StatDiffCardHeading(
             truncate: false,
             overflow_wrap: .anywhere,
         )
-        row(w: .fill, gap: $GameTokens.space_sm, role: .row) {
+        row(w: .fill, gap: $GameTokens.space_sm, align_y: .start, role: .row) {
             provide stat_header: true
             HudLabel(
                 label: t("fret-ui-game-stat-name"),
                 role: .columnheader,
                 color: $GameTokens.muted,
-                w: 1fr,
+                w: clamp(0dp, 1fr, .unbounded),
+                truncate: false,
+                overflow_wrap: .anywhere,
             )
             StatDiffCardValue(readout: equipped_label)
             StatDiffCardValue(readout: candidate_label)
@@ -104,7 +106,14 @@ export component StatDiffCardRow(stat: StatDiff, ...root: Props<Layout, Paint, T
         pad_top: $GameTokens.space_sm,
         ...root,
     ) as export part game_stat_diff_card_row: Skin<Paint> {
-        HudLabel(label: stat.label, color: $GameTokens.ink, w: 1fr, role: .cell, truncate: false)
+        HudLabel(
+            label: stat.label,
+            color: $GameTokens.ink,
+            w: clamp(0dp, 1fr, .unbounded),
+            role: .cell,
+            truncate: false,
+            overflow_wrap: .anywhere,
+        )
         slot {
             StatDiffCardValue(readout: f"{stat.equipped}{stat.unit}")
             StatDiffCardValue(readout: f"{stat.candidate}{stat.unit}")
@@ -123,8 +132,9 @@ export component StatDiffCardValue(
     consume stat_header as header
     text(
         readout,
-        w: 1fr,
+        w: clamp(0dp, 1fr, .unbounded),
         role: header ? .columnheader : .cell,
+        font_weight: 500,
         font_numeric: .tabular,
         text_align: .end,
         overflow_wrap: .anywhere,
@@ -132,6 +142,10 @@ export component StatDiffCardValue(
         ...root,
     ) as export part game_stat_diff_card_value: Skin<Paint, Typography> {
         // Caller-supplied cells keep their lexical text style across the table slot.
+        when on_panel {
+            font_family: $GameTokens.font
+            font_size: $GameTokens.label_size * $GameViewportTokens.scale
+        }
         when on_panel && !header { color: $GameTokens.ink }
         when header { color: $GameTokens.muted }
         when !header { direction: .ltr }
@@ -145,6 +159,7 @@ export component StatDiffCardDelta(
     unchanged_label: String = t("fret-ui-game-stat-unchanged"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    consume stat_panel as on_panel
     consume prefer_low as lower_is_better
     let raw_delta = stat.candidate - stat.equipped
     let delta = abs(raw_delta) < 0.05 ? 0.0 : raw_delta
@@ -172,7 +187,9 @@ export component StatDiffCardDelta(
             overflow_wrap: .anywhere,
             selectable: false,
             hit: .none,
-        )
+        ) {
+            when on_panel { font_size: $GameTokens.label_size * $GameViewportTokens.scale }
+        }
         text(
             f"{signifier} {meaning}",
             font_family: $HudSymbols.font,

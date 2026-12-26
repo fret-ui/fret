@@ -177,6 +177,7 @@ impl UiTree {
         self.input.hover_reconcile_defer_depth =
             self.input.hover_reconcile_defer_depth.saturating_sub(1);
         if !self.pointer_hover_is_deferred() {
+            self.clear_provisional_layout_nodes();
             if result.is_ok() {
                 self.reconcile_active_pointer_hover();
             }

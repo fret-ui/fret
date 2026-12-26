@@ -2289,7 +2289,7 @@ impl UiTree {
         while let Some(parent) = self.route_parent(node).filter(|_| node != boundary) {
             if let Some(local) = self
                 .bounds(node)
-                .and_then(|bounds| self.space_for_bounds(node, bounds))
+                .and_then(|bounds| self.resting_space_for_bounds(node, bounds))
             {
                 transform = local.compose(transform);
             }

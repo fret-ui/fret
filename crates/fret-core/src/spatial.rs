@@ -1479,6 +1479,23 @@ impl UiTree {
         self.space_with_layer_projection(id, bounds, self.layer_projections.get(id))
     }
 
+    /// Projects `bounds` using resting transforms, sticky offsets, and layer projections,
+    /// omitting transient FLIP interpolation so scroll reveal targets the settled layout box.
+    pub(crate) fn resting_space_for_bounds(
+        &self,
+        id: NodeId,
+        bounds: Rect,
+    ) -> Option<TransformSpace> {
+        self.project_bounds(
+            id,
+            bounds,
+            self.layer_projections.get(id),
+            None,
+            [0.0; 2],
+            ProjectionDomain::Border,
+        )
+    }
+
     pub(crate) fn effective_flip_projection(
         &self,
         id: NodeId,

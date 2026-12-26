@@ -606,7 +606,7 @@ fn layer_close_during_display_publication_preserves_reentrant_updates() -> Resul
     );
 
     let scope = LayoutScope::new(&tree, Some(host));
-    publish_layout(&mut tree, &scope, &mut |_, _| {}, None);
+    publish_layout(&mut tree, &scope, &mut |_, _| {}, None, false);
     assert_eq!(tree.styles.flags[trigger].display(), Display::None);
     assert_eq!(tree.layout.parent(layer), None);
     assert_eq!(tree.layout.queries.presentation, [target]);
@@ -618,7 +618,7 @@ fn layer_close_during_display_publication_preserves_reentrant_updates() -> Resul
     tree.unregister_layer(layer);
     assert_eq!(tree.layout.parent(layer), Some(host));
     tree.set_container_query_scope(host, None)?;
-    publish_layout(&mut tree, &scope, &mut |_, _| {}, None);
+    publish_layout(&mut tree, &scope, &mut |_, _| {}, None, false);
     assert_ne!(tree.styles.flags[target].display(), Display::None);
     assert_ne!(tree.styles.flags[trigger].display(), Display::None);
     assert!(tree.layout.queries.presentation.is_empty());

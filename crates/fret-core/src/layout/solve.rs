@@ -596,6 +596,7 @@ bitflags::bitflags! {
         const EXTRINSIC_WIDTH = 256;
         const EXTRINSIC_HEIGHT = 512;
         const IN_CHANGED_PASS = 1024;
+        const PROVISIONAL_LAYOUT = 2048;
     }
 }
 

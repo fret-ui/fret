@@ -19,6 +19,34 @@ export component PauseMenuShellRoot(
 ) {
     event dismiss()
 
+    PauseMenuShellHost(
+        title: title,
+        dismiss_on_escape: dismiss_on_escape,
+        open: open,
+        reduced_transparency: reduced_transparency,
+        host_width: host_width,
+        host_height: host_height,
+        scrim_surface: false,
+        ...root,
+    ) as export part game_pause_menu_shell_root = game_pause_menu_shell_root: Skin<Paint> {
+        on dismiss => emit self::dismiss()
+        fill content => slot content
+        fill => slot
+    }
+}
+
+export(package) component PauseMenuShellHost(
+    title: String = t("fret-ui-game-paused"),
+    dismiss_on_escape: Bool = true,
+    open: Bool = true,
+    reduced_transparency: Bool = $env.prefers_reduced_transparency,
+    host_width: Size = .fill,
+    host_height: Size = .fill,
+    scrim_surface: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    event dismiss()
+
     stack &pause_host(
         key: "game-pause-host",
         w: host_width,
@@ -33,7 +61,7 @@ export component PauseMenuShellRoot(
             col &pause(
                 key: "game-pause",
                 size: .fill,
-                bg: reduced_transparency ? $GameTokens.curtain : null,
+                bg: reduced_transparency ? $GameTokens.curtain : scrim_surface ? $GameTokens.scrim : null,
                 hit: .opaque,
                 layer: .modal,
                 open: true,
@@ -57,7 +85,14 @@ export component PauseMenuShellRoot(
                     duration: $GameTokens.motion.modal_exit,
                     curve: .ease_out,
                     phase: .exit,
-                ) {
+                )
+                as export part scrim: Skin<Paint, Motion> {
+                when scrim_surface {
+                    align_x: .center
+                    align_y: .center
+                    pad_x: $GameTokens.space_lg * $GameViewportTokens.scale
+                    pad_y: $GameTokens.space_md * $GameViewportTokens.scale
+                }
                 on dismiss => emit self::dismiss()
                 provide pause_title: title
                 slot {}
