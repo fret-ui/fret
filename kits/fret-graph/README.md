@@ -65,6 +65,8 @@ physical resolution. `with_node_accent` colors frames and minimap thumbnails.
 open target arrow is suppressed for shader wires. Request it per edge with
 `EdgeInk::with_target_marker(EdgeMarkerKind::Arrow)` or globally with
 `GraphPaint::show_default_arrows`. Other authored markers are preserved.
+Fork and organic trunks inherit the common source color and the narrowest branch
+width. The bridge retains edge and trunk styles while deleted paths fade out.
 
 Seed a host path with `GraphProjection::default().to_value()` and pass it to Studio
 `NodeGraph(projection: ...)`. Use `GraphBinding::bind` and `publish` after a completed
@@ -79,5 +81,5 @@ Use Jellyflow IDs for edits. Supply `with_node_title` for accessible names and
 
 Reuse the bridge, slots and draw list. The retained layout test covers 100 warm frames
 including port measurements and projection reads. Forcing 200 or 500 visible nodes and
-up to 1,000 edges through Jellyflow 0.19.2's `begin_frame_into`, finishing, hit
+up to 1,000 edges through Jellyflow 0.20.0's `begin_frame_into`, finishing, hit
 publication, cached updates, and painting all allocate nothing on warmed scenes.

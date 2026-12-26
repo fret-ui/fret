@@ -454,12 +454,16 @@ impl PlayInEditor {
         let modal = if pane == HUD {
             assert!(self.ui.store.set(self.pause_open, true.into()));
             self.ui.pump(Duration::ZERO).unwrap();
-            let scrim = child_part(&self.ui, self.panes[HUD], "scrim");
+            let pause = self
+                .ui
+                .tree
+                .find_by_key(self.panes[HUD], "game-pause")
+                .expect("PauseMenuShell modal root");
             assert!(
-                self.ui.tree.close_layer(scrim),
-                "PauseMenuShell must have opened its scrim"
+                self.ui.tree.close_layer(pause),
+                "PauseMenuShell must have opened its modal"
             );
-            scrim
+            pause
         } else {
             self.studio_modal
         };

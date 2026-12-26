@@ -201,6 +201,79 @@ fn check_overview(count: usize) {
     }
     assert!(draw.commands().len() > count * 3);
 }
+#[test]
+fn shared_stems_keep_their_ink_through_warm_redraws_and_deletion() {
+    for route in [EdgeRoute::fork_spine(), EdgeRoute::organic_trunk()] {
+        let mut graph = Graph::new();
+        let root = node(&mut graph, 20., 140.);
+        let edges = [40., 240.].map(|y| {
+            let child = node(&mut graph, 400., y);
+            graph.add_edge(
+                Edge::with_anchors(
+                    root,
+                    EdgeAnchor::side(HandlePosition::Right),
+                    child,
+                    EdgeAnchor::side(HandlePosition::Left),
+                    (),
+                )
+                .with_route(route),
+            )
+        });
+        let mut profile = CanvasProfile::default();
+        profile.motion.exit_ghost.enabled = true;
+        let mut scene = Canvas::new(GraphStore::new(graph), CanvasEngine::new(profile));
+        scene.bridge = scene.bridge.with_edge_style(|graph, id, _, _| {
+            assert!(graph.edges.contains_key(&id));
+            let red = Color::from_srgb8(255, 0, 0, 255);
+            let blue = Color::from_srgb8(0, 0, 255, 255);
+            Some(EdgeInk::gradient(red, blue).with_width(6.))
+        });
+        assert_eq!(scene.frame().edge_plan.shared_trunks.len(), 1);
+        let mut draw = DrawList::new();
+        let mut record = || {
+            draw.clear();
+            scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
+        };
+        record();
+        let (_, allocations) = measure_allocations(record);
+        assert_eq!(allocations, 0);
+
+        // Only the shared horizontal stem starts at the root's right midpoint.
+        let stem_alpha = |draw: &DrawList| {
+            draw.commands()
+                .iter()
+                .find_map(|cmd| match cmd {
+                    fret_render::DrawCmd::SdfQuad { bounds, fill, .. }
+                        if bounds.x == 128.
+                            && bounds.y == 171.
+                            && bounds.height == 6.
+                            && fill.r == 1.
+                            && fill.b == 0. =>
+                    {
+                        Some(fill.a)
+                    }
+                    _ => None,
+                })
+                .expect("missing styled stem")
+        };
+        assert_eq!(stem_alpha(&draw), 1.);
+        let batch = ChangeBatch::new(vec![GraphChange::Delete {
+            nodes: vec![],
+            edges: edges.to_vec(),
+        }])
+        .with_source_id(scene.bridge.store().source_id());
+        scene.bridge.apply_remote(&mut scene.ui.tree, 1, &batch);
+        assert_eq!(scene.frame().exiting_trunks.len(), 1);
+        for now in [16_000_000, 32_000_000] {
+            scene.bridge.advance(&mut scene.ui.tree, now);
+            scene.frame();
+            draw.clear();
+            scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
+            assert!((0.0..1.0).contains(&stem_alpha(&draw)));
+        }
+    }
+}
+
 fn gradient() -> Canvas {
     let mut graph = Graph::new();
     graph.add_node(Node::container_frame(
