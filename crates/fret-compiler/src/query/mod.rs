@@ -123,10 +123,14 @@ impl Default for PackageSpec {
 pub enum QueryKind {
     /// Source bytes.
     Source,
+    /// Normalized diagnostic file path.
+    FilePath,
     /// Import path bindings.
     Manifest,
     /// Package specification input.
     Package,
+    /// Host mount profile and admission budgets.
+    MountProfile,
     /// Lossless syntax.
     Parse,
     /// Fused structural lowering, including source locations.
@@ -159,6 +163,8 @@ pub enum QueryKind {
     ModuleSemantics,
     /// Immutable compiled package library artifact with canonical public API and digest.
     CompiledLibrary,
+    /// Error-only projection of a package's semantic diagnostics for cross-package early cutoff.
+    PackageErrors,
     /// Bounded theme and skin specializations.
     ThemeSkinLut,
     /// Post-specialization diagnostics and proof gaps.
@@ -172,6 +178,7 @@ use QueryKind as Q;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum MemoKey {
+    Global(QueryKind),
     File(QueryKind, FileId),
     Item(QueryKind, OwnerId),
     Package(QueryKind, PackageId),
@@ -180,7 +187,7 @@ enum MemoKey {
 impl MemoKey {
     const fn kind(self) -> QueryKind {
         match self {
-            Self::File(k, _) | Self::Item(k, _) | Self::Package(k, _) => k,
+            Self::Global(k) | Self::File(k, _) | Self::Item(k, _) | Self::Package(k, _) => k,
         }
     }
 }
@@ -292,7 +299,8 @@ pub struct QueryDb {
     sources: BTreeMap<FileId, (Arc<str>, Revision)>,
     manifests: BTreeMap<FileId, Manifest>,
     packages: BTreeMap<PackageId, (PackageSpec, Revision)>,
-    file_paths: BTreeMap<FileId, String>,
+    file_paths: BTreeMap<FileId, (String, Revision)>,
+    mount_profile: (fret_loader::MountProfile, Revision),
     package_ids: BTreeMap<String, PackageId>,
     file_ids: BTreeMap<String, FileId>,
     next_pkg: u32,
@@ -330,6 +338,7 @@ impl QueryDb {
             manifests: BTreeMap::new(),
             packages: BTreeMap::new(),
             file_paths: BTreeMap::new(),
+            mount_profile: (fret_loader::MountProfile::default(), 0),
             package_ids: BTreeMap::new(),
             file_ids: BTreeMap::new(),
             next_pkg: 0,
@@ -397,9 +406,9 @@ impl QueryDb {
     /// Associate a human-readable normalized path with `file` for diagnostics.
     pub fn set_file_path(&mut self, file: FileId, path: impl Into<String>) {
         let path = path.into();
-        if self.file_paths.get(&file).map(String::as_str) != Some(path.as_str()) {
+        if self.file_paths.get(&file).map(|(p, _)| p.as_str()) != Some(path.as_str()) {
             self.revision += 1;
-            self.file_paths.insert(file, path);
+            self.file_paths.insert(file, (path, self.revision));
         }
     }
 
@@ -407,8 +416,24 @@ impl QueryDb {
     pub fn file_path(&self, file: FileId) -> String {
         self.file_paths
             .get(&file)
-            .cloned()
+            .map(|(p, _)| p.clone())
             .unwrap_or_else(|| format!("file_{}.fret", file.raw()))
+    }
+
+    /// Replace the host mount profile used by binary emission and Mod admission checks.
+    pub fn set_mount_profile(&mut self, profile: fret_loader::MountProfile) {
+        let (current, _) = self.mount_profile;
+        if current != profile
+            || current.max_mod_blur_radius_dp.to_bits() != profile.max_mod_blur_radius_dp.to_bits()
+        {
+            self.revision += 1;
+            self.mount_profile = (profile, self.revision);
+        }
+    }
+
+    /// Inspect the active host mount profile.
+    pub fn mount_profile(&self) -> fret_loader::MountProfile {
+        self.mount_profile.0
     }
 
     /// Current input revision.
@@ -485,7 +510,11 @@ impl QueryDb {
             .iter()
             .map(|&k| {
                 let stamp = match k {
+                    MemoKey::Global(Q::MountProfile) => Some(self.mount_profile.1),
                     MemoKey::File(Q::Source, f) => self.sources.get(&f).map(|s| s.1),
+                    MemoKey::File(Q::FilePath, f) => {
+                        Some(self.file_paths.get(&f).map_or(0, |(_, rev)| *rev))
+                    }
                     MemoKey::Package(Q::Package, p) => self.packages.get(&p).map(|p| p.1),
                     _ => self.memos.get(&k).map(|m| m.changed_at),
                 };

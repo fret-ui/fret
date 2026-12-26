@@ -4,11 +4,29 @@ use crate::typecheck::{
     i18n::{MessageGroup, parse_catalog},
     resources::{Asset, AssetData, Font, Resources, asset_kind, asset_size, font_metrics},
 };
+
+fn asset_constant_id(expr: &Expr) -> Option<u32> {
+    if !matches!(
+        expr.ty & !NULLABLE_TYPE_BIT,
+        TY_ASSET_ICON_ID
+            | TY_ASSET_IMAGE_ID
+            | TY_ASSET_CUE_ID
+            | TY_ASSET_FONT_ID
+            | TY_ASSET_CURSOR_ID
+    ) {
+        return None;
+    }
+    match expr.kind {
+        E::Constant(Constant::Bits(bits)) => u32::try_from(bits).ok(),
+        E::Constant(Constant::Asset { id, .. }) => Some(id),
+        _ => None,
+    }
+}
+
 impl Image {
     pub(super) fn resources(
         &mut self,
         i: &Inputs,
-        root: PackageId,
         packages: &BTreeSet<PackageId>,
         profile: &MountProfile,
     ) -> Result<Resources> {
@@ -16,7 +34,7 @@ impl Image {
         out.locales.insert(String::new());
         let mut digests = BTreeMap::new();
         for &pkg in packages {
-            let spec = &i.specs[&pkg];
+            let spec = i.specs.get(&pkg).ok_or(INVALID)?;
             let m = spec.manifest.as_ref().ok_or(INVALID)?;
             let mut insert = |path: &str, kind: u8| -> Result<u32> {
                 let bytes = spec.resources.get(path).ok_or(INVALID)?;
@@ -36,23 +54,14 @@ impl Image {
                     });
                 }
                 self.assets.insert((pkg, path.into()), id);
+                self.asset_entries.insert((pkg, path.into(), kind), id);
                 Ok(id)
             };
-            let token_paths: BTreeSet<_> = i.libraries[&pkg]
-                .tokens
-                .values()
-                .flat_map(|schema| schema.slots.values())
-                .filter_map(|s| match &s.value {
-                    Some(V::String(p)) => Some(p.as_str()),
-                    _ => None,
-                })
-                .collect();
+            // `spec.resources` already holds all glob-expanded asset_includes, fonts, cursors, and i18n.
             for path in spec.resources.keys() {
                 if let Some(kind) = asset_kind(path)
                     && !m.font_families.values().any(|f| f.files.contains(path))
-                    && (root == pkg
-                        || m.asset_includes.contains(path)
-                        || kind == 1 && token_paths.contains(path.as_str()))
+                    && !m.cursors.values().any(|c| c.file == *path)
                 {
                     insert(path, kind)?;
                 }
@@ -106,7 +115,7 @@ impl Image {
                     format!("{dir}/{tag}.ftl")
                 };
                 let mut translation = read(&path)?;
-                for group in &mut out.messages[start..] {
+                for group in out.messages.get_mut(start..).ok_or(INVALID)? {
                     let msg = translation.remove(&group.key).ok_or(INVALID)?;
                     if !group.canonical.same_signature(&msg) {
                         return Err(INVALID);
@@ -119,5 +128,82 @@ impl Image {
             }
         }
         Ok(out)
+    }
+
+    /// Prune unreferenced dependency assets after DAG emission and remap all surviving asset IDs
+    /// (matching `checked.resources.project`).
+    pub(super) fn prune_resources(
+        &mut self,
+        i: &Inputs,
+        root: PackageId,
+        resources: &mut Resources,
+        token_assets: &BTreeSet<u32>,
+    ) {
+        let mut retained: BTreeSet<u32> = self
+            .asset_entries
+            .iter()
+            .filter_map(|((pkg, path, kind), &id)| {
+                let manifest = i.specs.get(pkg)?.manifest.as_ref()?;
+                (*pkg == root || matches!(kind, 4 | 5) || manifest.asset_includes.contains(path))
+                    .then_some(id)
+            })
+            .collect();
+        retained.extend(
+            resources
+                .fonts
+                .iter()
+                .flat_map(|f| f.assets.iter().copied()),
+        );
+        retained.extend(token_assets.iter().copied());
+        for dag in &self.dags {
+            for expr in dag.root.preorder() {
+                if let Some(id) = asset_constant_id(expr) {
+                    retained.insert(id);
+                }
+            }
+        }
+        if retained.len() == resources.assets.len() {
+            return;
+        }
+        let relocated: BTreeMap<u32, u32> = retained.into_iter().zip(0u32..).collect();
+        let mut idx = 0u32..;
+        resources
+            .assets
+            .retain(|_| idx.next().is_some_and(|id| relocated.contains_key(&id)));
+        self.assets.retain(|_, id| {
+            if let Some(&new) = relocated.get(id) {
+                *id = new;
+                true
+            } else {
+                false
+            }
+        });
+        self.asset_entries.retain(|_, id| {
+            if let Some(&new) = relocated.get(id) {
+                *id = new;
+                true
+            } else {
+                false
+            }
+        });
+        for font in &mut resources.fonts {
+            font.assets.retain_mut(|id| {
+                if let Some(&new) = relocated.get(id) {
+                    *id = new;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        for dag in &mut self.dags {
+            dag.root.visit_mut(&mut |expr| {
+                if let Some(id) = asset_constant_id(expr)
+                    && let Some(&new) = relocated.get(&id)
+                {
+                    expr.kind = E::Constant(Constant::Bits(u64::from(new)));
+                }
+            });
+        }
     }
 }

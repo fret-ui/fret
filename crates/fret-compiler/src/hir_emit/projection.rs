@@ -2,7 +2,358 @@
 use super::*;
 use sema::{TypeArena, TypeId, TypeKind, types::NominalKind};
 
+#[derive(Clone, Debug)]
+pub(super) struct MaxDepthBound {
+    pub limit: u16,
+    pub binder: Option<String>,
+}
+
+fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
+    let mut reversed: BTreeMap<OwnerId, Vec<OwnerId>> = BTreeMap::new();
+    for (&site, edges) in graph {
+        reversed.entry(site).or_default();
+        for &callee in edges {
+            reversed.entry(callee).or_default().push(site);
+        }
+    }
+    let mut order = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &site in graph.keys() {
+        let mut pending = vec![(site, false)];
+        while let Some((site, exiting)) = pending.pop() {
+            if exiting {
+                order.push(site);
+            } else if seen.insert(site) {
+                pending.push((site, true));
+                if let Some(edges) = graph.get(&site) {
+                    for &callee in edges {
+                        pending.push((callee, false));
+                    }
+                }
+            }
+        }
+    }
+    seen.clear();
+    let mut groups = Vec::new();
+    for site in order.into_iter().rev() {
+        if seen.contains(&site) {
+            continue;
+        }
+        let mut group = Vec::new();
+        let mut pending = vec![site];
+        while let Some(node) = pending.pop() {
+            if seen.insert(node) {
+                group.push(node);
+                if let Some(parents) = reversed.get(&node) {
+                    pending.extend(parents.iter().copied());
+                }
+            }
+        }
+        groups.push(group);
+    }
+    groups
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DepthVal {
+    Bool(bool),
+    Int(i64),
+}
+
+fn eval_depth_expr(
+    b: &BodyHir,
+    id: ExprId,
+    binder: Option<&str>,
+    remaining: i64,
+) -> Option<DepthVal> {
+    use DepthVal::{Bool, Int};
+    let id = sema::unwrap_group(b, id);
+    match *b.exprs().get(id)? {
+        HirExpr::Ident(k) if binder.is_some_and(|n| b.text(k) == Some(n)) => Some(Int(remaining)),
+        HirExpr::Literal(Literal::Bool(v)) => Some(Bool(v)),
+        HirExpr::Literal(Literal::Int(k)) => {
+            Some(Int(b.text(k)?.replace('_', "").parse::<i64>().ok()?))
+        }
+        HirExpr::Unary { op, expr } => match (op, eval_depth_expr(b, expr, binder, remaining)?) {
+            (UnaryOp::Not, Bool(v)) => Some(Bool(!v)),
+            (UnaryOp::Negate, Int(v)) => Some(Int(v.checked_neg()?)),
+            _ => None,
+        },
+        HirExpr::Binary { op, lhs, rhs } => {
+            let left = eval_depth_expr(b, lhs, binder, remaining)?;
+            if matches!(
+                (op, left),
+                (BinaryOp::And, Bool(false)) | (BinaryOp::Or, Bool(true))
+            ) {
+                return Some(left);
+            }
+            let right = eval_depth_expr(b, rhs, binder, remaining)?;
+            Some(match (op, left, right) {
+                (BinaryOp::Equal, a, c)
+                    if std::mem::discriminant(&a) == std::mem::discriminant(&c) =>
+                {
+                    Bool(a == c)
+                }
+                (BinaryOp::NotEqual, a, c)
+                    if std::mem::discriminant(&a) == std::mem::discriminant(&c) =>
+                {
+                    Bool(a != c)
+                }
+                (BinaryOp::And, Bool(a), Bool(c)) => Bool(a && c),
+                (BinaryOp::Or, Bool(a), Bool(c)) => Bool(a || c),
+                (BinaryOp::Less, Int(a), Int(c)) => Bool(a < c),
+                (BinaryOp::LessEqual, Int(a), Int(c)) => Bool(a <= c),
+                (BinaryOp::Greater, Int(a), Int(c)) => Bool(a > c),
+                (BinaryOp::GreaterEqual, Int(a), Int(c)) => Bool(a >= c),
+                (BinaryOp::Add, Int(a), Int(c)) => Int(a.checked_add(c)?),
+                (BinaryOp::Subtract, Int(a), Int(c)) => Int(a.checked_sub(c)?),
+                (BinaryOp::Multiply, Int(a), Int(c)) => Int(a.checked_mul(c)?),
+                (BinaryOp::Remainder, Int(a), Int(c)) => Int(a.checked_rem(c)?),
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn stmt_shadows_binder(b: &BodyHir, stmt: HirStmt, binder: &str) -> bool {
+    match stmt {
+        HirStmt::Declare(
+            Declaration::Let | Declaration::State | Declaration::Computed | Declaration::Output,
+            block,
+        ) => {
+            if records::target(b, block).as_deref() == Some(binder) {
+                return true;
+            }
+            b.block(block).unwrap_or_default().iter().any(|s| {
+                matches!(
+                    *s,
+                    HirStmt::Pattern(p)
+                        if matches!(b.patterns().get(p), Some(HirPattern::Bind(k)) if b.text(*k) == Some(binder))
+                )
+            })
+        }
+        HirStmt::Control(Control::Consume(_), block) => projection::channel(b, block)
+            .is_some_and(|(name, local, _)| local.as_deref().unwrap_or(&name) == binder),
+        _ => false,
+    }
+}
+
+/// Walk the component body recursively to statically evaluate every `@max_depth`
+/// `if` condition at `remaining`, respecting lexical shadowing of `binder`.
+pub(super) fn eval_depth_ifs(
+    b: &BodyHir,
+    binder: Option<&str>,
+    remaining: i64,
+) -> HashMap<Block, bool> {
+    fn walk_block(
+        b: &BodyHir,
+        block: Block,
+        binder: Option<&str>,
+        remaining: i64,
+        out: &mut HashMap<Block, bool>,
+    ) {
+        let mut active = binder;
+        for &stmt in b.block(block).unwrap_or_default() {
+            if let Some(name) = active
+                && stmt_shadows_binder(b, stmt, name)
+            {
+                active = None;
+            }
+            match stmt {
+                HirStmt::Control(Control::If, if_block) => {
+                    let stmts = b.block(if_block).unwrap_or_default();
+                    let mut scopes = stmts.iter().filter_map(|s| match *s {
+                        HirStmt::Control(Control::Scope | Control::Handler, inner) => Some(inner),
+                        _ => None,
+                    });
+                    let cond_scope = scopes.next();
+                    let then_scope = scopes.next();
+                    let mut then_active = active;
+                    let mut evaluated = None;
+                    if let Some(cs) = cond_scope {
+                        match b.block(cs).unwrap_or_default() {
+                            [HirStmt::Expr(e)] => {
+                                if let Some(DepthVal::Bool(val)) =
+                                    eval_depth_expr(b, *e, active, remaining)
+                                {
+                                    evaluated = Some(val);
+                                    out.insert(if_block, val);
+                                }
+                            }
+                            [HirStmt::Control(Control::IfLet, let_block)] => {
+                                if let Some(name) = active
+                                    && b.block(*let_block).unwrap_or_default().iter().any(|s| {
+                                        matches!(
+                                            *s,
+                                            HirStmt::Pattern(p)
+                                                if matches!(b.patterns().get(p), Some(HirPattern::Bind(k)) if b.text(*k) == Some(name))
+                                        )
+                                    })
+                                {
+                                    then_active = None;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if evaluated != Some(false)
+                        && let Some(ts) = then_scope
+                    {
+                        walk_block(b, ts, then_active, remaining, out);
+                    }
+                    if evaluated != Some(true) {
+                        for &s in stmts {
+                            if let HirStmt::Control(Control::Else, else_block) = s {
+                                walk_block(b, else_block, active, remaining, out);
+                            }
+                        }
+                    }
+                }
+                HirStmt::Control(Control::For, for_block) => {
+                    let mut body_active = active;
+                    if let Some(name) = active
+                        && b.block(for_block).unwrap_or_default().iter().any(|s| {
+                            matches!(
+                                *s,
+                                HirStmt::Pattern(p)
+                                    if matches!(b.patterns().get(p), Some(HirPattern::Bind(k)) if b.text(*k) == Some(name))
+                            )
+                        })
+                    {
+                        body_active = None;
+                    }
+                    for &s in b.block(for_block).unwrap_or_default() {
+                        if let HirStmt::Control(Control::Scope, inner) = s {
+                            walk_block(b, inner, body_active, remaining, out);
+                        }
+                    }
+                }
+                HirStmt::Control(Control::Fill(_), fill_block) => {
+                    let mut body_active = active;
+                    if let Some(name) = active {
+                        for &s in b.block(fill_block).unwrap_or_default() {
+                            if let HirStmt::Control(Control::Bind(_), args) = s
+                                && b.block(args).unwrap_or_default().iter().any(
+                                    |a| matches!(*a, HirStmt::Binder(k) if b.text(k) == Some(name)),
+                                )
+                            {
+                                body_active = None;
+                            }
+                        }
+                    }
+                    for &s in b.block(fill_block).unwrap_or_default() {
+                        if let HirStmt::Control(Control::Scope, inner) = s {
+                            walk_block(b, inner, body_active, remaining, out);
+                        }
+                    }
+                }
+                HirStmt::Control(_, inner) | HirStmt::ValueArm(inner) => {
+                    walk_block(b, inner, active, remaining, out);
+                }
+                HirStmt::Node(n) => {
+                    if let Some(node) = b.nodes().get(n) {
+                        walk_block(b, node.children, active, remaining, out);
+                    }
+                }
+                HirStmt::Slot(id) => {
+                    if let Some(slot) = b.slots().get(id) {
+                        walk_block(b, slot.contract, active, remaining, out);
+                    }
+                }
+                HirStmt::Forward(h) => {
+                    if let Some(f) = b.forwards().get(h) {
+                        walk_block(b, f.payload, active, remaining, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    if let Some(body_block) = sema::component::component_body_block(b) {
+        walk_block(b, body_block, binder, remaining, &mut out);
+    }
+    out
+}
+
 impl Image {
+    pub(super) fn analyze_recursion(
+        &mut self,
+        i: &Inputs,
+        r: &HirResolver<'_>,
+        all: &[OwnerId],
+    ) -> Result<()> {
+        let mut graph: BTreeMap<OwnerId, BTreeSet<OwnerId>> = BTreeMap::new();
+        for &origin in all {
+            if origin.local.kind != ItemKind::Component {
+                continue;
+            }
+            let Some((_, _, b)) = r.universe.body(origin) else {
+                continue;
+            };
+            let fields = b.block(b.root().fields).unwrap_or_default();
+            if let Some(depth_block) = fields.iter().find_map(|s| match *s {
+                HirStmt::Declare(Declaration::MaxDepth, block) => Some(block),
+                _ => None,
+            }) {
+                let stmts = b.block(depth_block).ok_or(INVALID)?;
+                let limit = stmts
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Modifier(k) => b.text(k)?.parse::<u16>().ok(),
+                        _ => None,
+                    })
+                    .ok_or(INVALID)?;
+                if !(1..=8).contains(&limit) {
+                    return Err(CAP);
+                }
+                let binder = stmts.iter().find_map(|s| match *s {
+                    HirStmt::Binder(k) => b.text(k).map(str::to_owned),
+                    _ => None,
+                });
+                self.max_depths
+                    .insert(origin, MaxDepthBound { limit, binder });
+            }
+            let scope = i.scopes.get(&origin.file).ok_or(INVALID)?;
+            let mut edges = BTreeSet::new();
+            for node in b.nodes().values() {
+                if let Some(tag) = sema::nominal_name(b, node.tag)
+                    && let Some(sym) = scope.resolve(&tag)
+                    && sym.kind == ItemKind::Component
+                {
+                    edges.insert(sym.owner);
+                }
+            }
+            graph.insert(origin, edges);
+        }
+        if self.max_depths.is_empty() {
+            return Ok(());
+        }
+        for group in kosaraju_sccs(&graph) {
+            let Some(&first) = group.first() else {
+                continue;
+            };
+            let cyclic = group.len() > 1
+                || graph
+                    .get(&first)
+                    .is_some_and(|edges| edges.contains(&first));
+            if !cyclic || !group.iter().all(|site| self.max_depths.contains_key(site)) {
+                continue;
+            }
+            for &site in &group {
+                self.recursion_groups.insert(site, first);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn same_recursion_group(&self, a: OwnerId, b: OwnerId) -> bool {
+        self.recursion_groups
+            .get(&a)
+            .is_some_and(|g| Some(g) == self.recursion_groups.get(&b))
+    }
+
     pub(super) fn project(
         &mut self,
         i: &Inputs,
@@ -64,13 +415,18 @@ impl Image {
                     .copied()
                     .map(child)
                     .collect::<Result<Vec<_>>>()?;
-                let name = format!("{}::{}", i.specs[&origin.package].name, def.name);
+                let pkg_name = &i.specs.get(&origin.package).ok_or(INVALID)?.name;
+                let name = format!("{pkg_name}::{}", def.name);
                 let kind = if def.kind == NominalKind::Struct {
                     NominalTypeKind::Struct
                 } else {
                     NominalTypeKind::Enum
                 };
-                let decl = i.snapshots[&sym.file].item_id(sym.local).ok_or(INVALID)?;
+                let decl = i
+                    .snapshots
+                    .get(&sym.file)
+                    .and_then(|s| s.item_id(sym.local))
+                    .ok_or(INVALID)?;
                 let ty = self
                     .types
                     .reserve_nominal(
@@ -114,12 +470,13 @@ impl Image {
         if let Some(&t) = self.annotations.get(&(owner, h)) {
             return Ok(t);
         }
+        let empty = BTreeMap::new();
         let id = r
             .resolve_hir_type(
                 owner,
                 b,
                 h,
-                self.substitutions.get(&owner).unwrap_or(&BTreeMap::new()),
+                self.substitutions.get(&owner).unwrap_or(&empty),
             )
             .map_err(|_| INVALID)?;
         let ty = self.project(i, &r.types, id, 0)?;
@@ -132,6 +489,7 @@ impl Image {
         r: &mut HirResolver<'_>,
         all: &[OwnerId],
     ) -> Result<()> {
+        self.analyze_recursion(i, r, all)?;
         let mut deferred = Vec::new();
         for &origin in all {
             if matches!(
@@ -142,14 +500,15 @@ impl Image {
                     | ItemKind::Computed
                     | ItemKind::Keymap
                     | ItemKind::Const
+                    | ItemKind::PureAlias
             ) {
                 self.ranks.insert(origin, self.next_rank);
                 self.next_rank += 1;
             }
             let file = origin.file;
             let (snap, item, b) = r.universe.body(origin).ok_or(INVALID)?;
-            let table = &i.tables[&file];
-            let scope = &i.scopes[&file];
+            let table = i.tables.get(&file).ok_or(INVALID)?;
+            let scope = i.scopes.get(&file).ok_or(INVALID)?;
             let name = snap.items().name(item).unwrap_or_default();
             match origin.local.kind {
                 ItemKind::Struct | ItemKind::Enum => {
@@ -263,9 +622,17 @@ impl Image {
                         deferred.push(origin);
                         continue;
                     }
-                    self.component_layout(i, r, origin, &BTreeMap::new(), NativeInputs::new(), 0)?;
+                    self.component_layout(
+                        i,
+                        r,
+                        origin,
+                        &BTreeMap::new(),
+                        NativeInputs::new(),
+                        0,
+                        0,
+                    )?;
                 }
-                ItemKind::Fn | ItemKind::Const | ItemKind::TypeAlias => {
+                ItemKind::Fn | ItemKind::Const | ItemKind::PureAlias | ItemKind::TypeAlias => {
                     if sema::resolve::extract_type_params(b).is_empty() {
                         if origin.local.kind == ItemKind::Fn {
                             for param in sema::resolve::extract_fn_params(b) {
@@ -283,15 +650,16 @@ impl Image {
                         self.layouts(i, r, origin, b)?;
                     }
                 }
-                ItemKind::Keyframes => self.layouts(i, r, origin, b)?,
+                ItemKind::Keyframes | ItemKind::ModOverride => self.layouts(i, r, origin, b)?,
                 _ => {}
             }
         }
         for origin in deferred {
-            self.component_layout(i, r, origin, &BTreeMap::new(), NativeInputs::new(), 0)?;
+            self.component_layout(i, r, origin, &BTreeMap::new(), NativeInputs::new(), 0, 0)?;
         }
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     fn component_layout(
         &mut self,
         i: &Inputs,
@@ -299,33 +667,60 @@ impl Image {
         origin: OwnerId,
         subst: &sema::types::TypeSubst,
         inputs: NativeInputs,
-        depth: usize,
+        rec_depth: u16,
+        call_depth: usize,
     ) -> Result<()> {
-        if depth > 64 {
+        if call_depth > 64 {
             return Err(CAP);
         }
-        let key = (origin, subst.clone(), inputs.clone());
+        let key = (origin, subst.clone(), inputs.clone(), rec_depth);
         if self.instances.contains_key(&key) {
             return Ok(());
+        }
+        if let Some(&group) = self.recursion_groups.get(&origin) {
+            let count = self.recursion_clone_counts.entry(group).or_default();
+            if *count >= 32 {
+                return Err(CAP);
+            }
+            *count += 1;
         }
         let rank = self.next_rank;
         self.next_rank += 1;
         self.instances.insert(key, rank);
-        self.ranks.entry(origin).or_insert(rank);
+        if rec_depth == 0 {
+            self.ranks.insert(origin, rank);
+        } else {
+            self.ranks.entry(origin).or_insert(rank);
+        }
+
+        let (snap, item, b) = r.universe.body(origin).ok_or(INVALID)?;
+        let pruned_ifs = if let Some(bound) = self.max_depths.get(&origin) {
+            if rec_depth >= bound.limit {
+                return Err(CAP);
+            }
+            let remaining = i64::from(bound.limit - 1 - rec_depth);
+            eval_depth_ifs(b, bound.binder.as_deref(), remaining)
+        } else {
+            HashMap::new()
+        };
+
         self.projections.insert(
             rank,
             Layout {
                 slot: self.next_slot,
                 state: self.next_state,
+                depth: rec_depth,
+                pruned_ifs: pruned_ifs.clone(),
                 ..Layout::default()
             },
         );
-        let (snap, item, b) = r.universe.body(origin).ok_or(INVALID)?;
         let name = snap.items().name(item).unwrap_or_default();
-        let scope = &i.scopes[&origin.file];
+        let scope = i.scopes.get(&origin.file).ok_or(INVALID)?;
         let file = origin.file;
-        let wrap = i.libraries[&scope.package]
-            .component(origin)
+        let wrap = i
+            .libraries
+            .get(&scope.package)
+            .and_then(|lib| lib.component(origin))
             .and_then(|c| c.wraps());
         if !subst.is_empty() {
             self.substitutions.insert(origin, subst.clone());
@@ -333,7 +728,6 @@ impl Image {
                 self.annotations.remove(&(origin, t));
             }
         }
-        let start_slot = self.next_slot;
         let mut params = BTreeMap::new();
         for p in b.params().values() {
             if !sema::resolve::is_root_props_param(p)
@@ -349,10 +743,6 @@ impl Image {
                 }
             }
         }
-        if let Some((rec, extra)) = recursion(b, self.next_slot - start_slot, name)? {
-            self.next_slot = self.next_slot.checked_add(extra).ok_or(CAP)?;
-            self.recursion.insert(origin, rec);
-        }
         if let Some(wrap) = wrap {
             self.controllers.insert(origin, wrap.path.clone());
             let mut hash = crate::Blake3Hasher::new();
@@ -366,10 +756,18 @@ impl Image {
                     flags |= CONTROL_WRAP_FLAG_ACCEPTS_SECRET;
                 }
             }
-            let protocol_hash =
-                u64::from_le_bytes(hash.finalize()[..8].try_into().map_err(|_| INVALID)?);
-            let spec = &i.specs[&scope.package];
-            let path = i.paths[&file]
+            let protocol_hash = u64::from_le_bytes(
+                hash.finalize()
+                    .get(..8)
+                    .ok_or(INVALID)?
+                    .try_into()
+                    .map_err(|_| INVALID)?,
+            );
+            let spec = i.specs.get(&scope.package).ok_or(INVALID)?;
+            let path = i
+                .paths
+                .get(&file)
+                .ok_or(INVALID)?
                 .strip_prefix(&spec.root)
                 .ok_or(INVALID)?
                 .trim_start_matches('/');
@@ -390,10 +788,8 @@ impl Image {
         }
         self.layouts(i, r, origin, b)?;
         let local_start = self.next_slot;
-        let mut stmts = snap.source_map().statements(item, b).collect::<Vec<_>>();
-        stmts.sort_by_key(|(_, range)| range.start);
-        for (idx, _) in stmts {
-            let st = &b.stmts()[idx];
+        let active_stmts = collect_active_stmts(b, &pruned_ifs)?;
+        for st in &active_stmts {
             if let HirStmt::Declare(Declaration::Event, block) = *st {
                 let event = records::target(b, block).ok_or(INVALID)?;
                 let payload = self.payload(i, r, origin, b, b.block(block).ok_or(INVALID)?)?;
@@ -438,16 +834,13 @@ impl Image {
             self.next_slot = self.next_slot.checked_add(extra).ok_or(CAP)?;
         }
 
-        let local_count = self.next_slot - local_start;
-        if let Some(rec) = self.recursion.get(&origin) {
-            self.next_slot = self.next_slot.checked_sub(rec.excluded).ok_or(CAP)?;
-        }
-        let mut handles = BTreeMap::new();
-        for n in b.nodes().values() {
+        let local_count = self.next_slot.checked_sub(local_start).ok_or(CAP)?;
+        let mut handles: BTreeMap<Symbol, (String, NodeId)> = BTreeMap::new();
+        for (nid, n) in b.nodes().iter() {
             if let Some(&HirExpr::HandleRef(h)) = n.handle.and_then(|e| b.exprs().get(e))
                 && let Some(tag) = sema::nominal_name(b, n.tag)
             {
-                handles.insert(h, tag);
+                handles.insert(h, (tag, nid));
             }
         }
         let mut reads = BTreeSet::new();
@@ -455,22 +848,61 @@ impl Image {
             if let &HirExpr::Field { base, field, .. } = expr
                 && let Some(&HirExpr::HandleRef(h)) = b.exprs().get(base)
                 && reads.insert((h, field))
-                && let Some(tag) = handles.get(&h)
+                && let Some((tag, nid)) = handles.get(&h)
             {
                 use crate::typecheck::nodes::{Controller, NativeOutput};
-                let field = b.text(field).ok_or(INVALID)?;
-                let output = Controller::for_tag(tag)
-                    .and_then(|c| c.output_type(field))
-                    .or_else(|| {
-                        wrap.and_then(|w| Controller::for_tag(&w.path))?
-                            .output_type(field)
+                let field_name = b.text(field).ok_or(INVALID)?;
+                let mut resolved_ty = None;
+                if let Some(sym) = scope.resolve(tag)
+                    && sym.kind == ItemKind::Component
+                    && let Some((_, _, callee_body)) = r.universe.body(sym.owner)
+                {
+                    // Resolve user component `out` port type (including generic substitution).
+                    let out_ty_h = callee_body.stmts().iter().find_map(|s| {
+                        let HirStmt::Declare(Declaration::Output, block) = *s else {
+                            return None;
+                        };
+                        if records::target(callee_body, block).as_deref() != Some(field_name) {
+                            return None;
+                        }
+                        callee_body.block(block)?.iter().find_map(|st| match *st {
+                            HirStmt::Type(t) => Some(t),
+                            _ => None,
+                        })
                     });
-                let ty = match output {
-                    Some(NativeOutput::Scalar(ty)) => ty,
-                    Some(NativeOutput::NullableList(t)) => {
-                        self.types.list(t).map_err(|_| CAP)? | NULLABLE_TYPE_BIT
+                    if let Some(out_ty_h) = out_ty_h {
+                        let mut callee_subst = BTreeMap::new();
+                        if let Some(node) = b.nodes().get(*nid) {
+                            let names = sema::resolve::extract_type_params(callee_body);
+                            let explicit = sema::nominal_type_args(b, node.tag);
+                            for (name, t) in names.iter().zip(explicit) {
+                                if let Ok(resolved) = r.resolve_hir_type(origin, b, t, subst) {
+                                    callee_subst.insert(name.clone(), resolved);
+                                }
+                            }
+                        }
+                        let id = r
+                            .resolve_hir_type(sym.owner, callee_body, out_ty_h, &callee_subst)
+                            .map_err(|_| INVALID)?;
+                        resolved_ty = Some(self.project(i, &r.types, id, 0)?);
                     }
-                    None => continue,
+                }
+                let ty = if let Some(ty) = resolved_ty {
+                    ty
+                } else {
+                    let output = Controller::for_tag(tag)
+                        .and_then(|c| c.output_type(field_name))
+                        .or_else(|| {
+                            wrap.and_then(|w| Controller::for_tag(&w.path))?
+                                .output_type(field_name)
+                        });
+                    match output {
+                        Some(NativeOutput::Scalar(ty)) => ty,
+                        Some(NativeOutput::NullableList(t)) => {
+                            self.types.list(t).map_err(|_| CAP)? | NULLABLE_TYPE_BIT
+                        }
+                        None => continue,
+                    }
                 };
                 let slot = u16::MAX;
                 self.next_slot = self.next_slot.checked_add(1).ok_or(CAP)?;
@@ -480,7 +912,7 @@ impl Image {
                     .outputs
                     .entry(b.text(h).ok_or(INVALID)?.to_owned())
                     .or_default()
-                    .insert(field.to_owned(), (slot, ty));
+                    .insert(field_name.to_owned(), (slot, ty));
             }
         }
         let mut forwarded = 0u16;
@@ -490,7 +922,7 @@ impl Image {
             .filter_map(|(h, _)| self.annotations.get(&(origin, h)).map(|&ty| (h, ty)))
             .collect();
 
-        for (step, before) in call_order(b)? {
+        for (step, before) in call_order(b, &pruned_ifs)? {
             if let Step::Channel(block) = step
                 && let Some((name, _, _)) = channel(b, block)
                 && let Some(sym) = scope.resolve(&name)
@@ -516,8 +948,11 @@ impl Image {
                 continue;
             };
 
-            if let Some(component) =
-                i.libraries[&i.scopes[&sym.owner.file].package].component(sym.owner)
+            let callee_pkg = i.scopes.get(&sym.owner.file).ok_or(INVALID)?.package;
+            if let Some(component) = i
+                .libraries
+                .get(&callee_pkg)
+                .and_then(|lib| lib.component(sym.owner))
             {
                 for stmt in b.block(n.children).unwrap_or_default() {
                     let HirStmt::Control(Control::Scope, children) = *stmt else {
@@ -617,7 +1052,10 @@ impl Image {
                     {
                         for s in b.stmts() {
                             if let HirStmt::Declare(
-                                Declaration::State | Declaration::Let | Declaration::Computed,
+                                Declaration::State
+                                | Declaration::Let
+                                | Declaration::Computed
+                                | Declaration::Output,
                                 fields,
                             ) = *s
                                 && records::target(b, fields).as_ref() == Some(n)
@@ -660,27 +1098,50 @@ impl Image {
             if names.len() != bound.len() {
                 continue;
             }
+            let same_group = self.same_recursion_group(origin, sym.owner);
+            let callee_depth = if same_group {
+                let next = rec_depth.checked_add(1).ok_or(CAP)?;
+                let caller_limit = self.max_depths.get(&origin).ok_or(INVALID)?.limit;
+                let callee_limit = self.max_depths.get(&sym.owner).ok_or(INVALID)?.limit;
+                if next >= caller_limit || next >= callee_limit {
+                    return Err(CAP);
+                }
+                next
+            } else {
+                0
+            };
             let native = native_inputs(i, origin, b, n, callee);
-            let key = (sym.owner, bound.clone(), native.clone());
+            let key = (sym.owner, bound.clone(), native.clone(), callee_depth);
             let fresh = !self.instances.contains_key(&key);
             // Allocate a new callee after its actuals, before any caller handlers or fills.
             let pending = local_count.saturating_sub(before);
             self.next_slot = self.next_slot.checked_sub(pending).ok_or(CAP)?;
             let start = self.next_slot;
-            self.component_layout(i, r, sym.owner, &bound, native, depth + 1)?;
+            self.component_layout(
+                i,
+                r,
+                sym.owner,
+                &bound,
+                native,
+                callee_depth,
+                call_depth + 1,
+            )?;
             let size = self.next_slot.checked_sub(start).ok_or(CAP)?;
 
             self.next_slot = self.next_slot.checked_add(pending).ok_or(CAP)?;
-            let callee = self.instances[&key];
+            let callee_rank = *self.instances.get(&key).ok_or(INVALID)?;
             if fresh {
-                let layout = self.projections.get_mut(&callee).ok_or(INVALID)?;
+                let layout = self.projections.get_mut(&callee_rank).ok_or(INVALID)?;
                 layout.caller = Some((rank, node));
                 layout.reserved = size;
             }
             if let Some(controller) = self.controllers.get(&origin).cloned()
                 && sema::component::component_body_block(b)
                     .and_then(|body| b.block(body))
-                    .is_some_and(|ss| ss.iter().any(|s| matches!(*s,HirStmt::Node(h) if h==node)))
+                    .is_some_and(|ss| {
+                        ss.iter()
+                            .any(|s| matches!(*s, HirStmt::Node(h) if h == node))
+                    })
             {
                 self.controllers.entry(sym.owner).or_insert(controller);
             }
@@ -688,7 +1149,7 @@ impl Image {
                 .get_mut(&rank)
                 .ok_or(INVALID)?
                 .calls
-                .insert(node, callee);
+                .insert(node, callee_rank);
         }
         self.next_slot = self.next_slot.checked_add(forwarded).ok_or(CAP)?;
         Ok(())
@@ -698,6 +1159,71 @@ impl Image {
         self.next_context = id.checked_add(1).ok_or(CAP)?;
         Ok(id)
     }
+}
+
+/// Collects statements reachable in preorder while skipping pruned `@max_depth` branches.
+fn collect_active_stmts(b: &BodyHir, pruned_ifs: &HashMap<Block, bool>) -> Result<Vec<HirStmt>> {
+    let mut out = Vec::new();
+    let mut stack: Vec<HirStmt> = b
+        .block(b.root().fields)
+        .ok_or(INVALID)?
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    while let Some(stmt) = stack.pop() {
+        out.push(stmt);
+        match stmt {
+            HirStmt::Control(Control::If, block) => {
+                let stmts = b.block(block).ok_or(INVALID)?;
+                let mut seen_scopes = 0usize;
+                let branch = pruned_ifs.get(&block).copied();
+                let mut children = Vec::new();
+                for &s in stmts {
+                    match s {
+                        HirStmt::Control(Control::Scope | Control::Handler, _) => {
+                            seen_scopes += 1;
+                            if seen_scopes == 2 && branch == Some(false) {
+                                continue;
+                            }
+                            children.push(s);
+                        }
+                        HirStmt::Control(Control::Else, _) if branch == Some(true) => {}
+                        _ => children.push(s),
+                    }
+                }
+                stack.extend(children.into_iter().rev());
+            }
+            HirStmt::Control(_, block)
+            | HirStmt::Declare(_, block)
+            | HirStmt::Motion(_, block)
+            | HirStmt::ValueArm(block) => {
+                stack.extend(b.block(block).ok_or(INVALID)?.iter().rev().copied());
+            }
+            HirStmt::Node(n) => {
+                let block = b.nodes().get(n).ok_or(INVALID)?.children;
+                stack.extend(b.block(block).ok_or(INVALID)?.iter().rev().copied());
+            }
+            HirStmt::Slot(id) => {
+                let block = b.slots().get(id).ok_or(INVALID)?.contract;
+                stack.extend(b.block(block).ok_or(INVALID)?.iter().rev().copied());
+            }
+            HirStmt::Forward(h) => {
+                let block = b.forwards().get(h).ok_or(INVALID)?.payload;
+                stack.extend(b.block(block).ok_or(INVALID)?.iter().rev().copied());
+            }
+            HirStmt::Skin(id) => {
+                let block = b.skins().get(id).ok_or(INVALID)?.effects;
+                stack.extend(b.block(block).ok_or(INVALID)?.iter().rev().copied());
+            }
+            HirStmt::Rule(id) => {
+                let block = b.rules().get(id).ok_or(INVALID)?.effects;
+                stack.extend(b.block(block).ok_or(INVALID)?.iter().rev().copied());
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn channel(
@@ -752,7 +1278,7 @@ impl Image {
                 continue;
             }
             let (_, _, b) = r.universe.body(origin).ok_or(INVALID)?;
-            let tab = &i.tables[&origin.file];
+            let tab = i.tables.get(&origin.file).ok_or(INVALID)?;
             for (member, stmts) in bus_blocks(b, origin, Declaration::Extern)? {
                 let m = if let Some(n) = &member {
                     tab.bus_members.get(&(origin, n.clone()))
@@ -772,7 +1298,7 @@ impl Image {
             let mut ty = self.field_type(i, r, origin, b, stmts)?;
             if stmts
                 .iter()
-                .any(|s| matches!(s,HirStmt::Modifier(k) if b.text(*k)==Some("secret")))
+                .any(|s| matches!(s, HirStmt::Modifier(k) if b.text(*k) == Some("secret")))
             {
                 ty = self.types.secret(ty).map_err(|_| INVALID)?;
             }
@@ -885,50 +1411,7 @@ pub(super) fn native_inputs(
 
 // Literal row-template references are lexical entry points even when their
 // containing component is later discarded by the application projection.
-pub(super) fn row_names(b: &BodyHir) -> BTreeSet<String> {
-    let mut pending = b
-        .attrs()
-        .values()
-        .iter()
-        .filter_map(|a| match *a {
-            HirAttr::Property(Some(key), e) if b.text(key) == Some("row_template") => Some(e),
-            _ => None,
-        })
-        .chain(
-            b.params()
-                .values()
-                .iter()
-                .filter(|p| b.text(p.name) == Some("row_template"))
-                .filter_map(|p| p.default),
-        )
-        .collect::<Vec<_>>();
-    let mut names = BTreeSet::new();
-    while let Some(e) = pending.pop() {
-        match b.exprs().get(e) {
-            Some(&HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))) => {
-                names.extend(b.text(k).and_then(sema::decode_literal_string))
-            }
-            Some(&HirExpr::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            }) => pending.extend([then_expr, else_expr]),
-            Some(&HirExpr::Binary { lhs, rhs, .. }) => pending.extend([lhs, rhs]),
-            Some(&HirExpr::Group(inner)) => pending.push(inner),
-            Some(&HirExpr::Match { arms, .. }) => {
-                for s in b.block(arms).unwrap_or_default() {
-                    if let HirStmt::ValueArm(a) = *s
-                        && let Some(HirStmt::Expr(v)) = b.block(a).unwrap_or_default().last()
-                    {
-                        pending.push(*v);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    names
-}
+pub(super) use sema::lut::row_template_names as row_names;
 
 fn resolve_label(
     r: &mut HirResolver<'_>,
@@ -952,103 +1435,6 @@ fn resolve_label(
         return Some(r.types.list(ty));
     }
     r.resolve_named_type(file, label, &[], subst).ok()
-}
-
-/// A depth-limited self-call keeps live parameters before the recursive call.
-/// The terminal specialization retains only the fallback branch.
-pub(super) struct Recursion {
-    pub limit: u16,
-    pub stride: u16,
-    pub condition: Block,
-    pub excluded: u16,
-}
-fn bindings_in(b: &BodyHir, root: Block) -> Result<u16> {
-    let mut stack = vec![root];
-    let mut count = 0u16;
-    while let Some(block) = stack.pop() {
-        for stmt in b.block(block).ok_or(INVALID)? {
-            match *stmt {
-                HirStmt::Control(op, inner) => {
-                    if matches!(op, Control::Bind(false))
-                        && b.block(inner)
-                            .is_some_and(|s| s.iter().any(|v| matches!(v, HirStmt::Binder(_))))
-                    {
-                        count = count.checked_add(1).ok_or(CAP)?;
-                    }
-                    stack.push(inner);
-                }
-                HirStmt::Node(n) => stack.push(b.nodes().get(n).ok_or(INVALID)?.children),
-                HirStmt::Pattern(_) if block == root => count = count.checked_add(1).ok_or(CAP)?,
-                _ => {}
-            }
-        }
-    }
-    Ok(count)
-}
-fn recursion(b: &BodyHir, params: u16, name: &str) -> Result<Option<(Recursion, u16)>> {
-    let Some(depth) = b
-        .block(b.root().fields)
-        .ok_or(INVALID)?
-        .iter()
-        .find_map(|s| match *s {
-            HirStmt::Declare(Declaration::MaxDepth, fields) => Some(fields),
-            _ => None,
-        })
-    else {
-        return Ok(None);
-    };
-    let limit = b
-        .block(depth)
-        .ok_or(INVALID)?
-        .iter()
-        .find_map(|s| match *s {
-            HirStmt::Modifier(k) => b.text(k)?.parse::<u16>().ok(),
-            _ => None,
-        })
-        .ok_or(INVALID)?;
-    if !(1..=64).contains(&limit) {
-        return Err(CAP);
-    }
-    let Some(condition) = sema::component::component_body_block(b)
-        .and_then(|block| b.block(block))
-        .and_then(|s| {
-            s.iter().find_map(|s| match *s {
-                HirStmt::Control(Control::If, block) => Some(block),
-                _ => None,
-            })
-        })
-    else {
-        return Err(INVALID);
-    };
-    let yes = b
-        .block(condition)
-        .ok_or(INVALID)?
-        .iter()
-        .filter_map(|s| match *s {
-            HirStmt::Control(Control::Scope, block) => Some(block),
-            _ => None,
-        })
-        .nth(1)
-        .ok_or(INVALID)?;
-    let extra = params.checked_add(bindings_in(b, yes)?).ok_or(CAP)?;
-    let before = call_order(b)?
-        .into_iter()
-        .find_map(|(step, before)| {
-            let Step::Node(node) = step else { return None };
-            (sema::nominal_name(b, b.nodes().get(node)?.tag).as_deref() == Some(name))
-                .then_some(before)
-        })
-        .unwrap_or_default();
-    let stride = params.checked_add(before).ok_or(CAP)?;
-    Ok(Some((
-        Recursion {
-            limit,
-            stride,
-            condition,
-            excluded: extra - params,
-        },
-        extra.checked_mul(limit - 1).ok_or(CAP)?,
-    )))
 }
 
 impl Image {
@@ -1075,7 +1461,7 @@ enum Step {
     Node(NodeId),
     Channel(Block),
 }
-fn call_order(b: &BodyHir) -> Result<Vec<(Step, u16)>> {
+fn call_order(b: &BodyHir, pruned_ifs: &HashMap<Block, bool>) -> Result<Vec<(Step, u16)>> {
     let mut calls = Vec::new();
     let mut pending = b
         .block(b.root().fields)
@@ -1086,6 +1472,27 @@ fn call_order(b: &BodyHir) -> Result<Vec<(Step, u16)>> {
         .collect::<Vec<_>>();
     let mut before = 0u16;
     while let Some(stmt) = pending.pop() {
+        if let HirStmt::Control(Control::If, block) = stmt {
+            let stmts = b.block(block).ok_or(INVALID)?;
+            let mut seen_scopes = 0usize;
+            let branch = pruned_ifs.get(&block).copied();
+            let mut children = Vec::new();
+            for &s in stmts {
+                match s {
+                    HirStmt::Control(Control::Scope | Control::Handler, _) => {
+                        seen_scopes += 1;
+                        if seen_scopes == 2 && branch == Some(false) {
+                            continue;
+                        }
+                        children.push(s);
+                    }
+                    HirStmt::Control(Control::Else, _) if branch == Some(true) => {}
+                    _ => children.push(s),
+                }
+            }
+            pending.extend(children.into_iter().rev());
+            continue;
+        }
         let block = match stmt {
             HirStmt::Node(node) => {
                 calls.push((Step::Node(node), before));

@@ -945,7 +945,7 @@ impl Types {
         Some((count, peak))
     }
 
-    pub(in crate::typecheck) fn mod_shadow_list(
+    pub(crate) fn mod_shadow_list(
         &mut self,
         profile: &MountProfile,
         layers: Expr,

@@ -174,6 +174,92 @@ impl StaticPools {
             PoolReference::TextMetrics(id) => (5, id),
         })
     }
+
+    pub(crate) fn bg_image(
+        &mut self,
+        dag: u32,
+        expr: &Expr,
+        types: &crate::typecheck::types::Types,
+        assets: &[crate::typecheck::resources::Asset],
+        role: BundleRole,
+        profile: &MountProfile,
+    ) -> Result<(u8, u32), LoadError> {
+        let context = BindingContext {
+            checked: (),
+            role,
+            profile,
+            tokens: LocalTokens(std::mem::take(&mut self.tokens)),
+        };
+        let id = self.pools.image_with(expr, types, assets, &context);
+        self.tokens = context.tokens.0;
+        let Some(id) = id? else {
+            return Ok((0, 0));
+        };
+        self.references.insert(dag);
+        Ok((4, id))
+    }
+
+    pub(crate) fn metric_length(
+        &mut self,
+        expr: &Expr,
+        role: BundleRole,
+    ) -> Result<Option<(u8, u32)>, LoadError> {
+        self.pools.metric_length(expr, role)
+    }
+
+    pub(crate) fn calcs_len(&self) -> usize {
+        self.pools.calcs.values.len()
+    }
+
+    pub(crate) fn truncate_calcs(&mut self, len: usize) {
+        self.pools.calcs.truncate(len);
+    }
+
+    pub(crate) fn calc_flags(&self, id: u32) -> Option<(bool, bool)> {
+        self.pools.calcs.values.get(id as usize).map(calc_flags)
+    }
+
+    pub(crate) fn text_style_token(
+        &self,
+        schema: u16,
+        slot: u16,
+        ty: u16,
+    ) -> Result<Option<u32>, LoadError> {
+        let schema = u8::try_from(schema).map_err(|_| LoadError::TokenAbiMismatch)?;
+        let &(actual, tag) = self
+            .tokens
+            .get(&(schema, slot))
+            .ok_or(LoadError::TokenAbiMismatch)?;
+        if actual != ty {
+            return Err(LoadError::TokenAbiMismatch);
+        }
+        Ok((tag == TEXT_STYLE_TAG).then_some(token_word(schema, slot)))
+    }
+
+    pub(crate) fn accepts_metric_token(
+        &self,
+        types: &crate::typecheck::types::Types,
+        field: Metric,
+        schema: u16,
+        slot: u16,
+        ty: u16,
+    ) -> Result<Option<u32>, LoadError> {
+        let schema = u8::try_from(schema).map_err(|_| LoadError::TokenAbiMismatch)?;
+        let &(actual, tag) = self
+            .tokens
+            .get(&(schema, slot))
+            .ok_or(LoadError::TokenAbiMismatch)?;
+        if actual != ty {
+            return Err(LoadError::TokenAbiMismatch);
+        }
+        Ok(field
+            .accepts_token_types(types, ty, tag)
+            .then_some(token_word(schema, slot)))
+    }
+
+    pub(crate) fn clear_tokens(&mut self) {
+        self.tokens.clear();
+    }
 }
 impl Pools {
     fn ink(
@@ -397,9 +483,24 @@ impl Pools {
         expr: &Expr,
         context: &BindingContext<'_>,
     ) -> Result<Option<u32>, LoadError> {
-        let checked = context.checked;
-        let field =
-            |name| record_field(checked, expr, name).filter(|value| value.ty != TY_NULL_LITERAL);
+        self.image_with(
+            expr,
+            &context.checked.types,
+            &context.checked.resources.assets,
+            context,
+        )
+    }
+
+    fn image_with(
+        &mut self,
+        expr: &Expr,
+        types: &crate::typecheck::types::Types,
+        assets: &[crate::typecheck::resources::Asset],
+        context: &BindingContext<'_, impl Sized>,
+    ) -> Result<Option<u32>, LoadError> {
+        let field = |name| {
+            record_field_types(types, expr, name).filter(|value| value.ty != TY_NULL_LITERAL)
+        };
         let Some(src) = field("src")
             .filter(|v| v.ty == TY_ASSET_IMAGE_ID)
             .and_then(scalar)
@@ -407,9 +508,7 @@ impl Pools {
             return Ok(None);
         };
         let asset_id = u32::try_from(src).map_err(|_| INVALID)?;
-        if !checked
-            .resources
-            .assets
+        if !assets
             .get(usize::try_from(asset_id).map_err(|_| INVALID)?)
             .is_some_and(|asset| asset.kind == 2)
         {
@@ -419,7 +518,7 @@ impl Pools {
             let Some(value) = field(key) else {
                 return Some(0);
             };
-            variant_index(value, names, checked)
+            variant_index_types(value, names, types)
         };
         let (Some(fit), Some(repeat), Some(sampling)) = (
             option("fit", &["fill", "contain", "cover", "scale_down"]),
@@ -429,7 +528,7 @@ impl Pools {
             return Ok(None);
         };
         let slices = if let Some(slice) = field("slice") {
-            let Some(slices) = nine_slice(checked, slice)? else {
+            let Some(slices) = nine_slice_types(types, slice)? else {
                 return Ok(None);
             };
             slices
@@ -456,7 +555,7 @@ impl Pools {
         let bytes: [u8; BG_IMAGE_TEMPLATE_LEN] = bytes.try_into().map_err(|_| INVALID)?;
         BgImageTemplateDesc::decode_verify_and_relocate(
             &bytes,
-            count(checked.resources.assets.len())?,
+            count(assets.len())?,
             count(self.inks.len())?,
             &PoolRelocationBase::default(),
             |schema, slot| context.tokens.color(schema, slot),
@@ -655,11 +754,15 @@ fn intern<T: Clone + Eq + std::hash::Hash>(
     Ok(index)
 }
 
-fn record_field<'a>(checked: &Checked, expr: &'a Expr, name: &str) -> Option<&'a Expr> {
+fn record_field_types<'a>(
+    types: &crate::typecheck::types::Types,
+    expr: &'a Expr,
+    name: &str,
+) -> Option<&'a Expr> {
     let E::Composite { slots } = &expr.kind else {
         return None;
     };
-    let (id, _) = checked.types.field(expr.ty, name)?;
+    let (id, _) = types.field(expr.ty, name)?;
     slots
         .iter()
         .find(|(slot, _)| *slot == id)
@@ -667,16 +770,20 @@ fn record_field<'a>(checked: &Checked, expr: &'a Expr, name: &str) -> Option<&'a
 }
 
 fn variant_index(value: &Expr, variants: &[&str], checked: &Checked) -> Option<u8> {
+    variant_index_types(value, variants, &checked.types)
+}
+
+pub(crate) fn variant_index_types(
+    value: &Expr,
+    variants: &[&str],
+    types: &crate::typecheck::types::Types,
+) -> Option<u8> {
     let index = if let E::Enum {
         variant,
         payload: None,
     } = &value.kind
     {
-        let (member, _) = checked
-            .types
-            .get(value.ty)?
-            .members
-            .get(usize::from(*variant))?;
+        let (member, _) = types.get(value.ty)?.members.get(usize::from(*variant))?;
         variants.iter().position(|n| n == member)?
     } else {
         let hash = scalar(value).filter(|_| value.ty == TY_U64_ID)?;
@@ -687,13 +794,16 @@ fn variant_index(value: &Expr, variants: &[&str], checked: &Checked) -> Option<u
     u8::try_from(index).ok()
 }
 
-fn nine_slice(checked: &Checked, record: &Expr) -> Result<Option<[f32; 4]>, LoadError> {
+fn nine_slice_types(
+    types: &crate::typecheck::types::Types,
+    record: &Expr,
+) -> Result<Option<[f32; 4]>, LoadError> {
     if !matches!(record.kind, E::Composite { .. }) {
         return Ok(None);
     }
     let mut slices = [0.0; 4];
     for (slice, edge) in slices.iter_mut().zip(["top", "bottom", "start", "end"]) {
-        let Some(value) = record_field(checked, record, edge) else {
+        let Some(value) = record_field_types(types, record, edge) else {
             continue;
         };
         let Some(absolute) = slice_pixels(value)? else {
@@ -997,7 +1107,12 @@ impl Metric {
         }
     }
 
-    fn accepts_token(self, checked: &Checked, ty: u16, tag: u8) -> bool {
+    pub(crate) fn accepts_token_types(
+        self,
+        types: &crate::typecheck::types::Types,
+        ty: u16,
+        tag: u8,
+    ) -> bool {
         match self {
             Self::FontFamily | Self::Lang => ty == TY_STRING_ID,
             Self::FontSize | Self::LetterSpacing => ty == TY_LENGTH_ID,
@@ -1005,13 +1120,17 @@ impl Metric {
             Self::LineHeight => ty == TY_RATIO_SCALE_ID,
             _ => {
                 tag == SLOT_TYPE_TAG_DISCRETE_ENUM
-                    && checked.types.get(ty).is_some_and(|ty| {
+                    && types.get(ty).is_some_and(|ty| {
                         ty.members
                             .iter()
                             .all(|(name, _)| self.variants().contains(&name.as_str()))
                     })
             }
         }
+    }
+
+    fn accepts_token(self, checked: &Checked, ty: u16, tag: u8) -> bool {
+        self.accepts_token_types(&checked.types, ty, tag)
     }
 }
 
@@ -1065,7 +1184,7 @@ impl Metrics {
 
     /// Project literal columns onto the loader's bounds verifier. Alignment
     /// and the provenance columns belong solely to TextMetrics.
-    fn style_slots(self) -> [[u32; 4]; 4] {
+    pub(crate) fn style_slots(self) -> [[u32; 4]; 4] {
         let fields = self.0.map(MetricValue::literal);
         let [
             family,

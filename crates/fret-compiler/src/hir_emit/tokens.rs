@@ -1,4 +1,5 @@
 use super::*;
+use crate::typecheck::tokens::{IMPORTED_SCHEMA_ID, TEXT_STYLE_TAG};
 
 pub(super) fn slot_kind(ty: u16) -> Result<u8> {
     Ok(match ty {
@@ -12,49 +13,93 @@ pub(super) fn slot_kind(ty: u16) -> Result<u8> {
         TY_DURATION_ID => 7,
         TY_BOOL_ID => 8,
         TY_STRING_ID => 9,
-        TY_ASSET_ICON_ID | TY_ASSET_IMAGE_ID | TY_ASSET_CUE_ID | TY_ASSET_FONT_ID => 10,
+        TY_ASSET_ICON_ID | TY_ASSET_IMAGE_ID | TY_ASSET_CUE_ID | TY_ASSET_FONT_ID
+        | TY_ASSET_CURSOR_ID => 10,
         _ => return Err(LoadError::TokenAbiMismatch),
     })
 }
-fn slot(bytes: &mut Vec<u8>, strings: &mut Strings, id: u16, ty: u16, value: &V) -> Result<()> {
-    halves(bytes, [id, u16::from(slot_kind(ty)?)]);
-    let raw = match expression::constant(value.clone(), Some(ty))?.kind {
-        E::Constant(Constant::Color(color)) => {
-            words(bytes, color);
-            return Ok(());
-        }
-        E::Constant(Constant::String(s)) => u64::from(strings.id(&s)?),
-        E::Constant(Constant::Bits(bits)) => bits,
-        _ => return Err(LoadError::TokenAbiMismatch),
-    };
-    bytes.extend(raw.to_le_bytes());
-    bytes.extend([0; 8]);
-    Ok(())
+
+pub(super) fn slot_diff_mask(ty: u16, is_text_style: bool) -> u8 {
+    if is_text_style {
+        return 7; // DIFF_PAINT | DIFF_METRICS | DIFF_LAYOUT
+    }
+    match ty {
+        TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID => 4, // DIFF_LAYOUT
+        TY_LENGTH_ID | TY_RATIO_SCALE_ID | TY_ASSET_FONT_ID => 6, // DIFF_LAYOUT | DIFF_METRICS
+        TY_NUMBER_ID | TY_INT_ID | TY_RATIO_ID | TY_STRING_ID => 7,
+        _ => 1, // DIFF_PAINT
+    }
 }
+
+#[derive(Clone)]
+pub(super) struct ImportedToken {
+    pub path: String,
+    pub ty: u16,
+    pub slot_type_tag: u8,
+    pub type_abi_hash: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct HostSlotMeta {
+    pub ty: u16,
+    pub tag: u8,
+    pub type_abi_hash: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct HostSchemaMeta {
+    pub name: String,
+    pub slots: BTreeMap<String, HostSlotMeta>,
+}
+
+fn color_uses_hdr(color: [u32; 4]) -> bool {
+    color.iter().take(3).any(|&b| f32::from_bits(b) > 1.0)
+}
+
 impl Image {
-    pub(super) fn tokens(
+    /// Phase 1: Register token schemas (owned vs host-imported for Mod), project nominal
+    /// types and declarations, and pre-allocate schema/slot IDs without interning strings
+    /// or freezing `EncodedTypes`.
+    pub(super) fn prepare_tokens(
         &mut self,
         i: &Inputs,
-        lut: &ThemeSkinLut,
+        pkg: PackageId,
         schemas: &[OwnerId],
         themes: &[OwnerId],
         role: BundleRole,
         projection: (&mut HirResolver<'_>, &[OwnerId]),
-    ) -> Result<(Section, Section)> {
-        let mut types = Vec::new();
-        let mut raw = Vec::new();
-        let mut slots = 0u32;
-        let mut style = None;
+    ) -> Result<()> {
+        let root_spec = i.specs.get(&pkg).ok_or(INVALID)?;
         let mut enums = BTreeMap::new();
-        for &o in schemas {
-            let scope = &i.scopes[&o.file];
-            for field in i.tables[&o.file].tokens[&o].slots.values() {
+        let all_schemas: Vec<OwnerId> = projection
+            .1
+            .iter()
+            .copied()
+            .filter(|o| o.local.kind == ItemKind::Tokens)
+            .collect();
+        for &o in &all_schemas {
+            let scope = i.scopes.get(&o.file).ok_or(INVALID)?;
+            let table = i.tables.get(&o.file).ok_or(INVALID)?;
+            let Some(schema) = table.tokens.get(&o) else {
+                continue;
+            };
+            let owned = role == BundleRole::App || root_spec.files.contains_key(&o.file);
+            if !owned && role != BundleRole::Mod {
+                continue;
+            }
+            for field in schema.slots.values() {
                 if field.ty_label == "TextStyle" {
-                    style = Some(self.types.text_style().map_err(|_| CAP)?);
+                    if owned {
+                        self.text_style_ty = Some(self.types.text_style().map_err(|_| CAP)?);
+                    }
                 } else if let Some(sym) = scope.resolve(&field.ty_label)
                     && sym.kind == ItemKind::Enum
                 {
-                    let def = &i.tables[&sym.owner.file].enums[&sym.owner];
+                    let def = i
+                        .tables
+                        .get(&sym.owner.file)
+                        .and_then(|t| t.enums.get(&sym.owner))
+                        .ok_or(INVALID)?;
                     if def.variants.iter().any(|(_, p)| p.is_some()) {
                         return Err(INVALID);
                     }
@@ -71,174 +116,653 @@ impl Image {
             self.external_types(i, projection.0, projection.1)?;
         }
         self.declarations(i, projection.0, projection.1)?;
-        let encoded = self.types.encode(role)?;
+
+        // Register owned schemas and Mod host-schema metadata.
+        // Legacy numbers App schemas sequentially across all loaded schemas before pruning
+        // unreferenced non-exported schemas, whereas Mod numbers only root-owned schemas from 3.
+        let mut next_mod_schema = 0usize;
+        for (pos, &owner) in all_schemas.iter().enumerate() {
+            let scope = i.scopes.get(&owner.file).ok_or(INVALID)?;
+            let schema = i
+                .tables
+                .get(&owner.file)
+                .and_then(|t| t.tokens.get(&owner))
+                .ok_or(INVALID)?;
+            let is_owned = schemas.contains(&owner)
+                && (role == BundleRole::App || root_spec.files.contains_key(&owner.file));
+            if is_owned {
+                let id = if role == BundleRole::App {
+                    short(pos + 2)?
+                } else {
+                    let id = short(next_mod_schema + 3)?;
+                    next_mod_schema += 1;
+                    id
+                };
+                if id > 255 {
+                    return Err(CAP);
+                }
+                self.schema_ids.insert(owner, id);
+                let mut next = 0usize;
+                for (key, field) in &schema.slots {
+                    let index = short(next)?;
+                    if field.ty_label == "TextStyle" {
+                        let ty = self.text_style_ty.ok_or(INVALID)?;
+                        self.token_ids.insert((owner, key.clone()), (id, index, ty));
+                        next += 4;
+                    } else if let Some(&ty) = enums.get(&(owner.file, field.ty_label.clone())) {
+                        self.token_ids.insert((owner, key.clone()), (id, index, ty));
+                        next += 1;
+                    } else {
+                        let ty = expression::ty(&field.ty_label)?;
+                        self.token_ids.insert((owner, key.clone()), (id, index, ty));
+                        next += 1;
+                    }
+                }
+            } else if role == BundleRole::Mod {
+                let mut slots = BTreeMap::new();
+                for (key, field) in &schema.slots {
+                    if field.ty_label == "TextStyle" {
+                        let ty = self.types.text_style().map_err(|_| CAP)?;
+                        slots.insert(
+                            key.clone(),
+                            HostSlotMeta {
+                                ty,
+                                tag: TEXT_STYLE_TAG,
+                                type_abi_hash: 0,
+                            },
+                        );
+                    } else if let Some(&ty) = enums.get(&(owner.file, field.ty_label.clone())) {
+                        let def = self.types.get(ty).ok_or(INVALID)?;
+                        let hash = discrete_enum_abi_hash(
+                            &def.name,
+                            def.members.iter().map(|(k, _)| k.as_str()),
+                        )
+                        .ok_or(INVALID)?;
+                        slots.insert(
+                            key.clone(),
+                            HostSlotMeta {
+                                ty,
+                                tag: SLOT_TYPE_TAG_DISCRETE_ENUM,
+                                type_abi_hash: hash,
+                            },
+                        );
+                    } else if let Ok(ty) = expression::ty(&field.ty_label)
+                        && let Ok(tag) = slot_kind(ty)
+                    {
+                        slots.insert(
+                            key.clone(),
+                            HostSlotMeta {
+                                ty,
+                                tag,
+                                type_abi_hash: 0,
+                            },
+                        );
+                    }
+                }
+                let _ = scope;
+                self.host_schemas.insert(
+                    owner,
+                    HostSchemaMeta {
+                        name: schema.name.clone(),
+                        slots,
+                    },
+                );
+            }
+        }
+
+        // Pre-register Mod theme overrides targeting host schemas into schema 2.
+        if role == BundleRole::Mod {
+            for &owner in themes {
+                let t = i
+                    .tables
+                    .get(&owner.file)
+                    .and_then(|t| t.themes.get(&owner))
+                    .ok_or(INVALID)?;
+                let schema = t.schema_owner.ok_or(INVALID)?;
+                if !self.schema_ids.contains_key(&schema) {
+                    for key in &t.affected {
+                        let _ = self.import_host_token(schema, key)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Lazily allocate an imported host token slot in `IMPORTED_SCHEMA_ID (2)` for Mod bundles.
+    pub(super) fn import_host_token(
+        &mut self,
+        schema: OwnerId,
+        key: &str,
+    ) -> Result<(u16, u16, u16)> {
+        let map_key = (schema, key.to_owned());
+        if let Some(&idx) = self.imported_token_ids.get(&map_key) {
+            let entry = self.imported_tokens.get(usize::from(idx)).ok_or(INVALID)?;
+            return Ok((IMPORTED_SCHEMA_ID, idx, entry.ty));
+        }
+        let meta = self
+            .host_schemas
+            .get(&schema)
+            .ok_or(LoadError::TokenAbiMismatch)?;
+        let slot = meta.slots.get(key).ok_or(LoadError::TokenAbiMismatch)?;
+        if slot.tag == TEXT_STYLE_TAG {
+            return Err(LoadError::TokenAbiMismatch);
+        }
+        let idx = short(self.imported_tokens.len())?;
+        self.imported_tokens.push(ImportedToken {
+            path: format!("{}{key}", meta.name),
+            ty: slot.ty,
+            slot_type_tag: slot.tag,
+            type_abi_hash: slot.type_abi_hash,
+        });
+        self.imported_token_ids.insert(map_key, idx);
+        Ok((IMPORTED_SCHEMA_ID, idx, slot.ty))
+    }
+
+    /// Compact Mod imported token slots to only those referenced by live DAGs or Mod themes
+    /// (matching `typecheck/projection.rs::project_imported_slots`).
+    pub(super) fn project_imported_slots(&mut self, i: &Inputs, themes: &[OwnerId]) -> Result<()> {
+        if self.imported_tokens.is_empty() {
+            return Ok(());
+        }
+        let mut live = BTreeSet::new();
+        for dag in &self.dags {
+            for expr in dag.root.preorder() {
+                if let E::Load {
+                    opcode: OP_LOAD_TOKEN,
+                    a: IMPORTED_SCHEMA_ID,
+                    b,
+                } = expr.kind
+                {
+                    live.insert(b);
+                }
+            }
+        }
+        for &owner in themes {
+            let t = i
+                .tables
+                .get(&owner.file)
+                .and_then(|t| t.themes.get(&owner))
+                .ok_or(INVALID)?;
+            let schema = t.schema_owner.ok_or(INVALID)?;
+            if !self.schema_ids.contains_key(&schema) {
+                for key in &t.affected {
+                    if let Some(&slot) = self.imported_token_ids.get(&(schema, key.clone())) {
+                        live.insert(slot);
+                    }
+                }
+            }
+        }
+        let relocated: BTreeMap<u16, u16> = live.into_iter().zip(0u16..).collect();
+        let mut idx = 0u16..;
+        self.imported_tokens
+            .retain(|_| idx.next().is_some_and(|id| relocated.contains_key(&id)));
+        self.imported_token_ids.retain(|_, id| {
+            if let Some(&new) = relocated.get(id) {
+                *id = new;
+                true
+            } else {
+                false
+            }
+        });
+        for dag in &mut self.dags {
+            dag.root.visit_mut(&mut |expr| {
+                if let E::Load {
+                    opcode: OP_LOAD_TOKEN,
+                    a: IMPORTED_SCHEMA_ID,
+                    b,
+                } = &mut expr.kind
+                    && let Some(&new) = relocated.get(b)
+                {
+                    *b = new;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Collect all asset IDs referenced by owned token schemas and emitted themes so
+    /// `prune_resources` retains them before encoding `AssetAndFontTable` and `RawTokenTables`.
+    pub(super) fn collect_token_assets(
+        &self,
+        i: &Inputs,
+        lut: &ThemeSkinLut,
+        schemas: &[OwnerId],
+        themes: &[OwnerId],
+    ) -> Result<BTreeSet<u32>> {
+        let mut retained = BTreeSet::new();
+        for &owner in schemas {
+            if !self.schema_ids.contains_key(&owner) {
+                continue;
+            }
+            let pkg = i.scopes.get(&owner.file).ok_or(INVALID)?.package;
+            let schema = i
+                .tables
+                .get(&owner.file)
+                .and_then(|t| t.tokens.get(&owner))
+                .ok_or(INVALID)?;
+            let values = lut.tokens.get(&(None, owner)).ok_or(INVALID)?;
+            for key in schema.slots.keys() {
+                let &(_, _, ty) = self.token_ids.get(&(owner, key.clone())).ok_or(INVALID)?;
+                if slot_kind(ty).ok() == Some(10)
+                    && let Some(V::String(path)) = values.get(key)
+                    && let Some(&asset) = self.resolve_asset_id(pkg, path)
+                {
+                    retained.insert(asset);
+                }
+            }
+        }
+        for &owner in themes {
+            let t = i
+                .tables
+                .get(&owner.file)
+                .and_then(|t| t.themes.get(&owner))
+                .ok_or(INVALID)?;
+            let schema = t.schema_owner.ok_or(INVALID)?;
+            let theme_pkg = i.scopes.get(&owner.file).ok_or(INVALID)?.package;
+            let schema_pkg = i.scopes.get(&schema.file).ok_or(INVALID)?.package;
+            let theme_values = lut.tokens.get(&(Some(owner), schema)).ok_or(INVALID)?;
+            let base_values = lut.tokens.get(&(None, schema));
+            let imported = !self.schema_ids.contains_key(&schema);
+            for (key, value) in theme_values {
+                let affected = t.affected.contains(key);
+                if imported {
+                    if !affected {
+                        continue;
+                    }
+                } else if !affected && base_values.and_then(|m| m.get(key)) == Some(value) {
+                    continue;
+                }
+                let ty = if imported {
+                    self.imported_token_ids
+                        .get(&(schema, key.clone()))
+                        .and_then(|&idx| self.imported_tokens.get(usize::from(idx)))
+                        .map(|entry| entry.ty)
+                } else {
+                    self.token_ids.get(&(schema, key.clone())).map(|v| v.2)
+                };
+                if let Some(ty) = ty
+                    && slot_kind(ty).ok() == Some(10)
+                    && let V::String(path) = value
+                    && let Some(&asset) = self
+                        .resolve_asset_id(theme_pkg, path)
+                        .or_else(|| self.resolve_asset_id(schema_pkg, path))
+                {
+                    retained.insert(asset);
+                }
+            }
+        }
+        Ok(retained)
+    }
+
+    pub(super) fn register_pool_tokens(&mut self) -> Result<()> {
+        self.pools.clear_tokens();
+        for &(schema, slot, ty) in self.token_ids.values() {
+            let tag = if Some(ty) == self.text_style_ty {
+                TEXT_STYLE_TAG
+            } else if ty >= FIRST_NOMINAL_TYPE_ID {
+                SLOT_TYPE_TAG_DISCRETE_ENUM
+            } else {
+                slot_kind(ty)?
+            };
+            self.pools.token(schema, slot, ty, tag)?;
+        }
+        for (index, slot) in self.imported_tokens.iter().enumerate() {
+            self.pools.token(
+                IMPORTED_SCHEMA_ID,
+                short(index)?,
+                slot.ty,
+                slot.slot_type_tag,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Phase 4a: Encode `SectionKind::TypeAndSchemaTable` in exact `emit.rs::encode_types` order
+    /// (interning discrete-enum `enum_symbols` first, then schema field paths).
+    pub(super) fn encode_type_and_schema_table(
+        &mut self,
+        i: &Inputs,
+        schemas: &[OwnerId],
+    ) -> Result<Section> {
+        let encoded = self.encoded.as_ref().ok_or(INVALID)?;
+        let mut enum_symbols = BTreeMap::new();
+        for slot in &self.imported_tokens {
+            if slot.slot_type_tag == SLOT_TYPE_TAG_DISCRETE_ENUM {
+                let ty = encoded.id(slot.ty).ok_or(INVALID)?;
+                if let std::collections::btree_map::Entry::Vacant(entry) = enum_symbols.entry(ty) {
+                    let nominal = self.types.get(slot.ty).ok_or(INVALID)?;
+                    let mut symbol = nominal.name.clone();
+                    for (name, _) in &nominal.members {
+                        symbol.push('\0');
+                        symbol.push_str(name);
+                    }
+                    entry.insert(self.strings.id(&symbol)?.checked_add(1).ok_or(CAP)?);
+                }
+            }
+        }
+
+        let mut owned_schemas: Vec<(u16, OwnerId)> = schemas
+            .iter()
+            .filter_map(|&o| Some((*self.schema_ids.get(&o)?, o)))
+            .collect();
+        owned_schemas.sort_unstable_by_key(|&(id, _)| id);
+
+        let mut types_bytes = Vec::new();
         let nominal = count(encoded.headers.len())?;
         words(
-            &mut types,
+            &mut types_bytes,
             [
                 nominal,
                 count(encoded.children.len())?,
-                count(schemas.len())?,
-                0,
+                count(owned_schemas.len())?,
+                count(self.imported_tokens.len())?,
             ],
         );
-        for h in &encoded.headers {
-            types.extend([h.kind as u8, h.declared_taint, 0, 0]);
-            words(&mut types, [h.child_offset]);
-            halves(&mut types, [h.child_count, 0]);
-        }
-        halves(&mut types, encoded.children.iter().copied());
-        let mut units = vec![0; encoded.children.len().div_ceil(8)];
-        for (h, set) in encoded.headers.iter().zip(&encoded.units) {
+        let mut units = vec![0u8; encoded.children.len().div_ceil(8)];
+        for (index, (h, set)) in encoded.headers.iter().zip(&encoded.units).enumerate() {
+            let ty = FIRST_NOMINAL_TYPE_ID
+                .checked_add(short(index)?)
+                .ok_or(CAP)?;
+            let [a, b, c, d] = enum_symbols
+                .get(&ty)
+                .copied()
+                .unwrap_or_default()
+                .to_le_bytes();
+            types_bytes.extend([h.kind as u8, h.declared_taint, a, b]);
+            words(&mut types_bytes, [h.child_offset]);
+            halves(&mut types_bytes, [h.child_count]);
+            types_bytes.extend([c, d]);
             for &idx in set {
-                let n = h.child_offset as usize + usize::from(idx);
-                units[n / 8] |= 1 << (n % 8);
+                let n = (h.child_offset as usize)
+                    .checked_add(usize::from(idx))
+                    .ok_or(INVALID)?;
+                *units.get_mut(n / 8).ok_or(INVALID)? |= 1 << (n % 8);
             }
         }
-        types.extend(units);
-        words(
-            &mut raw,
-            [count(schemas.len())?, count(themes.len())?, 0, 0],
-        );
-        let mut ids = BTreeMap::new();
-        let mut schema_ids = projection
-            .1
-            .iter()
-            .filter(|o| o.local.kind == ItemKind::Tokens)
-            .enumerate();
-        for &owner in schemas {
-            let (n, _) = schema_ids.find(|(_, o)| **o == owner).ok_or(INVALID)?;
-            let id = short(n + 2 + usize::from(role == BundleRole::Mod))?;
-            if id > 255 {
-                return Err(CAP);
-            }
-            ids.insert(owner, id);
-            let lib = &i.libraries[&i.scopes[&owner.file].package];
-            let schema = &lib.tokens[&owner];
-            types.extend(crate::blake3_128_domain(
+        halves(&mut types_bytes, encoded.children.iter().copied());
+        types_bytes.extend(units);
+
+        for (id, owner) in owned_schemas {
+            let pkg = i.scopes.get(&owner.file).ok_or(INVALID)?.package;
+            let pkg_name = &i.specs.get(&pkg).ok_or(INVALID)?.name;
+            let schema = i
+                .tables
+                .get(&owner.file)
+                .and_then(|t| t.tokens.get(&owner))
+                .ok_or(INVALID)?;
+            types_bytes.extend(crate::blake3_128_domain(
                 crate::DOMAIN_PKGID,
-                lib.package_name.as_bytes(),
+                pkg_name.as_bytes(),
                 &[],
             ));
-            types.extend(blake3_64(schema.name.as_bytes()).to_le_bytes());
+            types_bytes.extend(blake3_64(schema.name.as_bytes()).to_le_bytes());
             halves(
-                &mut types,
+                &mut types_bytes,
                 [id, u16::from(schema.visibility == Some(Visibility::Public))],
             );
-            words(&mut types, [count(schema.slots.len())?]);
-            halves(&mut raw, [id, 0]);
-            words(&mut raw, [count(schema.slots.len())?]);
-            let values = &lut.tokens[&(None, owner)];
-            let mut next = 0usize;
-            for (key, field) in &schema.slots {
-                let index = short(next)?;
-                if field.ty_label == "TextStyle" {
-                    let ty = style.ok_or(INVALID)?;
-                    self.token_ids.insert((owner, key.clone()), (id, index, ty));
-                    words(&mut types, [self.strings.id(key)?]);
-                    halves(&mut types, [index, 12]);
-                    types.extend([0; 8]);
-                    self.text_style(
-                        &mut raw,
-                        index,
-                        lib.package_id,
-                        values.get(key).ok_or(INVALID)?,
-                    )?;
-                    next += 4;
-                    slots = slots.checked_add(4).ok_or(CAP)?;
-                    continue;
-                }
-                if let Some(&ty) = enums.get(&(owner.file, field.ty_label.clone())) {
-                    self.token_ids.insert((owner, key.clone()), (id, index, ty));
+            words(&mut types_bytes, [count(schema.slots.len())?]);
+            for key in schema.slots.keys() {
+                let &(_, index, ty) = self.token_ids.get(&(owner, key.clone())).ok_or(INVALID)?;
+                let (tag, hash) = if Some(ty) == self.text_style_ty {
+                    (TEXT_STYLE_TAG, 0u64)
+                } else if ty >= FIRST_NOMINAL_TYPE_ID {
                     let def = self.types.get(ty).ok_or(INVALID)?;
                     let hash = discrete_enum_abi_hash(
                         &def.name,
                         def.members.iter().map(|(k, _)| k.as_str()),
                     )
                     .ok_or(INVALID)?;
-                    words(&mut types, [self.strings.id(key)?]);
-                    halves(&mut types, [index, u16::from(SLOT_TYPE_TAG_DISCRETE_ENUM)]);
-                    types.extend(hash.to_le_bytes());
-                    self.enum_slot(&mut raw, index, ty, values.get(key).ok_or(INVALID)?)?;
-                    next += 1;
-                    slots = slots.checked_add(1).ok_or(CAP)?;
-                    continue;
-                }
-                next += 1;
-                let ty = expression::ty(&field.ty_label)?;
-                self.token_ids.insert((owner, key.clone()), (id, index, ty));
-                words(&mut types, [self.strings.id(key)?]);
-                halves(&mut types, [index, u16::from(slot_kind(ty)?)]);
-                types.extend([0; 8]);
-                let value = values.get(key).ok_or(INVALID)?;
-                if let V::String(path) = value
-                    && slot_kind(ty)? == 10
-                {
-                    let asset = *self
-                        .assets
-                        .get(&(lib.package_id, path.clone()))
-                        .ok_or(INVALID)?;
-                    halves(&mut raw, [index, 10]);
-                    words(&mut raw, [asset, 0, 0, 0]);
+                    (SLOT_TYPE_TAG_DISCRETE_ENUM, hash)
                 } else {
-                    slot(&mut raw, &mut self.strings, index, ty, value)?;
-                }
-                slots = slots.checked_add(1).ok_or(CAP)?;
+                    (slot_kind(ty)?, 0u64)
+                };
+                words(&mut types_bytes, [self.strings.id(key)?]);
+                halves(&mut types_bytes, [index, u16::from(tag)]);
+                types_bytes.extend(hash.to_le_bytes());
             }
         }
+
+        let encoded = self.encoded.as_ref().ok_or(INVALID)?;
+        for (index, slot) in self.imported_tokens.iter().enumerate() {
+            let record_start = types_bytes.len();
+            let ty = encoded.id(slot.ty).ok_or(INVALID)?;
+            types_bytes.extend(blake3_64(slot.path.as_bytes()).to_le_bytes());
+            types_bytes.extend(slot.type_abi_hash.to_le_bytes());
+            halves(&mut types_bytes, [short(index)?]);
+            types_bytes.extend([slot.slot_type_tag, 0]);
+            halves(&mut types_bytes, [ty, 0]);
+            let desc =
+                ImportedTokenSlotDesc::decode_24b(types_bytes.get(record_start..).ok_or(INVALID)?)?;
+            verify_imported_token_slot(desc, slot.slot_type_tag, slot.type_abi_hash, |local| {
+                let nominal = self.types.get(slot.ty)?;
+                if local != ty || encoded.kind(local) != Some(NominalTypeKind::Enum) {
+                    return None;
+                }
+                discrete_enum_abi_hash(
+                    &nominal.name,
+                    nominal.members.iter().map(|(name, _)| name.as_str()),
+                )
+            })?;
+        }
+
+        Ok(section(
+            SectionKind::TypeAndSchemaTable,
+            nominal,
+            types_bytes,
+        ))
+    }
+
+    /// Phase 4b: Encode `SectionKind::RawTokenTables` AFTER `AssetAndFontTable` using a unified
+    /// slot writer for both schema defaults and theme overrides.
+    pub(super) fn encode_raw_tokens(
+        &mut self,
+        i: &Inputs,
+        lut: &ThemeSkinLut,
+        schemas: &[OwnerId],
+        themes: &[OwnerId],
+        role: BundleRole,
+        font_count: u32,
+    ) -> Result<Section> {
+        let profile = self.profile;
+        let mut owned_schemas: Vec<(u16, OwnerId)> = schemas
+            .iter()
+            .filter_map(|&o| Some((*self.schema_ids.get(&o)?, o)))
+            .collect();
+        owned_schemas.sort_unstable_by_key(|&(id, _)| id);
+
+        let mut raw = Vec::new();
+        let mut slots = 0u32;
+        words(
+            &mut raw,
+            [count(owned_schemas.len())?, count(themes.len())?, 0, 0],
+        );
+
+        for (id, owner) in owned_schemas {
+            let pkg = i.scopes.get(&owner.file).ok_or(INVALID)?.package;
+            let schema = i
+                .tables
+                .get(&owner.file)
+                .and_then(|t| t.tokens.get(&owner))
+                .ok_or(INVALID)?;
+            halves(&mut raw, [id, 0]);
+            words(&mut raw, [count(schema.slots.len())?]);
+            let values = lut.tokens.get(&(None, owner)).ok_or(INVALID)?;
+            for key in schema.slots.keys() {
+                let &(_, index, ty) = self.token_ids.get(&(owner, key.clone())).ok_or(INVALID)?;
+                let value = values.get(key).ok_or(INVALID)?;
+                let added = self.write_token_slot(
+                    &mut raw, pkg, None, role, &profile, font_count, index, ty, value,
+                )?;
+                slots = slots.checked_add(added).ok_or(CAP)?;
+            }
+        }
+
         for &owner in themes {
-            let t = &i.tables[&owner.file].themes[&owner];
+            let t = i
+                .tables
+                .get(&owner.file)
+                .and_then(|t| t.themes.get(&owner))
+                .ok_or(INVALID)?;
             let schema = t.schema_owner.ok_or(INVALID)?;
+            let theme_pkg = i.scopes.get(&owner.file).ok_or(INVALID)?.package;
+            let schema_pkg = i.scopes.get(&schema.file).ok_or(INVALID)?.package;
             let name = self.strings.id(&t.name)?;
+            let imported = !self.schema_ids.contains_key(&schema);
+            let schema_id = self
+                .schema_ids
+                .get(&schema)
+                .copied()
+                .unwrap_or(IMPORTED_SCHEMA_ID);
+            let theme_values = lut.tokens.get(&(Some(owner), schema)).ok_or(INVALID)?;
+            let base_values = lut.tokens.get(&(None, schema));
             let mut data = Vec::new();
-            let mut mask = 0;
-            let mut n = 0;
-            for (key, value) in &lut.tokens[&(Some(owner), schema)] {
-                if !t.affected.contains(key) && lut.tokens[&(None, schema)].get(key) == Some(value)
-                {
+            let mut mask = 0u8;
+            let mut entry_count = 0u32;
+            let mut theme_slots = 0u32;
+            for (key, value) in theme_values {
+                let affected = t.affected.contains(key);
+                if imported {
+                    if !affected {
+                        continue;
+                    }
+                } else if !affected && base_values.and_then(|m| m.get(key)) == Some(value) {
                     continue;
                 }
-                let &(_, idx, ty) = self.token_ids.get(&(schema, key.clone())).ok_or(INVALID)?;
-                if Some(ty) == style {
-                    self.text_style(&mut data, idx, i.scopes[&schema.file].package, value)?;
-                    n += 1;
-                    slots = slots.checked_add(3).ok_or(CAP)?;
-                    mask |= 7;
-                    continue;
-                }
-                if ty >= FIRST_NOMINAL_TYPE_ID {
-                    self.enum_slot(&mut data, idx, ty, value)?;
-                    mask |= 1;
-                    n += 1;
-                    continue;
-                }
-                mask |= match ty {
-                    TY_LENGTH_ID | TY_RATIO_SCALE_ID => 6,
-                    TY_NUMBER_ID | TY_INT_ID | TY_RATIO_ID | TY_STRING_ID => 7,
-                    _ => 1,
+                let (idx, ty) = if imported {
+                    let &idx = self
+                        .imported_token_ids
+                        .get(&(schema, key.clone()))
+                        .ok_or(LoadError::TokenAbiMismatch)?;
+                    let ty = self
+                        .imported_tokens
+                        .get(usize::from(idx))
+                        .ok_or(INVALID)?
+                        .ty;
+                    (idx, ty)
+                } else {
+                    let &(_, idx, ty) =
+                        self.token_ids.get(&(schema, key.clone())).ok_or(INVALID)?;
+                    (idx, ty)
                 };
-                slot(&mut data, &mut self.strings, idx, ty, value)?;
-                n += 1;
+                mask |= slot_diff_mask(ty, Some(ty) == self.text_style_ty);
+                let added = self.write_token_slot(
+                    &mut data,
+                    schema_pkg,
+                    Some(theme_pkg),
+                    role,
+                    &profile,
+                    font_count,
+                    idx,
+                    ty,
+                    value,
+                )?;
+                theme_slots = theme_slots.checked_add(added).ok_or(CAP)?;
+                entry_count = entry_count.checked_add(1).ok_or(CAP)?;
             }
             words(&mut raw, [name]);
-            halves(&mut raw, [*ids.get(&schema).ok_or(INVALID)?]);
+            halves(&mut raw, [schema_id]);
             raw.extend([
                 mask,
                 u8::from(t.visibility == Some(Visibility::Public))
                     | (u8::from(t.is_high_contrast) << 1),
             ]);
-            words(&mut raw, [n]);
+            words(&mut raw, [entry_count]);
             raw.extend(data);
-            slots = slots.checked_add(n).ok_or(CAP)?;
+            slots = slots.checked_add(theme_slots).ok_or(CAP)?;
         }
-        self.encoded = Some(encoded);
-        Ok((
-            section(SectionKind::TypeAndSchemaTable, nominal, types),
-            section(SectionKind::RawTokenTables, slots, raw),
-        ))
+
+        Ok(section(SectionKind::RawTokenTables, slots, raw))
     }
-}
-impl Image {
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_token_slot(
+        &mut self,
+        bytes: &mut Vec<u8>,
+        schema_pkg: PackageId,
+        theme_pkg: Option<PackageId>,
+        role: BundleRole,
+        profile: &MountProfile,
+        font_count: u32,
+        index: u16,
+        ty: u16,
+        value: &V,
+    ) -> Result<u32> {
+        if Some(ty) == self.text_style_ty {
+            let fallback_pkg = theme_pkg.unwrap_or(schema_pkg);
+            self.text_style(
+                bytes,
+                index,
+                schema_pkg,
+                fallback_pkg,
+                role,
+                font_count,
+                value,
+            )?;
+            return Ok(4);
+        }
+        if ty >= FIRST_NOMINAL_TYPE_ID {
+            self.enum_slot(bytes, index, ty, value)?;
+            return Ok(1);
+        }
+        let kind = slot_kind(ty)?;
+        if kind == 10 {
+            let V::String(path) = value else {
+                return Err(LoadError::TokenAbiMismatch);
+            };
+            let asset = theme_pkg
+                .and_then(|pkg| self.resolve_asset_id(pkg, path))
+                .or_else(|| self.resolve_asset_id(schema_pkg, path))
+                .copied()
+                .ok_or(INVALID)?;
+            halves(bytes, [index, 10]);
+            words(bytes, [asset, 0, 0, 0]);
+            return Ok(1);
+        }
+        halves(bytes, [index, u16::from(kind)]);
+        let raw = match expression::constant(value.clone(), Some(ty))?.kind {
+            E::Constant(Constant::Color(color)) => {
+                verify_static_rgba_slot(
+                    color.map(f32::from_bits),
+                    role,
+                    profile.allow_mod_hdr_headroom,
+                )?;
+                if color_uses_hdr(color) {
+                    self.token_uses_hdr = true;
+                }
+                words(bytes, color);
+                return Ok(1);
+            }
+            E::Constant(Constant::String(s)) => u64::from(self.strings.id(&s)?),
+            E::Constant(Constant::Bits(bits)) => bits,
+            _ => return Err(LoadError::TokenAbiMismatch),
+        };
+        bytes.extend(raw.to_le_bytes());
+        bytes.extend([0; 8]);
+        Ok(1)
+    }
+
+    pub(super) fn resolve_asset_id(&self, pkg: PackageId, raw: &str) -> Option<&u32> {
+        if let Some(id) = self.assets.get(&(pkg, raw.to_owned())) {
+            return Some(id);
+        }
+        self.assets.iter().find_map(|((p, path), id)| {
+            if *p != pkg {
+                return None;
+            }
+            let stripped = path.strip_prefix("assets/").unwrap_or(path);
+            if stripped == raw
+                || stripped
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, ext)| stem == raw && !ext.contains('/'))
+            {
+                Some(id)
+            } else {
+                None
+            }
+        })
+    }
+
     fn enum_slot(&self, data: &mut Vec<u8>, idx: u16, ty: u16, value: &V) -> Result<()> {
         let V::Enum { name, .. } = value else {
             return Err(INVALID);
@@ -253,16 +777,42 @@ impl Image {
         words(data, [count(ordinal)?, 0, 0, 0]);
         Ok(())
     }
-    fn text_style(&self, data: &mut Vec<u8>, index: u16, pkg: PackageId, value: &V) -> Result<()> {
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_style(
+        &self,
+        data: &mut Vec<u8>,
+        index: u16,
+        pkg: PackageId,
+        fallback_pkg: PackageId,
+        role: BundleRole,
+        font_count: u32,
+        value: &V,
+    ) -> Result<()> {
+        use emit::pools::Metric;
         let V::Record(fields) = value else {
             return Err(INVALID);
         };
-        let mut lanes = [0u32; 16];
+        let mut slots = [[0u32; 4]; 4];
+        let keyword = |metric: Metric, val: &V| -> Result<u32> {
+            let variants = metric.variants();
+            let pos = match val {
+                V::Enum { name, .. } => variants.iter().position(|&v| v == name),
+                V::U64(h) => variants.iter().position(|&v| blake3_64(v.as_bytes()) == *h),
+                _ => None,
+            }
+            .ok_or(INVALID)?;
+            count(pos)
+        };
         for (key, val) in fields {
             match (key.as_str(), val) {
                 ("font_family", V::String(family)) => {
-                    lanes[0] |= 1;
-                    lanes[1] = *self.fonts.get(&(pkg, family.clone())).ok_or(INVALID)?;
+                    slots[0][0] |= 1 << 0;
+                    slots[0][1] = *self
+                        .fonts
+                        .get(&(pkg, family.clone()))
+                        .or_else(|| self.fonts.get(&(fallback_pkg, family.clone())))
+                        .ok_or(INVALID)?;
                 }
                 (
                     "font_size",
@@ -271,17 +821,28 @@ impl Image {
                         value_bits,
                     },
                 ) => {
-                    lanes[0] |= 2;
-                    lanes[4] = *unit_tag;
-                    lanes[5] = *value_bits;
+                    slots[0][0] |= 1 << 1;
+                    slots[1][0] = *unit_tag;
+                    slots[1][1] = *value_bits;
                 }
                 ("font_weight", V::Int(w)) => {
-                    lanes[0] |= 4;
-                    lanes[2] = u16::try_from(*w).map_err(|_| INVALID)?.into();
+                    slots[0][0] |= 1 << 2;
+                    let w = u32::from(
+                        u16::try_from(*w).map_err(|_| LoadError::ModPolicyOrBoundsViolation)?,
+                    );
+                    slots[0][2] = (slots[0][2] & 0xffff_0000) | w;
                 }
                 ("line_height", V::FloatBits(v)) => {
-                    lanes[0] |= 8;
-                    lanes[6] = (f64::from_bits(*v) as f32).to_bits();
+                    slots[0][0] |= 1 << 3;
+                    slots[1][2] = (f64::from_bits(*v) as f32).to_bits();
+                }
+                ("font_style", val) => {
+                    slots[0][0] |= 1 << 4;
+                    slots[0][3] |= keyword(Metric::FontStyle, val)?;
+                }
+                ("font_numeric", val) => {
+                    slots[0][0] |= 1 << 5;
+                    slots[0][3] |= keyword(Metric::FontNumeric, val)? << 8;
                 }
                 (
                     "letter_spacing",
@@ -290,15 +851,35 @@ impl Image {
                         value_bits,
                     },
                 ) => {
-                    lanes[0] |= 64;
-                    lanes[8] = *unit_tag;
-                    lanes[9] = *value_bits;
+                    slots[0][0] |= 1 << 6;
+                    slots[2][0] = *unit_tag;
+                    slots[2][1] = *value_bits;
+                }
+                ("lang", V::Null) => {
+                    slots[0][0] |= 1 << 7;
+                }
+                ("lang", V::String(locale)) => {
+                    slots[0][0] |= 1 << 7;
+                    let id = self
+                        .locales
+                        .iter()
+                        .position(|l| l == locale)
+                        .ok_or(INVALID)?;
+                    let id = u32::from(u16::try_from(id).map_err(|_| CAP)?);
+                    slots[0][2] = (slots[0][2] & 0x0000_ffff) | (id << 16);
+                }
+                ("overflow_wrap", val) => {
+                    slots[0][0] |= 1 << 8;
+                    slots[0][3] |= keyword(Metric::OverflowWrap, val)? << 16;
                 }
                 _ => return Err(INVALID),
             }
         }
-        halves(data, [index, 12]);
-        words(data, lanes);
+        self.verify_text_style_slots(role, font_count, slots)?;
+        halves(data, [index, u16::from(TEXT_STYLE_TAG)]);
+        for lane in slots {
+            words(data, lane);
+        }
         Ok(())
     }
 }

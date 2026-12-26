@@ -744,6 +744,14 @@ impl<'a> SemaUniverse<'a> {
     pub fn resolve(&self, file: FileId, name: &str) -> Option<ResolvedSymbol> {
         self.scope(file)?.resolve(name)
     }
+
+    /// Returns the pre-computed component contract for `owner`, if present.
+    pub fn component_contract(
+        &self,
+        owner: OwnerId,
+    ) -> Option<&'a crate::sema::component::ComponentContract> {
+        self.component_contracts.get(&owner).map(Arc::as_ref)
+    }
 }
 
 type TokenOverlay = (OwnerId, BTreeMap<String, (OwnerId, ExprId)>);
@@ -1752,7 +1760,9 @@ impl<'a> HirResolver<'a> {
 
     /// Evaluates a top-level `const` or `let` pure-alias declaration with cycle detection (`E216`).
     pub fn eval_const_item(&mut self, owner: OwnerId) -> Option<ConstValue> {
-        if let Some(cached) = self.const_cache.get(&owner) {
+        if self.token_overlay.is_none()
+            && let Some(cached) = self.const_cache.get(&owner)
+        {
             return cached.clone();
         }
         if self.active_consts.len() >= 128 || !self.active_consts.insert(owner) {
@@ -1782,7 +1792,9 @@ impl<'a> HirResolver<'a> {
             None
         };
         self.active_consts.remove(&owner);
-        self.const_cache.insert(owner, result.clone());
+        if self.token_overlay.is_none() {
+            self.const_cache.insert(owner, result.clone());
+        }
         result
     }
 
@@ -1816,6 +1828,85 @@ impl<'a> HirResolver<'a> {
                 return Some(ConstValue::Int(items.len() as i64));
             }
             ("ratio", [v]) => return v.as_f64().map(ConstValue::float),
+            ("linear_rgba" | "srgba", [r, g, b, a]) => {
+                let (r, g, b, a) = (r.as_f64()?, g.as_f64()?, b.as_f64()?, a.as_f64()?);
+                let alpha = a.clamp(0.0, 1.0) as f32;
+                let srgb = |c: f32| {
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let convert = |x: f64| {
+                    let x = x as f32;
+                    if name == "srgba" {
+                        srgb(x.clamp(0.0, 1.0))
+                    } else {
+                        x.max(0.0)
+                    }
+                };
+                let lanes = [
+                    convert(r) * alpha,
+                    convert(g) * alpha,
+                    convert(b) * alpha,
+                    alpha,
+                ];
+                return lanes
+                    .into_iter()
+                    .all(f32::is_finite)
+                    .then(|| ConstValue::LinearColor(lanes.map(f32::to_bits)));
+            }
+            ("with_alpha", [color, a]) => {
+                let [r, g, b, old_alpha] = color.as_linear_rgba()?;
+                let alpha = a.as_f64()?.clamp(0.0, 1.0) as f32;
+                let lanes = if old_alpha > 0.0 {
+                    let unpremul = |c: f32| if old_alpha == 1.0 { c } else { c / old_alpha };
+                    [
+                        unpremul(r) * alpha,
+                        unpremul(g) * alpha,
+                        unpremul(b) * alpha,
+                        alpha,
+                    ]
+                } else {
+                    [0.0, 0.0, 0.0, alpha]
+                };
+                return lanes
+                    .into_iter()
+                    .all(f32::is_finite)
+                    .then(|| ConstValue::LinearColor(lanes.map(f32::to_bits)));
+            }
+            ("mix_color", [a, b, t]) => {
+                let t = t.as_f64()?.clamp(0.0, 1.0);
+                let [ar, ag, ab, aa] = a.as_linear_rgba()?.map(f64::from);
+                let [br, bg, bb, ba] = b.as_linear_rgba()?.map(f64::from);
+                let mix = |a: f64, b: f64| (a + (b - a) * t) as f32;
+                let lanes = [mix(ar, br), mix(ag, bg), mix(ab, bb), mix(aa, ba)];
+                return lanes
+                    .into_iter()
+                    .all(f32::is_finite)
+                    .then(|| ConstValue::LinearColor(lanes.map(f32::to_bits)));
+            }
+            ("oklch", [l, c, h]) => {
+                let (l, c, h) = (l.as_f64()?, c.as_f64()?, h.as_f64()?);
+                let (a, b) = (c * h.cos(), c * h.sin());
+                let lms_l = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+                let lms_m = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+                let lms_s = (l - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+                let lanes = [
+                    (4.0767416621 * lms_l - 3.3077115913 * lms_m + 0.2309699292 * lms_s).max(0.0)
+                        as f32,
+                    (-1.2684380046 * lms_l + 2.6097574011 * lms_m - 0.3413193965 * lms_s).max(0.0)
+                        as f32,
+                    (-0.0041960863 * lms_l - 0.7034186147 * lms_m + 1.7076147010 * lms_s).max(0.0)
+                        as f32,
+                    1.0,
+                ];
+                return lanes
+                    .into_iter()
+                    .all(f32::is_finite)
+                    .then(|| ConstValue::LinearColor(lanes.map(f32::to_bits)));
+            }
             _ => {}
         }
         let sym = self.universe.resolve(owner.file, name)?;
@@ -1988,7 +2079,7 @@ impl<'a> HirResolver<'a> {
                             P::Number | P::Ratio | P::RatioScale | P::Angle | P::Duration,
                             V::FloatBits(_)
                         )
-                        | (P::Color, V::Color(_))
+                        | (P::Color, V::Color(_) | V::LinearColor(_))
                         | (
                             P::String
                                 | P::AssetIcon
@@ -3002,6 +3093,9 @@ fn collect_skin_caps(
                     );
                 }
             }
+            HirStmt::Attach(aid) => {
+                *root_caps |= attachment_caps(universe, file, body, aid);
+            }
             HirStmt::Control(Control::Part, pblock) => {
                 let pstmts = body.block(pblock).unwrap_or_default();
                 let pname = pstmts.iter().find_map(|s| match *s {
@@ -3012,7 +3106,7 @@ fn collect_skin_caps(
                     let mut pcaps = 0u8;
                     for ps in pstmts {
                         if let HirStmt::Control(Control::Scope, sblock) = *ps {
-                            collect_style_block_caps(body, sblock, &mut pcaps);
+                            collect_style_block_caps(universe, file, body, sblock, &mut pcaps);
                         }
                     }
                     *part_caps.entry(pname).or_insert(0) |= pcaps;
@@ -3037,7 +3131,79 @@ fn collect_skin_caps(
     }
 }
 
-pub(crate) fn collect_style_block_caps(body: &BodyHir, block: crate::hir::Block, mask: &mut u8) {
+fn collect_keyframes_caps(body: &BodyHir, block: crate::hir::Block, mask: &mut u8) {
+    for stmt in body.block(block).unwrap_or_default() {
+        match *stmt {
+            HirStmt::Attr(aid) => {
+                if let Some(HirAttr::Property(Some(key), expr)) = body.attrs().get(aid)
+                    && let Some(prop) = body.text(*key)
+                {
+                    *mask |= property_caps_hir(body, prop, Some(*expr));
+                }
+            }
+            HirStmt::Control(Control::Scope, sblock)
+            | HirStmt::Motion(crate::hir::Motion::Frame, sblock) => {
+                collect_keyframes_caps(body, sblock, mask);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn attachment_caps(
+    universe: &SemaUniverse<'_>,
+    file: FileId,
+    body: &BodyHir,
+    aid: Handle<crate::hir::Attachment>,
+) -> u8 {
+    use crate::hir::AttachmentKind;
+    use fret_syntax::BuiltinDirective as D;
+    let Some(att) = body.attachments().get(aid) else {
+        return 0;
+    };
+    let AttachmentKind::Directive(d) = att.kind else {
+        return 0;
+    };
+    match d {
+        D::Material => crate::sema::CAP_COMPOSITE,
+        D::Transition => {
+            let mut mask = crate::sema::CAP_MOTION;
+            for &arg in att.args.get(body.args()).unwrap_or_default() {
+                if let HirArg::Named(k, e) = arg
+                    && body.text(k) == Some("prop")
+                    && let Some(prop) = crate::sema::dot_member_name(body, e)
+                {
+                    mask |= property_caps_hir(body, prop, None);
+                }
+            }
+            mask
+        }
+        D::Animation => {
+            let mut mask = crate::sema::CAP_MOTION;
+            for &arg in att.args.get(body.args()).unwrap_or_default() {
+                if let HirArg::Named(k, e) = arg
+                    && body.text(k) == Some("frames")
+                    && let Some(name) = body_path_string(body, e)
+                    && let Some(sym) = universe.resolve(file, &name)
+                    && sym.kind == ItemKind::Keyframes
+                    && let Some((_, _, kf_body)) = universe.body(sym.owner)
+                {
+                    collect_keyframes_caps(kf_body, kf_body.root().fields, &mut mask);
+                }
+            }
+            mask
+        }
+        _ => 0,
+    }
+}
+
+pub(crate) fn collect_style_block_caps(
+    universe: &SemaUniverse<'_>,
+    file: FileId,
+    body: &BodyHir,
+    block: crate::hir::Block,
+    mask: &mut u8,
+) {
     for stmt in body.block(block).unwrap_or_default() {
         match *stmt {
             HirStmt::Attr(aid) => {
@@ -3049,11 +3215,14 @@ pub(crate) fn collect_style_block_caps(body: &BodyHir, block: crate::hir::Block,
             }
             HirStmt::Rule(rid) => {
                 if let Some(rule) = body.rules().get(rid) {
-                    collect_style_block_caps(body, rule.effects, mask);
+                    collect_style_block_caps(universe, file, body, rule.effects, mask);
                 }
             }
+            HirStmt::Attach(aid) => {
+                *mask |= attachment_caps(universe, file, body, aid);
+            }
             HirStmt::Control(Control::Scope, sblock) => {
-                collect_style_block_caps(body, sblock, mask);
+                collect_style_block_caps(universe, file, body, sblock, mask);
             }
             _ => {}
         }

@@ -343,6 +343,10 @@ fn compact_owners(checked: &mut Checked, keep: &BTreeSet<u16>) {
             Some((owner, lut))
         })
         .collect();
+    checked.recursion_depths = std::mem::take(&mut checked.recursion_depths)
+        .into_iter()
+        .filter_map(|(id, depth)| Some((*relocated.get(&id)?, depth)))
+        .collect();
 
     fn relocate<T>(items: &mut BTreeMap<(u16, u32), T>, owners: &BTreeMap<u16, u16>) {
         *items = std::mem::take(items)

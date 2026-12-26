@@ -31,13 +31,35 @@ pub(super) fn ty(label: &str) -> Result<u16> {
 }
 pub(super) fn as_size(value: Expr) -> Expr {
     if value.ty == TY_LENGTH_ID {
-        Expr {
-            ty: TY_SIZE_SPEC_ID,
-            kind: E::Unary {
-                opcode: OP_PURE_ARITH,
-                mode: dag::ARITH_LENGTH_TO_SIZE,
-                value: Box::new(value),
-            },
+        if let E::Constant(Constant::Bits(raw)) = value.kind {
+            bits(TY_SIZE_SPEC_ID, raw)
+        } else {
+            Expr {
+                ty: TY_SIZE_SPEC_ID,
+                kind: E::Unary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_LENGTH_TO_SIZE,
+                    value: Box::new(value),
+                },
+            }
+        }
+    } else {
+        value
+    }
+}
+fn as_track_size(value: Expr) -> Expr {
+    if value.ty == TY_LENGTH_ID {
+        if let E::Constant(Constant::Bits(raw)) = value.kind {
+            bits(TY_TRACK_SIZE_ID, raw)
+        } else {
+            Expr {
+                ty: TY_TRACK_SIZE_ID,
+                kind: E::Unary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_LENGTH_TO_TRACK,
+                    value: Box::new(value),
+                },
+            }
         }
     } else {
         value
@@ -67,6 +89,12 @@ pub(super) fn branch(condition: Expr, yes: Expr, no: Expr) -> Expr {
         },
     }
 }
+fn dimensional(ty: u16) -> bool {
+    matches!(ty, TY_LENGTH_ID | TY_ANGLE_ID | TY_DURATION_ID)
+}
+fn interpolation_type(ty: u16) -> u16 {
+    if dimensional(ty) { ty } else { TY_NUMBER_ID }
+}
 pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
     Ok(match v {
         V::Bool(v) => bits(TY_BOOL_ID, v.into()),
@@ -75,7 +103,7 @@ pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
             Some(TY_NUMBER_ID | TY_RATIO_ID | TY_DURATION_ID | TY_ANGLE_ID) => {
                 bits(want.ok_or(INVALID)?, (n as f64).to_bits())
             }
-            Some(ty @ (TY_LENGTH_ID | TY_SIZE_SPEC_ID)) if n == 0 => {
+            Some(ty @ (TY_LENGTH_ID | TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID)) if n == 0 => {
                 bits(ty, length_bits(LEN_TAG_PX, 0.))
             }
             Some(TY_U64_ID) => bits(TY_U64_ID, n as u64),
@@ -97,22 +125,12 @@ pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
             ty: TY_STRING_ID,
             kind: E::Constant(Constant::String(s)),
         },
-        V::Color(c) => {
-            let [r, g, b, a] = c.map(f32::from_bits);
-            let lin = |c: f32| {
-                (if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }) * a
-            };
-            Expr {
-                ty: TY_COLOR_ID,
-                kind: E::Constant(Constant::Color(
-                    [lin(r), lin(g), lin(b), a].map(f32::to_bits),
-                )),
-            }
-        }
+        V::Color(_) | V::LinearColor(_) => Expr {
+            ty: TY_COLOR_ID,
+            kind: E::Constant(Constant::Color(
+                v.as_linear_rgba().ok_or(INVALID)?.map(f32::to_bits),
+            )),
+        },
         V::Null => bits(want.ok_or(INVALID)?, 0),
         _ => return Err(INVALID),
     })
@@ -160,6 +178,29 @@ impl Owner<'_, '_> {
                     TY_U64_ID,
                     blake3_64(b.text(k).ok_or(INVALID)?.as_bytes()),
                 ));
+            }
+            HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))
+                if matches!(
+                    want,
+                    Some(
+                        TY_ASSET_ICON_ID
+                            | TY_ASSET_IMAGE_ID
+                            | TY_ASSET_CUE_ID
+                            | TY_ASSET_FONT_ID
+                            | TY_ASSET_CURSOR_ID
+                    )
+                ) =>
+            {
+                let asset_ty = want.ok_or(INVALID)?;
+                let raw = sema::decode_literal_string(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?;
+                let pkg = self
+                    .resolver
+                    .universe
+                    .scope(self.origin.file)
+                    .ok_or(INVALID)?
+                    .package;
+                let &index = self.image.resolve_asset_id(pkg, &raw).ok_or(INVALID)?;
+                return Ok(bits(asset_ty, u64::from(index)));
             }
             HirExpr::FmtString(args) => {
                 let mut parts = Vec::new();
@@ -217,7 +258,11 @@ impl Owner<'_, '_> {
                 return Ok(result);
             }
             HirExpr::Record(args) => {
-                return self.record(args.get(b.args()).ok_or(INVALID)?, want.ok_or(INVALID)?);
+                let args = args.get(b.args()).ok_or(INVALID)?;
+                if let Some(ty) = want {
+                    return self.record(args, ty);
+                }
+                return self.inline_record(args);
             }
             HirExpr::List(args) | HirExpr::Tuple(args) => {
                 let ty = want.ok_or(INVALID)?;
@@ -232,7 +277,11 @@ impl Owner<'_, '_> {
                         .list_elem(ty)
                         .or_else(|| self.image.types.get(ty)?.members.get(index).map(|m| m.1))
                         .ok_or(INVALID)?;
-                    slots.push((short(index)?, self.expr(e, Some(hint))?));
+                    let mut val = self.expr(e, Some(hint))?;
+                    if hint == TY_TRACK_SIZE_ID {
+                        val = as_track_size(val);
+                    }
+                    slots.push((short(index)?, val));
                 }
                 return Ok(Expr {
                     ty,
@@ -449,7 +498,8 @@ impl Owner<'_, '_> {
             }
             HirExpr::TokenRef(segs, ns) => {
                 let names = segs.get(b.names()).ok_or(INVALID)?;
-                let (head, tail) = names.split_at(usize::from(ns) + 1);
+                let split = usize::from(ns).checked_add(1).ok_or(INVALID)?;
+                let (head, tail) = names.split_at_checked(split).ok_or(INVALID)?;
                 let schema = head
                     .iter()
                     .map(|&n| b.text(n).unwrap_or_default())
@@ -474,7 +524,15 @@ impl Owner<'_, '_> {
                     .resolve(self.origin.file, &schema)
                     .ok_or(INVALID)?
                     .owner;
-                let &(a, slot, ty) = self.image.token_ids.get(&(owner, key)).ok_or(INVALID)?;
+                let (a, slot, ty) = if let Some(&(a, slot, ty)) =
+                    self.image.token_ids.get(&(owner, key.clone()))
+                {
+                    (a, slot, ty)
+                } else if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin) {
+                    self.image.import_host_token(owner, &key)?
+                } else {
+                    return Err(LoadError::TokenAbiMismatch);
+                };
                 return Ok(Expr {
                     ty,
                     kind: E::Load {
@@ -500,7 +558,7 @@ impl Owner<'_, '_> {
                     return Ok(bits(TY_U64_ID, blake3_64(sym.name.as_bytes())));
                 }
                 if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
-                    && sym.kind == ItemKind::Const
+                    && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
                     && let Some((_, _, body)) = self.resolver.universe.body(sym.owner)
                 {
                     let fields = body.block(body.root().fields).ok_or(INVALID)?;
@@ -527,18 +585,27 @@ impl Owner<'_, '_> {
                             None,
                         )
                     {
-                        let index = self.image.assets.get(&(sym.package, path)).ok_or(INVALID)?;
+                        let index = self
+                            .image
+                            .resolve_asset_id(sym.package, &path)
+                            .ok_or(INVALID)?;
                         return Ok(bits(ty, u64::from(*index)));
                     }
-                    if let (Some(ty), Some(e)) = (ty, expr)
-                        && self.image.types.get(ty).is_some()
-                    {
+                    if let Some(e) = expr {
+                        let target_ty = ty.or(want);
                         if !self.image.active_functions.insert(sym.owner) {
                             return Err(INVALID);
                         }
-                        let value = self.declared_expr(sym.owner, e, ty);
+                        let value = self.declared_expr_opt(sym.owner, e, target_ty);
                         self.image.active_functions.remove(&sym.owner);
-                        return value;
+                        return value.map(|v| {
+                            let v = crate::typecheck::tokens::fold(v);
+                            if want == Some(TY_SIZE_SPEC_ID) && v.ty == TY_LENGTH_ID {
+                                crate::typecheck::tokens::fold(as_size(v))
+                            } else {
+                                v
+                            }
+                        });
                     }
                 }
                 if let Some(local) = self.locals.get(&name) {
@@ -548,6 +615,19 @@ impl Owner<'_, '_> {
                     && let Some(&index) = self.image.skins.get(&sym.owner)
                 {
                     return Ok(bits(TY_U64_ID, index.into()));
+                }
+                if let Some((owner_name, variant_name)) = name.rsplit_once("::")
+                    && let Some(ty) = want
+                    && let Some((variant, None)) = self.image.types.variant(ty, variant_name)
+                {
+                    let _ = owner_name;
+                    return Ok(Expr {
+                        ty,
+                        kind: E::Enum {
+                            variant,
+                            payload: None,
+                        },
+                    });
                 }
             }
             HirExpr::DotMember {
@@ -651,11 +731,7 @@ impl Owner<'_, '_> {
                     ty: value.ty,
                     kind: E::Unary {
                         opcode: OP_PURE_ARITH,
-                        mode: if op == UnaryOp::Not {
-                            dag::ARITH_NOT
-                        } else {
-                            dag::ARITH_NEG
-                        },
+                        mode,
                         value: Box::new(value),
                     },
                 }));
@@ -731,22 +807,20 @@ impl Owner<'_, '_> {
                         | Op::LessEqual
                 ) {
                     TY_BOOL_ID
-                } else {
-                    if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
-                        && matches!(r.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
-                    {
-                        if l.ty == TY_INT_ID && r.ty == TY_INT_ID && op != Op::Divide {
-                            TY_INT_ID
-                        } else {
-                            TY_NUMBER_ID
-                        }
-                    } else if op == Op::Divide && l.ty == r.ty {
-                        TY_NUMBER_ID
-                    } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID) {
-                        r.ty
+                } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
+                    && matches!(r.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
+                {
+                    if l.ty == TY_INT_ID && r.ty == TY_INT_ID && op != Op::Divide {
+                        TY_INT_ID
                     } else {
-                        l.ty
+                        TY_NUMBER_ID
                     }
+                } else if op == Op::Divide && l.ty == r.ty {
+                    TY_NUMBER_ID
+                } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID) {
+                    r.ty
+                } else {
+                    l.ty
                 };
                 return Ok(Expr {
                     ty,
@@ -770,6 +844,15 @@ impl Owner<'_, '_> {
 }
 impl Owner<'_, '_> {
     pub(super) fn declared_expr(&mut self, origin: OwnerId, e: ExprId, ty: u16) -> Result<Expr> {
+        self.declared_expr_opt(origin, e, Some(ty))
+    }
+
+    pub(super) fn declared_expr_opt(
+        &mut self,
+        origin: OwnerId,
+        e: ExprId,
+        ty: Option<u16>,
+    ) -> Result<Expr> {
         let (_, _, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
         Owner {
             id: self.id,
@@ -783,9 +866,46 @@ impl Owner<'_, '_> {
             guards: Vec::new(),
             params: Vec::new(),
             records: Vec::new(),
+            depth: 0,
+            pruned_ifs: HashMap::new(),
         }
-        .expr(e, Some(ty))
+        .expr(e, ty)
     }
+
+    fn inline_record(&mut self, args: &[HirArg]) -> Result<Expr> {
+        let mut evaluated = Vec::with_capacity(args.len());
+        for &arg in args {
+            let HirArg::Named(k, e) = arg else {
+                return Err(INVALID);
+            };
+            let name = self.body.text(k).ok_or(INVALID)?.to_owned();
+            let hint = match name.as_str() {
+                "src" => Some(TY_ASSET_IMAGE_ID),
+                "tint" | "color" => Some(TY_COLOR_ID),
+                _ => property_type(&name),
+            };
+            let val = self.expr(e, hint)?;
+            evaluated.push((name, val));
+        }
+        evaluated.sort_by(|a, b| a.0.cmp(&b.0));
+        let members: Vec<(String, u16)> =
+            evaluated.iter().map(|(n, v)| (n.clone(), v.ty)).collect();
+        let ty = self
+            .image
+            .types
+            .anonymous(NominalTypeKind::Struct, members)
+            .map_err(|_| CAP)?;
+        let slots = evaluated
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (_, v))| Ok((short(idx)?, v)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Expr {
+            ty,
+            kind: E::Composite { slots },
+        })
+    }
+
     fn record(&mut self, args: &[HirArg], ty: u16) -> Result<Expr> {
         let mut fields = BTreeMap::new();
         for &arg in args {
@@ -1103,6 +1223,8 @@ impl Owner<'_, '_> {
             guards: Vec::new(),
             params: Vec::new(),
             records: Vec::new(),
+            depth: 0,
+            pruned_ifs: HashMap::new(),
         };
         for p in params {
             let n = body.text(p.name).ok_or(INVALID)?;
@@ -1133,7 +1255,55 @@ impl Owner<'_, '_> {
         self.image.active_functions.remove(&origin);
         value
     }
+    fn pack_tuple(&mut self, values: Vec<Expr>) -> Result<Expr> {
+        let ty = self
+            .image
+            .types
+            .tuple(values.iter().map(|v| v.ty))
+            .map_err(|_| CAP)?;
+        let slots = values
+            .into_iter()
+            .enumerate()
+            .map(|(idx, v)| Ok((short(idx)?, v)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Expr {
+            ty,
+            kind: E::Composite { slots },
+        })
+    }
     fn builtin(&mut self, name: &str, args: &[HirArg], want: Option<u16>) -> Result<Option<Expr>> {
+        if name == "secret" {
+            let [HirArg::Value(e)] = args else {
+                return Err(INVALID);
+            };
+            let value = self.expr(*e, None)?;
+            if self.image.types.taint(value.ty) == crate::Taint::OuterSecret {
+                return Ok(Some(value));
+            }
+            let ty = self.image.types.lift(value.ty).map_err(|_| INVALID)?;
+            return Ok(Some(Expr {
+                ty,
+                kind: E::Wrap(Box::new(value)),
+            }));
+        }
+        if name == "repeat"
+            && let [HirArg::Value(count_e), HirArg::Value(track_e)] = args
+            && let Some(mode) = match sema::dot_member_name(self.body, *count_e) {
+                Some("auto_fill") => Some(dag::SIZE_AUTO_FILL),
+                Some("auto_fit") => Some(dag::SIZE_AUTO_FIT),
+                _ => None,
+            }
+        {
+            let track = as_track_size(self.expr(*track_e, Some(TY_TRACK_SIZE_ID))?);
+            return Ok(Some(Expr {
+                ty: TY_TRACK_SIZE_ID,
+                kind: E::Apply {
+                    opcode: OP_CONSTRUCT_SIZE,
+                    mode,
+                    args: vec![track],
+                },
+            }));
+        }
         if name == "key_chord_spoken" {
             let [
                 HirArg::Value(hint),
@@ -1189,7 +1359,7 @@ impl Owner<'_, '_> {
                     ),
                     _ => return Err(INVALID),
                 };
-                fields[index.ok_or(INVALID)?] = Some(e);
+                *fields.get_mut(index.ok_or(INVALID)?).ok_or(INVALID)? = Some(e);
             }
             let mut values = Vec::new();
             for (key, e) in keys.iter().zip(fields) {
@@ -1223,6 +1393,8 @@ impl Owner<'_, '_> {
             "fit_content" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_FIT_CONTENT),
             "minmax" => (2, OP_CONSTRUCT_SIZE, dag::SIZE_MINMAX),
             "repeat" => (2, OP_CONSTRUCT_SIZE, dag::SIZE_REPEAT),
+            "auto_fill" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_AUTO_FILL),
+            "auto_fit" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_AUTO_FIT),
             "clamp" => (3, OP_PURE_CLAMP, 0),
             "min" => (2, OP_PURE_ARITH, dag::ARITH_MIN),
             "max" => (2, OP_PURE_ARITH, dag::ARITH_MAX),
@@ -1230,12 +1402,21 @@ impl Owner<'_, '_> {
             "floor" => (1, OP_PURE_ARITH, dag::ARITH_FLOOR),
             "ceil" => (1, OP_PURE_ARITH, dag::ARITH_CEIL),
             "abs" => (1, OP_PURE_ARITH, dag::ARITH_ABS),
+            "sin" => (1, OP_PURE_ARITH, dag::ARITH_SIN),
+            "cos" => (1, OP_PURE_ARITH, dag::ARITH_COS),
+            "atan2" => (2, OP_PURE_ARITH, dag::ARITH_ATAN2),
+            "lerp" => (3, OP_PURE_ARITH, dag::ARITH_LERP),
+            "inverse_lerp" => (3, OP_PURE_ARITH, dag::ARITH_INVERSE_LERP),
+            "remap" => (5, OP_PURE_ARITH, dag::ARITH_REMAP),
             "len" => (1, OP_LIST_LEN, 0),
             "pct" => (1, OP_PURE_ARITH, dag::ARITH_PCT),
             "ratio" => (1, OP_PURE_ARITH, dag::ARITH_RATIO),
             "fr" if want == Some(TY_TRACK_SIZE_ID) => (1, OP_CONSTRUCT_SIZE, dag::SIZE_TRACK_FR),
             "fr" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_FR),
             "flex_fit" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_FLEX_FIT),
+            "srgba" => (4, OP_PURE_COLOR_OP, dag::COLOR_SRGBA),
+            "linear_rgba" => (4, OP_PURE_COLOR_OP, dag::COLOR_LINEAR_RGBA),
+            "oklch" => (3, OP_PURE_COLOR_OP, dag::COLOR_OKLCH),
             "with_alpha" => (2, OP_PURE_COLOR_OP, dag::COLOR_WITH_ALPHA),
             "mix_color" => (3, OP_PURE_COLOR_OP, dag::COLOR_MIX),
             _ => return Ok(None),
@@ -1251,7 +1432,7 @@ impl Owner<'_, '_> {
             let hint = match name {
                 "fit_content" => Some(TY_LENGTH_ID),
                 "repeat" if idx == 0 => Some(TY_INT_ID),
-                "minmax" | "repeat" => Some(TY_TRACK_SIZE_ID),
+                "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
                 "clamp" if matches!(want, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
                     if matches!(self.body.exprs().get(e), Some(HirExpr::Ternary { .. })) {
                         Some(TY_LENGTH_ID)
@@ -1259,7 +1440,8 @@ impl Owner<'_, '_> {
                         Some(TY_SIZE_SPEC_ID)
                     }
                 }
-                "pct" | "ratio" | "fr" | "flex_fit" => Some(TY_NUMBER_ID),
+                "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => Some(TY_NUMBER_ID),
+                "oklch" if idx < 2 => Some(TY_NUMBER_ID),
                 "mix_color" | "with_alpha" => Some(if idx + 1 == arity {
                     TY_NUMBER_ID
                 } else {
@@ -1278,47 +1460,82 @@ impl Owner<'_, '_> {
                     },
                 });
             }
+            if hint == Some(TY_TRACK_SIZE_ID) {
+                value = as_track_size(value);
+            }
             values.push(value);
         }
-        let first = values.first().ok_or(INVALID)?.ty;
+        let first_raw = values.first().ok_or(INVALID)?.ty;
+        let first = self
+            .image
+            .types
+            .secret_inner(first_raw)
+            .unwrap_or(first_raw);
+        let tainted = values
+            .iter()
+            .any(|v| self.image.types.taint(v.ty) != crate::Taint::Public);
         let mut opcode = opcode;
-        let ty = match name {
+        let base_ty = match name {
             "clamp"
                 if want == Some(TY_SIZE_SPEC_ID)
                     || values.iter().any(|v| v.ty == TY_SIZE_SPEC_ID) =>
             {
                 opcode = OP_CONSTRUCT_SIZE;
-                values = values
-                    .into_iter()
-                    .map(|v| {
-                        if v.ty == TY_LENGTH_ID {
-                            Expr {
-                                ty: TY_SIZE_SPEC_ID,
-                                kind: E::Unary {
-                                    opcode: OP_PURE_ARITH,
-                                    mode: dag::ARITH_LENGTH_TO_SIZE,
-                                    value: Box::new(v),
-                                },
-                            }
-                        } else {
-                            v
-                        }
-                    })
-                    .collect();
+                values = values.into_iter().map(as_size).collect();
                 TY_SIZE_SPEC_ID
             }
             "key_chord_caption" | "key_chord_aria" => TY_STRING_ID | NULLABLE_TYPE_BIT,
-            "fit_content" | "minmax" | "repeat" => TY_TRACK_SIZE_ID,
+            "fit_content" | "minmax" | "repeat" | "auto_fill" | "auto_fit" => TY_TRACK_SIZE_ID,
             "len" => TY_INT_ID,
             "pct" => TY_LENGTH_ID,
             "ratio" => TY_RATIO_ID,
             "fr" if want == Some(TY_TRACK_SIZE_ID) => TY_TRACK_SIZE_ID,
             "fr" | "flex_fit" => TY_SIZE_SPEC_ID,
-            "with_alpha" | "mix_color" => TY_COLOR_ID,
+            "srgba" | "linear_rgba" | "oklch" | "with_alpha" | "mix_color" => TY_COLOR_ID,
+            "sin" | "cos" | "inverse_lerp" => TY_NUMBER_ID,
+            "atan2" => TY_ANGLE_ID,
+            "lerp" => interpolation_type(first),
+            "remap" => {
+                let out_ty = values.get(3).ok_or(INVALID)?.ty;
+                let out_inner = self.image.types.secret_inner(out_ty).unwrap_or(out_ty);
+                interpolation_type(out_inner)
+            }
             "ceil" | "floor" | "round" if first != TY_INT_ID => TY_NUMBER_ID,
-            _ if values.iter().any(|e| e.ty == TY_NUMBER_ID) => TY_NUMBER_ID,
+            _ if values
+                .iter()
+                .any(|e| self.image.types.secret_inner(e.ty).unwrap_or(e.ty) == TY_NUMBER_ID) =>
+            {
+                TY_NUMBER_ID
+            }
             _ => first,
         };
+        let secret = if opcode == OP_LIST_LEN {
+            self.image.types.taint(first_raw) == crate::Taint::OuterSecret
+        } else {
+            tainted
+        };
+        let ty = if secret {
+            self.image.types.lift(base_ty).map_err(|_| INVALID)?
+        } else {
+            base_ty
+        };
+        match mode {
+            dag::COLOR_LINEAR_RGBA | dag::COLOR_SRGBA if opcode == OP_PURE_COLOR_OP => {
+                let alpha = values.pop().ok_or(INVALID)?;
+                let rgb = self.pack_tuple(values)?;
+                values = vec![rgb, alpha];
+            }
+            dag::ARITH_LERP | dag::ARITH_INVERSE_LERP if opcode == OP_PURE_ARITH => {
+                let sample = values.pop().ok_or(INVALID)?;
+                let range = self.pack_tuple(values)?;
+                values = vec![range, sample];
+            }
+            dag::ARITH_REMAP if opcode == OP_PURE_ARITH => {
+                let packed = self.pack_tuple(values)?;
+                values = vec![packed];
+            }
+            _ => {}
+        }
         Ok(Some(crate::typecheck::tokens::fold(Expr {
             ty,
             kind: E::Apply {

@@ -126,7 +126,7 @@ impl Image {
     ) -> Result<()> {
         for s in b.stmts() {
             if let HirStmt::Declare(
-                Declaration::Let | Declaration::State | Declaration::Computed,
+                Declaration::Let | Declaration::State | Declaration::Computed | Declaration::Output,
                 block,
             ) = *s
             {
@@ -147,13 +147,22 @@ impl Image {
             if let AttachmentKind::ThemeApply(e) = a.kind {
                 keys.insert(e, "apply");
             }
+            if matches!(a.kind, AttachmentKind::Directive(_)) {
+                for &arg in a.args.get(b.args()).unwrap_or_default() {
+                    if let HirArg::Named(k, e) = arg
+                        && b.text(k) == Some("params")
+                    {
+                        keys.insert(sema::unwrap_group(b, e), "params");
+                    }
+                }
+            }
         }
         for (_, expr) in b.exprs().iter() {
             match *expr {
                 HirExpr::Call { args, .. } | HirExpr::Record(args) => {
                     for arg in args.get(b.args()).ok_or(INVALID)? {
                         if let HirArg::Named(k, e) = *arg {
-                            keys.insert(e, b.text(k).ok_or(INVALID)?);
+                            keys.insert(sema::unwrap_group(b, e), b.text(k).ok_or(INVALID)?);
                         }
                     }
                 }
@@ -224,87 +233,317 @@ impl Image {
                 let rect = self.tuple([TY_NUMBER_ID; 4])?;
                 self.layouts.insert((origin, id), rect);
             }
-            let ty=match expr {
-                HirExpr::Literal(Literal::Int(_))=>TY_INT_ID,
-                HirExpr::Literal(Literal::Float(_))=>TY_NUMBER_ID,
-                HirExpr::Literal(Literal::Bool(_))=>TY_BOOL_ID,
-                HirExpr::Literal(Literal::Str(_)|Literal::RawStr(_))|HirExpr::FmtString(_)=>TY_STRING_ID,
-                HirExpr::Literal(Literal::Null)=>TY_NULL_LITERAL,
-                HirExpr::Ternary{then_expr,else_expr,..} if key=="skin"=>{
-                    let yes=infer(then_expr).unwrap_or(TY_U64_ID);
-                    let no=infer(else_expr).unwrap_or(TY_U64_ID);
-                    if yes==TY_NULL_LITERAL {no|NULLABLE_TYPE_BIT}else if no==TY_NULL_LITERAL{yes|NULLABLE_TYPE_BIT}else if yes==no{yes}else{self.tuple([yes|NULLABLE_TYPE_BIT,no|NULLABLE_TYPE_BIT])?}
+            let ty = match expr {
+                HirExpr::Literal(Literal::Int(_)) => TY_INT_ID,
+                HirExpr::Literal(Literal::Float(_)) => TY_NUMBER_ID,
+                HirExpr::Literal(Literal::Bool(_)) => TY_BOOL_ID,
+                HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) | HirExpr::FmtString(_) => {
+                    TY_STRING_ID
                 }
-                HirExpr::Field{field,..} if b.text(field)==Some("selected_labels") && b.stmts().iter().any(|s|matches!(*s,HirStmt::Wraps(e,_) if sema::body_path_string(b,e).as_deref()==Some("headless::Combobox")))=>self.list(TY_STRING_ID|NULLABLE_TYPE_BIT)?|NULLABLE_TYPE_BIT,
-                HirExpr::Record(args)=>{
-                    let args=args.get(b.args()).ok_or(INVALID)?;
-                    if let Some(fields)=label(id).and_then(|s|s.strip_prefix('{')).and_then(|s|s.strip_suffix('}')) && !matches!(key,"args"|"border"|"border_bottom"|"border_top"|"border_start"|"border_end"|"shadow"|"box_shadow"|"transform"|"outline"|"text_outline"|"scroll_bounce"|"text_shadow"|"drop_shadow"|"pad"|"padding"|"margin"|"hit_slop"|"inset"){
-                        let mut members=Vec::new();
-                        for field in fields.split(", "){
-                            let Some((name,ty))=field.split_once(": ") else{break};
-                            let Some(t)=self.named_layout(i,r,origin,ty)? else{break};members.push((name,t));
+                HirExpr::Literal(Literal::Null) => TY_NULL_LITERAL,
+                HirExpr::Literal(Literal::Color(_)) => TY_COLOR_ID,
+                HirExpr::Literal(Literal::Length(n)) => {
+                    let raw = b.text(n).unwrap_or_default();
+                    match sema::split_numeric(raw).map(|(_, u)| u) {
+                        Some("ms" | "s") => TY_DURATION_ID,
+                        Some("deg" | "rad" | "turn") => TY_ANGLE_ID,
+                        Some("x") => TY_RATIO_SCALE_ID,
+                        _ => TY_LENGTH_ID,
+                    }
+                }
+                HirExpr::DotMember {
+                    has_argument_list: false,
+                    ..
+                } => TY_U64_ID,
+                HirExpr::Ternary {
+                    then_expr,
+                    else_expr,
+                    ..
+                } if key == "skin" => {
+                    let yes = infer(then_expr).unwrap_or(TY_U64_ID);
+                    let no = infer(else_expr).unwrap_or(TY_U64_ID);
+                    if yes == TY_NULL_LITERAL {
+                        no | NULLABLE_TYPE_BIT
+                    } else if no == TY_NULL_LITERAL {
+                        yes | NULLABLE_TYPE_BIT
+                    } else if yes == no {
+                        yes
+                    } else {
+                        self.tuple([yes | NULLABLE_TYPE_BIT, no | NULLABLE_TYPE_BIT])?
+                    }
+                }
+                HirExpr::Field { field, .. }
+                    if b.text(field) == Some("selected_labels")
+                        && b.stmts().iter().any(|s| {
+                            matches!(
+                                *s,
+                                HirStmt::Wraps(e, _)
+                                    if sema::body_path_string(b, e).as_deref()
+                                        == Some("headless::Combobox")
+                            )
+                        }) =>
+                {
+                    self.list(TY_STRING_ID | NULLABLE_TYPE_BIT)? | NULLABLE_TYPE_BIT
+                }
+                HirExpr::Record(args) => {
+                    let args = args.get(b.args()).ok_or(INVALID)?;
+                    if let Some(fields) = label(id)
+                        .and_then(|s| s.strip_prefix('{'))
+                        .and_then(|s| s.strip_suffix('}'))
+                        && !matches!(
+                            key,
+                            "args"
+                                | "border"
+                                | "border_bottom"
+                                | "border_top"
+                                | "border_start"
+                                | "border_end"
+                                | "shadow"
+                                | "box_shadow"
+                                | "transform"
+                                | "outline"
+                                | "text_outline"
+                                | "scroll_bounce"
+                                | "text_shadow"
+                                | "drop_shadow"
+                                | "pad"
+                                | "padding"
+                                | "margin"
+                                | "hit_slop"
+                                | "inset"
+                                | "bg_image"
+                                | "slice"
+                                | "text_style"
+                        )
+                    {
+                        let mut members = Vec::new();
+                        for field in fields.split(", ") {
+                            let Some((name, ty)) = field.split_once(": ") else {
+                                break;
+                            };
+                            let Some(t) = self.named_layout(i, r, origin, ty)? else {
+                                break;
+                            };
+                            members.push((name, t));
                         }
-                        if members.len()==args.len(){let t=self.structure(&members)?;known.insert(id,t);self.layouts.insert((origin,id),t);continue;}
+                        if members.len() == args.len() {
+                            let t = self.structure(&members)?;
+                            known.insert(id, t);
+                            self.layouts.insert((origin, id), t);
+                            continue;
+                        }
                     }
-                    if !matches!(key,"border"|"border_start"|"border_end"|"border_top"|"border_bottom"|"text_shadow"|"drop_shadow"|"shadow"|"box_shadow"|"pad"|"padding"|"margin"|"inset"|"hit_slop"|"transform"|"outline"|"text_outline"|"args"|"scroll_bounce"|"file_picker") {continue;}
-                    let mut fields=Vec::new();
-                    for &arg in args{
-                        let HirArg::Named(k,e)=arg else {continue};let n=b.text(k).ok_or(INVALID)?;
-                        let ty=match (key,n){
-                            ("args",_)=>infer(e),(_,"color")=>Some(TY_COLOR_ID),(_,"inset")=>Some(TY_BOOL_ID),(_,"rotate")=>Some(TY_ANGLE_ID),(_,"scale"|"scale_x"|"scale_y")=>Some(TY_NUMBER_ID),(_,"pivot")=>Some(self.tuple([TY_NUMBER_ID;2])?),
-                            _=>property_type(n).or_else(||infer(e)),
-                        };
-
-                        if let Some(t)=ty{fields.push((n,t));}
+                    if !matches!(
+                        key,
+                        "border"
+                            | "border_start"
+                            | "border_end"
+                            | "border_top"
+                            | "border_bottom"
+                            | "text_shadow"
+                            | "drop_shadow"
+                            | "shadow"
+                            | "box_shadow"
+                            | "pad"
+                            | "padding"
+                            | "margin"
+                            | "inset"
+                            | "hit_slop"
+                            | "transform"
+                            | "outline"
+                            | "text_outline"
+                            | "args"
+                            | "scroll_bounce"
+                            | "file_picker"
+                            | "bg_image"
+                            | "slice"
+                            | "text_style"
+                            | "params"
+                    ) {
+                        continue;
                     }
-                    if fields.len()!=args.len() {continue;}
-                    self.record_layout(key,fields)?
-                }
-                HirExpr::Call{callee,args}=>{
-                    let Some(name)=sema::body_path_string(b,callee)else{continue};
-                    let args=args.get(b.args()).ok_or(INVALID)?;
-                    if name=="key_chord_spoken"{
-                        let pair=self.tuple([TY_STRING_ID;2])?;let list=self.list(pair)?;self.tuple([TY_STRING_ID,list])?;TY_STRING_ID
-                    }else if name.ends_with("_gradient"){
-                        let stop=self.tuple([TY_COLOR_ID,TY_RATIO_ID])?;self.list(stop)?;
-                        TY_GRADIENT_ID
-                    }else if let Some(sym)=r.universe.resolve(origin.file,&name) && sym.kind==ItemKind::Skin {
-                        if args.is_empty(){TY_U64_ID}else{
-                            let (_,_,body)=r.universe.body(sym.owner).ok_or(INVALID)?;
-                            let mut members=vec![TY_U64_ID];
-                            for (index,a) in args.iter().enumerate(){
-                                let param=body.params().values().iter().enumerate().find(|(idx,p)| match a{HirArg::Named(k,_)=>body.text(p.name)==b.text(*k),_=>index==*idx}).ok_or(INVALID)?.1;
-                                let t=self.annotation(i,r,sym.owner,body,param.ty.ok_or(INVALID)?)?;
-                                members.extend([TY_U64_ID,t]);
+                    let mut fields = Vec::new();
+                    for &arg in args {
+                        let HirArg::Named(k, e) = arg else { continue };
+                        let n = b.text(k).ok_or(INVALID)?;
+                        let ty = match (key, n) {
+                            ("args" | "params", _) => infer(e),
+                            ("bg_image", "src") => Some(TY_ASSET_IMAGE_ID),
+                            ("bg_image", "tint") => Some(TY_COLOR_ID),
+                            ("bg_image", "fit" | "repeat" | "sampling") => Some(TY_U64_ID),
+                            ("bg_image", "slice") => infer(e),
+                            ("slice", "top" | "bottom" | "start" | "end") => infer(e),
+                            ("text_style", "font_family") => Some(TY_STRING_ID),
+                            ("text_style", "font_size" | "letter_spacing") => Some(TY_LENGTH_ID),
+                            ("text_style", "font_weight") => Some(TY_INT_ID),
+                            ("text_style", "line_height") => Some(TY_RATIO_SCALE_ID),
+                            ("text_style", "font_style" | "font_numeric" | "overflow_wrap") => {
+                                Some(TY_U64_ID)
                             }
-                            self.types.anonymous(NominalTypeKind::Struct,members.into_iter().enumerate().map(|(j,t)|(j.to_string(),t)).collect()).map_err(|_|CAP)?
+                            ("text_style", "lang") => infer(e).or(Some(TY_STRING_ID)),
+                            (_, "color") => Some(TY_COLOR_ID),
+                            (_, "inset") => Some(TY_BOOL_ID),
+                            (_, "rotate") => Some(TY_ANGLE_ID),
+                            (_, "scale" | "scale_x" | "scale_y") => Some(TY_NUMBER_ID),
+                            (_, "pivot") => Some(self.tuple([TY_NUMBER_ID; 2])?),
+                            _ => property_type(n).or_else(|| infer(e)),
+                        };
+                        if let Some(t) = ty {
+                            fields.push((n, t));
                         }
-                    }else{continue}
+                    }
+                    if fields.len() != args.len() {
+                        continue;
+                    }
+                    self.record_layout(key, fields)?
                 }
-                HirExpr::List(args)=>{
-                    let args=args.get(b.args()).ok_or(INVALID)?;
-                    match key{
-                        "cols"|"rows"=>self.list(TY_TRACK_SIZE_ID)?,
-                        "skin"=>self.tuple(args.iter().filter_map(operand).map(|e|infer(e).unwrap_or(TY_U64_ID)))?,
-                        "apply"=>{
-                            let mut values=args.iter().filter_map(operand).collect::<Vec<_>>();
-                            let mut element=TY_U64_ID;
-                            while let Some(value)=values.pop(){match b.exprs().get(value){
-                                Some(HirExpr::Literal(Literal::Null))=>{element|=NULLABLE_TYPE_BIT;break;},
-                                Some(HirExpr::Ternary{then_expr,else_expr,..})=>values.extend([*then_expr,*else_expr]),_=>{}
-                            }}
-                            self.list(element)?
-                        },
-                        "shadow"|"box_shadow"=>{let Some(t)=args.first().and_then(operand).and_then(infer) else{continue};self.list(t|NULLABLE_TYPE_BIT)?},
-                        _ if !args.is_empty()=>{
-                            let Some(elem)=label(id).and_then(|s|s.strip_prefix("List<")).and_then(|s|s.strip_suffix('>'))else{continue};
-                            let Some(t)=self.named_layout(i,r,origin,elem)? else {continue};self.list(t)?
-                        },
-                        _=>continue
+                HirExpr::Call { callee, args } => {
+                    let Some(name) = sema::body_path_string(b, callee) else {
+                        continue;
+                    };
+                    let args = args.get(b.args()).ok_or(INVALID)?;
+                    if name == "key_chord_spoken" {
+                        let pair = self.tuple([TY_STRING_ID; 2])?;
+                        let list = self.list(pair)?;
+                        self.tuple([TY_STRING_ID, list])?;
+                        TY_STRING_ID
+                    } else if name.ends_with("_gradient") {
+                        let stop = self.tuple([TY_COLOR_ID, TY_RATIO_ID])?;
+                        self.list(stop)?;
+                        TY_GRADIENT_ID
+                    } else if matches!(name.as_str(), "srgba" | "linear_rgba") {
+                        self.tuple([TY_NUMBER_ID; 3])?;
+                        TY_COLOR_ID
+                    } else if matches!(name.as_str(), "lerp" | "inverse_lerp") {
+                        let a = args
+                            .first()
+                            .and_then(operand)
+                            .and_then(infer)
+                            .unwrap_or(TY_NUMBER_ID);
+                        let b_ty = args.get(1).and_then(operand).and_then(infer).unwrap_or(a);
+                        self.tuple([a, b_ty])?;
+                        if name == "inverse_lerp" {
+                            TY_NUMBER_ID
+                        } else {
+                            a
+                        }
+                    } else if name == "remap" && args.len() == 5 {
+                        let ts: Vec<u16> = args
+                            .iter()
+                            .map(|a| operand(a).and_then(infer).unwrap_or(TY_NUMBER_ID))
+                            .collect();
+                        let out_ty = ts.get(3).copied().unwrap_or(TY_NUMBER_ID);
+                        self.tuple(ts)?;
+                        out_ty
+                    } else if let Some(sym) = r.universe.resolve(origin.file, &name)
+                        && sym.kind == ItemKind::Skin
+                    {
+                        if args.is_empty() {
+                            TY_U64_ID
+                        } else {
+                            let (_, _, body) = r.universe.body(sym.owner).ok_or(INVALID)?;
+                            let mut members = vec![TY_U64_ID];
+                            for (index, a) in args.iter().enumerate() {
+                                let param = body
+                                    .params()
+                                    .values()
+                                    .iter()
+                                    .enumerate()
+                                    .find(|(idx, p)| match a {
+                                        HirArg::Named(k, _) => body.text(p.name) == b.text(*k),
+                                        _ => index == *idx,
+                                    })
+                                    .ok_or(INVALID)?
+                                    .1;
+                                let t = self.annotation(
+                                    i,
+                                    r,
+                                    sym.owner,
+                                    body,
+                                    param.ty.ok_or(INVALID)?,
+                                )?;
+                                members.extend([TY_U64_ID, t]);
+                            }
+                            self.types
+                                .anonymous(
+                                    NominalTypeKind::Struct,
+                                    members
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(j, t)| (j.to_string(), t))
+                                        .collect(),
+                                )
+                                .map_err(|_| CAP)?
+                        }
+                    } else {
+                        continue;
                     }
                 }
-                HirExpr::DotMember{name,has_argument_list:true,..}=>match b.text(name){Some("spring")=>self.tuple([TY_U64_ID,TY_DURATION_ID,TY_NUMBER_ID])?,Some("cubic_bezier"|"bezier")=>self.tuple([TY_U64_ID,TY_NUMBER_ID,TY_NUMBER_ID,TY_NUMBER_ID,TY_NUMBER_ID])?,_=>continue},
-                _=>continue
+                HirExpr::List(args) => {
+                    let args = args.get(b.args()).ok_or(INVALID)?;
+                    match key {
+                        "cols" | "rows" => self.list(TY_TRACK_SIZE_ID)?,
+                        "skin" => self.tuple(
+                            args.iter()
+                                .filter_map(operand)
+                                .map(|e| infer(e).unwrap_or(TY_U64_ID)),
+                        )?,
+                        "apply" => {
+                            let mut values = args.iter().filter_map(operand).collect::<Vec<_>>();
+                            let mut element = TY_U64_ID;
+                            while let Some(value) = values.pop() {
+                                match b.exprs().get(value) {
+                                    Some(HirExpr::Literal(Literal::Null)) => {
+                                        element |= NULLABLE_TYPE_BIT;
+                                        break;
+                                    }
+                                    Some(HirExpr::Ternary {
+                                        then_expr,
+                                        else_expr,
+                                        ..
+                                    }) => values.extend([*then_expr, *else_expr]),
+                                    _ => {}
+                                }
+                            }
+                            self.list(element)?
+                        }
+                        "shadow" | "box_shadow" => {
+                            let Some(t) = args.first().and_then(operand).and_then(infer) else {
+                                continue;
+                            };
+                            self.list(t | NULLABLE_TYPE_BIT)?
+                        }
+                        _ if !args.is_empty() => {
+                            let Some(elem) = label(id)
+                                .and_then(|s| s.strip_prefix("List<"))
+                                .and_then(|s| s.strip_suffix('>'))
+                            else {
+                                continue;
+                            };
+                            let Some(t) = self.named_layout(i, r, origin, elem)? else {
+                                continue;
+                            };
+                            self.list(t)?
+                        }
+                        _ => continue,
+                    }
+                }
+                HirExpr::DotMember {
+                    name,
+                    has_argument_list: true,
+                    ..
+                } => match b.text(name) {
+                    Some("spring") => self.tuple([TY_U64_ID, TY_DURATION_ID, TY_NUMBER_ID])?,
+                    Some("cubic_bezier" | "bezier") => self.tuple([
+                        TY_U64_ID,
+                        TY_NUMBER_ID,
+                        TY_NUMBER_ID,
+                        TY_NUMBER_ID,
+                        TY_NUMBER_ID,
+                    ])?,
+                    _ => continue,
+                },
+                _ => continue,
             };
             known.insert(id, ty);
             if ty >= 32 && ty != TY_NULL_LITERAL {

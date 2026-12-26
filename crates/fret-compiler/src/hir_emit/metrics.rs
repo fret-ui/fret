@@ -1,86 +1,188 @@
 //! Canonical text metric columns and first-use pool indexing.
 use super::*;
-use emit::pools::{Metric, MetricValue, Metrics};
+use emit::pools::{Metric, MetricValue, Metrics, variant_index_types};
+
 impl Image {
-    pub(super) fn metric(&mut self, name: &str, value: &Expr, pkg: PackageId) -> Result<()> {
+    pub(super) fn metric_binding(
+        &mut self,
+        dag: u32,
+        name: &str,
+        value: &Expr,
+        pkg: PackageId,
+        role: BundleRole,
+        font_count: u32,
+    ) -> Result<bool> {
         let mut row = Metrics::default();
-        let token = match value.kind {
-            E::Load {
-                opcode: OP_LOAD_TOKEN,
-                a,
-                b,
-            } if a >= 2 => Some((u32::from(a) << 16) | u32::from(b)),
-            _ => None,
-        };
-        if name == "text_style" {
-            let Some(address) = token else { return Ok(()) };
-            for (field, col) in Metric::ALL.into_iter().zip(&mut row.0) {
-                if let Some(member) = field.style_index() {
-                    *col = MetricValue::TextStyleField { address, member };
-                }
-            }
-        } else if let Some(field) = Metric::named(name) {
+        if let Some(field) = Metric::named(name) {
             let col = Metric::ALL
                 .into_iter()
                 .zip(&mut row.0)
                 .find_map(|(f, v)| (f == field).then_some(v))
                 .ok_or(INVALID)?;
-            *col = if let Some(address) = token {
-                MetricValue::Token(address)
-            } else {
-                let (unit, bits) = match (field, &value.kind) {
-                    (Metric::FontFamily, E::Constant(Constant::String(s))) => {
-                        let Some(&id) = self.fonts.get(&(pkg, s.clone())) else {
-                            return Ok(());
-                        };
-                        (0, id)
-                    }
-                    (Metric::Lang, E::Constant(Constant::String(s))) => (
-                        0,
-                        count(self.locales.iter().position(|l| l == s).ok_or(INVALID)?)?,
-                    ),
-                    (Metric::FontSize | Metric::LetterSpacing, E::Constant(Constant::Bits(n)))
-                        if value.ty == TY_LENGTH_ID =>
-                    {
-                        let (u, b) = crate::typecheck::expr::length_parts(*n);
-                        (u8::try_from(u).map_err(|_| CAP)?, b)
-                    }
-                    (Metric::FontWeight, E::Constant(Constant::Bits(n)))
-                        if value.ty == TY_INT_ID =>
-                    {
-                        (0, u32::try_from(*n).map_err(|_| CAP)?)
-                    }
-                    (Metric::LineHeight, E::Constant(Constant::Bits(n)))
-                        if value.ty == TY_RATIO_SCALE_ID =>
-                    {
-                        (0, (f64::from_bits(*n) as f32).to_bits())
-                    }
-                    (Metric::Lang, _) if value.ty == TY_NULL_LITERAL => (0, 0),
-                    (_, E::Constant(Constant::Bits(n))) if value.ty == TY_U64_ID => {
-                        let Some(index) = field
-                            .variants()
-                            .iter()
-                            .position(|s| blake3_64(s.as_bytes()) == *n)
-                        else {
-                            return Ok(());
-                        };
-                        (0, count(index)?)
-                    }
-                    _ => return Ok(()),
-                };
-                MetricValue::Literal { unit, bits }
+            let Some(val) = self.metric_field(field, value, pkg, role)? else {
+                return Ok(false);
             };
+            *col = val;
+        } else if name == "text_style" {
+            if let E::Load {
+                opcode: OP_LOAD_TOKEN,
+                a,
+                b,
+            } = value.kind
+                && a >= 2
+            {
+                let Some(address) = self.pools.text_style_token(a, b, value.ty)? else {
+                    return Ok(false);
+                };
+                for (field, col) in Metric::ALL.into_iter().zip(&mut row.0) {
+                    if let Some(member) = field.style_index() {
+                        *col = MetricValue::TextStyleField { address, member };
+                    }
+                }
+            } else {
+                let prev_calcs = self.pools.calcs_len();
+                let Some(record) = self.style_record(value, pkg, role)? else {
+                    self.pools.truncate_calcs(prev_calcs);
+                    return Ok(false);
+                };
+                row = record;
+            }
         } else {
-            return Ok(());
+            return Ok(false);
         }
+        self.verify_text_style_slots(role, font_count, row.style_slots())?;
         let next = count(self.metrics.len())?;
         let id = *self.metric_ids.entry(row).or_insert_with(|| {
             self.metrics.push(row);
             next
         });
-        self.metric_refs.insert(count(self.dags.len())?, id);
+        self.metric_refs.insert(dag, id);
+        Ok(true)
+    }
+
+    fn style_record(
+        &mut self,
+        expr: &Expr,
+        pkg: PackageId,
+        role: BundleRole,
+    ) -> Result<Option<Metrics>> {
+        let E::Composite { slots } = &expr.kind else {
+            return Ok(None);
+        };
+        let members = self.types.get(expr.ty).ok_or(INVALID)?.members.clone();
+        let mut metrics = Metrics::default();
+        for (index, expr) in slots {
+            let (name, _) = members.get(usize::from(*index)).ok_or(INVALID)?;
+            let Some((field, slot)) =
+                Metric::ALL
+                    .into_iter()
+                    .zip(&mut metrics.0)
+                    .find(|(field, _)| {
+                        *field != Metric::TextAlign && Metric::named(name.as_str()) == Some(*field)
+                    })
+            else {
+                return Ok(None);
+            };
+            let Some(val) = self.metric_field(field, expr, pkg, role)? else {
+                return Ok(None);
+            };
+            *slot = val;
+        }
+        Ok(Some(metrics))
+    }
+
+    fn metric_field(
+        &mut self,
+        field: Metric,
+        value: &Expr,
+        pkg: PackageId,
+        role: BundleRole,
+    ) -> Result<Option<MetricValue>> {
+        if let E::Load {
+            opcode: OP_LOAD_TOKEN,
+            a,
+            b,
+        } = value.kind
+            && a >= 2
+        {
+            return Ok(self
+                .pools
+                .accepts_metric_token(&self.types, field, a, b, value.ty)?
+                .map(MetricValue::Token));
+        }
+        let bits = match field {
+            Metric::FontSize | Metric::LetterSpacing => {
+                let Some((unit, bits)) = self.pools.metric_length(value, role)? else {
+                    return Ok(None);
+                };
+                return Ok(Some(MetricValue::Literal { unit, bits }));
+            }
+            Metric::FontFamily => {
+                let E::Constant(Constant::String(s)) = &value.kind else {
+                    return Ok(None);
+                };
+                if value.ty != TY_STRING_ID {
+                    return Ok(None);
+                }
+                *self.fonts.get(&(pkg, s.clone())).ok_or(INVALID)?
+            }
+            Metric::FontWeight => {
+                let E::Constant(Constant::Bits(n)) = value.kind else {
+                    return Ok(None);
+                };
+                if value.ty != TY_INT_ID {
+                    return Ok(None);
+                }
+                u32::from(u16::try_from(n).map_err(|_| LoadError::ModPolicyOrBoundsViolation)?)
+            }
+            Metric::LineHeight => {
+                let E::Constant(Constant::Bits(n)) = value.kind else {
+                    return Ok(None);
+                };
+                if value.ty != TY_RATIO_SCALE_ID {
+                    return Ok(None);
+                }
+                (f64::from_bits(n) as f32).to_bits()
+            }
+            Metric::Lang if value.ty == TY_NULL_LITERAL => 0,
+            Metric::Lang => {
+                let E::Constant(Constant::String(s)) = &value.kind else {
+                    return Ok(None);
+                };
+                if value.ty & !NULLABLE_TYPE_BIT != TY_STRING_ID {
+                    return Ok(None);
+                }
+                let locale = self.locales.iter().position(|l| l == s).ok_or(INVALID)?;
+                u32::from(u16::try_from(locale).map_err(|_| CAP)?)
+            }
+            _ => {
+                let Some(index) = variant_index_types(value, field.variants(), &self.types) else {
+                    return Ok(None);
+                };
+                u32::from(index)
+            }
+        };
+        Ok(Some(MetricValue::Literal { unit: 0, bits }))
+    }
+
+    pub(super) fn verify_text_style_slots(
+        &self,
+        role: BundleRole,
+        font_count: u32,
+        slots: [[u32; 4]; 4],
+    ) -> Result<()> {
+        TextStyleTokenSlots::decode_verify_and_relocate(
+            slots,
+            font_count,
+            count(self.pools.calcs_len())?,
+            &PoolRelocationBase::default(),
+            role,
+            |id| (usize::from(id) < self.locales.len()).then_some(id),
+            |id| self.pools.calc_flags(id),
+        )?;
         Ok(())
     }
+
     pub(super) fn finish_metrics(&self) -> Result<Section> {
         let n = count(self.metrics.len())?;
         let mut bytes = Vec::new();

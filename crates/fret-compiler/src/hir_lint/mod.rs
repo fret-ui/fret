@@ -47,7 +47,7 @@ impl Proof {
 /// The diagnostic stream and proof results are independent of warning levels.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LintReport {
-    diagnostics: Vec<Diagnostic>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
     proofs: Vec<Proof>,
 }
 impl LintReport {
@@ -80,21 +80,11 @@ pub fn is_identity(value: &str) -> bool {
 }
 fn contrast(fg: Option<&V>, bg: Option<&V>) -> ProofStatus {
     fn lum(value: Option<&V>) -> Option<f32> {
-        let V::Color(channels) = value? else {
-            return None;
-        };
-        let [r, g, b, a] = channels.map(f32::from_bits);
+        let [r, g, b, a] = value?.as_linear_rgba()?;
         if a != 1. {
             return None;
         }
-        let linear = |c: f32| {
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        Some(linear(r) * 0.2126 + linear(g) * 0.7152 + linear(b) * 0.0722)
+        Some(r * 0.2126 + g * 0.7152 + b * 0.0722)
     }
     match (lum(fg), lum(bg)) {
         (Some(a), Some(b)) if (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5 => ProofStatus::Proved,
@@ -242,7 +232,7 @@ impl Walk<'_> {
         let callee = resolver
             .universe
             .resolve(self.owner.file, &tag)
-            .and_then(|s| self.inputs.libraries.get(&s.package)?.component(s.owner));
+            .and_then(|s| resolver.universe.component_contract(s.owner));
         let package_rtl = self.rtl;
         let mut props = BTreeMap::new();
         let mut click = false;
@@ -286,7 +276,7 @@ impl Walk<'_> {
                         }
                         if let Some(&HirAttr::Property(Some(k), e)) = b.attrs().get(a) {
                             let name = b.text(k).unwrap_or_default();
-                            if callee.is_none_or(|c| !c.contract.parameters.contains_key(name)) {
+                            if callee.is_none_or(|c| !c.parameters.contains_key(name)) {
                                 if in_actuals && name == "value" {
                                     actual_value = Some(a);
                                 }
@@ -355,7 +345,9 @@ impl Walk<'_> {
                 }
             }
         }
-        let controller = callee.map_or(Some(tag.as_str()), |c| c.wraps().map(|w| w.path.as_str()));
+        let controller = callee.map_or(Some(tag.as_str()), |c| {
+            c.wraps.as_ref().map(|w| w.path.as_str())
+        });
         self.host = sema::checked_span(self.snapshot, self.owner, id);
         self.state_rules(node.children, tag == "icon");
         self.node_contract(id, &tag, node, &props, resolver);
@@ -444,7 +436,7 @@ impl Walk<'_> {
         );
         let interactive = click
             || crate::typecheck::nodes::Controller::for_node_tag(&tag).is_some()
-            || callee.is_some_and(|c| c.wraps().is_some());
+            || callee.is_some_and(|c| c.wraps.is_some());
         if routed && interactive {
             self.lint(id,"visual_from_shadows_interactive_pseudo","project the state onto a non-interactive container so this control retains its own hover, press and focus feedback");
         }
@@ -664,7 +656,8 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
     report
         .diagnostics
         .extend_from_slice(&i.libraries[&root].diagnostics);
-    for (&file, path) in &spec.files {
+    for (&file, spec_path) in &spec.files {
+        let path = i.paths.get(&file).map(String::as_str).unwrap_or(spec_path);
         let snapshot = &i.snapshots[&file];
         for (id, h) in snapshot.items().items().iter() {
             if !matches!(

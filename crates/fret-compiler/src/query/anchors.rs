@@ -18,6 +18,7 @@ impl Value {
             Self::CompSummary(v) => &v.diagnostics,
             Self::ModuleSema(v) => &v.diagnostics,
             Self::CompiledLib(v) => &v.diagnostics,
+            Self::Report(v) => v.diagnostics(),
             _ => &[],
         }
     }
@@ -87,7 +88,9 @@ impl QueryDb {
         if diags == value.diagnostics() {
             return (value, anchors.into());
         }
-        crate::sema::sort_dedup_diagnostics(&mut diags);
+        if !matches!(value, Value::Report(_)) {
+            crate::sema::sort_dedup_diagnostics(&mut diags);
+        }
         match &mut value {
             Value::ModuleScope(v) => Arc::make_mut(v).diagnostics = diags,
             Value::ModuleItemTable(v) => Arc::make_mut(v).diagnostics = diags,
@@ -119,6 +122,7 @@ impl QueryDb {
                 lib.digest = super::library::compute_library_digest(lib);
                 lib.digest_u64 = u64::from_le_bytes(lib.digest[..8].try_into().unwrap_or_default());
             }
+            Value::Report(v) => Arc::make_mut(v).diagnostics = diags,
             _ => {}
         }
         let anchors = self.diagnostic_anchors(&value);

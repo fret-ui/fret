@@ -362,6 +362,7 @@ impl QueryDb {
             let scope = self.module_scope_inner(file)?;
             let table = self.module_item_table_inner(file)?;
             let non_comp = self.module_non_component_diagnostics_inner(file)?;
+            edges.push(MemoKey::File(Q::FilePath, file));
             edges.push(MemoKey::File(Q::ModuleScope, file));
             edges.push(MemoKey::File(Q::ModuleItemTable, file));
             edges.push(MemoKey::File(Q::ModuleDiagnostics, file));
@@ -401,6 +402,7 @@ impl QueryDb {
                 s.clone()
             } else {
                 let s = self.module_scope_inner(root_file)?;
+                edges.push(MemoKey::File(Q::FilePath, root_file));
                 edges.push(MemoKey::File(Q::ModuleScope, root_file));
                 pkg_scopes.insert(root_file, s.clone());
                 s
@@ -448,8 +450,12 @@ impl QueryDb {
                 }
             }
         }
+        for &ns_file in &visited_ns_files {
+            edges.push(MemoKey::File(Q::FilePath, ns_file));
+        }
         for file in extra_files {
             let table = self.module_item_table_inner(file)?;
+            edges.push(MemoKey::File(Q::FilePath, file));
             edges.push(MemoKey::File(Q::ModuleItemTable, file));
             pkg_tables.insert(file, table);
         }
@@ -494,6 +500,33 @@ impl QueryDb {
                 ))
             })?,
             CompiledLib
+        ))
+    }
+
+    pub(super) fn package_errors_inner(
+        &mut self,
+        package: PackageId,
+    ) -> Result<Arc<[CompilerDiagnostic]>, QueryError> {
+        let key = MemoKey::Package(Q::PackageErrors, package);
+        if let Some(v) = self.current(key) {
+            return Ok(extract!(v, ModuleDiagnostics));
+        }
+        let lib = self.compiled_library_inner(package)?;
+        Ok(extract!(
+            self.stage(
+                key,
+                &[MemoKey::Package(Q::CompiledLibrary, package)],
+                |_| {
+                    let errors: Vec<_> = lib
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.severity == Severity::Error)
+                        .cloned()
+                        .collect();
+                    Ok(Value::ModuleDiagnostics(Arc::from(errors)))
+                }
+            )?,
+            ModuleDiagnostics
         ))
     }
 

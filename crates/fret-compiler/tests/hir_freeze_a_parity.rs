@@ -3,8 +3,9 @@
 use fret_compiler::{
     CompileOptions, MemoryPackageFs, PackageFs, compile_package,
     hir_lint::{ProofStatus, is_identity},
-    query::{QueryDb, QueryKind as Q},
+    query::{QueryDb, QueryError, QueryKind as Q},
 };
+use fret_loader::{MountProfile, SectionKind, verify_fretb_envelope};
 use std::{fs, path::Path, sync::Arc};
 const APP: &str = "[package]
 name='host'
@@ -1423,4 +1424,1008 @@ fn native_property_validation_parity() {
         let report = db.lint_package(p.root).unwrap();
         assert_eq!(report.diagnostics(), legacy.diagnostics, "{label}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Plan 91 Wave 3A Pass 1 Audit Counterexample Parity & Early-Cutoff Tests
+// ---------------------------------------------------------------------------
+
+fn tiny_png() -> Vec<u8> {
+    // Valid 8x8 PNG signature + IHDR header accepted by `asset_size`.
+    let mut bytes = Vec::from(&b"\x89PNG\r\n\x1a\n"[..]);
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&8u32.to_be_bytes());
+    bytes.extend_from_slice(&8u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes
+}
+
+fn mod_pair(host_manifest_extra: &str, host_src: &str, mod_src: &str) -> MemoryPackageFs {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("host/fret.toml", format!("{APP}{host_manifest_extra}"));
+    fs.insert_text("host/src/main.fret", format!("@fret(1)\n{host_src}\n"));
+    fs.insert_text(
+        "patch/fret.toml",
+        "[package]
+name='patch'
+version='1.0.0'
+role='mod'
+entry='src/main.fret'
+[mod]
+target='host'
+target_version='>=1.0, <2.0'
+[dependencies]
+host={path='../host'}
+",
+    );
+    fs.insert_text("patch/src/main.fret", format!("@fret(1)\n{mod_src}\n"));
+    fs
+}
+
+fn mod_parity_with(fs: &dyn PackageFs, root: &str, profile: MountProfile) {
+    let legacy = compile_package(
+        fs,
+        root,
+        None,
+        &CompileOptions::default()
+            .with_mount_profile(profile)
+            .with_pack_mod(true),
+    );
+    let expected_fretb = legacy
+        .fretb
+        .unwrap_or_else(|| panic!("legacy fretb failed: {:?}", legacy.diagnostics));
+    let expected_pak = legacy
+        .fretpak
+        .unwrap_or_else(|| panic!("legacy fretpak failed: {:?}", legacy.diagnostics));
+    let mut db = QueryDb::new(32768);
+    db.set_mount_profile(profile);
+    let p = db.load_package_graph(fs, root, None).unwrap();
+    let actual_fretb = db.emit_package_rom(p.root).unwrap();
+    let actual_pak = db.emit_project_archive(p.root).unwrap();
+    assert_eq!(expected_fretb.as_slice(), actual_fretb.as_ref());
+    assert_eq!(expected_pak.as_slice(), actual_pak.as_ref());
+}
+
+#[test]
+fn p0_1_lut_enum_variant_colliding_with_pseudo_states() {
+    let fs = app(r#"enum Status { Idle, Active, Disabled }
+skin Badge(status: Status = .Idle, orient: Orientation = .horizontal) {
+    when status == .Active { bg: #00f }
+    when status == .Disabled && orient == .vertical { bg: #888 }
+}
+export component App() { row(skin: Badge(status: .Active, orient: .vertical)) }"#);
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&fs, "host", None).unwrap();
+    let lut = db.theme_skin_lut(p.root).unwrap();
+    let table = lut.states.values().next().unwrap();
+    assert_eq!(
+        table.pseudo_mask, 0,
+        "enum variant must not set pseudo_mask"
+    );
+    assert_eq!(table.entries.len(), 6, "3 Status x 2 Orientation variants");
+    // Ensure .Active and .Disabled guards actually activate in the LUT (not folded to false).
+    assert!(
+        table.rows.iter().any(|row| row.contains(&(0, false))),
+        "guard 0 (status == .Active) must activate"
+    );
+    assert!(
+        table.rows.iter().any(|row| row.contains(&(1, false))),
+        "guard 1 (status == .Disabled && orient == .vertical) must activate"
+    );
+    parity(&fs, "host");
+}
+
+#[test]
+fn p0_2_lut_override_part_guard_alignment() {
+    let fs = app(r#"skin Base {
+    part thumb {
+        bg: #111
+        when .hover { bg: #222 }
+    }
+}
+skin Derived {
+    ...Base
+    part thumb {
+        when .hover { bg: #fff }
+        when .pressed { bg: #0f0 }
+    }
+}
+component Track() { row(skin: Derived) as export part thumb: Skin<Paint> }
+export component App() {
+    Track() {
+        override part thumb {
+            when .hover { bg: #abc }
+            when .pressed { bg: #def }
+        }
+    }
+}"#);
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&fs, "host", None).unwrap();
+    let lut = db.theme_skin_lut(p.root).unwrap();
+    assert_eq!(lut.states.len(), 2);
+    assert!(
+        lut.states.values().any(|t| t.guards.len() == 2),
+        "Derived skin part thumb must contribute 2 LUT guards"
+    );
+    parity(&fs, "host");
+}
+
+#[test]
+fn p0_3_emit_package_rom_fail_closed_error_gating() {
+    // (a) E205 unknown built-in property.
+    let unknown_prop = app("export component App() { row(bogus_prop: 1) }");
+    let legacy = compile_package(&unknown_prop, "host", None, &CompileOptions::default());
+    assert!(legacy.fretb.is_none());
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&unknown_prop, "host", None).unwrap();
+    assert!(matches!(
+        db.emit_package_rom(p.root),
+        Err(QueryError::PackageLoad(ref ds)) if ds.iter().any(|d| d.code == "E205")
+    ));
+
+    // (b) Denied lint (`no_raw_color = 'deny'`).
+    let mut denied_lint = MemoryPackageFs::new();
+    denied_lint.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[lints]\nno_raw_color = 'deny'\n"),
+    );
+    denied_lint.insert_text(
+        "host/src/main.fret",
+        "@fret(1)\nexport component App() { row(bg: #ff0000) }\n",
+    );
+    let legacy = compile_package(&denied_lint, "host", None, &CompileOptions::default());
+    assert!(legacy.fretb.is_none());
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&denied_lint, "host", None).unwrap();
+    assert!(matches!(
+        db.emit_package_rom(p.root),
+        Err(QueryError::PackageLoad(ref ds)) if ds.iter().any(|d| d.code == "no_raw_color")
+    ));
+
+    // (c) Error inside a reachable dependency library.
+    let mut dep_err = MemoryPackageFs::new();
+    dep_err.insert_text(
+        "dep/fret.toml",
+        "[package]\nname='dep'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/lib.fret'\n",
+    );
+    dep_err.insert_text(
+        "dep/src/lib.fret",
+        "@fret(1)\nexport component Helper() { let bad: Int = \"wrong\"\nrow() }\n",
+    );
+    dep_err.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[dependencies]\ndep={{path='../dep'}}\n"),
+    );
+    dep_err.insert_text(
+        "host/src/main.fret",
+        "@fret(1)\nimport { Helper } from \"dep\"\nexport component App() { Helper() }\n",
+    );
+    let legacy = compile_package(&dep_err, "host", None, &CompileOptions::default());
+    assert!(legacy.fretb.is_none());
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&dep_err, "host", None).unwrap();
+    assert!(matches!(
+        db.emit_package_rom(p.root),
+        Err(QueryError::PackageLoad(_))
+    ));
+}
+
+#[test]
+fn p0_4_mod_security_bounds_encode_mod_imported_tokens_and_tracks() {
+    let host_exports = "[exports]\n'.' = 'src/main.fret'\n";
+    let host_src = r#"export enum HostMode { Compact, Cozy }
+export struct UnusedHostOnly { a: Int, b: String }
+export tokens HostTokens {
+    accent: Color = #2266ff
+    mode: HostMode = .Compact
+}
+export component App() {
+    row() as export part panel: Skin<Composite, Paint, Motion>
+}"#;
+
+    // (a) Valid Mod with imported scalar & discrete-enum tokens, Mod theme override,
+    // box_shadow list, backdrop_blur, and 2 motion tracks (`<= 4`).
+    let valid = mod_pair(
+        host_exports,
+        host_src,
+        r#"import { HostTokens } from "host"
+export theme remix for HostTokens { accent = #ff3388 }
+keyframes pulse {
+    from { opacity: 0.6 }
+    to { opacity: 1.0 }
+}
+@mod override App {
+    part panel {
+        bg: $HostTokens.mode == .Cozy ? $HostTokens.accent : #112233
+        backdrop_blur: 8dp
+        box_shadow: [
+            { blur: 4dp, offset_x: 0dp, offset_y: 2dp, color: #00000044 },
+            { blur: 6dp, offset_x: 0dp, offset_y: 4dp, color: #00000022 },
+        ]
+        @transition(prop: .opacity, duration: 120ms)
+        @animation(frames: pulse, track: "pulse", duration: 400ms)
+    }
+}"#,
+    );
+    mod_parity_with(&valid, "patch", MountProfile::default());
+
+    // (b) Mod exceeding blur bound (> 64dp) fails closed (`E613`) in both legacy and QueryDb.
+    let too_blurry = mod_pair(
+        host_exports,
+        host_src,
+        r#"@mod override App {
+    part panel { backdrop_blur: 80dp }
+}"#,
+    );
+    let legacy = compile_package(&too_blurry, "patch", None, &CompileOptions::default());
+    assert!(legacy.fretb.is_none());
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&too_blurry, "patch", None).unwrap();
+    assert!(db.emit_package_rom(p.root).is_err());
+
+    // (c) Mod exceeding peak > 4 concurrent tracks fails closed (`E613`) in both legacy and QueryDb.
+    let too_many_tracks = mod_pair(
+        host_exports,
+        host_src,
+        r#"@mod override App {
+    part panel {
+        @transition(prop: .opacity, duration: 100ms)
+        @transition(prop: .bg, duration: 100ms)
+        @transition(prop: .color, duration: 100ms)
+        @transition(prop: .border_color, duration: 100ms)
+        @transition(prop: .radius, duration: 100ms)
+    }
+}"#,
+    );
+    let legacy = compile_package(&too_many_tracks, "patch", None, &CompileOptions::default());
+    assert!(legacy.fretb.is_none());
+    let mut db = QueryDb::default();
+    let p = db
+        .load_package_graph(&too_many_tracks, "patch", None)
+        .unwrap();
+    assert!(db.emit_package_rom(p.root).is_err());
+}
+
+#[test]
+fn p0_5_tokens_theme_asset_cursor_font_hdr_and_text_style_fields() {
+    let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../registries/fret-ui-app/fonts/InterVariable.ttf");
+    let font_bytes = fs::read(&font_path).expect("read InterVariable.ttf");
+
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "host/fret.toml",
+        format!(
+            "{APP}
+[assets]
+include = ['assets/a.svg', 'assets/b.svg', 'assets/a.png', 'assets/b.png']
+[assets.cursors.hand]
+file = 'assets/c1.png'
+hotspot = [0, 0]
+[assets.cursors.grab]
+file = 'assets/c2.png'
+hotspot = [1, 1]
+[fonts.families]
+'Inter Variable' = {{ files = ['fonts/InterVariable.ttf'], fallback = ['sans-serif'] }}
+[i18n]
+canonical = 'locales/en.ftl'
+locales = ['fr']
+"
+        ),
+    );
+    fs.insert_text("host/assets/a.svg", r#"<svg width="8" height="8"/>"#);
+    fs.insert_text("host/assets/b.svg", r#"<svg width="16" height="16"/>"#);
+    let mut png_b = tiny_png();
+    png_b[19] = 16; // distinct digest from tiny_png()
+    let mut cur_a = tiny_png();
+    cur_a[23] = 12;
+    let mut cur_b = tiny_png();
+    cur_b[23] = 14;
+    fs.insert_bytes("host/assets/a.png", tiny_png());
+    fs.insert_bytes("host/assets/b.png", png_b);
+    fs.insert_bytes("host/assets/c1.png", cur_a);
+    fs.insert_bytes("host/assets/c2.png", cur_b);
+    fs.insert_bytes("host/fonts/InterVariable.ttf", font_bytes);
+    fs.insert_text("host/locales/en.ftl", "hello = Hello\n");
+    fs.insert_text("host/locales/fr.ftl", "hello = Bonjour\n");
+    fs.insert_text(
+        "host/src/main.fret",
+        r#"@fret(1)
+export tokens Design {
+    icon: AssetRef<Icon> = "assets/a.svg"
+    img: AssetRef<Image> = "assets/a.png"
+    cur: AssetRef<Cursor> = "assets/c1.png"
+    fnt: AssetRef<Font> = "fonts/InterVariable.ttf"
+    style: TextStyle = {
+        font_family: "Inter Variable",
+        font_size: 14dp,
+        font_weight: 500,
+        line_height: 1.4x,
+        font_style: .italic,
+        font_numeric: .tabular,
+        letter_spacing: 0.5dp,
+        lang: "en",
+        overflow_wrap: .anywhere,
+    }
+}
+export theme alt for Design {
+    icon = "assets/b.svg"
+    img = "assets/b.png"
+    cur = "assets/c2.png"
+    fnt = "fonts/InterVariable.ttf"
+    style = {
+        font_family: "Inter Variable",
+        font_size: 16dp,
+        font_weight: 700,
+        line_height: 1.5x,
+        font_style: .normal,
+        font_numeric: .proportional,
+        letter_spacing: 1dp,
+        lang: "fr",
+        overflow_wrap: .normal,
+    }
+}
+export component App() {
+    col {
+        text(t("hello"), text_style: $Design.style)
+        image(src: $Design.img)
+        icon($Design.icon)
+    }
+}
+"#,
+    );
+    parity(&fs, "host");
+
+    // Mod HDR token rejection under default MountProfile, acceptance when allowed.
+    let mod_hdr = mod_pair(
+        "",
+        "export component App() { row() as export part panel: Skin<Paint> }",
+        r#"tokens ModPalette { glow: Color = linear_rgba(2.0, 0.2, 0.2, 1.0) }
+@mod override App { part panel { bg: $ModPalette.glow } }"#,
+    );
+    let legacy_deny = compile_package(&mod_hdr, "patch", None, &CompileOptions::default());
+    assert!(legacy_deny.fretb.is_none());
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&mod_hdr, "patch", None).unwrap();
+    assert!(db.emit_package_rom(p.root).is_err());
+
+    let mut hdr_profile = MountProfile::default();
+    hdr_profile.allow_mod_hdr_headroom = true;
+    mod_parity_with(&mod_hdr, "patch", hdr_profile);
+}
+
+#[test]
+fn p0_6_bg_image_font_size_calc_inline_text_style_hdr_and_materials() {
+    // (a) BgImageTemplateDesc + (b) font_size calc + (c) inline text_style + (d) uses_hdr + (e) materials.
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[assets]\ninclude = ['assets/tile.png']\n"),
+    );
+    fs.insert_bytes("host/assets/tile.png", tiny_png());
+    fs.insert_text(
+        "host/src/main.fret",
+        r#"@fret(1)
+export component App(base: Length = 12dp) {
+    col(
+        bg_image: {
+            src: "assets/tile.png",
+            fit: .cover,
+            repeat: .none,
+            sampling: .linear,
+            slice: { top: 4px, bottom: 4px, start: 4px, end: 4px },
+            tint: #ffffff,
+        },
+        bg: linear_rgba(2.0, 0.5, 0.5, 1.0),
+    ) @material("glow", params: { intensity: 0.5, radius: 4dp }) {
+        row() @material("plain") {}
+        text("Folded", font_size: 10dp + 2dp)
+        text("Calc", font_size: 10dp + 2px)
+        text("Dynamic", font_size: base + 2dp)
+        text(
+            "Inline",
+            text_style: {
+                font_size: 16dp,
+                font_weight: 600,
+                font_style: .italic,
+                font_numeric: .tabular,
+                letter_spacing: 1dp,
+                overflow_wrap: .anywhere,
+            },
+        )
+    }
+}
+"#,
+    );
+    parity(&fs, "host");
+
+    // Also verify `$env.hdr_headroom` sets the HDR container flag matching legacy.
+    let hdr_env =
+        app("export component App() { row(opacity: $env.hdr_headroom > 1.0 ? 1.0 : 0.8) }");
+    parity(&hdr_env, "host");
+}
+
+#[test]
+fn p1_1_g06_real_early_cutoff_trivia_and_private_dep_body() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "dep/fret.toml",
+        "[package]
+name='dep'
+version='1.0.0'
+role='library'
+[exports]
+'.'='src/lib.fret'
+'./unused'='src/unused.fret'
+",
+    );
+    let dep_lib = "@fret(1)
+skin PrivateSkin { opacity: 0.5 }
+component PrivateHelper() { row(skin: PrivateSkin, opacity: 0.5) }
+export skin PublicSkin { when .hover { opacity: 0.9 } }
+export component PublicCard() { row(skin: PublicSkin) }
+";
+    let dep_unused = "@fret(1)
+export component UnusedCard() { row(opacity: 0.3) }
+";
+    fs.insert_text("dep/src/lib.fret", dep_lib);
+    fs.insert_text("dep/src/unused.fret", dep_unused);
+    fs.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[dependencies]\ndep={{path='../dep'}}\n[lints]\nno_raw_color='warn'\n"),
+    );
+    let host_src = "@fret(1)
+import { PublicCard } from \"dep\"
+export component App() {
+    col(bg: #123456) { PublicCard() }
+}
+";
+    fs.insert_text("host/src/main.fret", host_src);
+
+    let mut db = QueryDb::new(32768);
+    let p = db.load_package_graph(&fs, "host", None).unwrap();
+    let host_file = p.files_by_path["host/src/main.fret"];
+    let dep_lib_file = p.files_by_path["dep/src/lib.fret"];
+    let dep_unused_file = p.files_by_path["dep/src/unused.fret"];
+
+    let lut0 = db.theme_skin_lut(p.root).unwrap();
+    let lint0 = db.lint_package(p.root).unwrap();
+    let rom0 = db.emit_package_rom(p.root).unwrap();
+    let span0 = lint0
+        .diagnostics()
+        .iter()
+        .find_map(|d| d.span)
+        .expect("expected raw color warning span");
+
+    // 1) Trivia edit in root file: ThemeSkinLut, LintPackage, AND EmitPackageRom MUST all cut off (0 recomputes),
+    //    while LintPackage reprojects diagnostic spans to the shifted byte offset!
+    let trivia = "/* leading trivia comment */\n";
+    db.reset_stats();
+    db.set_source(host_file, format!("{trivia}{host_src}").into());
+    let lut1 = db.theme_skin_lut(p.root).unwrap();
+    let lint1 = db.lint_package(p.root).unwrap();
+    let rom1 = db.emit_package_rom(p.root).unwrap();
+    assert_eq!(db.stats(Q::ThemeSkinLut).recomputes, 0);
+    assert_eq!(db.stats(Q::LintPackage).recomputes, 0);
+    assert_eq!(db.stats(Q::EmitPackageRom).recomputes, 0);
+    assert!(Arc::ptr_eq(&lut0, &lut1));
+    assert!(Arc::ptr_eq(&rom0, &rom1));
+    let span1 = lint1
+        .diagnostics()
+        .iter()
+        .find_map(|d| d.span)
+        .expect("reprojected warning span");
+    assert_eq!(span1.0, span0.0 + trivia.len() as u32);
+    assert_eq!(span1.1, span0.1 + trivia.len() as u32);
+
+    // 2) Private body edit inside imported dependency file preserving public InterfaceHash / PublicCard contract:
+    //    ThemeSkinLut, LintPackage, AND EmitPackageRom MUST all cut off (recomputes == 0)!
+    db.reset_stats();
+    db.set_source(
+        dep_lib_file,
+        dep_lib.replace("opacity: 0.5", "opacity: 0.25").into(),
+    );
+    let lut2 = db.theme_skin_lut(p.root).unwrap();
+    let lint2 = db.lint_package(p.root).unwrap();
+    let rom2 = db.emit_package_rom(p.root).unwrap();
+    assert_eq!(db.stats(Q::ThemeSkinLut).recomputes, 0);
+    assert_eq!(db.stats(Q::LintPackage).recomputes, 0);
+    assert_eq!(db.stats(Q::EmitPackageRom).recomputes, 0);
+    assert!(Arc::ptr_eq(&lut0, &lut2));
+    assert!(Arc::ptr_eq(&rom0, &rom2));
+    assert_eq!(lint1.diagnostics(), lint2.diagnostics());
+
+    // 3) Edit inside unimported dependency file: recomputes == 0 across all three.
+    db.reset_stats();
+    db.set_source(dep_unused_file, dep_unused.replace("0.3", "0.7").into());
+    let _ = db.theme_skin_lut(p.root).unwrap();
+    let _ = db.lint_package(p.root).unwrap();
+    let rom3 = db.emit_package_rom(p.root).unwrap();
+    assert_eq!(db.stats(Q::ThemeSkinLut).recomputes, 0);
+    assert_eq!(db.stats(Q::LintPackage).recomputes, 0);
+    assert_eq!(db.stats(Q::EmitPackageRom).recomputes, 0);
+    assert!(Arc::ptr_eq(&rom0, &rom3));
+
+    // Cache eviction reproduces byte-identical ROM.
+    db.evict_derived_caches();
+    assert_eq!(rom0, db.emit_package_rom(p.root).unwrap());
+}
+
+#[test]
+fn p1_2_set_file_path_invalidation() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[lints]\nno_raw_color='warn'\n"),
+    );
+    let src = "@fret(1)
+export component Toggle(inout checked: Bool = false) wraps headless::Checkbox {
+    row(bg: #112233, value <=>? checked)
+}
+";
+    fs.insert_text("host/src/main.fret", src);
+
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&fs, "host", None).unwrap();
+    let file = p.files_by_path["host/src/main.fret"];
+
+    let _lib0 = db.compiled_library(p.root).unwrap();
+    let lint0 = db.lint_package(p.root).unwrap();
+    let rom0 = db.emit_package_rom(p.root).unwrap();
+    assert!(
+        lint0
+            .diagnostics()
+            .iter()
+            .all(|d| d.path == "host/src/main.fret")
+    );
+
+    db.reset_stats();
+    db.set_file_path(file, "host/src/renamed.fret");
+    let _lib1 = db.compiled_library(p.root).unwrap();
+    let lint1 = db.lint_package(p.root).unwrap();
+    let rom1 = db.emit_package_rom(p.root).unwrap();
+    assert_eq!(
+        db.stats(Q::CompiledLibrary).recomputes,
+        1,
+        "set_file_path must invalidate CompiledLibrary"
+    );
+    assert_eq!(
+        db.stats(Q::LintPackage).recomputes,
+        1,
+        "set_file_path must invalidate LintPackage"
+    );
+    assert_eq!(
+        db.stats(Q::EmitPackageRom).recomputes,
+        1,
+        "set_file_path must invalidate EmitPackageRom"
+    );
+    assert!(
+        lint1
+            .diagnostics()
+            .iter()
+            .any(|d| d.path == "host/src/renamed.fret")
+    );
+
+    // Must match a clean compile whose entry path is `src/renamed.fret`.
+    let mut renamed_fs = MemoryPackageFs::new();
+    renamed_fs.insert_text(
+        "host/fret.toml",
+        "[package]\nname='host'\nversion='1.0.0'\nrole='app'\nentry='src/renamed.fret'\n[lints]\nno_raw_color='warn'\n",
+    );
+    renamed_fs.insert_text("host/src/renamed.fret", src);
+    let legacy = compile_package(&renamed_fs, "host", None, &CompileOptions::default());
+    assert_eq!(legacy.fretb.unwrap().as_slice(), rom1.as_ref());
+
+    // Also verify sema diagnostics inside CompiledLibrary carry the renamed path.
+    db.set_source(
+        file,
+        "@fret(1)\nexport component Toggle() { let bad: Int = \"x\"\nrow() }\n".into(),
+    );
+    let lib_err = db.compiled_library(p.root).unwrap();
+    assert!(
+        lib_err
+            .diagnostics
+            .iter()
+            .any(|d| d.path == "host/src/renamed.fret"),
+        "CompiledLibrary diagnostics must reflect updated set_file_path: {:?}",
+        lib_err.diagnostics
+    );
+    let _ = rom0;
+}
+
+#[test]
+fn p1_3_lut_prelude_enum_alias_coalesce_let_path_match_call() {
+    let fs = app(r#"enum Mode { Light, Dark }
+type ModeAlias = Mode
+fn is_vertical(o: Orientation) -> Bool { o == .vertical }
+skin Rich(
+    orient: Orientation = .horizontal,
+    mode: ModeAlias = .Light,
+    override_mode: Mode? = null,
+) {
+    let eff = override_mode ?? mode
+    let dark = match eff { Mode::Dark => true, .Light => false }
+    when (override_mode ?? .Light) == .Dark && .high_contrast { opacity: 0.95 }
+    when dark && is_vertical(orient) { bg: #222 }
+}
+export component App() {
+    row(skin: Rich(orient: .vertical, mode: .Dark))
+}"#);
+    parity(&fs, "host");
+
+    // Non-unit payload enum as skin parameter must be rejected in LUT specialization.
+    let bad = app(r#"enum Payload { A(Int), B }
+skin Bad(p: Payload = .B) { when p == .B { opacity: 0.5 } }
+export component App() { row(skin: Bad) }"#);
+    let legacy = compile_package(&bad, "host", None, &CompileOptions::default());
+    assert!(legacy.fretb.is_none());
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&bad, "host", None).unwrap();
+    assert!(db.theme_skin_lut(p.root).is_err());
+}
+
+#[test]
+fn p1_4_native_event_binders_and_module_state_set_write_intent() {
+    let fs = app(r#"state global_count: Int = 0
+state global_name: String = "init"
+export component App() {
+    state checked: Bool = false
+    state level: Number = 0.5
+    state tab: String = "a"
+    col {
+        text_input(value <=>? global_name using .change)
+        checkbox(value: checked) {
+            on change(next) => {
+                set checked = next
+                set global_count = global_count + 1
+            }
+        }
+        slider(value: level, min: 0.0, max: 1.0) {
+            on change(v) => set level = v
+        }
+        switch(value: checked) {
+            on change(v) => set checked = v
+        }
+        tabs(value: tab) {
+            on change(next_tab) => set tab = next_tab
+        }
+        text(f"{global_count}:{global_name}")
+    }
+}"#);
+    parity(&fs, "host");
+}
+
+#[test]
+fn p1_5_all_twelve_missing_builtins() {
+    let fs = app(
+        r#"export component App(t: Number = 0.5, x: Number = 0.25, y: Number = 0.75) {
+    state token: Secret<String> = secret("s3cr3t")
+    let a = sin(atan2(y, x)) + cos(1rad)
+    let b = lerp(0.0, 10.0, t)
+    let c = inverse_lerp(0.0, 10.0, b)
+    let d = remap(c, 0.0, 1.0, 0.2, 0.8)
+    col(
+        bg: srgba(0.2, 0.4, 0.6, 1.0),
+        border_color: oklch(0.65, 0.12, 240deg),
+        opacity: d + a * 0.0,
+    ) {
+        grid(cols: [repeat(.auto_fill, 120dp)], rows: [repeat(.auto_fit, 80dp)]) {
+            frame(bg: linear_rgba(0.1, 0.2, 0.3, 1.0)) {}
+        }
+    }
+}"#,
+    );
+    parity(&fs, "host");
+}
+
+#[test]
+fn p1_6_max_depth_nested_mutual_unused_generic_pure_alias_and_out_port() {
+    // (a) Nested `@max_depth` self-recursion using `rem` inside a child container.
+    let nested_rec = app(
+        r#"component Tree(level: Int = 0) @max_depth(3, remaining as rem) {
+    col(opacity: rem == 0 ? 0.5 : 1.0) {
+        text(f"d={level},r={rem}")
+        if rem > 0 {
+            Tree(level: level + 1)
+        }
+    }
+}
+export component App() { Tree() }"#,
+    );
+    parity(&nested_rec, "host");
+
+    // (b) Mutual recursion SCC (`Even` <-> `Odd`) with `@max_depth`.
+    let mutual_rec = app(r#"component Even() @max_depth(4, remaining as rem) {
+    col {
+        text(f"E{rem}")
+        if rem > 0 { Odd() }
+    }
+}
+component Odd() @max_depth(4, remaining as rem) {
+    col {
+        text(f"O{rem}")
+        if rem > 0 { Even() }
+    }
+}
+export component App() { Even() }"#);
+    parity(&mutual_rec, "host");
+
+    // (c) Uninstantiated exported generic component + PureAlias + user component `out` port read.
+    let combined = app(r#"let pad_size = 8dp
+export component UnusedBox<T>(v: T) { row() }
+component Meter(label: String) {
+    out summary: String = label
+    text(label)
+}
+export component App() {
+    col(pad: pad_size) {
+        Meter &m(label: "ready")
+        text(&m.summary)
+    }
+}"#);
+    parity(&combined, "host");
+}
+
+#[test]
+fn p1_7_dep_glob_assets_pruning_and_virtual_adapter() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "dep/fret.toml",
+        "[package]
+name='dep'
+version='1.0.0'
+role='library'
+[exports]
+'.'='src/lib.fret'
+[assets]
+include = ['assets/*.png']
+",
+    );
+    let mut unused_png = tiny_png();
+    unused_png[19] = 32;
+    fs.insert_bytes("dep/assets/used.png", tiny_png());
+    fs.insert_bytes("dep/assets/unused.png", unused_png);
+    fs.insert_text(
+        "dep/src/lib.fret",
+        r#"@fret(1)
+export component DepImg() { image(src: "assets/used.png") }
+"#,
+    );
+    fs.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[dependencies]\ndep={{path='../dep'}}\n"),
+    );
+    fs.insert_text(
+        "host/src/main.fret",
+        r#"@fret(1)
+import { DepImg } from "dep"
+extern feed: VirtualAdapter<String>
+export component App() {
+    col {
+        DepImg()
+        scroll_view(h: 80dp) {
+            for item in @virtual(feed, extent: 24dp) {
+                text(item)
+            }
+        }
+    }
+}
+"#,
+    );
+    parity(&fs, "host");
+}
+
+#[test]
+fn p2_2_query_db_mount_profile_input() {
+    let fs = mod_pair(
+        "",
+        "export component App() { row() as export part panel: Skin<Composite, Paint> }",
+        "@mod override App { part panel { backdrop_blur: 32dp } }",
+    );
+    let mut db = QueryDb::default();
+    let mut strict = MountProfile::default();
+    strict.max_mod_blur_radius_dp = 16.0;
+    db.set_mount_profile(strict);
+    let p = db.load_package_graph(&fs, "patch", None).unwrap();
+    // Fails under strict profile (16dp limit).
+    assert!(db.emit_package_rom(p.root).is_err());
+
+    let mut custom = MountProfile::default();
+    custom.max_mod_blur_radius_dp = 48.0;
+    db.set_mount_profile(custom);
+    let rom = db.emit_package_rom(p.root).unwrap();
+    let pak = db.emit_project_archive(p.root).unwrap();
+    let legacy = compile_package(
+        &fs,
+        "patch",
+        None,
+        &CompileOptions::default()
+            .with_mount_profile(custom)
+            .with_pack_mod(true),
+    );
+    assert_eq!(legacy.fretb.unwrap().as_slice(), rom.as_ref());
+    assert_eq!(legacy.fretpak.unwrap().as_slice(), pak.as_ref());
+
+    // Setting an identical profile must not invalidate memoized emission.
+    db.reset_stats();
+    db.set_mount_profile(custom);
+    assert!(Arc::ptr_eq(&rom, &db.emit_package_rom(p.root).unwrap()));
+    assert_eq!(db.stats(Q::EmitPackageRom).recomputes, 0);
+}
+
+#[test]
+fn p2_3_signed_int_motion_and_max_lines_casts() {
+    let fs = app(
+        r#"keyframes fade { from { opacity: 0.4 } to { opacity: 1.0 } }
+export component App() {
+    col {
+        text("Clipped", max_lines: 3)
+        row(opacity: 0.5) @animation(frames: fade, track: "fade", duration: 120ms, iterations: 2)
+    }
+}"#,
+    );
+    parity(&fs, "host");
+}
+
+#[test]
+fn p2_4_mod_multipart_override_and_exports_target() {
+    // (a) Target component exposed via `spec.exports` (not `entry`) matches legacy byte-for-byte.
+    let mut exp_fs = MemoryPackageFs::new();
+    exp_fs.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[exports]\n'./card' = 'src/card.fret'\n"),
+    );
+    exp_fs.insert_text(
+        "host/src/main.fret",
+        "@fret(1)\nexport component App() { row() }\n",
+    );
+    exp_fs.insert_text(
+        "host/src/card.fret",
+        "@fret(1)\nexport component Card() { row() as export part surface: Skin<Paint> }\n",
+    );
+    exp_fs.insert_text(
+        "patch/fret.toml",
+        "[package]\nname='patch'\nversion='1.0.0'\nrole='mod'\nentry='src/main.fret'\n[mod]\ntarget='host'\ntarget_version='>=1.0, <2.0'\n[dependencies]\nhost={path='../host'}\n",
+    );
+    exp_fs.insert_text(
+        "patch/src/main.fret",
+        "@fret(1)\n@mod override Card { part surface { opacity: 0.85 } }\n",
+    );
+    mod_parity_with(&exp_fs, "patch", MountProfile::default());
+
+    // (b) Multi-part `@mod override` assigns distinct `owner_id`s across parts and verifies cleanly.
+    let multi = mod_pair(
+        "",
+        r#"export component App() {
+    col {
+        row() as export part header: Skin<Paint>
+        row() as export part footer: Skin<Paint>
+    }
+}"#,
+        r#"@mod override App {
+    part header { opacity: 0.9 }
+    part footer { opacity: 0.7 }
+}"#,
+    );
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&multi, "patch", None).unwrap();
+    let rom = db.emit_package_rom(p.root).unwrap();
+    let (_, sections) = verify_fretb_envelope(
+        rom.as_ref(),
+        None,
+        &MountProfile::default(),
+        fret_compiler::blake3_128_domain,
+        |_, _| false,
+    )
+    .expect("multi-part Mod override bundle must verify cleanly");
+    let mod_sec = sections
+        .iter()
+        .flatten()
+        .find(|s| s.kind == SectionKind::ModOverrides)
+        .expect("ModOverrides section");
+    let bytes =
+        &rom[mod_sec.byte_offset as usize..(mod_sec.byte_offset + mod_sec.byte_len) as usize];
+    let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    assert_eq!(count, 2);
+    // First override header starts at byte 16: name_hash(8) + part_hash(8) + caps(1) + peak(1) + owner_id(2).
+    let owner0 = u16::from_le_bytes(bytes[34..36].try_into().unwrap());
+    // Verify second override exists with a distinct owner_id by checking FlatExprDag owner_ids!
+    let dag_sec = sections
+        .iter()
+        .flatten()
+        .find(|s| s.kind == SectionKind::FlatExprDag)
+        .expect("FlatExprDag section");
+    let dag_bytes =
+        &rom[dag_sec.byte_offset as usize..(dag_sec.byte_offset + dag_sec.byte_len) as usize];
+    let dag_count = u32::from_le_bytes(dag_bytes[0..4].try_into().unwrap());
+    assert_eq!(dag_count, 2);
+    // Dag directory entry (16 bytes each, starting at offset 16):
+    // op_offset(4), op_len(2), ty(2), taint(1), owner_kind(1), owner_id(2), const_base(4).
+    let dag0_owner = u16::from_le_bytes(dag_bytes[26..28].try_into().unwrap());
+    let dag1_owner = u16::from_le_bytes(dag_bytes[42..44].try_into().unwrap());
+    assert_eq!(owner0, dag0_owner);
+    assert_ne!(
+        dag0_owner, dag1_owner,
+        "multi-part @mod override parts must receive distinct owner_ids"
+    );
+}
+
+#[test]
+fn p2_5_malformed_input_fails_closed_without_panicking() {
+    for src in [
+        "export component App() { row(bg: ) }",
+        "export component App() { UnknownComp(a: 1) }",
+        "skin Broken(x: UndefinedEnum = .A) { when x == .A { bg: #fff } }\nexport component App() { row(skin: Broken) }",
+    ] {
+        let fs = app(src);
+        let mut db = QueryDb::default();
+        if let Ok(p) = db.load_package_graph(&fs, "host", None) {
+            assert!(db.emit_package_rom(p.root).is_err());
+        }
+    }
+}
+
+#[test]
+fn p2_6_unused_dep_skin_does_not_burn_lut_budget() {
+    let params = (0..6)
+        .map(|i| format!("p{i}: Bool = false"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "dep/fret.toml",
+        "[package]\nname='dep'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/lib.fret'\n",
+    );
+    fs.insert_text(
+        "dep/src/lib.fret",
+        format!(
+            "@fret(1)
+export skin HugeUnused({params}) {{
+    when .hover && .pressed && .invalid && .rtl {{ opacity: 0.5 }}
+}}
+export skin SmallUsed {{ when .hover {{ opacity: 0.8 }} }}
+"
+        ),
+    );
+    fs.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[dependencies]\ndep={{path='../dep'}}\n"),
+    );
+    fs.insert_text(
+        "host/src/main.fret",
+        "@fret(1)\nimport { SmallUsed } from \"dep\"\nexport component App() { row(skin: SmallUsed) }\n",
+    );
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&fs, "host", None).unwrap();
+    let lut = db.theme_skin_lut(p.root).unwrap();
+    assert_eq!(
+        lut.states.len(),
+        1,
+        "only reachable SmallUsed should be specialized, not HugeUnused"
+    );
+    assert!(db.emit_package_rom(p.root).is_ok());
+}
+
+#[test]
+fn p2_7_const_referencing_themed_token_no_stale_cache() {
+    let fs = app(r#"export tokens Palette { base: Color = #112233 }
+export theme dark for Palette { base = #000000 }
+const panel_bg: Color = $Palette.base
+skin Card { bg: panel_bg }
+export component App() { row(skin: Card) }"#);
+    let mut db = QueryDb::default();
+    let p = db.load_package_graph(&fs, "host", None).unwrap();
+    let lut = db.theme_skin_lut(p.root).unwrap();
+    assert_eq!(lut.styles.len(), 2);
+    let mut values = lut.styles.values().map(|s| s[0].value().cloned());
+    let base = values.next().unwrap();
+    let dark = values.next().unwrap();
+    assert!(base.is_some());
+    assert!(dark.is_some());
+    assert_ne!(
+        base, dark,
+        "const_cache must not pin baseline token value under theme overlay"
+    );
+    parity(&fs, "host");
 }

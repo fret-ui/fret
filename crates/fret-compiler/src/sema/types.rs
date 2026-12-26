@@ -1026,8 +1026,10 @@ pub enum ConstValue {
         /// Magnitude in `f32::to_bits()`.
         value_bits: u32,
     },
-    /// RGBA color channel `f32::to_bits()`.
+    /// Unpremultiplied sRGB RGBA color channel `f32::to_bits()`.
     Color([u32; 4]),
+    /// Premultiplied linear RGBA color channel `f32::to_bits()` (including HDR `> 1.0`).
+    LinearColor([u32; 4]),
     /// Decoded UTF-8 string.
     String(String),
     /// Enum variant tag and optional payload.
@@ -1066,6 +1068,25 @@ impl ConstValue {
         match *self {
             Self::Int(i) => Some(i as f64),
             Self::FloatBits(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
+    }
+
+    /// Converts `Color` (unpremultiplied sRGB) or `LinearColor` to premultiplied linear RGBA.
+    pub fn as_linear_rgba(&self) -> Option<[f32; 4]> {
+        match *self {
+            Self::Color(bits) => {
+                let [r, g, b, a] = bits.map(f32::from_bits);
+                let lin = |c: f32| {
+                    (if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }) * a
+                };
+                Some([lin(r), lin(g), lin(b), a])
+            }
+            Self::LinearColor(bits) => Some(bits.map(f32::from_bits)),
             _ => None,
         }
     }
@@ -1122,6 +1143,12 @@ impl ConstValue {
             }
             Self::Color(rgba) => {
                 hasher.update(&[6]);
+                for c in rgba {
+                    hasher.update(&c.to_le_bytes());
+                }
+            }
+            Self::LinearColor(rgba) => {
+                hasher.update(&[13]);
                 for c in rgba {
                     hasher.update(&c.to_le_bytes());
                 }

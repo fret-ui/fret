@@ -1,9 +1,10 @@
 //! The build graph shares position-independent dependencies. Only reports read locations.
 use super::*;
 use crate::{
-    hir::ModuleSnapshot,
+    Severity,
+    hir::{Control, HirAttr, HirExpr, HirStmt, ItemKind, Literal, ModuleSnapshot, OwnerId},
     hir_lint::LintReport,
-    sema::{SemaUniverse, lut::ThemeSkinLut},
+    sema::{self, SemaUniverse, lut::ThemeSkinLut},
 };
 
 #[derive(Default)]
@@ -15,10 +16,16 @@ pub(crate) struct Inputs {
     pub tables: BTreeMap<FileId, Arc<ModuleItemTable>>,
     pub typed: BTreeMap<OwnerId, Arc<crate::sema::expr::TypedBody>>,
     pub paths: BTreeMap<FileId, String>,
+    pub mount_profile: fret_loader::MountProfile,
     contracts: BTreeMap<OwnerId, Arc<ComponentContract>>,
     skins: BTreeMap<OwnerId, crate::sema::SkinSummary>,
-    edges: Vec<MemoKey>,
+    lut_edges: Vec<MemoKey>,
+    lint_edges: Vec<MemoKey>,
+    rom_edges: Vec<MemoKey>,
+    dep_packages: Vec<PackageId>,
+    reachable_dep_files: Vec<FileId>,
 }
+
 impl Inputs {
     pub fn universe(&self) -> SemaUniverse<'_> {
         SemaUniverse {
@@ -31,11 +38,34 @@ impl Inputs {
         }
     }
 }
+
+fn push_unique(edges: &mut Vec<MemoKey>, key: MemoKey) {
+    if !edges.contains(&key) {
+        edges.push(key);
+    }
+}
+
+fn collect_binding_owners(binding: &crate::sema::ResolvedBinding, out: &mut Vec<OwnerId>) {
+    match binding {
+        crate::sema::ResolvedBinding::Symbol(sym) => out.push(sym.owner),
+        crate::sema::ResolvedBinding::Namespace(ns) => {
+            for member in ns.members.values() {
+                collect_binding_owners(member, out);
+            }
+        }
+    }
+}
+
 impl QueryDb {
     fn build_inputs(&mut self, root: PackageId) -> Result<Inputs, QueryError> {
-        let mut data = Inputs::default();
-        let mut pending = vec![root];
-        while let Some(pkg) = pending.pop() {
+        let mut data = Inputs {
+            mount_profile: self.mount_profile(),
+            ..Inputs::default()
+        };
+
+        // 1. Discover package specs reachable from `root`.
+        let mut pending_pkgs = vec![root];
+        while let Some(pkg) = pending_pkgs.pop() {
             if data.specs.contains_key(&pkg) {
                 continue;
             }
@@ -43,53 +73,392 @@ impl QueryDb {
                 .package_spec(pkg)
                 .ok_or(QueryError::MissingPackage(pkg))?
                 .clone();
-            pending.extend(spec.dependencies.values().copied().chain(spec.mod_target));
-            data.edges.extend([
-                MemoKey::Package(Q::Package, pkg),
-                MemoKey::Package(Q::CompiledLibrary, pkg),
-            ]);
-            data.libraries
-                .insert(pkg, self.compiled_library_inner(pkg)?);
-            for (&id, c) in &data.libraries[&pkg].components {
-                data.contracts.insert(id, Arc::new(c.contract.clone()));
-            }
-            for &file in spec.files.keys() {
-                let status = self.snapshot(file)?.status();
-                if status != FrontendStatus::Valid {
-                    return Err(QueryError::Frontend(file, status));
-                }
-                self.items(file)?;
-                self.bodies(file)?;
-                data.snapshots
-                    .insert(file, ModuleSnapshot::new(file, self.lower(file)?));
-                data.paths.insert(file, self.file_path(file));
-                data.scopes.insert(file, self.module_scope_inner(file)?);
-                data.tables
-                    .insert(file, self.module_item_table_inner(file)?);
-                data.typed
-                    .extend(self.module_semantics_inner(file)?.bodies.clone());
-                data.edges.push(MemoKey::File(Q::ModuleSemantics, file));
-                data.skins.extend(data.tables[&file].skins.clone());
-                data.edges.extend(
-                    [Q::ItemTree, Q::Hir, Q::ModuleScope, Q::ModuleItemTable]
-                        .map(|k| MemoKey::File(k, file)),
-                );
+            pending_pkgs.extend(spec.dependencies.values().copied().chain(spec.mod_target));
+            if pkg != root {
+                data.dep_packages.push(pkg);
             }
             data.specs.insert(pkg, spec);
         }
+        data.dep_packages.sort();
+
+        // 2. Discover only files reachable from `root` via direct imports (plus Mod target facades).
+        let root_spec = data
+            .specs
+            .get(&root)
+            .ok_or(QueryError::MissingPackage(root))?
+            .clone();
+        let mut reachable_files = BTreeSet::new();
+        let mut file_queue: Vec<FileId> = root_spec.files.keys().copied().collect();
+        if let Some(target_pkg) = root_spec.mod_target
+            && let Some(target_spec) = data.specs.get(&target_pkg)
+        {
+            file_queue.extend(target_spec.entry);
+            file_queue.extend(target_spec.exports.values().copied());
+        }
+        while let Some(file) = file_queue.pop() {
+            if !reachable_files.insert(file) {
+                continue;
+            }
+            let status = self.snapshot(file)?.status();
+            if status != FrontendStatus::Valid {
+                return Err(QueryError::Frontend(file, status));
+            }
+            let scope = self.module_scope_inner(file)?;
+            file_queue.extend(scope.direct_imports.values().copied());
+            data.scopes.insert(file, scope);
+        }
+
+        // 3. Load root package library and root files with full root-level edges.
+        let root_lib = self.compiled_library_inner(root)?;
+        for (&id, c) in &root_lib.components {
+            data.contracts.insert(id, Arc::new(c.contract.clone()));
+        }
+        data.libraries.insert(root, root_lib);
+        for target in [
+            &mut data.lut_edges,
+            &mut data.lint_edges,
+            &mut data.rom_edges,
+        ] {
+            push_unique(target, MemoKey::Package(Q::Package, root));
+        }
+        push_unique(
+            &mut data.lint_edges,
+            MemoKey::Package(Q::CompiledLibrary, root),
+        );
+        push_unique(
+            &mut data.rom_edges,
+            MemoKey::Package(Q::CompiledLibrary, root),
+        );
+        push_unique(&mut data.rom_edges, MemoKey::Global(Q::MountProfile));
+
+        for &file in &reachable_files {
+            self.items(file)?;
+            self.bodies(file)?;
+            data.snapshots
+                .insert(file, ModuleSnapshot::new(file, self.lower(file)?));
+            data.paths.insert(file, self.file_path(file));
+            let table = self.module_item_table_inner(file)?;
+            data.skins.extend(table.skins.clone());
+            data.tables.insert(file, table);
+
+            let pkg = data.scopes[&file].package;
+            if pkg == root {
+                data.typed
+                    .extend(self.module_semantics_inner(file)?.bodies.clone());
+                for k in [
+                    Q::FilePath,
+                    Q::ItemTree,
+                    Q::Hir,
+                    Q::ModuleScope,
+                    Q::ModuleItemTable,
+                ] {
+                    push_unique(&mut data.lut_edges, MemoKey::File(k, file));
+                    push_unique(&mut data.lint_edges, MemoKey::File(k, file));
+                    push_unique(&mut data.rom_edges, MemoKey::File(k, file));
+                }
+                push_unique(
+                    &mut data.lint_edges,
+                    MemoKey::File(Q::ModuleSemantics, file),
+                );
+                push_unique(&mut data.rom_edges, MemoKey::File(Q::ModuleSemantics, file));
+            } else {
+                // Scoped dependency file edges: exclude Q::Hir, Q::ModuleSemantics, and
+                // Q::CompiledLibrary so private/unimported body edits cut off early!
+                let _ = self.interface_hash(file)?;
+                data.reachable_dep_files.push(file);
+                for target in [
+                    &mut data.lut_edges,
+                    &mut data.lint_edges,
+                    &mut data.rom_edges,
+                ] {
+                    push_unique(target, MemoKey::Package(Q::Package, pkg));
+                    for k in [
+                        Q::FilePath,
+                        Q::ItemTree,
+                        Q::InterfaceHash,
+                        Q::ModuleScope,
+                        Q::ModuleItemTable,
+                    ] {
+                        push_unique(target, MemoKey::File(k, file));
+                    }
+                }
+            }
+        }
+
+        // 4. Discover reachable dependency items and attach per-item edges ONLY for used items.
+        let mut visited_items = BTreeSet::new();
+        let mut item_queue: Vec<OwnerId> = Vec::new();
+        for &file in root_spec.files.keys() {
+            if let Some(snap) = data.snapshots.get(&file) {
+                for (_, h) in snap.items().items().iter() {
+                    if h.import.is_none() {
+                        item_queue.push(OwnerId::new(file, h.key));
+                    }
+                }
+            }
+            if let Some(scope) = data.scopes.get(&file) {
+                for binding in scope.public_surface.values() {
+                    collect_binding_owners(binding, &mut item_queue);
+                }
+            }
+        }
+        if root_spec.role == PackageRole::App {
+            // App bundles emit module-level contexts/states/computed/keymaps from imported files.
+            for &file in &data.reachable_dep_files {
+                if let Some(snap) = data.snapshots.get(&file) {
+                    for (id, h) in snap.items().items().iter() {
+                        if matches!(
+                            h.key.kind,
+                            ItemKind::Context
+                                | ItemKind::State
+                                | ItemKind::Computed
+                                | ItemKind::Keymap
+                        ) && (h.key.kind == ItemKind::Keymap
+                            || snap.hir().body(id).is_some_and(|b| {
+                                b.block(b.root().fields)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .any(|s| matches!(s, HirStmt::Expr(_)))
+                            }))
+                        {
+                            item_queue.push(OwnerId::new(file, h.key));
+                        }
+                        if let Some(body) = snap.hir().body(id)
+                            && let Some(scope) = data.scopes.get(&file)
+                        {
+                            for name in sema::lut::row_template_names(body) {
+                                if let Some(sym) = scope.resolve(&name)
+                                    && sym.kind == ItemKind::Component
+                                {
+                                    item_queue.push(sym.owner);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if root_spec.role == PackageRole::Mod
+            && let Some(target_pkg) = root_spec.mod_target
+            && let Some(target_spec) = data.specs.get(&target_pkg).cloned()
+        {
+            // Mod overrides inspect target component contracts (part caps & names), never bodies.
+            let target_files: BTreeSet<FileId> = target_spec
+                .entry
+                .into_iter()
+                .chain(target_spec.exports.values().copied())
+                .collect();
+            for file in target_files {
+                if let Some(scope) = data.scopes.get(&file) {
+                    for binding in scope.public_surface.values() {
+                        let mut targets = Vec::new();
+                        collect_binding_owners(binding, &mut targets);
+                        for owner in targets {
+                            if owner.local.kind == ItemKind::Component
+                                && !data.contracts.contains_key(&owner)
+                            {
+                                let cc = self.component_contract_inner(owner)?;
+                                data.contracts.insert(owner, cc);
+                                push_unique(
+                                    &mut data.rom_edges,
+                                    MemoKey::Item(Q::ComponentContract, owner),
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(snap) = data.snapshots.get(&file) {
+                    for (_, h) in snap.items().items().iter() {
+                        if h.key.kind == ItemKind::Component {
+                            let owner = OwnerId::new(file, h.key);
+                            if let std::collections::btree_map::Entry::Vacant(e) =
+                                data.contracts.entry(owner)
+                            {
+                                let cc = self.component_contract_inner(owner)?;
+                                e.insert(cc);
+                                push_unique(
+                                    &mut data.rom_edges,
+                                    MemoKey::Item(Q::ComponentContract, owner),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        while let Some(owner) = item_queue.pop() {
+            if !visited_items.insert(owner) {
+                continue;
+            }
+            let Some(scope) = data.scopes.get(&owner.file) else {
+                continue;
+            };
+            let is_dep = scope.package != root;
+            if is_dep {
+                match owner.local.kind {
+                    ItemKind::Component => {
+                        let cc = self.component_contract_inner(owner)?;
+                        let callees: Vec<OwnerId> = cc.callees.iter().copied().collect();
+                        data.contracts.insert(owner, cc);
+                        for target in [
+                            &mut data.lut_edges,
+                            &mut data.lint_edges,
+                            &mut data.rom_edges,
+                        ] {
+                            push_unique(target, MemoKey::Item(Q::ComponentContract, owner));
+                        }
+                        if root_spec.role != PackageRole::Mod {
+                            let _ = self.item_body_inner(owner)?;
+                            let _ = self.component_summary_inner(owner)?;
+                            push_unique(&mut data.lut_edges, MemoKey::Item(Q::ItemBody, owner));
+                            push_unique(&mut data.rom_edges, MemoKey::Item(Q::ItemBody, owner));
+                            push_unique(
+                                &mut data.rom_edges,
+                                MemoKey::Item(Q::ComponentSummary, owner),
+                            );
+                        }
+                        item_queue.extend(callees);
+                    }
+                    ItemKind::Skin => {
+                        let _ = self.item_body_inner(owner)?;
+                        for target in [
+                            &mut data.lut_edges,
+                            &mut data.lint_edges,
+                            &mut data.rom_edges,
+                        ] {
+                            push_unique(target, MemoKey::Item(Q::ItemBody, owner));
+                        }
+                    }
+                    ItemKind::Keyframes
+                    | ItemKind::Const
+                    | ItemKind::PureAlias
+                    | ItemKind::Fn
+                    | ItemKind::Context
+                    | ItemKind::State
+                    | ItemKind::Computed
+                    | ItemKind::Keymap => {
+                        let _ = self.item_body_inner(owner)?;
+                        if matches!(
+                            owner.local.kind,
+                            ItemKind::Const | ItemKind::PureAlias | ItemKind::Fn
+                        ) {
+                            push_unique(&mut data.lut_edges, MemoKey::Item(Q::ItemBody, owner));
+                        }
+                        push_unique(&mut data.rom_edges, MemoKey::Item(Q::ItemBody, owner));
+                    }
+                    _ => {}
+                }
+            } else if owner.local.kind == ItemKind::Component
+                && let Some(cc) = data.contracts.get(&owner)
+            {
+                item_queue.extend(cc.callees.iter().copied());
+            }
+
+            if is_dep
+                && owner.local.kind == ItemKind::Component
+                && root_spec.role == PackageRole::Mod
+            {
+                continue;
+            }
+            let Some(snap) = data.snapshots.get(&owner.file) else {
+                continue;
+            };
+            let Some(item_id) = snap.item_id(owner.local) else {
+                continue;
+            };
+            let Some(body) = snap.hir().body(item_id) else {
+                continue;
+            };
+            let scope = data.scopes[&owner.file].clone();
+            for (expr, _) in body.exprs().iter() {
+                if let Some(name) = sema::body_path_string(body, expr)
+                    && let Some(sym) = scope.resolve(&name)
+                    && matches!(
+                        sym.kind,
+                        ItemKind::Skin
+                            | ItemKind::Component
+                            | ItemKind::Keyframes
+                            | ItemKind::Const
+                            | ItemKind::PureAlias
+                            | ItemKind::Fn
+                    )
+                    && !visited_items.contains(&sym.owner)
+                {
+                    item_queue.push(sym.owner);
+                }
+            }
+            for stmt in body.stmts() {
+                if let HirStmt::Control(Control::Spread(_), block) = *stmt
+                    && let Some(name) = body.block(block).and_then(|stmts| {
+                        stmts.iter().find_map(|s| match *s {
+                            HirStmt::Label(k) | HirStmt::Binder(k) => {
+                                body.text(k).map(str::to_owned)
+                            }
+                            HirStmt::Expr(e) => sema::body_path_string(body, e),
+                            _ => None,
+                        })
+                    })
+                    && let Some(sym) = scope.resolve(&name)
+                    && !visited_items.contains(&sym.owner)
+                {
+                    item_queue.push(sym.owner);
+                }
+            }
+            for &attr in body.attrs().values() {
+                if let HirAttr::Property(Some(k), e) = attr
+                    && body.text(k) == Some("row_template")
+                    && let Some(&HirExpr::Literal(Literal::Str(s) | Literal::RawStr(s))) =
+                        body.exprs().get(sema::unwrap_group(body, e))
+                    && let Some(name) = body.text(s).and_then(sema::decode_literal_string)
+                    && let Some(sym) = scope.resolve(&name)
+                    && sym.kind == ItemKind::Component
+                    && !visited_items.contains(&sym.owner)
+                {
+                    item_queue.push(sym.owner);
+                }
+            }
+        }
+
         Ok(data)
     }
+
+    fn populate_dep_rom_data(&mut self, inputs: &mut Inputs) -> Result<(), QueryError> {
+        let deps = inputs.dep_packages.clone();
+        for dep_pkg in deps {
+            if !inputs.libraries.contains_key(&dep_pkg) {
+                let lib = self.compiled_library_inner(dep_pkg)?;
+                for (&id, c) in &lib.components {
+                    inputs
+                        .contracts
+                        .entry(id)
+                        .or_insert_with(|| Arc::new(c.contract.clone()));
+                }
+                inputs.libraries.insert(dep_pkg, lib);
+            }
+        }
+        let dep_files = inputs.reachable_dep_files.clone();
+        for file in dep_files {
+            inputs
+                .typed
+                .extend(self.module_semantics_inner(file)?.bodies.clone());
+        }
+        Ok(())
+    }
+
     fn specialize(
         &mut self,
         pkg: PackageId,
         inputs: &Inputs,
     ) -> Result<Arc<ThemeSkinLut>, QueryError> {
         let key = MemoKey::Package(Q::ThemeSkinLut, pkg);
-        let v = self.stage(key, &inputs.edges, |_| {
-            Ok(Value::Lut(Arc::new(crate::sema::lut::specialize(inputs)?)))
+        let v = self.stage(key, &inputs.lut_edges, |_| {
+            Ok(Value::Lut(Arc::new(crate::sema::lut::specialize(
+                pkg, inputs,
+            )?)))
         })?;
         Ok(extract!(v, Lut))
     }
+
     /// Evaluate the finite skin state space for every reachable theme.
     pub fn theme_skin_lut(&mut self, pkg: PackageId) -> Result<Arc<ThemeSkinLut>, QueryError> {
         self.request(|db| {
@@ -100,6 +469,27 @@ impl QueryDb {
             db.specialize(pkg, &inputs)
         })
     }
+
+    fn lint_package_inner(
+        &mut self,
+        pkg: PackageId,
+        inputs: &Inputs,
+        lut: &ThemeSkinLut,
+    ) -> Result<Arc<LintReport>, QueryError> {
+        let key = MemoKey::Package(Q::LintPackage, pkg);
+        if let Some(v) = self.current(key) {
+            return Ok(extract!(v, Report));
+        }
+        let mut edges = inputs.lint_edges.clone();
+        push_unique(&mut edges, MemoKey::Package(Q::ThemeSkinLut, pkg));
+        let v = self.stage(key, &edges, |_| {
+            Ok(Value::Report(Arc::new(crate::hir_lint::check(
+                pkg, inputs, lut,
+            ))))
+        })?;
+        Ok(extract!(v, Report))
+    }
+
     /// Check the package after specialization, retaining unresolved proof obligations.
     pub fn lint_package(&mut self, pkg: PackageId) -> Result<Arc<LintReport>, QueryError> {
         self.request(|db| {
@@ -109,21 +499,15 @@ impl QueryDb {
             }
             let inputs = db.build_inputs(pkg)?;
             let lut = db.specialize(pkg, &inputs)?;
-            let mut edges = inputs.edges.clone();
-            edges.push(MemoKey::Package(Q::ThemeSkinLut, pkg));
-            edges.extend(inputs.snapshots.keys().map(|&f| MemoKey::File(Q::Lower, f)));
-            let v = db.stage(key, &edges, |_| {
-                Ok(Value::Report(Arc::new(crate::hir_lint::check(
-                    pkg, &inputs, &lut,
-                ))))
-            })?;
-            Ok(extract!(v, Report))
+            db.lint_package_inner(pkg, &inputs, &lut)
         })
     }
+
     /// Encode the current App or Mod into an unsigned v1 bundle.
     pub fn emit_package_rom(&mut self, pkg: PackageId) -> Result<Arc<[u8]>, QueryError> {
         self.request(|db| Ok(db.rom(pkg)?.bytes.clone()))
     }
+
     fn rom(&mut self, pkg: PackageId) -> Result<Arc<crate::hir_emit::Product>, QueryError> {
         let key = MemoKey::Package(Q::EmitPackageRom, pkg);
         if let Some(v) = self.current(key) {
@@ -131,14 +515,48 @@ impl QueryDb {
         }
         let mut inputs = self.build_inputs(pkg)?;
         let lut = self.specialize(pkg, &inputs)?;
-        inputs.edges.push(MemoKey::Package(Q::ThemeSkinLut, pkg));
-        let v = self.stage(key, &inputs.edges, |_| {
+        let report = self.lint_package_inner(pkg, &inputs, &lut)?;
+
+        // Fail closed on Severity::Error across lint_package(pkg) and all reachable libraries.
+        let mut errors: Vec<CompilerDiagnostic> = report
+            .diagnostics()
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .collect();
+        let dep_packages = inputs.dep_packages.clone();
+        for dep_pkg in dep_packages {
+            let dep_errors = self.package_errors_inner(dep_pkg)?;
+            push_unique(
+                &mut inputs.rom_edges,
+                MemoKey::Package(Q::PackageErrors, dep_pkg),
+            );
+            errors.extend(dep_errors.iter().cloned());
+        }
+        if !errors.is_empty() {
+            crate::sema::sort_dedup_diagnostics(&mut errors);
+            return Err(QueryError::PackageLoad(errors));
+        }
+
+        push_unique(
+            &mut inputs.rom_edges,
+            MemoKey::Package(Q::ThemeSkinLut, pkg),
+        );
+        push_unique(&mut inputs.rom_edges, MemoKey::Package(Q::LintPackage, pkg));
+
+        let mut precomputed = None;
+        if self.needs_compute(key, &inputs.rom_edges)? {
+            self.populate_dep_rom_data(&mut inputs)?;
+            precomputed = Some(Arc::new(crate::hir_emit::encode(pkg, &inputs, &lut)?));
+        }
+        let v = self.stage(key, &inputs.rom_edges, |_| {
             Ok(Value::Product(
-                crate::hir_emit::encode(pkg, &inputs, &lut)?.into(),
+                precomputed.take().ok_or(QueryError::InconsistentValue)?,
             ))
         })?;
         Ok(extract!(v, Product))
     }
+
     /// Pack a Mod bundle into a canonical v1 archive.
     pub fn emit_project_archive(&mut self, pkg: PackageId) -> Result<Arc<[u8]>, QueryError> {
         self.request(|db| {
@@ -147,15 +565,23 @@ impl QueryDb {
                 return Ok(extract!(v, Binary));
             }
             let product = db.rom(pkg)?;
-            let v = db.stage(key, &[MemoKey::Package(Q::EmitPackageRom, pkg)], |_| {
-                let archive = crate::emit::container::archive(
-                    &product.bytes,
-                    product.assets.iter().cloned(),
-                    &crate::CompileOptions::default().mount_profile,
-                )
-                .map_err(crate::hir_emit::error)?;
-                Ok(Value::Binary(archive.into()))
-            })?;
+            let profile = db.mount_profile();
+            let v = db.stage(
+                key,
+                &[
+                    MemoKey::Package(Q::EmitPackageRom, pkg),
+                    MemoKey::Global(Q::MountProfile),
+                ],
+                |_| {
+                    let archive = crate::emit::container::archive(
+                        &product.bytes,
+                        product.assets.iter().cloned(),
+                        &profile,
+                    )
+                    .map_err(crate::hir_emit::error)?;
+                    Ok(Value::Binary(archive.into()))
+                },
+            )?;
             Ok(extract!(v, Binary))
         })
     }
