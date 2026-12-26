@@ -130,6 +130,10 @@ impl QueryDb {
             MemoKey::Package(Q::CompiledLibrary, root),
         );
         push_unique(&mut data.rom_edges, MemoKey::Global(Q::MountProfile));
+        for key in [Q::ControlCatalog, Q::HostTags] {
+            push_unique(&mut data.lint_edges, MemoKey::Global(key));
+            push_unique(&mut data.rom_edges, MemoKey::Global(key));
+        }
 
         for &file in &reachable_files {
             self.items(file)?;
@@ -566,11 +570,21 @@ impl QueryDb {
             }
             let product = db.rom(pkg)?;
             let profile = db.mount_profile();
+            let pack_mod = db.pack_mod();
+            if !pack_mod {
+                return Err(QueryError::PackageLoad(vec![CompilerDiagnostic::error(
+                    "E601",
+                    "fret.toml",
+                    None,
+                    "Mod archive packing is disabled by CompileOptions",
+                )]));
+            }
             let v = db.stage(
                 key,
                 &[
                     MemoKey::Package(Q::EmitPackageRom, pkg),
                     MemoKey::Global(Q::MountProfile),
+                    MemoKey::Global(Q::PackMod),
                 ],
                 |_| {
                     let archive = crate::emit::container::archive(

@@ -2389,6 +2389,39 @@ export component App() {
 }
 
 #[test]
+fn p2_2a_query_db_host_compile_inputs() {
+    let fs = mod_pair(
+        "",
+        "export component App() { row() }",
+        "@mod override App { }",
+    );
+    let catalog = fret_compiler::catalog::ControlCatalog::from_json("[]").unwrap();
+    let options = CompileOptions::default().with_pack_mod(false);
+    let mut db = QueryDb::default();
+    let project = db
+        .load_package_graph_with_options(
+            &fs,
+            "patch",
+            None,
+            &options,
+            Some(catalog),
+            &["custom::widget", "custom::widget"],
+        )
+        .unwrap();
+    assert!(!db.pack_mod());
+    assert!(project.load_diagnostics.is_empty());
+    let revision = db.revision();
+    db.set_host_tags(vec!["custom::widget".into()]);
+    assert_eq!(
+        db.revision(),
+        revision,
+        "identical tags must not invalidate"
+    );
+    db.set_pack_mod(true);
+    assert!(db.revision() > revision);
+}
+
+#[test]
 fn p2_2_query_db_mount_profile_input() {
     let fs = mod_pair(
         "",

@@ -127,26 +127,57 @@ impl PackageCatalogs {
         supplied: Option<&ControlCatalog>,
         host_tags: &[&str],
     ) -> (Self, Vec<CompilerDiagnostic>) {
-        let mut diagnostics = Vec::new();
-        let catalogs = program
+        let packages = program
             .packages
             .iter()
+            .map(|package| {
+                (
+                    package.root.clone(),
+                    Some(Arc::new(package.manifest.clone())),
+                )
+            })
+            .collect::<Vec<_>>();
+        Self::load_packages(
+            fs,
+            &packages,
+            program.root,
+            supplied,
+            &host_tags
+                .iter()
+                .map(|tag| (*tag).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    pub(crate) fn load_packages(
+        fs: &dyn PackageFs,
+        packages: &[(String, Option<Arc<crate::PackageManifest>>)],
+        root: usize,
+        supplied: Option<&ControlCatalog>,
+        host_tags: &[String],
+    ) -> (Self, Vec<CompilerDiagnostic>) {
+        let mut diagnostics = Vec::new();
+        let catalogs = packages
+            .iter()
             .enumerate()
-            .map(|(index, package)| {
-                if index == program.root
+            .map(|(index, (package_root, manifest))| {
+                if index == root
                     && let Some(catalog) = supplied
                 {
                     return catalog.clone();
                 }
-                let Some(controls) = &package.manifest.controls else {
+                let Some(controls) = manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.controls.as_ref())
+                else {
                     return ControlCatalog::default();
                 };
-                let path = if package.root.is_empty() {
+                let path = if package_root.is_empty() {
                     controls.catalog.clone()
                 } else {
                     format!(
                         "{}/{}",
-                        package.root.trim_end_matches('/'),
+                        package_root.trim_end_matches('/'),
                         controls.catalog
                     )
                 };
@@ -168,8 +199,8 @@ impl PackageCatalogs {
         (
             Self {
                 catalogs,
-                root: program.root,
-                host_tags: host_tags.iter().copied().map(str::to_owned).collect(),
+                root,
+                host_tags: host_tags.iter().cloned().collect(),
             },
             diagnostics,
         )

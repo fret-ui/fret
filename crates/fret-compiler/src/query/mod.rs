@@ -131,6 +131,12 @@ pub enum QueryKind {
     Package,
     /// Host mount profile and admission budgets.
     MountProfile,
+    /// Mod archive packing option.
+    PackMod,
+    /// Host supplied root control catalog.
+    ControlCatalog,
+    /// Runtime supplied custom host tags.
+    HostTags,
     /// Lossless syntax.
     Parse,
     /// Fused structural lowering, including source locations.
@@ -301,6 +307,9 @@ pub struct QueryDb {
     packages: BTreeMap<PackageId, (PackageSpec, Revision)>,
     file_paths: BTreeMap<FileId, (String, Revision)>,
     mount_profile: (fret_loader::MountProfile, Revision),
+    pack_mod: (bool, Revision),
+    control_catalog: (Option<crate::catalog::ControlCatalog>, Revision),
+    host_tags: (Vec<String>, Revision),
     package_ids: BTreeMap<String, PackageId>,
     file_ids: BTreeMap<String, FileId>,
     next_pkg: u32,
@@ -339,6 +348,9 @@ impl QueryDb {
             packages: BTreeMap::new(),
             file_paths: BTreeMap::new(),
             mount_profile: (fret_loader::MountProfile::default(), 0),
+            pack_mod: (true, 0),
+            control_catalog: (None, 0),
+            host_tags: (Vec::new(), 0),
             package_ids: BTreeMap::new(),
             file_ids: BTreeMap::new(),
             next_pkg: 0,
@@ -436,6 +448,35 @@ impl QueryDb {
         self.mount_profile.0
     }
 
+    /// Replace whether emitted Mod bundles are packed.
+    pub fn set_pack_mod(&mut self, pack_mod: bool) {
+        if self.pack_mod.0 != pack_mod {
+            self.revision += 1;
+            self.pack_mod = (pack_mod, self.revision);
+        }
+    }
+
+    /// Whether emitted Mod bundles are packed.
+    pub fn pack_mod(&self) -> bool {
+        self.pack_mod.0
+    }
+
+    /// Replace the optional host-provided root control catalog.
+    pub fn set_control_catalog(&mut self, catalog: Option<crate::catalog::ControlCatalog>) {
+        self.revision += 1;
+        self.control_catalog = (catalog, self.revision);
+    }
+
+    /// Replace runtime registered custom host tags.
+    pub fn set_host_tags(&mut self, mut tags: Vec<String>) {
+        tags.sort();
+        tags.dedup();
+        if self.host_tags.0 != tags {
+            self.revision += 1;
+            self.host_tags = (tags, self.revision);
+        }
+    }
+
     /// Current input revision.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -511,6 +552,9 @@ impl QueryDb {
             .map(|&k| {
                 let stamp = match k {
                     MemoKey::Global(Q::MountProfile) => Some(self.mount_profile.1),
+                    MemoKey::Global(Q::PackMod) => Some(self.pack_mod.1),
+                    MemoKey::Global(Q::ControlCatalog) => Some(self.control_catalog.1),
+                    MemoKey::Global(Q::HostTags) => Some(self.host_tags.1),
                     MemoKey::File(Q::Source, f) => self.sources.get(&f).map(|s| s.1),
                     MemoKey::File(Q::FilePath, f) => {
                         Some(self.file_paths.get(&f).map_or(0, |(_, rev)| *rev))

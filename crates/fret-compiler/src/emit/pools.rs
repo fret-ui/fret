@@ -1457,8 +1457,8 @@ pub(crate) fn resources(
         bytes.extend_from_slice(&asset.digest);
         bytes.extend_from_slice(&strings.id(&asset.path)?.to_le_bytes());
         let byte_len = match &asset.data {
-            crate::typecheck::resources::AssetData::Encoded(bytes) => count(bytes.len())?,
-            crate::typecheck::resources::AssetData::AtlasReference { byte_len } => *byte_len,
+            crate::model::resources::AssetData::Encoded(bytes) => count(bytes.len())?,
+            crate::model::resources::AssetData::AtlasReference { byte_len } => *byte_len,
         };
         bytes.extend_from_slice(&byte_len.to_le_bytes());
         bytes.extend_from_slice(&asset.decoded_bytes.to_le_bytes());

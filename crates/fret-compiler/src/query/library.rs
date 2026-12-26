@@ -310,6 +310,70 @@ impl QueryDb {
         loader.load(package_root)
     }
 
+    /// Loads a package graph and records all host options used by package compilation.
+    pub fn load_package_graph_with_options(
+        &mut self,
+        fs: &dyn PackageFs,
+        package_root: &str,
+        workspace: Option<&WorkspaceManifest>,
+        options: &crate::CompileOptions,
+        catalog: Option<crate::catalog::ControlCatalog>,
+        host_tags: &[&str],
+    ) -> Result<LoadedProject, QueryError> {
+        self.set_mount_profile(options.mount_profile);
+        self.set_pack_mod(options.pack_mod);
+        self.set_control_catalog(catalog);
+        self.set_host_tags(host_tags.iter().map(|tag| (*tag).to_owned()).collect());
+        let mut project = self.load_package_graph(fs, package_root, workspace)?;
+        let (_, catalog_diagnostics) = self.load_package_catalogs(fs, project.root)?;
+        project.load_diagnostics.extend(catalog_diagnostics);
+        Ok(project)
+    }
+
+    pub(crate) fn load_package_catalogs(
+        &self,
+        fs: &dyn PackageFs,
+        root: PackageId,
+    ) -> Result<(crate::catalog::PackageCatalogs, Vec<CompilerDiagnostic>), QueryError> {
+        let mut pending = vec![root];
+        let mut reachable = BTreeSet::new();
+        while let Some(package) = pending.pop() {
+            if !reachable.insert(package) {
+                continue;
+            }
+            let spec = self
+                .package_spec(package)
+                .ok_or(QueryError::MissingPackage(package))?;
+            pending.extend(spec.dependencies.values().copied());
+            pending.extend(spec.mod_target);
+        }
+        let packages = reachable
+            .iter()
+            .map(|id| {
+                let spec = self
+                    .package_spec(*id)
+                    .ok_or(QueryError::MissingPackage(*id))?;
+                Ok((*id, spec.root.clone(), spec.manifest.clone()))
+            })
+            .collect::<Result<Vec<_>, QueryError>>()?;
+        let root_index = packages
+            .iter()
+            .position(|(id, _, _)| *id == root)
+            .ok_or(QueryError::MissingPackage(root))?;
+        let inputs = packages
+            .iter()
+            .map(|(_, package_root, manifest)| (package_root.clone(), manifest.clone()))
+            .collect::<Vec<_>>();
+        let (catalogs, diagnostics) = crate::catalog::PackageCatalogs::load_packages(
+            fs,
+            &inputs,
+            root_index,
+            self.control_catalog.0.as_ref(),
+            &self.host_tags.0,
+        );
+        Ok((catalogs, diagnostics))
+    }
+
     /// Compiles and returns the immutable [`CompiledLibrary`] for `package`, memoized on
     /// `QueryDb` with full demand-driven early cutoff.
     pub fn compiled_library(
