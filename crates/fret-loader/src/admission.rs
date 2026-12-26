@@ -257,7 +257,9 @@ impl MountProfile {
             || max_mod_blur_radius_dp < 0.0
             || o_blur < 0.0
         {
-            0.0
+            // Fail closed for every Mod (including 0.0-blur Mods) while staying finite for
+            // PartialEq, commutativity, and idempotence (`P0-3`).
+            -1.0
         } else {
             max_mod_blur_radius_dp.min(o_blur).min(64.0)
         };

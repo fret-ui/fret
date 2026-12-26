@@ -209,15 +209,40 @@ fn build_wide_skin_lut(
     entry_count: u16,
     pseudo_mask_raw: u32,
 ) -> Vec<u8> {
+    let params: Vec<u16> = if variants > 1 { vec![variants] } else { vec![] };
+    build_wide_skin_lut_with_params(
+        owner,
+        variants,
+        &params,
+        row_count,
+        entry_count,
+        pseudo_mask_raw,
+    )
+}
+
+fn build_wide_skin_lut_with_params(
+    owner: u16,
+    variants: u16,
+    param_cases: &[u16],
+    row_count: u16,
+    entry_count: u16,
+    pseudo_mask_raw: u32,
+) -> Vec<u8> {
     let mut lut = Vec::new();
     lut.extend_from_slice(&owner.to_le_bytes());
     lut.extend_from_slice(&variants.to_le_bytes());
-    lut.extend_from_slice(&0u16.to_le_bytes()); // param_count
+    lut.extend_from_slice(&u16::try_from(param_cases.len()).unwrap().to_le_bytes());
     lut.extend_from_slice(&row_count.to_le_bytes());
     lut.extend_from_slice(&entry_count.to_le_bytes());
     lut.extend_from_slice(&0u16.to_le_bytes()); // flags
     lut.extend_from_slice(&pseudo_mask_raw.to_le_bytes());
     lut.extend_from_slice(&1u32.to_le_bytes()); // id
+    for (idx, &cases) in param_cases.iter().enumerate() {
+        lut.extend_from_slice(&u16::try_from(idx).unwrap().to_le_bytes());
+        lut.extend_from_slice(&TY_BOOL_ID.to_le_bytes());
+        lut.extend_from_slice(&cases.to_le_bytes());
+        lut.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    }
     for _ in 0..row_count {
         lut.extend_from_slice(&0u32.to_le_bytes()); // 0 guards
     }
@@ -834,8 +859,9 @@ fn g13_g14_theme_patch_table_pure_static_and_512_lut_budget() {
                     0,
                     token_ref,
                 ),
+                // TextStyle at slot 2 occupies physical slots 2..=5, so next valid slot is 6 (`P1-4`).
                 (
-                    3,
+                    6,
                     0,
                     ThemePatchValueKind::StaticInkSlot as u8,
                     0,
@@ -1629,5 +1655,905 @@ fn admission_limits_and_mount_profile_tighten_are_strictly_monotonic() {
     assert_eq!(merged.admission_limits.max_skin_lut_entries, 64);
 
     let nan_blur = loose.with(|p| p.max_mod_blur_radius_dp = f32::NAN);
-    assert_eq!(loose.tighten(&nan_blur).max_mod_blur_radius_dp, 0.0);
+    assert_eq!(loose.tighten(&nan_blur).max_mod_blur_radius_dp, -1.0);
+}
+
+fn build_ink_and_gradient_section(inks: u32, grads: u32, images: u32) -> Vec<u8> {
+    let mut sec = Vec::with_capacity(
+        16 + (inks as usize) * 16
+            + (grads as usize) * GRADIENT_TEMPLATE_LEN
+            + (images as usize) * BG_IMAGE_TEMPLATE_LEN,
+    );
+    sec.extend_from_slice(&inks.to_le_bytes());
+    sec.extend_from_slice(&grads.to_le_bytes());
+    sec.extend_from_slice(&images.to_le_bytes());
+    sec.extend_from_slice(&0u32.to_le_bytes());
+    sec.resize(
+        16 + (inks as usize) * 16
+            + (grads as usize) * GRADIENT_TEMPLATE_LEN
+            + (images as usize) * BG_IMAGE_TEMPLATE_LEN,
+        0,
+    );
+    sec
+}
+
+#[test]
+fn audit_p0_1_p1_1_block_node_item_group_portal_and_template_tags_in_mod_and_app_skin() {
+    let profile = MountProfile::default();
+
+    // P0-1: Mods MUST reject Node (plain and ROM_NODE_ITEM_GROUP) and portal directives in both
+    // ModOverrides (0x0E) and SkinAndKeyframe (0x09) across both .fretb and .fretpak.
+    let mod_cases = [
+        rec(RomRecordTag::Node, 1, 0, 0, 0),
+        rec(RomRecordTag::Node, 1, 0, 0, ROM_NODE_ITEM_GROUP),
+        rec(RomRecordTag::Directive, 1, 0, 0, ROM_DIRECTIVE_PORTAL),
+        rec(
+            RomRecordTag::DirectiveAttachment,
+            1,
+            0,
+            0,
+            ROM_DIRECTIVE_PORTAL,
+        ),
+    ];
+
+    for bad_rec in &mod_cases {
+        let mut overrides = [1u32, 0, 0, 0].map(u32::to_le_bytes).concat();
+        overrides.extend([0u8; 32]);
+        overrides.extend_from_slice(&2u32.to_le_bytes());
+        append_record(&mut overrides, &rec(RomRecordTag::ModPartBody, 2, 0, 0, 0));
+        append_record(&mut overrides, bad_rec);
+        let (res_b, res_pak) = verify_mod_sections_via_fretb_and_fretpak(
+            &[(SectionKind::ModOverrides, 1, &overrides)],
+            &profile,
+        );
+        assert_eq!(res_b, Err(LoadError::ModForbiddenBinarySection));
+        assert_eq!(res_pak, Err(LoadError::ModForbiddenBinarySection));
+
+        let mut mod_skin = [1u32, 0, 0, 0].map(u32::to_le_bytes).concat();
+        mod_skin.extend_from_slice(&0u16.to_le_bytes());
+        mod_skin.extend_from_slice(&[DagOwnerKind::ModSkin as u8, 0]);
+        mod_skin.extend_from_slice(&0u32.to_le_bytes());
+        mod_skin.extend_from_slice(&0u32.to_le_bytes());
+        mod_skin.extend_from_slice(&2u32.to_le_bytes());
+        append_record(&mut mod_skin, &rec(RomRecordTag::Skin, 2, 0, 0, 0));
+        append_record(&mut mod_skin, bad_rec);
+        let (res_b, res_pak) = verify_mod_sections_via_fretb_and_fretpak(
+            &[(SectionKind::SkinAndKeyframe, 1, &mod_skin)],
+            &profile,
+        );
+        assert_eq!(res_b, Err(LoadError::ModForbiddenBinarySection));
+        assert_eq!(res_pak, Err(LoadError::ModForbiddenBinarySection));
+    }
+
+    // P1-1: AppSkin (0x09 SkinAndKeyframe) MUST reject Node, WireAttach, StateScope, ThemePatch,
+    // and portal directives.
+    let app_skin_bad = [
+        rec(RomRecordTag::Node, 1, 0, 0, 0),
+        rec(
+            RomRecordTag::WireAttach,
+            1,
+            0,
+            0,
+            WireAttachment::from_present(1, 1).unwrap().to_u16(),
+        ),
+        rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
+        rec(RomRecordTag::ThemePatch, 1, 0, 1, 0),
+        rec(
+            RomRecordTag::DirectiveAttachment,
+            1,
+            0,
+            0,
+            ROM_DIRECTIVE_PORTAL,
+        ),
+    ];
+    for bad_rec in &app_skin_bad {
+        let mut app_skin = [1u32, 0, 0, 0].map(u32::to_le_bytes).concat();
+        app_skin.extend_from_slice(&0u16.to_le_bytes());
+        app_skin.extend_from_slice(&[DagOwnerKind::AppSkin as u8, 0]);
+        app_skin.extend_from_slice(&0u32.to_le_bytes());
+        app_skin.extend_from_slice(&0u32.to_le_bytes());
+        app_skin.extend_from_slice(&2u32.to_le_bytes());
+        append_record(&mut app_skin, &rec(RomRecordTag::Skin, 2, 0, 0, 0));
+        append_record(&mut app_skin, bad_rec);
+        assert_eq!(
+            verify_app_sections(&[(SectionKind::SkinAndKeyframe, 1, &app_skin)], &profile),
+            Err(LoadError::InvalidHeaderOrDigest),
+            "AppSkin must reject {:?}",
+            bad_rec.tag
+        );
+    }
+}
+
+#[test]
+fn audit_p0_2_portal_ordering_and_branch_isolated_state_scope_barriers() {
+    let profile = MountProfile::default();
+
+    // Valid: `@portal` inside `Actuals` preceding `StateScope(PROVIDER)` on the same Node.
+    let valid_actuals_portal = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 7, 0, 0, 0),
+            rec(RomRecordTag::Node, 6, 0, 0, 0),
+            rec(RomRecordTag::Actuals, 2, 0, 0, 0),
+            rec(
+                RomRecordTag::DirectiveAttachment,
+                1,
+                0,
+                0,
+                ROM_DIRECTIVE_PORTAL,
+            ),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
+            rec(RomRecordTag::Node, 2, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_CONSUMER),
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[(SectionKind::TemplateRom, 1, &valid_actuals_portal)],
+            &profile
+        ),
+        Ok(())
+    );
+
+    // Counterexample 1: late `@portal` directive AFTER StateScope on same Node frame -> rejected!
+    let late_portal_after_scope = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 5, 0, 0, 0),
+            rec(RomRecordTag::Node, 4, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
+            rec(
+                RomRecordTag::DirectiveAttachment,
+                1,
+                0,
+                0,
+                ROM_DIRECTIVE_PORTAL,
+            ),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_CONSUMER),
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[(SectionKind::TemplateRom, 1, &late_portal_after_scope)],
+            &profile
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // Counterexample 2: late `@portal` directive AFTER NodeBody -> rejected!
+    let late_portal_after_body = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 6, 0, 0, 0),
+            rec(RomRecordTag::Node, 5, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
+            rec(RomRecordTag::NodeBody, 2, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_CONSUMER),
+            rec(
+                RomRecordTag::DirectiveAttachment,
+                1,
+                0,
+                0,
+                ROM_DIRECTIVE_PORTAL,
+            ),
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[(SectionKind::TemplateRom, 1, &late_portal_after_body)],
+            &profile
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // Counterexample 3: `@portal` directive nested inside NodeBody trying to flip ancestor Node -> rejected!
+    let portal_inside_body = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 4, 0, 0, 0),
+            rec(RomRecordTag::Node, 3, 0, 0, 0),
+            rec(RomRecordTag::NodeBody, 2, 0, 0, 0),
+            rec(
+                RomRecordTag::DirectiveAttachment,
+                1,
+                0,
+                0,
+                ROM_DIRECTIVE_PORTAL,
+            ),
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[(SectionKind::TemplateRom, 1, &portal_inside_body)],
+            &profile
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // Counterexample 4: `StateScope(PROVIDER)` at `node_sp == 0` (directly under Component) -> rejected!
+    let root_provider = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 2, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(&[(SectionKind::TemplateRom, 1, &root_provider)], &profile),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // Counterexample 5: Cross-branch `IfNode` -> `ElseNode` leak via `StateScope(PROVIDER)` inside `IfNode` -> rejected!
+    let if_else_leak = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 7, 0, 0, 0),
+            rec(RomRecordTag::Node, 6, 0, 0, 0),
+            rec(RomRecordTag::NodeBody, 5, 0, 0, 0),
+            rec(RomRecordTag::IfNode, 2, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
+            rec(RomRecordTag::ElseNode, 2, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_CONSUMER),
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(&[(SectionKind::TemplateRom, 1, &if_else_leak)], &profile),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+}
+
+#[test]
+fn audit_p0_3_mount_profile_tighten_strictly_monotonic_for_zero_blur_mods() {
+    let base = MountProfile::default();
+    let already = StaticAdmissionSummary::default();
+    let zero_blur_mod = StaticAdmissionSummary {
+        max_blur_radius_dp: 0.0,
+        has_target_range: true,
+        target_min_semver: [1, 0, 0],
+        target_max_excl_semver: [2, 0, 0],
+        ..StaticAdmissionSummary::default()
+    };
+    assert!(
+        check_mod_admission_and_semver([1, 0, 0], &already, &zero_blur_mod, &zero_blur_mod, &base)
+            .is_ok()
+    );
+
+    for bad_blur in [f32::NAN, -1.0, f32::INFINITY, f32::NEG_INFINITY] {
+        let poisoned = base.with(|p| p.max_mod_blur_radius_dp = bad_blur);
+        assert_eq!(
+            check_mod_admission_and_semver(
+                [1, 0, 0],
+                &already,
+                &zero_blur_mod,
+                &zero_blur_mod,
+                &poisoned
+            ),
+            Err(LoadError::ModPolicyOrBoundsViolation)
+        );
+        let ab = base.tighten(&poisoned);
+        let ba = poisoned.tighten(&base);
+        assert_eq!(ab, ba);
+        assert_eq!(ab.tighten(&ab), ab);
+        assert_eq!(ab.max_mod_blur_radius_dp, -1.0);
+        // Tightened profile MUST still reject the 0.0-blur Mod!
+        assert_eq!(
+            check_mod_admission_and_semver(
+                [1, 0, 0],
+                &already,
+                &zero_blur_mod,
+                &zero_blur_mod,
+                &ab
+            ),
+            Err(LoadError::ModPolicyOrBoundsViolation)
+        );
+    }
+}
+
+#[test]
+fn audit_p1_2_p1_3_leaf_framing_wire_cross_section_and_sparse_edge_sort_order() {
+    let profile = MountProfile::default();
+    let wire_u16 = WireAttachment::from_present(25, 1).unwrap().to_u16();
+
+    // P1-2: Non-leaf spans (`span == 2`) on WireAttach, StateScope, ThemePatch MUST fail.
+    for (tag, handle, flags) in [
+        (RomRecordTag::WireAttach, 0u32, wire_u16),
+        (RomRecordTag::StateScope, 0u32, ROM_STATE_SCOPE_PROVIDER),
+        (RomRecordTag::ThemePatch, 1u32, 0u16),
+    ] {
+        let non_leaf = build_single_component_template_rom(
+            &[
+                rec(RomRecordTag::Component, 4, 0, 0, 0),
+                rec(RomRecordTag::Node, 3, 0, 0, 0),
+                rec(tag, 2, 0, handle, flags),
+                rec(RomRecordTag::Arg, 1, 0, 0, 0),
+            ],
+            0,
+        );
+        assert_eq!(
+            verify_app_sections(&[(SectionKind::TemplateRom, 1, &non_leaf)], &profile),
+            Err(LoadError::InvalidHeaderOrDigest),
+            "non-leaf {tag:?}"
+        );
+    }
+
+    // P1-2: Non-zero symbol on WireAttach/ThemePatch and non-zero handle on WireAttach fail.
+    for bad_spec in [
+        rec(RomRecordTag::WireAttach, 1, 7, 0, wire_u16),
+        rec(RomRecordTag::WireAttach, 1, 0, 9, wire_u16),
+        rec(RomRecordTag::ThemePatch, 1, 5, 1, 0),
+    ] {
+        let rom = build_single_component_template_rom(
+            &[
+                rec(RomRecordTag::Component, 3, 0, 0, 0),
+                rec(RomRecordTag::Node, 2, 0, 0, 0),
+                bad_spec,
+            ],
+            0,
+        );
+        assert_eq!(
+            verify_app_sections(&[(SectionKind::TemplateRom, 1, &rom)], &profile),
+            Err(LoadError::InvalidHeaderOrDigest)
+        );
+    }
+
+    // P1-2: WireAttach sparse edge payload cross-checked against 0x0F + attachment count consistency.
+    let wire_edge_rom = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 3, 0, 0, 0),
+            rec(RomRecordTag::Node, 2, 0, 0, 0),
+            RecordSpec {
+                tag: RomRecordTag::WireAttach,
+                span: 1,
+                symbol: 0,
+                handle: 0,
+                flags: wire_u16,
+                refs: &[],
+                payload: &[0],
+            },
+        ],
+        0,
+    );
+    // Missing 0x0F -> fails!
+    assert_eq!(
+        verify_app_sections(&[(SectionKind::TemplateRom, 1, &wire_edge_rom)], &profile),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    // Matching 0x0F (1 attachment + 1 sparse edge) -> passes!
+    let matching_wire_sec = build_wire_table(
+        &[(0, 25, 1, 2)],
+        &[EdgeSpec {
+            owner: 0,
+            source: (25, 1),
+            target: (25, 2),
+            kind: WireEdgeKind::PairedRole as u8,
+            flags: 0,
+            record: 2,
+        }],
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[
+                (SectionKind::TemplateRom, 1, &wire_edge_rom),
+                (SectionKind::ControllerWireTable, 1, &matching_wire_sec),
+            ],
+            &profile
+        ),
+        Ok(())
+    );
+    // Out-of-bounds sparse edge index (payload [1] with only 1 sparse edge) -> fails!
+    let oob_edge_rom = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 3, 0, 0, 0),
+            rec(RomRecordTag::Node, 2, 0, 0, 0),
+            RecordSpec {
+                tag: RomRecordTag::WireAttach,
+                span: 1,
+                symbol: 0,
+                handle: 0,
+                flags: wire_u16,
+                refs: &[],
+                payload: &[1],
+            },
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[
+                (SectionKind::TemplateRom, 1, &oob_edge_rom),
+                (SectionKind::ControllerWireTable, 1, &matching_wire_sec),
+            ],
+            &profile
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    // Mismatched attachment count (TemplateRom has 1 WireAttach, 0x0F has 2 attachments) -> fails!
+    let mismatched_wire_sec = build_wire_table(
+        &[(0, 25, 1, 2), (0, 25, 2, 3)],
+        &[EdgeSpec {
+            owner: 0,
+            source: (25, 1),
+            target: (25, 2),
+            kind: WireEdgeKind::PairedRole as u8,
+            flags: 0,
+            record: 2,
+        }],
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[
+                (SectionKind::TemplateRom, 1, &wire_edge_rom),
+                (SectionKind::ControllerWireTable, 2, &mismatched_wire_sec),
+            ],
+            &profile
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // P1-3: Sparse edge sort order uses `(controller_id, sub_role_id)` (`WireAttachment`'s `Ord`),
+    // NOT little-endian `u16` where `(2, 2) = 0x0202 > (3, 1) = 0x0103`.
+    let sorted_edges = build_wire_table(
+        &[],
+        &[
+            EdgeSpec {
+                owner: 0,
+                source: (2, 2),
+                target: (1, 1),
+                kind: WireEdgeKind::KitMultiRole as u8,
+                flags: 0,
+                record: 1,
+            },
+            EdgeSpec {
+                owner: 0,
+                source: (3, 1),
+                target: (1, 1),
+                kind: WireEdgeKind::KitMultiRole as u8,
+                flags: 0,
+                record: 1,
+            },
+        ],
+    );
+    assert!(
+        verify_controller_wire_table(
+            &sorted_edges,
+            0,
+            BundleRole::App,
+            &AdmissionLimits::default()
+        )
+        .is_ok()
+    );
+    let reversed_edges = build_wire_table(
+        &[],
+        &[
+            EdgeSpec {
+                owner: 0,
+                source: (3, 1),
+                target: (1, 1),
+                kind: WireEdgeKind::KitMultiRole as u8,
+                flags: 0,
+                record: 1,
+            },
+            EdgeSpec {
+                owner: 0,
+                source: (2, 2),
+                target: (1, 1),
+                kind: WireEdgeKind::KitMultiRole as u8,
+                flags: 0,
+                record: 1,
+            },
+        ],
+    );
+    assert_eq!(
+        verify_controller_wire_table(
+            &reversed_edges,
+            0,
+            BundleRole::App,
+            &AdmissionLimits::default()
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+}
+
+#[test]
+fn audit_p1_4_p1_5_theme_patch_text_style_stride_ink_bounds_and_scalar_domains() {
+    let limits = AdmissionLimits::default();
+    let token_ref = [2u32, 0, 0, 0];
+
+    // P1-4: TextStyle (tag 12) at slot 2 occupies slots 2..=5; interior slots 3, 4, 5 MUST fail.
+    for colliding_slot in [3u16, 4, 5] {
+        let overlap = build_theme_patch_table(&[ThemePatchContextInput {
+            canonical_hash: 1,
+            schema_id: 2,
+            diff_mask: THEME_PATCH_DIFF_METRICS,
+            flags: 0,
+            context_id: 1,
+            entries: &[
+                (
+                    2,
+                    12,
+                    ThemePatchValueKind::StaticUserTokenRef as u8,
+                    0,
+                    token_ref,
+                ),
+                (
+                    colliding_slot,
+                    8,
+                    ThemePatchValueKind::ConstScalar as u8,
+                    0,
+                    [1, 0, 0, 0],
+                ),
+            ],
+        }]);
+        assert_eq!(
+            verify_theme_patch_table(&overlap, 1, BundleRole::App, false, &limits),
+            Err(LoadError::InvalidHeaderOrDigest),
+            "slot {colliding_slot} overlaps TextStyle at slot 2"
+        );
+    }
+
+    // P1-4: TextStyle overflow past u16::MAX (`65533 + 4`, `65534 + 4`) rejected; `65532 + 4` ok.
+    for bad_slot in [65533u16, 65534, 65535] {
+        let overflow = build_theme_patch_table(&[ThemePatchContextInput {
+            canonical_hash: 1,
+            schema_id: 2,
+            diff_mask: THEME_PATCH_DIFF_METRICS,
+            flags: 0,
+            context_id: 1,
+            entries: &[(
+                bad_slot,
+                12,
+                ThemePatchValueKind::StaticUserTokenRef as u8,
+                0,
+                token_ref,
+            )],
+        }]);
+        assert_eq!(
+            verify_theme_patch_table(&overflow, 1, BundleRole::App, false, &limits),
+            Err(LoadError::InvalidHeaderOrDigest)
+        );
+    }
+    let exact_end = build_theme_patch_table(&[ThemePatchContextInput {
+        canonical_hash: 1,
+        schema_id: 2,
+        diff_mask: THEME_PATCH_DIFF_METRICS,
+        flags: 0,
+        context_id: 1,
+        entries: &[(
+            65532,
+            12,
+            ThemePatchValueKind::StaticUserTokenRef as u8,
+            0,
+            token_ref,
+        )],
+    }]);
+    assert!(verify_theme_patch_table(&exact_end, 1, BundleRole::App, false, &limits).is_ok());
+
+    // P1-5: StaticInkSlot referencing static RGBA / static gradient requires 0x07 InkAndGradient bounds!
+    let rgba_ref_patch = build_theme_patch_table(&[ThemePatchContextInput {
+        canonical_hash: 1,
+        schema_id: 2,
+        diff_mask: THEME_PATCH_DIFF_PAINT,
+        flags: 0,
+        context_id: 1,
+        entries: &[(
+            0,
+            0,
+            ThemePatchValueKind::StaticInkSlot as u8,
+            0,
+            [InkSlotId::from_static_rgba(1).0, 0, 0, 0],
+        )],
+    }]);
+    // Missing 0x07 -> rejected!
+    assert_eq!(
+        verify_app_sections(
+            &[(SectionKind::ThemePatchTable, 1, &rgba_ref_patch)],
+            &MountProfile::default()
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    // 0x07 with only 1 ink (index 1 out of range) -> rejected!
+    let ink_1 = build_ink_and_gradient_section(1, 0, 0);
+    assert_eq!(
+        verify_app_sections(
+            &[
+                (SectionKind::InkAndGradient, 1, &ink_1),
+                (SectionKind::ThemePatchTable, 1, &rgba_ref_patch),
+            ],
+            &MountProfile::default()
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    // 0x07 with 2 inks -> accepted!
+    let ink_2 = build_ink_and_gradient_section(2, 1, 0);
+    assert_eq!(
+        verify_app_sections(
+            &[
+                (SectionKind::InkAndGradient, 3, &ink_2),
+                (SectionKind::ThemePatchTable, 1, &rgba_ref_patch),
+            ],
+            &MountProfile::default()
+        ),
+        Ok(())
+    );
+    // Static gradient index 1 when 0x07 has only 1 gradient -> rejected!
+    let grad_oob_patch = build_theme_patch_table(&[ThemePatchContextInput {
+        canonical_hash: 1,
+        schema_id: 2,
+        diff_mask: THEME_PATCH_DIFF_PAINT,
+        flags: 0,
+        context_id: 1,
+        entries: &[(
+            0,
+            0,
+            ThemePatchValueKind::StaticInkSlot as u8,
+            0,
+            [InkSlotId::from_gradient(1, false).0, 0, 0, 0],
+        )],
+    }]);
+    assert_eq!(
+        verify_app_sections(
+            &[
+                (SectionKind::InkAndGradient, 3, &ink_2),
+                (SectionKind::ThemePatchTable, 1, &grad_oob_patch),
+            ],
+            &MountProfile::default()
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // P1-5: Split Int (64-bit) from String/Asset/DiscreteEnum (payload[1] == 0).
+    let int_64 = build_theme_patch_table(&[ThemePatchContextInput {
+        canonical_hash: 1,
+        schema_id: 2,
+        diff_mask: THEME_PATCH_DIFF_PAINT,
+        flags: 0,
+        context_id: 1,
+        entries: &[(
+            0,
+            3,
+            ThemePatchValueKind::ConstScalar as u8,
+            0,
+            [0xFFFF_FFFF, 0xFFFF_FFFF, 0, 0], // -1i64
+        )],
+    }]);
+    assert!(verify_theme_patch_table(&int_64, 1, BundleRole::App, false, &limits).is_ok());
+
+    for tag in [9u8, 10, 11] {
+        let dirty_hi = build_theme_patch_table(&[ThemePatchContextInput {
+            canonical_hash: 1,
+            schema_id: 2,
+            diff_mask: THEME_PATCH_DIFF_PAINT,
+            flags: 0,
+            context_id: 1,
+            entries: &[(
+                0,
+                tag,
+                ThemePatchValueKind::ConstScalar as u8,
+                0,
+                [1, 1, 0, 0],
+            )],
+        }]);
+        assert_eq!(
+            verify_theme_patch_table(&dirty_hi, 1, BundleRole::App, false, &limits),
+            Err(LoadError::InvalidHeaderOrDigest),
+            "tag {tag} must reject non-zero payload[1]"
+        );
+    }
+
+    // P1-5: Scalar domain bounds (Ratio in [0, 1], RatioScale > 0, Duration >= 0).
+    let enc_f64 = |v: f64| -> [u32; 4] {
+        let bits = v.to_bits();
+        [bits as u32, (bits >> 32) as u32, 0, 0]
+    };
+    for (tag, bad_val) in [(4u8, -0.01f64), (4, 1.01), (5, 0.0), (5, -1.0), (7, -0.5)] {
+        let bad_scalar = build_theme_patch_table(&[ThemePatchContextInput {
+            canonical_hash: 1,
+            schema_id: 2,
+            diff_mask: THEME_PATCH_DIFF_PAINT,
+            flags: 0,
+            context_id: 1,
+            entries: &[(
+                0,
+                tag,
+                ThemePatchValueKind::ConstScalar as u8,
+                0,
+                enc_f64(bad_val),
+            )],
+        }]);
+        assert_eq!(
+            verify_theme_patch_table(&bad_scalar, 1, BundleRole::App, false, &limits),
+            Err(LoadError::ModPolicyOrBoundsViolation),
+            "tag {tag} value {bad_val}"
+        );
+    }
+    let valid_domains = build_theme_patch_table(&[ThemePatchContextInput {
+        canonical_hash: 1,
+        schema_id: 2,
+        diff_mask: THEME_PATCH_DIFF_PAINT,
+        flags: 0,
+        context_id: 1,
+        entries: &[
+            (
+                0,
+                4,
+                ThemePatchValueKind::ConstScalar as u8,
+                0,
+                enc_f64(0.5),
+            ),
+            (
+                1,
+                5,
+                ThemePatchValueKind::ConstScalar as u8,
+                0,
+                enc_f64(1.4),
+            ),
+            (
+                2,
+                7,
+                ThemePatchValueKind::ConstScalar as u8,
+                0,
+                enc_f64(0.0),
+            ),
+        ],
+    }]);
+    assert!(verify_theme_patch_table(&valid_domains, 1, BundleRole::App, false, &limits).is_ok());
+}
+
+#[test]
+fn audit_p1_6_p2_1_p2_2_p2_3_exported_scope_early_app_reject_lut_product_and_caps() {
+    let profile = MountProfile::default();
+
+    // P1-6: Cross-component binding in 0x10 targeting a private (non-exported) scope -> rejected!
+    let private_cross = build_state_scope_table(
+        &[(0, 0, 10, 1, 0)],                       // flags = 0 (private!)
+        &[(0, 1, 3, PseudoStateMask::HOVERED, 0)], // owner_id = 1 != scope.owner_id (0)
+    );
+    assert_eq!(
+        verify_state_scope_table(
+            &private_cross,
+            1,
+            BundleRole::App,
+            &AdmissionLimits::default()
+        ),
+        Err(LoadError::ModPolicyOrBoundsViolation)
+    );
+    // Same-owner binding to a private scope is still valid.
+    let private_same_owner = build_state_scope_table(
+        &[(0, 0, 10, 1, 0)],
+        &[(0, 0, 3, PseudoStateMask::HOVERED, 0)],
+    );
+    assert!(
+        verify_state_scope_table(
+            &private_same_owner,
+            1,
+            BundleRole::App,
+            &AdmissionLimits::default()
+        )
+        .is_ok()
+    );
+
+    // P1-6: Imported consumer in TemplateRom referencing private scope 0 alongside exported scope 1 -> rejected!
+    let mixed_scopes = build_state_scope_table(
+        &[
+            (0, 0, 10, 1, 0),                                     // private!
+            (1, 0, 11, 2, STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE), // exported
+        ],
+        &[],
+    );
+    let imports_private_and_exported = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 4, 0, 0, 0),
+            rec(RomRecordTag::Node, 3, 0, 0, 0),
+            rec(
+                RomRecordTag::StateScope,
+                1,
+                10,
+                0, // private scope 0!
+                ROM_STATE_SCOPE_IMPORTED_CONSUMER,
+            ),
+            rec(
+                RomRecordTag::StateScope,
+                1,
+                11,
+                1, // exported scope 1
+                ROM_STATE_SCOPE_IMPORTED_CONSUMER,
+            ),
+        ],
+        0,
+    );
+    assert_eq!(
+        verify_app_sections(
+            &[
+                (SectionKind::TemplateRom, 1, &imports_private_and_exported),
+                (SectionKind::StateScopeTable, 2, &mixed_scopes),
+            ],
+            &profile
+        ),
+        Err(LoadError::ModPolicyOrBoundsViolation)
+    );
+
+    // P2-1: Corrupt/truncated App-role .fretb smuggled in .fretpak entry 0 fails early with E610!
+    let mut corrupt_app = vec![0u8; 16];
+    corrupt_app[0..8].copy_from_slice(&FRETB_MAGIC);
+    corrupt_app[8] = BundleRole::App as u8;
+    let corrupt_app_pak = build_fretpak_with_entry0(&corrupt_app);
+    assert_eq!(
+        verify_mod_fretpak_bundle(
+            &corrupt_app_pak,
+            None,
+            &profile,
+            fake_digest_parts,
+            fake_digest_payload,
+            |_, _| false,
+        ),
+        Err(LoadError::ModForbiddenBinarySection)
+    );
+
+    // P2-2: SkinLut rejects cases == 0 and param cases product != variants.
+    let bad_zero_cases = build_wide_skin_lut_with_params(0, 2, &[0], 1, 2, 0);
+    assert_eq!(
+        verify_specialized_skin_lut(&bad_zero_cases, &AdmissionLimits::default()),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    let bad_product = build_wide_skin_lut_with_params(0, 4, &[2], 1, 4, 0);
+    assert_eq!(
+        verify_specialized_skin_lut(&bad_product, &AdmissionLimits::default()),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+
+    // P2-2: Empty wide flags rejected in both 0x09 SkinAndKeyframe and 0x0E ModOverrides.
+    let empty_wide_skin = [0u32, 0, 0, SKIN_AND_KEYFRAME_WIDE_LUT_BIT]
+        .map(u32::to_le_bytes)
+        .concat();
+    assert_eq!(
+        verify_app_sections(
+            &[(SectionKind::SkinAndKeyframe, 0, &empty_wide_skin)],
+            &profile
+        ),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    let empty_wide_mod_ov = [0u32, MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK, 0, 0]
+        .map(u32::to_le_bytes)
+        .concat();
+    let (ov_b, ov_pak) = verify_mod_sections_via_fretb_and_fretpak(
+        &[(SectionKind::ModOverrides, 0, &empty_wide_mod_ov)],
+        &profile,
+    );
+    assert_eq!(ov_b, Err(LoadError::InvalidHeaderOrDigest));
+    assert_eq!(ov_pak, Err(LoadError::InvalidHeaderOrDigest));
+
+    // P2-2: Sibling StateScope providers reusing scope_id=0 still hit max_state_scopes cap!
+    let two_sibling_providers = build_single_component_template_rom(
+        &[
+            rec(RomRecordTag::Component, 6, 0, 0, 0),
+            rec(RomRecordTag::ComponentBody, 5, 0, 0, 0),
+            rec(RomRecordTag::Node, 2, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 1, 0, ROM_STATE_SCOPE_PROVIDER),
+            rec(RomRecordTag::Node, 2, 0, 0, 0),
+            rec(RomRecordTag::StateScope, 1, 2, 0, ROM_STATE_SCOPE_PROVIDER),
+        ],
+        0,
+    );
+    let cap_1_scope = profile.with(|p| {
+        p.admission_limits = p.admission_limits.with(|l| l.max_state_scopes = 1);
+    });
+    assert_eq!(
+        verify_app_sections(
+            &[(SectionKind::TemplateRom, 1, &two_sibling_providers)],
+            &cap_1_scope
+        ),
+        Err(LoadError::QuotaExceededFailClosed)
+    );
+
+    // P2-3: Encapsulated accessors & single-source-of-truth canonical_controller_role_count parity.
+    let w = WireAttachment::from_present(26, 2).unwrap();
+    assert_eq!(w.controller_id(), 26);
+    assert_eq!(w.sub_role_id(), 2);
+    assert_eq!(ThemeContextId::new(7).raw(), 7);
+    for id in 1..=CANONICAL_CONTROLLER_COUNT {
+        assert_eq!(
+            canonical_controller_role_count(id),
+            Some(CONTROLLER_ROLE_COUNTS[(id - 1) as usize])
+        );
+    }
 }

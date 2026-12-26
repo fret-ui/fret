@@ -32,19 +32,50 @@ const MAX_SLOT_TYPE_TAG: u8 = 12;
 const SLOT_TAG_COLOR: u8 = 0;
 const SLOT_TAG_LENGTH: u8 = 1;
 const SLOT_TAG_NUMBER: u8 = 2;
+const SLOT_TAG_INT: u8 = 3;
 const SLOT_TAG_RATIO: u8 = 4;
 const SLOT_TAG_RATIO_SCALE: u8 = 5;
 const SLOT_TAG_ANGLE: u8 = 6;
 const SLOT_TAG_DURATION: u8 = 7;
 const SLOT_TAG_BOOL: u8 = 8;
+const SLOT_TAG_STRING: u8 = 9;
+const SLOT_TAG_ASSET: u8 = 10;
+const SLOT_TAG_DISCRETE_ENUM: u8 = 11;
 const SLOT_TAG_TEXT_STYLE: u8 = 12;
 const LEN_TAG_PERCENT: u32 = 6;
+
+/// Verified entry counts from `0x07 InkAndGradient` used to bounds-check `StaticInkSlot` patch values (`P1-5`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct InkPoolCounts {
+    static_ink_count: u32,
+    static_grad_count: u32,
+}
+
+impl InkPoolCounts {
+    /// Creates an [`InkPoolCounts`] bound from verified `0x07 InkAndGradient` header counts.
+    #[inline]
+    pub const fn new(static_ink_count: u32, static_grad_count: u32) -> Self {
+        Self {
+            static_ink_count,
+            static_grad_count,
+        }
+    }
+
+    #[inline]
+    pub const fn static_ink_count(self) -> u32 {
+        self.static_ink_count
+    }
+
+    #[inline]
+    pub const fn static_grad_count(self) -> u32 {
+        self.static_grad_count
+    }
+}
 
 /// Stable deduplicated theme context handle (`0 = base theme`, `1..=N = patch table entry N - 1`).
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
-pub struct ThemeContextId(pub u16);
+pub struct ThemeContextId(u16);
 
 impl ThemeContextId {
     /// Base unpatched theme context (`0`).
@@ -52,11 +83,17 @@ impl ThemeContextId {
 
     /// Wraps a raw 16-bit context identifier (`0 = BASE`, `1..=N = patch table entry`).
     #[inline]
-    pub const fn new(raw: u16) -> Self {
-        Self(raw)
+    pub const fn new(id: u16) -> Self {
+        Self(id)
     }
 
     /// Returns the raw 16-bit context identifier.
+    #[inline]
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+
+    /// Alias for [`Self::raw`].
     #[inline]
     pub const fn get(self) -> u16 {
         self.0
@@ -180,17 +217,40 @@ impl<'a> VerifiedThemePatchTable<'a> {
     }
 }
 
-/// Verifies `SectionKind::ThemePatchTable` (`0x11`):
-/// - Rejects `BundleRole::Mod` unconditionally (`E610`).
-/// - Enforces `AdmissionLimits` caps on contexts, total entries, and per-context entries (`W603`).
-/// - Enforces strict canonical-hash deduplication ordering and zero-orphan compact entry slices.
-/// - Enforces pure-static right-hand sides only: rejects dynamic value kinds, `$view`/`$env`
-///   schemas (`< 2`), dynamic inks/gradients, viewport units, malformed sentinels, and `NaN`/Inf.
+/// Verifies `SectionKind::ThemePatchTable` (`0x11`) with empty `0x07` ink pool bounds (fail-closed
+/// for static RGBA/gradient pool indices while still admitting color tokens and `.inherit`/`.transparent`
+/// sentinels). Use [`verify_theme_patch_table_with_ink_bounds`] when `0x07 InkAndGradient` is present.
 pub fn verify_theme_patch_table<'a>(
     sec: &'a [u8],
     expected_contexts: u32,
     role: BundleRole,
     allow_hdr: bool,
+    limits: &AdmissionLimits,
+) -> Result<VerifiedThemePatchTable<'a>, LoadError> {
+    verify_theme_patch_table_with_ink_bounds(
+        sec,
+        expected_contexts,
+        role,
+        allow_hdr,
+        InkPoolCounts::default(),
+        limits,
+    )
+}
+
+/// Verifies `SectionKind::ThemePatchTable` (`0x11`) against verified `0x07 InkAndGradient` bounds:
+/// - Rejects `BundleRole::Mod` unconditionally (`E610`).
+/// - Enforces `AdmissionLimits` caps on contexts, total entries, and per-context entries (`W603`).
+/// - Enforces strict canonical-hash deduplication, 4-slot physical stride for `TextStyle` (`P1-4`),
+///   and zero-orphan compact entry slices.
+/// - Enforces pure-static right-hand sides only: rejects dynamic value kinds, `$view`/`$env`
+///   schemas (`< 2`), dynamic or out-of-bounds `0x07` inks/gradients, viewport units, malformed
+///   sentinels, out-of-domain scalar values, and `NaN`/Inf.
+pub fn verify_theme_patch_table_with_ink_bounds<'a>(
+    sec: &'a [u8],
+    expected_contexts: u32,
+    role: BundleRole,
+    allow_hdr: bool,
+    ink_bounds: InkPoolCounts,
     limits: &AdmissionLimits,
 ) -> Result<VerifiedThemePatchTable<'a>, LoadError> {
     if role == BundleRole::Mod {
@@ -283,7 +343,7 @@ pub fn verify_theme_patch_table<'a>(
             .filter(|&e| e <= total_entry_count)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
 
-        let mut prev_slot: Option<u16> = None;
+        let mut next_min_slot: u32 = 0;
         for e_idx in entry_cursor..end {
             let e_off = (e_idx as usize)
                 .checked_mul(THEME_PATCH_ENTRY_LEN)
@@ -304,18 +364,33 @@ pub fn verify_theme_patch_table<'a>(
                 er.u32_le(20).ok_or(LoadError::InvalidHeaderOrDigest)?,
             ];
 
-            if prev_slot.is_some_and(|prev| target_slot <= prev)
-                || slot_type_tag > MAX_SLOT_TYPE_TAG
-                || reserved_flags != 0
+            let slot_u32 = u32::from(target_slot);
+            let stride = if slot_type_tag == SLOT_TAG_TEXT_STYLE {
+                4u32
+            } else {
+                1u32
+            };
+            let slot_end = slot_u32
+                .checked_add(stride)
+                .filter(|&end_slot| end_slot <= u32::from(u16::MAX) + 1)
+                .ok_or(LoadError::InvalidHeaderOrDigest)?;
+            if slot_u32 < next_min_slot || slot_type_tag > MAX_SLOT_TYPE_TAG || reserved_flags != 0
             {
                 return Err(LoadError::InvalidHeaderOrDigest);
             }
-            prev_slot = Some(target_slot);
+            next_min_slot = slot_end;
 
             // Any non-static value kind (dynamic expr/extern/state/etc.) is rejected deterministically.
             let value_kind = ThemePatchValueKind::from_u8(value_kind_raw)
                 .ok_or(LoadError::ModPolicyOrBoundsViolation)?;
-            verify_static_patch_payload(slot_type_tag, value_kind, payload, role, allow_hdr)?;
+            verify_static_patch_payload(
+                slot_type_tag,
+                value_kind,
+                payload,
+                role,
+                allow_hdr,
+                ink_bounds,
+            )?;
         }
 
         entry_cursor = end;
@@ -339,6 +414,7 @@ fn verify_static_patch_payload(
     payload: [u32; 4],
     role: BundleRole,
     allow_hdr: bool,
+    ink_bounds: InkPoolCounts,
 ) -> Result<(), LoadError> {
     match value_kind {
         ThemePatchValueKind::ConstScalar => {
@@ -367,15 +443,48 @@ fn verify_static_patch_payload(
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
                 }
-                SLOT_TAG_NUMBER | SLOT_TAG_RATIO | SLOT_TAG_RATIO_SCALE | SLOT_TAG_ANGLE
-                | SLOT_TAG_DURATION => {
+                SLOT_TAG_NUMBER | SLOT_TAG_ANGLE => {
                     if payload[2] != 0 || payload[3] != 0 {
                         return Err(LoadError::InvalidHeaderOrDigest);
                     }
                     let bits = u64::from(payload[0]) | (u64::from(payload[1]) << 32);
-                    let value = f64::from_bits(bits);
-                    if !value.is_finite() {
+                    if !f64::from_bits(bits).is_finite() {
                         return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                }
+                SLOT_TAG_RATIO => {
+                    if payload[2] != 0 || payload[3] != 0 {
+                        return Err(LoadError::InvalidHeaderOrDigest);
+                    }
+                    let value =
+                        f64::from_bits(u64::from(payload[0]) | (u64::from(payload[1]) << 32));
+                    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                }
+                SLOT_TAG_RATIO_SCALE => {
+                    if payload[2] != 0 || payload[3] != 0 {
+                        return Err(LoadError::InvalidHeaderOrDigest);
+                    }
+                    let value =
+                        f64::from_bits(u64::from(payload[0]) | (u64::from(payload[1]) << 32));
+                    if !value.is_finite() || value <= 0.0 {
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                }
+                SLOT_TAG_DURATION => {
+                    if payload[2] != 0 || payload[3] != 0 {
+                        return Err(LoadError::InvalidHeaderOrDigest);
+                    }
+                    let value =
+                        f64::from_bits(u64::from(payload[0]) | (u64::from(payload[1]) << 32));
+                    if !value.is_finite() || value < 0.0 {
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                }
+                SLOT_TAG_INT => {
+                    if payload[2] != 0 || payload[3] != 0 {
+                        return Err(LoadError::InvalidHeaderOrDigest);
                     }
                 }
                 SLOT_TAG_BOOL => {
@@ -383,11 +492,21 @@ fn verify_static_patch_payload(
                         return Err(LoadError::InvalidHeaderOrDigest);
                     }
                 }
-                _ => {
-                    if payload[2] != 0 || payload[3] != 0 {
+                SLOT_TAG_STRING | SLOT_TAG_ASSET => {
+                    if payload[1] != 0 || payload[2] != 0 || payload[3] != 0 {
                         return Err(LoadError::InvalidHeaderOrDigest);
                     }
                 }
+                SLOT_TAG_DISCRETE_ENUM => {
+                    if payload[0] > u32::from(u16::MAX)
+                        || payload[1] != 0
+                        || payload[2] != 0
+                        || payload[3] != 0
+                    {
+                        return Err(LoadError::InvalidHeaderOrDigest);
+                    }
+                }
+                _ => return Err(LoadError::InvalidHeaderOrDigest),
             }
             Ok(())
         }
@@ -414,9 +533,12 @@ fn verify_static_patch_payload(
             if ink.is_dynamic() {
                 return Err(LoadError::ModPolicyOrBoundsViolation);
             }
-            if let Some((is_dyn, _)) = ink.gradient_slot() {
+            if let Some((is_dyn, idx)) = ink.gradient_slot() {
                 if is_dyn {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
+                }
+                if (idx as u32) >= ink_bounds.static_grad_count() {
+                    return Err(LoadError::InvalidHeaderOrDigest);
                 }
                 return Ok(());
             }
@@ -429,6 +551,10 @@ fn verify_static_patch_payload(
             if ink.is_sentinel_range() {
                 // Reject malformed sentinels; permit only canonical Inherit / Transparent.
                 RomInkSentinel::decode_ink_slot(ink)?;
+                return Ok(());
+            }
+            if (ink.pool_index() as u32) >= ink_bounds.static_ink_count() {
+                return Err(LoadError::InvalidHeaderOrDigest);
             }
             Ok(())
         }

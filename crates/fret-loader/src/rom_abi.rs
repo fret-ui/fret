@@ -503,12 +503,33 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
     }
 }
 
+/// Execution context of a ROM tree verifier (`P0-1`, `P1-1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RomTreeContext {
+    AppTemplate,
+    AppSkin,
+    ModSkin,
+    ModOverride,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct NodeFrame {
+    record_index: usize,
+    end: usize,
+    is_portal: bool,
+    body_or_scope_seen: bool,
+}
+
 /// Summary of cross-section ROM references discovered while verifying `0x0B TemplateRom`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TemplateRomSummary {
     pub(crate) max_imported_scope_id: Option<u16>,
+    pub(crate) imported_scope_count: u32,
     pub(crate) max_theme_patch_context_id: Option<u16>,
+    pub(crate) max_wire_sparse_edge_index: Option<u32>,
     pub(crate) wire_record_count: u32,
+    pub(crate) state_scope_provider_count: u32,
+    pub(crate) state_scope_consumer_count: u32,
 }
 
 /// Checks section framing, owner roots, tree topology, and local record fields.
@@ -527,7 +548,7 @@ pub(crate) fn verify_template_rom(
         verify_tree(
             &mut bytes,
             owner.binding_count,
-            BundleRole::App,
+            RomTreeContext::AppTemplate,
             limits,
             &mut summary,
             |tag| tag == RomRecordTag::Component,
@@ -554,7 +575,7 @@ pub(crate) fn verify_template_rom(
         verify_tree(
             &mut bytes,
             owner.binding_count,
-            BundleRole::App,
+            RomTreeContext::AppTemplate,
             limits,
             &mut summary,
             |tag| {
@@ -574,31 +595,87 @@ pub(crate) fn verify_template_rom(
     bytes.is_empty().then_some(summary).ok_or(INVALID)
 }
 
+/// Cross-checks every `ROM_STATE_SCOPE_IMPORTED_CONSUMER` in an already-verified `0x0B TemplateRom`
+/// against a verified `0x10 StateScopeTable`, ensuring non-dangling IDs and
+/// `STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE` (`P1-6`).
+pub(crate) fn verify_template_imported_state_scopes(
+    mut bytes: &[u8],
+    component_count: u32,
+    scope_table: &crate::state_scope::VerifiedStateScopeTable<'_>,
+) -> Result<(), LoadError> {
+    let header = take(&mut bytes, 1, 16)?;
+    let check_owner = |bytes: &mut &[u8]| -> Result<(), LoadError> {
+        let owner = RomOwnerHeader::read(bytes, DagOwnerKind::AppComponent)?;
+        let mut tree = RomTree::new(bytes, owner.binding_count)?;
+        for _ in 0..tree.record_count() {
+            let record = tree.read_record()?;
+            if record.tag == RomRecordTag::StateScope
+                && (record.flags & ROM_STATE_SCOPE_IMPORTED_CONSUMER) != 0
+            {
+                let scope_id = u16::try_from(record.handle).map_err(|_| INVALID)?;
+                let scope = scope_table.scope(usize::from(scope_id)).ok_or(INVALID)?;
+                if (scope.flags & crate::state_scope::STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE) == 0 {
+                    return Err(LoadError::ModPolicyOrBoundsViolation);
+                }
+            }
+        }
+        take(bytes, owner.binding_count, ROM_BINDING_LEN)?;
+        Ok(())
+    };
+    for _ in 0..component_count {
+        check_owner(&mut bytes)?;
+    }
+    for count_offset in [4, 8] {
+        take(
+            &mut bytes,
+            header.u32_le(count_offset).ok_or(INVALID)? as usize,
+            24,
+        )?;
+    }
+    for _ in 0..header.u32_le(12).ok_or(INVALID)? {
+        check_owner(&mut bytes)?;
+    }
+    bytes.is_empty().then_some(()).ok_or(INVALID)
+}
+
 fn verify_tree(
     bytes: &mut &[u8],
     binding_count: usize,
-    role: BundleRole,
+    ctx: RomTreeContext,
     limits: &AdmissionLimits,
     summary: &mut TemplateRomSummary,
     valid_root: impl Fn(RomRecordTag) -> bool,
 ) -> Result<(), LoadError> {
     let mut tree = RomTree::new(bytes, binding_count)?;
     let mut output_slots = [0u64; (u16::MAX as usize + 1) / 64];
+    // Preorder tree frame stack: `(tag, end, record_index)`.
+    let mut frame_stack: [(RomRecordTag, usize, usize); MAX_TREE_DEPTH] =
+        [(RomRecordTag::Arg, 0, 0); MAX_TREE_DEPTH];
+    let mut frame_sp: usize = 0;
     // Track enclosing Node subtrees and `@portal` boundaries for same-tree `state_scope` checks.
-    let mut node_stack: [(usize, bool); MAX_TREE_DEPTH] = [(0, false); MAX_TREE_DEPTH];
+    let mut node_stack: [NodeFrame; MAX_TREE_DEPTH] = [NodeFrame::default(); MAX_TREE_DEPTH];
     let mut node_sp: usize = 0;
     let mut portal_depth: u16 = 0;
     // Active intra-template `state_scope` providers: `(anchor_end, scope_id, provider_portal_depth)`.
     let mut scope_stack: [(usize, u16, u16); MAX_TREE_DEPTH] = [(0, 0, 0); MAX_TREE_DEPTH];
     let mut scope_sp: usize = 0;
 
+    let is_mod = matches!(ctx, RomTreeContext::ModSkin | RomTreeContext::ModOverride);
+
     for index in 0..tree.record_count() {
-        while let Some(top_idx) = node_sp.checked_sub(1) {
-            let &(end, is_portal) = node_stack.get(top_idx).ok_or(INVALID)?;
+        while let Some(top_idx) = frame_sp.checked_sub(1) {
+            let &(_, end, _) = frame_stack.get(top_idx).ok_or(INVALID)?;
             if index < end {
                 break;
             }
-            if is_portal {
+            frame_sp = top_idx;
+        }
+        while let Some(top_idx) = node_sp.checked_sub(1) {
+            let top = *node_stack.get(top_idx).ok_or(INVALID)?;
+            if index < top.end {
+                break;
+            }
+            if top.is_portal {
                 portal_depth = portal_depth.saturating_sub(1);
             }
             node_sp = top_idx;
@@ -611,19 +688,64 @@ fn verify_tree(
             scope_sp = top_idx;
         }
 
+        let parent_frame = frame_sp
+            .checked_sub(1)
+            .and_then(|top_idx| frame_stack.get(top_idx))
+            .copied();
+        let grandparent_frame = frame_sp
+            .checked_sub(2)
+            .and_then(|gp_idx| frame_stack.get(gp_idx))
+            .copied();
+
         let record = tree.read_record()?;
         if index == 0 && !valid_root(record.tag) {
             return Err(INVALID);
         }
 
-        // Strict `@mod` isolation: Mods may NEVER embed `@wire`, `state_scope`, or `@theme(patch:)` records.
-        if role == BundleRole::Mod
+        // Strict context isolation (`P0-1`, `P1-1`):
+        // - Mods forbid `Node`, `WireAttach`, `StateScope`, `ThemePatch`, and `ROM_DIRECTIVE_PORTAL` (`E610`).
+        // - `AppSkin` (`0x09`) also forbids template-only structural records (`E608`).
+        let is_template_only_tag = matches!(
+            record.tag,
+            RomRecordTag::Node
+                | RomRecordTag::WireAttach
+                | RomRecordTag::StateScope
+                | RomRecordTag::ThemePatch
+        );
+        let is_portal_directive = matches!(
+            record.tag,
+            RomRecordTag::Directive | RomRecordTag::DirectiveAttachment
+        ) && (record.flags & ROM_DIRECTIVE_PORTAL) != 0;
+
+        if is_template_only_tag || is_portal_directive {
+            if is_mod {
+                return Err(LoadError::ModForbiddenBinarySection);
+            }
+            if ctx != RomTreeContext::AppTemplate {
+                return Err(INVALID);
+            }
+        }
+
+        // Mark enclosing Node frame as having entered body/child/scope records so late `@portal`
+        // directives cannot retroactively reclassify earlier scopes or children (`P0-2`).
+        if let Some(top_idx) = node_sp.checked_sub(1)
             && matches!(
                 record.tag,
-                RomRecordTag::WireAttach | RomRecordTag::StateScope | RomRecordTag::ThemePatch
+                RomRecordTag::Node
+                    | RomRecordTag::NodeBody
+                    | RomRecordTag::StateScope
+                    | RomRecordTag::IfNode
+                    | RomRecordTag::ElseNode
+                    | RomRecordTag::MatchNode
+                    | RomRecordTag::NodeArm
+                    | RomRecordTag::ForNode
+                    | RomRecordTag::Slot
+                    | RomRecordTag::FillSlot
+                    | RomRecordTag::WhenBlock
             )
         {
-            return Err(LoadError::ModForbiddenBinarySection);
+            let top = node_stack.get_mut(top_idx).ok_or(INVALID)?;
+            top.body_or_scope_seen = true;
         }
 
         match record.tag {
@@ -631,24 +753,57 @@ fn verify_tree(
                 let slot = node_stack
                     .get_mut(node_sp)
                     .ok_or(LoadError::QuotaExceededFailClosed)?;
-                *slot = (record.end, false);
+                *slot = NodeFrame {
+                    record_index: index,
+                    end: record.end,
+                    is_portal: false,
+                    body_or_scope_seen: false,
+                };
                 node_sp += 1;
             }
             RomRecordTag::Directive | RomRecordTag::DirectiveAttachment
-                if record.flags & ROM_DIRECTIVE_PORTAL != 0 =>
+                if (record.flags & ROM_DIRECTIVE_PORTAL) != 0 =>
             {
+                // Canonical `@portal` directive MUST attach directly to the current `Node` (or its
+                // `Actuals`) and precede any `StateScope`, `NodeBody`, or child `Node` (`P0-2`).
                 let top_idx = node_sp.checked_sub(1).ok_or(INVALID)?;
                 let top = node_stack.get_mut(top_idx).ok_or(INVALID)?;
-                if !top.1 {
-                    top.1 = true;
+                let attached_to_top_node = match parent_frame {
+                    Some((RomRecordTag::Node, _, rec_idx)) => rec_idx == top.record_index,
+                    Some((RomRecordTag::Actuals, _, _)) => matches!(
+                        grandparent_frame,
+                        Some((RomRecordTag::Node, _, rec_idx)) if rec_idx == top.record_index
+                    ),
+                    _ => false,
+                };
+                if !attached_to_top_node || top.body_or_scope_seen {
+                    return Err(INVALID);
+                }
+                if !top.is_portal {
+                    top.is_portal = true;
                     portal_depth = portal_depth.checked_add(1).ok_or(INVALID)?;
                 }
             }
             RomRecordTag::WireAttach => {
-                // `flags` carries the 2-byte present `WireAttachment`; optional single word links sparse edge metadata.
+                // Leaf record (`P1-2`): `end == index + 1`, `symbol == 0`, `handle == 0`;
+                // `flags` carries the 2-byte present `WireAttachment`; optional single payload word
+                // links a sparse verified edge in `0x0F ControllerWireTable`.
                 WireAttachment::from_present_u16(record.flags)?;
-                if !record.refs.is_empty() || record.payload.len() > 1 {
+                if record.end != index + 1
+                    || record.symbol != 0
+                    || record.handle != 0
+                    || !record.refs.is_empty()
+                    || record.payload.len() > 1
+                {
                     return Err(INVALID);
+                }
+                if let Some(&edge_word) = record.payload.first() {
+                    let edge_idx = u32::from_le_bytes(edge_word);
+                    summary.max_wire_sparse_edge_index = Some(
+                        summary
+                            .max_wire_sparse_edge_index
+                            .map_or(edge_idx, |prev| prev.max(edge_idx)),
+                    );
                 }
                 summary.wire_record_count = summary
                     .wire_record_count
@@ -659,7 +814,8 @@ fn verify_tree(
                 }
             }
             RomRecordTag::StateScope => {
-                if !record.refs.is_empty()
+                if record.end != index + 1
+                    || !record.refs.is_empty()
                     || !record.payload.is_empty()
                     || (record.flags & !ROM_STATE_SCOPE_FLAGS) != 0
                     || (record.flags & ROM_STATE_SCOPE_FLAGS).count_ones() != 1
@@ -670,11 +826,29 @@ fn verify_tree(
                 if scope_id >= limits.max_state_scopes {
                     return Err(LoadError::QuotaExceededFailClosed);
                 }
+                let top_node = node_sp
+                    .checked_sub(1)
+                    .and_then(|top_idx| node_stack.get(top_idx))
+                    .copied()
+                    .ok_or(INVALID)?;
+
                 if record.flags & ROM_STATE_SCOPE_PROVIDER != 0 {
-                    let anchor_end = node_sp
-                        .checked_sub(1)
-                        .and_then(|top_idx| node_stack.get(top_idx))
-                        .map_or(tree.record_count(), |&(end, _)| end);
+                    // `PROVIDER` MUST attach directly to its owning `Node` (rejecting floating
+                    // component-root scopes and cross-branch `IfNode`/`ElseNode` leaks, `P0-2`).
+                    let direct_node_child = matches!(
+                        parent_frame,
+                        Some((RomRecordTag::Node, _, rec_idx)) if rec_idx == top_node.record_index
+                    );
+                    if !direct_node_child {
+                        return Err(INVALID);
+                    }
+                    summary.state_scope_provider_count = summary
+                        .state_scope_provider_count
+                        .checked_add(1)
+                        .ok_or(LoadError::QuotaExceededFailClosed)?;
+                    if summary.state_scope_provider_count > u32::from(limits.max_state_scopes) {
+                        return Err(LoadError::QuotaExceededFailClosed);
+                    }
                     let active = scope_stack.get(..scope_sp).ok_or(INVALID)?;
                     if active.iter().any(|&(_, id, _)| id == scope_id) {
                         return Err(INVALID);
@@ -682,36 +856,55 @@ fn verify_tree(
                     let slot = scope_stack
                         .get_mut(scope_sp)
                         .ok_or(LoadError::QuotaExceededFailClosed)?;
-                    *slot = (anchor_end, scope_id, portal_depth);
+                    *slot = (top_node.end, scope_id, portal_depth);
                     scope_sp += 1;
-                } else if record.flags & ROM_STATE_SCOPE_CONSUMER != 0 {
-                    let active = scope_stack.get(..scope_sp).ok_or(INVALID)?;
-                    let Some(&(_, _, provider_portal_depth)) =
-                        active.iter().rev().find(|&&(_, id, _)| id == scope_id)
-                    else {
-                        // Dangling scope reference (no active ancestor provider).
-                        return Err(INVALID);
-                    };
-                    if provider_portal_depth != portal_depth {
-                        // Crossing a `@portal` boundary is strictly forbidden (`G10`).
-                        return Err(LoadError::ModPolicyOrBoundsViolation);
-                    }
                 } else {
-                    // Cross-component `state_scope` consumer: cannot sit inside a `@portal` subtree
-                    // and must resolve against `0x10 StateScopeTable`.
-                    if portal_depth != 0 {
-                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    summary.state_scope_consumer_count = summary
+                        .state_scope_consumer_count
+                        .checked_add(1)
+                        .ok_or(LoadError::QuotaExceededFailClosed)?;
+                    if summary.state_scope_consumer_count > limits.max_state_scope_bindings {
+                        return Err(LoadError::QuotaExceededFailClosed);
                     }
-                    summary.max_imported_scope_id = Some(
-                        summary
-                            .max_imported_scope_id
-                            .map_or(scope_id, |prev| prev.max(scope_id)),
-                    );
+                    if record.flags & ROM_STATE_SCOPE_CONSUMER != 0 {
+                        let active = scope_stack.get(..scope_sp).ok_or(INVALID)?;
+                        let Some(&(_, _, provider_portal_depth)) =
+                            active.iter().rev().find(|&&(_, id, _)| id == scope_id)
+                        else {
+                            // Dangling scope reference (no active ancestor provider).
+                            return Err(INVALID);
+                        };
+                        if provider_portal_depth != portal_depth {
+                            // Crossing a `@portal` boundary is strictly forbidden (`G10`).
+                            return Err(LoadError::ModPolicyOrBoundsViolation);
+                        }
+                    } else {
+                        // Cross-component `state_scope` consumer: cannot sit inside a `@portal`
+                        // subtree and must resolve to an exported scope in `0x10 StateScopeTable`.
+                        if portal_depth != 0 {
+                            return Err(LoadError::ModPolicyOrBoundsViolation);
+                        }
+                        summary.imported_scope_count = summary
+                            .imported_scope_count
+                            .checked_add(1)
+                            .ok_or(LoadError::QuotaExceededFailClosed)?;
+                        summary.max_imported_scope_id = Some(
+                            summary
+                                .max_imported_scope_id
+                                .map_or(scope_id, |prev| prev.max(scope_id)),
+                        );
+                    }
                 }
             }
             RomRecordTag::ThemePatch => {
-                // Pure-static `@theme(patch:)`: zero dynamic refs/payload; `handle` is non-zero `ThemeContextId`.
-                if record.flags != 0 || !record.refs.is_empty() || !record.payload.is_empty() {
+                // Leaf record (`P1-2`): pure-static `@theme(patch:)` with zero dynamic refs/payload;
+                // `handle` is non-zero `ThemeContextId`.
+                if record.end != index + 1
+                    || record.symbol != 0
+                    || record.flags != 0
+                    || !record.refs.is_empty()
+                    || !record.payload.is_empty()
+                {
                     return Err(INVALID);
                 }
                 let ctx_id = u16::try_from(record.handle).map_err(|_| INVALID)?;
@@ -735,6 +928,13 @@ fn verify_tree(
             }
             _ => {}
         }
+
+        let frame_slot = frame_stack
+            .get_mut(frame_sp)
+            .ok_or(LoadError::QuotaExceededFailClosed)?;
+        *frame_slot = (record.tag, record.end, index);
+        frame_sp += 1;
+
         for &[_, slot, ty] in record.output_ports()? {
             let slot = u16::try_from(u32::from_le_bytes(slot)).map_err(|_| INVALID)?;
             u16::try_from(u32::from_le_bytes(ty)).map_err(|_| INVALID)?;
@@ -975,10 +1175,20 @@ fn verify_skin_lut_body(
         return Err(INVALID);
     }
     let params = take(bytes, usize::from(param_count), 8)?;
+    let mut product: u16 = 1;
     for param in params.0.as_chunks::<8>().0 {
-        if !SafeBytes(param).is_all_zero(6, 8) {
+        let pr = SafeBytes(param);
+        let cases = pr.u16_le(4).ok_or(INVALID)?;
+        if cases == 0 || !pr.is_all_zero(6, 8) {
             return Err(INVALID);
         }
+        product = product
+            .checked_mul(cases)
+            .filter(|&n| n <= variants)
+            .ok_or(INVALID)?;
+    }
+    if product != variants {
+        return Err(INVALID);
     }
     for _ in 0..row_count {
         let row = take(bytes, 1, 4)?;
@@ -1009,9 +1219,9 @@ pub(crate) fn verify_skin_and_keyframes(
     if header.u32_le(0) != Some(owner_count) {
         return Err(INVALID);
     }
-    let kind = match role {
-        BundleRole::App => DagOwnerKind::AppSkin,
-        BundleRole::Mod => DagOwnerKind::ModSkin,
+    let (kind, ctx) = match role {
+        BundleRole::App => (DagOwnerKind::AppSkin, RomTreeContext::AppSkin),
+        BundleRole::Mod => (DagOwnerKind::ModSkin, RomTreeContext::ModSkin),
     };
     let mut summary = TemplateRomSummary::default();
     for _ in 0..owner_count {
@@ -1019,7 +1229,7 @@ pub(crate) fn verify_skin_and_keyframes(
         verify_tree(
             &mut bytes,
             owner.binding_count,
-            role,
+            ctx,
             limits,
             &mut summary,
             |_| true,
@@ -1030,6 +1240,9 @@ pub(crate) fn verify_skin_and_keyframes(
     let raw_lut_word = header.u32_le(12).ok_or(INVALID)?;
     let wide_luts = (raw_lut_word & SKIN_AND_KEYFRAME_WIDE_LUT_BIT) != 0;
     let lut_count = raw_lut_word & !SKIN_AND_KEYFRAME_WIDE_LUT_BIT;
+    if wide_luts && lut_count == 0 {
+        return Err(INVALID);
+    }
     for _ in 0..lut_count {
         if wide_luts {
             let hdr_bytes = take(&mut bytes, 1, SKIN_LUT_WIDE_HEADER_LEN)?;
@@ -1078,6 +1291,9 @@ pub(crate) fn verify_mod_overrides(
         return Err(INVALID);
     }
     let wide_guards = (flags & MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK) != 0;
+    if wide_guards && part_count == 0 {
+        return Err(INVALID);
+    }
     let mut summary = TemplateRomSummary::default();
     for _ in 0..part_count {
         let part = take(&mut bytes, 1, 32)?;
@@ -1100,7 +1316,7 @@ pub(crate) fn verify_mod_overrides(
         verify_tree(
             &mut bytes,
             binding_count,
-            BundleRole::Mod,
+            RomTreeContext::ModOverride,
             limits,
             &mut summary,
             |tag| tag == RomRecordTag::ModPartBody,

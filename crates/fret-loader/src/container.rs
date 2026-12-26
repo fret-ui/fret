@@ -335,8 +335,11 @@ pub fn verify_fretb_envelope(
 
     let mut prev_kind_raw: u16 = 0;
     let mut seen_mask: u32 = 0;
+    let mut seen_ink_pool = crate::theme_patch::InkPoolCounts::default();
+    let mut template_section: Option<(&[u8], u32)> = None;
     let mut template_summary = crate::rom_abi::TemplateRomSummary::default();
-    let mut seen_scope_count: u32 = 0;
+    let mut seen_wire_table: Option<(u32, u32)> = None;
+    let mut seen_scope_table: Option<crate::state_scope::VerifiedStateScopeTable<'_>> = None;
     let mut seen_theme_patch_count: u32 = 0;
     let mut entries = [None; MAX_SECTIONS];
     for (i, slot) in entries.iter_mut().enumerate().take(section_count as usize) {
@@ -395,6 +398,36 @@ pub fn verify_fretb_envelope(
             .slice(sec_off, sec_len)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
         match kind {
+            SectionKind::InkAndGradient => {
+                let ir = SafeBytes(section);
+                let inks = ir.u32_le(0).ok_or(LoadError::InvalidHeaderOrDigest)?;
+                let grads = ir.u32_le(4).ok_or(LoadError::InvalidHeaderOrDigest)?;
+                let images = ir.u32_le(8).ok_or(LoadError::InvalidHeaderOrDigest)?;
+                let reserved = ir.u32_le(12).ok_or(LoadError::InvalidHeaderOrDigest)?;
+                let expected_bytes = 16usize
+                    .checked_add(
+                        (inks as usize)
+                            .checked_mul(16)
+                            .ok_or(LoadError::InvalidHeaderOrDigest)?,
+                    )
+                    .and_then(|v| {
+                        v.checked_add(
+                            (grads as usize)
+                                .checked_mul(crate::ink_and_text::GRADIENT_TEMPLATE_LEN)?,
+                        )
+                    })
+                    .and_then(|v| {
+                        v.checked_add(
+                            (images as usize)
+                                .checked_mul(crate::ink_and_text::BG_IMAGE_TEMPLATE_LEN)?,
+                        )
+                    })
+                    .ok_or(LoadError::InvalidHeaderOrDigest)?;
+                if reserved != 0 || expected_bytes != section.len() {
+                    return Err(LoadError::InvalidHeaderOrDigest);
+                }
+                seen_ink_pool = crate::theme_patch::InkPoolCounts::new(inks, grads);
+            }
             SectionKind::SkinAndKeyframe => crate::rom_abi::verify_skin_and_keyframes(
                 section,
                 elem_cnt,
@@ -402,6 +435,7 @@ pub fn verify_fretb_envelope(
                 &profile.admission_limits,
             )?,
             SectionKind::TemplateRom => {
+                template_section = Some((section, elem_cnt));
                 template_summary = crate::rom_abi::verify_template_rom(
                     section,
                     elem_cnt,
@@ -412,12 +446,13 @@ pub fn verify_fretb_envelope(
                 crate::rom_abi::verify_mod_overrides(section, elem_cnt, &profile.admission_limits)?
             }
             SectionKind::ControllerWireTable => {
-                crate::wire::verify_controller_wire_table(
+                let verified = crate::wire::verify_controller_wire_table(
                     section,
                     elem_cnt,
                     role,
                     &profile.admission_limits,
                 )?;
+                seen_wire_table = Some((verified.attachment_count(), verified.sparse_edge_count()));
             }
             SectionKind::StateScopeTable => {
                 let verified = crate::state_scope::verify_state_scope_table(
@@ -426,14 +461,15 @@ pub fn verify_fretb_envelope(
                     role,
                     &profile.admission_limits,
                 )?;
-                seen_scope_count = verified.scope_count();
+                seen_scope_table = Some(verified);
             }
             SectionKind::ThemePatchTable => {
-                let verified = crate::theme_patch::verify_theme_patch_table(
+                let verified = crate::theme_patch::verify_theme_patch_table_with_ink_bounds(
                     section,
                     elem_cnt,
                     role,
                     uses_hdr_color,
+                    seen_ink_pool,
                     &profile.admission_limits,
                 )?;
                 seen_theme_patch_count = verified.context_count();
@@ -450,10 +486,41 @@ pub fn verify_fretb_envelope(
         });
     }
 
-    if let Some(max_scope_id) = template_summary.max_imported_scope_id
-        && u32::from(max_scope_id) >= seen_scope_count
+    // Cross-section wire consistency (`P1-2`):
+    // - Every sparse edge payload referenced by a `WireAttach` record must index `0x0F`.
+    // - When both `TemplateRom` wire records and `0x0F` attachment rows are present, counts must match.
+    if let Some(max_edge_idx) = template_summary.max_wire_sparse_edge_index {
+        let Some((_, sparse_edge_count)) = seen_wire_table else {
+            return Err(LoadError::InvalidHeaderOrDigest);
+        };
+        if max_edge_idx >= sparse_edge_count {
+            return Err(LoadError::InvalidHeaderOrDigest);
+        }
+    }
+    if let Some((seen_wire_attachments, _)) = seen_wire_table
+        && template_summary.wire_record_count != 0
+        && seen_wire_attachments != template_summary.wire_record_count
     {
         return Err(LoadError::InvalidHeaderOrDigest);
+    }
+
+    // Cross-section `state_scope` verification (`P1-6`):
+    // Every `ROM_STATE_SCOPE_IMPORTED_CONSUMER` in `TemplateRom` must resolve in `0x10` AND
+    // target a scope marked `STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE`.
+    if template_summary.imported_scope_count != 0 {
+        let scope_table = seen_scope_table.ok_or(LoadError::InvalidHeaderOrDigest)?;
+        if let Some(max_scope_id) = template_summary.max_imported_scope_id
+            && u32::from(max_scope_id) >= scope_table.scope_count()
+        {
+            return Err(LoadError::InvalidHeaderOrDigest);
+        }
+        if let Some((rom_sec, component_count)) = template_section {
+            crate::rom_abi::verify_template_imported_state_scopes(
+                rom_sec,
+                component_count,
+                &scope_table,
+            )?;
+        }
     }
     if let Some(max_ctx_id) = template_summary.max_theme_patch_context_id
         && u32::from(max_ctx_id) > seen_theme_patch_count
@@ -542,6 +609,10 @@ pub fn verify_mod_fretpak_bundle(
     let bundle_bytes = SafeBytes(raw_pak)
         .slice(bundle_offset, bundle_len)
         .ok_or(LoadError::InvalidHeaderOrDigest)?;
+    // Early-reject smuggled `App` bundles before invoking full App envelope checks (`P2-1`).
+    if bundle_bytes.get(8) == Some(&(BundleRole::App as u8)) {
+        return Err(LoadError::ModForbiddenBinarySection);
+    }
     let (header, sections) = verify_fretb_envelope(
         bundle_bytes,
         expected_target_pkg_hash,

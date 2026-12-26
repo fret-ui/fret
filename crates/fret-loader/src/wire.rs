@@ -68,59 +68,16 @@ pub const CONTROLLER_ROLE_COUNTS: [u8; CANONICAL_CONTROLLER_COUNT as usize] = [
 /// Returns the valid sub-role count for a canonical 1-based built-in `controller_id` (`1..=50`).
 #[inline]
 pub const fn canonical_controller_role_count(controller_id: u8) -> Option<u8> {
-    match controller_id {
-        1 => Some(1),
-        2 => Some(3),
-        3 => Some(2),
-        4 => Some(1),
-        5 => Some(3),
-        6 => Some(2),
-        7 => Some(3),
-        8 => Some(5),
-        9 => Some(1),
-        10 => Some(4),
-        11 => Some(1),
-        12 => Some(3),
-        13 => Some(3),
-        14 => Some(6),
-        15 => Some(3),
-        16 => Some(3),
-        17 => Some(3),
-        18 => Some(6),
-        19 => Some(5),
-        20 => Some(10),
-        21 => Some(18),
-        22 => Some(11),
-        23 => Some(17),
-        24 => Some(2),
-        25 => Some(3),
-        26 => Some(6),
-        27 => Some(7),
-        28 => Some(2),
-        29 => Some(7),
-        30 => Some(0),
-        31 => Some(1),
-        32 => Some(1),
-        33 => Some(1),
-        34 => Some(7),
-        35 => Some(6),
-        36 => Some(7),
-        37 => Some(7),
-        38 => Some(7),
-        39 => Some(4),
-        40 => Some(6),
-        41 => Some(5),
-        42 => Some(2),
-        43 => Some(6),
-        44 => Some(9),
-        45 => Some(4),
-        46 => Some(1),
-        47 => Some(5),
-        48 => Some(2),
-        49 => Some(2),
-        50 => Some(2),
-        _ => None,
-    }
+    let Some(idx) = controller_id.checked_sub(1) else {
+        return None;
+    };
+    let Some((_, tail)) = CONTROLLER_ROLE_COUNTS.split_at_checked(idx as usize) else {
+        return None;
+    };
+    let [count, ..] = tail else {
+        return None;
+    };
+    Some(*count)
 }
 
 /// Returns `true` iff `(controller_id, sub_role_id)` names a valid built-in controller role.
@@ -136,12 +93,12 @@ pub const fn is_valid_wire_attachment_pair(controller_id: u8, sub_role_id: u8) -
 ///
 /// `(0, 0)` is reserved exclusively for an absent wire attachment. Any present wire must satisfy
 /// `controller_id in 1..=50` and `sub_role_id in 1..=canonical_controller_role_count(controller_id)`.
+/// Fields are encapsulated behind accessors so validated instances cannot be mutated into invalid pairs.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub struct WireAttachment {
-    pub controller_id: u8,
-    pub sub_role_id: u8,
+    controller_id: u8,
+    sub_role_id: u8,
 }
 
 const _: () = assert!(core::mem::size_of::<WireAttachment>() == 2);
@@ -152,6 +109,18 @@ impl WireAttachment {
         controller_id: 0,
         sub_role_id: 0,
     };
+
+    /// Returns the 1-based canonical controller ID (`0` iff absent).
+    #[inline]
+    pub const fn controller_id(self) -> u8 {
+        self.controller_id
+    }
+
+    /// Returns the 1-based sub-role ID within the controller (`0` iff absent).
+    #[inline]
+    pub const fn sub_role_id(self) -> u8 {
+        self.sub_role_id
+    }
 
     /// Returns `true` iff this attachment is the canonical absent sentinel `(0, 0)`.
     #[inline]
@@ -426,7 +395,7 @@ pub fn verify_controller_wire_table<'a>(
         prev_attach_key = Some(key);
     }
 
-    let mut prev_edge_key: Option<(u16, u32, u16, u16, u8)> = None;
+    let mut prev_edge_key: Option<(u16, u32, WireAttachment, WireAttachment, u8)> = None;
     for row in sparse_edge_bytes.as_chunks::<WIRE_SPARSE_EDGE_LEN>().0 {
         let rr = SafeBytes(row);
         let owner_id = rr.u16_le(0).ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -450,13 +419,7 @@ pub fn verify_controller_wire_table<'a>(
         {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
-        let key = (
-            owner_id,
-            node_record_index,
-            source.to_u16(),
-            target.to_u16(),
-            kind_raw,
-        );
+        let key = (owner_id, node_record_index, source, target, kind_raw);
         if let Some(prev) = prev_edge_key
             && key <= prev
         {

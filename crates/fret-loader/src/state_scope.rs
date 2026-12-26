@@ -173,6 +173,24 @@ pub fn verify_state_scope_table<'a>(
         if u32::from(scope_id) >= scope_count {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
+        // Cross-component bindings require `STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE` on the target scope (`P1-6`).
+        let target_off = usize::from(scope_id)
+            .checked_mul(STATE_SCOPE_DESC_LEN)
+            .ok_or(LoadError::InvalidHeaderOrDigest)?;
+        let target_scope = SafeBytes(
+            SafeBytes(scope_bytes)
+                .slice(target_off, STATE_SCOPE_DESC_LEN)
+                .ok_or(LoadError::InvalidHeaderOrDigest)?,
+        );
+        let scope_owner = target_scope
+            .u16_le(2)
+            .ok_or(LoadError::InvalidHeaderOrDigest)?;
+        let scope_flags = target_scope
+            .u8_at(12)
+            .ok_or(LoadError::InvalidHeaderOrDigest)?;
+        if owner_id != scope_owner && (scope_flags & STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE) == 0 {
+            return Err(LoadError::ModPolicyOrBoundsViolation);
+        }
         // Reject any @portal-crossing scope binding deterministically.
         if (flags & STATE_SCOPE_BINDING_CROSSES_PORTAL) != 0 {
             return Err(LoadError::ModPolicyOrBoundsViolation);
