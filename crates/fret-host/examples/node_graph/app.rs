@@ -285,7 +285,7 @@ fn mount_graph(
     profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
     profile.scene.compact_zoom = Some(0.72);
     profile.scene.overview_zoom = Some(0.32);
-    profile.scene.minimap_margin_px = 18.;
+    profile.scene.minimap.insets = jellyflow::ViewInsets::all(18.);
     let mut engine = CanvasEngine::new(profile);
     // The authored catalog has no retained card for a newly allocated node ID.
     engine.set_keymap_overrides(
