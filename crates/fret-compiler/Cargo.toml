@@ -23,4 +23,3 @@ toml = { workspace = true }
 
 [dev-dependencies]
 allocation-counter.workspace = true
-fret-base.workspace = true

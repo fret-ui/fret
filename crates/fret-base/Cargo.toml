@@ -26,5 +26,6 @@ unicode-segmentation = { workspace = true }
 
 [dev-dependencies]
 allocation-counter = { workspace = true }
+fret-compiler = { workspace = true }
 fret-data = { workspace = true, features = ["hot-reload"] }
 ttf-noto-sans.workspace = true

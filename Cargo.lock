@@ -1202,6 +1202,7 @@ name = "fret-base"
 version = "0.1.0"
 dependencies = [
  "allocation-counter",
+ "fret-compiler",
  "fret-core",
  "fret-data",
  "fret-render",
@@ -1227,7 +1228,6 @@ name = "fret-compiler"
 version = "0.1.0"
 dependencies = [
  "allocation-counter",
- "fret-base",
  "fret-loader",
  "fret-syntax",
  "rustc-hash 2.1.5",

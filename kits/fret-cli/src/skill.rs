@@ -47,12 +47,20 @@ const SKILLS: &[Skill] = &[
         name: "fret-component-craft",
         files: &[
             (
+                "references/app-nova-polish.md",
+                include_str!("../skills/fret-component-craft/references/app-nova-polish.md"),
+            ),
+            (
                 "references/compound-design-traps.md",
                 include_str!("../skills/fret-component-craft/references/compound-design-traps.md"),
             ),
             (
                 "references/craft-checklist.md",
                 include_str!("../skills/fret-component-craft/references/craft-checklist.md"),
+            ),
+            (
+                "references/studio-game-polish.md",
+                include_str!("../skills/fret-component-craft/references/studio-game-polish.md"),
             ),
             (
                 "SKILL.md",

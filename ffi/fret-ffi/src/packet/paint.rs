@@ -100,7 +100,6 @@ impl PacketBuilder {
                 color: Color::WHITE,
                 offset: 0.0,
             }; MAX_GRADIENT_STOPS];
-            let mut polar_hue = false;
             if let Some((_, row)) = resolved.gradient {
                 let [kind, count, _, _] = row.header_packed.to_le_bytes();
                 let count = usize::from(count);
@@ -119,9 +118,9 @@ impl PacketBuilder {
                 let color_space = match interpolation {
                     Linear => GradientColorSpace::Linear,
                     Srgb => GradientColorSpace::Srgb,
-                    Oklab | Oklch => GradientColorSpace::Oklab,
+                    Oklab => GradientColorSpace::Oklab,
+                    Oklch => GradientColorSpace::Oklch,
                 };
-                polar_hue = interpolation == Oklch;
                 let center = [row.center_x, row.center_y];
                 gradient = Some(match kind {
                     0 => GradientView::Linear {
@@ -144,13 +143,10 @@ impl PacketBuilder {
                     _ => return Err(FRET_ERR_UNSUPPORTED),
                 });
             }
-            let (kind, mut space, arguments, stops) = gradient
+            let (kind, space, arguments, stops) = gradient
                 .map(gradient_record)
                 .transpose()?
                 .unwrap_or_default();
-            if polar_hue {
-                space = 3;
-            }
             instance.refs[2] = self.add_aux(&[
                 widths.map(f32::to_bits),
                 rgba(paint.border_color)?.map(f32::to_bits),
@@ -554,6 +550,7 @@ fn gradient_record(gradient: GradientView<'_>) -> FretResult<GradientRecord<'_>>
         GradientColorSpace::Linear => 0,
         GradientColorSpace::Srgb => 1,
         GradientColorSpace::Oklab => 2,
+        GradientColorSpace::Oklch => 3,
     };
     let (kind, args) = match gradient {
         GradientView::Linear { angle, .. } => (1, [angle.cos(), angle.sin(), 0.0, 0.0]),
@@ -650,5 +647,28 @@ mod tests {
             let offset = start + row * pitch;
             assert_eq!(&builder.atlas.staging[offset..offset + row_bytes], pixels);
         }
+    }
+
+    #[test]
+    fn direct_oklch_gradient_view_encodes_color_space_three() {
+        let stops = [
+            fret_render::GradientStop {
+                color: Color::from_linear(1.0, 0.0, 0.0, 1.0),
+                offset: 0.0,
+            },
+            fret_render::GradientStop {
+                color: Color::from_linear(0.0, 0.0, 1.0, 1.0),
+                offset: 1.0,
+            },
+        ];
+        let (kind, space, _, emitted) = gradient_record(GradientView::Linear {
+            angle: 0.0,
+            color_space: GradientColorSpace::Oklch,
+            stops: &stops,
+        })
+        .unwrap();
+        assert_eq!(kind, 1);
+        assert_eq!(space, 3);
+        assert_eq!(emitted.len(), 2);
     }
 }

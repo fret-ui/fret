@@ -282,7 +282,7 @@ export component Main() wraps headless::Toggle {
     row &host {
         row() as part trigge {
             text(axis == .Horizontal ? "Wide" : "Tall", font_siz: $Type.body)
-            frame(curso: .row_resize) {}
+            frame(curso: .pointer) {}
         }
     }
 }
@@ -312,7 +312,7 @@ export component Main() wraps headless::Toggle {
         "let axis: Axis = .Horizontal",
         "as part trigger",
         "font_size: $Type.body",
-        "cursor: .row_resize",
+        "cursor: .pointer",
     ] {
         assert!(fixed.contains(text), "{fixed}");
     }
@@ -346,7 +346,11 @@ fn check_fix_preserves_a_shared_splitter_skin_with_different_axes() {
     let root = tempfile::tempdir().unwrap();
     let handle_path = root.path().join("handle.fret");
     let handle = r#"@fret(1)
+tokens GripPalette { line: Color = #666 }
 export skin Grip(vertical: Bool) {
+    w: 10dp
+    h: 10dp
+    bg: $GripPalette.line
     cursor: .col_resize
     when vertical { cursor: .row_resize }
 }
@@ -425,9 +429,10 @@ fn check_fix_moves_a_handle_and_repairs_the_first_typed_property() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("main.fret");
     let source = r#"@fret(1)
+tokens Divider { rail: Color = #666 }
 export component Main() {
     row(h: 24px) &separator {
-        frame(curso: .row_resize, role: .separator, focusable: true) {}
+        frame(curso: .row_resize, h: 10dp, bg: $Divider.rail, role: .separator, focusable: true) {}
     }
 }
 "#;

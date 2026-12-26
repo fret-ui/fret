@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "Tactical HUD", "symbols": ["Scoreboard", "DeathRecap", "ObjectiveBanner", "HudLabel", "HudProgress", "HudFill", "HudSafeFrame", "VitalBar", "ActionPromptChip", "InventoryGrid", "InventorySlotCard", "WorldMarkerPin"], "viewport": [800, 680]}
+// fret-story {"schema": 1, "title": "Tactical HUD", "symbols": ["Scoreboard", "DeathRecap", "ObjectiveBanner", "HudLabel", "HudProgress", "HudFill", "HudSafeFrame", "VitalBar", "ActionPromptChip", "InventoryGrid", "InventorySlotCard", "WorldMarkerPin"], "viewport": [960, 760]}
 @fret(1)
 @story("game.tactical-hud")
 
@@ -32,32 +32,32 @@ export component Story() {
     col(
         w: 100%,
         h: clamp(100vh, .fit, .unbounded),
-        pad: 24dp,
-        gap: 16dp,
+        pad: 16dp,
+        gap: 12dp,
         bg: $game::GameTokens.curtain,
     ) {
         game::ObjectiveBanner(title: "Secure the relay", urgency: .Urgent, progress: 0.65)
-        flow(wrap: true, w: 100%, gap: 16dp, align_y: .start) {
-            game::Scoreboard(teams: teams, local_player: 2u64, w: clamp(0dp, 100%, 390dp))
+        flow(wrap: true, w: 100%, gap: 12dp, align_y: .start) {
+            game::Scoreboard(teams: teams, local_player: 2u64, w: clamp(0dp, 100%, 360dp))
             game::DeathRecap(
                 killer: "Rover",
                 lethal_source: "Pulse carbine",
                 respawn_countdown: "Respawn in 5 s",
-                w: clamp(0dp, 100%, 320dp),
+                w: clamp(0dp, 100%, 300dp),
                 damage: [
                     { id: 6u64, label: "Pulse carbine", share: 0.72 },
                     { id: 7u64, label: "Fall damage", share: 0.28 },
                 ],
             )
-        }
-        col(skin: game::HudPanelSkin, w: 240dp) {
-            game::HudLabel(label: "Shield charge")
-            game::HudProgress(
-                label: "Shield charge",
-                progress: 0.6,
-                ink: $game::GameTokens.resource.shield,
-                meter: true,
-            )
+            col(skin: game::HudPanelSkin, w: 220dp) {
+                game::HudLabel(label: "Shield charge")
+                game::HudProgress(
+                    label: "Shield charge",
+                    progress: 0.6,
+                    ink: $game::GameTokens.resource.shield,
+                    meter: true,
+                )
+            }
         }
         game::HudSafeFrame(band: .Action, label: "Combat overlay", h: 260dp) {
             fill content {

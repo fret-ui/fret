@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use fret_compiler::hir::{wire_table::CONTROLLERS, *};
+use fret_compiler::hir::*;
 use fret_compiler::query::{
     FileId, FrontendStatus, Manifest, PackageId, QueryDb, QueryError, QueryKind as Q,
 };
@@ -134,80 +134,6 @@ fn registry_corpus() {
         "allocations {allocations} exceeded 100 allocs/file budget across {} files",
         paths.len()
     );
-}
-#[test]
-fn controller_schema_matches_runtime() {
-    use fret_base::{CONTROL_SPECS, CONTROL_TAGS};
-    assert_eq!(CONTROLLERS.len(), 50);
-    assert_eq!(CONTROLLERS.len(), CONTROL_TAGS.len());
-    assert_eq!(CONTROLLERS.len(), CONTROL_SPECS.len());
-    for (i, spec) in CONTROLLERS.iter().enumerate() {
-        let runtime = &CONTROL_SPECS[i];
-        assert_eq!(spec.id.0 as usize, i + 1);
-        assert_eq!(spec.tag, CONTROL_TAGS[i].tag);
-        assert_eq!(spec.tag, runtime.tag);
-        assert_eq!(spec.roles.len(), runtime.parts.len());
-        let constraints = CONTROL_TAGS[i].parts();
-        assert_eq!(constraints.len(), spec.roles.len());
-        for (j, (role, part)) in spec.roles.iter().zip(runtime.parts).enumerate() {
-            let wire = WireRole::from_ids(spec.id.0, (j + 1) as u8).unwrap();
-            assert_eq!(wire, role.wire);
-            assert_eq!(WireRole::lookup(spec.name, role.nominal), Some(wire));
-            let constraint = &constraints[j];
-            assert_eq!(role.name, constraint.name);
-            assert_eq!(role.max_count.map(usize::from), constraint.max_count);
-            assert_eq!(
-                constraint.min_count,
-                usize::from(matches!(
-                    role.cardinality,
-                    wire_table::Cardinality::One | wire_table::Cardinality::OneOrMore
-                ))
-            );
-            assert_eq!(
-                role.paired_role
-                    .map(|p| spec.roles[usize::from(p.0) - 1].name),
-                constraint.paired_key
-            );
-            assert_eq!(constraint.required_when, part.required_when);
-            assert_eq!(constraint.placement, part.placement);
-            assert_eq!(constraint.role, part.role);
-            assert_eq!(constraint.routes, role.routes);
-            assert!(!constraint.live_bindings);
-            assert_eq!(role.name, part.name);
-            assert_eq!(
-                format!("{:?}", role.placement),
-                format!("{:?}", part.placement)
-            );
-            assert_eq!(
-                format!("{:?}", role.cardinality),
-                format!("{:?}", part.cardinality)
-            );
-            assert_eq!(format!("{:?}", role.ownership), format!("{:?}", part.role));
-            assert_eq!(role.routes, part.routes);
-            assert_eq!(part.required_when, None);
-            assert_eq!(
-                role.projected,
-                runtime
-                    .projections
-                    .iter()
-                    .any(|p| p.part == Some(part.id()))
-            );
-        }
-    }
-    assert_eq!(
-        CONTROLLERS.iter().map(|c| c.roles.len()).sum::<usize>(),
-        226
-    );
-    // Pin root and part projection order, semantics, pseudo-state bits and output keys.
-    let mut bytes = Vec::new();
-    for spec in CONTROL_SPECS.iter() {
-        bytes.extend_from_slice(format!("{:?}", spec.projections).as_bytes());
-    }
-    assert_eq!(fret_compiler::blake3_64(&bytes), 398783785443375029);
-    for (c, r) in [(0, 0), (1, 0), (0, 1), (30, 1), (255, 1), (26, 7)] {
-        assert!(WireRole::from_ids(c, r).is_none());
-    }
-    assert_eq!(WireRole::lookup("Tabs", "Panel"), WireRole::from_ids(26, 3));
 }
 
 #[test]
