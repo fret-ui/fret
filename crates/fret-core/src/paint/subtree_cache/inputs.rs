@@ -67,7 +67,10 @@ pub(in super::super) fn supports_rich(
             .or(context.parent_origin);
         let id = node.id;
         stats.probe_node();
-        if tree.is_exiting_snapshot(id) || tree.portal_host(id).is_some() {
+        if tree.is_exiting_snapshot(id)
+            || tree.portal_host(id).is_some()
+            || tree.styles.corner_radius_mode(id).is_some()
+        {
             return None;
         }
         let bounds = node.rect(tree, origin)?;

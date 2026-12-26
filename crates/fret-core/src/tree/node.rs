@@ -1,7 +1,10 @@
 use fret_render::{Color, Corners, Rect, TextureFit, TextureSampling};
 use smol_str::SmolStr;
 
-use crate::{CursorIcon, UiValue, semantics::SemanticsNode, text::TextStyle};
+use crate::{
+    CornerRadiusMode, CursorIcon, HitMode, TextColorSpec, UiValue, semantics::SemanticsNode,
+    text::TextStyle,
+};
 
 use super::{NodeId, NodeKind, NodeStyle, Transform2d, TreeError, UiTree};
 
@@ -56,12 +59,18 @@ node_setters! {
     set_background(color: Color) -> ();
     /// Changes the default text foreground used during paint.
     set_text_color(color: Color) -> ();
+    /// Updates the authored foreground color intent (`.inherit`, `.transparent`, or explicit color).
+    set_text_color_spec(spec: TextColorSpec) -> bool;
     /// Sets the node opacity, clamped to `[0, 1]`.
     set_opacity(opacity: f32) -> ();
     /// Sets the uniform border width in logical pixels and its paint color.
     set_border(width: f32, color: Color) -> ();
     /// Replaces the corner radii used by drawing and rounded hit geometry.
     set_corners(corners: Corners) -> ();
+    /// Sets the paint-domain corner radius derivation policy (`Explicit`, `Concentric`, `ParentRadius`).
+    set_corner_radius_mode(mode: CornerRadiusMode) -> ();
+    /// Sets the high-level pointer hit-testing policy (`Solid`, `Bounds`, `Auto`, `None`).
+    set_hit_mode(mode: HitMode) -> ();
     /// Replaces or clears the inline material payload. The maximum is 64 bytes.
     set_material_parameters(payload: Option<&[u8]>) -> ();
     /// Updates the vertex count for a custom material. Zero skips the draw.

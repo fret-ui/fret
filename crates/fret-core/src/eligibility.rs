@@ -1,7 +1,7 @@
 //! The node-local part of layout, presentation, and interaction eligibility.
 
 use crate::{
-    NodeId, PointerFilter, PseudoState, SeatId, UiTree,
+    HitMode, NodeId, PointerFilter, PseudoState, SeatId, UiTree,
     behaviors::{Interaction, LayerKind},
     layout::Display,
     semantics::SemanticsFlags as Flags,
@@ -146,11 +146,18 @@ impl UiTree {
         let state = self.pseudo_state(id);
         presentation.set(Flags::DISABLED, state.contains(PseudoState::DISABLED));
         presentation.set(Flags::READ_ONLY, state.contains(PseudoState::READ_ONLY));
-        let pointer_filter =
+        let mut pointer_filter =
             match style.map_or(PointerFilter::IgnoreTree, |style| style.pointer_filter) {
                 PointerFilter::IgnoreSelf if self.control_hit_target(id) => PointerFilter::Pass,
                 filter => filter,
             };
+        if matches!(
+            pointer_filter,
+            PointerFilter::Pass | PointerFilter::Stop | PointerFilter::StopScroll
+        ) && self.resolve_effective_hit_mode(id) == HitMode::None
+        {
+            pointer_filter = PointerFilter::IgnoreSelf;
+        }
         NodeEligibility {
             presentation,
             aria_hidden: style.is_some_and(|style| style.aria_hidden()),

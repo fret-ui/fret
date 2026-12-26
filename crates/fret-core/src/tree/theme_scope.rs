@@ -10,11 +10,53 @@ use crate::runtime::{
     TokenSchemaId, TokenSlotId,
 };
 use crate::text::{FontWeight, LineHeight, ResolvedTextStyle, TextVerticalAlign};
-use crate::{DirtyFlags, NodeId, UiTree, UiValue};
+use crate::{DirtyFlags, NodeId, TreeError, UiTree, UiValue};
 
 pub use crate::runtime::{ThemeMetricValue, ThemeScopeDiff};
 
 use super::{NodeLinks, slot_index, text_scratch::TextEffects};
+
+/// Authored foreground color intent for text and icons.
+///
+/// Separates explicit rendered-host inheritance (`.inherit`) from explicit transparency
+/// (`.transparent`) and concrete RGBA colors without breaking `NodeStyle::text_color`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum TextColorSpec {
+    /// Inherit foreground ink from the rendered-host typography chain (or `@portal` baseline).
+    #[default]
+    Inherit,
+    /// Explicitly paint with `Color::TRANSPARENT`, overriding inherited ink.
+    Transparent,
+    /// Explicitly paint with a concrete linear RGBA color, overriding inherited ink.
+    Explicit(Color),
+}
+
+impl TextColorSpec {
+    /// Returns the explicit linear RGBA color when not inheriting.
+    pub const fn explicit_color(self) -> Option<Color> {
+        match self {
+            Self::Inherit => None,
+            Self::Transparent => Some(Color::TRANSPARENT),
+            Self::Explicit(color) => Some(color),
+        }
+    }
+
+    /// Reports whether this color specification inherits from the rendered host.
+    pub const fn is_inherit(self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+
+    /// Reports whether this color specification explicitly requests transparent ink.
+    pub const fn is_transparent(self) -> bool {
+        matches!(self, Self::Transparent)
+    }
+}
+
+impl From<Color> for TextColorSpec {
+    fn from(color: Color) -> Self {
+        Self::Explicit(color)
+    }
+}
 
 type Token = (TokenSchemaId, TokenSlotId);
 
@@ -114,6 +156,7 @@ pub(crate) struct ThemeScopes {
     hosts: FxHashMap<ThemeScopeId, NodeId>,
     lexical_parents: SparseSecondaryMap<NodeId, NodeId>,
     lexical_children: SparseSecondaryMap<NodeId, SmallVec<[NodeId; 2]>>,
+    portal_roots: FxHashSet<NodeId>,
     metrics: TextMetricsPool,
     typography: SparseSecondaryMap<NodeId, Typography>,
     layout: SparseSecondaryMap<NodeId, [Option<(Token, Length)>; 6]>,
@@ -153,17 +196,25 @@ impl ThemeScopes {
         false
     }
 
-    fn parent(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<NodeId> {
+    fn lexical_parent(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<NodeId> {
         let physical = links.get(id)?.parent;
         self.lexical_parents.get(id).copied().or(physical)
     }
 
-    fn ancestry<'a>(
+    fn rendered_parent(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<NodeId> {
+        links.get(id)?.parent
+    }
+
+    fn is_portal_root(&self, id: NodeId) -> bool {
+        !self.portal_roots.is_empty() && self.portal_roots.contains(&id)
+    }
+
+    fn lexical_ancestry<'a>(
         &'a self,
         id: NodeId,
         links: &'a SlotMap<NodeId, NodeLinks>,
     ) -> impl Iterator<Item = NodeId> + 'a {
-        std::iter::successors(Some(id), |&id| self.parent(id, links)).take(links.len())
+        std::iter::successors(Some(id), |&id| self.lexical_parent(id, links)).take(links.len())
     }
 
     fn remove_lexical_parent(&mut self, id: NodeId) {
@@ -179,17 +230,112 @@ impl ThemeScopes {
 
     fn scope(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> Option<ThemeScopeId> {
         (!self.anchors.is_empty()).then_some(())?;
-        self.ancestry(id, links)
+        self.lexical_ancestry(id, links)
             .find_map(|node| self.anchors.get(node).copied())
     }
 
+    pub(crate) fn context_for_schema(
+        &self,
+        scope: ThemeScopeId,
+        schema: TokenSchemaId,
+    ) -> Option<ThemeContextId> {
+        self.scopes.context_for_schema(scope, schema)
+    }
+
+    fn enclosing_theme_baseline(
+        &self,
+        id: NodeId,
+        lexical_parent_scope: Option<ThemeScopeId>,
+        links: &SlotMap<NodeId, NodeLinks>,
+    ) -> NodeTypographySlots {
+        if let Some(scope) = lexical_parent_scope
+            && let Some(entry) = self.scopes.get(scope)
+        {
+            return entry.theme_baseline;
+        }
+        let root = self.lexical_ancestry(id, links).last().unwrap_or(id);
+        (root != id)
+            .then(|| self.typography.get(root).map(|entry| entry.effective))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    fn theme_baseline_for(
+        &self,
+        id: NodeId,
+        links: &SlotMap<NodeId, NodeLinks>,
+    ) -> NodeTypographySlots {
+        let anchor = self.anchors.get(id).copied();
+        let lexical_parent_scope = self
+            .lexical_parent(id, links)
+            .and_then(|parent| self.scope(parent, links));
+        if let Some(scope) = anchor.or(lexical_parent_scope)
+            && let Some(entry) = self.scopes.get(scope)
+        {
+            return entry.theme_baseline;
+        }
+        let root = self.lexical_ancestry(id, links).last().unwrap_or(id);
+        (root != id)
+            .then(|| self.typography.get(root).map(|entry| entry.effective))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    fn typography_token_scope(
+        &self,
+        id: NodeId,
+        flag: Flags,
+        links: &SlotMap<NodeId, NodeLinks>,
+    ) -> Option<ThemeScopeId> {
+        if self.lexical_parents.is_empty() {
+            return self.scope(id, links);
+        }
+        let mut crossed_projection = false;
+        let mut cursor = Some(id);
+        let mut steps = 0;
+        let limit = links.len();
+        while let Some(node) = cursor {
+            if steps >= limit {
+                break;
+            }
+            steps += 1;
+            if let Some(entry) = self.typography.get(node)
+                && (self.metrics.present(entry.own.metrics_id).contains(flag) || entry.reset)
+            {
+                return self.scope(if crossed_projection { node } else { id }, links);
+            }
+            if self.is_portal_root(node) {
+                return self.scope(if crossed_projection { node } else { id }, links);
+            }
+            if self.lexical_parents.contains_key(node) {
+                crossed_projection = true;
+            }
+            cursor = self.rendered_parent(node, links);
+        }
+        self.scope(id, links)
+    }
+
     fn inherited(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> NodeTypographySlots {
-        if self.typography.is_empty() {
+        if self.typography.is_empty() && self.scopes.is_empty() {
             return NodeTypographySlots::default();
         }
-        self.ancestry(id, links)
-            .find_map(|node| self.typography.get(node).map(|entry| entry.effective))
-            .unwrap_or_default()
+        let mut cursor = Some(id);
+        let mut steps = 0;
+        let limit = links.len();
+        while let Some(node) = cursor {
+            if steps >= limit {
+                break;
+            }
+            steps += 1;
+            if let Some(entry) = self.typography.get(node) {
+                return entry.effective;
+            }
+            if self.is_portal_root(node) {
+                return self.theme_baseline_for(node, links);
+            }
+            cursor = self.rendered_parent(node, links);
+        }
+        NodeTypographySlots::default()
     }
 
     fn projected(&self, id: NodeId, links: &SlotMap<NodeId, NodeLinks>) -> NodeTypographySlots {
@@ -270,7 +416,6 @@ impl ThemeScopes {
             return style;
         };
         let present = self.metrics.present(slots.metrics_id);
-        let scope = self.scope(id, links);
         let frozen = self.frozen.get(id);
         let viewport = frozen.and_then(|style| style.viewport).unwrap_or(viewport);
         macro_rules! field {
@@ -279,7 +424,10 @@ impl ThemeScopes {
                     match metrics.$name {
                         MetricField::Literal(value) => Some(value),
                         MetricField::Token(schema, slot) => match frozen.map_or_else(
-                            || self.token(scope, (schema, slot)),
+                            || {
+                                let scope = self.typography_token_scope(id, Flags::$flag, links);
+                                self.token(scope, (schema, slot))
+                            },
                             |row| row.tokens[$index],
                         ) {
                             Some(ThemeMetricValue::$variant(value)) => Some(value),
@@ -360,7 +508,14 @@ impl UiTree {
             match metrics.font_size {
                 MetricField::Literal(size) => Some(size),
                 MetricField::Token(schema, slot) => match scopes.frozen.get(id).map_or_else(
-                    || scopes.token(scopes.scope(id, &self.links), (schema, slot)),
+                    || {
+                        let scope = scopes.typography_token_scope(
+                            id,
+                            Flags::OVERRIDE_FONT_SIZE,
+                            &self.links,
+                        );
+                        scopes.token(scope, (schema, slot))
+                    },
                     |row| row.tokens[1],
                 ) {
                     Some(ThemeMetricValue::Length(size)) => Some(size),
@@ -385,7 +540,14 @@ impl UiTree {
             let font_id = match metrics.font_family {
                 MetricField::Literal(font_id) => font_id,
                 MetricField::Token(schema, slot) => match scopes.frozen.get(id).map_or_else(
-                    || scopes.token(scopes.scope(id, &self.links), (schema, slot)),
+                    || {
+                        let scope = scopes.typography_token_scope(
+                            id,
+                            Flags::OVERRIDE_FONT_FAMILY,
+                            &self.links,
+                        );
+                        scopes.token(scope, (schema, slot))
+                    },
                     |row| row.tokens[0],
                 ) {
                     Some(ThemeMetricValue::FontFamily(font_id)) => font_id,
@@ -455,13 +617,19 @@ impl UiTree {
         }
         let parent = self
             .theme_scopes
-            .parent(root, &self.links)
+            .lexical_parent(root, &self.links)
             .and_then(|node| self.node_theme_scope(node));
+        let theme_baseline = if self.theme_scopes.is_portal_root(root) {
+            self.theme_scopes
+                .enclosing_theme_baseline(root, parent, &self.links)
+        } else {
+            self.theme_scopes.inherited(root, &self.links)
+        };
         let id = self.theme_scopes.scopes.insert(ThemeScopeEntry {
             ctx: context,
             parent,
             overridden_schemas,
-            theme_baseline: self.theme_scopes.inherited(root, &self.links),
+            theme_baseline,
             paint_dynamic_subs: None,
         })?;
         self.theme_scopes.hosts.insert(id, root);
@@ -502,7 +670,7 @@ impl UiTree {
                 !self.links.contains_key(parent)
                     || self
                         .theme_scopes
-                        .ancestry(parent, &self.links)
+                        .lexical_ancestry(parent, &self.links)
                         .any(|id| id == root)
             })
         {
@@ -566,7 +734,7 @@ impl UiTree {
 
     pub(crate) fn in_lexical_theme_subtree(&self, node: NodeId, root: NodeId) -> bool {
         self.theme_scopes
-            .ancestry(node, &self.links)
+            .lexical_ancestry(node, &self.links)
             .any(|id| id == root)
     }
 
@@ -576,7 +744,7 @@ impl UiTree {
         roots: &FxHashSet<NodeId>,
     ) -> bool {
         self.theme_scopes
-            .ancestry(node, &self.links)
+            .lexical_ancestry(node, &self.links)
             .any(|id| roots.contains(&id))
     }
 
@@ -761,7 +929,7 @@ impl UiTree {
         if previous != color_ink {
             self.release_projected_foreground(id, previous);
         }
-        self.refresh_theme_subtree(id);
+        self.refresh_typography_change(id);
         true
     }
 
@@ -859,8 +1027,119 @@ impl UiTree {
         if !reset && entry.own == NodeTypographySlots::default() {
             self.theme_scopes.typography.remove(id);
         }
-        self.refresh_theme_subtree(id);
+        self.refresh_typography_change(id);
         true
+    }
+
+    /// Returns the resolved 8-byte rendered-host [`NodeTypographySlots`] for `id`.
+    pub fn node_typography_slots(&self, id: NodeId) -> NodeTypographySlots {
+        if !self.links.contains_key(id) {
+            return NodeTypographySlots::default();
+        }
+        self.theme_scopes.projected(id, &self.links)
+    }
+
+    /// Updates `id`'s authored foreground color intent (`.inherit`, `.transparent`, or explicit
+    /// RGBA color) while preserving all other typography metric overrides.
+    pub fn set_node_text_color_spec(
+        &mut self,
+        id: NodeId,
+        spec: TextColorSpec,
+    ) -> Result<bool, TreeError> {
+        self.kind(id).ok_or(TreeError::MissingNode)?;
+        if self.is_exiting_snapshot(id) {
+            return Ok(false);
+        }
+        let (metrics, overrides) = self.theme_scopes.typography.get(id).map_or(
+            (TextMetrics::default(), Flags::empty()),
+            |entry| {
+                let metrics_id = entry.own.metrics_id;
+                (
+                    self.theme_scopes
+                        .metrics
+                        .get(metrics_id)
+                        .copied()
+                        .unwrap_or_default(),
+                    self.theme_scopes.metrics.present(metrics_id),
+                )
+            },
+        );
+        match spec {
+            TextColorSpec::Inherit => {
+                let mut changed = false;
+                if overrides.contains(Flags::OVERRIDE_COLOR) {
+                    changed |= self.set_node_typography(
+                        id,
+                        metrics,
+                        InkSlotId::default(),
+                        overrides - Flags::OVERRIDE_COLOR,
+                    );
+                }
+                if self.styles.visual[id].text_color != Color::BLACK {
+                    self.styles.visual[id].text_color = Color::BLACK;
+                    self.mark_dirty(id, DirtyFlags::PAINT);
+                    changed = true;
+                }
+                Ok(changed)
+            }
+            TextColorSpec::Transparent | TextColorSpec::Explicit(_) => {
+                let color = spec.explicit_color().unwrap_or(Color::TRANSPARENT);
+                let color_changed = self.styles.visual[id].text_color != color;
+                if color_changed {
+                    self.set_paint_property(id, "color", UiValue::Color(color))?;
+                }
+                let projected =
+                    self.project_node_typography(id, metrics, overrides | Flags::OVERRIDE_COLOR);
+                Ok(color_changed || projected)
+            }
+        }
+    }
+
+    pub(super) fn set_text_color_spec(
+        &mut self,
+        id: NodeId,
+        spec: TextColorSpec,
+    ) -> Result<bool, TreeError> {
+        self.set_node_text_color_spec(id, spec)
+    }
+
+    /// Returns `id`'s authored foreground color intent (`.inherit`, `.transparent`, or explicit).
+    pub fn node_text_color_spec(&self, id: NodeId) -> TextColorSpec {
+        let Some(entry) = self.theme_scopes.typography.get(id) else {
+            return TextColorSpec::Inherit;
+        };
+        if !self
+            .theme_scopes
+            .metrics
+            .present(entry.own.metrics_id)
+            .contains(Flags::OVERRIDE_COLOR)
+        {
+            return TextColorSpec::Inherit;
+        }
+        let color = self
+            .resolve_ink(id, entry.own.color_ink)
+            .unwrap_or(self.styles.visual[id].text_color);
+        if color == Color::TRANSPARENT {
+            TextColorSpec::Transparent
+        } else {
+            TextColorSpec::Explicit(color)
+        }
+    }
+
+    pub(super) fn typography_token_scope(&self, id: NodeId, flag: Flags) -> Option<ThemeScopeId> {
+        self.theme_scopes
+            .typography_token_scope(id, flag, &self.links)
+    }
+
+    pub(crate) fn set_theme_portal_root(&mut self, id: NodeId, enabled: bool) {
+        let changed = if enabled {
+            self.theme_scopes.portal_roots.insert(id)
+        } else {
+            self.theme_scopes.portal_roots.remove(&id)
+        };
+        if changed {
+            self.refresh_typography_subtree_if_used(id);
+        }
     }
 
     /// Returns the inherited foreground ink for a node that uses scoped typography.
@@ -969,7 +1248,7 @@ impl UiTree {
 
     fn mark_theme_geometry_spine(&mut self, mut id: NodeId) {
         while self.theme_scopes.geometry_spines.insert(id) {
-            let Some(parent) = self.theme_scopes.parent(id, &self.links) else {
+            let Some(parent) = self.theme_scopes.lexical_parent(id, &self.links) else {
                 break;
             };
             id = parent;
@@ -1147,6 +1426,37 @@ impl UiTree {
                         tree.refresh_theme_geometry(id, Some(applicable));
                         true
                     });
+                    if applicable.metrics != [0; 4]
+                        && !self.theme_scopes.lexical_parents.is_empty()
+                        && !self.theme_scopes.typography.is_empty()
+                    {
+                        self.walk_rendered_typography_subtree(root, |tree, id| {
+                            if id != root && tree.theme_scopes.anchors.contains_key(id)
+                                || tree.is_exiting_snapshot(id)
+                            {
+                                return false;
+                            }
+                            if tree.kinds.text_content(id).is_some() {
+                                let slots = tree.theme_scopes.inherited(id, &tree.links);
+                                let metrics = tree
+                                    .theme_scopes
+                                    .metrics
+                                    .get(slots.metrics_id)
+                                    .copied()
+                                    .unwrap_or_default();
+                                if metrics.depends_on(applicable.metrics) {
+                                    if let Some(edit) = tree.text_edits.get_mut(id) {
+                                        edit.invalidate_geometry();
+                                    }
+                                    tree.mark_dirty(
+                                        id,
+                                        DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+                                    );
+                                }
+                            }
+                            true
+                        });
+                    }
                 }
             }
             self.theme_scopes.revisits = anchors;
@@ -1220,29 +1530,53 @@ impl UiTree {
         self.theme_scopes.walk = stack;
     }
 
-    pub(super) fn refresh_theme_subtree_if_used(&mut self, root: NodeId) {
-        let theme = &self.theme_scopes;
-        if theme.anchors.is_empty() && theme.typography.is_empty() && theme.layout.is_empty() {
+    fn walk_rendered_typography_subtree(
+        &mut self,
+        root: NodeId,
+        mut enter: impl FnMut(&mut Self, NodeId) -> bool,
+    ) {
+        if !enter(self, root) {
             return;
         }
-        // Physical moves can precede the authored reparent during reconciliation.
-        if !theme.lexical_parents.is_empty()
-            && theme
-                .parent(root, &self.links)
-                .is_some_and(|parent| theme.ancestry(parent, &self.links).any(|id| id == root))
-        {
-            return;
+        let mut stack = std::mem::take(&mut self.theme_scopes.walk);
+        stack.push((root, 0));
+        while let Some((node, child)) = stack.last_mut() {
+            let physical = self.children(*node);
+            if let Some(&id) = physical.get(*child) {
+                *child += 1;
+                if id != root && enter(self, id) {
+                    stack.push((id, 0));
+                }
+            } else {
+                stack.pop();
+            }
         }
-        self.refresh_theme_subtree(root);
+        self.theme_scopes.walk = stack;
     }
 
-    fn refresh_theme_subtree(&mut self, root: NodeId) {
-        if self.theme_scopes.geometry_spines.contains(root)
-            && let Some(parent) = self.theme_scopes.parent(root, &self.links)
-        {
-            self.mark_theme_geometry_spine(parent);
+    pub(super) fn refresh_typography_subtree_if_used(&mut self, root: NodeId) {
+        let theme = &self.theme_scopes;
+        if theme.anchors.is_empty() && theme.typography.is_empty() {
+            return;
         }
-        self.walk_theme_subtree(root, |tree, id| {
+        self.refresh_typography_subtree(root);
+    }
+
+    fn refresh_typography_change(&mut self, root: NodeId) {
+        let is_theme_host = self
+            .theme_scopes
+            .anchors
+            .get(root)
+            .is_some_and(|scope| self.theme_scopes.hosts.get(scope) == Some(&root));
+        if is_theme_host {
+            self.refresh_theme_subtree(root);
+        } else {
+            self.refresh_typography_subtree(root);
+        }
+    }
+
+    fn refresh_typography_subtree(&mut self, root: NodeId) {
+        self.walk_rendered_typography_subtree(root, |tree, id| {
             if tree.is_exiting_snapshot(id) {
                 return false;
             }
@@ -1255,6 +1589,57 @@ impl UiTree {
         self.invalidate_global_paint();
     }
 
+    pub(super) fn refresh_theme_subtree_if_used(&mut self, root: NodeId) {
+        let theme = &self.theme_scopes;
+        if theme.anchors.is_empty() && theme.typography.is_empty() && theme.layout.is_empty() {
+            return;
+        }
+        // Physical moves can precede the authored reparent during reconciliation.
+        if !theme.lexical_parents.is_empty()
+            && theme
+                .lexical_parent(root, &self.links)
+                .is_some_and(|parent| {
+                    theme
+                        .lexical_ancestry(parent, &self.links)
+                        .any(|id| id == root)
+                })
+        {
+            return;
+        }
+        self.refresh_theme_subtree(root);
+    }
+
+    fn refresh_theme_subtree(&mut self, root: NodeId) {
+        if self.theme_scopes.geometry_spines.contains(root)
+            && let Some(parent) = self.theme_scopes.lexical_parent(root, &self.links)
+        {
+            self.mark_theme_geometry_spine(parent);
+        }
+        self.walk_theme_subtree(root, |tree, id| {
+            if tree.is_exiting_snapshot(id) {
+                return false;
+            }
+            tree.refresh_typography_node(id);
+            tree.refresh_theme_geometry(id, None);
+            true
+        });
+        if !self.theme_scopes.lexical_parents.is_empty()
+            && (!self.theme_scopes.typography.is_empty() || !self.theme_scopes.hosts.is_empty())
+        {
+            self.walk_rendered_typography_subtree(root, |tree, id| {
+                if tree.is_exiting_snapshot(id) {
+                    return false;
+                }
+                tree.refresh_typography_node(id);
+                tree.refresh_theme_geometry(id, None);
+                true
+            });
+        }
+        self.dirty_visuals = true;
+        self.layout.dirty_all_surfaces();
+        self.invalidate_global_paint();
+    }
+
     pub(super) fn refresh_typography_node(&mut self, id: NodeId) {
         if self.theme_scopes.typography.is_empty()
             && self.theme_scopes.hosts.is_empty()
@@ -1262,13 +1647,15 @@ impl UiTree {
         {
             return;
         }
-        let parent = self.theme_scopes.parent(id, &self.links);
-        let inherited = parent.map_or_else(NodeTypographySlots::default, |parent| {
+        let lexical_parent = self.theme_scopes.lexical_parent(id, &self.links);
+        let rendered_parent = self.theme_scopes.rendered_parent(id, &self.links);
+        let is_portal = self.theme_scopes.is_portal_root(id);
+        let inherited = rendered_parent.map_or_else(NodeTypographySlots::default, |parent| {
             self.theme_scopes.inherited(parent, &self.links)
         });
         let anchor = self.theme_scopes.anchors.get(id).copied();
         let host = anchor.filter(|scope| self.theme_scopes.hosts.get(scope) == Some(&id));
-        let parent_scope = parent.and_then(|parent| self.node_theme_scope(parent));
+        let parent_scope = lexical_parent.and_then(|parent| self.node_theme_scope(parent));
         let theme = &mut self.theme_scopes;
         if let Some(host) = host {
             if let Some(previous) = theme.scopes.get(host).map(|scope| scope.parent)
@@ -1294,20 +1681,17 @@ impl UiTree {
                 contrast_geometry_changed = theme.geometry_spines.contains(id);
             }
         }
-        let mut effective = inherited;
-        if theme.typography.get(id).is_some_and(|entry| entry.reset) && host.is_none() {
-            let root = theme.ancestry(id, &self.links).last().unwrap_or(id);
-            effective = anchor
-                .or(parent_scope)
-                .and_then(|scope| theme.scopes.get(scope))
-                .map(|scope| scope.theme_baseline)
-                .or_else(|| {
-                    (root != id)
-                        .then(|| theme.typography.get(root).map(|root| root.effective))
-                        .flatten()
-                })
-                .unwrap_or_default();
-        }
+        let mut effective = if is_portal {
+            if host.is_some() {
+                theme.enclosing_theme_baseline(id, parent_scope, &self.links)
+            } else {
+                theme.theme_baseline_for(id, &self.links)
+            }
+        } else if theme.typography.get(id).is_some_and(|entry| entry.reset) && host.is_none() {
+            theme.theme_baseline_for(id, &self.links)
+        } else {
+            inherited
+        };
         if let Some(entry) = theme.typography.get_mut(id) {
             let overrides = theme.metrics.present(entry.own.metrics_id);
             if let Some(own) = theme.metrics.get(entry.own.metrics_id).copied() {
@@ -1355,6 +1739,7 @@ impl UiTree {
         }
         let theme = &mut self.theme_scopes;
         theme.remove_lexical_parent(id);
+        theme.portal_roots.remove(&id);
         for &node in &projections {
             theme.lexical_parents.remove(node);
         }
@@ -1407,24 +1792,28 @@ impl UiTree {
             .get(slots.metrics_id)
             .copied()
             .unwrap_or_default();
-        let scope = self.node_theme_scope(id);
         macro_rules! freeze {
-            ($($field:ident),+ $(,)?) => {[$(match metrics.$field {
-                MetricField::Token(schema, slot) => self.theme_scopes.token(scope, (schema, slot)),
+            ($(($field:ident, $flag:ident)),+ $(,)?) => {[$(match metrics.$field {
+                MetricField::Token(schema, slot) => {
+                    let scope = self
+                        .theme_scopes
+                        .typography_token_scope(id, Flags::$flag, &self.links);
+                    self.theme_scopes.token(scope, (schema, slot))
+                }
                 MetricField::Literal(_) => None,
             }),+]};
         }
         let tokens = freeze!(
-            font_family,
-            font_size,
-            font_weight,
-            line_height,
-            text_align,
-            font_style,
-            font_numeric,
-            letter_spacing,
-            lang,
-            overflow_wrap
+            (font_family, OVERRIDE_FONT_FAMILY),
+            (font_size, OVERRIDE_FONT_SIZE),
+            (font_weight, OVERRIDE_FONT_WEIGHT),
+            (line_height, OVERRIDE_LINE_HEIGHT),
+            (text_align, OVERRIDE_TEXT_ALIGN),
+            (font_style, OVERRIDE_FONT_STYLE),
+            (font_numeric, OVERRIDE_FONT_NUMERIC),
+            (letter_spacing, OVERRIDE_LETTER_SPACING),
+            (lang, OVERRIDE_LANG),
+            (overflow_wrap, OVERRIDE_OVERFLOW_WRAP)
         );
         let viewport = self.layout_view(id);
         let foreground = present

@@ -120,6 +120,25 @@ records! {
         /// Stops wheel and trackpad input from bubbling to outer nodes.
         StopScroll,
     }
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+    #[repr(u8)]
+    /// High-level pointer hit-testing policy for a retained node.
+    ///
+    /// [`Self::Solid`] preserves Freeze A's default [`PointerFilter`] picking. [`Self::Auto`]
+    /// opts into ADR-0029 safe leaf defaults: decorative [`NodeKind::Icon`] and
+    /// [`NodeKind::Sprite`] leaves without explicit pointer handlers or focusability resolve
+    /// to [`Self::None`], while interactive icons/sprites and other primitives hit-test normally.
+    pub enum HitMode {
+        /// Hit-tests the node's rendered contour governed by [`PointerFilter`] (Freeze A default).
+        #[default]
+        Solid = 0,
+        /// Hit-tests the node's full rectangular bounding box regardless of corner rounding.
+        Bounds = 1,
+        /// Resolves decorative icon/sprite leaves without pointer handlers or focus to [`Self::None`].
+        Auto = 2,
+        /// Excludes the node itself from pointer hit-testing while allowing descendants/siblings to hit.
+        None = 3,
+    }
     #[derive(Clone, PartialEq)]
     /// Compact node kind distinguishing rendering and interaction semantics.
     pub enum NodeKind {
@@ -413,6 +432,7 @@ pub(crate) use parse_enum;
 
 pub(crate) mod exit;
 pub use exit::{PanelExit, PanelPresence};
+mod item_group;
 mod mod_runtime;
 mod node;
 mod paint_slots;
@@ -420,11 +440,11 @@ mod text_scratch;
 pub(crate) mod theme_scope;
 pub use mod_runtime::{ModFrameDiagnostic, ModFrameUsage, ModRuntimeId};
 pub use paint_slots::ThemedBackground;
-pub use theme_scope::{ThemeLayoutProperty, ThemeMetricValue, ThemeScopeDiff};
+pub use theme_scope::{TextColorSpec, ThemeLayoutProperty, ThemeMetricValue, ThemeScopeDiff};
 pub(crate) mod style;
 pub use node::NodeMut;
 use style::StyleColumns;
-pub use style::{ClipPath, NodeStyle};
+pub use style::{ClipPath, CornerRadiusMode, NodeStyle};
 
 records! {
     #[derive(Clone, Default)]
@@ -769,6 +789,7 @@ tree_columns! {
         pub(crate) text_decorations: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
         themed_backgrounds: SparseSecondaryMap<NodeId, ThemedBackground>,
         frozen_backgrounds: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
+        pub(crate) item_groups: SparseSecondaryMap<NodeId, item_group::ItemGroupBounds>,
     }
     sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, pub(crate) control_suppress_default_click, pub(crate) control_debug_overlay, anim_frame_requests, }
     fields {
@@ -1234,15 +1255,106 @@ impl UiTree {
         };
         pub(crate) fn set_corners(&mut self, id: NodeId, corners: Corners) -> Result<(), TreeError> = {
             self.links.get(id).ok_or(TreeError::MissingNode)?;
-            let direction = self.layout.direction(id);
-            let previous = self.styles.resolved_corners(id, direction);
+            let previous = self.resolved_corners(id);
             if self.styles.set_corners(id, corners) {
-                if self.styles.resolved_corners(id, direction) != previous {
+                if self.resolved_corners(id) != previous {
                     self.request_placement_refresh(id);
                 }
                 self.style_changed(id, PAINT_HIT, false, true);
             }
             Ok(())
+        };
+        /// Returns the node's paint-domain corner radius derivation policy.
+        pub fn corner_radius_mode(&self, id: NodeId) -> CornerRadiusMode =
+            self.styles.corner_radius_mode(id).copied().unwrap_or_default();
+        /// Updates the node's paint-domain corner radius derivation policy (`Explicit`, `Concentric`, `ParentRadius`).
+        pub fn set_corner_radius_mode(&mut self, id: NodeId, mode: CornerRadiusMode) -> Result<(), TreeError> = {
+            self.links.get(id).ok_or(TreeError::MissingNode)?;
+            let previous = self.resolved_corners(id);
+            if self.styles.set_corner_radius_mode(id, mode) {
+                if self.resolved_corners(id) != previous {
+                    self.request_placement_refresh(id);
+                }
+                self.style_changed(id, PAINT_HIT, false, true);
+            }
+            Ok(())
+        };
+        /// Returns the node's authored high-level pointer hit-testing policy.
+        pub fn hit_mode(&self, id: NodeId) -> HitMode =
+            self.styles.hit_mode(id).copied().unwrap_or_default();
+        /// Updates the node's high-level pointer hit-testing policy (`Solid`, `Bounds`, `Auto`, `None`).
+        pub fn set_hit_mode(&mut self, id: NodeId, mode: HitMode) -> Result<(), TreeError> = {
+            self.links.get(id).ok_or(TreeError::MissingNode)?;
+            if self.styles.set_hit_mode(id, mode) {
+                self.style_changed(id, PAINT_HIT.union(Dirty::A11Y), false, true);
+            }
+            Ok(())
+        };
+        /// Resolves the effective [`HitMode`] for `id`, applying ADR-0029 safe leaf defaults
+        /// when `hit_mode == HitMode::Auto`: decorative [`NodeKind::Icon`] and
+        /// [`NodeKind::Sprite`] leaves without explicit pointer handlers or focusability
+        /// resolve to [`HitMode::None`].
+        pub fn resolve_effective_hit_mode(&self, id: NodeId) -> HitMode = {
+            let Some(kind) = self.kind(id) else {
+                return HitMode::None;
+            };
+            match self.hit_mode(id) {
+                HitMode::Solid => HitMode::Solid,
+                HitMode::Bounds => HitMode::Bounds,
+                HitMode::None => HitMode::None,
+                HitMode::Auto => {
+                    if matches!(kind, NodeKind::Icon(_) | NodeKind::Sprite { .. })
+                        && self.focus_mode(id) == FocusMode::None
+                        && !self.has_pointer_event_handler(id)
+                    {
+                        HitMode::None
+                    } else {
+                        HitMode::Solid
+                    }
+                }
+            }
+        };
+        /// Resolves the node's effective physical corner radii, honoring `Direction` and any
+        /// paint-domain [`CornerRadiusMode`] (`.concentric` / `.parent_radius`).
+        pub fn resolved_corners(&self, id: NodeId) -> Corners = {
+            if !self.links.contains_key(id) {
+                return Corners::default();
+            }
+            if self.corner_radius_mode(id) == CornerRadiusMode::Explicit {
+                return self.styles.resolved_corners(id, self.layout.direction(id));
+            }
+            let mut chain = SmallVec::<[NodeId; 8]>::new();
+            let mut cursor = Some(id);
+            while let Some(node) = cursor {
+                chain.push(node);
+                if self.corner_radius_mode(node) == CornerRadiusMode::Explicit {
+                    break;
+                }
+                cursor = self.layout_box_parent(node);
+            }
+            let mut frame = crate::paint::ConcentricFrame::ZERO;
+            let mut parent_box: Option<NodeId> = None;
+            for &node in chain.iter().rev() {
+                let corners = match self.corner_radius_mode(node) {
+                    CornerRadiusMode::Explicit => {
+                        self.styles.resolved_corners(node, self.layout.direction(node))
+                    }
+                    CornerRadiusMode::ParentRadius => frame.to_corners(),
+                    CornerRadiusMode::Concentric => match parent_box {
+                        Some(parent) => {
+                            let border = self
+                                .styles
+                                .painted_border(parent, self.layout.direction(parent));
+                            let padding = self.resolved_padding_insets(parent);
+                            frame.concentric(border, padding)
+                        }
+                        None => Corners::default(),
+                    },
+                };
+                frame = crate::paint::ConcentricFrame::from_corners(corners);
+                parent_box = Some(node);
+            }
+            frame.to_corners()
         };
         pub(crate) fn set_bounds(&mut self, id: NodeId, rect: Rect) -> () = {
             let local = self.relative_bounds(id, rect);
@@ -1301,6 +1413,7 @@ impl UiTree {
             {
                 self.refresh_pseudo_sources(id);
             }
+            self.on_item_group_child_appended(parent, id);
             self.children_changed([parent]);
         }
         id
@@ -1531,6 +1644,7 @@ impl UiTree {
         } else {
             self.refresh_shared_element_painted_in(child);
         }
+        self.on_item_group_child_reparented(child, old, parent);
         self.children_changed(old.into_iter().chain(parent));
         self.refresh_theme_subtree_if_used(child);
         self.mark_dirty(child, Dirty::ALL);
@@ -1557,6 +1671,9 @@ impl UiTree {
         self.on_lifecycle_transition(Transition::NodeRemoved(id));
         let parent = self.parent(id);
         self.unlink(id, parent);
+        if let Some(parent) = parent {
+            self.on_item_group_child_removed(parent, id);
+        }
         self.children_changed(parent);
         self.remove_detached_subtrees(smallvec::smallvec![id]);
         true
@@ -1576,6 +1693,7 @@ impl UiTree {
         let mut stack = SmallVec::new();
         stack.extend(remaining);
         self.layout.reorder_children(parent, []);
+        self.on_item_group_children_cleared(parent);
         self.children_changed([parent]);
         self.remove_detached_subtrees(stack);
         Ok(removed)
@@ -1597,6 +1715,7 @@ impl UiTree {
             self.invalidate_exit(curr);
             self.forget_exit_presentation(curr);
             self.parked_panels.remove(curr);
+            self.clear_item_group_on_remove(curr);
             self.remove_node_theme(curr);
             self.stop_scroll_motion(curr);
             self.layout.remove(curr);
@@ -1634,6 +1753,7 @@ impl UiTree {
         self.invalidate_affines();
         if let Some(owner) = self.parent(id) {
             self.sync_layout_child_order(owner);
+            self.sync_item_group_for_child(id);
             self.children_changed([owner]);
         }
         self.mark_dirty(id, Dirty::ALL);
@@ -1736,6 +1856,7 @@ impl UiTree {
                 .copied()
                 .filter(|&id| !self.layers.separates_layout(id)),
         );
+        self.on_item_group_reordered(parent);
         self.children_changed([parent]);
         Ok(())
     }
@@ -2114,10 +2235,13 @@ impl UiTree {
         {
             self.update_child_z(parent, new.order.1 != 0);
         }
-        if old.hit.1 != new.hit.1 {
+        if old.hit.2 != new.hit.2 {
             self.request_placement_refresh(id);
         }
         let changed = self.style_changed(id, flags, old.order != new.order, old.hit != new.hit);
+        if old.order.0 != new.order.0 || old.position != new.position {
+            self.sync_item_group_for_child(id);
+        }
         if (old.order.0 == Display::None) != (new.order.0 == Display::None) {
             self.refresh_motion_visibility(id);
             if new.order.0 != Display::None {
@@ -2245,6 +2369,21 @@ impl UiTree {
         };
         if !flag.is_empty() {
             return self.set_local_pseudo(id, flag, *value == UiValue::Bool(true));
+        }
+        if matches!(prop, "color" | "text-color") {
+            match value.as_str() {
+                Some("inherit") => {
+                    return self
+                        .set_node_text_color_spec(id, TextColorSpec::Inherit)
+                        .unwrap_or(false);
+                }
+                Some("transparent") => {
+                    return self
+                        .set_node_text_color_spec(id, TextColorSpec::Transparent)
+                        .unwrap_or(false);
+                }
+                _ => {}
+            }
         }
         if prop == "box-shadow" && self.motion.has_node(id) {
             let mut changed = false;
@@ -2949,7 +3088,7 @@ impl UiTree {
                 region.nine_slice = None;
             }
             let paint = paint.with(|options| {
-                options.corners = self.styles.resolved_corners(id, self.layout.direction(id));
+                options.corners = self.resolved_corners(id);
                 options.corner_smoothing = self
                     .styles
                     .corner_smoothing(id)

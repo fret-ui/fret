@@ -111,9 +111,9 @@ pub use text::{
     TextModifierUnit, Utf16Range,
 };
 pub use tree::{
-    ClipPath, DirtyFlags, FocusMode, ModFrameDiagnostic, ModFrameUsage, ModRuntimeId, NodeId,
-    NodeKind, NodeMut, NodeStyle, PointerFilter, PseudoChange, PseudoState, ThemedBackground,
-    Transform2d, TreeError, TreeId, UiTree,
+    ClipPath, CornerRadiusMode, DirtyFlags, FocusMode, HitMode, ModFrameDiagnostic, ModFrameUsage,
+    ModRuntimeId, NodeId, NodeKind, NodeMut, NodeStyle, PointerFilter, PseudoChange, PseudoState,
+    TextColorSpec, ThemedBackground, Transform2d, TreeError, TreeId, UiTree,
 };
 pub use value::{PathId, UiValue};
 

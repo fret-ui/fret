@@ -2746,6 +2746,37 @@ impl UiTree {
         inset_rect(outer, padding + self.viewport_insets(id))
     }
 
+    pub(crate) fn resolved_padding_insets(&self, id: NodeId) -> Edges<f32> {
+        if let Some(entry) = self.layout.nodes.get(id)
+            && self.layout_view(id).is_some()
+        {
+            return Edges::from_solver(entry.measured.padding);
+        }
+        let Some(&insets) = self.styles.padding(id) else {
+            return Edges::zero();
+        };
+        let direction = self.layout.direction(id);
+        let order = self
+            .styles
+            .inline_edge_precedence(id)
+            .map_or_else(InlineEdgePrecedence::default, |orders| orders[0]);
+        let bounds = self.bounds(id).unwrap_or_default();
+        let resolve = |length: Length, axis: f32| match length {
+            Length::Px(px) if px.is_finite() => px.max(0.0),
+            Length::Percent(pct) if pct.is_finite() && axis.is_finite() => {
+                (axis * pct * 0.01).max(0.0)
+            }
+            _ => 0.0,
+        };
+        let physical = insets.physical(direction, order);
+        Edges {
+            left: resolve(physical.left, bounds.width),
+            right: resolve(physical.right, bounds.width),
+            top: resolve(physical.top, bounds.height),
+            bottom: resolve(physical.bottom, bounds.height),
+        }
+    }
+
     /// Margin, border, padding, and content boxes in surface coordinates.
     pub fn box_model(&self, id: NodeId) -> Option<BoxModel> {
         let boxes = self.layout_box_model(id)?.rects();

@@ -662,8 +662,14 @@ bitflags! {
         const DRAGGING      = 1 << 20;
         /// A controller projects an active resize.
         const RESIZING      = 1 << 21;
+        /// First visible in-flow item in an opt-in `@item_group` container.
+        const FIRST_ITEM    = 1 << 22;
+        /// Last visible in-flow item in an opt-in `@item_group` container.
+        const LAST_ITEM     = 1 << 23;
     }
 }
+
+const _: () = assert!(std::mem::size_of::<PseudoState>() == 4);
 
 use PseudoState as P;
 
@@ -1041,6 +1047,7 @@ pub(crate) const SEMANTIC_STATES: [(P, F); 7] = [
 ];
 
 const INHERITED: P = P::DISABLED.union(P::READ_ONLY);
+const ITEM_GROUP_BOUNDARY: P = P::FIRST_ITEM.union(P::LAST_ITEM);
 const FROM_SOURCES: P = INHERITED
     .union(P::CHECKED)
     .union(P::SELECTED)
@@ -1104,7 +1111,10 @@ impl UiTree {
             return false;
         }
         let sourced = mask & FROM_SOURCES;
-        let transient = mask - FROM_SOURCES - P::FOCUS_WITHIN - P::FOCUS_VISIBLE_WITHIN;
+        let mut transient = mask - FROM_SOURCES - P::FOCUS_WITHIN - P::FOCUS_VISIBLE_WITHIN;
+        if self.is_in_item_group(id) {
+            transient -= ITEM_GROUP_BOUNDARY;
+        }
         let mut state = (self.pseudo_state(id) - transient) | (enabled & transient);
 
         let mut local_changed = false;
@@ -1237,7 +1247,7 @@ impl UiTree {
         pending.extend_from_slice(self.layers.roots_on(id));
     }
 
-    fn write_pseudo(&mut self, id: NodeId, state: P) -> P {
+    pub(crate) fn write_pseudo(&mut self, id: NodeId, state: P) -> P {
         let changed = self.pseudo_state(id) ^ state;
         if changed.is_empty() {
             return changed;
@@ -1257,6 +1267,7 @@ impl UiTree {
                 self.thaw_exit_presentation(id);
                 self.resume_visual_subtree(id);
             }
+            self.sync_item_group_for_child(id);
         }
         if changed.intersects(P::ENDING | P::EXITING) && self.layers.contains(id) {
             self.project_layer_open(id);

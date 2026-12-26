@@ -19,9 +19,26 @@ use crate::layout::{
 use crate::runtime::{AxisSizing, ContainerTopology, DisplayMode, LayoutAxis};
 
 use super::{
-    CursorIcon, DenseColumn, Dirty, FocusMode, NodeId, NodeMap, PAINT_A11Y, PAINT_HIT,
+    CursorIcon, DenseColumn, Dirty, FocusMode, HitMode, NodeId, NodeMap, PAINT_A11Y, PAINT_HIT,
     PointerFilter, STYLE_LAYOUT, TreeError, UiTree, UiValue, release_column, update, update_sparse,
 };
+
+/// Paint-domain corner radius derivation policy.
+///
+/// [`Self::Concentric`] and [`Self::ParentRadius`] resolve corners in a `16 B` preorder paint
+/// stack frame without altering Taffy layout geometry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum CornerRadiusMode {
+    /// Use the node's own authored physical and logical corner radii.
+    #[default]
+    Explicit = 0,
+    /// Derive each corner from the enclosing painted box as
+    /// `max(0.0, parent_corner - min(border_h + pad_h, border_v + pad_v))`.
+    Concentric = 1,
+    /// Copy the enclosing painted box's resolved corners verbatim.
+    ParentRadius = 2,
+}
 
 mod decoration;
 use decoration::DecorationEdit;
@@ -280,39 +297,44 @@ macro_rules! style_columns {
                         (self.overflow_x, self.overflow_y) = (overflow, overflow);
                     }
                     "radius" => {
-                        self.corners = Corners::all(optional_pixels($value)?.unwrap_or_default());
-                        self.logical_corners = [None; 4];
-                        self.corner_physical_wins = [0; 2];
-                    }
-                    "radius-start" => {
-                        let radius = optional_pixels($value)?;
-                        self.logical_corners[0] = radius;
-                        self.logical_corners[3] = radius;
-                        if radius.is_some() {
-                            self.corner_physical_wins[0] &= !((1 << 0) | (1 << 1));
-                            self.corner_physical_wins[1] &= !((1 << 0) | (1 << 1));
+                        if let Some(mode) = read_radius_mode_keyword($value) {
+                            self.corner_radius_mode = mode;
+                        } else {
+                            self.corner_radius_mode = CornerRadiusMode::Explicit;
+                            self.corners = Corners::all(optional_pixels($value)?.unwrap_or_default());
+                            self.logical_corners = [None; 4];
+                            self.corner_physical_wins = [0; 2];
                         }
                     }
-                    "radius-end" => {
+                    "radius-start" | "radius_start" => {
                         let radius = optional_pixels($value)?;
-                        self.logical_corners[1] = radius;
-                        self.logical_corners[2] = radius;
-                        if radius.is_some() {
-                            self.corner_physical_wins[0] &= !((1 << 2) | (1 << 3));
-                            self.corner_physical_wins[1] &= !((1 << 2) | (1 << 3));
-                        }
+                        self.set_radius_start(radius);
+                    }
+                    "radius-end" | "radius_end" => {
+                        let radius = optional_pixels($value)?;
+                        self.set_radius_end(radius);
+                    }
+                    "radius-top" | "radius_top" => {
+                        let radius = optional_pixels($value)?;
+                        self.set_radius_top(radius);
+                    }
+                    "radius-bottom" | "radius_bottom" => {
+                        let radius = optional_pixels($value)?;
+                        self.set_radius_bottom(radius);
                     }
                     _ => if let Some(side) = border_width_side(name) {
                         self.border_width_overrides[side] = optional_pixels($value)?;
                     } else if let Some(side) = border_inline_side(name) {
                         self.border_inline_widths[side] = optional_pixels($value)?;
                     } else if let Some((corner, row, phys_mask)) = physical_corner_spec(name) {
+                        self.corner_radius_mode = CornerRadiusMode::Explicit;
                         *corner(&mut self.corners) = optional_pixels($value)?.unwrap_or_default();
                         if has_logical_corner_row(self.logical_corners, row) {
                             self.corner_physical_wins[row] |= phys_mask;
                         }
                     } else if let Some((slot, row, clear_mask)) = logical_corner_spec(name) {
                         let radius = optional_pixels($value)?;
+                        self.corner_radius_mode = CornerRadiusMode::Explicit;
                         self.logical_corners[slot] = radius;
                         if radius.is_some() {
                             self.corner_physical_wins[row] &= !clear_mask;
@@ -525,20 +547,32 @@ macro_rules! style_columns {
                         (update(&mut row.overflow_x, overflow) | update(&mut row.overflow_y, overflow), Dirty::ALL)
                     }
                     "radius" => {
-                        let mut changed = update(
-                            &mut self.visual[id].corners,
-                            Corners::all(optional_pixels($value)?.unwrap_or_default()),
-                        );
-                        changed |= store_cold!(self, id, logical_corners, None);
-                        changed |= store_cold!(self, id, corner_physical_wins, None);
-                        (changed, PAINT_HIT)
+                        if let Some(mode) = read_radius_mode_keyword($value) {
+                            let changed = store_cold!(
+                                self,
+                                id,
+                                corner_radius_modes,
+                                (mode != CornerRadiusMode::Explicit).then_some(mode)
+                            );
+                            (changed, PAINT_HIT)
+                        } else {
+                            let mut changed = store_cold!(self, id, corner_radius_modes, None);
+                            changed |= update(
+                                &mut self.visual[id].corners,
+                                Corners::all(optional_pixels($value)?.unwrap_or_default()),
+                            );
+                            changed |= store_cold!(self, id, logical_corners, None);
+                            changed |= store_cold!(self, id, corner_physical_wins, None);
+                            (changed, PAINT_HIT)
+                        }
                     }
-                    "radius-start" => {
+                    "radius-start" | "radius_start" => {
                         let radius = optional_pixels($value)?;
+                        let mut changed = store_cold!(self, id, corner_radius_modes, None);
                         let mut next = self.logical_corners(id).copied().unwrap_or_default();
                         next[0] = radius;
                         next[3] = radius;
-                        let mut changed =
+                        changed |=
                             store_cold!(self, id, logical_corners, (next != [None; 4]).then_some(next));
                         if radius.is_some()
                             && let Some(&mut mut wins) = self.corner_physical_wins(id).copied().as_mut()
@@ -549,18 +583,51 @@ macro_rules! style_columns {
                         }
                         (changed, PAINT_HIT)
                     }
-                    "radius-end" => {
+                    "radius-end" | "radius_end" => {
                         let radius = optional_pixels($value)?;
+                        let mut changed = store_cold!(self, id, corner_radius_modes, None);
                         let mut next = self.logical_corners(id).copied().unwrap_or_default();
                         next[1] = radius;
                         next[2] = radius;
-                        let mut changed =
+                        changed |=
                             store_cold!(self, id, logical_corners, (next != [None; 4]).then_some(next));
                         if radius.is_some()
                             && let Some(&mut mut wins) = self.corner_physical_wins(id).copied().as_mut()
                         {
                             wins[0] &= !((1 << 2) | (1 << 3));
                             wins[1] &= !((1 << 2) | (1 << 3));
+                            changed |= store_cold!(self, id, corner_physical_wins, (wins != [0; 2]).then_some(wins));
+                        }
+                        (changed, PAINT_HIT)
+                    }
+                    "radius-top" | "radius_top" => {
+                        let radius = optional_pixels($value)?;
+                        let mut changed = store_cold!(self, id, corner_radius_modes, None);
+                        let mut next = self.logical_corners(id).copied().unwrap_or_default();
+                        next[0] = radius;
+                        next[1] = radius;
+                        changed |=
+                            store_cold!(self, id, logical_corners, (next != [None; 4]).then_some(next));
+                        if radius.is_some()
+                            && let Some(&mut mut wins) = self.corner_physical_wins(id).copied().as_mut()
+                        {
+                            wins[0] = 0;
+                            changed |= store_cold!(self, id, corner_physical_wins, (wins != [0; 2]).then_some(wins));
+                        }
+                        (changed, PAINT_HIT)
+                    }
+                    "radius-bottom" | "radius_bottom" => {
+                        let radius = optional_pixels($value)?;
+                        let mut changed = store_cold!(self, id, corner_radius_modes, None);
+                        let mut next = self.logical_corners(id).copied().unwrap_or_default();
+                        next[2] = radius;
+                        next[3] = radius;
+                        changed |=
+                            store_cold!(self, id, logical_corners, (next != [None; 4]).then_some(next));
+                        if radius.is_some()
+                            && let Some(&mut mut wins) = self.corner_physical_wins(id).copied().as_mut()
+                        {
+                            wins[1] = 0;
                             changed |= store_cold!(self, id, corner_physical_wins, (wins != [0; 2]).then_some(wins));
                         }
                         (changed, PAINT_HIT)
@@ -574,7 +641,8 @@ macro_rules! style_columns {
                         next[side] = optional_pixels($value)?;
                         (store_cold!(self, id, border_inline_widths, (next != [None; 2]).then_some(next)), STYLE_LAYOUT)
                     } else if let Some((corner, row, phys_mask)) = physical_corner_spec(name) {
-                        let mut changed = update(corner(&mut self.visual[id].corners), optional_pixels($value)?.unwrap_or_default());
+                        let mut changed = store_cold!(self, id, corner_radius_modes, None);
+                        changed |= update(corner(&mut self.visual[id].corners), optional_pixels($value)?.unwrap_or_default());
                         if let Some(&logical) = self.logical_corners(id)
                             && has_logical_corner_row(logical, row)
                         {
@@ -585,9 +653,10 @@ macro_rules! style_columns {
                         (changed, PAINT_HIT)
                     } else if let Some((slot, row, clear_mask)) = logical_corner_spec(name) {
                         let radius = optional_pixels($value)?;
+                        let mut changed = store_cold!(self, id, corner_radius_modes, None);
                         let mut next = self.logical_corners(id).copied().unwrap_or_default();
                         next[slot] = radius;
-                        let mut changed =
+                        changed |=
                             store_cold!(self, id, logical_corners, (next != [None; 4]).then_some(next));
                         if radius.is_some()
                             && let Some(&mut mut wins) = self.corner_physical_wins(id).copied().as_mut()
@@ -847,11 +916,17 @@ style_columns! {
             },
         /// Logical corner radii, in top-start, top-end, bottom-end, bottom-start order.
         logical_corners in logical_corners: [Option<f32>; 4] [PAINT_HIT] = [None; 4],
+        /// Paint-domain corner radius derivation policy (`Explicit`, `Concentric`, `ParentRadius`).
+        corner_radius_mode in corner_radius_modes: CornerRadiusMode [PAINT_HIT] = CornerRadiusMode::Explicit => "radius-mode" =>
+            read_radius_mode_keyword(v)?,
         /// Amount of continuous curvature at rounded corners, between zero and one.
         corner_smoothing in corner_smoothings: f32 [PAINT_HIT] = 0.0 => "corner-smoothing" =>
             fret_render::corner_smoothing(v.pixel_scalar()?),
         /// Cascade precedence mask (per top/bottom row) where physical corner radii beat logical ones.
         corner_physical_wins in corner_physical_wins: [u8; 2] [PAINT_HIT] = [0; 2],
+        /// High-level pointer hit-testing policy (`Auto` resolves decorative icons/sprites to `.none`).
+        hit_mode in hit_modes: HitMode [PAINT_HIT.union(Dirty::A11Y)] = HitMode::Solid => "hit-mode" =>
+            parse_enum!(v, HitMode, "solid" => Solid, "bounds" => Bounds, "auto" => Auto, "none" => None),
         /// Offsets used for positioned layout or sticky geometry.
         inset in inset: EdgeInsets [STYLE_LAYOUT] = EdgeInsets::default(),
         /// Space inside the border and outside the content box.
@@ -942,6 +1017,89 @@ impl NodeStyle {
     pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
         edit(&mut self);
         self
+    }
+
+    /// Sets both inline-start corners (`top_start` and `bottom_start`), honoring `Direction`.
+    pub fn set_radius_start(&mut self, radius: Option<f32>) {
+        let radius = radius.map(|value| {
+            if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            }
+        });
+        self.corner_radius_mode = CornerRadiusMode::Explicit;
+        self.logical_corners[0] = radius;
+        self.logical_corners[3] = radius;
+        if radius.is_some() {
+            self.corner_physical_wins[0] &= !((1 << 0) | (1 << 1));
+            self.corner_physical_wins[1] &= !((1 << 0) | (1 << 1));
+        }
+    }
+
+    /// Sets both inline-end corners (`top_end` and `bottom_end`), honoring `Direction`.
+    pub fn set_radius_end(&mut self, radius: Option<f32>) {
+        let radius = radius.map(|value| {
+            if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            }
+        });
+        self.corner_radius_mode = CornerRadiusMode::Explicit;
+        self.logical_corners[1] = radius;
+        self.logical_corners[2] = radius;
+        if radius.is_some() {
+            self.corner_physical_wins[0] &= !((1 << 2) | (1 << 3));
+            self.corner_physical_wins[1] &= !((1 << 2) | (1 << 3));
+        }
+    }
+
+    /// Sets both top corners (`top_start` and `top_end`) in logical edge-pair order.
+    pub fn set_radius_top(&mut self, radius: Option<f32>) {
+        let radius = radius.map(|value| {
+            if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            }
+        });
+        self.corner_radius_mode = CornerRadiusMode::Explicit;
+        self.logical_corners[0] = radius;
+        self.logical_corners[1] = radius;
+        if radius.is_some() {
+            self.corner_physical_wins[0] = 0;
+        }
+    }
+
+    /// Sets both bottom corners (`bottom_start` and `bottom_end`) in logical edge-pair order.
+    pub fn set_radius_bottom(&mut self, radius: Option<f32>) {
+        let radius = radius.map(|value| {
+            if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            }
+        });
+        self.corner_radius_mode = CornerRadiusMode::Explicit;
+        self.logical_corners[2] = radius;
+        self.logical_corners[3] = radius;
+        if radius.is_some() {
+            self.corner_physical_wins[1] = 0;
+        }
+    }
+
+    /// Resolves this style's explicit physical and logical corners for `direction`.
+    pub fn resolve_corners(&self, direction: Direction) -> Corners {
+        if self.logical_corners == [None; 4] {
+            return self.corners;
+        }
+        resolve_logical_corners(
+            self.corners,
+            self.logical_corners,
+            self.corner_physical_wins,
+            direction,
+        )
     }
 
     /// Reports whether explicit clipping, reveal, or overflow clips inline descendants.
@@ -1121,11 +1279,13 @@ impl UiTree {
 #[derive(PartialEq)]
 pub(super) struct StyleKeys {
     pub(super) order: (Display, i32, [bool; 2]),
+    pub(super) position: Position,
     pub(super) scroll_axes: [bool; 2],
     pub(super) foreground: Color,
     pub(super) hit: (
         PointerFilter,
-        (Corners, f32),
+        HitMode,
+        (Corners, CornerRadiusMode, f32),
         BorderWidths,
         EdgeInsets,
         Option<CursorIcon>,
@@ -1192,12 +1352,15 @@ impl StyleColumns {
         let flags = self.flags[id];
         StyleKeys {
             order: (flags.display(), flags.z_index, self.clip_axes(id)),
+            position: self.layout[id].position,
             scroll_axes: flags.scroll_axes(),
             foreground: self.visual[id].text_color,
             hit: (
                 flags.pointer_filter,
+                self.hit_mode(id).copied().unwrap_or_default(),
                 (
                     self.resolved_corners(id, direction),
+                    self.corner_radius_mode(id).copied().unwrap_or_default(),
                     self.corner_smoothing(id).copied().unwrap_or_default(),
                 ),
                 self.painted_border(id, direction),
@@ -1316,10 +1479,29 @@ impl StyleColumns {
     }
 
     pub(crate) fn set_corners(&mut self, id: NodeId, corners: Corners) -> bool {
-        let mut changed = update(&mut self.visual[id].corners, corners);
+        let mut changed = store_cold!(self, id, corner_radius_modes, None);
+        changed |= update(&mut self.visual[id].corners, corners);
         changed |= store_cold!(self, id, logical_corners, None);
         changed |= store_cold!(self, id, corner_physical_wins, None);
         changed
+    }
+
+    pub(crate) fn set_corner_radius_mode(&mut self, id: NodeId, mode: CornerRadiusMode) -> bool {
+        store_cold!(
+            self,
+            id,
+            corner_radius_modes,
+            (mode != CornerRadiusMode::Explicit).then_some(mode)
+        )
+    }
+
+    pub(crate) fn set_hit_mode(&mut self, id: NodeId, mode: HitMode) -> bool {
+        store_cold!(
+            self,
+            id,
+            hit_modes,
+            (mode != HitMode::Solid).then_some(mode)
+        )
     }
 
     fn edit_grid(
@@ -1485,6 +1667,15 @@ fn read_aspect_ratio(value: &UiValue) -> Option<Option<f32>> {
         value.pixel_scalar()?
     };
     Some(Some(positive(ratio)?))
+}
+
+fn read_radius_mode_keyword(value: &UiValue) -> Option<CornerRadiusMode> {
+    Some(match value.as_str()? {
+        "explicit" => CornerRadiusMode::Explicit,
+        "concentric" => CornerRadiusMode::Concentric,
+        "parent-radius" | "parent_radius" => CornerRadiusMode::ParentRadius,
+        _ => return None,
+    })
 }
 
 fn optional_pixels(value: &UiValue) -> Option<Option<f32>> {

@@ -166,6 +166,7 @@ impl UiTree {
             } else if presence != PanelPresence::ExitPaint {
                 self.sync_shared_element_visibility_in(id);
             }
+            self.sync_item_group_for_child(id);
             self.style_changed(id, super::PAINT_A11Y | super::DirtyFlags::HIT, true, true);
         }
         if presence == PanelPresence::ExitPaint && self.start_exit(id) {

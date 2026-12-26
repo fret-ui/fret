@@ -190,6 +190,8 @@ pub struct NodeTypographySlots {
     pub color_ink: InkSlotId,
 }
 
+const _: () = assert!(core::mem::size_of::<NodeTypographySlots>() == 8);
+
 /// Leaf-only glyph outline in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextOutline {
@@ -472,6 +474,10 @@ enum ThemeScopeSlot {
 }
 
 impl ThemeScopePool {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.len() == self.free_count
+    }
+
     pub(crate) fn available(&self) -> usize {
         u16::MAX as usize + 1 - self.entries.len() + self.free_count
     }

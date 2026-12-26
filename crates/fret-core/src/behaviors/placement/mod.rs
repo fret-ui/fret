@@ -723,9 +723,7 @@ impl UiTree {
                 .floating
                 .is_some_and(|spec| spec.policy.pipeline.stages.contains(Stage::ARROW))
             {
-                let corners = self
-                    .styles
-                    .resolved_corners(root, self.resolved_layout_direction(root));
+                let corners = self.resolved_corners(root);
                 let radius = match plan.side() {
                     PlacementSide::Below => corners.top_left.max(corners.top_right),
                     PlacementSide::Above => corners.bottom_left.max(corners.bottom_right),

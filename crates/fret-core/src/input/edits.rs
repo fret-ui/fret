@@ -472,6 +472,14 @@ impl std::fmt::Debug for PublishedInput {
 }
 
 impl Handlers {
+    pub(super) fn has_live_pointer_handler(&self, node: NodeId) -> bool {
+        let Some(handlers) = self.nodes.get(node) else {
+            return false;
+        };
+        handlers.owner.strong_count() > 0
+            && handlers.ids.iter().any(|(kind, _)| kind.is_pointer_event())
+    }
+
     pub(super) fn retain_actions(
         &mut self,
         actions: &mut Vec<UiAction>,
@@ -1053,6 +1061,8 @@ impl UiTree {
     ) {
         let before = [EventKind::Click, EventKind::ContextMenu]
             .map(|event| self.has_node_event(node, &event));
+        let had_pointer =
+            self.hit_mode(node) == crate::HitMode::Auto && self.has_pointer_event_handler(node);
         if handlers.is_empty() {
             self.input.handlers.nodes.remove(node);
         } else if self.kind(node).is_some() {
@@ -1069,6 +1079,11 @@ impl UiTree {
             .map(|event| self.has_node_event(node, &event));
         if before != after {
             self.mark_semantics(node);
+        }
+        if self.hit_mode(node) == crate::HitMode::Auto
+            && had_pointer != self.has_pointer_event_handler(node)
+        {
+            self.invalidate_pointer_geometry();
         }
     }
 

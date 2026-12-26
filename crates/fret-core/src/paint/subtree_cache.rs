@@ -126,6 +126,7 @@ impl BoxSample {
             || visual.border_color.a != 0.0
             || visual.border_width != 0.0
             || visual.corners != Default::default()
+            || styles.corner_radius_mode(id).is_some()
             || styles.has_border_color_overrides(id)
             || styles.preserves_pixel_edges(id)
             || tree.themed_background(id) != Default::default()

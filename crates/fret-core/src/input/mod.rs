@@ -1304,6 +1304,29 @@ macro_rules! event_kinds {
             pub fn as_str(&self) -> &str {
                 match self { $(Self::$variant => $name,)+ Self::Custom(name) => name.as_str() }
             }
+
+            /// Reports whether this event is routed through geometric pointer hit-testing.
+            pub const fn is_pointer_event(&self) -> bool {
+                matches!(
+                    self,
+                    Self::Click
+                        | Self::DoubleClick
+                        | Self::PointerDown
+                        | Self::PointerUp
+                        | Self::PointerMove
+                        | Self::PointerEnter
+                        | Self::PointerLeave
+                        | Self::Wheel
+                        | Self::ContextMenu
+                        | Self::Pinch
+                        | Self::Rotate
+                        | Self::DoubleTap
+                        | Self::DragStart
+                        | Self::DragEnd
+                        | Self::DragCancel
+                        | Self::Drop
+                )
+            }
         }
     };
 }
@@ -2129,6 +2152,9 @@ impl UiTree {
                 node.actions.retain(|(name, _)| *name != EventKind::Click);
                 node.actions.extend(action.map(|action| (EventKind::Click, action)));
                 self.mark_semantics(id);
+                if self.hit_mode(id) == crate::HitMode::Auto {
+                    self.invalidate_pointer_geometry();
+                }
                 self.prune_input_node(id);
             }
         };
@@ -2139,6 +2165,8 @@ impl UiTree {
         let before = advertised
             .each_ref()
             .map(|event| self.event_action(id, event).is_some());
+        let had_pointer =
+            self.hit_mode(id) == crate::HitMode::Auto && self.has_pointer_event_handler(id);
         self.set_node_list(id, actions, |node| &mut node.actions);
         if before
             != advertised
@@ -2147,6 +2175,30 @@ impl UiTree {
         {
             self.mark_semantics(id);
         }
+        if self.hit_mode(id) == crate::HitMode::Auto
+            && had_pointer != self.has_pointer_event_handler(id)
+        {
+            self.invalidate_pointer_geometry();
+        }
+    }
+
+    /// Reports whether `id` has any live pointer-routed handler, action, capture, or drag/drop binding.
+    pub fn has_pointer_event_handler(&self, id: NodeId) -> bool {
+        if self.input.drag_sources.contains_key(&id)
+            || self.input.drop_targets.contains_key(&id)
+            || self.text_clear_target(id).is_some()
+        {
+            return true;
+        }
+        if let Some(node) = self.input.nodes.get(id)
+            && (node.control_hit_target
+                || node.owns_activation
+                || !node.capture.is_empty()
+                || node.actions.iter().any(|(kind, _)| kind.is_pointer_event()))
+        {
+            return true;
+        }
+        self.input.handlers.has_live_pointer_handler(id)
     }
     fn set_node_list<A: smallvec::Array>(
         &mut self,

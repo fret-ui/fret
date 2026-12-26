@@ -245,9 +245,14 @@ impl UiTree {
         if let Some(&owner) = self.paint_slots.projected_foregrounds.get(&ink) {
             return self.styles.visual.get(owner).map(|style| style.text_color);
         }
-        let theme = ink
-            .as_token()
-            .and_then(|(schema, _)| self.node_theme_context_for_schema(id, schema));
+        let theme = ink.as_token().and_then(|(schema, _)| {
+            let scope =
+                self.typography_token_scope(id, crate::runtime::LayoutNodeFlags::OVERRIDE_COLOR)?;
+            if schema.0 <= 1 {
+                return None;
+            }
+            self.theme_scopes.context_for_schema(scope, schema)
+        });
         self.ink_color(theme, PaintInkRef(ink.0))
     }
 

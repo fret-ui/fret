@@ -1,6 +1,8 @@
 //! Parent-relative layout geometry and its forward surface projection.
 
-use fret_render::{Affine2d, ClipBox, ClipContour, ClipPolygon, Homography2d, PixelSnap, Rect};
+use fret_render::{
+    Affine2d, ClipBox, ClipContour, ClipPolygon, Corners, Homography2d, PixelSnap, Rect,
+};
 use slotmap::SparseSecondaryMap;
 
 use crate::{
@@ -1691,6 +1693,16 @@ impl UiTree {
     }
 
     pub(crate) fn padding_clip(&self, id: NodeId, bounds: Rect, axes: [bool; 2]) -> ClipBox {
+        self.padding_clip_with_corners(id, bounds, axes, self.resolved_corners(id))
+    }
+
+    pub(crate) fn padding_clip_with_corners(
+        &self,
+        id: NodeId,
+        bounds: Rect,
+        axes: [bool; 2],
+        corners: Corners,
+    ) -> ClipBox {
         let gutter = self.scrollbar_insets(id);
         let direction = self.layout.direction(id);
         let mut border = self.styles.painted_border(id, direction);
@@ -1702,13 +1714,7 @@ impl UiTree {
         {
             *border += gutter;
         }
-        ClipBox::padding_box(
-            bounds,
-            self.styles.resolved_corners(id, direction),
-            border,
-            axes,
-        )
-        .with_corner_smoothing(
+        ClipBox::padding_box(bounds, corners, border, axes).with_corner_smoothing(
             self.styles
                 .corner_smoothing(id)
                 .copied()

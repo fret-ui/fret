@@ -55,6 +55,7 @@ mod plan40_curved_world;
 mod plan40_navigation;
 mod plan40_shared_flip;
 mod plan83_chords_gestures;
+mod plan91_wave5a;
 mod plan_02b_input;
 mod pointer_dispatch;
 mod pointer_lease;

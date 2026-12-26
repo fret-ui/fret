@@ -12,14 +12,114 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::behaviors::{Layer, LayerKind};
+use crate::layout::{Display, Edges};
 use crate::semantics::SemanticsFlags;
 use crate::spatial::{
     PixelGrid, ProjectedBox, ProjectionDomain, ProjectionSpace, RouteClip, TransformSpace,
     snap_world,
 };
 use crate::text::TextLayoutCache;
-use crate::tree::{TreeId, style::VisualStyle};
+use crate::tree::{CornerRadiusMode, TreeId, style::VisualStyle};
 use crate::{NodeId, NodeKind, PseudoState, SurfaceMapping, UiTree};
+
+/// 16-byte preorder paint stack frame carrying an enclosing painted box's resolved physical
+/// corner radii (`[top_left, top_right, bottom_right, bottom_left]`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ConcentricFrame {
+    corners: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<ConcentricFrame>() == 16);
+
+impl ConcentricFrame {
+    /// Zeroed frame used at surface and portal roots.
+    pub const ZERO: Self = Self { corners: [0.0; 4] };
+
+    /// Returns the raw physical corner radii in `[top_left, top_right, bottom_right, bottom_left]` order.
+    pub const fn corners(self) -> [f32; 4] {
+        self.corners
+    }
+
+    /// Captures finite non-negative physical corner radii into a 16-byte stack frame.
+    pub fn from_corners(corners: Corners) -> Self {
+        let clean = |radius: f32| {
+            if radius.is_finite() {
+                radius.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            corners: [
+                clean(corners.top_left),
+                clean(corners.top_right),
+                clean(corners.bottom_right),
+                clean(corners.bottom_left),
+            ],
+        }
+    }
+
+    /// Returns the enclosing box's resolved corners verbatim (`.parent_radius`).
+    pub const fn to_corners(self) -> Corners {
+        Corners {
+            top_left: self.corners[0],
+            top_right: self.corners[1],
+            bottom_right: self.corners[2],
+            bottom_left: self.corners[3],
+        }
+    }
+
+    /// Computes `.concentric` child corner radii from the enclosing box's borders and padding:
+    /// `max(0.0, parent_corner - min(border_h + pad_h, border_v + pad_v))` per corner.
+    pub fn concentric(self, border: BorderWidths, padding: Edges<f32>) -> Corners {
+        let [bl, br, bt, bb] = border.sanitized().0;
+        let clean = |value: f32| {
+            if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let [pl, pr, pt, pb] = [
+            clean(padding.left),
+            clean(padding.right),
+            clean(padding.top),
+            clean(padding.bottom),
+        ];
+        let [tl, tr, br_r, bl_r] = self.corners;
+        Corners {
+            top_left: (tl - (bl + pl).min(bt + pt)).max(0.0),
+            top_right: (tr - (br + pr).min(bt + pt)).max(0.0),
+            bottom_right: (br_r - (br + pr).min(bb + pb)).max(0.0),
+            bottom_left: (bl_r - (bl + pl).min(bb + pb)).max(0.0),
+        }
+    }
+}
+
+fn resolve_concentric_corners(
+    tree: &UiTree,
+    id: NodeId,
+    parent_frame: Option<ConcentricFrame>,
+) -> Corners {
+    let direction = tree.layout.direction(id);
+    match tree.corner_radius_mode(id) {
+        CornerRadiusMode::Explicit => tree.styles.resolved_corners(id, direction),
+        CornerRadiusMode::ParentRadius => parent_frame
+            .map(ConcentricFrame::to_corners)
+            .unwrap_or_default(),
+        CornerRadiusMode::Concentric => match (parent_frame, tree.layout_box_parent(id)) {
+            (Some(frame), Some(parent)) => {
+                let border = tree
+                    .styles
+                    .painted_border(parent, tree.layout.direction(parent));
+                let padding = tree.resolved_padding_insets(parent);
+                frame.concentric(border, padding)
+            }
+            _ => Corners::default(),
+        },
+    }
+}
 
 mod damage;
 mod focus_ring;
@@ -91,6 +191,7 @@ pub struct PaintCache {
     stack: Vec<Visit>,
     scopes: Vec<PaintScope>,
     focus_clips: Vec<FocusClip>,
+    concentric: Vec<ConcentricFrame>,
     scrims: Vec<ModalScrim>,
     backdrops: Vec<BackdropEffect>,
     scrim_regions: Vec<ScrimRegion>,
@@ -387,6 +488,7 @@ struct PaintContext {
     opacity: f32,
     clip: Option<Rect>,
     focus_clip_count: usize,
+    concentric_depth: usize,
     space: ProjectionSpace,
     subpixel: bool,
     layout_origin: Option<[f32; 2]>,
@@ -789,6 +891,7 @@ fn extract_impl<const PUBLIC: bool>(
         stack,
         scopes,
         focus_clips,
+        concentric,
         scrims,
         backdrops,
         scrim_regions,
@@ -822,6 +925,7 @@ fn extract_impl<const PUBLIC: bool>(
     let mut remaining_previews = previews.active.iter();
     scopes.clear();
     focus_clips.clear();
+    concentric.clear();
     footprints.clear();
     let root_font_size = tree.layout_font_size(root);
     let grid = tree.screen_snap(root);
@@ -862,11 +966,13 @@ fn extract_impl<const PUBLIC: bool>(
     let has_layer_effects = !tree.color_matrices.is_empty()
         || !styles.filter_blurs.is_empty()
         || !styles.drop_shadows.is_empty();
+    let has_concentric = !styles.corner_radius_modes.is_empty();
     let has_quad_details = !(styles.border_widths.is_empty()
         && styles.border_inline_widths.is_empty()
         && styles.border_colors.is_empty()
         && styles.border_inline_colors.is_empty()
         && styles.logical_corners.is_empty()
+        && styles.corner_radius_modes.is_empty()
         && styles.paint_borders.is_empty()
         && styles.decorations.is_empty()
         && styles.backdrop_blurs.is_empty());
@@ -908,6 +1014,7 @@ fn extract_impl<const PUBLIC: bool>(
         opacity: 1.0,
         clip: mapped_clip,
         focus_clip_count: focus_clips.len(),
+        concentric_depth: concentric.len(),
         space: ProjectionSpace::new(TransformSpace::IDENTITY),
         subpixel: false,
         layout_origin: None,
@@ -929,6 +1036,7 @@ fn extract_impl<const PUBLIC: bool>(
             };
             ctx = scope.parent;
             focus_clips.truncate(ctx.focus_clip_count);
+            concentric.truncate(ctx.concentric_depth);
             if scope.pops == [false; 6] && scope.extra_clips == 0 && scope.overlay.is_none() {
                 continue;
             }
@@ -1150,6 +1258,10 @@ fn extract_impl<const PUBLIC: bool>(
                 parent: ctx,
                 overlay: None,
             });
+            if has_concentric {
+                concentric.push(ConcentricFrame::ZERO);
+                ctx.concentric_depth = concentric.len();
+            }
             if track_focus_clips && let Some(clip) = panel_clip {
                 focus_clips.push(FocusClip {
                     contour: clip.resolve(tree.space_snap(root, world)),
@@ -1185,7 +1297,11 @@ fn extract_impl<const PUBLIC: bool>(
                         panel_transforms,
                     );
                     let panel_draw_bounds = panel_sample.draw_bounds();
-                    let panel_corners = styles.resolved_corners(id, tree.layout.direction(id));
+                    let panel_corners = if has_concentric {
+                        resolve_concentric_corners(tree, id, concentric.last().copied())
+                    } else {
+                        styles.resolved_corners(id, tree.layout.direction(id))
+                    };
                     let outer_clip = isolation::has_area(panel_draw_bounds)
                         .then(|| ClipBox::new(panel_draw_bounds, panel_corners));
                     let parent_ctx = ctx;
@@ -1352,7 +1468,18 @@ fn extract_impl<const PUBLIC: bool>(
             && blend_mode == BlendMode::SrcOver
             && effect.is_none()
         {
-            if index < end && layout_origin != ctx.layout_origin {
+            let node_corners = if has_concentric {
+                Some(resolve_concentric_corners(
+                    tree,
+                    id,
+                    concentric.last().copied(),
+                ))
+            } else {
+                None
+            };
+            let push_concentric =
+                has_concentric && index < end && flags.display() != Display::Contents;
+            if index < end && (layout_origin != ctx.layout_origin || push_concentric) {
                 scopes.push(PaintScope {
                     end,
                     pops: [false; 6],
@@ -1361,6 +1488,10 @@ fn extract_impl<const PUBLIC: bool>(
                     overlay: None,
                 });
                 ctx.layout_origin = layout_origin;
+                if let Some(corners) = node_corners.filter(|_| push_concentric) {
+                    concentric.push(ConcentricFrame::from_corners(corners));
+                    ctx.concentric_depth = concentric.len();
+                }
             }
             if bounds.width > 0.0 && bounds.height > 0.0 {
                 let visual = &styles.visual[id];
@@ -1375,6 +1506,7 @@ fn extract_impl<const PUBLIC: bool>(
                             || styles.border_inline_widths(id).is_some()
                             || styles.has_border_color_overrides(id)
                             || styles.logical_corners(id).is_some()
+                            || styles.corner_radius_mode(id).is_some()
                             || styles.paint_border(id).is_some()
                             || styles.decoration(id).is_some()
                             || styles.backdrop_blur(id).is_some()))
@@ -1399,7 +1531,10 @@ fn extract_impl<const PUBLIC: bool>(
                         );
                     }
                 } else {
-                    let style = PaintStyle::new(tree, id);
+                    let style = match node_corners {
+                        Some(corners) => PaintStyle::with_corners(tree, id, corners),
+                        None => PaintStyle::new(tree, id),
+                    };
                     paint_node(
                         tree,
                         root,
@@ -1436,9 +1571,15 @@ fn extract_impl<const PUBLIC: bool>(
             index = end;
             continue;
         }
-        let mut style = PaintStyle::new(tree, id);
-        let mut child_clip =
-            clips.then(|| sample.clip(tree.padding_clip(id, sample.outer, clip_axes)));
+        let node_corners = if has_concentric {
+            resolve_concentric_corners(tree, id, concentric.last().copied())
+        } else {
+            styles.resolved_corners(id, tree.layout.direction(id))
+        };
+        let mut style = PaintStyle::with_corners(tree, id, node_corners);
+        let mut child_clip = clips.then(|| {
+            sample.clip(tree.padding_clip_with_corners(id, sample.outer, clip_axes, style.corners))
+        });
         if let Some(glide) = sample.glide {
             style.border = glide.current.border(style.border);
         }
@@ -1747,8 +1888,10 @@ fn extract_impl<const PUBLIC: bool>(
             outer_path,
             draw_space.is_some(),
         ];
+        let push_concentric = has_concentric && branch && flags.display() != Display::Contents;
         if paints_overlay
             || pops != [false; 6]
+            || push_concentric
             || (branch && (layout_origin != ctx.layout_origin || opacity != ctx.opacity))
         {
             scopes.push(PaintScope {
@@ -1762,10 +1905,14 @@ fn extract_impl<const PUBLIC: bool>(
                     opacity,
                 }),
             });
+            if push_concentric {
+                concentric.push(ConcentricFrame::from_corners(style.corners));
+            }
             ctx = PaintContext {
                 opacity,
                 clip: descendant_clip,
                 focus_clip_count: focus_clips.len(),
+                concentric_depth: concentric.len(),
                 space: child_space,
                 subpixel,
                 layout_origin,
@@ -2268,11 +2415,15 @@ struct PaintStyle<'a> {
 
 impl<'a> PaintStyle<'a> {
     fn new(tree: &'a UiTree, id: NodeId) -> Self {
+        Self::with_corners(tree, id, tree.resolved_corners(id))
+    }
+
+    fn with_corners(tree: &'a UiTree, id: NodeId, corners: Corners) -> Self {
         let styles = &tree.styles;
         let direction = tree.layout.direction(id);
         Self {
             visual: &styles.visual[id],
-            corners: styles.resolved_corners(id, direction),
+            corners,
             corner_smoothing: styles.corner_smoothing(id).copied().unwrap_or_default(),
             border: styles.painted_border(id, direction),
             border_colors: styles.resolved_border_colors(id, direction),

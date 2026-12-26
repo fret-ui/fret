@@ -1303,6 +1303,7 @@ impl UiTree {
             self.invalidate(id, dirty, InvalidationCause::Semantics);
             if changed.contains(F::HIDDEN) {
                 self.scroll_changes.topology_changed();
+                self.sync_item_group_for_child(id);
             }
             let hidden_changed = changed.contains(F::HIDDEN) && !self.styles.flags[id].aria_hidden();
             let hidden = next.contains(F::HIDDEN);

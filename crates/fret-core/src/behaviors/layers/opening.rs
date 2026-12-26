@@ -1093,8 +1093,13 @@ impl UiTree {
         }
         let state_parent = self.state_parent(id);
         let was_parked = self.layers.is_closed(id);
+        let was_portal = self.layers.portals.contains_key(&id);
+        let is_portal = portal.is_some();
         if let Some(portal) = portal {
             self.layers.portals.insert(id, portal);
+        }
+        if is_portal != was_portal {
+            self.set_theme_portal_root(id, is_portal);
         }
         self.layers.roots.insert(id, Some(surface));
         self.layers.by_surface.entry(surface).or_default().push(id);
@@ -1136,6 +1141,7 @@ impl UiTree {
             }
         }
         self.state_parent_changed(id, state_parent);
+        self.sync_item_group_for_child(id);
         self.project_layer_open(id);
         if positioned {
             self.reparent_layer_layout(id, None);
@@ -1403,6 +1409,8 @@ impl UiTree {
         }
         if portal_kind_changed && let Some(portal) = request.portal {
             self.layers.portals.insert(root, portal);
+            self.set_theme_portal_root(root, true);
+            self.sync_item_group_for_child(root);
         }
         if binding_changed {
             self.revoke_layer_dismissal(root, crate::tree::next_identity());

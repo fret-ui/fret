@@ -1115,7 +1115,7 @@ impl UiTree {
             menu_group,
             ..
         } = self.layers.remove_open_layer(index);
-        self.layers.portals.remove(&root);
+        let was_portal = self.layers.portals.remove(&root).is_some();
         if let Some(scope) = self
             .layer_mount(root)
             .and_then(|owner| self.layers.mounts.get_mut(&owner))
@@ -1123,6 +1123,10 @@ impl UiTree {
             scope.overlays -= 1;
         }
         self.layers.roots.insert(root, None);
+        if was_portal {
+            self.set_theme_portal_root(root, false);
+        }
+        self.sync_item_group_for_child(root);
         if available_size.is_some() {
             self.publish_placement_metrics_change(surface);
         }

@@ -1,6 +1,6 @@
 use super::{RoutingReason, SkippedHit, trace::TRACE_CAPACITY};
 use crate::{
-    NodeId, PointerFilter, SeatId, UiTree,
+    HitMode, NodeId, PointerFilter, SeatId, UiTree,
     semantics::SemanticsFlags,
     spatial::{ProjectionDomain, ProjectionSpace, TransformSpace},
     tree::accessors,
@@ -501,14 +501,21 @@ impl UiTree {
             return inside.then_some(Hit::Body);
         }
         let size = [bounds.width, bounds.height];
-        let corners = self.styles.resolved_corners(id, self.layout.direction(id));
+        let use_bounds_box = self.resolve_effective_hit_mode(id) == HitMode::Bounds;
+        let corners = if use_bounds_box {
+            fret_render::Corners::default()
+        } else {
+            self.resolved_corners(id)
+        };
         let contour = fret_render::ClipBox::new(bounds, corners)
-            .with_corner_smoothing(
+            .with_corner_smoothing(if use_bounds_box {
+                0.0
+            } else {
                 self.styles
                     .corner_smoothing(id)
                     .copied()
-                    .unwrap_or_default(),
-            )
+                    .unwrap_or_default()
+            })
             .resolve(None);
         let body = inside && contour.contains(local);
         let hit = if let Some(&edges) = self.styles.hit_slops.get(id) {

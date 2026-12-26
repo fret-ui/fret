@@ -95,6 +95,7 @@ impl UiTree {
             && self.layer_blend_mode(id) == BlendMode::SrcOver
             && self.layer_effect(id).is_none()
             && !self.styles.preserves_pixel_edges(id)
+            && self.styles.corner_radius_mode(id).is_none()
             && self.portal_host(id).is_none()
             && !self.is_exiting_snapshot(id)
             && self.themed_background(id).image.is_none()
