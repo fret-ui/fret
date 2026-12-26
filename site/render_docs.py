@@ -244,17 +244,25 @@ def layout(name, title, body, headings, sections, origin=None):
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{escape(title)} · Fret Docs</title>
   <link rel="icon" href="{root}assets/favicon.svg">
+  <script>(function(){{try{{var t=localStorage.getItem('fret-site-theme');if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}}catch(e){{}}}})();</script>
   <link rel="stylesheet" href="{root}assets/style.css">
   <link rel="stylesheet" href="{root}assets/docs.css">
+  <script src="{root}assets/theme.js" defer></script>
   <script type="module" src="{root}assets/docs.js"></script>
 </head>
 <body class="docs">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header"><div class="nav-bar wrap">
-    <a class="brand" href="{root}"><img src="{root}assets/fret-icon.svg" alt="">Fret</a>
+    <a class="brand" href="{root}"><img src="{root}assets/fret-icon.svg" width="24" height="24" alt=""><span>Fret</span></a>
     {primary_nav(root, 'Docs')}
-    <button class="search-trigger" type="button" aria-haspopup="dialog" aria-controls="docs-search"
-      aria-keyshortcuts="Control+k Meta+k /" hidden>Search docs… <kbd aria-hidden="true">Ctrl K</kbd></button>
+    <div class="nav-actions">
+      <button class="search-trigger" type="button" aria-haspopup="dialog" aria-controls="docs-search"
+        aria-keyshortcuts="Control+k Meta+k /" hidden>Search docs… <kbd aria-hidden="true">Ctrl K</kbd></button>
+      <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+      </button>
+    </div>
   </div></header>
   <div class="docs-layout wrap">
     <details class="sidebar" open><summary>Browse docs</summary>
@@ -292,12 +300,12 @@ def render_page(root, docs, origin, name, published, sections):
 
 
 def render_index(docs, sections):
-    body = ['''<h1 id="fret-for-rust-developers">Fret for Rust developers</h1>
-<p>Build a game HUD, a studio tool or a desktop app with Fret’s retained UI engine.
-Write your first component in the browser or embed the renderer in your own frame loop.</p>
+    body = ['''<h1 id="fret-for-rust-developers">Fret documentation, <em>for engines and tools.</em></h1>
+<p>Build a game HUD, a studio workbench, or a desktop tool with Fret’s hostless retained UI engine.
+Write your first component in the browser or embed the renderer directly in your own frame loop.</p>
 <div class="quick"><a class="btn btn-primary" href="why-fret.html">Start with Fret →</a>
 <a class="btn" href="../demos/playground/">Open playground ↗</a></div><div class="pillars">''']
-    headings = [(1, 'fret-for-rust-developers', 'Fret for Rust developers')]
+    headings = [(1, 'fret-for-rust-developers', 'Fret documentation, for engines and tools.')]
     for title, entries in sections:
         key = re.sub('[^a-z]+', '-', title.lower())
         headings.append((2, key, title))
@@ -308,4 +316,4 @@ Write your first component in the browser or embed the renderer in your own fram
     body = ''.join(body)
     page = layout('index.html', 'Documentation', body, headings, sections)
     (docs / 'index.html').write_text(page, encoding='utf-8')
-    return search_entry('index.html', 'Fret for Rust developers', 'Documentation', headings, body)
+    return search_entry('index.html', 'Fret documentation, for engines and tools.', 'Documentation', headings, body)

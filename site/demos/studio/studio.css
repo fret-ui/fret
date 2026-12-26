@@ -1,6 +1,13 @@
-.flagship-studio { --demo-accent: #7fe3b4; }
+.flagship-studio { --demo-accent: #147a4c; }
+html[data-theme="dark"] .flagship-studio { --demo-accent: #7fe3b4; }
 .studio-toolbar { justify-content: space-between; border-top: 0; }
 .studio-grid {
+  --text: #ededf1;
+  --site-text-muted: #9aa6b8;
+  --border: #252e3f;
+  --border-strong: #39465e;
+  --demo-accent: #7fe3b4;
+  color: #ededf1;
   display: grid;
   grid-template-columns: minmax(150px, .95fr) minmax(0, 2.65fr) minmax(218px, 1.1fr);
   gap: 1px;

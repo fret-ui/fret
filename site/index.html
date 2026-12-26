@@ -11,14 +11,17 @@
   <meta property="og:title" content="Fret · Hostless Retained UI in Rust">
   <meta property="og:description" content="Fret is a pure-Rust retained UI engine for game HUDs, 3D workbenches, and desktop tools. Embed it into your own frame loop and render pass.">
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){try{var t=localStorage.getItem('fret-site-theme');if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
   <link rel="stylesheet" href="./assets/style.css">
+  <script src="./assets/theme.js" defer></script>
 </head>
 <body class="site-page">
   <a class="skip-link" href="#main">Skip to content</a>
+
   <header class="site-header">
     <div class="wrap nav-bar">
       <a class="brand" href="./">
-        <img src="./assets/fret-icon.svg" width="30" height="30" alt="">
+        <img src="./assets/fret-icon.svg" width="24" height="24" alt="">
         <span>Fret</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -30,70 +33,111 @@
         <a href="https://docs.rs/fret">API Docs</a>
         <a href="https://github.com/fret-ui/fret">GitHub</a>
       </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
     </div>
   </header>
 
   <main id="main" tabindex="-1">
     <div class="wrap hero">
-      <div class="hero-grid">
-        <div>
-          <p class="site-kicker">Hostless retained UI in Rust</p>
-          <h1>Build UI inside your engine.</h1>
-          <p class="hero-lead">Fret brings the embedding model of NoesisGUI, Unity UI Toolkit, and Unreal Slate to pure Rust.</p>
-          <p class="hero-note">Build game HUDs, 3D workbenches, and desktop tools. Keep your own loop and record UI into your <code>wgpu::RenderPass</code> or draw into a CPU pixel buffer.</p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="./demos/playground/">Open playground <span aria-hidden="true">→</span></a>
-            <a class="btn" href="./demos/">Browse demos</a>
-          </div>
+      <div class="hero-intro">
+        <p class="hero-pill"><span class="pill-dot" aria-hidden="true"></span>Pre-v0.1.0 · @fret(1) · Pure Rust · wgpu + CPU</p>
+        <h1 class="display">Retained UI built for your engine,<br><em>not the other way around.</em></h1>
+        <p class="hero-lead">Pure-Rust retained UI with the embedding model of NoesisGUI, Unity UI Toolkit, and Unreal Slate — keep your own frame loop and record into your <code>wgpu::RenderPass</code> or CPU pixel buffer.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="./demos/playground/">Open Playground <span aria-hidden="true">→</span></a>
+          <a class="btn" href="./demos/">Browse 8 Live Demos</a>
+          <a class="btn" href="./docs/">Read Docs</a>
         </div>
-        <figure class="media-frame landing-capture">
-          <div class="capture-bar">
-            <span>App + Studio</span>
-            <span>Render fixture</span>
-          </div>
-          <img src="./media/dual-dark.png" width="888" height="648" alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace">
-          <figcaption class="media-caption">
-            <span>App settings over a Studio workspace</span>
-            <a href="./demos/gallery/">Open gallery <span aria-hidden="true">→</span></a>
-          </figcaption>
-        </figure>
+        <p class="hero-meta">cargo add fret · Hostless · Zero steady-state allocs · MIT OR Apache-2.0</p>
       </div>
+
+      <figure class="hero-stage">
+        <button class="zoom-trigger" type="button"
+          data-zoom-src="./media/dual-dark.png"
+          data-zoom-alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace"
+          data-zoom-caption="App settings dialog over a blurred Studio workspace · Dual-skin render fixture"
+          aria-label="Inspect full-size dual-skin render fixture">
+          <img src="./media/dual-dark.png" width="888" height="648" alt="A Project settings dialog with a text field and sample stepper over a blurred Studio workspace">
+          <span class="zoom-hint" aria-hidden="true">Click to zoom</span>
+        </button>
+        <figcaption class="stage-caption">
+          <span>App settings over a blurred Studio workspace · Dual-skin render fixture</span>
+          <a class="quiet-link" href="./demos/gallery/">Open interactive gallery <span aria-hidden="true">→</span></a>
+        </figcaption>
+      </figure>
     </div>
 
     <section id="showcases" aria-labelledby="showcases-title">
       <div class="wrap">
-        <div class="section-head">
-          <h2 id="showcases-title">Interactive showcases</h2>
-          <a href="./demos/gallery/?story=primitives">Explore rendering primitives →</a>
+        <div class="head">
+          <div>
+            <p class="eyebrow">Interactive Showcases</p>
+            <h2 id="showcases-title">Compiled to WebAssembly, <em>identical to native.</em></h2>
+          </div>
+          <div class="head-right">
+            <p>Each showcase runs the same retained Rust tree and <code>@fret(1)</code> source directly in your browser on WebGPU or Canvas2D.</p>
+            <a class="quiet-link" href="./demos/gallery/?story=primitives">Explore rendering primitives <span aria-hidden="true">→</span></a>
+          </div>
         </div>
-        <div class="grid-2">
-          <article class="demo-card native-card" id="water_tracker" data-backend="both">
-            <a class="native-preview" href="./demos/water-tracker/">
-              <img src="./media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
-            </a>
+
+        <div class="showcase-grid">
+          <article class="showcase-card native-card" id="water_tracker" data-backend="both">
+            <div class="showcase-stage">
+              <a class="native-preview" href="./demos/water-tracker/">
+                <img src="./media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
+              </a>
+              <button class="stage-zoom" type="button"
+                data-zoom-src="./media/water_tracker_showcase.png"
+                data-zoom-alt="Pixel Art Water Tracker GPU capture"
+                data-zoom-caption="Pixel Art Water Tracker · Native GPU capture"
+                aria-label="Zoom Water Tracker capture" title="Zoom screenshot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+              </button>
+            </div>
             <div class="demo-body">
-              <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
-              <h2>Pixel Art Water Tracker</h2>
-              <p>Add a glass, shake the tank and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
-              <code>cargo run -p fret-host --example water_tracker</code>
+              <div class="demo-meta">
+                <span class="badge badge-accent">WebGPU</span>
+                <span class="badge badge-blue">Canvas2D</span>
+              </div>
+              <h3>Pixel Art Water Tracker</h3>
+              <p>Add a glass, shake the tank, and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
+              <code class="cmd-chip">cargo run -p fret-host --example water_tracker</code>
               <div class="demo-foot">
-                <a class="btn btn-primary btn-sm" href="./demos/water-tracker/">Open Water Tracker →</a>
-                <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source ↗</a>
+                <a class="btn btn-primary btn-sm" href="./demos/water-tracker/">Open Water Tracker <span aria-hidden="true">→</span></a>
+                <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source <span aria-hidden="true">↗</span></a>
               </div>
             </div>
           </article>
-          <article class="demo-card native-card" id="streaming_ui" data-backend="both">
-            <a class="native-preview" href="./demos/streaming-ui/">
-              <img src="./media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
-            </a>
+
+          <article class="showcase-card native-card" id="streaming_ui" data-backend="both">
+            <div class="showcase-stage">
+              <a class="native-preview" href="./demos/streaming-ui/">
+                <img src="./media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
+              </a>
+              <button class="stage-zoom" type="button"
+                data-zoom-src="./media/streaming_ui_showcase.png"
+                data-zoom-alt="Move Planner — Streaming UI GPU capture"
+                data-zoom-caption="Move Planner — Streaming UI · Native GPU capture"
+                aria-label="Zoom Streaming UI capture" title="Zoom screenshot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg>
+              </button>
+            </div>
             <div class="demo-body">
-              <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
-              <h2>Move Planner — Streaming UI</h2>
+              <div class="demo-meta">
+                <span class="badge badge-accent">WebGPU</span>
+                <span class="badge badge-blue">Canvas2D</span>
+              </div>
+              <h3>Move Planner — Streaming UI</h3>
               <p>Drag the budget slider while the rest of the mortgage calculator streams in. Inspired by <a href="https://openai.com/index/how-we-built-intelligent-ui/">OpenAI Engineering</a>.</p>
-              <code>cargo run -p fret-host --example streaming_ui</code>
+              <code class="cmd-chip">cargo run -p fret-host --example streaming_ui</code>
               <div class="demo-foot">
-                <a class="btn btn-primary btn-sm" href="./demos/streaming-ui/">Open Streaming UI →</a>
-                <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source ↗</a>
+                <a class="btn btn-primary btn-sm" href="./demos/streaming-ui/">Open Streaming UI <span aria-hidden="true">→</span></a>
+                <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source <span aria-hidden="true">↗</span></a>
               </div>
             </div>
           </article>
@@ -103,30 +147,39 @@
 
     <section id="budgets" aria-labelledby="budgets-title">
       <div class="wrap">
-        <div class="section-head">
-          <h2 id="budgets-title">Enforced runtime budgets</h2>
-          <a href="./docs/contracts.html">Read the contracts <span aria-hidden="true">→</span></a>
+        <div class="head">
+          <div>
+            <p class="eyebrow">Enforced Runtime Budgets</p>
+            <h2 id="budgets-title">Hard ceilings in CI, <em>not estimates.</em></h2>
+          </div>
+          <div class="head-right">
+            <p>Retained memory, steady-state allocations, GPU prepare uploads, and shared ABI sizes are asserted as automated contract gates.</p>
+            <a class="quiet-link" href="./docs/contracts.html">Read core contracts <span aria-hidden="true">→</span></a>
+          </div>
         </div>
-        <div class="kpi-grid">
-          <div class="kpi">
-            <div class="kpi-val">≤ 8.60 MB</div>
-            <div class="kpi-label">10,000 authored nodes</div>
-            <p class="kpi-note">Retained heap cap after layout on 64-bit builds. Before layout, the cap is 8.35 MB.</p>
-          </div>
-          <div class="kpi">
-            <div class="kpi-val">0 B</div>
-            <div class="kpi-label">Warmed no-op allocation</div>
-            <p class="kpi-note">The retained UI fixture checks zero heap allocation on warmed flushes.</p>
-          </div>
-          <div class="kpi">
-            <div class="kpi-val">0 B</div>
-            <div class="kpi-label">GPU prepare cache hit</div>
-            <p class="kpi-note">The renderer reuses prepared data with zero instance and glyph atlas uploads.</p>
-          </div>
-          <div class="kpi">
-            <div class="kpi-val">≤ 64 B</div>
-            <div class="kpi-label">Shared <code>DrawCmd</code> size</div>
-            <p class="kpi-note"><code>QuadInstance</code> ≤ 64 B, <code>GlyphInstance</code> ≤ 48 B, <code>GpuClip</code> = 112 B.</p>
+
+        <div class="group">
+          <div class="metrics-strip">
+            <div class="metric-cell">
+              <div class="metric-val">≤ 8.60 MB</div>
+              <div class="metric-label">10,000 authored nodes</div>
+              <p class="metric-note">Retained heap cap after layout on 64-bit builds. Before layout, the cap is 8.35 MB.</p>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-val">0 B</div>
+              <div class="metric-label">Warmed no-op allocation</div>
+              <p class="metric-note">The retained UI fixture verifies zero heap allocation on warmed flushes.</p>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-val">0 B</div>
+              <div class="metric-label">GPU prepare cache hit</div>
+              <p class="metric-note">The renderer reuses prepared data with zero instance and glyph atlas uploads.</p>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-val">≤ 64 B</div>
+              <div class="metric-label">Shared <code>DrawCmd</code> size</div>
+              <p class="metric-note"><code>QuadInstance</code> ≤ 64 B, <code>GlyphInstance</code> ≤ 48 B, <code>GpuClip</code> = 112 B.</p>
+            </div>
           </div>
         </div>
       </div>
@@ -134,20 +187,25 @@
 
     <section id="quick-taste" aria-labelledby="preview-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="head">
           <div>
-            <h2 id="preview-title">A HUD in <code>.fret</code> and Rust</h2>
-            <p class="section-sub">Bind mana from the game model, decode the generated cast action, then record the UI in a caller-owned pass.</p>
+            <p class="eyebrow">Syntax &amp; Integration</p>
+            <h2 id="preview-title">A HUD in <code>.fret</code>, <em>recorded in your pass.</em></h2>
           </div>
-          <a href="./docs/engine-integration.html">Engine integration guide <span aria-hidden="true">→</span></a>
+          <div class="head-right">
+            <p>Bind mana from your game model, decode the generated cast action, and submit the draw list inside a caller-owned render pass.</p>
+            <a class="quiet-link" href="./docs/engine-integration.html">Engine integration guide <span aria-hidden="true">→</span></a>
+          </div>
         </div>
-        <div class="code-grid">
-          <div class="code-panel">
-            <div class="code-bar">
-              <span><span class="code-filename">src/hud.fret</span> <span class="code-file-type">· @fret(1)</span></span>
-              <button class="copy-btn" data-copy="fret-snippet" type="button" aria-label="Copy Fret snippet" hidden>Copy</button>
-            </div>
-            <pre tabindex="0" aria-label="Fret HUD source"><code id="fret-snippet">@fret(1)
+
+        <div class="group">
+          <div class="code-split">
+            <div class="code-pane">
+              <div class="code-bar">
+                <span><span class="code-filename">src/hud.fret</span> <span class="code-file-type">· @fret(1)</span></span>
+                <button class="copy-btn" data-copy="fret-snippet" type="button" aria-label="Copy Fret snippet" hidden>Copy</button>
+              </div>
+              <pre tabindex="0" aria-label="Fret HUD source"><code id="fret-snippet">@fret(1)
 
 extern readonly mana: Int = "player.mana"
 action cast(u64) = "hud.cast"
@@ -209,13 +267,14 @@ export component SkillBar() {
     }
 }
 </code></pre>
-          </div>
-          <div class="code-panel">
-            <div class="code-bar">
-              <span><span class="code-filename">engine_frame.rs</span> <span class="code-file-type">· Rust excerpt</span></span>
-              <button class="copy-btn" data-copy="rust-snippet" type="button" aria-label="Copy Rust snippet" hidden>Copy</button>
             </div>
-            <pre tabindex="0" aria-label="Rust host frame excerpt"><code id="rust-snippet">use fret::prelude::UiSession;
+
+            <div class="code-pane">
+              <div class="code-bar">
+                <span><span class="code-filename">engine_frame.rs</span> <span class="code-file-type">· Rust excerpt</span></span>
+                <button class="copy-btn" data-copy="rust-snippet" type="button" aria-label="Copy Rust snippet" hidden>Copy</button>
+              </div>
+              <pre tabindex="0" aria-label="Rust host frame excerpt"><code id="rust-snippet">use fret::prelude::UiSession;
 use fret_wgpu::UiRenderPass;
 use hud_ui::Action;
 
@@ -241,6 +300,7 @@ renderer.prepare_with_resolver(
 )?;
 let mut ui_pass = UiRenderPass::new(&amp;mut caller_pass, attachment_size);
 renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
+            </div>
           </div>
         </div>
         <p id="copy-status" class="copy-status" role="status"></p>
@@ -249,108 +309,137 @@ renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
 
     <section id="why" aria-labelledby="why-title">
       <div class="wrap">
-        <div class="section-head">
-          <h2 id="why-title">What stays in your control</h2>
+        <div class="head">
+          <div>
+            <p class="eyebrow">Host Ownership</p>
+            <h2 id="why-title">What stays in your control, <em>by design.</em></h2>
+          </div>
+          <div class="head-right">
+            <p>Fret stays hostless at its core — no hidden event loop, ambient clock, or competing state store.</p>
+          </div>
         </div>
-        <div class="grid-2">
-          <article class="card">
-            <h3>Frame loop and render targets</h3>
-            <p>Inject time, input, assets, and locale. Present screen overlays, offscreen textures, or depth-tested world panels through your render graph. Use <code>fret-cpu</code> for dirty-rectangle software rendering.</p>
-          </article>
-          <article class="card">
-            <h3>Model and Undo history</h3>
-            <p>Bind signals through <code>DataStore</code>. The host settles <code>Begin</code>, <code>Live</code>, <code>Commit</code>, and <code>Cancel</code> edits and records Undo using the same transaction for a multi-selection.</p>
-          </article>
-          <article class="card">
-            <h3>Layout and presentation</h3>
-            <p>Write skins over headless controllers. Skin predicates match a single node, while 1D and 2D collections recycle rows as the visible window moves.</p>
-          </article>
-          <article class="card">
-            <h3>Live reload and asset admission</h3>
-            <p>See which focus, scroll, and draft state survives a compatible edit in the <code>PatchImpactReport</code>. Ship compiled <code>.fretb</code> assets whose privacy, write authority, and GPU budgets are verified before mount.</p>
-          </article>
-        </div>
-      </div>
-    </section>
 
-    <section id="non-goals" aria-labelledby="fit-title">
-      <div class="wrap">
-        <div class="section-head">
-          <h2 id="fit-title">When to choose a different tool</h2>
-        </div>
-        <div class="grid-2 fit-grid">
-          <article class="card">
-            <h3>Small debug overlays</h3>
-            <p><code>egui</code> fits short, immediate-mode panels that read and edit Rust state directly.</p>
-          </article>
-          <article class="card">
-            <h3>Window-first desktop apps</h3>
-            <p>GPUI and Iced fit applications that want their UI framework to organize the app and window lifecycle.</p>
-          </article>
-          <article class="card">
-            <h3>Consumer mobile interfaces</h3>
-            <p>SwiftUI, UIKit, and Jetpack Compose supply native navigation, system controls, and platform scroll behavior.</p>
-          </article>
-          <article class="card">
-            <h3>Web documents and browser scripts</h3>
-            <p>Use Blitz for HTML and CSS documents or a WebView when the interface needs browser JavaScript.</p>
-          </article>
+        <div class="group">
+          <div class="points-grid">
+            <article class="point-cell">
+              <div class="point-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+              </div>
+              <h3>Frame loop and render targets</h3>
+              <p>Inject time, input, assets, and locale. Present screen overlays, offscreen textures, or depth-tested world panels through your render graph. Use <code>fret-cpu</code> for dirty-rectangle software rendering.</p>
+            </article>
+
+            <article class="point-cell">
+              <div class="point-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></svg>
+              </div>
+              <h3>Model and Undo history</h3>
+              <p>Bind signals through <code>DataStore</code>. The host settles <code>Begin</code>, <code>Live</code>, <code>Commit</code>, and <code>Cancel</code> edits and records Undo using the same transaction for a multi-selection.</p>
+            </article>
+
+            <article class="point-cell">
+              <div class="point-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+              </div>
+              <h3>Layout and presentation</h3>
+              <p>Write pure-static skins over headless controllers. Single-node <code>O(1)</code> predicates drive visual states while 1D and 2D collections recycle rows as the visible window moves.</p>
+            </article>
+
+            <article class="point-cell">
+              <div class="point-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"></path><path d="m9 12 2 2 4-4"></path></svg>
+              </div>
+              <h3>Live reload and asset admission</h3>
+              <p>See which focus, scroll, and draft state survives a compatible edit in <code>PatchImpactReport</code>. Ship compiled <code>.fretb</code> assets whose privacy, write authority, and GPU budgets are verified before mount.</p>
+            </article>
+          </div>
         </div>
       </div>
     </section>
 
     <section id="architecture" aria-labelledby="architecture-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="head">
           <div>
-            <h2 id="architecture-title">Crate topology</h2>
-            <p class="section-sub">The host supplies platform services. One retained tree produces a <code>DrawList</code> for both renderers.</p>
+            <p class="eyebrow">Crate Topology</p>
+            <h2 id="architecture-title">Layered crates, <em>one shared draw list.</em></h2>
           </div>
-          <a href="./docs/architecture.html">Architecture reference <span aria-hidden="true">→</span></a>
+          <div class="head-right">
+            <p>The host supplies platform services. One retained tree produces a single <code>DrawList</code> ABI consumed by both GPU and CPU renderers.</p>
+            <a class="quiet-link" href="./docs/architecture.html">Architecture reference <span aria-hidden="true">→</span></a>
+          </div>
         </div>
-        <dl class="topology">
-          <div>
-            <dt>Hostless kernel <span><code>fret-core</code> <code>fret-data</code> <code>fret-render</code></span></dt>
-            <dd>Retained tree, incremental layout and text, reactive data, and the shared paint ABI.</dd>
-          </div>
-          <div>
-            <dt>Controls and workbench <span><code>fret-base</code> <code>fret-canvas</code> <code>fret-inspector</code> <code>fret-devtools</code> <code>fret-dockspace</code></span></dt>
-            <dd>Headless controls, canvas tools, reflected editors, diagnostics, and docking.</dd>
-          </div>
-          <div>
-            <dt>Rendering and accessibility <span><code>fret-wgpu</code> <code>fret-cpu</code> <code>fret-a11y</code></span></dt>
-            <dd>Caller-owned GPU passes, software rasterization, and incremental AccessKit projection.</dd>
-          </div>
-          <div>
-            <dt>Optional native shell <span><code>fret-host</code></span></dt>
-            <dd><code>winit</code> windows, native accessibility adapters, clipboard, and asset watching.</dd>
-          </div>
-          <div>
-            <dt>Language and ABI <span><code>fret-syntax</code> <code>fret-compiler</code> <code>fret-loader</code></span></dt>
-            <dd>Parse, format, and compile <code>@fret(1)</code> packages and verify <code>.fretb</code> assets before mounting.</dd>
-          </div>
-          <div>
-            <dt>Authoring tools <span><code>fret-lsp</code> <code>fret-bindgen</code> <code>fret-cli</code> <code>fret-test</code></span></dt>
-            <dd>Editor support, generated Rust bindings, conformance checks, and test harnesses.</dd>
-          </div>
-          <div>
-            <dt>Source registries <span>App, Studio, Icons</span></dt>
-            <dd>Reusable skins for desktop applications and dense studio tools, plus shared icons.</dd>
-          </div>
-        </dl>
+
+        <div class="group">
+          <dl class="dl-rows">
+            <div class="dl-row">
+              <dt>
+                <strong>Hostless kernel</strong>
+                <span>Retained tree, incremental layout and text, reactive data, and the shared paint ABI.</span>
+              </dt>
+              <dd><code>fret-core</code> <code>fret-data</code> <code>fret-render</code></dd>
+            </div>
+            <div class="dl-row">
+              <dt>
+                <strong>Controls &amp; workbench</strong>
+                <span>Headless controls, canvas tools, reflected editors, diagnostics, and docking.</span>
+              </dt>
+              <dd><code>fret-base</code> <code>fret-canvas</code> <code>fret-inspector</code> <code>fret-devtools</code> <code>fret-dockspace</code></dd>
+            </div>
+            <div class="dl-row">
+              <dt>
+                <strong>Rendering &amp; accessibility</strong>
+                <span>Caller-owned GPU passes, software rasterization, and incremental AccessKit projection.</span>
+              </dt>
+              <dd><code>fret-wgpu</code> <code>fret-cpu</code> <code>fret-a11y</code></dd>
+            </div>
+            <div class="dl-row">
+              <dt>
+                <strong>Optional native shell</strong>
+                <span><code>winit</code> windows, native accessibility adapters, clipboard, and asset watching.</span>
+              </dt>
+              <dd><code>fret-host</code></dd>
+            </div>
+            <div class="dl-row">
+              <dt>
+                <strong>Language &amp; ABI</strong>
+                <span>Parse, format, and compile <code>@fret(1)</code> packages and verify <code>.fretb</code> assets before mounting.</span>
+              </dt>
+              <dd><code>fret-syntax</code> <code>fret-compiler</code> <code>fret-loader</code></dd>
+            </div>
+            <div class="dl-row">
+              <dt>
+                <strong>Authoring tools</strong>
+                <span>Editor support, generated Rust bindings, conformance checks, and test harnesses.</span>
+              </dt>
+              <dd><code>fret-lsp</code> <code>fret-bindgen</code> <code>fret-cli</code> <code>fret-test</code></dd>
+            </div>
+            <div class="dl-row">
+              <dt>
+                <strong>Official registries</strong>
+                <span>Reusable skins for desktop applications and dense studio tools, plus shared icons.</span>
+              </dt>
+              <dd><code>App</code> <code>Studio</code> <code>Icons</code></dd>
+            </div>
+          </dl>
+        </div>
       </div>
     </section>
 
     <section id="verification" aria-labelledby="verification-title">
       <div class="wrap">
-        <div class="section-head">
+        <div class="head">
           <div>
-            <h2 id="verification-title">Verification matrix</h2>
-            <p class="section-sub">CPU pixel baselines and real-adapter GPU goldens complement these behavioral checks.</p>
+            <p class="eyebrow">Verification Matrix</p>
+            <h2 id="verification-title">Behavioral gates, <em>plus pixel goldens.</em></h2>
           </div>
-          <a href="https://github.com/fret-ui/fret/blob/main/.github/workflows/ci.yml">CI workflow <span aria-hidden="true">→</span></a>
+          <div class="head-right">
+            <p>CPU pixel baselines and real-adapter GPU goldens complement these deterministic replay suites across every commit.</p>
+            <a class="quiet-link" href="https://github.com/fret-ui/fret/blob/main/.github/workflows/ci.yml">CI workflow <span aria-hidden="true">↗</span></a>
+          </div>
         </div>
-        <div class="table-wrap">
+
+        <div class="group table-group">
           <table class="verification-matrix" aria-labelledby="verification-title">
             <thead>
               <tr>
@@ -361,19 +450,19 @@ renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
             </thead>
             <tbody>
               <tr>
-                <th scope="row">L1</th>
+                <th scope="row"><span class="gate-pill">L1</span></th>
                 <td>Independent skins</td>
-                <td>Replay pointer and keyboard input and assert the same selection and dismissal behavior.</td>
+                <td>Replay pointer and keyboard input and assert identical selection and dismissal behavior across skins.</td>
               </tr>
               <tr>
-                <th scope="row">L2</th>
+                <th scope="row"><span class="gate-pill">L2</span></th>
                 <td>Live AccessKit consumer tree</td>
                 <td>Apply incremental updates and check roles, focus, and semantic identity as controls change.</td>
               </tr>
               <tr>
-                <th scope="row">L3</th>
+                <th scope="row"><span class="gate-pill">L3</span></th>
                 <td>Stateful <code>UiOp</code> replay</td>
-                <td>Compare retained layout with a fresh Taffy pass. Shrink failures with <code>ddmin</code> and replay the corpus.</td>
+                <td>Compare retained layout with a fresh Taffy pass, shrink failures with <code>ddmin</code>, and replay the corpus.</td>
               </tr>
             </tbody>
           </table>
@@ -381,41 +470,105 @@ renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
       </div>
     </section>
 
+    <section id="non-goals" aria-labelledby="fit-title">
+      <div class="wrap">
+        <div class="head">
+          <div>
+            <p class="eyebrow">Honest Scope</p>
+            <h2 id="fit-title">When to choose <em>a different tool.</em></h2>
+          </div>
+          <div class="head-right">
+            <p>Fret targets host-owned frame loops, retained styling, and embedded passes. Other toolkits fit different priorities better.</p>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="points-grid">
+            <article class="point-cell">
+              <h3>Small debug overlays</h3>
+              <p><code>egui</code> fits short, immediate-mode panels that read and edit Rust state directly without authoring separate assets.</p>
+            </article>
+            <article class="point-cell">
+              <h3>Window-first desktop apps</h3>
+              <p>GPUI and Iced fit applications that want their UI framework to organize the entire app and window lifecycle.</p>
+            </article>
+            <article class="point-cell">
+              <h3>Consumer mobile interfaces</h3>
+              <p>SwiftUI, UIKit, and Jetpack Compose supply native platform navigation, system controls, and mobile scroll physics.</p>
+            </article>
+            <article class="point-cell">
+              <h3>Web documents and browser scripts</h3>
+              <p>Use Blitz for HTML and CSS documents or a WebView when your interface depends on browser JavaScript ecosystems.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="docs" aria-labelledby="docs-title">
       <div class="wrap">
-        <div class="section-head">
-          <h2 id="docs-title">Documentation</h2>
-          <a href="./docs/">Browse all docs →</a>
-        </div>
-        <div class="grid-2 docs-grid">
+        <div class="head">
           <div>
-            <h3>Guides and reference</h3>
-            <ul class="doc-links">
-              <li><a href="./docs/fret-language-spec.html"><code>@fret(1)</code> language specification</a></li>
-              <li><a href="./docs/fret-pkg-abi-spec.html">Package and binary ABI specification</a></li>
-              <li><a href="./docs/contracts.html">Core contracts and runtime budgets</a></li>
-              <li><a href="./docs/architecture.html">Architecture and ownership</a></li>
-              <li><a href="./docs/engine-integration.html">Embedding Fret in a wgpu engine</a></li>
-            </ul>
+            <p class="eyebrow">Documentation</p>
+            <h2 id="docs-title">Frozen specs for humans, <em>plain text for agents.</em></h2>
           </div>
-          <div>
-            <h3>Plain text for coding agents</h3>
-            <ul class="doc-links">
-              <li><a href="./llms.txt"><code>llms.txt</code> · Documentation index</a></li>
-              <li><a href="./llms-full.txt"><code>llms-full.txt</code> · Canonical docs and grammar quick reference</a></li>
-            </ul>
+          <div class="head-right">
+            <p>Read the complete <code>@fret(1)</code> language specification, binary ABI contract, or feed plain-text bundles straight to coding agents.</p>
+            <a class="quiet-link" href="./docs/">Browse all docs <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="docs-split">
+            <div class="docs-col">
+              <h3>Guides &amp; Reference</h3>
+              <ul class="doc-list">
+                <li><a href="./docs/fret-language-spec.html"><span><code>@fret(1)</code> language specification</span><span class="arrow" aria-hidden="true">→</span></a></li>
+                <li><a href="./docs/fret-pkg-abi-spec.html"><span>Package and binary ABI specification</span><span class="arrow" aria-hidden="true">→</span></a></li>
+                <li><a href="./docs/contracts.html"><span>Core contracts and runtime budgets</span><span class="arrow" aria-hidden="true">→</span></a></li>
+                <li><a href="./docs/architecture.html"><span>Architecture and ownership</span><span class="arrow" aria-hidden="true">→</span></a></li>
+                <li><a href="./docs/engine-integration.html"><span>Embedding Fret in a wgpu engine</span><span class="arrow" aria-hidden="true">→</span></a></li>
+              </ul>
+            </div>
+            <div class="docs-col">
+              <h3>Plain Text for Coding Agents</h3>
+              <ul class="doc-list">
+                <li><a href="./llms.txt"><span><code>llms.txt</code> · Documentation &amp; demo index</span><span class="arrow" aria-hidden="true">→</span></a></li>
+                <li><a href="./llms-full.txt"><span><code>llms-full.txt</code> · Canonical specs &amp; grammar in one file</span><span class="arrow" aria-hidden="true">→</span></a></li>
+              </ul>
+              <p class="agent-note">Both plain-text bundles are assembled verbatim from the repository Markdown sources on every site build, keeping human docs and agent context byte-synchronized.</p>
+            </div>
           </div>
         </div>
       </div>
     </section>
   </main>
 
-  <footer>
+  <footer class="site-footer">
     <div class="wrap footer-row">
-      <span>Fret · MIT or Apache-2.0</span>
-      <a href="https://github.com/fret-ui/fret">GitHub repository <span aria-hidden="true">↗</span></a>
+      <a class="footer-brand" href="./">
+        <img src="./assets/fret-icon.svg" width="20" height="20" alt="">
+        <span>Fret</span>
+      </a>
+      <div class="footer-links">
+        <a href="./demos/">Demos</a>
+        <a href="./demos/gallery/">Gallery</a>
+        <a href="./demos/playground/">Playground</a>
+        <a href="./docs/">Docs</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </div>
+      <span class="footer-license">MIT OR Apache-2.0</span>
     </div>
   </footer>
+
+  <dialog class="lightbox" id="lightbox" aria-label="Full-size screenshot preview">
+    <div class="lightbox-bar">
+      <p class="lightbox-caption"></p>
+      <button class="lightbox-close" type="button" aria-label="Close preview">Esc</button>
+    </div>
+    <div class="lightbox-body"></div>
+  </dialog>
 
   <script>
     const copyStatus = document.getElementById('copy-status');

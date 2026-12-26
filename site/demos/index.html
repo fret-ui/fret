@@ -6,14 +6,16 @@
   <title>Live Demos · Fret</title>
   <meta name="description" content="Try Fret in your browser. Play a game HUD, explore a docked 3D workbench, or edit retained UI live.">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){try{var t=localStorage.getItem('fret-site-theme');if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
   <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/theme.js" defer></script>
 </head>
 <body class="site-page">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
     <div class="wrap nav-bar">
       <a class="brand" href="../">
-        <img src="../assets/fret-icon.svg" width="30" height="30" alt="">
+        <img src="../assets/fret-icon.svg" width="24" height="24" alt="">
         <span>Fret</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -25,17 +27,25 @@
         <a href="https://docs.rs/fret">API Docs</a>
         <a href="https://github.com/fret-ui/fret">GitHub</a>
       </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
     </div>
   </header>
 
   <main id="main" class="wrap showcase" tabindex="-1">
     <div class="showcase-head">
-      <h1>Demos &amp; examples</h1>
-      <p>Try all 8 live, interactive demos in your browser. Filter by renderer to see what runs on your device.</p>
+      <p class="eyebrow">Interactive WebAssembly</p>
+      <h1>Eight live demos, <em>zero native install.</em></h1>
+      <p>Try the retained runtime, live hot-reload editor, game HUDs, and 3D workbenches directly in your browser. Filter by rendering backend to see what runs on your device.</p>
     </div>
+
     <div class="filter-bar" id="demo-filter" hidden>
       <div class="filter-options">
-        <span id="filter-label">Backend</span>
+        <span id="filter-label">Renderer</span>
         <div class="filter-pills" role="group" aria-labelledby="filter-label">
           <button class="pill" type="button" data-filter="all" aria-pressed="true" aria-controls="demo-grid">All</button>
           <button class="pill" type="button" data-filter="canvas2d" aria-pressed="false" aria-controls="demo-grid">Canvas2D</button>
@@ -45,37 +55,45 @@
       <p class="filter-count" id="filter-count" role="status">8 demos</p>
     </div>
 
-    <div class="grid-3" id="demo-grid">
+    <div class="demo-grid" id="demo-grid">
       <article class="demo-card native-card" id="water_tracker" data-backend="both">
         <a class="native-preview" href="./water-tracker/">
           <img src="../media/water_tracker_showcase.png" width="1056" height="1056" alt="Pixel Art Water Tracker GPU capture" loading="lazy">
         </a>
         <div class="demo-body">
-          <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
+          <div class="demo-meta">
+            <span class="badge badge-accent">WebGPU</span>
+            <span class="badge badge-blue">Canvas2D</span>
+          </div>
           <h2>Pixel Art Water Tracker</h2>
-          <p>Add a glass, shake the tank and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
-          <code>cargo run -p fret-host --example water_tracker</code>
+          <p>Add a glass, shake the tank, and watch the digits tilt with the waterline. Inspired by <a href="https://x.com/AadiChowdhury7/status/2134355586468684206">Aadi Chowdhury</a>.</p>
+          <code class="cmd-chip">cargo run -p fret-host --example water_tracker</code>
           <div class="demo-foot">
-            <a class="btn btn-primary btn-sm" href="./water-tracker/">Open Water Tracker →</a>
-            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source ↗</a>
+            <a class="btn btn-primary btn-sm" href="./water-tracker/">Open Water Tracker <span aria-hidden="true">→</span></a>
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/water_tracker">Example source <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>
+
       <article class="demo-card native-card" id="streaming_ui" data-backend="both">
         <a class="native-preview" href="./streaming-ui/">
           <img src="../media/streaming_ui_showcase.png" width="820" height="1220" alt="Move Planner — Streaming UI GPU capture" loading="lazy">
         </a>
         <div class="demo-body">
-          <div class="demo-meta"><span class="badge badge-accent">WebGPU</span><span class="badge badge-blue">Canvas2D</span></div>
+          <div class="demo-meta">
+            <span class="badge badge-accent">WebGPU</span>
+            <span class="badge badge-blue">Canvas2D</span>
+          </div>
           <h2>Move Planner — Streaming UI</h2>
           <p>Drag the budget slider while the rest of the mortgage calculator streams in. Inspired by <a href="https://openai.com/index/how-we-built-intelligent-ui/">OpenAI Engineering</a>.</p>
-          <code>cargo run -p fret-host --example streaming_ui</code>
+          <code class="cmd-chip">cargo run -p fret-host --example streaming_ui</code>
           <div class="demo-foot">
-            <a class="btn btn-primary btn-sm" href="./streaming-ui/">Open Streaming UI →</a>
-            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source ↗</a>
+            <a class="btn btn-primary btn-sm" href="./streaming-ui/">Open Streaming UI <span aria-hidden="true">→</span></a>
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">Example source <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>
+
       <article class="demo-card" data-backend="webgpu">
         <figure class="demo-preview">
           <div class="demo-thumb">
@@ -134,7 +152,7 @@
           <p>Dock and float panels, scroll through 10,000 scene objects, and edit the selection in the reflected inspector.</p>
           <div class="demo-foot">
             <a class="btn btn-primary btn-sm" href="./studio/">Open workbench <span aria-hidden="true">→</span></a>
-            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/editor">Editor source</a>
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/editor">Editor source <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>
@@ -176,7 +194,7 @@
           <p>Browse six stories, compare themes and RTL, then take the source into the live editor.</p>
           <div class="demo-foot">
             <a class="btn btn-primary btn-sm" href="./gallery/?story=primitives">Open gallery <span aria-hidden="true">→</span></a>
-            <a href="https://github.com/fret-ui/fret/tree/main/registries">Registries</a>
+            <a href="https://github.com/fret-ui/fret/tree/main/registries">Registries <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>
@@ -196,17 +214,28 @@
           <p>Orbit a Reverse-Z scene and pick a world-space UI panel. Try custom WGSL effects, Hebrew RTL, and gamepad input.</p>
           <div class="demo-foot">
             <a class="btn btn-primary btn-sm" href="./sandbox/">Open 3D sandbox <span aria-hidden="true">→</span></a>
-            <a href="https://github.com/fret-ui/fret/blob/main/crates/fret-wgpu/examples/embedded_3d_sandbox.rs">Source</a>
+            <a href="https://github.com/fret-ui/fret/blob/main/crates/fret-wgpu/examples/embedded_3d_sandbox.rs">Source <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>
     </div>
   </main>
 
-  <footer>
+  <footer class="site-footer">
     <div class="wrap footer-row">
-      <span>Fret · MIT or Apache-2.0</span>
-      <a href="../docs/">Documentation <span aria-hidden="true">→</span></a>
+      <a class="footer-brand" href="../">
+        <img src="../assets/fret-icon.svg" width="20" height="20" alt="">
+        <span>Fret</span>
+      </a>
+      <div class="footer-links">
+        <a href="../demos/">Demos</a>
+        <a href="../demos/gallery/">Gallery</a>
+        <a href="../demos/playground/">Playground</a>
+        <a href="../docs/">Docs</a>
+        <a href="../llms.txt">llms.txt</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </div>
+      <span class="footer-license">MIT OR Apache-2.0</span>
     </div>
   </footer>
 
@@ -229,7 +258,7 @@
           card.hidden = !matches;
           visible += Number(matches);
         }
-        count.textContent = `${visible} demos`;
+        count.textContent = `${visible} ${visible === 1 ? 'demo' : 'demos'}`;
       });
     }
     filterBar.hidden = false;

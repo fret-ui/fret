@@ -5,8 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fret · 3D Embedded Sandbox</title>
   <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){try{var t=localStorage.getItem('fret-site-theme');if(t!=='dark'&&t!=='light')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t;}catch(e){}})();</script>
   <link rel="stylesheet" href="../../assets/style.css">
   <link rel="stylesheet" href="./sandbox.css">
+  <script src="../../assets/theme.js" defer></script>
 </head>
 <body class="demo-shell sandbox-shell">
   <header class="site-header"><div class="nav-bar wrap">
@@ -20,6 +22,12 @@
         <a href="https://docs.rs/fret">API Docs</a>
         <a href="https://github.com/fret-ui/fret">GitHub</a>
       </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
   </div></header>
   <header class="demo-topbar">
     <div class="demo-topbar-left">
