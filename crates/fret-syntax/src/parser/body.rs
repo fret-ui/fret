@@ -3,6 +3,13 @@ use super::{
     *,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MatchBody {
+    Undecided,
+    Structural,
+    Rules(Owner),
+}
+
 impl<'a> Parser<'a> {
     pub(super) fn component(&mut self) {
         self.bump();
@@ -42,6 +49,9 @@ impl<'a> Parser<'a> {
                     false
                 } else {
                     let required = inout && p.eat(K::Bang);
+                    if inout && !required {
+                        p.eat(K::Question);
+                    }
                     p.decl_value_name(true);
                     required
                 };
@@ -94,17 +104,32 @@ impl<'a> Parser<'a> {
         match self.word() {
             "let" => self.node(K::Let, Self::let_declaration),
             "if" => self.node(K::IfNode, |p| p.if_branch(false)),
-            "match" => self.node(K::MatchNode, Self::match_node),
+            "match" => {
+                self.block_match(MatchBody::Structural);
+            }
             "for" => self.node(K::ForNode, Self::for_node),
             "slot" => self.node(K::Slot, Self::slot),
             "provide" => self.node(K::Provide, Self::provide),
             "consume" => self.node(K::Consume, Self::consume),
+            "state_scope" if self.scope_head() => self.node(K::StateScope, |p| {
+                p.state_scope();
+                p.finish_body();
+            }),
             word if self.kind() == K::Ident && id(word) => self.node(K::Node, Self::retained_node),
             _ => self.node(K::ErrorNode, |p| {
                 p.error(D::UnexpectedToken, "expected a body item");
                 p.recover_line();
             }),
         }
+    }
+
+    fn scope_head(&self) -> bool {
+        self.at("state_scope") && self.peek(1).kind == K::Ident && id(self.text(self.peek(1)))
+    }
+
+    fn state_scope(&mut self) {
+        self.bump();
+        self.symbol(id);
     }
 
     fn retained_node(&mut self) {
@@ -142,6 +167,8 @@ impl<'a> Parser<'a> {
                 self.suffix(Owner::Node);
             } else if self.at("as") {
                 self.node(K::PartSpec, Self::part_spec);
+            } else if self.at("state_scope") {
+                self.node(K::StateScope, Self::state_scope);
             } else {
                 break;
             }
@@ -161,7 +188,9 @@ impl<'a> Parser<'a> {
         self.node(K::Actuals, |p| {
             let mut first = true;
             p.args(K::LParen, K::RParen, true, |p| {
-                if p.kind() == K::At && matches!(p.text(p.peek(1)), "scroll_scope" | "flip") {
+                if p.kind() == K::At
+                    && matches!(p.text(p.peek(1)), "scroll_scope" | "flip" | "item_group" | "wire")
+                {
                     p.suffix(Owner::Node);
                     return;
                 }
@@ -169,6 +198,16 @@ impl<'a> Parser<'a> {
                     p.node(K::RootSpread, |p| {
                         p.bump();
                         p.expect_word("root");
+                        if p.kind() == K::Lt {
+                            p.node(K::TypeArgs, |p| p.angle_list(|p| {
+                                p.node(K::RootCapability, |p| {
+                                    p.symbol(type_name);
+                                    while p.eat(K::Minus) {
+                                        p.key();
+                                    }
+                                });
+                            }));
+                        }
                     });
                 } else {
                     p.node(K::Actual, |p| {
@@ -212,6 +251,21 @@ impl<'a> Parser<'a> {
     }
 
     fn node_item(&mut self, seen_child: &mut bool) {
+        if self.at("match") {
+            let start = self.peek(0).range;
+            if matches!(self.block_match(MatchBody::Undecided), MatchBody::Rules(_)) {
+                if *seen_child {
+                    self.error_at(
+                        D::UnexpectedToken,
+                        start,
+                        "node rules must precede structural children",
+                    );
+                }
+            } else {
+                *seen_child = true;
+            }
+            return;
+        }
         let owner = Owner::NodeHead;
         if self.kind() == K::At
             || matches!(
@@ -245,7 +299,8 @@ impl<'a> Parser<'a> {
                 _ => self.standalone_directive(owner),
             }
         } else {
-            *seen_child |= !matches!(self.word(), "let" | "provide" | "consume");
+            *seen_child |=
+                !matches!(self.word(), "let" | "provide" | "consume") && !self.scope_head();
             self.body_item();
         }
     }
@@ -255,19 +310,25 @@ impl<'a> Parser<'a> {
         self.bump();
         let (item, group) = if self.eat_word("on") {
             (K::ExportOn, K::ExportOnGroup)
+        } else if self.eat_word("slot") {
+            (K::ExportSlot, K::ExportSlotGroup)
         } else {
             self.expect_word("part");
             (K::ExportPart, K::ExportPartGroup)
         };
         self.lines_before(K::LBrace);
         if self.kind() == K::LBrace {
-            self.args(K::LBrace, K::RBrace, true, |p| {
+            self.args(K::LBrace, K::RBrace, item != K::ExportSlot, |p| {
                 p.node(item, |p| p.forwarded_item(item));
             });
             self.block_end();
             self.finish(mark, group);
         } else {
-            self.forwarded_item(item);
+            if item == K::ExportSlot {
+                self.reject_export_wildcard();
+            } else {
+                self.forwarded_item(item);
+            }
             self.leaf_end();
             self.finish(mark, item);
         }
@@ -492,20 +553,66 @@ impl<'a> Parser<'a> {
         self.block_end();
     }
 
-    fn match_node(&mut self) {
-        self.bump();
-        self.expr_no_record();
-        self.conditional_suffixes(Owner::Conditional);
-        self.block(|p| {
-            p.node(K::NodeArm, |p| {
-                p.arm_pattern();
-                p.expect_cont(K::Arrow);
-                p.conditional_suffixes(Owner::Arm);
-                p.body();
-                p.block_end();
+    // Node bodies admit both kinds of match. Parse the shared prefix once.
+    // Empty arms and let bindings are neutral, preserving the original
+    // MatchNode tree when no rule-only item or comma occurs.
+    pub(super) fn block_match(&mut self, mut kind: MatchBody) -> MatchBody {
+        let mark = self.mark();
+        self.classified_node(mark, |p| {
+            p.bump();
+            p.expr_no_record();
+            p.match_suffixes(&mut kind, Owner::Conditional);
+            p.block(|p| {
+                p.node(K::NodeArm, |p| {
+                    p.arm_pattern();
+                    p.expect_cont(K::Arrow);
+                    p.match_suffixes(&mut kind, Owner::Arm);
+                    p.lines_before(K::LBrace);
+                    p.node(K::Body, |p| p.block(|p| p.match_item(&mut kind)));
+                    p.block_end();
+                });
+                if kind != MatchBody::Structural && p.kind() == K::Comma {
+                    p.bump();
+                    if kind == MatchBody::Undecided {
+                        kind = MatchBody::Rules(Owner::NodeWhen);
+                    }
+                }
             });
+            p.block_end();
+            if matches!(kind, MatchBody::Rules(_)) {
+                K::SkinMatch
+            } else {
+                K::MatchNode
+            }
         });
-        self.block_end();
+        kind
+    }
+
+    fn match_suffixes(&mut self, kind: &mut MatchBody, owner: Owner) {
+        if !matches!(kind, MatchBody::Rules(_)) {
+            self.lines_before(K::At);
+            if self.kind() == K::At {
+                *kind = MatchBody::Structural;
+                self.conditional_suffixes(owner);
+            }
+        }
+    }
+
+    fn match_item(&mut self, kind: &mut MatchBody) {
+        if *kind == MatchBody::Undecided {
+            if self.named(&[K::Colon]) || self.at("when") || self.kind() == K::At {
+                *kind = MatchBody::Rules(Owner::NodeWhen);
+            } else if self.at("match") {
+                *kind = self.block_match(MatchBody::Undecided);
+                return;
+            } else if !self.at("let") {
+                *kind = MatchBody::Structural;
+            }
+        }
+        match *kind {
+            MatchBody::Rules(owner) => self.skin_leaf_item(owner),
+            _ => self.body_item(),
+        }
     }
 
     fn for_node(&mut self) {

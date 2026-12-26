@@ -340,6 +340,13 @@ impl<'a> Parser<'a> {
     }
 
     fn node_from(&mut self, mark: usize, kind: K, parse: impl FnOnce(&mut Self)) {
+        self.classified_node(mark, |p| {
+            parse(p);
+            kind
+        });
+    }
+
+    fn classified_node(&mut self, mark: usize, parse: impl FnOnce(&mut Self) -> K) {
         if self.depth >= self.limits.depth() {
             self.missing(D::DepthLimitExceeded, "syntax depth limit exceeded");
             if !matches!(self.kind(), K::Eof | K::Newline) && !self.kind().is_closer() {
@@ -349,7 +356,7 @@ impl<'a> Parser<'a> {
             return;
         }
         self.depth += 1;
-        parse(self);
+        let kind = parse(self);
         self.depth -= 1;
         self.finish(mark, kind);
     }
@@ -545,6 +552,9 @@ impl<'a> Parser<'a> {
             if let Some(kind) = tail {
                 p.split_token(&[(K::Gt, 1)], kind);
             }
+            // Include soft trivia up to a missing closer. Streaming completion
+            // can then cut at this argument even with a synthetic newline.
+            p.mark();
             p.expect(K::Gt);
         });
     }

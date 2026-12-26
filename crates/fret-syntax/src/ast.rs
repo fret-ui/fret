@@ -20,7 +20,8 @@ pub trait AstNode: Sized {
 }
 
 macro_rules! views {
-    ($($name:ident),* $(,)?) => {$(
+    ($($(#[$attr:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$attr])*
         #[derive(Clone, Debug)]
         pub struct $name(SyntaxNode);
 
@@ -91,7 +92,14 @@ views!(
     ModBody,
     ModPart,
     ModPartBody,
+    /// `WhenBlock = "when" ExprNoRecord B(RuleItem) { WhenElse } Done`.
     WhenBlock,
+    /// `WhenElse = "else" [ "when" ExprNoRecord ] B(RuleItem)`.
+    /// An unconditional branch ends the ladder.
+    WhenElse,
+    /// `SkinMatch = "match" ExprNoRecord B(NodeArm [ "," ]) Done`.
+    /// Each arm's body contains rule items for its enclosing skin, node or Mod.
+    SkinMatch,
     Keyframes,
     Frame,
     Choreo,
@@ -117,7 +125,10 @@ views!(
     Ref,
     Actuals,
     Actual,
+    /// `RootSpread = "..." "root" [ AngleList(RootCapability) ]`.
     RootSpread,
+    /// `RootCapability = T { "-" V }`. Exclusions belong to this slice only.
+    RootCapability,
     Binding,
     Policy,
     Writable,
@@ -131,6 +142,10 @@ views!(
     ExportPartGroup,
     ExportOnGroup,
     ExportOn,
+    /// `"export" "slot" "{" L(V [ "=" V ] { DeclSuffix }) "}" Done`.
+    ExportSlotGroup,
+    /// Default `"export" "slot" End` or a named entry within a group.
+    ExportSlot,
     FillSlot,
     SlotDelegation,
     FillArg,
@@ -152,6 +167,10 @@ views!(
     VirtualOpt,
     Provide,
     Consume,
+    /// `NodeAttach = ... | "state_scope" SymId` on the same header line.
+    /// `BodyItem = ... | "state_scope" SymId Finish(BodyItem)` for a declaration
+    /// or a scoped block. A tag named `state_scope` remains contextual.
+    StateScope,
     On,
     EventKey,
     BindField,
@@ -171,6 +190,11 @@ views!(
     Directive,
     DirectiveAttachment,
     DirectivePayload,
+    /// `ThemePatch = BraceList(ThemePatchEntry)` in the named `patch` argument.
+    ThemePatch,
+    /// `ThemePatchEntry = [ "$" ] TokenPath ( [ ":" ] ThemePatch | ":" Expr )`.
+    /// Static value and token ownership checks belong to lowering.
+    ThemePatchEntry,
     DeclSuffix,
     DeprecatedField,
     Query,
@@ -181,6 +205,8 @@ views!(
     Interpolation,
     BinaryExpr,
     PrefixExpr,
+    /// Predicate reads use `Handle "." MemberId` or `"scope" "::" SymId "." MemberId`.
+    /// The ordinary field grammar preserves handle port reads and qualified names.
     PostfixField,
     PostfixIndex,
     CallExpr,
@@ -293,6 +319,7 @@ impl AstNode for Item {
                 | K::Let
                 | K::Provide
                 | K::Consume
+                | K::StateScope
                 | K::Node
                 | K::IfNode
                 | K::MatchNode
@@ -300,11 +327,14 @@ impl AstNode for Item {
                 | K::Slot
                 | K::On
                 | K::WhenBlock
+                | K::SkinMatch
                 | K::OverridePart
                 | K::ExportPart
                 | K::ExportPartGroup
                 | K::ExportOn
                 | K::ExportOnGroup
+                | K::ExportSlot
+                | K::ExportSlotGroup
                 | K::FillSlot
                 | K::CommandContext
                 | K::SetOp
@@ -384,7 +414,17 @@ impl TypeParams {
         direct_tokens(self.syntax()).filter(|token| token.kind() == K::Ident)
     }
 }
-iterators!(TypeArgs, types -> TypeExpr, capabilities -> Name);
+iterators!(TypeArgs, types -> TypeExpr, slices -> RootCapability);
+impl TypeArgs {
+    pub fn capabilities(&self) -> impl Iterator<Item = Name> + '_ {
+        self.syntax()
+            .children()
+            .filter_map(|node| match node.kind() {
+                K::RootCapability => RootCapability(node).name(),
+                _ => Name::cast(node),
+            })
+    }
+}
 iterators!(TupleType, elements -> TypeExpr);
 accessors!(ParenType, inner -> TypeExpr);
 
@@ -527,18 +567,22 @@ impl LocalBind {
 accessors!(Skin, name -> Name, body -> SkinBody);
 iterators!(Skin, parameters -> SkinParam);
 accessors!(SkinParam, name -> Name, type_expr -> TypeExpr, default_value -> Expr);
-iterators!(SkinBody, items -> Item);
+iterators!(SkinBody, items -> Item, matches -> SkinMatch, whens -> WhenBlock);
 accessors!(SkinSpread, name -> Name);
 iterators!(SkinSpread, arguments -> Arg);
 accessors!(PartSkin, key -> SurfaceKey, body -> SkinLeafBody);
-iterators!(SkinLeafBody, items -> Item);
+iterators!(SkinLeafBody, items -> Item, matches -> SkinMatch, whens -> WhenBlock);
 accessors!(Property, key -> SurfaceKey, value -> Expr);
 accessors!(ModOverride, component -> Name, body -> ModBody);
 iterators!(ModBody, parts -> ModPart);
 accessors!(ModPart, key -> SurfaceKey, body -> ModPartBody);
-iterators!(ModPartBody, items -> Item);
+iterators!(ModPartBody, items -> Item, matches -> SkinMatch, whens -> WhenBlock);
 accessors!(WhenBlock, condition -> Expr);
-iterators!(WhenBlock, items -> Item);
+iterators!(WhenBlock, items -> Item, matches -> SkinMatch, whens -> WhenBlock, branches -> WhenElse);
+accessors!(WhenElse, condition -> Expr);
+iterators!(WhenElse, items -> Item, matches -> SkinMatch, whens -> WhenBlock);
+accessors!(SkinMatch, scrutinee -> Expr);
+iterators!(SkinMatch, arms -> NodeArm);
 
 accessors!(Keyframes, name -> Name);
 iterators!(Keyframes, frames -> Frame);
@@ -606,7 +650,7 @@ impl MaxDepth {
 iterators!(CompParams, parameters -> Param);
 accessors!(Param, name -> Name, type_expr -> TypeExpr, default_value -> Expr, root_capabilities -> TypeArgs);
 accessors!(WrapsClause, controller -> Name);
-iterators!(ComponentBody, items -> Item);
+iterators!(ComponentBody, items -> Item, state_scopes -> StateScope);
 accessors!(Event, name -> Name, payload -> PayloadDecl);
 accessors!(Out, name -> Name, type_expr -> TypeExpr, expression -> Expr, pure_block -> PureBlock);
 
@@ -617,7 +661,50 @@ pub enum ParamMode {
     RequiredInout,
     RootProps,
 }
+/// Syntactic port ownership, independent of the legacy `ParamMode` spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InoutKind {
+    Controlled,
+    Relay,
+    LocalState,
+    RawDefault,
+}
+
 impl Param {
+    pub fn is_optional_inout(&self) -> bool {
+        token(self.syntax(), K::Question).is_some()
+    }
+
+    pub fn inout_kind(&self) -> Option<InoutKind> {
+        match self.mode() {
+            ParamMode::Input | ParamMode::RootProps => None,
+            _ if self.is_optional_inout() => Some(InoutKind::Relay),
+            _ if self.default_value().is_none() => Some(InoutKind::Controlled),
+            _ if self.state_initializer().is_some() => Some(InoutKind::LocalState),
+            _ => Some(InoutKind::RawDefault),
+        }
+    }
+
+    /// The single positional expression inside an unqualified `state(Expr)`.
+    /// Relay defaults remain available through `default_value` for E414.
+    pub fn state_initializer(&self) -> Option<Expr> {
+        if self.mode() != ParamMode::Inout || self.is_optional_inout() {
+            return None;
+        }
+        let Expr::Call(call) = self.default_value()? else {
+            return None;
+        };
+        if call.name()?.syntax().text() != "state" {
+            return None;
+        }
+        let mut args = call.arguments();
+        let arg = args.next()?;
+        if arg.key().is_some() || args.next().is_some() {
+            return None;
+        }
+        arg.value()
+    }
+
     pub fn mode(&self) -> ParamMode {
         if token(self.syntax(), K::Ellipsis).is_some() {
             ParamMode::RootProps
@@ -632,7 +719,8 @@ impl Param {
 }
 
 accessors!(Node, name -> Name, reference -> Ref, actuals -> Actuals, body -> NodeBody);
-iterators!(Node, parts -> PartSpec);
+iterators!(Node, parts -> PartSpec, state_scopes -> StateScope);
+accessors!(StateScope, name -> Name, body -> Body);
 impl Node {
     pub fn directives(&self) -> impl Iterator<Item = DirectiveAttachment> {
         self.actuals()
@@ -652,8 +740,17 @@ impl Node {
             .flat_map(|body| body.0.into_children().filter_map(Item::cast))
     }
 }
-iterators!(NodeBody, items -> Item);
+iterators!(NodeBody, items -> Item, matches -> SkinMatch, whens -> WhenBlock, state_scopes -> StateScope);
 impl NodeBody {
+    pub fn exported_slots(&self) -> impl Iterator<Item = ExportSlot> + '_ {
+        self.syntax().children().flat_map(|node| {
+            let group = (node.kind() == K::ExportSlotGroup).then(|| node.clone().into_children());
+            ExportSlot::cast(node)
+                .into_iter()
+                .chain(group.into_iter().flatten().filter_map(ExportSlot::cast))
+        })
+    }
+
     pub fn exported_parts(&self) -> impl Iterator<Item = ExportPart> {
         self.syntax().children().flat_map(|node| {
             if node.kind() == K::ExportPartGroup {
@@ -680,6 +777,9 @@ impl Ref {
     }
 }
 iterators!(Actuals, arguments -> Actual, spreads -> RootSpread);
+accessors!(RootSpread, capabilities -> TypeArgs);
+accessors!(RootCapability, name -> Name);
+iterators!(RootCapability, exclusions -> SurfaceKey);
 accessors!(Actual, key -> SurfaceKey, binding -> Binding, expression -> Expr);
 accessors!(Binding, expression -> Expr, writable -> Writable, policy -> Policy);
 iterators!(Policy, choices -> SurfaceKey);
@@ -734,6 +834,16 @@ impl ExportPart {
 }
 iterators!(ExportPartGroup, parts -> ExportPart);
 iterators!(ExportOnGroup, events -> ExportOn);
+iterators!(ExportSlotGroup, slots -> ExportSlot);
+accessors!(ExportSlot, name -> SurfaceKey);
+impl ExportSlot {
+    pub fn is_default(&self) -> bool {
+        word(self.syntax(), "slot")
+    }
+    pub fn inner_slot(&self) -> Option<SurfaceKey> {
+        children(self.syntax()).nth(1).or_else(|| self.name())
+    }
+}
 accessors!(ExportOn, name -> SurfaceKey);
 impl ExportOn {
     pub fn inner_event(&self) -> Option<SurfaceKey> {
@@ -769,7 +879,7 @@ impl SlotHeadArg {
 iterators!(CommandContext, entries -> ContextEntry, masks -> ContextMask);
 accessors!(ContextEntry, key -> SurfaceKey, value -> Expr);
 accessors!(ContextMask, key -> SurfaceKey);
-iterators!(Body, items -> Item);
+iterators!(Body, items -> Item, matches -> SkinMatch, whens -> WhenBlock, state_scopes -> StateScope);
 
 accessors!(IfCond, expression -> Expr, let_condition -> IfLet);
 accessors!(IfLet, pattern -> Pattern, expression -> Expr);
@@ -844,12 +954,38 @@ impl PatArg {
 accessors!(Directive, attachment -> DirectiveAttachment);
 accessors!(DirectiveAttachment, key -> SurfaceKey, payload -> DirectivePayload);
 impl DirectiveAttachment {
+    pub fn is_item_group(&self) -> bool {
+        self.builtin() == Some(BuiltinDirective::ItemGroup)
+    }
+
+    /// The complete nominal path in `@wire(headless::Controller::Role)`.
+    pub fn wire_path(&self) -> Option<Name> {
+        if self.builtin()? != BuiltinDirective::Wire {
+            return None;
+        }
+        let Expr::Name(path) = self.payload()?.arguments().next()?.value()? else {
+            return None;
+        };
+        path.name()
+    }
+
+    pub fn theme_patch(&self) -> Option<ThemePatch> {
+        self.payload()?.arguments().find_map(|arg| arg.patch())
+    }
+
     pub fn builtin(&self) -> Option<BuiltinDirective> {
         BuiltinDirective::from_name(self.key()?.identifier()?.text())
     }
 }
 accessors!(DeclSuffix, payload -> DirectivePayload);
 accessors!(DirectivePayload, virtual_adapter -> Expr);
+iterators!(ThemePatch, entries -> ThemePatchEntry);
+accessors!(ThemePatchEntry, path -> TokenPath, group -> ThemePatch, value -> Expr);
+impl ThemePatchEntry {
+    pub fn has_dollar(&self) -> bool {
+        token(self.syntax(), K::Dollar).is_some()
+    }
+}
 iterators!(DirectivePayload, arguments -> Arg, virtual_options -> VirtualOpt, deprecation_fields -> DeprecatedField);
 accessors!(DeprecatedField, key -> SurfaceKey);
 impl DeprecatedField {
@@ -907,7 +1043,7 @@ iterators!(Writable, projections -> PlaceProjection);
 accessors!(NameExpr, name -> Name);
 accessors!(CallExpr, name -> Name);
 iterators!(CallExpr, arguments -> Arg);
-accessors!(Arg, key -> SurfaceKey, value -> Expr);
+accessors!(Arg, key -> SurfaceKey, value -> Expr, patch -> ThemePatch);
 iterators!(DotEnum, arguments -> Arg);
 impl DotEnum {
     pub fn member(&self) -> Option<SyntaxToken> {
@@ -1040,6 +1176,32 @@ impl PrefixExpr {
 }
 accessors!(PostfixField, receiver -> Expr);
 impl PostfixField {
+    /// Returns the handle in `&handle.state`, including the spelling `&scope.state`.
+    /// Resolution distinguishes handle ports from pseudo-states in predicates.
+    pub fn state_handle(&self) -> Option<Ref> {
+        if self.is_optional() || self.member()?.kind() != K::Ident {
+            return None;
+        }
+        child(self.syntax())
+    }
+
+    /// Returns just the nominal name in `scope::name.state`.
+    pub fn state_scope(&self) -> Option<SyntaxToken> {
+        if self.is_optional() || self.member()?.kind() != K::Ident {
+            return None;
+        }
+        let Expr::Name(receiver) = self.receiver()? else {
+            return None;
+        };
+        let path = receiver.name()?;
+        let mut names = path.segments();
+        if names.next()?.text() != "scope" || path.turbofishes().next().is_some() {
+            return None;
+        }
+        let name = names.next()?;
+        names.next().is_none().then_some(name)
+    }
+
     pub fn is_optional(&self) -> bool {
         token(self.syntax(), K::QuestionDot).is_some()
     }

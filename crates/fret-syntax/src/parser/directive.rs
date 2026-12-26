@@ -3,13 +3,13 @@ use std::collections::HashSet;
 
 macro_rules! builtins {
     ($($variant:ident => $name:literal),+ $(,)?) => {
-        /// The closed set of parenthesized `@fret(1)` directives.
+        /// The closed set of `@fret(1)` directives.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[non_exhaustive]
         pub enum BuiltinDirective { $($variant),+ }
 
         impl BuiltinDirective {
-            pub const ALL: [Self; 20] = [$(Self::$variant),+];
+            pub const ALL: [Self; 22] = [$(Self::$variant),+];
 
             pub const fn name(self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
@@ -46,6 +46,8 @@ builtins!(
     Deprecated => "deprecated",
     Story => "story",
     MaxDepth => "max_depth",
+    ItemGroup => "item_group",
+    Wire => "wire",
 );
 
 const VIRTUAL_OPTIONS: &[&str] = &[
@@ -74,7 +76,8 @@ impl BuiltinDirective {
         let (positional, required, optional): (_, &[_], &[_]) = match self {
             Virtual => (1..=1, &[], VIRTUAL_OPTIONS),
             Container => (0..=0, &["axis"], &[]),
-            ScrollScope => (0..=0, &[], &[]),
+            ScrollScope | ItemGroup => (0..=0, &[], &[]),
+            Wire => (1..=1, &[], &[]),
             PortalHost => (0..=0, &["space", "clip", "modal"], &[]),
             Portal => (0..=0, &["to"], &[]),
             AnchorTo => (
@@ -96,7 +99,7 @@ impl BuiltinDirective {
             ),
             AttachTo => (1..=1, &[], &["route"]),
             VisualFrom => (2..=usize::MAX, &[], &[]),
-            Theme => (0..=0, &["apply"], &[]),
+            Theme => (0..=0, &[], &["apply", "patch"]),
             Transition => (0..=0, &["prop", "duration"], &["curve"]),
             Flip => (0..=0, &["duration"], &["curve", "mode", "key"]),
             Animation => (
@@ -151,7 +154,7 @@ impl BuiltinDirective {
         match self {
             Virtual | MaxDepth => false,
             Container | ScrollScope | PortalHost | Portal | AnchorTo | AttachTo | VisualFrom
-            | Theme | Focus | InputSeat => node,
+            | Theme | Focus | InputSeat | ItemGroup | Wire => node,
             Transition | Animation | Material => node || skin,
             Flip => node && !standalone,
             Shortcut => owner == Owner::Keymap && standalone,
@@ -340,7 +343,11 @@ impl Parser<'_> {
             // @virtual and @deprecated have their own field grammars at
             // their legal sites. Elsewhere we still recover typed Arg nodes.
             p.node(K::DirectivePayload, |p| {
-                if kind != Some(BuiltinDirective::ScrollScope) || p.kind() == K::LParen {
+                if !matches!(
+                    kind,
+                    Some(BuiltinDirective::ScrollScope | BuiltinDirective::ItemGroup)
+                ) || p.kind() == K::LParen
+                {
                     p.directive_arguments(kind, name.range);
                 }
             });
@@ -352,7 +359,44 @@ impl Parser<'_> {
         let mut fields = HashSet::new();
         let mut positional = 0;
         self.args(K::LParen, K::RParen, true, |p| {
-            if let Some(field) = p.arg() {
+            let field = match kind {
+                Some(BuiltinDirective::Theme) if p.at("patch") && p.named(&[K::Colon]) => {
+                    let mut field = None;
+                    p.node(K::Arg, |p| {
+                        field = p.key();
+                        p.expect_cont(K::Colon);
+                        if p.kind() == K::LBrace {
+                            p.theme_patch();
+                        } else {
+                            p.error(
+                                D::InvalidDirectiveArguments,
+                                "patch requires an inline token map",
+                            );
+                            p.expr();
+                        }
+                    });
+                    field
+                }
+                Some(BuiltinDirective::Wire) => {
+                    // Keep the normal Arg/NameExpr shape and consume malformed
+                    // expressions as a unit instead of synthesizing each segment.
+                    if !p.at("headless")
+                        || p.peek(1).kind != K::ColonColon
+                        || !type_name(p.text(p.peek(2)))
+                        || p.peek(3).kind != K::ColonColon
+                        || !type_name(p.text(p.peek(4)))
+                        || !matches!(p.peek(5).kind, K::Comma | K::RParen)
+                    {
+                        p.error(
+                            D::InvalidDirectiveArguments,
+                            "expected headless::Controller::Role",
+                        );
+                    }
+                    p.arg()
+                }
+                _ => p.arg(),
+            };
+            if let Some(field) = field {
                 let name = p.text(field);
                 if signature.as_ref().is_some_and(|signature| {
                     !signature.required.contains(&name) && !signature.optional.contains(&name)
@@ -375,6 +419,13 @@ impl Parser<'_> {
             }
         });
         if let Some(signature) = signature {
+            if kind == Some(BuiltinDirective::Theme) && fields.is_empty() {
+                self.error_at(
+                    D::InvalidDirectiveArguments,
+                    range,
+                    "@theme requires apply or patch",
+                );
+            }
             if !signature.positional.contains(&positional) {
                 self.error_at(
                     D::InvalidDirectiveArguments,
@@ -392,6 +443,27 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+
+    fn theme_patch(&mut self) {
+        self.node(K::ThemePatch, |p| {
+            p.args(K::LBrace, K::RBrace, true, |p| {
+                p.node(K::ThemePatchEntry, |p| {
+                    if p.eat(K::Dollar) {
+                        p.require_adjacency("expected a token path immediately after '$'");
+                    }
+                    p.path();
+                    if p.kind() != K::LBrace {
+                        p.expect_cont(K::Colon);
+                    }
+                    if p.kind() == K::LBrace {
+                        p.theme_patch();
+                    } else {
+                        p.expr();
+                    }
+                });
+            });
+        });
     }
 
     pub(super) fn virtual_source(&mut self) {

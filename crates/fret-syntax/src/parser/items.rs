@@ -599,6 +599,9 @@ impl Parser<'_> {
 
     pub(super) fn skin_leaf_item(&mut self, owner: Owner) {
         match self.word() {
+            "match" if !self.named(&[K::Colon]) => {
+                self.block_match(body::MatchBody::Rules(owner));
+            }
             "when" => self.property_or(K::WhenBlock, |p| p.when_tail(owner)),
             "let" if owner != Owner::Mod => self.property_or(K::Let, Self::let_tail),
             _ if self.kind() == K::At => self.standalone_directive(owner),
@@ -642,6 +645,31 @@ impl Parser<'_> {
     fn when_tail(&mut self, owner: Owner) {
         self.expr_no_record();
         self.block(|p| p.skin_leaf_item(owner));
+        // Branches are siblings, so long ladders use constant parser depth.
+        // A property named `else` still starts its own statement.
+        loop {
+            let mut tokens = self.tokens.iter().copied().filter(|t| !t.kind.is_trivia());
+            if self.exhausted()
+                || !tokens.next().is_some_and(|t| self.text(t) == "else")
+                || tokens.next().is_some_and(|t| t.kind == K::Colon)
+            {
+                break;
+            }
+            self.newlines();
+            let mut conditional = false;
+            self.node(K::WhenElse, |p| {
+                p.bump();
+                p.newlines();
+                conditional = p.eat_word("when");
+                if conditional {
+                    p.expr_no_record();
+                }
+                p.block(|p| p.skin_leaf_item(owner));
+            });
+            if !conditional {
+                break;
+            }
+        }
         self.block_end();
     }
 

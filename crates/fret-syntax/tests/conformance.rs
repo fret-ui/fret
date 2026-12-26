@@ -1355,6 +1355,8 @@ fn all_builtin_directives_have_typed_payloads() {
         ),
         ("@story(\"preview\")", Module, true),
         ("@max_depth(5, remaining as rem)", Template, false),
+        ("@item_group", Node, false),
+        ("@wire(headless::Tabs::Panel)", Node, false),
     ];
     assert_eq!(samples.len(), BuiltinDirective::ALL.len());
     for ((source, owner, standalone), kind) in samples.into_iter().zip(BuiltinDirective::ALL) {
@@ -1393,7 +1395,10 @@ fn all_builtin_directives_have_typed_payloads() {
         assert_lossless(&parsed, &bare);
         assert_eq!(
             parsed.is_ok(),
-            kind == BuiltinDirective::ScrollScope,
+            matches!(
+                kind,
+                BuiltinDirective::ScrollScope | BuiltinDirective::ItemGroup
+            ),
             "{bare}"
         );
     }
@@ -1770,7 +1775,7 @@ fn all_builtins_attach_through_the_module_entry_point() {
 @story("sample")
 component Preview(value: Number @deprecated(note: "use energy")) @max_depth(2) {
     grid &board(@scroll_scope) @container(axis: .size) @portal_host(space: .local, clip: .panel, modal: .local)
-        @focus(scope: .trap) @input_seat(.hud) @theme(apply: Game) {
+        @focus(scope: .trap) @input_seat(.hud) @theme(apply: Game) @item_group @wire(headless::Tabs::Panel) {
         button &trigger @transition(prop: .opacity, duration: 30ms) @attach_to(&board) @flip(duration: 160ms) {
             @material(glow, params: { value: value })
         }

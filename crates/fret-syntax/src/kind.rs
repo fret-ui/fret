@@ -240,6 +240,14 @@ pub enum SyntaxKind {
     ExportOnGroup,
     ExportOn,
     SlotDelegation,
+    ExportSlotGroup,
+    ExportSlot,
+    RootCapability,
+    SkinMatch,
+    WhenElse,
+    StateScope,
+    ThemePatch,
+    ThemePatchEntry,
 }
 
 impl SyntaxKind {

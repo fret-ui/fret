@@ -320,6 +320,10 @@ fn removable(kind: K) -> bool {
             | K::ModOverride
             | K::ModPart
             | K::WhenBlock
+            | K::WhenElse
+            | K::SkinMatch
+            | K::StateScope
+            | K::ThemePatchEntry
             | K::Keyframes
             | K::Frame
             | K::Choreo
@@ -338,6 +342,9 @@ fn removable(kind: K) -> bool {
             | K::ExportPart
             | K::ExportPartGroup
             | K::ExportOnGroup
+            | K::ExportOn
+            | K::ExportSlotGroup
+            | K::ExportSlot
             | K::FillSlot
             | K::Slot
             | K::IfNode
