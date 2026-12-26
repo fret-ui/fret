@@ -528,7 +528,8 @@ impl UiTree {
             return Some((space, false));
         }
         let frozen = self.exit_snapshot_portal_space(root)?;
-        if let (Some(_), Some(panel)) = (frozen.panel_clip, frozen.host_panel)
+        if !self.in_explicit_exit_snapshot(root)
+            && let (Some(_), Some(panel)) = (frozen.panel_clip, frozen.host_panel)
             && let Some((world, clip)) = self.portal_panel_space(panel)
         {
             let surface = self

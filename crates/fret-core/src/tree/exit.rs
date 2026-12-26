@@ -289,6 +289,13 @@ impl UiTree {
                 .any(|node| self.is_exit_snapshot_root(node))
     }
 
+    /// Whether this node or a lexical ancestor is retained by an explicit `begin_exit_snapshot` ticket.
+    pub(crate) fn in_explicit_exit_snapshot(&self, id: NodeId) -> bool {
+        !self.exit_snapshots.tickets.is_empty()
+            && std::iter::successors(Some(id), |&node| self.parent(node))
+                .any(|node| self.exit_snapshots.tickets.contains_key(node))
+    }
+
     /// Tests the node itself when admitting a change to its ancestor chain.
     #[doc(hidden)]
     pub fn is_exit_snapshot_root(&self, id: NodeId) -> bool {

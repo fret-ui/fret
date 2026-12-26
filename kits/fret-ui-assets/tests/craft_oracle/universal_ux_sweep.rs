@@ -805,7 +805,7 @@ const KNOWN_LEGACY_DEFECTS: &[LegacyDefectTicket] = &[
         modes: NON_HC_MODES,
         kind: TicketKind::TranslucentOverlayEnter,
         triggers: &["Button(\"Pause\")"],
-        target: "game-pause-panel",
+        target: "game-pause",
         expected_count: None,
         owner: "Plan 92",
         reason: "Game PauseMenuShell animates panel opacity 0.0 -> 1.0 during modal enter",
