@@ -434,13 +434,21 @@ impl<'a> ControllerCandidate<'a> {
 
     #[doc(hidden)]
     pub fn bundle_parts(&self) -> impl Iterator<Item = Self> + '_ {
-        let mut pending: SmallVec<[_; 8]> = self.children().rev().collect();
+        let controller_id = self.controller_id();
+        let owner = self.id;
+        let mut pending: SmallVec<[(Self, bool); 8]> =
+            self.children().rev().map(|child| (child, false)).collect();
         std::iter::from_fn(move || {
-            while let Some(part) = pending.pop() {
-                if part.tag() != "host_slot" && !part.is_part_boundary() {
-                    pending.extend(part.children().rev());
+            while let Some((part, crossed_other)) = pending.pop() {
+                let is_same = controller_id != 0 && part.is_part_boundary_for(controller_id);
+                let is_any = part.is_part_boundary();
+                if part.tag() != "host_slot" && !is_same {
+                    let next_crossed = crossed_other || is_any;
+                    pending.extend(part.children().rev().map(|child| (child, next_crossed)));
                 }
-                if part.part().is_some() {
+                if part.part().is_some()
+                    && (!crossed_other || self.bundle.mount().wire_owner(part.id) == Some(owner))
+                {
                     return Some(part);
                 }
             }
@@ -454,6 +462,26 @@ impl<'a> ControllerCandidate<'a> {
             .registered_tags()
             .iter()
             .any(|tag| tag.tag == self.tag() && tag.is_part_boundary())
+    }
+
+    fn is_part_boundary_for(&self, controller_id: u8) -> bool {
+        self.bundle.mount().registered_tags().iter().any(|tag| {
+            tag.tag == self.tag() && tag.is_part_boundary() && tag.wire_id() == controller_id
+        })
+    }
+
+    fn controller_id(&self) -> u8 {
+        self.bundle.mount().wire_attachment(self.id).map_or_else(
+            || {
+                self.bundle
+                    .mount()
+                    .registered_tags()
+                    .iter()
+                    .find(|tag| tag.tag == self.tag() && tag.is_part_boundary())
+                    .map_or(0, |tag| tag.wire_id())
+            },
+            |wire| wire.controller_id(),
+        )
     }
 
     fn children(&self) -> impl DoubleEndedIterator<Item = Self> + 'a + use<'a> {

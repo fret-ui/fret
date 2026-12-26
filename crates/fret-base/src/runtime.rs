@@ -346,7 +346,11 @@ impl<'mount> ControlMount<'mount> {
     fn boundary(self, tree: &UiTree, node: NodeId) -> Option<NodeId> {
         let owner = match self {
             Self::Source(m) => m.wire_owner(node),
-            Self::Bundle(m) => m.wire_owner(node),
+            Self::Bundle(m) => m
+                .is_live_node(node)
+                .then(|| m.wire_owner(node))
+                .flatten()
+                .filter(|&owner| m.is_live_node(owner)),
         };
         if let Some(owner) = owner.filter(|&id| id != node) {
             return Some(owner);

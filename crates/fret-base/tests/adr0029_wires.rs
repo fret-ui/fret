@@ -149,3 +149,45 @@ fn nominal_roles_isolate_visual_exports_and_nested_controllers() {
     assert_eq!(base.part_owner(id("toggle")).unwrap().part.0, "trigger");
     assert!(base.part_owner(id("visual")).is_none());
 }
+
+#[test]
+fn clearing_mounted_parts_detaches_all_wire_queries() {
+    let bundle = wired();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let program = CompiledModule::from_verified_bundle(bundle, CONTROL_TAGS).unwrap();
+    let mount = program
+        .mount(&mut tree, &mut store, "Main", MountOptions::default())
+        .unwrap();
+    let root = tree.find_by_key(mount.root(), "outer").unwrap();
+    let mut parts = MountedParts::new(&tree, &mount, root, &CONTROL_TAGS[25]);
+    let panel = WireAttachment::from_present(26, 3).unwrap();
+    let pane = tree.find_by_key(mount.root(), "p").unwrap();
+    assert_eq!(parts.wire_attachment(&mount, pane), Some(panel));
+    assert!(parts.wire_nodes(&mount, panel).next().is_some());
+    let projector = fret_base::ControlProjector::new(&mut tree);
+    parts.clear(&mut tree, &projector);
+    assert_eq!(parts.wire_attachment(&mount, pane), None);
+    assert_eq!(parts.wire_nodes(&mount, panel).count(), 0);
+}
+
+#[test]
+fn nested_same_kind_wires_ignore_visual_parts_and_keep_distinct_owners() {
+    let bundle = wired();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_tags(CONTROL_TAGS),
+        )
+        .unwrap();
+    let outer = tree.find_by_key(mount.root(), "outer").unwrap();
+    let inner = tree.find_by_key(mount.root(), "inner").unwrap();
+    let visual = tree.find_by_key(mount.root(), "visual").unwrap();
+    let page = tree.find_by_key(mount.root(), "q").unwrap();
+    assert_eq!(mount.wire_owner(page), Some(inner));
+    assert_ne!(mount.wire_owner(page), Some(outer));
+    assert_eq!(mount.part(visual), Some("panel"));
+    assert_eq!(mount.controller_part(visual), None);
+}

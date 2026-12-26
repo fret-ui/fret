@@ -896,6 +896,7 @@ impl<'a> Build<'a> {
             }
         }
         self.mount.clear_staged_node_tables();
+        self.mount.attachments = Default::default();
         self.mount.nodes.clear();
         self.mount.queries.clear_staged_extents();
         self.mount.instances.clear();
@@ -1564,6 +1565,7 @@ impl<'a> Build<'a> {
                 if let Some(part) = &part {
                     node.part_name = Some(part.clone());
                 }
+                self.mount.bind_attachments()?;
                 if let Some(handle) = &handle
                     && style::gates_pass(
                         self.mount,
@@ -1866,7 +1868,7 @@ impl<'a> Build<'a> {
         if metadata.is_some() {
             root_directives.push((site.instance, index));
         }
-        let projects_theme = metadata.is_some_and(|m| m.patch.is_some())
+        let projects_theme = metadata.is_some_and(|m| !m.patches.is_empty())
             || root_directives[inherited_directives..]
                 .iter()
                 .any(|&(_, index)| {
@@ -2181,7 +2183,7 @@ impl<'a> Build<'a> {
                 |parent| self.mount.nodes[parent].input_role.clone(),
             ),
         };
-        let has_theme = metadata.patch.is_some()
+        let has_theme = !metadata.patches.is_empty()
             || props
                 .iter()
                 .any(|p| self.mount.bundle.string(p.binding.name) == Some("@theme:apply"));
@@ -2331,6 +2333,7 @@ impl<'a> Build<'a> {
             )?;
         }
         if theme_scope.is_some() {
+            self.mount.bind_attachments()?;
             self.mount.refresh_theme(parent, self.store, self.tree)?;
         }
         if let Some(handle) = handle {
@@ -2432,6 +2435,7 @@ impl<'a> Build<'a> {
                         });
                 }
             } else {
+                self.mount.bind_attachments()?;
                 let name = self
                     .mount
                     .bundle

@@ -50,7 +50,7 @@ pub(in crate::runtime::mount) fn primitive(symbol: &str, flags: u16) -> (NodeKin
         style.pointer_filter = fret_core::PointerFilter::IgnoreSelf;
     }
     if matches!(symbol, "icon" | "image") {
-        style.hit_mode = fret_core::HitMode::Auto;
+        style.hit_mode = fret_core::HitMode::None;
         style.pointer_filter = fret_core::PointerFilter::Pass;
     }
     if flags & rom::NODE_SECRET != 0 {
@@ -91,6 +91,15 @@ pub(in crate::runtime::mount) fn primitive(symbol: &str, flags: u16) -> (NodeKin
         NodeKind::Box
     };
     (kind, style)
+}
+
+fn transparent_ink(binding: Option<Binding>, value: vm::ValueRef<'_>) -> bool {
+    variant(value, "transparent")
+        || binding.is_some_and(|binding| {
+            binding.pool == 3
+                && fret_loader::InkSlotId(binding.handle).as_sentinel()
+                    == Some(fret_loader::RomInkSentinel::Transparent)
+        })
 }
 
 pub(in crate::runtime::mount) fn text_editor_config(symbol: &str) -> Option<TextEditConfig> {
@@ -768,6 +777,8 @@ impl Projection<'_> {
                     fret_core::HitMode::None
                 } else if variant(value, "auto") {
                     fret_core::HitMode::Auto
+                } else if variant(value, "bounds") {
+                    fret_core::HitMode::Bounds
                 } else {
                     fret_core::HitMode::Solid
                 };
@@ -1101,16 +1112,35 @@ impl Projection<'_> {
                         decoration.gradient = None;
                     }
                 } else {
-                    paint::background(&mut self.style, value);
+                    if transparent_ink(binding, value) {
+                        self.style.background = fret_render::Color::TRANSPARENT;
+                        if let Some(decoration) = &mut self.style.decoration {
+                            decoration.gradient = None;
+                        }
+                    } else {
+                        paint::background(&mut self.style, value);
+                    }
                 }
             }
-            Tint => self.style.tint = value.as_color().unwrap_or(defaults.tint),
+            Tint => {
+                self.style.tint = if transparent_ink(binding, value) {
+                    fret_render::Color::TRANSPARENT
+                } else {
+                    value.as_color().unwrap_or(defaults.tint)
+                }
+            }
             Border | BorderStart | BorderEnd | BorderTop | BorderBottom => {
                 self.project_border_record(prop, value)
             }
             BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
             | BorderRightColor | BorderTopColor | BorderBottomColor => {
-                self.border_color(border_edge(prop), value.as_color(), defaults.border_color);
+                self.border_color(
+                    border_edge(prop),
+                    transparent_ink(binding, value)
+                        .then_some(fret_render::Color::TRANSPARENT)
+                        .or_else(|| value.as_color()),
+                    defaults.border_color,
+                );
             }
             BorderGradient => {
                 let gradient = value.as_gradient().map(|gradient| {
@@ -1166,7 +1196,13 @@ impl Projection<'_> {
                 use fret_core::CornerRadiusMode as M;
                 use fret_loader::RomCornerRadiusSpec as R;
                 let spec = binding
-                    .and_then(|b| input.image().1.attachments.radius(b.dag))
+                    .and_then(|b| {
+                        input
+                            .image()
+                            .1
+                            .attachments
+                            .radius(b.owner_id, b.binding_index)
+                    })
                     .unwrap_or_else(|| {
                         if variant(value, "concentric") {
                             R::Concentric

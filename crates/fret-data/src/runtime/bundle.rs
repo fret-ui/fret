@@ -618,6 +618,27 @@ impl FretBundle {
         ])
     }
 
+    pub(super) fn gradient_first_ink(&self, id: u32) -> Option<[f32; 4]> {
+        let mut bytes = self.section(SectionKind::InkAndGradient)?;
+        let header = SafeBytes(take(&mut bytes, 1, 16)?);
+        let inks = header.u32_le(0)?;
+        let gradients = header.u32_le(4)?;
+        if id >= gradients {
+            return None;
+        }
+        take(&mut bytes, inks as usize, 16)?;
+        let table = take(
+            &mut bytes,
+            gradients as usize,
+            fret_loader::GRADIENT_TEMPLATE_LEN,
+        )?;
+        let offset = usize::try_from(id)
+            .ok()?
+            .checked_mul(fret_loader::GRADIENT_TEMPLATE_LEN)?;
+        let gradient = SafeBytes(table.get(offset..offset + fret_loader::GRADIENT_TEMPLATE_LEN)?);
+        self.solid_ink(gradient.u32_le(16)?)
+    }
+
     pub(super) fn bg_image_template(&self, id: u32) -> Option<fret_loader::BgImageTemplateDesc> {
         let mut bytes = self.section(SectionKind::InkAndGradient)?;
         let header = SafeBytes(take(&mut bytes, 1, 16)?);
@@ -708,6 +729,7 @@ impl VerifiedBundle {
 
         let (raw_symbols, count) = section(SectionKind::StringAndSymPool).ok_or(INVALID)?;
         let symbols = symbols::SymbolPool::decode(raw_symbols, count)?;
+        attachments.validate_scope_names(|id| symbols.string(raw_symbols, id).is_some())?;
         let strings = |id| symbols.string(raw_symbols, id);
         let (assets, minimum) =
             pools::AssetPool::decode(section(SectionKind::AssetAndFontTable), strings)?;
@@ -741,6 +763,7 @@ impl VerifiedBundle {
         let hdr_constants = symbols.verify_constants(raw_symbols, header.role, profile, |id| {
             assets.get(raw_assets?, id).map(|asset| asset.kind)
         })?;
+        let hdr_theme_patches = attachments.theme_patches_require_hdr();
         let dags = dag::DagTable::decode(
             section(SectionKind::FlatExprDag),
             dag::Verification {
@@ -753,7 +776,11 @@ impl VerifiedBundle {
                 allow_mod_hdr: profile.allow_mod_hdr_headroom,
             },
         )?;
-        let requires_hdr = header.uses_hdr_color || hdr_ink || hdr_constants || dags.reads_hdr_env;
+        let requires_hdr = header.uses_hdr_color
+            || hdr_ink
+            || hdr_constants
+            || hdr_theme_patches
+            || dags.reads_hdr_env;
         Ok(Self {
             attachments,
             header,

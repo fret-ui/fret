@@ -481,6 +481,7 @@ impl MountedBundle {
                 node.theme_context = 0;
             }
             node.restore_projection(tree, None, None, false, None);
+            tree.set_item_group(node.node, staging.is_item_group(staged));
             ids.insert(staged, node.node);
         }
         super::reload::remap_handles(
@@ -509,8 +510,18 @@ impl MountedBundle {
                     .flat_map(|index| self.nodes[index].themes.iter().copied()),
             )
             .filter_map(|name| self.pools.themes.get(&name))
-            .filter_map(|theme| self.bundle.string(theme.name))
-            .map(SmolStr::new)
+            .filter_map(|theme| {
+                theme.patch_id.map_or_else(
+                    || self.bundle.string(theme.name).map(SmolStr::new),
+                    |patch| {
+                        let context = self.bundle.theme_patches().get(usize::from(patch))?;
+                        Some(SmolStr::new(format!(
+                            "@fret-hash:{}",
+                            context.canonical_hash
+                        )))
+                    },
+                )
+            })
             .collect()
     }
 
@@ -912,6 +923,11 @@ pub(crate) fn theme_hashes(
 ) -> SmallVec<[u64; 4]> {
     themes
         .into_iter()
-        .map(|name| blake3_64(name.as_ref().as_bytes()))
+        .map(|name| {
+            let name = name.as_ref();
+            name.strip_prefix("@fret-hash:")
+                .and_then(|hash| hash.parse().ok())
+                .unwrap_or_else(|| blake3_64(name.as_bytes()))
+        })
         .collect()
 }

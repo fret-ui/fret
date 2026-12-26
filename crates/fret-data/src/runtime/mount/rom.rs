@@ -99,6 +99,8 @@ impl ReadRecord for SafeBytes<'_> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Binding {
+    pub(super) owner_id: u16,
+    pub(super) binding_index: u32,
     pub(super) name: u32,
     pub(super) key: super::style::PropKey,
     pub(super) dag: u32,
@@ -293,7 +295,8 @@ impl Owner {
             .as_chunks::<ROM_BINDING_LEN>()
             .0
             .iter()
-            .map(|bytes| {
+            .enumerate()
+            .map(|(binding_index, bytes)| {
                 let r = SafeBytes(bytes);
                 let name = r.word(0)?;
                 let key = super::style::PropKey::read(bundle.string(name).ok_or(INVALID)?);
@@ -312,6 +315,8 @@ impl Owner {
                 }
                 let slot = r.short(8)?;
                 Ok(Binding {
+                    owner_id: id,
+                    binding_index: binding_index as u32,
                     name,
                     key,
                     dag,
@@ -1375,7 +1380,8 @@ impl Templates {
                 if !(1..=64).contains(&variants)
                     || (!wide && pseudo_mask >= (1 << 15))
                     || entry_count > 512
-                    || entry_count != usize::from(variants) << pseudo_mask.count_ones()
+                    || entry_count == 0
+                    || entry_count > usize::from(variants) << pseudo_mask.count_ones()
                     || row_count > entry_count
                 {
                     return Err(INVALID);
@@ -1497,15 +1503,30 @@ impl Templates {
                             .step_by(3),
                         _ => [].iter().step_by(1),
                     };
-                    [record.symbol, record.handle]
-                        .into_iter()
-                        .chain(symbols.copied())
+                    let ids = if matches!(
+                        record.tag,
+                        RomRecordTag::WireAttach
+                            | RomRecordTag::StateScope
+                            | RomRecordTag::ThemePatch
+                    ) {
+                        [record.symbol, NO_REF]
+                    } else {
+                        [record.symbol, record.handle]
+                    };
+                    ids.into_iter().chain(symbols.copied())
                 }));
             symbols
                 .filter(|&id| id != NO_REF)
                 .max()
                 .map_or(limit, |id| limit.max(id + 1))
         });
+        rom.symbol_limit = bundle
+            .state_scopes()
+            .iter()
+            .filter(|scope| scope.name_sym_id != NO_REF)
+            .fold(rom.symbol_limit, |limit, scope| {
+                limit.max(scope.name_sym_id.saturating_add(1))
+            });
         rom.attachments = super::attachments::Index::read(bundle, &rom)?;
         Ok(rom)
     }

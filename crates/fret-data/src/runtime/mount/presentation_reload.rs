@@ -256,7 +256,10 @@ impl Sites {
     ) -> Option<()> {
         for owner in rom.owners.values() {
             for binding in &owner.bindings {
-                if binding.pool == 3 && InkSlotId(binding.handle).is_static() {
+                if binding.pool == 3
+                    && InkSlotId(binding.handle).is_static()
+                    && !fret_loader::InkSlotId(binding.handle).is_sentinel_range()
+                {
                     let slot = binding.handle as usize;
                     let prior = before.rgba.get(slot)?;
                     let next = after.rgba.get(slot)?;
@@ -542,7 +545,10 @@ impl MountedBundle {
                 .filter(|owner| matches!(owner.records[0].tag, rom::SKIN | rom::KEYFRAMES))
             {
                 for binding in &owner.bindings {
-                    if binding.pool == 3 && InkSlotId(binding.handle).is_static() {
+                    if binding.pool == 3
+                        && InkSlotId(binding.handle).is_static()
+                        && !fret_loader::InkSlotId(binding.handle).is_sentinel_range()
+                    {
                         let slot = binding.handle as usize;
                         if before.rgba.get(slot)? != after.rgba.get(slot)? {
                             changed.push(binding.dag);
@@ -1054,7 +1060,11 @@ fn diff_owner_solid_inks(
             }
             let old_handle = SafeBytes(prior).u32_le(16)?;
             let new_handle = SafeBytes(next).u32_le(16)?;
-            let static_ink = prior[13] == 3 && InkSlotId(old_handle).is_static();
+            let old_ink = InkSlotId(old_handle);
+            let new_ink = InkSlotId(new_handle);
+            let old_sentinel = fret_loader::InkSlotId(old_handle).as_sentinel();
+            let new_sentinel = fret_loader::InkSlotId(new_handle).as_sentinel();
+            let static_ink = prior[13] == 3 && old_ink.is_static();
             let matched = by_old
                 .get(&old_handle)
                 .copied()
@@ -1069,7 +1079,7 @@ fn diff_owner_solid_inks(
                 }
             }
             if old_handle != new_handle {
-                if !static_ink || !InkSlotId(new_handle).is_static() {
+                if !static_ink || !new_ink.is_static() {
                     return None;
                 }
                 let index = (block * BLOCK + offset) as u32;
@@ -1091,7 +1101,11 @@ fn diff_owner_solid_inks(
                     continue;
                 }
             }
-            if before_rgba.get(old_handle as usize)? != after_rgba.get(new_handle as usize)? {
+            if old_sentinel != new_sentinel
+                || (old_sentinel.is_none()
+                    && before_rgba.get(old_handle as usize)?
+                        != after_rgba.get(new_handle as usize)?)
+            {
                 changed.push(SafeBytes(prior).u32_le(4)?);
             }
         }

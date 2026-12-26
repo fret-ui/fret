@@ -412,12 +412,31 @@ impl Pools {
                         let ink = fret_loader::InkSlotId(raw);
                         if let Some((schema, slot)) = ink.as_token() {
                             *self.tokens.get(&(schema.into(), slot)).ok_or(TOKEN_ABI)?
-                        } else if ink.as_sentinel().is_some() {
-                            Token { tag, words: [0; 4] }
-                        } else {
+                        } else if let Some(sentinel) = ink.as_sentinel() {
                             Token {
                                 tag,
-                                words: bundle.solid_ink(raw).ok_or(TOKEN_ABI)?.map(f32::to_bits),
+                                words: [u32::from(sentinel.encode_u8()), 0, 0, 0],
+                            }
+                        } else {
+                            if let Some((dynamic, index)) = ink.gradient_slot() {
+                                if dynamic {
+                                    return Err(TOKEN_ABI);
+                                }
+                                Token {
+                                    tag,
+                                    words: bundle
+                                        .gradient_first_ink(index as u32)
+                                        .ok_or(TOKEN_ABI)?
+                                        .map(f32::to_bits),
+                                }
+                            } else {
+                                Token {
+                                    tag,
+                                    words: bundle
+                                        .solid_ink(raw)
+                                        .ok_or(TOKEN_ABI)?
+                                        .map(f32::to_bits),
+                                }
                             }
                         }
                     }

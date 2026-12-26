@@ -834,7 +834,10 @@ impl MountedBundle {
                 }
                 // A nested non-query guard is part of the same flattened condition.
                 for guard in &prop.guards {
-                    verify_pure(self.bundle.dag(guard.dag).ok_or(rom::INVALID)?)?;
+                    verify_pure(
+                        self.bundle.dag(guard.dag).ok_or(rom::INVALID)?,
+                        self.bundle.wide_pseudo(),
+                    )?;
                 }
                 for test in &tests {
                     if hosts[test.axis].is_none() {
@@ -1097,10 +1100,11 @@ fn outer_layout(name: &str) -> bool {
         || name.starts_with("inset_")
 }
 
-fn verify_pure(dag: Dag<'_>) -> Result<(), BundleError> {
+fn verify_pure(dag: Dag<'_>, wide: bool) -> Result<(), BundleError> {
     let impure = dag.taint != TAINT_PUBLIC
         || dag.ops.as_chunks::<8>().0.iter().any(|op| {
-            op[0] == OP_LOAD_PSEUDO_STATE && (operand(op, 0) != 1 << 6 || operand(op, 1) != 0)
+            op[0] == OP_LOAD_PSEUDO_STATE
+                && (wide || operand(op, 0) != 1 << 6 || operand(op, 1) != 0)
         });
     if impure {
         return Err(mount_error(

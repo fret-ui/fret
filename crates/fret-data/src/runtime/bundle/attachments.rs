@@ -20,6 +20,30 @@ fn rows<T>(count: u32, read: impl Fn(usize) -> Option<T>) -> Result<Vec<T>, Load
 }
 
 impl Tables {
+    pub(super) fn validate_scope_names(
+        &self,
+        mut is_string: impl FnMut(u32) -> bool,
+    ) -> Result<(), LoadError> {
+        if self
+            .scopes
+            .iter()
+            .any(|scope| !is_string(scope.name_sym_id))
+        {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
+    pub(super) fn theme_patches_require_hdr(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.slot_type_tag == 0
+                && entry.value_kind == rom::ThemePatchValueKind::ConstScalar
+                && (f32::from_bits(entry.payload[0]) > 1.0
+                    || f32::from_bits(entry.payload[1]) > 1.0
+                    || f32::from_bits(entry.payload[2]) > 1.0)
+        })
+    }
+
     pub(super) fn decode<'a>(
         section: impl Fn(K) -> Option<(&'a [u8], u32)>,
         header: rom::FretbHeader,
@@ -31,13 +55,11 @@ impl Tables {
             let view = rom::verify_controller_wire_table(bytes, n, header.role, limits)?;
             tables.wires = rows(n, |i| view.attachment(i))?;
             tables.edges = rows(view.sparse_edge_count(), |i| view.sparse_edge(i))?;
-            tables.wide = true;
         }
         if let Some((bytes, n)) = section(K::StateScopeTable) {
             let view = rom::verify_state_scope_table(bytes, n, header.role, limits)?;
             tables.scopes = rows(n, |i| view.scope(i))?;
             tables.bindings = rows(view.binding_count(), |i| view.binding(i))?;
-            tables.wide = true;
         }
         if let Some((bytes, n)) = section(K::ThemePatchTable) {
             let bounds = section(K::InkAndGradient).map_or_else(Default::default, |(bytes, _)| {
@@ -57,7 +79,6 @@ impl Tables {
             )?;
             tables.contexts = rows(n, |i| view.context(i))?;
             tables.entries = rows(view.total_entry_count(), |i| view.entry(i))?;
-            tables.wide = true;
         }
         tables.wide |= section(K::SkinAndKeyframe)
             .and_then(|(b, _)| SafeBytes(b).u32_le(12))

@@ -195,9 +195,10 @@ impl<'a> Inputs<'a> {
             && self.layer.is_none()
             && self.skin.is_none()
         {
-            scoped.pseudo.state = self
+            let next = self
                 .mount
                 .scope_bits(index, id, tree.tree(), self.pseudo.state);
+            scoped.pseudo = apply_scope_bits(self.pseudo, next);
         }
         scoped.evaluate_projected(bundle, id, tree, apply)
     }
@@ -683,14 +684,19 @@ fn visual_source_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
 }
 
 fn visual_state_bits(mask: u16) -> PseudoState {
-    const MAP: [(u16, PseudoState); 8] = [
+    const MAP: [(u16, PseudoState); 13] = [
         (1 << 0, PseudoState::HOVERED),
         (1 << 1, PseudoState::ACTIVE),
         (1 << 2, PseudoState::FOCUS_WITHIN),
         (1 << 3, PseudoState::FOCUS_VISIBLE_WITHIN),
         (1 << 4, PseudoState::DISABLED),
+        (1 << 5, PseudoState::READ_ONLY),
         (1 << 7, PseudoState::SELECTED),
+        (1 << 8, PseudoState::CHECKED),
+        (1 << 9, PseudoState::INDETERMINATE),
         (1 << 10, PseudoState::OPEN),
+        (1 << 12, PseudoState::DRAGGING),
+        (1 << 13, PseudoState::DRAG_OVER),
         (1 << 14, PseudoState::INVALID),
     ];
     let mut states = PseudoState::empty();
@@ -700,6 +706,43 @@ fn visual_state_bits(mask: u16) -> PseudoState {
         }
     }
     states
+}
+
+fn canonical_from_packed(mask: u16) -> PseudoState {
+    const MAP: [(u16, PseudoState); 13] = [
+        (1 << 0, PseudoState::HOVERED),
+        (1 << 1, PseudoState::ACTIVE),
+        (1 << 2, PseudoState::FOCUSED),
+        (1 << 3, PseudoState::FOCUS_VISIBLE),
+        (1 << 4, PseudoState::DISABLED),
+        (1 << 5, PseudoState::READ_ONLY),
+        (1 << 7, PseudoState::SELECTED),
+        (1 << 8, PseudoState::CHECKED),
+        (1 << 9, PseudoState::INDETERMINATE),
+        (1 << 10, PseudoState::OPEN),
+        (1 << 12, PseudoState::DRAGGING),
+        (1 << 13, PseudoState::DRAG_OVER),
+        (1 << 14, PseudoState::INVALID),
+    ];
+    let mut states = PseudoState::empty();
+    for (bit, flag) in MAP {
+        if mask & bit != 0 {
+            states |= flag;
+        }
+    }
+    states
+}
+
+fn apply_scope_bits(pseudo: PseudoBits, next: PseudoState) -> PseudoBits {
+    if next == pseudo.state {
+        return pseudo;
+    }
+    let added = next - pseudo.state;
+    let removed = pseudo.state - next;
+    PseudoBits {
+        packed: (pseudo.packed & !pseudo_mask(removed)) | pseudo_mask(added),
+        state: next,
+    }
 }
 
 /// Freeze A selector ordinals differ from the canonical core flags.
@@ -764,7 +807,7 @@ fn projected_pseudo_from(
         LayoutDirection::Ltr => pseudo &= !(1 << 6),
         LayoutDirection::Inherit => {}
     }
-    let mut canonical = local | force(node.node);
+    let mut canonical = local | force(node.node) | canonical_from_packed(pseudo & !(1 << 6));
     for source in &node.visual_sources {
         if let Some(target) = mount
             .scoped_handle(source.instance, source.target)
@@ -786,8 +829,8 @@ fn projected_pseudo_from(
                     LayoutDirection::Inherit => {}
                 }
             }
-            canonical = (canonical - visual_state_bits(source.mask))
-                | visual_state_bits(bits & source.mask);
+            canonical = (canonical - canonical_from_packed(source.mask))
+                | canonical_from_packed(bits & source.mask);
             pseudo = (pseudo & !source.mask) | (bits & source.mask);
         }
     }
@@ -1095,13 +1138,16 @@ pub(super) fn plain_gates_pass(
     tree: &mut UiTree,
     index: usize,
 ) -> bool {
-    let mut inputs = Inputs::app(mount, store, None, Some(index), Some(tree));
+    let inputs = Inputs::app(mount, store, None, Some(index), Some(tree));
     gates
         .iter()
         .filter(|gate| !container_condition(&mount.bundle, gate.dag))
         .all(|gate| {
-            inputs.instance = Some(gate.instance);
-            vm::evaluate_with(&mount.bundle, gate.dag, &inputs, tree, |output, _| {
+            let mut scoped = inputs;
+            scoped.instance = Some(gate.instance);
+            let next = mount.scope_bits(index, gate.dag, tree, inputs.pseudo.state);
+            scoped.pseudo = apply_scope_bits(inputs.pseudo, next);
+            vm::evaluate_with(&mount.bundle, gate.dag, &scoped, tree, |output, _| {
                 output.value().as_bool()
             })
             .ok()

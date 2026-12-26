@@ -1270,7 +1270,7 @@ impl MountedBundle {
                 themes = result?;
             }
         }
-        if let Some(id) = self.attachments.patch(index) {
+        for id in self.attachments.patches(index) {
             let ctx = self
                 .bundle
                 .theme_patches()

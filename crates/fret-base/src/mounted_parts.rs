@@ -46,7 +46,7 @@ impl MountedParts {
             module: Arc::downgrade(mount.module()),
         };
         if source.is_some() {
-            for node in owned_descendants(tree, mount, root) {
+            for node in owned_descendants(tree, mount, root, root) {
                 parts.update(tree, mount, node, |_| {});
             }
             parts
@@ -106,6 +106,7 @@ impl MountedParts {
         mount: &MountedBlueprint,
         node: NodeId,
     ) -> Option<fret_data::WireAttachment> {
+        self.source.as_ref()?;
         if mount.tree_id() != self.tree || mount.wire_owner(node) != Some(self.root) {
             return None;
         }
@@ -118,9 +119,10 @@ impl MountedParts {
         mount: &'a MountedBlueprint,
         wire: fret_data::WireAttachment,
     ) -> impl Iterator<Item = NodeId> + 'a {
+        let live = self.source.is_some();
         std::iter::once(self.root)
             .chain(self.bindings.iter().map(|(_, o)| o.node))
-            .filter(move |&n| self.wire_attachment(mount, n) == Some(wire))
+            .filter(move |&n| live && self.wire_attachment(mount, n) == Some(wire))
     }
 
     /// Returns the first node bound to a role. Use [`Self::nodes`] for repeating parts.
@@ -159,7 +161,7 @@ impl MountedParts {
                 self.clear_projections(tree, projector, previous);
             }
             if source.is_some() {
-                for node in owned_descendants(tree, mount, self.root) {
+                for node in owned_descendants(tree, mount, self.root, self.root) {
                     self.update(tree, mount, node, |_| {});
                 }
                 self.bindings
@@ -187,7 +189,7 @@ impl MountedParts {
             });
         }
         if reloaded {
-            for node in owned_descendants(tree, mount, self.root) {
+            for node in owned_descendants(tree, mount, self.root, self.root) {
                 changed |= self.update(tree, mount, node, |occupant| released.push(occupant));
             }
         }
@@ -208,11 +210,12 @@ impl MountedParts {
             if wrapper == self.root
                 || !mount.is_live_node(wrapper)
                 || boundary(tree, mount, wrapper) != Some(self.root)
-                || is_boundary(mount, wrapper)
+                || mounted_spec(mount, self.root)
+                    .is_some_and(|spec| is_boundary_for(mount, wrapper, spec.wire_id()))
             {
                 continue;
             }
-            for node in owned_descendants(tree, mount, wrapper) {
+            for node in owned_descendants(tree, mount, wrapper, self.root) {
                 changed |= self.update(tree, mount, node, |occupant| released.push(occupant));
             }
         }
@@ -288,15 +291,27 @@ impl MountedParts {
 fn owned_descendants<'a>(
     tree: &'a UiTree,
     mount: &'a MountedBlueprint,
-    parent: NodeId,
+    start: NodeId,
+    owner: NodeId,
 ) -> impl Iterator<Item = NodeId> + 'a {
-    let mut pending: SmallVec<[_; 8]> = owned_children(tree, mount, parent).collect();
+    let controller_id = mounted_spec(mount, owner).map(ControlSpec::wire_id);
+    let mut pending: SmallVec<[(NodeId, bool); 8]> = owned_children(tree, mount, start)
+        .map(|child| (child, false))
+        .collect();
     std::iter::from_fn(move || {
-        let node = pending.pop()?;
-        if !is_boundary(mount, node) {
-            pending.extend(owned_children(tree, mount, node));
+        while let Some((node, crossed_other)) = pending.pop() {
+            let is_same = controller_id.is_some_and(|id| is_boundary_for(mount, node, id));
+            let is_any = is_any_boundary(mount, node);
+            if !is_same {
+                let next_crossed = crossed_other || is_any;
+                pending
+                    .extend(owned_children(tree, mount, node).map(|child| (child, next_crossed)));
+            }
+            if !crossed_other || mount.wire_owner(node) == Some(owner) {
+                return Some(node);
+            }
         }
-        Some(node)
+        None
     })
 }
 
@@ -333,10 +348,25 @@ pub(crate) fn boundary(tree: &UiTree, mount: &MountedBlueprint, node: NodeId) ->
     }
     std::iter::successors(tree.parent(node), |&parent| tree.parent(parent))
         .take_while(|&parent| mount.is_live_node(parent))
-        .find(|&parent| is_boundary(mount, parent))
+        .find(|&parent| {
+            mount.wire_attachment(node).map_or_else(
+                || is_any_boundary(mount, parent),
+                |wire| is_boundary_for(mount, parent, wire.controller_id()),
+            )
+        })
 }
 
-fn is_boundary(mount: &MountedBlueprint, node: NodeId) -> bool {
+fn is_boundary_for(mount: &MountedBlueprint, node: NodeId, controller_id: u8) -> bool {
+    mount.tag(node).is_some_and(|name| {
+        mount
+            .module()
+            .custom_tags()
+            .iter()
+            .any(|tag| tag.tag == name && tag.is_part_boundary() && tag.wire_id() == controller_id)
+    })
+}
+
+fn is_any_boundary(mount: &MountedBlueprint, node: NodeId) -> bool {
     mount.tag(node).is_some_and(|name| {
         mount
             .module()

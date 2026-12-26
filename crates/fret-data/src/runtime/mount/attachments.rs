@@ -10,9 +10,10 @@ use smol_str::SmolStr;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Site {
     pub(super) group: bool,
-    pub(super) patch: Option<abi::ThemeContextId>,
+    pub(super) patches: smallvec::SmallVec<[abi::ThemeContextId; 1]>,
     portal: bool,
     pub(super) wire: WireAttachment,
+    multi_role: Option<WireAttachment>,
     providers: Vec<u16>,
     consumers: Vec<Watch>,
 }
@@ -28,18 +29,14 @@ struct Watch {
 impl Site {
     pub(super) fn has_bindings(&self) -> bool {
         self.portal
-            || self.patch.is_some()
+            || !self.patches.is_empty()
             || !self.providers.is_empty()
             || !self.consumers.is_empty()
     }
     pub(super) fn merge(&mut self, other: &Self) -> Result<(), LoadError> {
         self.group |= other.group;
         self.portal |= other.portal;
-        if let Some(id) = other.patch
-            && self.patch.replace(id).is_some()
-        {
-            return Err(INVALID);
-        }
+        self.patches.extend_from_slice(&other.patches);
         self.attach(other.wire)?;
         self.providers.extend_from_slice(&other.providers);
         self.consumers.extend_from_slice(&other.consumers);
@@ -59,12 +56,12 @@ impl Site {
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Index {
     sites: FxHashMap<(u16, usize), Site>,
-    radii: FxHashMap<u32, abi::RomCornerRadiusSpec>,
+    radii: FxHashMap<(u16, u32), abi::RomCornerRadiusSpec>,
     wires: bool,
 }
 impl Index {
-    pub(super) fn radius(&self, dag: u32) -> Option<abi::RomCornerRadiusSpec> {
-        self.radii.get(&dag).copied()
+    pub(super) fn radius(&self, owner: u16, binding: u32) -> Option<abi::RomCornerRadiusSpec> {
+        self.radii.get(&(owner, binding)).copied()
     }
     pub(super) fn has_controller(&self, id: u8) -> bool {
         id != 0 && self.sites.values().any(|s| s.wire.controller_id() == id)
@@ -112,7 +109,7 @@ impl Index {
                         let spec = abi::RomCornerRadiusSpec::decode(&bytes)?;
                         if result
                             .radii
-                            .insert(binding.dag, spec)
+                            .insert((binding.owner_id, binding.binding_index), spec)
                             .is_some_and(|old| old != spec)
                         {
                             return Err(INVALID);
@@ -142,17 +139,10 @@ impl Index {
                     Tag::ThemePatch => {
                         let patch =
                             abi::ThemeContextId::new(u16::try_from(r.handle).map_err(|_| INVALID)?);
-                        if bundle.theme_patch(patch).is_none()
-                            || result
-                                .sites
-                                .entry(key)
-                                .or_default()
-                                .patch
-                                .replace(patch)
-                                .is_some()
-                        {
+                        if bundle.theme_patch(patch).is_none() {
                             return Err(INVALID);
                         }
+                        result.sites.entry(key).or_default().patches.push(patch);
                     }
                     Tag::StateScope => {
                         aliases.insert((owner.id, i), key);
@@ -220,8 +210,69 @@ impl Index {
                 mask: binding.watched_mask.bits(),
                 negated: binding.flags & abi::STATE_SCOPE_BINDING_NEGATED != 0,
                 dag,
-                anchor: usize::MAX,
+                anchor: 0,
             });
+        }
+        for edge in bundle.wire_edges() {
+            let owner = rom.owners.get(&edge.owner_id).ok_or(INVALID)?;
+            let record = owner
+                .records
+                .get(edge.node_record_index as usize)
+                .ok_or(INVALID)?;
+            if record.tag != Tag::Node {
+                return Err(INVALID);
+            }
+            let wire = result
+                .get(edge.owner_id, edge.node_record_index as usize)
+                .map_or(WireAttachment::default(), |site| site.wire);
+            if wire != edge.source_wire {
+                return Err(INVALID);
+            }
+            if edge.kind == abi::WireEdgeKind::KitMultiRole {
+                let site = result
+                    .sites
+                    .entry((edge.owner_id, edge.node_record_index as usize))
+                    .or_default();
+                if site.multi_role.replace(edge.target_wire).is_some() {
+                    return Err(INVALID);
+                }
+            }
+        }
+        if bundle
+            .section(fret_loader::SectionKind::ModOverrides)
+            .is_some()
+        {
+            for override_owner in super::rom::overrides(bundle)? {
+                let owner = override_owner.owner;
+                for record in &owner.records {
+                    if !matches!(record.tag, rom::ACTUAL | rom::PROPERTY | rom::BINDING)
+                        || owner.payload(record).is_empty()
+                    {
+                        continue;
+                    }
+                    for binding in owner
+                        .refs(record)
+                        .filter(|b| b.key.builtin() == Some(abi::BuiltinProp::Radius))
+                    {
+                        let words = owner.payload(record);
+                        if !matches!(words.len(), 1 | 5) {
+                            return Err(INVALID);
+                        }
+                        let mut bytes = [0; abi::ROM_CORNER_RADIUS_SPEC_LEN];
+                        for (word, chunk) in words.iter().zip(bytes.as_chunks_mut::<4>().0) {
+                            chunk.copy_from_slice(&word.to_le_bytes());
+                        }
+                        let spec = abi::RomCornerRadiusSpec::decode(&bytes)?;
+                        if result
+                            .radii
+                            .insert((binding.owner_id, binding.binding_index), spec)
+                            .is_some()
+                        {
+                            return Err(INVALID);
+                        }
+                    }
+                }
+            }
         }
         for (key, id) in required {
             if !result
@@ -248,8 +299,8 @@ impl Mounted {
             .into_iter()
             .flat_map(|s| s.consumers.iter().map(|w| w.anchor))
     }
-    pub(super) fn patch(&self, index: usize) -> Option<abi::ThemeContextId> {
-        self.sites.get(&index)?.patch
+    pub(super) fn patches(&self, index: usize) -> &[abi::ThemeContextId] {
+        self.sites.get(&index).map_or(&[], |site| &site.patches)
     }
 }
 
@@ -269,7 +320,10 @@ impl MountedBundle {
     }
     /// Static patch installed at this lexical boundary.
     pub fn theme_patch_id(&self, node: NodeId) -> Option<abi::ThemeContextId> {
-        self.attachments.patch(self.node_index(node)?)
+        self.attachments
+            .patches(self.node_index(node)?)
+            .first()
+            .copied()
     }
     /// Returns the retained anchor of a same-tree subscription.
     pub fn state_scope_anchor(&self, node: NodeId, scope: u16) -> Option<NodeId> {
@@ -290,7 +344,8 @@ impl MountedBundle {
         let mut active = FxHashMap::default();
         let mut undo = Vec::new();
         let mut portal = None;
-        let mut boundaries = Vec::with_capacity(self.nodes.len());
+        let mut boundaries: Vec<[Option<usize>; 51]> = Vec::with_capacity(self.nodes.len());
+        let mut boundary_specs = Vec::with_capacity(self.nodes.len());
         let mut wired = FxHashSet::default();
         for (index, node) in self.nodes.iter().enumerate() {
             while stack.last().map(|&(i, _, _)| i) != node.parent {
@@ -306,13 +361,23 @@ impl MountedBundle {
                 }
             }
             stack.push((index, undo.len(), portal));
-            let parent = node.parent.and_then(|p| boundaries[p]);
+            let mut active_boundaries = node.parent.map_or([None; 51], |p| boundaries[p]);
             let spec = crate::schema::registered_tag(&self.tags, &node.tag)
                 .filter(|s| s.is_part_boundary());
-            boundaries.push(spec.map(|s| (index, s)).or(parent));
+            boundary_specs.push(spec.copied());
+            if let Some(spec) = spec {
+                let controller = usize::from(spec.wire_id());
+                if controller < active_boundaries.len() {
+                    active_boundaries[controller] = Some(index);
+                }
+            }
+            boundaries.push(active_boundaries);
             if let Some(site) = self.attachments.sites.get_mut(&index) {
                 if site.portal || self.portal_sites.binary_search(&index).is_ok() {
                     portal = Some(index);
+                }
+                for &scope in &site.providers {
+                    undo.push((scope, active.insert(scope, (index, portal))));
                 }
                 for watch in &mut site.consumers {
                     let &(anchor, boundary) = active.get(&watch.scope).ok_or(INVALID)?;
@@ -321,33 +386,46 @@ impl MountedBundle {
                     }
                     watch.anchor = anchor;
                 }
-                for &scope in &site.providers {
-                    undo.push((scope, active.insert(scope, (index, portal))));
-                }
             } else if self.portal_sites.binary_search(&index).is_ok() {
                 portal = Some(index);
             }
             if node.wire.is_present() {
-                let owner = spec
-                    .filter(|s| s.wire_id() == node.wire.controller_id())
-                    .map(|s| (index, s))
-                    .or(parent);
+                let owner = active_boundaries
+                    .get(usize::from(node.wire.controller_id()))
+                    .and_then(|root| *root)
+                    .and_then(|root| boundary_specs[root].map(|spec| (root, spec)));
                 if let Some((root, spec)) = owner {
                     spec.wire_role(node.wire).ok_or(INVALID)?;
                     wired.insert(root);
                     self.attachments.owners.insert(index, root);
-                } else if !self.tags.is_empty() {
-                    return Err(INVALID.into());
+                } else if let Some(spec) = self
+                    .tags
+                    .iter()
+                    .find(|spec| spec.wire_id() == node.wire.controller_id())
+                {
+                    spec.wire_role(node.wire).ok_or(INVALID)?;
+                    self.attachments.owners.insert(index, index);
+                    wired.insert(index);
                 }
             }
         }
         // Resolve after expansion so a late or optional endpoint also suppresses
         // visual names earlier in the same controller, never in a sibling instance.
         for (i, node) in self.nodes.iter_mut().enumerate() {
-            let parent = node.parent.and_then(|p| boundaries[p]);
             let owner = self.attachments.owners.get(&i).copied();
-            let role = owner.and_then(|root| boundaries[root]?.1.wire_role(node.wire));
-            if parent.is_some_and(|(root, _)| wired.contains(&root)) || owner.is_some() {
+            let role = owner.and_then(|root| boundary_specs[root]?.wire_role(node.wire));
+            let enclosed_by_wired_controller = node.parent.is_some_and(|parent| {
+                boundaries[parent]
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .any(|(id, root)| {
+                        root.is_some_and(|root| {
+                            wired.contains(&root) || self.rom.attachments.has_controller(id as u8)
+                        })
+                    })
+            });
+            if enclosed_by_wired_controller || owner.is_some() {
                 let next = role.filter(|_| owner != Some(i)).map(SmolStr::new);
                 if node.part_name != next {
                     self.attachments
@@ -357,6 +435,17 @@ impl MountedBundle {
             }
             if wired.contains(&i) {
                 node.self_part = role.filter(|_| owner == Some(i)).map(SmolStr::new);
+            }
+            if let Some(wire) = self
+                .attachments
+                .sites
+                .get(&i)
+                .and_then(|site| site.multi_role)
+            {
+                let spec = crate::schema::registered_tag(&self.tags, &node.tag)
+                    .filter(|spec| spec.wire_id() == wire.controller_id())
+                    .ok_or(INVALID)?;
+                node.self_part = Some(SmolStr::new(spec.wire_role(wire).ok_or(INVALID)?));
             }
         }
         Ok(())
@@ -400,9 +489,11 @@ impl MountedBundle {
                         .and_then(|scope| m.bundle.string(scope.name_sym_id))
                         .map(|s| abi::blake3_64(s.as_bytes()))
                 };
-                a.scope == b.scope
-                    && name(self, a.scope) == name(next, b.scope)
-                    && a.mask == b.mask
+                (match (name(self, a.scope), name(next, b.scope)) {
+                    (Some(left), Some(right)) => left == right,
+                    (None, None) => a.scope == b.scope,
+                    _ => false,
+                }) && a.mask == b.mask
                     && a.negated == b.negated
                     && previous.get(b.anchor) == Some(&Some(a.anchor))
             })
@@ -417,12 +508,18 @@ impl MountedBundle {
         let Some(site) = self.attachments.sites.get(&index) else {
             return state;
         };
+        let has_dag_scope = site.consumers.iter().any(|watch| watch.dag == Some(dag));
         for w in &site.consumers {
+            if w.dag.is_none() && has_dag_scope {
+                continue;
+            }
             if w.dag.is_some_and(|id| id != dag) {
                 continue;
             }
             let mask = fret_core::PseudoState::from_bits_retain(w.mask);
-            let anchor = self.nodes[w.anchor].node;
+            let Some(anchor) = self.nodes.get(w.anchor).map(|node| node.node) else {
+                continue;
+            };
             let observed = tree.pseudo_state(anchor) | self.preview_pseudo(tree, anchor);
             state.remove(mask);
             if w.negated {

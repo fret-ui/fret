@@ -301,3 +301,86 @@ fn scope_table_cannot_bypass_a_portal() {
             .is_err()
     );
 }
+
+#[test]
+fn wired_pseudo_state_bits_do_not_alias_freeze_a_ordinals() {
+    let bundle = image(false, false, 2, abi::RomCornerRadiusSpec::Concentric);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let first = mount.named_node("first").unwrap();
+    let wire = mount.wire_attachment(first).unwrap();
+    assert_eq!(wire.controller_id(), 26);
+    assert_eq!(wire.sub_role_id(), 2);
+
+    for state in [P::OPEN, P::CHECKED, P::INVALID] {
+        tree.set_pseudo_state(first, state, true);
+        assert!(tree.pseudo_state(first).contains(state));
+        assert_eq!(mount.wire_attachment(first), Some(wire));
+    }
+}
+
+#[test]
+fn continuous_scope_flush_remains_allocation_free() {
+    let bundle = image(false, false, 2, abi::RomCornerRadiusSpec::Concentric);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let group = mount.named_node("group").unwrap();
+    let first = mount.named_node("first").unwrap();
+    let alloc = allocation_counter::measure(|| {
+        for i in 0..64 {
+            tree.set_pseudo_state(group, P::HOVERED, i % 2 == 0);
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(
+                tree.style(first).unwrap().opacity,
+                if i % 2 == 0 { 0.25 } else { 1.0 }
+            );
+        }
+    });
+    assert_eq!(alloc.bytes_total, 0, "{alloc:?}");
+}
+
+#[test]
+fn state_scope_provider_and_consumer_survive_reload() {
+    let bundle = image(false, false, 2, abi::RomCornerRadiusSpec::Concentric);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let group = mount.named_node("group").unwrap();
+    let first = mount.named_node("first").unwrap();
+    assert_eq!(mount.state_scope_anchor(first, 0), Some(group));
+    tree.set_pseudo_state(group, P::HOVERED, true);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(first).unwrap().opacity, 0.25);
+    mount
+        .reload(
+            &image(false, false, 2, abi::RomCornerRadiusSpec::ParentRadius),
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default(),
+        )
+        .unwrap();
+    let reloaded = mount.named_node("first").unwrap();
+    assert_eq!(mount.state_scope_anchor(reloaded, 0), Some(group));
+    assert_eq!(tree.style(reloaded).unwrap().opacity, 0.25);
+}
+
+#[test]
+fn inherited_and_transparent_ink_remain_distinct() {
+    let bundle = image(false, false, 2, abi::RomCornerRadiusSpec::Concentric);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let last = mount.named_node("last").unwrap();
+    assert_eq!(tree.node_text_color_spec(last), TextColorSpec::Inherit);
+    tree.set_pseudo_state(last, P::HOVERED, true);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.node_text_color_spec(last), TextColorSpec::Transparent);
+    assert_ne!(tree.node_text_color_spec(last), TextColorSpec::Inherit);
+}
