@@ -144,7 +144,7 @@ views!(
     ExportOn,
     /// `"export" "slot" "{" L(V [ "=" V ] { DeclSuffix }) "}" Done`.
     ExportSlotGroup,
-    /// Default `"export" "slot" End` or a named entry within a group.
+    /// A default slot export with optional declaration suffixes, or a named group entry.
     ExportSlot,
     FillSlot,
     SlotDelegation,
@@ -167,9 +167,8 @@ views!(
     VirtualOpt,
     Provide,
     Consume,
-    /// `NodeAttach = ... | "state_scope" SymId` on the same header line.
-    /// `BodyItem = ... | "state_scope" SymId Finish(BodyItem)` for a declaration
-    /// or a scoped block. A tag named `state_scope` remains contextual.
+    /// `"state_scope" SymId` as a node attachment or a node head item.
+    /// A tag named `state_scope` remains contextual.
     StateScope,
     On,
     EventKey,
@@ -192,7 +191,8 @@ views!(
     DirectivePayload,
     /// `ThemePatch = BraceList(ThemePatchEntry)` in the named `patch` argument.
     ThemePatch,
-    /// `ThemePatchEntry = [ "$" ] TokenPath ( [ ":" ] ThemePatch | ":" Expr )`.
+    /// A token path or local token key with path suffixes, followed by a
+    /// nested patch without a colon or an expression after a colon.
     /// Static value and token ownership checks belong to lowering.
     ThemePatchEntry,
     DeclSuffix,
@@ -740,7 +740,7 @@ impl Node {
             .flat_map(|body| body.0.into_children().filter_map(Item::cast))
     }
 }
-iterators!(NodeBody, items -> Item, matches -> SkinMatch, whens -> WhenBlock, state_scopes -> StateScope);
+iterators!(NodeBody, items -> Item, skin_matches -> SkinMatch, whens -> WhenBlock, state_scopes -> StateScope);
 impl NodeBody {
     pub fn exported_slots(&self) -> impl Iterator<Item = ExportSlot> + '_ {
         self.syntax().children().flat_map(|node| {
@@ -829,7 +829,11 @@ accessors!(OverridePart, name -> SurfaceKey, body -> SkinLeafBody);
 accessors!(ExportPart, name -> SurfaceKey, capabilities -> TypeArgs);
 impl ExportPart {
     pub fn inner_part(&self) -> Option<SurfaceKey> {
-        children(self.syntax()).nth(1).or_else(|| self.name())
+        if token(self.syntax(), K::Eq).is_some() {
+            children(self.syntax()).nth(1)
+        } else {
+            self.name()
+        }
     }
 }
 iterators!(ExportPartGroup, parts -> ExportPart);
@@ -841,13 +845,21 @@ impl ExportSlot {
         word(self.syntax(), "slot")
     }
     pub fn inner_slot(&self) -> Option<SurfaceKey> {
-        children(self.syntax()).nth(1).or_else(|| self.name())
+        if token(self.syntax(), K::Eq).is_some() {
+            children(self.syntax()).nth(1)
+        } else {
+            self.name()
+        }
     }
 }
 accessors!(ExportOn, name -> SurfaceKey);
 impl ExportOn {
     pub fn inner_event(&self) -> Option<SurfaceKey> {
-        children(self.syntax()).nth(1).or_else(|| self.name())
+        if token(self.syntax(), K::Eq).is_some() {
+            children(self.syntax()).nth(1)
+        } else {
+            self.name()
+        }
     }
 }
 accessors!(FillSlot, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
@@ -879,7 +891,7 @@ impl SlotHeadArg {
 iterators!(CommandContext, entries -> ContextEntry, masks -> ContextMask);
 accessors!(ContextEntry, key -> SurfaceKey, value -> Expr);
 accessors!(ContextMask, key -> SurfaceKey);
-iterators!(Body, items -> Item, matches -> SkinMatch, whens -> WhenBlock, state_scopes -> StateScope);
+iterators!(Body, items -> Item, skin_matches -> SkinMatch, whens -> WhenBlock, state_scopes -> StateScope);
 
 accessors!(IfCond, expression -> Expr, let_condition -> IfLet);
 accessors!(IfLet, pattern -> Pattern, expression -> Expr);
@@ -963,7 +975,13 @@ impl DirectiveAttachment {
         if self.builtin()? != BuiltinDirective::Wire {
             return None;
         }
-        let Expr::Name(path) = self.payload()?.arguments().next()?.value()? else {
+        let payload = self.payload()?;
+        let mut args = payload.arguments();
+        let arg = args.next()?;
+        if arg.key().is_some() || args.next().is_some() {
+            return None;
+        }
+        let Expr::Name(path) = arg.value()? else {
             return None;
         };
         path.name()
@@ -1093,7 +1111,13 @@ pub enum TokenSegment {
 }
 impl TokenPath {
     pub fn head(&self) -> impl Iterator<Item = SyntaxToken> + '_ {
-        direct_tokens(self.syntax()).filter(|token| token.kind() == K::Ident)
+        self.syntax()
+            .children_with_tokens()
+            .filter_map(|element| match element {
+                SyntaxElement::Token(token) if token.kind() == K::Ident => Some(token),
+                SyntaxElement::Node(node) => TokenKey::cast(node)?.spelling(),
+                _ => None,
+            })
     }
     pub fn segments(&self) -> impl Iterator<Item = TokenSegment> + '_ {
         self.syntax()

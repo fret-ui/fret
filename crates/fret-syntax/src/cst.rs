@@ -55,6 +55,21 @@ impl GreenNode {
     pub fn children(&self) -> &[GreenElement] {
         &self.children
     }
+
+    pub(crate) fn rewrite_kinds(
+        elements: &mut [GreenElement],
+        classify: fn(SyntaxKind) -> Option<SyntaxKind>,
+    ) {
+        for element in elements {
+            if let GreenElement::Node(node) = element
+                && let Some(kind) = classify(node.kind)
+            {
+                let node = Arc::make_mut(node);
+                node.kind = kind;
+                Self::rewrite_kinds(Arc::make_mut(&mut node.children), classify);
+            }
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct SyntaxNode {

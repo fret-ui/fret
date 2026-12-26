@@ -663,6 +663,16 @@ impl<'a> Parser<'a> {
         key
     }
 
+    fn token_key(&mut self) {
+        self.node(K::TokenKey, |p| {
+            if matches!(p.kind(), K::String | K::Raw) {
+                p.string();
+            } else {
+                p.ident(value);
+            }
+        });
+    }
+
     fn symbol(&mut self, valid: fn(&str) -> bool) -> Option<LexToken> {
         let mut name = None;
         self.node(K::Name, |p| name = p.ident(valid));
@@ -732,16 +742,21 @@ impl<'a> Parser<'a> {
                 }
                 segment = p.ident(id);
             }
-            loop {
-                if p.eat(K::Dot) {
-                    p.key();
-                } else if p.kind() == K::LBracket && matches!(p.peek(1).kind, K::String | K::Raw) {
-                    p.delimited(K::LBracket, K::RBracket, Self::string);
-                } else {
-                    break;
-                }
-            }
+            p.token_path_suffixes();
         });
+    }
+
+    fn token_path_suffixes(&mut self) {
+        loop {
+            if self.eat(K::Dot) {
+                self.key();
+            } else if self.kind() == K::LBracket && matches!(self.peek(1).kind, K::String | K::Raw)
+            {
+                self.delimited(K::LBracket, K::RBracket, Self::string);
+            } else {
+                break;
+            }
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 mod support;
 
 use fret_syntax::{
-    GreenCursor, GreenElementRef, Parse, SyntaxKind as K, TextEdit, TextRange,
+    DiagnosticCode, GreenCursor, GreenElementRef, Parse, SyntaxKind as K, TextEdit, TextRange,
     ast::{self, AstNode, Expr, InoutKind},
     parse, parse_body_item, parse_directive_payload, parse_type, prepare_streaming_prefix,
     reparse_incremental,
@@ -13,7 +13,7 @@ const MODULE: &str = r#"@fret(1)
 export component Card(inout? active: Bool, inout count: Int = state(1), ...root: Props<Control>)
 wraps headless::Tabs::Panel {
     row &card(...root<Layout - pad, Paint, Motion>) state_scope panel @item_group
-        @wire(headless::Tabs::Panel) @theme(apply: light, patch: { $Ui.bg: #abc, ink: { dim: $ui.text.dim } }) {
+        @wire(headless::Tabs::Panel) @theme(apply: light, patch: { $Ui.bg: #abc, ink { dim: $ui.text.dim } }) {
         export slot
         export slot { title, caption = label }
         export on { press, change = updated }
@@ -43,14 +43,20 @@ fn nodes<T: AstNode>(p: &Parse) -> Vec<T> {
 
 #[test]
 fn ownership_is_separate_from_nullability_and_default_expressions() {
-    let p = valid(
-        r#"@fret(1)
+    let source = r#"@fret(1)
 component Ports(inout required: Bool, inout? relay: Bool?, inout? bad: Bool = true,
     inout local: Int = state(/* init */ inc(2)), inout legacy: Bool? = null,
     inout! old: Bool, inout: Bool, ordinary: Bool = state(true),
     inout other: Bool = pkg::state(true), inout pair: Bool = state(1, 2),
     inout named: Bool = state(x: 1), inout? invalid: Int = state(42)) {}
-"#,
+"#;
+    let p = parse(source);
+    assert_lossless(&p, source);
+    assert_eq!(p.diagnostics().len(), 2, "{:?}", p.diagnostics());
+    assert!(
+        p.diagnostics()
+            .iter()
+            .all(|diagnostic| diagnostic.code == DiagnosticCode::DefaultOnRequiredInout)
     );
     let ports = nodes::<ast::Param>(&p);
     use InoutKind::*;
@@ -180,7 +186,7 @@ fn skin_rules_share_patterns_and_ladders_across_all_owners() {
     assert_eq!(nodes::<ast::SkinBody>(&p)[0].matches().count(), 1);
     assert_eq!(nodes::<ast::SkinLeafBody>(&p)[0].matches().count(), 1);
     assert_eq!(nodes::<ast::ModPartBody>(&p)[0].matches().count(), 1);
-    assert_eq!(nodes::<ast::NodeBody>(&p)[0].matches().count(), 1);
+    assert_eq!(nodes::<ast::NodeBody>(&p)[0].skin_matches().count(), 1);
     assert_eq!(nodes::<ast::SkinMatch>(&p).len(), 10);
     let skin = &nodes::<ast::SkinBody>(&p)[0];
     let m = skin.matches().next().unwrap();
@@ -269,19 +275,21 @@ fn contextual_words_and_structural_match_keep_their_original_kinds() {
 fn state_scope_declarations_and_predicate_reads_preserve_receiver_identity() {
     let p = valid(
         "@fret(1)\ncomponent Panel() {
-        state_scope container
-        state_scope Card { row &row state_scope local {
-            state_scope group
+        row &row state_scope local {
+            state_scope group;
             when &row.selected || .focused { bg: .inherit }
             when scope::Card.hover && !.disabled { opacity: 1 }
             when &scope.pressed { opacity: 0 }
             when model.hover || other::Card.hover || &row?.hover { opacity: 1 }
-        } }
+            on press => emit activate()
+            export slot
+            Child()
+        }
     }",
     );
     let scopes = nodes::<ast::StateScope>(&p);
-    assert_eq!(scopes.len(), 4);
-    assert!(scopes[1].body().is_some());
+    assert_eq!(scopes.len(), 2);
+    assert!(scopes.iter().all(|scope| scope.body().is_none()));
     assert_eq!(
         nodes::<ast::Node>(&p)[0]
             .state_scopes()
@@ -293,7 +301,17 @@ fn state_scope_declarations_and_predicate_reads_preserve_receiver_identity() {
             .text(),
         "local"
     );
-    assert_eq!(nodes::<ast::NodeBody>(&p)[0].state_scopes().count(), 1);
+    let body = nodes::<ast::Node>(&p)[0].body().unwrap();
+    let declarations: Vec<_> = body.state_scopes().collect();
+    assert_eq!(declarations.len(), 1);
+    assert_eq!(declarations[0].name().unwrap().syntax().text(), "group");
+    assert_eq!(body.whens().count(), 4);
+    assert_eq!(nodes::<ast::On>(&p).len(), 1);
+    assert_eq!(body.exported_slots().count(), 1);
+    assert_eq!(
+        nodes::<ast::Node>(&p)[1].name().unwrap().syntax().text(),
+        "Child"
+    );
     let fields = nodes::<ast::PostfixField>(&p);
     assert_eq!(
         fields[0].state_handle().unwrap().name().unwrap().text(),
@@ -329,6 +347,8 @@ fn node_directives_and_header_share_the_nominal_role_path() {
         "@wire(foo::Bar::Baz)",
         "@wire(headless::Tabs)",
         "@wire(headless::Tabs::Panel, extra)",
+        r#"@wire(headless::"Tabs"::Panel)"#,
+        r#"@wire(headless::Tabs::"Panel")"#,
         "@wire(42)",
     ] {
         let p = parse_directive_payload(bad);
@@ -344,7 +364,7 @@ fn patch_entries_keep_dollars_paths_groups_and_static_rhs() {
 component Panel() { row @theme(patch: {
     $pkg::Palette.surface.bg: $ui.text.high,
     space.sm: 2dp + 4dp,
-    nested: { radius { small: 8dp } },
+    nested { radius { small: 8dp } },
     $Ui.scale["2xl"]: 16dp,
 }) }"#,
     );
@@ -357,6 +377,9 @@ component Panel() { row @theme(patch: {
     assert_eq!(entries[0].path().unwrap().segments().count(), 2);
     assert!(matches!(entries[0].value(), Some(Expr::Token(_))));
     assert!(!entries[1].has_dollar());
+    let path = entries[1].path().unwrap();
+    assert_eq!(path.head().next().unwrap().text(), "space");
+    assert_eq!(path.segments().count(), 1);
     assert!(matches!(entries[1].value(), Some(Expr::Binary(_))));
     let group = entries[2]
         .group()
@@ -496,7 +519,7 @@ fn partial_rules_keep_the_last_complete_sibling() {
         "export slot { title, caption =",
         "export on press =",
         "@theme(patch: { $Ui.bg: #fff, ink:",
-        "state_scope group { row(...root<Layout -",
+        "state_scope group\nrow(...root<Layout -",
     ] {
         let prepared = prepare_streaming_prefix(&format!("{prefix}{tail}"));
         assert!(
@@ -570,7 +593,7 @@ fn rule_ladders_are_flat_and_nested_patches_respect_depth_limits() {
     assert_eq!(nodes::<ast::WhenBlock>(&parsed)[0].branches().count(), 257);
     let source = format!(
         "@fret(1)\ncomponent A() {{ row @theme(patch: {{ {} fg: #123 {} }}) }}",
-        "group: { ".repeat(80),
+        "group { ".repeat(80),
         " }".repeat(80)
     );
     let parsed = parse(&source);
@@ -581,4 +604,234 @@ fn rule_ladders_are_flat_and_nested_patches_respect_depth_limits() {
             .iter()
             .any(|d| d.code == fret_syntax::DiagnosticCode::DepthLimitExceeded)
     );
+}
+
+#[test]
+fn theme_patch_colons_parse_records_with_or_without_spread() {
+    let p = valid(
+        r#"@fret(1)
+component A() { row @theme(patch: {
+    $Ui.text.body: { ...$Ui.text.body, size: 16rem },
+    $Ui.text.body: { size: 16rem, weight: 600 },
+}) }"#,
+    );
+    let entries = nodes::<ast::ThemePatchEntry>(&p);
+    assert_eq!(entries.len(), 2);
+    for (entry, (fields, spreads)) in entries.iter().zip([(1, 1), (2, 0)]) {
+        assert!(entry.group().is_none());
+        let Some(Expr::Record(record)) = entry.value() else {
+            panic!("expected a record in {}", entry.syntax().text());
+        };
+        assert_eq!(record.fields().count(), fields);
+        assert_eq!(record.spreads().count(), spreads);
+    }
+    let spread = &nodes::<ast::RecordSpread>(&p)[0];
+    assert!(matches!(spread.value(), Some(Expr::Token(_))));
+}
+
+#[test]
+fn theme_patch_accepts_reserved_and_string_keys_with_path_suffixes() {
+    let p = valid(
+        r#"@fret(1)
+component A() { row @theme(patch: {
+    surface { fill: #123456 }, on: #fff, in: #000, "2xl": 16rem, "50": 50%,
+    "labels"["50"].on["2xl"]: #abc, pkg::Ui.in: #fff,
+}) }"#,
+    );
+    let patch = &nodes::<ast::ThemePatch>(&p)[0];
+    let entries: Vec<_> = patch.entries().collect();
+    assert_eq!(entries.len(), 7);
+    let group = entries[0].group().unwrap();
+    assert!(entries[0].value().is_none());
+    let fill = group.entries().next().unwrap();
+    assert_eq!(fill.path().unwrap().head().next().unwrap().text(), "fill");
+    assert_eq!(fill.value().unwrap().syntax().text(), "#123456");
+    for (entry, expected) in
+        entries[1..6]
+            .iter()
+            .zip(["on", "in", r#""2xl""#, r#""50""#, r#""labels""#])
+    {
+        let path = entry.path().unwrap();
+        let head: Vec<_> = path.head().collect();
+        assert_eq!(head.len(), 1);
+        assert_eq!(head[0].text(), expected);
+        assert!(entry.value().is_some());
+    }
+    let path = entries[5].path().unwrap();
+    let segments: Vec<_> = path.segments().collect();
+    assert!(matches!(segments.as_slice(), [
+        ast::TokenSegment::StringIndex(first), ast::TokenSegment::Field(field), ast::TokenSegment::StringIndex(last),
+    ] if first.text() == r#""50""# && field.syntax().text() == "on" && last.text() == r#""2xl""#));
+    assert_eq!(entries[6].path().unwrap().head().count(), 2);
+}
+
+#[test]
+fn state_scope_header_continuations_do_not_capture_contextual_tags() {
+    let p = valid(
+        r#"@fret(1)
+component A() {
+    row &card
+      @item_group
+      state_scope panel { when .hover { opacity: 1 } }
+    row &other
+      @item_group
+      state_scope popup
+    { when .hover { opacity: 0 } }
+    row
+    state_scope() { Child() }
+}"#,
+    );
+    let nodes = nodes::<ast::Node>(&p);
+    assert_eq!(nodes.len(), 5);
+    for (node, name) in nodes.iter().zip(["panel", "popup"]) {
+        let scope = node.state_scopes().next().unwrap();
+        assert_eq!(scope.name().unwrap().syntax().text(), name);
+        assert!(node.directives().next().unwrap().is_item_group());
+        assert_eq!(node.body().unwrap().whens().count(), 1);
+    }
+    assert!(nodes[2].state_scopes().next().is_none());
+    assert_eq!(nodes[3].name().unwrap().syntax().text(), "state_scope");
+}
+
+#[test]
+fn state_scope_is_not_a_standalone_wrapper_or_component_declaration() {
+    for body in [
+        "state_scope panel { row }",
+        "state_scope panel",
+        "row { state_scope panel { Child() } }",
+        "row { Child() {}; state_scope panel }",
+    ] {
+        let source = format!("@fret(1)\ncomponent A() {{ {body} }}");
+        let p = parse(&source);
+        assert_lossless(&p, &source);
+        assert!(!p.is_ok(), "{body}");
+        assert!(
+            nodes::<ast::StateScope>(&p)
+                .iter()
+                .all(|scope| scope.body().is_none())
+        );
+    }
+}
+
+#[test]
+fn nested_undecided_matches_are_rewritten_inside_skin_matches() {
+    let prefix = "@fret(1)\ncomponent A() { row { match value { _ => {\n        match empty { _ => {} }\n        match middle { _ => { match inner { _ => { let number = 1 } } } }\n";
+    for ending in [
+        "when .hover { opacity: 1 } }",
+        "} _ => { opacity: 1 }",
+        "},",
+    ] {
+        let p = valid(&format!("{prefix}{ending} }} }} }}"));
+        assert_eq!(nodes::<ast::SkinMatch>(&p).len(), 4);
+        assert!(nodes::<ast::MatchNode>(&p).is_empty());
+        let body = &nodes::<ast::NodeBody>(&p)[0];
+        let outer = body.skin_matches().next().unwrap();
+        let arm = outer.arms().next().unwrap().body().unwrap();
+        let matches: Vec<_> = arm.skin_matches().collect();
+        assert_eq!(matches.len(), 2);
+        let nested = matches[1].arms().next().unwrap().body().unwrap();
+        assert_eq!(nested.skin_matches().count(), 1);
+    }
+    let p = valid(&format!("{prefix} }} }} }} }}"));
+    assert_eq!(nodes::<ast::MatchNode>(&p).len(), 4);
+    assert!(nodes::<ast::SkinMatch>(&p).is_empty());
+}
+
+#[test]
+fn standalone_export_slot_keeps_its_deprecation_suffix() {
+    for separator in [" ", "\n"] {
+        let source = format!(
+            "@fret(1)\ncomponent A() {{ row {{ export slot{separator}@deprecated(note: \"old\")\nexport on press }} }}"
+        );
+        let p = valid(&source);
+        let body = &nodes::<ast::NodeBody>(&p)[0];
+        let slot = body.exported_slots().next().unwrap();
+        assert!(slot.is_default());
+        assert!(slot.inner_slot().is_none());
+        let suffixes: Vec<_> = slot.deprecations().collect();
+        assert_eq!(suffixes.len(), 1);
+        assert_eq!(suffixes[0].syntax().text(), "@deprecated(note: \"old\")");
+        assert_eq!(body.exported_events().count(), 1);
+    }
+}
+
+#[test]
+fn wire_path_requires_exactly_one_positional_argument() {
+    for bad in [
+        "row @wire(path: headless::Tabs::Panel)",
+        "row @wire(headless::Tabs::Panel, extra)",
+    ] {
+        let p = parse_body_item(bad);
+        assert_lossless(&p, bad);
+        assert!(
+            p.diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::InvalidDirectiveArguments)
+        );
+        let directives = nodes::<ast::DirectiveAttachment>(&p);
+        assert_eq!(directives.len(), 1);
+        assert!(directives[0].wire_path().is_none());
+    }
+}
+
+#[test]
+fn else_when_requires_same_line_but_else_block_allows_newline() {
+    let source = "row { when .hover {} else\nwhen .pressed {} }";
+    let p = parse_body_item(source);
+    assert_lossless(&p, source);
+    assert_eq!(p.diagnostics().len(), 1, "{:?}", p.diagnostics());
+    assert!(p.diagnostics()[0].message.contains("LBrace"));
+    assert_eq!(nodes::<ast::WhenBlock>(&p).len(), 2);
+    let branch = &nodes::<ast::WhenElse>(&p)[0];
+    assert!(branch.condition().is_none());
+
+    let p = valid("@fret(1)\ncomponent A() { row { when .hover {} else\n{ opacity: 0 } } }");
+    let branch = &nodes::<ast::WhenElse>(&p)[0];
+    assert!(branch.condition().is_none());
+    assert_eq!(branch.items().count(), 1);
+}
+
+#[test]
+fn wildcard_aliases_keep_following_exports_and_do_not_fallback_to_outer_names() {
+    let source = r#"row {
+    export slot { title = *, * = caption, ok }
+    export on { press = *, * = change, ok }
+    export part { label = *, * = panel: Skin<Paint> @deprecated(note: "old"), ok }
+}"#;
+    let p = parse_body_item(source);
+    assert_lossless(&p, source);
+    assert_eq!(p.diagnostics().len(), 6, "{:?}", p.diagnostics());
+    assert!(
+        p.diagnostics()
+            .iter()
+            .all(|diagnostic| diagnostic.message.contains("wildcard"))
+    );
+
+    let body = &nodes::<ast::NodeBody>(&p)[0];
+    let slots: Vec<_> = body.exported_slots().collect();
+    let events: Vec<_> = body.exported_events().collect();
+    let parts: Vec<_> = body.exported_parts().collect();
+    assert_eq!((slots.len(), events.len(), parts.len()), (3, 3, 3));
+    assert!(slots[0].inner_slot().is_none());
+    assert!(events[0].inner_event().is_none());
+    assert!(parts[0].inner_part().is_none());
+    assert_eq!(slots[2].inner_slot().unwrap().syntax().text(), "ok");
+    assert_eq!(events[2].inner_event().unwrap().syntax().text(), "ok");
+    assert_eq!(parts[2].inner_part().unwrap().syntax().text(), "ok");
+    assert!(parts[1].capabilities().is_some());
+    assert_eq!(parts[1].deprecations().count(), 1);
+}
+
+#[test]
+fn misplaced_positional_directives_are_not_first_properties() {
+    for directive in ["@wire(headless::Tabs::Panel)", "@item_group"] {
+        let source = format!("text({directive}, \"hello\")");
+        let p = parse_body_item(&source);
+        assert_lossless(&p, &source);
+        assert_eq!(p.diagnostics().len(), 1, "{source}: {:?}", p.diagnostics());
+        assert_eq!(
+            p.diagnostics()[0].code,
+            DiagnosticCode::InvalidPositionalProperty
+        );
+    }
 }

@@ -380,11 +380,15 @@ impl Parser<'_> {
                 Some(BuiltinDirective::Wire) => {
                     // Keep the normal Arg/NameExpr shape and consume malformed
                     // expressions as a unit instead of synthesizing each segment.
+                    let controller = p.peek(2);
+                    let role = p.peek(4);
                     if !p.at("headless")
                         || p.peek(1).kind != K::ColonColon
-                        || !type_name(p.text(p.peek(2)))
+                        || controller.kind != K::Ident
+                        || !type_name(p.text(controller))
                         || p.peek(3).kind != K::ColonColon
-                        || !type_name(p.text(p.peek(4)))
+                        || role.kind != K::Ident
+                        || !type_name(p.text(role))
                         || !matches!(p.peek(5).kind, K::Comma | K::RParen)
                     {
                         p.error(
@@ -449,16 +453,23 @@ impl Parser<'_> {
         self.node(K::ThemePatch, |p| {
             p.args(K::LBrace, K::RBrace, true, |p| {
                 p.node(K::ThemePatchEntry, |p| {
-                    if p.eat(K::Dollar) {
+                    let dollar = p.eat(K::Dollar);
+                    if dollar {
                         p.require_adjacency("expected a token path immediately after '$'");
                     }
-                    p.path();
-                    if p.kind() != K::LBrace {
-                        p.expect_cont(K::Colon);
+                    if dollar || p.peek(1).kind == K::ColonColon {
+                        p.path();
+                    } else {
+                        p.node(K::TokenPath, |p| {
+                            p.token_key();
+                            p.token_path_suffixes();
+                        });
                     }
+                    p.lines_before(K::LBrace);
                     if p.kind() == K::LBrace {
                         p.theme_patch();
                     } else {
+                        p.expect_cont(K::Colon);
                         p.expr();
                     }
                 });

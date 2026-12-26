@@ -339,13 +339,7 @@ impl Parser<'_> {
 
     fn token_field(&mut self, theme: bool) {
         let mark = self.mark();
-        self.node(K::TokenKey, |p| {
-            if matches!(p.kind(), K::String | K::Raw) {
-                p.bump();
-            } else {
-                p.ident(value);
-            }
-        });
+        self.token_key();
         self.lines_before(K::LBrace);
         let kind = match (theme, self.kind() == K::LBrace) {
             (false, false) => K::TokenField,
@@ -650,7 +644,9 @@ impl Parser<'_> {
         loop {
             let mut tokens = self.tokens.iter().copied().filter(|t| !t.kind.is_trivia());
             if self.exhausted()
-                || !tokens.next().is_some_and(|t| self.text(t) == "else")
+                || !tokens
+                    .next()
+                    .is_some_and(|t| t.kind == K::Ident && self.text(t) == "else")
                 || tokens.next().is_some_and(|t| t.kind == K::Colon)
             {
                 break;
@@ -659,7 +655,6 @@ impl Parser<'_> {
             let mut conditional = false;
             self.node(K::WhenElse, |p| {
                 p.bump();
-                p.newlines();
                 conditional = p.eat_word("when");
                 if conditional {
                     p.expr_no_record();
