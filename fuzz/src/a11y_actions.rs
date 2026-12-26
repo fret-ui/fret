@@ -320,10 +320,10 @@ pub fn a11y_actions(input: &[u8]) -> Option<A11yActionsReport> {
                             a11y_focused_item: None,
                         },
                         |i| {
-                            Some(VirtualItem {
-                                key: format!("row-{i}").into(),
-                                node: removable.get(i).copied(),
-                            })
+                            Some(VirtualItem::new(
+                                format!("row-{i}"),
+                                removable.get(i).copied(),
+                            ))
                         },
                     );
                 } else {
