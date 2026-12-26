@@ -52,3 +52,5 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 | [ADR-0024](./0024-validated-tooling.md) | Share Compiler Diagnostics and Loader Verification | Accepted |
 | [ADR-0025](./0025-source-registries.md) | Distribute Reusable Components as Explicit Source Packages | Accepted |
 | [ADR-0027](./0027-compound-primitives-over-frozen-v1.md) | Compose Skin Primitives Without New Language Syntax | Accepted |
+| [ADR-0028](./0028-arena-ir-compiler-and-query-engine.md) | Arena-IR Compiler, Fused Post-LUT Linter, and Demand-Driven Query Engine | Accepted |
+| [ADR-0029](./0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md) | Pre-v0.1.0 `@fret(1)` Ergonomics and Controller/Mod Structural Decoupling | Accepted |
