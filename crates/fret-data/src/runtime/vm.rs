@@ -103,6 +103,9 @@ pub(super) struct Source {
 /// The adapter must honor the source's privacy and return its actual ABI type.
 pub(super) trait VmInputs {
     fn load(&self, source: Source) -> Option<InputValue<'_>>;
+    fn watched_pseudo(&self, _slot: u16, _mask: u32, _tree: &UiTree) -> Option<bool> {
+        None
+    }
 
     fn defer_state(&self, _slot: u16) -> bool {
         false
@@ -1098,7 +1101,9 @@ fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &Scratch<'_>) -> VmResult
     let token = source.opcode == OP_LOAD_TOKEN;
     x.shape(
         0,
-        if token || matches!(source.opcode, OP_IS_PROVIDED | OP_LOAD_PSEUDO_STATE) {
+        if source.opcode == OP_LOAD_PSEUDO_STATE {
+            0
+        } else if token || source.opcode == OP_IS_PROVIDED {
             4
         } else {
             6
@@ -1112,9 +1117,20 @@ fn load<'a>(x: Operands<'_, 'a>, source: Source, tree: &Scratch<'_>) -> VmResult
         && fret_loader::PseudoStateMask::from_split_u16(source.a, source.b).is_err())
         || (token
             && scope.is_mod
-            && (source.a == 0 || (source.a == 1 && (!scope.mod_hdr || source.b > 1))))
+            && !fret_loader::mod_allows_token_load(source.a, source.b, scope.mod_hdr))
     {
         return Err(VmFault::InvalidDag);
+    }
+    if source.opcode == OP_LOAD_PSEUDO_STATE && x.op.operands[2] != 0 {
+        if scope.is_mod {
+            return Err(VmFault::InvalidDag);
+        }
+        let mask = u32::from(source.a) | u32::from(source.b) << 16;
+        return scope
+            .inputs
+            .watched_pseudo(x.op.operands[2], mask, tree.tree())
+            .map(Payload::Bool)
+            .ok_or(VmFault::MissingInput);
     }
     if token && (source.a, source.b) == (1, schema::ENV_SHORTCUT_USES_COMMAND_SLOT) {
         x.exact(TY_BOOL_ID)?;

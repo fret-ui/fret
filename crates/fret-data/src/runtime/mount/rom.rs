@@ -1193,7 +1193,7 @@ impl Templates {
                     return Err(INVALID);
                 }
             }
-            for _ in 0..header.count(12)? {
+            for _ in 0..(header.count(12)? & !(fret_loader::TEMPLATE_WIDE_PSEUDO as usize)) {
                 let owner = Owner::named(bundle, &mut reader, DagOwnerKind::AppComponent)?;
                 rom.globals.push(owner.id);
                 rom.insert(owner)?;

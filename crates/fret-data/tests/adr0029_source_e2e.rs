@@ -63,7 +63,16 @@ export component Main(){
         tree.style(nested).unwrap().corner_radius_mode,
         CornerRadiusMode::ParentRadius
     );
-    assert_eq!(tree.resolved_corners(left).top_left, 10.);
+    let corners = tree.resolved_corners(left);
+    assert_eq!(
+        [
+            corners.top_left,
+            corners.bottom_left,
+            corners.top_right,
+            corners.bottom_right
+        ],
+        [8., 8., 10., 10.]
+    );
     assert_eq!(tree.resolved_corners(nested), tree.resolved_corners(left));
     assert_eq!(tree.resolved_corners(right).top_right, 6.);
     let mut toggle = |on| {
@@ -86,7 +95,7 @@ export component Main(){
     for (flags, opacity) in [
         (P::ACTIVE, 0.2),
         (P::HOVERED, 0.3),
-        (P::DISABLED, 1.),
+        (P::DISABLED, 0.8),
         (P::FOCUS_VISIBLE, 0.6),
     ] {
         tree.set_pseudo_state(left, flags, true);
@@ -95,7 +104,7 @@ export component Main(){
     }
     for (state, expected) in [
         (P::HOVERED, 0.4),
-        (P::DISABLED, 1.),
+        (P::DISABLED, 0.8),
         (P::FOCUS_VISIBLE, 0.65),
     ] {
         tree.set_pseudo_state(right, state, true);
@@ -406,4 +415,350 @@ export component Main(){col {
         let node = mount.named_node(name).unwrap();
         assert_eq!(tree.style(node).unwrap().background.r, 1.);
     }
+}
+
+#[test]
+fn independent_watch_slots_and_effective_else_guards() {
+    let b = image(
+        r#"@fret(1)
+export component Main(){col &a {row &b {
+ frame &mixed {when &a.hover && !.hover {opacity:0.1} else when &b.hover {opacity:0.2} else {opacity:0.3}}
+ frame &both {when &b.hover && &a.hover {opacity:0.4}}
+ frame &own {when &a.hover && .hover {opacity:0.5}}
+ frame &disabled {when &a.disabled {opacity:0.6}}
+}}}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let mut m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let [a, b, mixed, both, own, disabled] =
+        ["a", "b", "mixed", "both", "own", "disabled"].map(|n| m.named_node(n).unwrap());
+    let mut step = |i: u8| {
+        let (x, y, z) = (i & 1 != 0, i & 2 != 0, i & 4 != 0);
+        for (id, on) in [(a, x), (b, y), (mixed, z), (own, z)] {
+            t.set_pseudo_state(id, P::HOVERED, on);
+        }
+        m.flush(&mut t, &mut s).unwrap();
+        assert_eq!(
+            t.style(mixed).unwrap().opacity,
+            if x && !z {
+                0.1
+            } else if y {
+                0.2
+            } else {
+                0.3
+            }
+        );
+        assert_eq!(
+            t.style(both).unwrap().opacity,
+            if x && y { 0.4 } else { 1. }
+        );
+        assert_eq!(t.style(own).unwrap().opacity, if x && z { 0.5 } else { 1. });
+    };
+    for i in 0..8 {
+        step(i);
+    }
+    assert_eq!(
+        allocation_counter::measure(|| for i in 0..32 {
+            step(i)
+        })
+        .bytes_total,
+        0
+    );
+    t.set_pseudo_state(a, P::DISABLED, true);
+    m.flush(&mut t, &mut s).unwrap();
+    assert_eq!(t.style(disabled).unwrap().opacity, 0.6);
+}
+#[test]
+fn skinless_canonical_states_and_local_direction() {
+    let b = image(
+        r#"@fret(1)
+export component Main(){col {
+ frame &focus {when .focus_within {opacity:0.1} button &child(focusable:true)}
+ frame &exit {when .exiting {opacity:0.2}}
+ frame &active {when .active {opacity:0.3}}
+ frame &rtl(direction:.rtl) {when .rtl {opacity:0.4}}
+}}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let mut m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    for (n, flag, expected) in [
+        ("focus", P::FOCUS_WITHIN, 0.1),
+        ("exit", P::EXITING, 0.2),
+        ("active", P::ENGAGED, 0.3),
+        ("rtl", P::DISABLED, 0.4),
+    ] {
+        let id = m.named_node(n).unwrap();
+        if flag == P::EXITING {
+            assert!(m.force_pseudo(&mut t, &s, id, Some(flag)).unwrap());
+        } else if flag == P::FOCUS_WITHIN {
+            assert!(t.set_focus_in(m.root(), m.named_node("child").unwrap()));
+        } else {
+            t.set_pseudo_state(id, flag, true);
+        }
+        m.flush(&mut t, &mut s).unwrap();
+        assert_eq!(t.style(id).unwrap().opacity, expected, "{n}");
+    }
+}
+#[test]
+fn nested_response_and_disabled_ladders() {
+    let b = image(
+        r#"@fret(1)
+enum Mode { active, idle }
+skin S {when .disabled {when .focus_visible {opacity:0.6}} when .high_contrast {when .hover {opacity:0.8}}}
+export component Main(mode:Mode=.active){col {
+ frame &skin(skin:S)
+ frame &nested {when .disabled {when .focus_visible {opacity:0.6}} when .high_contrast && .hover {opacity:0.8}}
+ frame &ladder {when .hover {opacity:0.1} else when .disabled {opacity:0.2} else {opacity:0.3}}
+ frame &variant {when mode == .active {opacity:0.4}}
+}}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let mut m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let mut env = SurfaceEnvironment::new(ViewportMetrics::new([300., 200.]), 1., 1.);
+    env.high_contrast = true;
+    m.set_surface_environment(env);
+    for (n, expected) in [
+        ("skin", 0.6),
+        ("nested", 0.6),
+        ("ladder", 0.2),
+        ("variant", 0.4),
+    ] {
+        let id = m.named_node(n).unwrap();
+        for p in [P::HOVERED, P::DISABLED, P::FOCUS_VISIBLE] {
+            t.set_pseudo_state(id, p, true);
+        }
+        m.flush(&mut t, &mut s).unwrap();
+        assert_eq!(t.style(id).unwrap().opacity, expected, "{n}");
+    }
+}
+
+#[test]
+fn caller_and_dynamic_skin_cascade_by_response_tier() {
+    let bundle = image(
+        r#"@fret(1)
+skin Dynamic {
+    when .high_contrast { opacity: 0.8 }
+    when .disabled { opacity: 0.6 }
+    when .hover { opacity: 0.4 }
+}
+component Card(){frame(key:"card") as export part surface: Skin<Paint>}
+export component Main(){col {
+    Card() {override part surface {
+        when .high_contrast {opacity:0.8}
+        when .disabled {opacity:0.6}
+        when .hover {opacity:0.4}
+    }}
+    frame &dynamic(direction:.rtl) {when .rtl {skin: Dynamic}}
+}}"#,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let card = tree.find_by_key(mount.root(), "card").unwrap();
+    let dynamic = mount.named_node("dynamic").unwrap();
+    let mut env = SurfaceEnvironment::new(ViewportMetrics::new([300., 200.]), 1., 1.);
+    for (contrast, disabled, opacity) in
+        [(false, false, 0.4), (false, true, 0.6), (true, true, 0.8)]
+    {
+        env.high_contrast = contrast;
+        mount.set_surface_environment(env);
+        for node in [card, dynamic] {
+            tree.set_pseudo_state(node, P::HOVERED, true);
+            tree.set_pseudo_state(node, P::DISABLED, disabled);
+        }
+        mount.flush(&mut tree, &mut store).unwrap();
+        for node in [card, dynamic] {
+            assert_eq!(tree.style(node).unwrap().opacity, opacity);
+        }
+    }
+}
+
+#[test]
+fn patch_ink_and_enclosing_tokens() {
+    let b = image(
+        r#"@fret(1)
+tokens Palette as ui {fg:Color=#ff0000; other:Color=#000000; amount:Ratio=100%}
+theme Dark for Palette {fg=#0000ff}
+export component Main(){col &parent(color:#00ff00) @theme(apply:Dark) {
+ frame &copy(bg:$ui.other,opacity:$ui.amount) @theme(patch: {$ui.other:$ui.fg,$ui.amount:50%})
+ frame &clear(bg:$ui.fg) @theme(patch: {$ui.fg:.transparent})
+ text &label("label",color:$ui.fg) @theme(patch: {$ui.fg:.inherit})
+ icon &glyph(path:"M0 0 L1 1",fill:.inherit)
+}}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let [copy, clear, label, glyph] =
+        ["copy", "clear", "label", "glyph"].map(|n| m.named_node(n).unwrap());
+    assert_eq!(t.style(copy).unwrap().opacity, 0.5);
+    assert_eq!(t.style(copy).unwrap().background.b, 1.);
+    assert_eq!(
+        t.style(clear).unwrap().background,
+        fret_render::Color::TRANSPARENT
+    );
+    let parent = m.named_node("parent").unwrap();
+    assert!(t.node_typography_ink(parent).is_some());
+    for node in [glyph, label] {
+        assert_eq!(t.node_text_color_spec(node), TextColorSpec::Inherit);
+        assert_eq!(t.node_typography_ink(node), t.node_typography_ink(parent));
+    }
+}
+#[test]
+fn missing_required_entry_and_nullable_local_reload() {
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let b = image("@fret(1)\nexport component Main(inout x:Bool){row}");
+    let err = b
+        .mount("Main", &mut t, &mut s, Default::default())
+        .err()
+        .unwrap();
+    assert!(format!("{err:?}").contains("MissingRequired"), "{err:?}");
+    let src = r#"@fret(1)
+export component Main(inout draft:String?=state(null)){text &label(draft ?? "empty")}"#;
+    let mut m = image(src)
+        .mount("Main", &mut t, &mut s, Default::default())
+        .unwrap();
+    let label = m.named_node("label").unwrap();
+    assert_eq!(t.text_content(label).unwrap().as_str(), "empty");
+    m.reload(
+        &image(&src.replace("state(null)", r#"state("Reset")"#)),
+        "Main",
+        &mut t,
+        &mut s,
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(t.text_content(label).unwrap().as_str(), "empty");
+}
+#[test]
+fn nominal_providers_shadow_and_restore() {
+    let b = image(
+        r#"@fret(1)
+component Child(id:String){frame(key:id){when scope::card.hover {opacity:0.3}}}
+component B(){col(key:"b") state_scope card {Child(id:"in_b")}}
+component A(){col(key:"a") state_scope card {Child(id:"before");B();Child(id:"after")}}
+export component Main(){col {A();col(key:"other") state_scope card {Child(id:"sibling")}}}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let mut m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let [a, b, c, before, inside, after, sibling] =
+        ["a", "b", "other", "before", "in_b", "after", "sibling"]
+            .map(|k| t.find_by_key(m.root(), k).unwrap());
+    for anchor in [a, b, c] {
+        t.set_pseudo_state(anchor, P::HOVERED, true);
+        m.flush(&mut t, &mut s).unwrap();
+        for (id, owner) in [(before, a), (inside, b), (after, a), (sibling, c)] {
+            assert_eq!(
+                t.style(id).unwrap().opacity,
+                if owner == anchor { 0.3 } else { 1. }
+            );
+        }
+        t.set_pseudo_state(anchor, P::HOVERED, false);
+    }
+}
+
+#[test]
+fn dependency_patch_asset_ids_follow_pruning() {
+    use fret_compiler::{MemoryPackageFs, compile_package};
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("dep/fret.toml", "[package]\nname='dep'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/lib.fret'\n[assets]\ninclude=['assets/*.svg']\n");
+    for (i, name) in ["a-unused", "base", "first", "second", "third"]
+        .iter()
+        .enumerate()
+    {
+        fs.insert_text(
+            format!("dep/assets/{name}.svg"),
+            format!(r#"<svg width="{}" height="8"/>"#, i + 8),
+        );
+    }
+    fs.insert_text(
+        "dep/src/lib.fret",
+        r#"@fret(1)
+export tokens Icons as icons {mark:AssetRef<Icon> = "assets/base.svg"}
+export component Demo(){col {
+    icon($icons.mark) @theme(patch: {$icons.mark:"assets/first.svg"})
+    icon($icons.mark) @theme(patch: {$icons.mark:"assets/second.svg"})
+    icon($icons.mark) @theme(patch: {$icons.mark:"assets/third.svg"})
+}}"#,
+    );
+    fs.insert_text("app/fret.toml","[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='src/main.fret'\n[dependencies]\ndep={path='../dep'}\n");
+    fs.insert_text(
+        "app/src/main.fret",
+        r#"@fret(1)
+import { Demo } from "dep"
+export component Main(){Demo()}"#,
+    );
+    let result = compile_package(&fs, "app", None, &Default::default());
+    let bytes = result
+        .fretb
+        .unwrap_or_else(|| panic!("{:?}", result.diagnostics));
+    let b = FretBundle::from_fretb(&bytes, &Default::default()).unwrap();
+    assert_eq!(b.asset_count(), 4);
+    let mut paths = b
+        .theme_patches()
+        .iter()
+        .map(|ctx| {
+            let [entry] = b.theme_patch(ctx.context_id).unwrap() else {
+                panic!("single override expected")
+            };
+            let asset = b.asset(entry.payload[0]).unwrap();
+            b.string(asset.path_id).unwrap().rsplit('/').next().unwrap()
+        })
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    assert_eq!(paths, ["first.svg", "second.svg", "third.svg"]);
+    b.mount(
+        "Main",
+        &mut UiTree::new(),
+        &mut DataStore::new(),
+        Default::default(),
+    )
+    .unwrap();
+}
+#[test]
+fn split_root_distributes_atomic_fields_once() {
+    let b = image(
+        r#"@fret(1)
+component Panel(...root:Props<Layout,Paint,A11y>){col(key:"outer",...root<Layout>){row(key:"inner",...root<Paint,A11y>)}}
+export component Main(){Panel(border:{width:3px,color:#ff0000},radius_start:7px,test_id:"content")}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let [outer, inner] = ["outer", "inner"].map(|k| t.find_by_key(m.root(), k).unwrap());
+    assert_eq!(t.style(outer).unwrap().border_width, 3.);
+    assert_eq!(t.style(outer).unwrap().border_color.a, 0.);
+    assert_eq!(t.style(inner).unwrap().border_width, 0.);
+    assert_eq!(t.style(inner).unwrap().border_color.r, 1.);
+    assert_eq!(
+        t.style(inner).unwrap().logical_corners,
+        [Some(7.), None, None, Some(7.)]
+    );
+    assert_eq!(
+        t.authored_semantics(inner).unwrap().test_id.as_deref(),
+        Some("content")
+    );
+    assert!(
+        t.authored_semantics(outer)
+            .is_none_or(|s| s.test_id.is_none())
+    );
+}
+#[test]
+fn standalone_portal_precedes_scope_consumers() {
+    let b = image(
+        r#"@fret(1)
+export component Main(){col &host @portal_host(space:.local,clip:.panel,modal:.local){
+  button &source
+  frame &panel state_scope local @anchor_to(&source,placement:.bottom_start) {
+    @portal(to:&host)
+    frame &target {when &panel.hover && scope::local.hover {opacity:0.25}}
+  }
+}}"#,
+    );
+    let (mut t, mut s) = (UiTree::new(), DataStore::new());
+    let mut m = b.mount("Main", &mut t, &mut s, Default::default()).unwrap();
+    let [host, panel, target] = ["host", "panel", "target"].map(|k| m.named_node(k).unwrap());
+    assert_eq!(t.portal_host(panel).unwrap().panel(), host);
+    t.set_pseudo_state(panel, P::HOVERED, true);
+    m.flush(&mut t, &mut s).unwrap();
+    assert_eq!(t.style(target).unwrap().opacity, 0.25);
 }

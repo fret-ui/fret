@@ -120,16 +120,23 @@ fn resolve_concentric_corners(
         return tree.styles.resolved_corners(id, tree.layout.direction(id));
     }
     let Some(parent) = tree.concentric_parent(id) else {
-        return Corners::default();
+        return tree.resolved_corners(id);
     };
     let Some(frame) = parent_frame else {
         return tree.resolved_corners(id);
     };
-    if mode == CornerRadiusMode::Concentric {
+    let mut corners = if mode == CornerRadiusMode::Concentric {
         frame.deduct(tree.corner_deductions(parent))
     } else {
         frame.to_corners()
+    };
+    if let Some([tl, tr, br, bl]) = tree.derived_corner_overrides(id) {
+        corners.top_left = tl.unwrap_or(corners.top_left);
+        corners.top_right = tr.unwrap_or(corners.top_right);
+        corners.bottom_right = br.unwrap_or(corners.bottom_right);
+        corners.bottom_left = bl.unwrap_or(corners.bottom_left);
     }
+    corners
 }
 
 mod damage;

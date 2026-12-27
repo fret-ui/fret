@@ -216,6 +216,7 @@ impl Owner<'_, '_> {
                 base,
                 field,
                 optional,
+                ..
             } => self.expr_field(id, base, field, optional),
             HirExpr::Index {
                 base,
@@ -525,8 +526,8 @@ impl Owner<'_, '_> {
         optional: bool,
     ) -> Result<Expr> {
         let b = self.body;
-        if let Some((_, mask)) = self.guard_read(id) {
-            return Ok(guards::pseudo(mask));
+        if let Some((name, mask)) = self.guard_read(id) {
+            return self.style.watch(name.to_owned(), mask);
         }
         if let Some(&HirExpr::HandleRef(h)) = b.exprs().get(base)
             && let Some((slot, ty)) = self
@@ -1265,6 +1266,7 @@ impl Owner<'_, '_> {
             params: Vec::new(),
             records: Vec::new(),
             depth: 0,
+            style: Default::default(),
             pruned_ifs: HashMap::new(),
         }
         .expr(e, ty)
@@ -1882,6 +1884,7 @@ impl Owner<'_, '_> {
             params: Vec::new(),
             records: Vec::new(),
             depth: 0,
+            style: Default::default(),
             pruned_ifs: HashMap::new(),
         };
         for p in params {

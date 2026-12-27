@@ -804,7 +804,7 @@ impl BindingMode {
         direct_tokens(node).find_map(|operator| {
             Some(match operator.kind() {
                 K::Colon => Self::Read,
-                K::Bind => Self::Write,
+                K::Bind | K::ColonEq => Self::Write,
                 K::BindForward => Self::Forward,
                 _ => return None,
             })

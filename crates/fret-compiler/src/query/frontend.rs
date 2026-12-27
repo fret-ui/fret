@@ -1,6 +1,6 @@
 //! Parse snapshots live exclusively on the frontend side of the database.
 use super::*;
-use fret_syntax::{Diagnostic, DiagnosticCode as D, Parse};
+use fret_syntax::{BuiltinDirective, Diagnostic, DiagnosticCode as D, Parse};
 /// Strict consumers must check this projection before using recovered headers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrontendStatus {
@@ -66,8 +66,10 @@ impl QueryDb {
         &mut self,
         file: FileId,
         path: &str,
+        role: crate::PackageRole,
     ) -> Result<Vec<CompilerDiagnostic>, QueryError> {
         let parsed = self.parse_file(file)?;
+        let mod_source = role == crate::PackageRole::Mod;
         Ok(crate::module_syntax_diagnostics(&parsed)
             .into_iter()
             .map(|diagnostic| {
@@ -76,7 +78,22 @@ impl QueryDb {
                         (error.code(), error.message(), range)
                     }
                     crate::ModuleSyntaxDiagnostic::Parser(d) => (
-                        if d.code == D::UnsupportedGrammarRevision {
+                        if mod_source
+                            && d.code == D::ForbiddenSkinDirective
+                            && matches!(
+                                parsed
+                                    .source()
+                                    .get(d.range.start as usize..d.range.end as usize)
+                                    .and_then(BuiltinDirective::from_name),
+                                Some(
+                                    BuiltinDirective::Wire
+                                        | BuiltinDirective::ItemGroup
+                                        | BuiltinDirective::Theme
+                                )
+                            )
+                        {
+                            "E507"
+                        } else if d.code == D::UnsupportedGrammarRevision {
                             "E102"
                         } else {
                             d.spec_code().unwrap_or("E101")

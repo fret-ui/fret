@@ -171,6 +171,8 @@ pub enum HirExpr {
         field: Symbol,
         /// Optional.
         optional: bool,
+        /// A local named scope shadows the dotted nominal spelling at this field.
+        scope_shadowed: bool,
     },
     /// Index.
     Index {
@@ -1008,6 +1010,7 @@ impl BodyHir {
             base,
             field,
             optional: false,
+            ..
         } = *self.exprs().get(id)?
         else {
             return None;

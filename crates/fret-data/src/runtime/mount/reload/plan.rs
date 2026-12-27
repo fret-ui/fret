@@ -826,8 +826,17 @@ pub(super) fn compatible_backing(
         };
         return (layout(old, old_owner)? == layout(new, new_owner)?).then_some(slot);
     }
-    let old_ty = old.bundle.dag(previous?.dag)?.result_ty;
-    let new_ty = new.bundle.dag(default?.dag)?.result_ty;
+    let backing_ty = |mount: &MountedBundle, owner, slot: u16, dag| {
+        let owner = mount.rom.owners.get(&owner)?;
+        let (_, record) = super::super::build::parameter_records(owner)
+            .find(|(_, r)| owner.payload(r).first() == Some(&u32::from(slot)))?;
+        match owner.payload(record) {
+            &[_, ty] => u16::try_from(ty).ok(),
+            _ => Some(mount.bundle.dag(dag)?.result_ty),
+        }
+    };
+    let old_ty = backing_ty(old, old_owner, slot, previous?.dag)?;
+    let new_ty = backing_ty(new, new_owner, new_slot, default?.dag)?;
     same_type(&old.bundle, old_ty, &new.bundle, new_ty).then_some(slot)
 }
 

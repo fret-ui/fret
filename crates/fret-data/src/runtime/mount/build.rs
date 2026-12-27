@@ -1024,10 +1024,11 @@ impl<'a> Build<'a> {
             return Err(QUOTA.into());
         }
         let definition = self.mount.rom.owners.get(&owner).ok_or(rom::INVALID)?;
+        let definition_name = definition.name;
         let name = self
             .mount
             .bundle
-            .string(definition.name)
+            .string(definition_name)
             .ok_or(rom::INVALID)?;
         let mut identity = if let Some((parent, record)) = caller {
             let parent = self.mount.instances.get(parent).ok_or(rom::INVALID)?;
@@ -1165,6 +1166,13 @@ impl<'a> Build<'a> {
             } else {
                 None
             };
+            if mode == 2 && !self.mount.instances[id].channels.contains_key(&slot) {
+                return Err(BundleError::EntryParameter {
+                    entry: bundle.string(definition_name).ok_or(rom::INVALID)?.into(),
+                    parameter: name.into(),
+                    issue: crate::runtime::EntryParameterError::MissingRequired,
+                });
+            }
             if let Some(value) = value {
                 self.mount.instances[id].parameters.insert(slot, value);
             }
@@ -1328,7 +1336,10 @@ impl<'a> Build<'a> {
                         return Ok(());
                     }
                     site.gates.push(Guard {
-                        tier: owner.records[index].flags,
+                        tier: (owner.records[index].flags & fret_loader::WHEN_TIER_MASK) as u8,
+                        auto_disabled_gate: owner.records[index].flags
+                            & fret_loader::WHEN_AUTO_DISABLED
+                            != 0,
                         instance: site.instance,
                         dag,
                         sense: true,
@@ -2619,11 +2630,9 @@ impl<'a> Build<'a> {
                 if record.tag == rom::ACTUAL {
                     for actual in actual_bindings(caller_owner, index, record) {
                         if allowed != u8::MAX
-                            && !actual
-                                .value
-                                .key
-                                .builtin()
-                                .is_some_and(|k| k.mod_caps() & allowed != 0)
+                            && !actual.value.key.builtin().is_some_and(|k| {
+                                k.root_caps() & allowed != 0 && k.root_caps() & !allowed == 0
+                            })
                             || excluded.contains(&actual.value.name)
                         {
                             continue;
@@ -3664,7 +3673,8 @@ fn collect_body(
                     };
                     let mut nested = guards.clone();
                     nested.push(Guard {
-                        tier: record.flags,
+                        tier: (record.flags & fret_loader::WHEN_TIER_MASK) as u8,
+                        auto_disabled_gate: record.flags & fret_loader::WHEN_AUTO_DISABLED != 0,
                         instance,
                         dag,
                         sense: true,
@@ -3779,7 +3789,7 @@ pub(super) fn parameters<'a>(
 ) -> Result<Vec<Parameter<'a>>, BundleError> {
     parameter_records(owner)
         .map(|(_, record)| {
-            let &[slot] = owner.payload(record) else {
+            let (&[slot] | &[slot, _]) = owner.payload(record) else {
                 return Err(rom::INVALID.into());
             };
             let slot = u16::try_from(slot).map_err(|_| rom::INVALID)?;

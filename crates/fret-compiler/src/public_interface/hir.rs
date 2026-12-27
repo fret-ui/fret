@@ -219,7 +219,6 @@ fn project_root(
     }
     spreads.sort_unstable_by_key(|(id, ..)| *id);
     let mut targets = Vec::new();
-    let mut claimed = 0;
     for &(_, node, caps) in &spreads {
         let mut exclusions = BTreeMap::<String, u8>::new();
         let mask = match caps {
@@ -233,22 +232,21 @@ fn project_root(
                     };
                     mask |= bits;
                     for &key in cap.exclusions.get(body.names()).unwrap_or_default() {
-                        let Some(prop) = body
-                            .text(key)
-                            .and_then(fret_loader::schema::BuiltinProp::from_name)
-                        else {
-                            continue;
-                        };
-                        *exclusions.entry(prop.as_str().to_owned()).or_default() |= bits;
+                        let Some(name) = body.text(key) else { continue };
+                        let aliases = sema::root_keys(name);
+                        for key in aliases
+                            .iter()
+                            .copied()
+                            .chain(aliases.is_empty().then_some(name))
+                        {
+                            *exclusions.entry(key.to_owned()).or_default() |= bits;
+                        }
                     }
                 }
                 mask & grant
             }
         };
-        if claimed & mask != 0 {
-            return;
-        }
-        claimed |= mask;
+        // Path validation already rejects overlapping grants on the same branch.
         let Some(tag) = sema::nominal_name(body, node.tag) else {
             continue;
         };
@@ -1955,6 +1953,7 @@ impl<'a> Builder<'a> {
                 base: recv_expr,
                 field,
                 optional: is_opt,
+                ..
             } => self.eval_default_field(scope, recv_expr, field, is_opt),
             HirExpr::FmtString(args) => self.eval_default_format(scope, args),
             HirExpr::Unary { op, expr: inner } => self.eval_default_unary(scope, op, inner, want),
@@ -3515,6 +3514,7 @@ impl<'a> Builder<'a> {
                     hash_text(&mut hash, instance);
                     hash_text(&mut hash, &origin.path);
                 }
+                ExprKind::ScopedPseudo { .. } => return None,
                 ExprKind::Load { opcode, a, b } => {
                     symbolic = true;
                     match *opcode {

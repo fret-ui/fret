@@ -900,7 +900,18 @@ impl BuiltinProp {
                 && caps & !(CAP_PAINT | CAP_COMPOSITE | CAP_TRANSFORM) == 0)
     }
 
-    /// Required capability bitmask for overriding this property in skins, `Props<...>`, or `@mod`.
+    /// Capabilities that own this property during component root forwarding.
+    #[must_use]
+    pub const fn root_caps(self) -> u8 {
+        use BuiltinProp::*;
+        match self {
+            TestId | Focusable | FocusMode | Autofocus => CAP_A11Y,
+            StopPropagation => CAP_HIT,
+            TypographyBoundary => CAP_TYPOGRAPHY,
+            _ => self.mod_caps(),
+        }
+    }
+    /// Capabilities required for a skin or Mod override.
     #[must_use]
     pub const fn mod_caps(self) -> u8 {
         use BuiltinProp::*;

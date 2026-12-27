@@ -22,7 +22,7 @@ struct Watch {
     scope: u16,
     mask: u32,
     negated: bool,
-    dag: Option<u32>,
+
     anchor: usize,
 }
 
@@ -198,18 +198,10 @@ impl Index {
         }
         for binding in bundle.state_scope_bindings() {
             let key = resolve(binding.owner_id, binding.consumer_record_index)?;
-            let owner = &rom.owners[&key.0];
-            let record = &owner.records[binding.consumer_record_index as usize];
-            let dag = if record.tag == rom::WHEN {
-                Some(*owner.payload(record).first().ok_or(INVALID)?)
-            } else {
-                None
-            };
             result.sites.entry(key).or_default().consumers.push(Watch {
                 scope: binding.scope_id,
                 mask: binding.watched_mask.bits(),
                 negated: binding.flags & abi::STATE_SCOPE_BINDING_NEGATED != 0,
-                dag,
                 anchor: 0,
             });
         }
@@ -341,6 +333,28 @@ impl MountedBundle {
             return Ok(());
         }
         let mut stack = Vec::new();
+        let key = |id: u16| -> Result<_, LoadError> {
+            let desc = self
+                .bundle
+                .state_scopes()
+                .get(usize::from(id))
+                .ok_or(INVALID)?;
+            Ok(
+                if desc.flags & abi::STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE != 0 {
+                    (
+                        true,
+                        abi::blake3_64(
+                            self.bundle
+                                .string(desc.name_sym_id)
+                                .ok_or(INVALID)?
+                                .as_bytes(),
+                        ),
+                    )
+                } else {
+                    (false, u64::from(id))
+                },
+            )
+        };
         let mut active = FxHashMap::default();
         let mut undo = Vec::new();
         let mut portal = None;
@@ -377,10 +391,11 @@ impl MountedBundle {
                     portal = Some(index);
                 }
                 for &scope in &site.providers {
+                    let scope = key(scope)?;
                     undo.push((scope, active.insert(scope, (index, portal))));
                 }
                 for watch in &mut site.consumers {
-                    let &(anchor, boundary) = active.get(&watch.scope).ok_or(INVALID)?;
+                    let &(anchor, boundary) = active.get(&key(watch.scope)?).ok_or(INVALID)?;
                     if boundary != portal {
                         return Err(LoadError::ModPolicyOrBoundsViolation.into());
                     }
@@ -498,36 +513,24 @@ impl MountedBundle {
                     && previous.get(b.anchor) == Some(&Some(a.anchor))
             })
     }
-    pub(super) fn scope_bits(
+    pub(super) fn watched_pseudo(
         &self,
         index: usize,
-        dag: u32,
+        slot: u16,
+        mask: u32,
         tree: &super::UiTree,
-        mut state: fret_core::PseudoState,
-    ) -> fret_core::PseudoState {
-        let Some(site) = self.attachments.sites.get(&index) else {
-            return state;
-        };
-        let has_dag_scope = site.consumers.iter().any(|watch| watch.dag == Some(dag));
-        for w in &site.consumers {
-            if w.dag.is_none() && has_dag_scope {
-                continue;
-            }
-            if w.dag.is_some_and(|id| id != dag) {
-                continue;
-            }
-            let mask = fret_core::PseudoState::from_bits_retain(w.mask);
-            let Some(anchor) = self.nodes.get(w.anchor).map(|node| node.node) else {
-                continue;
-            };
-            let observed = tree.pseudo_state(anchor) | self.preview_pseudo(tree, anchor);
-            state.remove(mask);
-            if w.negated {
-                state.set(mask, !observed.contains(mask));
-            } else {
-                state |= observed & mask;
-            }
+    ) -> Option<bool> {
+        let watch = self
+            .attachments
+            .sites
+            .get(&index)?
+            .consumers
+            .get(usize::from(slot.checked_sub(1)?))?;
+        if mask == 0 || mask & !watch.mask != 0 {
+            return None;
         }
-        state
+        let anchor = self.nodes.get(watch.anchor)?.node;
+        let observed = tree.pseudo_state(anchor) | self.preview_pseudo(tree, anchor);
+        Some((observed.bits() & mask == mask) != watch.negated)
     }
 }

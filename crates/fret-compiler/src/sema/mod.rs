@@ -269,6 +269,24 @@ pub(crate) fn resolve_caps(
     (mask, unknown)
 }
 
+pub(crate) fn root_caps(key: &str) -> u8 {
+    if crate::model::nodes::radius(key) {
+        CAP_PAINT
+    } else {
+        BuiltinProp::from_name(key).map_or(0, BuiltinProp::root_caps)
+    }
+}
+pub(crate) fn root_keys(key: &str) -> &[&str] {
+    match key {
+        "radius_start" => &["radius_top_start", "radius_bottom_start"],
+        "radius_end" => &["radius_top_end", "radius_bottom_end"],
+        "radius_top" => &["radius_top_start", "radius_top_end"],
+        "radius_bottom" => &["radius_bottom_start", "radius_bottom_end"],
+        "border" => &["border", "border_width", "border_color", "border_style"],
+        "pad" | "padding" => &["pad", "padding"],
+        _ => &[],
+    }
+}
 /// Computes the capability mask required by a property assignment over HIR.
 pub(crate) fn property_caps_hir(body: &BodyHir, prop_name: &str, expr: Option<ExprId>) -> u8 {
     if crate::model::nodes::radius(prop_name) {

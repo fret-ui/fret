@@ -236,7 +236,7 @@ impl Parser<'_> {
         self.lines_before(K::LBrace);
         self.args(K::LBrace, K::RBrace, true, |p| {
             p.node(K::EnumCase, |p| {
-                p.symbol(type_name);
+                p.symbol(member);
                 if p.kind() == K::LParen {
                     p.delimited(K::LParen, K::RParen, Self::payload_decl);
                 }
@@ -309,7 +309,10 @@ impl Parser<'_> {
 
     fn theme(&mut self, public: bool) {
         self.bump();
-        self.decl_value_name(public);
+        let token = self.symbol(id);
+        if public {
+            self.no_leading_underscore(token);
+        }
         let mut contrast = false;
         self.theme_contrast(&mut contrast);
         self.expect_word("for");
@@ -597,6 +600,12 @@ impl Parser<'_> {
                 self.block_match(body::MatchBody::Rules(owner));
             }
             "when" => self.property_or(K::WhenBlock, |p| p.when_tail(owner)),
+            "state_scope" if owner == Owner::Mod && !self.named(&[K::Colon]) => {
+                self.node(K::StateScope, |p| {
+                    p.state_scope();
+                    p.leaf_end();
+                })
+            }
             "let" if owner != Owner::Mod => self.property_or(K::Let, Self::let_tail),
             _ if self.kind() == K::At => self.standalone_directive(owner),
             _ => self.property(),

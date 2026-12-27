@@ -760,7 +760,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-const BINDINGS: &[K] = &[K::Colon, K::Bind, K::BindForward];
+const BINDINGS: &[K] = &[K::Colon, K::ColonEq, K::Bind, K::BindForward];
 
 /// Checks the `V` spelling used by property keys, field names and token keys.
 pub fn value(text: &str) -> bool {

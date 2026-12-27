@@ -65,6 +65,14 @@ impl ExprChecker<'_> {
                         .is_none_or(|s| matches!(s, "view" | "env"))
             }
             HirExpr::Ident(_) | HirExpr::Path(_) => body_path_string(b, id).is_none_or(|n| {
+                if let Some((name, _)) = n.rsplit_once("::")
+                    && self
+                        .universe
+                        .resolve(self.owner.file, name)
+                        .is_some_and(|s| s.kind == ItemKind::Enum)
+                {
+                    return false;
+                }
                 env.locals.contains_key(&n)
                     || self.universe.resolve(self.owner.file, &n).is_none_or(|s| {
                         !matches!(
@@ -82,11 +90,6 @@ impl ExprChecker<'_> {
                             !matches!(s.kind, ItemKind::Struct | ItemKind::Enum | ItemKind::Fn)
                         })
             }),
-            HirExpr::DotMember {
-                name,
-                has_argument_list: true,
-                ..
-            } if matches!(b.text(name), Some("transparent" | "inherit")) => true,
             HirExpr::HandleRef(_) | HirExpr::Error | HirExpr::Lambda { .. } | HirExpr::Block(_) => {
                 true
             }
@@ -206,6 +209,15 @@ impl ExprChecker<'_> {
                     b.exprs().get(unwrap_group(b, e)),
                     Some(HirExpr::TokenRef(..))
                 );
+                if matches!(b.exprs().get(unwrap_group(b,e)), Some(HirExpr::DotMember {has_argument_list:true,name,..}) if matches!(b.text(*name),Some("inherit"|"transparent")))
+                {
+                    self.resolver.error_at(
+                        self.owner,
+                        e,
+                        "E413",
+                        "theme patch requires a static ink value",
+                    );
+                }
                 if !self.static_value(e, env, token) {
                     self.resolver.error_at(
                         self.owner,
@@ -219,6 +231,15 @@ impl ExprChecker<'_> {
                     .resolver
                     .resolve_hir_type(*o, sb, *t, &TypeSubst::new())
                 {
+                    if !token && ty == self.resolver.types.text_style() {
+                        self.resolver.error_at(
+                            self.owner,
+                            e,
+                            "E413",
+                            "TextStyle patches require a static token reference",
+                        );
+                        continue;
+                    }
                     self.check_expr_assigned(e, env, ty);
                     if !token
                         && !matches!(dot_member_name(b, e), Some("inherit" | "transparent"))
@@ -241,6 +262,10 @@ impl ExprChecker<'_> {
     pub(super) fn check_directives(&mut self) {
         let b = self.body;
         for (id, a) in b.attachments().iter() {
+            if b.root().kind == ItemKind::Skin && a.patch.is_some() {
+                self.resolver
+                    .error_at(self.owner, id, "E505", "skins cannot attach theme patches");
+            }
             if b.root().kind == ItemKind::ModOverride
                 && (a.patch.is_some()
                     || matches!(

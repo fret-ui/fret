@@ -14,6 +14,14 @@ struct Patch {
     diff: u8,
     entries: Vec<u8>,
 }
+impl Patch {
+    fn canonical_hash(&self) -> u64 {
+        let mut key = self.schema.to_le_bytes().to_vec();
+        key.extend([self.diff, 0]);
+        key.extend(&self.entries);
+        blake3_64(&key)
+    }
+}
 pub(super) enum Leaf {
     Wire(Option<(WireEdgeKind, u16)>),
     Provider(String),
@@ -33,31 +41,18 @@ impl Leaf {
 
 pub(super) fn read(b: &BodyHir, id: ExprId) -> Option<(String, u32)> {
     let HirExpr::Field {
-        base,
+        base: _,
         field,
         optional: false,
+        ..
     } = *b.exprs().get(id)?
     else {
         return None;
     };
     let mask = sema::lut::pseudo::<u32>(b.text(field)?)?;
-    let name = match b.state_receiver(id) {
-        Some(StateReceiver::Handle(h)) => format!("&{}", b.text(h)?),
-        Some(StateReceiver::Scope(h)) => b.text(h)?.to_owned(),
-        None => {
-            let HirExpr::Field {
-                base,
-                field,
-                optional: false,
-            } = *b.exprs().get(base)?
-            else {
-                return None;
-            };
-            if sema::body_path_string(b, base)?.as_str() != "scope" {
-                return None;
-            }
-            b.text(field)?.to_owned()
-        }
+    let name = match sema::component::state_receiver(b, id)? {
+        StateReceiver::Handle(h) => format!("&{}", b.text(h)?),
+        StateReceiver::Scope(h) => b.text(h)?.to_owned(),
     };
     Some((name, mask))
 }
@@ -101,6 +96,15 @@ impl Owner<'_, '_> {
             for e in sema::rule_branches(b, rule).filter_map(|(e, _)| e) {
                 sema::expr::visit_expr(b, e, |id, _| {
                     if let Some((name, mask)) = read(b, id) {
+                        if b.state_receiver(id).is_none()
+                            && self
+                                .resolver
+                                .universe
+                                .resolve(self.origin.file, "scope")
+                                .is_some()
+                        {
+                            return false;
+                        }
                         if let Some(handle) = name.strip_prefix('&') {
                             if let Some(HirExpr::Field { field, .. }) = b.exprs().get(id)
                                 && self
@@ -256,9 +260,14 @@ impl Owner<'_, '_> {
                     words(&mut payload, [0; 3]);
                     ThemePatchValueKind::StaticUserTokenRef
                 } else {
+                    let expected = (ty == TY_RATIO_ID).then(|| {
+                        self.resolver
+                            .types
+                            .primitive(sema::types::PrimitiveType::Ratio)
+                    });
                     let value = self
                         .resolver
-                        .eval_const_expr(self.origin, b, e, &BTreeMap::new(), None)
+                        .eval_const_expr(self.origin, b, e, &BTreeMap::new(), expected)
                         .ok_or(INVALID)?;
                     let pkg = self
                         .resolver
@@ -302,15 +311,12 @@ impl Owner<'_, '_> {
                 diff |= mask;
                 entries.extend(row);
             }
-            let mut key = schema.to_le_bytes().to_vec();
-            key.extend([diff, 0]);
-            key.extend(&entries);
-            let hash = blake3_64(&key);
             let patch = Patch {
                 schema,
                 diff,
                 entries,
             };
+            let hash = patch.canonical_hash();
             if hash == 0
                 || self
                     .image
@@ -335,14 +341,34 @@ pub(super) fn sentinel(b: &BodyHir, e: ExprId) -> Option<u32> {
     }
 }
 impl Tables {
+    pub(super) fn patch_assets(&mut self, mut visit: impl FnMut(u32) -> u32) {
+        for patch in self.patches.values_mut() {
+            for row in patch.entries.as_chunks_mut::<THEME_PATCH_ENTRY_LEN>().0 {
+                let [_, _, tag, kind, _, _, _, _, a, b, c, d, ..] = row;
+                if *tag == 10 && *kind == ThemePatchValueKind::ConstScalar as u8 {
+                    let old = u32::from_le_bytes([*a, *b, *c, *d]);
+                    [*a, *b, *c, *d] = visit(old).to_le_bytes();
+                }
+            }
+        }
+    }
     fn contexts(&self, sections: &mut Vec<Section>) -> Result<BTreeMap<u64, u16>> {
         let mut ids = BTreeMap::new();
         if !self.patches.is_empty() {
             let mut bytes = vec![0; THEME_PATCH_HEADER_LEN];
             let mut offset = 0u32;
-            for (&hash, p) in &self.patches {
+            // The leaf holds the pre-pruning key. Sort both tables by the final
+            // hash after relocation and translate leaf keys into that order.
+            let mut ordered = BTreeMap::new();
+            for (&key, patch) in &self.patches {
+                let hash = patch.canonical_hash();
+                if hash == 0 || ordered.insert(hash, (key, patch)).is_some() {
+                    return Err(INVALID);
+                }
+            }
+            for (&hash, &(key, p)) in &ordered {
                 let id = short(ids.len() + 1)?;
-                ids.insert(hash, id);
+                ids.insert(key, id);
                 let n = short(p.entries.len() / THEME_PATCH_ENTRY_LEN)?;
                 bytes.extend(hash.to_le_bytes());
                 words(&mut bytes, [offset]);
@@ -352,7 +378,7 @@ impl Tables {
                 words(&mut bytes, [0]);
                 offset = offset.checked_add(n.into()).ok_or(CAP)?;
             }
-            for p in self.patches.values() {
+            for (_, p) in ordered.into_values() {
                 bytes.extend(&p.entries);
             }
             let n = count(ids.len())?;
@@ -465,7 +491,8 @@ impl Tables {
                 .enumerate()
                 .filter(|(_, (_, _, _, n))| n == &name)
                 .filter(|(_, (src, node, end, _))| {
-                    *src != owner || (*node as usize <= i && i < *end)
+                    (*src != owner && !name.starts_with('&'))
+                        || (*src == owner && *node as usize <= i && i < *end)
                 })
                 .max_by_key(|(_, (src, _, _, _))| *src == owner)
                 .ok_or(INVALID)?;
@@ -477,16 +504,9 @@ impl Tables {
                 ROM_STATE_SCOPE_IMPORTED_CONSUMER
             };
             r.attachment = Some(Leaf::Linked(id));
-            let guard = o
-                .records
-                .iter()
-                .enumerate()
-                .skip(i + 1)
-                .find(|(_, r)| r.tag != Tag::StateScope)
-                .filter(|(_, r)| r.tag == Tag::WhenBlock)
-                .ok_or(INVALID)?
-                .0;
-            bindings.insert((owner, count(guard)?, id), (mask, negated));
+            // Address the consumer leaf directly. The verified table sorts by
+            // record index, preserving per-node watch order even in a multi-read arm.
+            bindings.insert((owner, count(i)?, id), (mask, negated));
         }
         let n = count(scopes.len())?;
         let mut bytes = Vec::new();

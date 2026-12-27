@@ -229,6 +229,7 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
 struct LocalBinding {
     controller_payload: bool,
     relay: bool,
+    raw_default: bool,
     ty: TypeId,
     writable: bool,
     is_param: bool,
@@ -310,6 +311,11 @@ struct LocalEnv {
 }
 
 impl LocalEnv {
+    fn requires_forwarding(&self, name: &str) -> bool {
+        self.optional_channel.contains(name)
+            || self.locals.get(name).is_some_and(|local| local.raw_default)
+    }
+
     fn bind(
         &mut self,
         name: String,
@@ -327,6 +333,7 @@ impl LocalEnv {
                 LocalBinding {
                     controller_payload: false,
                     relay: false,
+                    raw_default: false,
                     ty,
                     writable,
                     is_param,
@@ -667,12 +674,7 @@ impl<'a> ExprChecker<'a> {
             let writable = param.inout.is_some();
             let is_channel = param.inout.is_some();
             env.bind(pname.clone(), ty, writable, is_channel, true);
-            if !controlled
-                && matches!(
-                    param.inout,
-                    Some(crate::hir::InoutMode::PureRelay | crate::hir::InoutMode::LocalState(_))
-                )
-            {
+            if !controlled && matches!(param.inout, Some(crate::hir::InoutMode::PureRelay)) {
                 env.optional_channel.insert(pname.clone());
             }
             if !controlled
@@ -680,6 +682,11 @@ impl<'a> ExprChecker<'a> {
                 && let Some(local) = env.locals.get_mut(&pname)
             {
                 local.relay = true;
+            }
+            if param.inout_kind == Some(crate::hir::InoutKind::RawDefault)
+                && let Some(local) = env.locals.get_mut(&pname)
+            {
+                local.raw_default = true;
             }
         }
 
@@ -1060,11 +1067,13 @@ impl<'a> ExprChecker<'a> {
         for stmt in crate::sema::component::structure::node_items(self.body, node) {
             if let HirStmt::Attach(id) = stmt
                 && let Some(a) = self.body.attachments().get(id)
-                && let crate::hir::AttachmentKind::Directive(d) = a.kind
             {
                 if let Some(p) = a.patch {
                     self.patch(p, env);
                 }
+                let crate::hir::AttachmentKind::Directive(d) = a.kind else {
+                    continue;
+                };
                 for &arg in a.args.get(self.body.args()).unwrap_or_default() {
                     let HirArg::Named(n, e) = arg else { continue };
                     let Some(field) = self.body.text(n) else {
@@ -1226,7 +1235,7 @@ impl<'a> ExprChecker<'a> {
             if let Some(a) = node_actuals_block(self.body, node) {
                 for s in self.body.block(a).unwrap_or_default() {
                     if let HirStmt::Attr(id) = *s {
-                        let (key, op) = match self.body.attrs().get(id) {
+                        let (key, op, binding) = match self.body.attrs().get(id) {
                             Some(HirAttr::Property(None, _)) => {
                                 self.resolver.error_at(
                                     self.owner,
@@ -1236,12 +1245,12 @@ impl<'a> ExprChecker<'a> {
                                 );
                                 continue;
                             }
-                            Some(HirAttr::Property(Some(k), _)) => (*k, BindOp::Value),
-                            Some(HirAttr::Binding(k, op, _)) => (*k, *op),
+                            Some(HirAttr::Property(Some(k), _)) => (*k, BindOp::Value, None),
+                            Some(HirAttr::Binding(k, op, block)) => (*k, *op, Some(*block)),
                             _ => continue,
                         };
                         if supplied
-                            .insert(self.body.text(key).unwrap_or_default(), op)
+                            .insert(self.body.text(key).unwrap_or_default(), (op, binding))
                             .is_some()
                         {
                             self.resolver.error_at(
@@ -1278,8 +1287,18 @@ impl<'a> ExprChecker<'a> {
                     continue;
                 }
                 let key = c_body.text(p.name).unwrap_or_default();
-                let actual = supplied.get(key);
-                if super::component::controlled(c_body, &p) && actual != Some(&BindOp::Writable) {
+                let actual = supplied.get(key).copied();
+                if super::component::controlled(c_body, &p)
+                    && !match actual {
+                        Some((BindOp::Writable, _)) => true,
+                        Some((BindOp::Forward, Some(block)))
+                            if p.inout != Some(crate::hir::InoutMode::Required) =>
+                        {
+                            self.forward_has_writer(block, env)
+                        }
+                        _ => false,
+                    }
+                {
                     self.resolver.error_at(
                         self.owner,
                         nid,
@@ -1944,7 +1963,13 @@ impl<'a> ExprChecker<'a> {
             .and_then(|s| self.body.text(s))
             .unwrap_or(inner);
         if fwd.kind == ForwardKind::Event {
-            let Some(fields) = env.attached.events.get(inner) else {
+            let Some(fields) = env
+                .attached
+                .events
+                .get(inner)
+                .cloned()
+                .or_else(|| self.controller_event(env, inner))
+            else {
                 self.resolver
                     .error_at(self.owner, fid, "E408", format!("unknown event {inner}"));
                 return;
@@ -1953,7 +1978,7 @@ impl<'a> ExprChecker<'a> {
                 .payloads
                 .events
                 .get(outer)
-                .is_some_and(|prev| prev != fields)
+                .is_some_and(|prev| prev != &fields)
             {
                 self.resolver.error_at(self.owner,fid,"E408",format!("forwarded event {outer} must match payload names, types and Secret qualifiers"));
             }
@@ -2288,9 +2313,14 @@ impl<'a> ExprChecker<'a> {
                 t.as_primitive(base) == Some(PrimitiveType::Bool)
             }
             Some(HirPattern::Literal(Literal::Null, _)) => t.is_option(ty),
-            Some(HirPattern::Variant(e, _, false)) => {
-                dot_member_name(b, e).is_some_and(|n| t.variant(base, n).is_some())
-            }
+            Some(HirPattern::Variant(e, _, false)) => dot_member_name(b, e)
+                .or_else(|| {
+                    let HirExpr::Path(path) = b.exprs().get(e)? else {
+                        return None;
+                    };
+                    b.text(*path.get(b.names())?.last()?)
+                })
+                .is_some_and(|n| t.variant(base, n).is_some()),
             Some(HirPattern::Tuple(a)) => {
                 matches!(t.get(base),TypeKind::Tuple(ts) if children(a).count()==ts.len() && children(a).zip(ts).all(|(p,t)|self.valid_skin_pattern(p,*t)))
             }
@@ -2586,8 +2616,7 @@ impl<'a> ExprChecker<'a> {
                         let HirStmt::Expr(e) = *s else {
                             return false;
                         };
-                        body_path_string(self.body, e)
-                            .is_some_and(|n| env.optional_channel.contains(&n))
+                        body_path_string(self.body, e).is_some_and(|n| env.requires_forwarding(&n))
                     }) {
                         self.resolver.error_owner(
                             self.owner,
@@ -2631,6 +2660,42 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
+    fn forward_has_writer(&self, block: Block, env: &LocalEnv) -> bool {
+        let Some(operand) = self
+            .body
+            .block(block)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|s| {
+                if let HirStmt::Expr(e) = *s {
+                    Some(e)
+                } else {
+                    None
+                }
+            })
+        else {
+            return false;
+        };
+        let mut root = unwrap_group(self.body, operand);
+        while let Some(HirExpr::Field {
+            base,
+            optional: false,
+            ..
+        }) = self.body.exprs().get(root)
+        {
+            root = unwrap_group(self.body, *base);
+        }
+        let Some(HirExpr::Ident(name)) = self.body.exprs().get(root) else {
+            return false;
+        };
+        self.body.text(*name).is_some_and(|name| {
+            env.locals
+                .get(name)
+                .is_some_and(|local| local.writable && !local.relay)
+                && !env.requires_forwarding(name)
+        })
+    }
+
     fn check_forward_channel_expr(
         &mut self,
         eid: ExprId,
@@ -2653,8 +2718,7 @@ impl<'a> ExprChecker<'a> {
             let (ty, relay) = self.channel_operand(id, env, expected);
             if !pending.is_empty()
                 && !relay
-                && !body_path_string(self.body, id)
-                    .is_some_and(|n| env.optional_channel.contains(&n))
+                && !body_path_string(self.body, id).is_some_and(|n| env.requires_forwarding(&n))
             {
                 self.push_error(
                     self.expr_span(id),
@@ -3345,7 +3409,20 @@ impl<'a> ExprChecker<'a> {
                 self.check_token_ref(expr_id, segs, ns)
             }
             HirExpr::HandleRef(_) => self.prim(PrimitiveType::U64),
-            HirExpr::DotMember { name, args, .. } => {
+            HirExpr::DotMember {
+                name,
+                args,
+                has_argument_list,
+            } => {
+                if has_argument_list
+                    && matches!(self.body.text(name), Some("transparent" | "inherit"))
+                {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        "ink sentinels take no argument list",
+                    );
+                }
                 if matches!(
                     self.body.text(name),
                     Some("high_contrast" | "reduced_motion")
@@ -4211,12 +4288,18 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
     ) -> TypeId {
         let member = self.body.text(field_sym).unwrap_or_default();
-        if let Some(receiver) = super::component::state_receiver(self.body, expr_id) {
+        if let Some(receiver) = super::component::state_receiver(self.body, expr_id)
+            && (self.body.state_receiver(expr_id).is_some()
+                || (!env.locals.contains_key("scope")
+                    && self.universe.resolve(self.owner.file, "scope").is_none()))
+        {
             if let crate::hir::StateReceiver::Handle(h) = receiver
                 && self.body.nodes().values().iter().any(|n| {
                     n.handle.and_then(|e| self.body.exprs().get(e)) == Some(&HirExpr::HandleRef(h))
                         && nominal_name(self.body, n.tag).is_some_and(|tag| {
-                            self.universe.control(self.owner.file, &tag).is_some()
+                            self.universe
+                                .control(self.owner.file, &tag)
+                                .is_some_and(|c| c.outputs.iter().any(|o| o.key == member))
                         })
                 })
             {

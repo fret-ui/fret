@@ -285,7 +285,7 @@ impl MountedBundle {
         let owner = self.rom.owners.get(&self.instances.first()?.owner)?;
         build::parameter_records(owner).find_map(|(_, record)| {
             let name = self.bundle.string(record.symbol)?;
-            let &[slot] = owner.payload(record) else {
+            let (&[slot] | &[slot, _]) = owner.payload(record) else {
                 return None;
             };
             (blake3_64(name.as_bytes()) == descriptor.port_name_hash)

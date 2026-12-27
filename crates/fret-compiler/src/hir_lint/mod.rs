@@ -625,7 +625,11 @@ impl Walk<'_> {
                     .filter(|_| matches!(tag.as_str(), "text" | "rich_text"))
             })
         {
-            let status = if let Some(inks) = rendered.and_then(|i| self.inks.get(i)) {
+            let status = if !matches!(tag.as_str(), "text" | "rich_text" | "icon")
+                && !props.contains_key("color")
+            {
+                ProofStatus::Unknown
+            } else if let Some(inks) = rendered.and_then(|i| self.inks.get(i)) {
                 surfaces::proof(inks)
             } else if uncertain_contrast {
                 ProofStatus::Unknown
@@ -936,7 +940,8 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut<u32>) -> Lin
                 report: &mut report,
                 lut,
                 blocked: vec![false; b.nodes().values().len()],
-                themed_tokens: lut.tokens.keys().any(|(theme, _)| theme.is_some()),
+                themed_tokens: lut.tokens.keys().any(|(theme, _)| theme.is_some())
+                    || b.attachments().values().iter().any(|a| a.patch.is_some()),
             }
             .run(&mut resolver);
         }

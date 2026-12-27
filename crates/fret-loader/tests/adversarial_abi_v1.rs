@@ -647,6 +647,55 @@ fn verify_mod_override(ops: &[[u8; 8]], result: u16) -> Result<(), LoadError> {
 }
 
 #[test]
+fn mod_environment_loads_are_limited_to_accessibility_preferences_without_hdr_grant() {
+    let verify = |binding, slot| {
+        let op = enc_op(
+            OP_LOAD_TOKEN,
+            false,
+            false,
+            false,
+            TY_BOOL_ID,
+            binding,
+            slot,
+            0,
+        );
+        verify_single_flat_expr_dag(
+            &op,
+            DagVerification {
+                role: BundleRole::Mod,
+                owner_kind: DagOwnerKind::ModOverride,
+                allow_mod_hdr_headroom: false,
+                expected_result_ty_id: TY_BOOL_ID,
+                expected_result_taint: TAINT_PUBLIC,
+            },
+            &FixtureTypes,
+            fixture_source_ty,
+            |_, _, _, _| None,
+        )
+        .map(|_| ())
+    };
+    for slot in [2, 3] {
+        assert_eq!(verify(1, slot), Ok(()));
+    }
+    for (binding, slot) in [
+        (0, 0),
+        (1, 0),
+        (1, 1),
+        (1, 4),
+        (1, 5),
+        (1, 6),
+        (1, 7),
+        (1, 8),
+        (1, 9),
+    ] {
+        assert_eq!(
+            verify(binding, slot),
+            Err(LoadError::ModPolicyOrBoundsViolation)
+        );
+    }
+}
+
+#[test]
 fn key_chord_requires_public_typed_registers_and_an_app_component() {
     assert_eq!(OP_KEY_CHORD, 0x23);
     let result = TY_STRING_ID | NULLABLE_TYPE_BIT;

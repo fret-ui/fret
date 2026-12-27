@@ -31,6 +31,7 @@ pub(in crate::runtime) enum Input<'a> {
     /// Canonical scalar bits, or a unit enum discriminant for a token.
     Bits(u64),
     Color(Color),
+    InheritInk,
     PremultipliedColor([f32; 4]),
     Text(&'a str),
     TextRef(StrRef),
@@ -91,6 +92,7 @@ pub(super) enum Payload<'a> {
     Uint(u64),
     Float(f64),
     Text(Text<'a>),
+    InheritInk,
     Color(ColorValue),
     Length(LengthValue),
     Size(SizeAtom),
@@ -275,6 +277,7 @@ impl<'a> Scope<'a> {
         match value {
             Input::Bits(bits) => self.bits(ty, bits),
             Input::Color(color) if inner == TY_COLOR_ID => self.input_color(color),
+            Input::InheritInk if inner == TY_COLOR_ID => Ok(Payload::InheritInk),
             Input::PremultipliedColor(rgba) if inner == TY_COLOR_ID => self.rgba(rgba),
             Input::Text(text) if inner == TY_STRING_ID => Ok(Payload::Text(Text::Borrowed(text))),
             Input::TextRef(text) if inner == TY_STRING_ID => Ok(Payload::Text(Text::Ref(text))),
@@ -667,6 +670,9 @@ impl<'a> ValueRef<'a> {
         }
     }
 
+    pub(in crate::runtime) fn inherits_ink(self) -> bool {
+        matches!(self.public(), Some(Payload::InheritInk))
+    }
     pub(in crate::runtime) fn as_color(self) -> Option<Color> {
         match self.public()? {
             Payload::Color(v) => Some(v.straight()),

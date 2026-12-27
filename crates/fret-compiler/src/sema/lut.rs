@@ -56,6 +56,8 @@ pub struct StateTable<M = u32> {
     pub buckets: Vec<[(u32, usize); 2]>,
     /// Semantic cascade tier per guard, in source order.
     pub tiers: Vec<u8>,
+    /// Per-guard implicit enabled-only filters in lexical order.
+    pub auto_disabled_gate: Vec<bool>,
     pub(crate) authored_mask: u32,
     /// Previous sibling in an exclusive when/match ladder.
     pub previous: Vec<Option<usize>>,
@@ -313,13 +315,51 @@ pub(crate) fn enabled_only(b: &BodyHir, e: ExprId) -> bool {
             lhs,
             rhs,
         }) => enabled_only(b, lhs) || enabled_only(b, rhs),
+        Some(&HirExpr::Binary { op: op @ (BinaryOp::Equal | BinaryOp::NotEqual), lhs, rhs }) => {
+            [(lhs,rhs),(rhs,lhs)].into_iter().any(|(state, value)| {
+                super::dot_member_name(b,state) == Some("disabled") && matches!(b.exprs().get(super::unwrap_group(b,value)), Some(HirExpr::Literal(Literal::Bool(v))) if *v == (op == BinaryOp::NotEqual))
+            })
+        }
         _ => false,
     }
 }
 const DISABLED: u32 = fret_loader::PseudoStateMask::DISABLED;
 // Compiler-only axes never enter PseudoStateMask.
-const RTL: u32 = 1 << 24;
-const PREFERENCE: u32 = 1 << 25;
+pub(crate) const RTL: u32 = 1 << 24;
+pub(crate) const PREFERENCE: u32 = 1 << 25;
+
+/// Preserve explicit disabled context through intervening preference guards.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Cascade {
+    pub tier: u8,
+    pub auto_disabled_gate: bool,
+    explicit_disabled: bool,
+}
+impl Cascade {
+    pub fn child(self, mask: u32, enabled_only: bool) -> Self {
+        use fret_loader::PseudoStateMask as P;
+        let explicit_disabled = self.explicit_disabled || mask & DISABLED != 0;
+        let interactive = mask & !(RTL | PREFERENCE | DISABLED | P::FIRST_ITEM | P::LAST_ITEM) != 0;
+        let tier = if mask & PREFERENCE != 0 {
+            3
+        } else if mask & DISABLED != 0 && !enabled_only {
+            2
+        } else {
+            u8::from(mask & !(RTL | PREFERENCE) != 0)
+        };
+        Self {
+            tier: self.tier.max(tier),
+            explicit_disabled,
+            auto_disabled_gate: !explicit_disabled && (self.auto_disabled_gate || interactive),
+        }
+    }
+    pub fn otherwise(self, previous: Self) -> Self {
+        Self {
+            tier: previous.tier.max(self.tier),
+            ..self
+        }
+    }
+}
 
 struct PredEval<'a, 'u> {
     resolver: &'a mut HirResolver<'u>,
@@ -1075,6 +1115,7 @@ fn states(
     }
     let mut args = BTreeMap::new();
     let mut masks = Vec::new();
+    let mut cascades = Vec::new();
     for (idx, &(e, parent)) in s.guards.iter().enumerate() {
         let mut mask = 0;
         if !s.otherwise.contains(&idx) {
@@ -1090,23 +1131,21 @@ fn states(
             }
             .eval(e, None, &guard_lets[idx], 64);
         }
-        let inherited = parent.map_or(0, |p| s.tiers[p]);
-        let tier = if mask & PREFERENCE != 0 {
-            3
-        } else if mask & DISABLED != 0 && !enabled_only(b, e) {
-            2
-        } else if mask != 0 {
-            1
+        let inherited = parent.map_or(Cascade::default(), |p| cascades[p]);
+        let cascade = if s.otherwise.contains(&idx) {
+            inherited.otherwise(s.previous[idx].map_or(inherited, |p| cascades[p]))
         } else {
-            0
+            inherited.child(mask, enabled_only(b, e))
         };
-        s.tiers.push(inherited.max(tier));
+        cascades.push(cascade);
+        s.tiers.push(cascade.tier);
+        s.auto_disabled_gate.push(cascade.auto_disabled_gate);
         masks.push(mask);
     }
     let full = masks.iter().fold(0, |sum, m| sum | m) & !PREFERENCE;
     s.authored_mask = full;
     s.pseudo_mask = full & !RTL;
-    if s.tiers.contains(&1) {
+    if s.auto_disabled_gate.contains(&true) {
         s.pseudo_mask |= DISABLED;
     }
     let overflow = || {
@@ -1171,7 +1210,7 @@ fn states(
                     let dynamic = masks[n] & !(DISABLED | PREFERENCE);
                     let condition = if outer == Some(false)
                         || previous == Some(true)
-                        || disabled && s.tiers[n] == 1
+                        || disabled && s.auto_disabled_gate[n]
                     {
                         Some(false)
                     } else if s.otherwise.contains(&n) {

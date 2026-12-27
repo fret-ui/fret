@@ -32,8 +32,8 @@ use fret_loader::schema::{CAP_MOTION, CAP_PAINT, CAP_TYPOGRAPHY};
 use fret_syntax::BuiltinDirective;
 
 mod paths;
-pub(super) mod structure;
-pub(super) use paths::state_receiver;
+pub(crate) mod structure;
+pub(crate) use paths::state_receiver;
 
 const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 const MAX_RECURSION_CLONES: usize = 32;
@@ -107,37 +107,56 @@ pub struct ParamSummary {
     pub default_fingerprint: Option<String>,
 }
 
-// Freeze A wrappers that explicitly test presence or forward an optional channel
-// still use the old spelling until migration. A bang always wins.
-pub(super) fn controlled(b: &BodyHir, p: &crate::hir::HirParam) -> bool {
+// Freeze A wrappers can still explicitly test port presence until migration.
+// A forwarding binding does not change the ownership of its operands.
+pub(crate) fn controlled(b: &BodyHir, p: &crate::hir::HirParam) -> bool {
     if p.inout == Some(InoutMode::Required) {
         return true;
     }
     if p.inout_kind != Some(crate::hir::InoutKind::Controlled) {
         return false;
     }
-    let refers = |mut e| {
-        while let Some(
-            HirExpr::Field { base, .. } | HirExpr::Index { base, .. } | HirExpr::Group(base),
-        ) = b.exprs().get(e)
-        {
-            e = *base;
-        }
-        matches!(b.exprs().get(e), Some(HirExpr::Ident(n)) if b.text(*n)==b.text(p.name))
-    };
+    let refers = |e| matches!(b.exprs().get(unwrap_group(b,e)), Some(HirExpr::Ident(n)) if b.text(*n) == b.text(p.name));
     let contains_place = |block| {
         b.block(block)
             .unwrap_or_default()
             .iter()
             .any(|s| matches!(*s, HirStmt::Expr(e) if refers(e)))
     };
-    let optional_read = b.exprs().values().iter().any(|x| match *x {
+    let mut forwarded = BTreeSet::new();
+    for attr in b.attrs().values() {
+        if let HirAttr::Binding(_, crate::hir::BindOp::Forward, block) = *attr {
+            let mut operands: Vec<_> = b
+                .block(block)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|stmt| match *stmt {
+                    HirStmt::Expr(e) => Some(e),
+                    _ => None,
+                })
+                .collect();
+            while let Some(e) = operands.pop() {
+                let e = unwrap_group(b, e);
+                if let Some(HirExpr::Binary {
+                    op: crate::hir::BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                }) = b.exprs().get(e)
+                {
+                    forwarded.insert(e);
+                    operands.extend([*lhs, *rhs]);
+                }
+            }
+        }
+    }
+    let optional_read = b.exprs().iter().any(|(id, x)| match *x {
         HirExpr::Binary {
             op: crate::hir::BinaryOp::Coalesce,
             lhs,
             ..
         } => {
-            refers(lhs)
+            !forwarded.contains(&id)
+                && refers(lhs)
                 && !matches!(
                     p.ty.and_then(|ty| b.types().get(ty)),
                     Some(crate::hir::HirType::Named { nullable: true, .. })
@@ -148,9 +167,6 @@ pub(super) fn controlled(b: &BodyHir, p: &crate::hir::HirParam) -> bool {
                 && matches!(args.get(b.args()), Some([HirArg::Value(e)]) if refers(*e))
         }
         _ => false,
-    });
-    let forwarded = b.attrs().values().iter().any(|x| {
-        matches!(*x, HirAttr::Binding(_, crate::hir::BindOp::Forward, block) if contains_place(block))
     });
     let fallback = b.stmts().iter().any(|s| {
         let HirStmt::Control(Control::Targets, chain) = *s else {
@@ -167,7 +183,7 @@ pub(super) fn controlled(b: &BodyHir, p: &crate::hir::HirParam) -> bool {
         targets.next_back();
         targets.any(contains_place)
     });
-    !(optional_read || forwarded || fallback)
+    !(optional_read || fallback)
 }
 
 impl ParamSummary {
@@ -2160,29 +2176,35 @@ impl SlotWalkCtx<'_, '_> {
 fn node_visual_resets(body: &BodyHir, node: &HirNode) -> (bool, bool) {
     let mut typo_reset = node_has_directive(body, node, BuiltinDirective::Portal);
     let mut backdrop_reset = typo_reset || node_has_theme_apply(body, node);
-    if let Some(actuals) = node_actuals_block(body, node) {
-        for stmt in body.block(actuals).unwrap_or_default() {
-            if let HirStmt::Attr(aid) = *stmt
-                && let Some(HirAttr::Property(Some(k), e)) = body.attrs().get(aid)
-                && let Some(prop) = body.text(*k)
-            {
-                match prop {
-                    "typography_boundary" if dot_member_name(body, *e) == Some("reset") => {
-                        typo_reset = true;
-                    }
-                    "color" | "font_size" | "font_family" | "font_weight" | "line_height"
-                    | "letter_spacing"
-                        if dot_member_name(body, *e) != Some("inherit") =>
-                    {
-                        typo_reset = true;
-                    }
-                    "bg" | "bg_gradient" | "backdrop_blur"
-                        if dot_member_name(body, *e) != Some("transparent") =>
-                    {
-                        backdrop_reset = true;
-                    }
-                    _ => {}
+    for stmt in structure::node_items(body, node) {
+        if let HirStmt::Attach(id) = stmt
+            && body
+                .attachments()
+                .get(id)
+                .is_some_and(|a| a.patch.is_some())
+        {
+            backdrop_reset = true;
+        }
+        if let HirStmt::Attr(aid) = stmt
+            && let Some(HirAttr::Property(Some(k), e)) = body.attrs().get(aid)
+            && let Some(prop) = body.text(*k)
+        {
+            match prop {
+                "typography_boundary" if dot_member_name(body, *e) == Some("reset") => {
+                    typo_reset = true;
                 }
+                "color" | "font_size" | "font_family" | "font_weight" | "line_height"
+                | "letter_spacing"
+                    if dot_member_name(body, *e) != Some("inherit") =>
+                {
+                    typo_reset = true;
+                }
+                "bg" | "bg_gradient" | "backdrop_blur"
+                    if dot_member_name(body, *e) != Some("transparent") =>
+                {
+                    backdrop_reset = true;
+                }
+                _ => {}
             }
         }
     }
@@ -2564,7 +2586,7 @@ impl HirFlow<'_> {
                     .root_slot
                     .as_deref()?;
                 let body_b = node_body_block(self.body, node)?;
-                for &s in self.body.block(body_b)? {
+                for &s in structure::flattened(self.body, body_b) {
                     if let HirStmt::Forward(fid) = s
                         && let Some(f) = self.body.forwards().get(fid)
                         && f.kind == ForwardKind::Slot

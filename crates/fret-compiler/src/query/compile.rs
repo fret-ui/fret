@@ -409,7 +409,13 @@ impl QueryDb {
             QueryError::PackageLoad(diags) => diags,
             QueryError::Frontend(file, _) => {
                 let path = self.file_path(file);
-                self.syntax_diagnostics(file, &path).unwrap_or_else(|_| {
+                self.syntax_diagnostics(
+                    file,
+                    &path,
+                    self.package_spec(self.package(file))
+                        .map_or(PackageRole::App, |p| p.role),
+                )
+                .unwrap_or_else(|_| {
                     vec![CompilerDiagnostic::error(
                         "E101",
                         path,

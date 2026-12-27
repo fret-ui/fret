@@ -183,6 +183,10 @@ impl Image {
                 .flat_map(|f| f.assets.iter().copied()),
         );
         retained.extend(token_assets.iter().copied());
+        self.attachments.patch_assets(|id| {
+            retained.insert(id);
+            id
+        });
         for dag in &self.dags {
             for expr in dag.root.preorder() {
                 if let Some(id) = asset_constant_id(expr) {
@@ -194,6 +198,8 @@ impl Image {
             return;
         }
         let relocated: BTreeMap<u32, u32> = retained.into_iter().zip(0u32..).collect();
+        self.attachments
+            .patch_assets(|id| relocated.get(&id).copied().unwrap_or(id));
         let mut idx = 0u32..;
         resources
             .assets

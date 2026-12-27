@@ -490,6 +490,7 @@ fn apply(
     themed: bool,
 ) -> Vec<Ink> {
     let reset = sema::component::node_has_directive(b, node, fret_syntax::BuiltinDirective::Portal);
+    let themed = themed || sema::component::structure::node_items(b,node).any(|s| matches!(s,HirStmt::Attach(id) if b.attachments().get(id).is_some_and(|a|a.patch.is_some())));
     let skin = prop(b, node, "skin");
     let styles = Styles::collect(r.universe, o, b, node.children, skin);
     if styles.uncertain
@@ -531,6 +532,9 @@ fn apply(
             } else {
                 inherited.clone()
             };
+            if value("typography_boundary").is_some_and(|v| v.dot() == Some("reset")) {
+                ink.fg = None;
+            }
             if let Some(v) = &fg {
                 ink.fg = v.clone();
             }

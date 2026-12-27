@@ -5,10 +5,7 @@ use fret_core::{
     behaviors::MotionProperty,
     layout::{DisplayMode, LayoutDirection, Length},
 };
-use fret_loader::{
-    OP_LOAD_CONTAINER, OP_LOAD_PSEUDO_STATE, OP_LOAD_SCROLL_CAN_SCROLL, OP_LOAD_SCROLL_PROGRESS,
-    OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp,
-};
+use fret_loader::{OP_LOAD_PSEUDO_STATE, OP_LOAD_TOKEN, TAINT_PUBLIC, schema::BuiltinProp};
 
 use crate::{UiValue, motion::Effects, patch::configuration::DragConfig};
 
@@ -34,22 +31,6 @@ use super::{
     visual_state_bits,
 };
 
-fn response_guard(bundle: &FretBundle, id: u32) -> bool {
-    bundle.dag(id).is_some_and(|dag| {
-        dag.ops
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .any(|op| op[0] == OP_LOAD_PSEUDO_STATE)
-            || dag.sources().any(|source| {
-                matches!(
-                    source.opcode,
-                    OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL
-                ) || source.opcode == OP_LOAD_TOKEN && source.a < 2
-            })
-    })
-}
-
 // Keep explicit $env reads host-only, even inside the same Boolean expression.
 struct ContrastInputs<'a, 'b> {
     inputs: &'a Inputs<'b>,
@@ -57,6 +38,9 @@ struct ContrastInputs<'a, 'b> {
 }
 
 impl vm::VmInputs for ContrastInputs<'_, '_> {
+    fn watched_pseudo(&self, slot: u16, mask: u32, tree: &UiTree) -> Option<bool> {
+        self.inputs.watched_pseudo(slot, mask, tree)
+    }
     fn load(&self, source: vm::Source) -> Option<vm::InputValue<'_>> {
         if source.opcode == OP_LOAD_PSEUDO_STATE && source.a == 0 && source.b == 0 {
             return Some(vm::InputValue {
@@ -107,7 +91,7 @@ fn contrast_guard(
         inputs: input,
         contrast: tree.tree().theme_high_contrast(node),
     };
-    vm::evaluate_in_with(input.image.bundle, dag, &inputs, tree, |result, _| {
+    vm::evaluate_in_with(input.image().0, dag, &inputs, tree, |result, _| {
         result.value().as_bool()
     })
     .ok()
@@ -126,7 +110,7 @@ fn style_gates_pass(
         .pseudo
         .state
         .contains(fret_core::PseudoState::DISABLED)
-        && guards.iter().map(|g| g.tier).max() == Some(1)
+        && guards.iter().any(|g| g.auto_disabled_gate)
     {
         return false;
     }
@@ -1439,12 +1423,7 @@ impl MountedBundle {
                 .iter()
                 .any(|p| p.guards.iter().any(|g| g.tier != 0))
         {
-            for cascade in [
-                Cascade::Resting,
-                Cascade::Response(1),
-                Cascade::Response(2),
-                Cascade::Response(3),
-            ] {
+            for cascade in super::LAYERS {
                 scope.cascade = cascade;
                 self.project_style_layer(index, &scope, tree, projection)?;
             }
@@ -1454,22 +1433,25 @@ impl MountedBundle {
         }
         projection.capture_guards(&node.gates, &[]);
         projection.property_origin = StyleOrigin::Caller;
-        for caller in self.caller_styles.get(&index).into_iter().flatten() {
-            let owner = &image.rom.owners[&self.instances[caller.instance].owner];
-            let mut input = Inputs::app(
-                self,
-                store,
-                Some(caller.instance),
-                caller.theme_parent,
-                Some(tree.tree()),
-            );
-            input.image = image;
-            input.probe = projection.probe;
-            input.pseudo = scope.pseudo;
-            input.scroll = scope.scroll;
-            input.scroll_values = scope.scroll_values;
-            input.reuse_scroll_values = scope.reuse_scroll_values;
-            projection.apply_body(owner, caller.record, &input, node, tree, 0)?;
+        for cascade in super::LAYERS {
+            for caller in self.caller_styles.get(&index).into_iter().flatten() {
+                let owner = &image.rom.owners[&self.instances[caller.instance].owner];
+                let mut input = Inputs::app(
+                    self,
+                    store,
+                    Some(caller.instance),
+                    caller.theme_parent,
+                    Some(tree.tree()),
+                );
+                input.image = image;
+                input.probe = projection.probe;
+                input.pseudo = scope.pseudo;
+                input.scroll = scope.scroll;
+                input.scroll_values = scope.scroll_values;
+                input.reuse_scroll_values = scope.reuse_scroll_values;
+                input.cascade = cascade;
+                projection.apply_body(owner, caller.record, &input, node, tree, 0)?;
+            }
         }
         projection.property_origin = StyleOrigin::Mod;
         let present_for_mods =
@@ -1485,10 +1467,13 @@ impl MountedBundle {
                 scope.instance = Some(node.instance);
                 let mut inputs = scope.with_mod(layer);
                 projection.mod_usage = ModFrameUsage::default();
-                for part in &node.parts {
-                    for entry in layer.overrides.iter().filter(|entry| &entry.part == part) {
-                        inputs.override_guards = Some(&entry.guards);
-                        projection.apply_body(&entry.owner, 0, &inputs, node, tree, 0)?;
+                for cascade in super::LAYERS {
+                    inputs.cascade = cascade;
+                    for part in &node.parts {
+                        for entry in layer.overrides.iter().filter(|entry| &entry.part == part) {
+                            inputs.override_guards = Some(&entry.guards);
+                            projection.apply_body(&entry.owner, 0, &inputs, node, tree, 0)?;
+                        }
                     }
                 }
                 projection.mod_usage.resources.total_anim_tracks =
@@ -1537,14 +1522,7 @@ impl MountedBundle {
         let image = scope.image;
         let bundle = image.bundle;
         let phase = |prop: &super::super::Property| {
-            let tier = prop.guards.iter().map(|g| g.tier).max().unwrap_or(0);
-            if tier != 0 {
-                Cascade::Response(tier)
-            } else if prop.guards.iter().any(|g| response_guard(bundle, g.dag)) {
-                Cascade::Response(1)
-            } else {
-                Cascade::Resting
-            }
+            u16::from(prop.guards.iter().map(|g| g.tier).max().unwrap_or(0))
         };
         projection.property_origin = StyleOrigin::Skin;
         if node.features.has(Features::SKIN) {
@@ -1555,15 +1533,14 @@ impl MountedBundle {
                 .filter(|(_, prop)| prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
             {
                 let layer = phase(prop);
-                let dynamic = layer != Cascade::Resting;
-                if dynamic && layer != scope.cascade {
+                if matches!(scope.cascade, Cascade::Resting) && layer != 0
+                    || matches!(scope.cascade,Cascade::Response(t) if layer>t)
+                {
                     continue;
                 }
                 let (_, matched) = self.queries.projection(index, property, tree.tree());
                 let mut input = projection.projected_inputs(scope, node, tree.tree());
-                if dynamic {
-                    input.cascade = Cascade::All;
-                }
+                input.inherited_tier = layer;
                 if !style_gates_pass(prop, input, node.node, tree, matched) {
                     continue;
                 }
@@ -1592,7 +1569,7 @@ impl MountedBundle {
             let (native_layout, matched) = self.queries.projection(index, property, tree.tree());
             let mut input = projection.projected_inputs(scope, node, tree.tree());
             if native_layout
-                || scope.cascade != Cascade::All && phase(prop) != scope.cascade
+                || !scope.cascade.includes(phase(prop))
                 || (node.features.has(Features::SKIN)
                     && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
                 || !style_gates_pass(prop, input, node.node, tree, matched)
@@ -2528,18 +2505,16 @@ impl<'a> Projection<'a> {
         if depth >= 128 {
             return Err(QUOTA.into());
         }
-        let bundle = input
-            .layer
-            .map_or(input.image.bundle, |layer| &layer.bundle);
-        if input.layer.is_none()
-            && let Some(&geometry) = input.image.pools.contrast_bodies.get(&(owner.id, parent))
+        let (bundle, _) = input.image();
+        let pools = input.layer.map_or(input.image.pools, |layer| &layer.pools);
+        if let Some(&geometry) = pools.contrast_bodies.get(&(owner.id, parent))
             && let Some(tree) = tree.live()
         {
             tree.watch_theme_contrast(node.node, geometry);
         }
         for (index, record) in owner.children(parent) {
             match record.tag {
-                rom::PROPERTY if !matches!(input.cascade, Cascade::Response(_)) => {
+                rom::PROPERTY if input.cascade.includes(input.inherited_tier) => {
                     for binding in owner.refs(record) {
                         self.bind(
                             bundle,
@@ -2550,7 +2525,7 @@ impl<'a> Projection<'a> {
                         )?;
                     }
                 }
-                rom::DIRECTIVE if !matches!(input.cascade, Cascade::Response(_)) => {
+                rom::DIRECTIVE if input.cascade.includes(input.inherited_tier) => {
                     for (index, record) in owner.children(index) {
                         if record.tag == rom::DIRECTIVE_ATTACHMENT {
                             self.directive(
@@ -2571,9 +2546,8 @@ impl<'a> Projection<'a> {
                         continue;
                     };
                     let mut current = self.projected_inputs(input, node, tree.tree());
-                    let contrast = current.layer.is_none()
-                        && current.image.pools.contrast_guards.contains(&dag);
-                    if record.flags == 1
+                    let contrast = pools.contrast_guards.contains(&dag);
+                    if record.flags & fret_loader::WHEN_AUTO_DISABLED != 0
                         && current
                             .pseudo
                             .state
@@ -2581,13 +2555,13 @@ impl<'a> Projection<'a> {
                     {
                         continue;
                     }
-                    if current.cascade != Cascade::All
-                        && (record.flags != 0 || response_guard(bundle, dag))
+                    current.inherited_tier = current
+                        .inherited_tier
+                        .max(record.flags & fret_loader::WHEN_TIER_MASK);
+                    if matches!(current.cascade, Cascade::Resting) && current.inherited_tier != 0
+                        || matches!(current.cascade,Cascade::Response(t) if current.inherited_tier>t)
                     {
-                        if current.cascade != Cascade::Response(record.flags.max(1)) {
-                            continue;
-                        }
-                        current.cascade = Cascade::All;
+                        continue;
                     }
                     if current
                         .override_guards
@@ -2621,7 +2595,7 @@ impl<'a> Projection<'a> {
                             self.property_reads.push((input.instance, dag));
                         }
                         let nested = Inputs {
-                            cascade: current.cascade,
+                            inherited_tier: current.inherited_tier,
                             ..*input
                         };
                         let result = self.apply_body(owner, index, &nested, node, tree, depth + 1);
@@ -2681,6 +2655,11 @@ impl<'a> Projection<'a> {
                 local,
                 self.style.direction,
             );
+        }
+        if self.style.direction != LayoutDirection::Inherit
+            || node.visual_sources.iter().any(|s| s.mask & (1 << 6) != 0)
+        {
+            input.rtl = input.pseudo.packed & (1 << 6) != 0;
         }
         input
     }

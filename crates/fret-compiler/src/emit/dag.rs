@@ -98,7 +98,7 @@ impl Expr {
                 Enum { payload, .. } => pending.extend(payload.as_deref().map(child)),
                 Format(parts) => pending.extend(parts.iter().rev().map(|(expr, _)| child(expr))),
                 Apply { args, .. } | Rich(args) => pending.extend(args.iter().rev().map(child)),
-                Constant(_) | Load { .. } => {}
+                Constant(_) | Load { .. } | ScopedPseudo { .. } => {}
             }
             Some((expr, depth))
         })
@@ -141,7 +141,7 @@ impl Expr {
             Enum { payload, .. } => payload.iter_mut().for_each(|value| visit(value)),
             Format(parts) => parts.iter_mut().for_each(|(value, _)| visit(value)),
             Apply { args, .. } | Rich(args) => args.iter_mut().for_each(visit),
-            Constant(_) | Load { .. } => {}
+            Constant(_) | Load { .. } | ScopedPseudo { .. } => {}
         }
     }
 }
@@ -149,6 +149,10 @@ impl Expr {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExprKind {
     Constant(Constant),
+    ScopedPseudo {
+        mask: u32,
+        watch: u16,
+    },
     Load {
         opcode: u8,
         a: u16,
@@ -452,6 +456,11 @@ impl<'a> Builder<'a> {
         let depth = depth + 1;
         let result = match &expr.kind {
             ExprKind::Constant(value) => self.constant(ty, value),
+            ExprKind::ScopedPseudo { mask, watch } => self.emit(
+                OP_LOAD_PSEUDO_STATE,
+                ty,
+                [Imm(*mask as u16), Imm((*mask >> 16) as u16), Imm(*watch)],
+            ),
             ExprKind::Load { opcode, a, b } => self.load(*opcode, *a, *b, ty),
             ExprKind::Unary {
                 opcode,

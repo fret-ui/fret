@@ -27,11 +27,14 @@ fn compact(mask: u32) -> Option<u16> {
         .map(|i| 1 << i)
 }
 impl Image {
-    pub(super) fn select_pseudo_encoding(&mut self, has_luts: bool) -> Result<()> {
+    pub(super) fn select_pseudo_encoding(&mut self) -> Result<()> {
         // Freeze A already has a packed ordinal for dragging. Keep it when all
         // selectors have legacy ordinals. New axes use the canonical order.
         self.wide = self.dags.iter().any(|d| {
             d.root.preorder().any(|e| {
+                if matches!(e.kind, E::ScopedPseudo { .. }) {
+                    return true;
+                }
                 if let E::Load {
                     opcode: OP_LOAD_PSEUDO_STATE,
                     a,
@@ -46,12 +49,7 @@ impl Image {
                 false
             })
         });
-        let canonical = self.wide
-            && (has_luts
-                || self
-                    .dags
-                    .iter()
-                    .any(|d| d.owner == DagOwnerKind::ModOverride));
+        let canonical = self.wide;
         let rtl = crate::model::tokens::builtin_token(schema::QueryRoot::View, ".is_rtl")
             .ok_or(INVALID)?;
         for dag in &mut self.dags {
@@ -150,21 +148,53 @@ pub(super) fn and(a: Expr, b: Expr) -> Expr {
     expression::branch(a, b, literal(false))
 }
 
-pub(super) fn tier(b: &BodyHir, e: ExprId) -> u16 {
-    let mut tier = 0;
-    sema::expr::visit_expr(b, e, |id, expr| {
-        if let HirExpr::DotMember { name, .. } = expr {
-            let name = b.text(name).unwrap_or_default();
-            tier = tier.max(match name {
-                "high_contrast" | "reduced_motion" => 3,
-                "disabled" if !sema::lut::enabled_only(b, e) => 2,
-                _ if mask(name).is_some() => 1,
-                _ => 0,
-            });
-        } else if attachments::read(b, id).is_some() {
-            tier = tier.max(1);
-        }
-        false
-    });
-    tier
+#[derive(Default)]
+pub(super) struct StyleScope {
+    pub cascade: sema::lut::Cascade,
+    pub count: u16,
+    pub watches: Vec<(String, u32)>,
+}
+impl StyleScope {
+    pub fn watch(&mut self, name: String, mask: u32) -> Result<Expr> {
+        let index = if let Some(i) = self.watches.iter().position(|(n, _)| n == &name) {
+            self.watches.get_mut(i).ok_or(INVALID)?.1 |= mask;
+            i
+        } else {
+            self.watches.push((name, mask));
+            self.watches.len() - 1
+        };
+        let watch = self.count.checked_add(short(index + 1)?).ok_or(CAP)?;
+        Ok(Expr {
+            ty: TY_BOOL_ID,
+            kind: E::ScopedPseudo { mask, watch },
+        })
+    }
+}
+pub(super) fn axes(value: &Expr) -> u32 {
+    let mut mask = 0;
+    for e in value.preorder() {
+        mask |= match e.kind {
+            E::ScopedPseudo { mask, .. } => mask,
+            E::Load {
+                opcode: OP_LOAD_PSEUDO_STATE,
+                a,
+                b,
+            } => u32::from(a) | (u32::from(b) << 16),
+            E::Load {
+                opcode: OP_LOAD_TOKEN,
+                a: 1,
+                b,
+            } if ["prefers_high_contrast", "prefers_reduced_motion"]
+                .iter()
+                .any(|name| {
+                    schema::AuthoringSchema::query_field(schema::QueryRoot::Env, name)
+                        .is_some_and(|f| f.slot == b)
+                }) =>
+            {
+                sema::lut::PREFERENCE
+            }
+            _ => 0,
+        };
+    }
+    mask
 }

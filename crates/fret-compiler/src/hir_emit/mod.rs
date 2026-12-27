@@ -202,6 +202,7 @@ struct Owner<'a, 'u> {
     guards: Vec<u32>,
     params: Vec<(u16, u16)>,
     records: Vec<records::Record>,
+    style: guards::StyleScope,
     depth: u16,
     pruned_ifs: HashMap<Block, bool>,
 }
@@ -989,6 +990,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             params: Vec::new(),
             records: Vec::new(),
             depth: rec_depth,
+            style: Default::default(),
             pruned_ifs,
         };
         if matches!(
@@ -1059,7 +1061,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         admission.max_blur_radius_dp = admission.max_blur_radius_dp.max(image.mod_max_blur);
     }
 
-    image.select_pseudo_encoding(skin_count != 0)?;
+    image.select_pseudo_encoding()?;
     // Phase 3: Compact Mod imported token slots, prune unreferenced resources, and freeze types.
     if role == BundleRole::Mod {
         image.project_imported_slots(i, &themes)?;
@@ -1278,6 +1280,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             params: skin.params,
             records: skin.records,
             depth: 0,
+            style: Default::default(),
             pruned_ifs: HashMap::new(),
         };
         if skin.origin.local.kind == ItemKind::Skin {
@@ -1317,7 +1320,13 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             let mut template = Vec::new();
             words(
                 &mut template,
-                [nc, count(parts.len())?, 0, count(globals.len())? + contexts],
+                [
+                    nc,
+                    count(parts.len())?,
+                    0,
+                    (count(globals.len())? + contexts)
+                        | if image.wide { TEMPLATE_WIDE_PSEUDO } else { 0 },
+                ],
             );
             image
                 .attachments
@@ -1337,6 +1346,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     params: Vec::new(),
                     records: comp.records,
                     depth: 0,
+                    style: Default::default(),
                     pruned_ifs: HashMap::new(),
                 }
                 .write(&comp.name, &mut template)?;
@@ -1386,6 +1396,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     params: Vec::new(),
                     records: ctx.records,
                     depth: 0,
+                    style: Default::default(),
                     pruned_ifs: HashMap::new(),
                 }
                 .write(&ctx.name, &mut template)?;

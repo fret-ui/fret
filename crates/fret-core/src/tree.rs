@@ -1324,26 +1324,38 @@ impl UiTree {
                 return Corners::default();
             }
             use crate::paint::ConcentricFrame;
-            // Deductions are non-negative, so clamping once at the end is sufficient.
+            // Walk outward once. Each corner stops at its nearest explicit
+            // override, accumulating deductions only below that override.
             let mut deductions = [0.0; 4];
+            let mut resolved = [None;4];
             let mut node = id;
-            loop {
+            let base = loop {
                 let mode = self.corner_radius_mode(node);
-                if let Some(&corners) = self.frozen_corners.get(node) {
-                    return ConcentricFrame::from_corners(corners).deduct(deductions);
-                }
+                if let Some(&corners) = self.frozen_corners.get(node) { break corners; }
                 if mode == CornerRadiusMode::Explicit {
-                    let corners = self.styles.resolved_corners(node, self.layout.direction(node));
-                    return if node == id { corners } else { ConcentricFrame::from_corners(corners).deduct(deductions) };
+                    break self.styles.resolved_corners(node, self.layout.direction(node));
                 }
-                let Some(parent) = self.concentric_parent(node) else { return Corners::default() };
-                if mode == CornerRadiusMode::Concentric {
-                    for (sum, amount) in deductions.iter_mut().zip(self.corner_deductions(parent)) {
-                        *sum += amount;
+                if let Some(logical) = self.derived_corner_overrides(node) {
+                    for ((out,radius),deduction) in resolved.iter_mut().zip(logical).zip(deductions) {
+                        if out.is_none() { *out=radius.map(|v| (v-deduction).max(0.0)); }
                     }
                 }
+                let Some(parent) = self.concentric_parent(node) else { break Corners::default() };
+                if mode == CornerRadiusMode::Concentric {
+                    for (sum, amount) in deductions.iter_mut().zip(self.corner_deductions(parent)) { *sum += amount; }
+                }
                 node = parent;
+            };
+            if node==id && self.corner_radius_mode(id)==CornerRadiusMode::Explicit {return base;}
+            let mut corners=ConcentricFrame::from_corners(base).deduct(deductions);
+            for (corner, value) in [&mut corners.top_left,&mut corners.top_right,&mut corners.bottom_right,&mut corners.bottom_left].into_iter().zip(resolved) {
+                if let Some(v)=value { *corner=v; }
             }
+            corners
+        };
+        pub(crate) fn derived_corner_overrides(&self,id:NodeId)->Option<[Option<f32>;4]> = {
+            let &[ts,te,be,bs]=self.styles.logical_corners(id)?;
+            Some(if self.layout.direction(id).is_rtl() {[te,ts,bs,be]} else {[ts,te,be,bs]})
         };
         // Every open layer begins an independent paint stack, even without placement.
         pub(crate) fn concentric_parent(&self, id: NodeId) -> Option<NodeId> = {

@@ -84,7 +84,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
 }
 
 fn wire_role(b: &BodyHir, n: &HirNode) -> Option<&'static str> {
-    b.block(n.children)?.iter().copied().find_map(|s| {
+    sema::component::structure::node_items(b, n).find_map(|s| {
         let HirStmt::Attach(id) = s else { return None };
         Some(b.attachments().get(id)?.wire?.spec()?.name)
     })
@@ -267,7 +267,20 @@ impl Walk<'_> {
             let forwarded = forwards_props(b, n);
             let root = is_root(b, target);
             let projected = root && wrapped.is_some_and(|c| states(c, None).contains(&state));
-            let keyboard = state == "pressed" && keyboard_press(b, n, &actual, controller, root);
+            let wire = wire_role(b, n).or_else(|| {
+                let sym = self.inputs.scopes.get(&self.owner.file)?.resolve(&actual)?;
+                Some(
+                    self.inputs
+                        .summaries
+                        .get(&sym.owner)?
+                        .wraps()?
+                        .wire_role?
+                        .spec()?
+                        .name,
+                )
+            });
+            let keyboard =
+                state == "pressed" && keyboard_press(b, n, &actual, controller, root, wire);
             if !(custom
                 || projected
                 || keyboard
@@ -388,6 +401,7 @@ fn keyboard_press(
     tag: &str,
     controller: Option<Controller>,
     root: bool,
+    wire: Option<&str>,
 ) -> bool {
     use Controller::*;
     let control = Controller::for_node_tag(tag).or(controller.filter(|_| root));
@@ -398,7 +412,7 @@ fn keyboard_press(
         control,
         Some(Button | Toggle | Checkbox | Switch | Typewriter)
     ) || matches!(
-        (controller, wire_role(b, n).or_else(|| part(b, n))),
+        (controller, wire.or_else(|| part(b, n))),
         (
             Some(Button | Toggle | Checkbox | Switch | CheckboxGroup),
             Some("trigger")

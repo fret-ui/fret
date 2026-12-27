@@ -40,6 +40,17 @@ pub const OP_CONST_SCALAR: u8 = 0x01;
 pub const OP_CONST_COLOR: u8 = 0x02;
 pub const OP_LOAD_TOKEN: u8 = 0x03;
 pub const OP_LOAD_PSEUDO_STATE: u8 = 0x04;
+
+/// Returns whether a Mod may read the given token address.
+pub const fn mod_allows_token_load(schema: u16, slot: u16, hdr_granted: bool) -> bool {
+    match (schema, slot) {
+        (0, _) => false,
+        (1, 0..=1) => hdr_granted,
+        (1, 2..=3) => true,
+        (1, _) => false,
+        _ => true,
+    }
+}
 pub const OP_PURE_ARITH: u8 = 0x05;
 pub const OP_PURE_CLAMP: u8 = 0x06;
 pub const OP_PURE_COLOR_OP: u8 = 0x07;
@@ -921,7 +932,7 @@ pub fn verify_single_flat_expr_dag(
                 TY_COLOR_ID
             }
             OP_LOAD_PSEUDO_STATE => {
-                if a_is_reg || b_is_reg || c_is_reg || arg_c != 0 {
+                if a_is_reg || b_is_reg || c_is_reg || (role == BundleRole::Mod && arg_c != 0) {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
                 crate::rom_abi::PseudoStateMask::from_split_u16(arg_a, arg_b)?;
@@ -931,11 +942,12 @@ pub fn verify_single_flat_expr_dag(
                 if a_is_reg || b_is_reg || c_is_reg || arg_c != 0 {
                     return Err(LoadError::InvalidExprDagTopology);
                 }
-                if role == BundleRole::Mod {
-                    // Mods may only read the two HDR slots of $env with a grant.
-                    if arg_a == 0 || (arg_a == 1 && (!allow_mod_hdr_headroom || arg_b > 1)) {
-                        return Err(LoadError::ModPolicyOrBoundsViolation);
-                    }
+                // The two accessibility preferences are public style inputs. HDR
+                // remains grant-controlled and all other environment slots stay private.
+                if role == BundleRole::Mod
+                    && !mod_allows_token_load(arg_a, arg_b, allow_mod_hdr_headroom)
+                {
+                    return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
                 let ty =
                     source_ty_of(opcode, arg_a, arg_b).ok_or(LoadError::InvalidExprDagTopology)?;

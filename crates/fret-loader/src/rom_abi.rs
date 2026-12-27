@@ -304,6 +304,12 @@ pub const ROM_STATE_SCOPE_IMPORTED_CONSUMER: u16 = 1 << 2;
 pub const ROM_STATE_SCOPE_FLAGS: u16 =
     ROM_STATE_SCOPE_PROVIDER | ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_IMPORTED_CONSUMER;
 
+/// Bit 31 of the TemplateRom global count selects canonical pseudo masks.
+pub const TEMPLATE_WIDE_PSEUDO: u32 = 1 << 31;
+/// WhenBlock carries independent precedence and implicit disabled filtering.
+pub const WHEN_TIER_MASK: u16 = 3;
+pub const WHEN_AUTO_DISABLED: u16 = 4;
+
 /// Bit 31 of `0x09 SkinAndKeyframe` `header[12..16]` selecting 20-byte wide `u32` `PseudoStateMask` LUT headers.
 pub const SKIN_AND_KEYFRAME_WIDE_LUT_BIT: u32 = 1 << 31;
 /// Byte length of one widened 32-bit `PseudoStateMask` LUT header (`SkinLutHeader`).
@@ -466,6 +472,9 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
                     return Err(INVALID);
                 }
             }
+            RomRecordTag::WhenBlock if flags & !(WHEN_TIER_MASK | WHEN_AUTO_DISABLED) != 0 => {
+                return Err(INVALID);
+            }
             RomRecordTag::FillSlot if flags & !ROM_FILL_RELAY != 0 => return Err(INVALID),
             RomRecordTag::Directive | RomRecordTag::DirectiveAttachment
                 if flags & !ROM_DIRECTIVE_PORTAL != 0 =>
@@ -570,7 +579,7 @@ pub(crate) fn verify_template_rom(
             return Err(INVALID);
         }
     }
-    for _ in 0..header.u32_le(12).ok_or(INVALID)? {
+    for _ in 0..(header.u32_le(12).ok_or(INVALID)? & !TEMPLATE_WIDE_PSEUDO) {
         let owner = RomOwnerHeader::read(&mut bytes, DagOwnerKind::AppComponent)?;
         verify_tree(
             &mut bytes,
@@ -632,7 +641,7 @@ pub(crate) fn verify_template_imported_state_scopes(
             24,
         )?;
     }
-    for _ in 0..header.u32_le(12).ok_or(INVALID)? {
+    for _ in 0..(header.u32_le(12).ok_or(INVALID)? & !TEMPLATE_WIDE_PSEUDO) {
         check_owner(&mut bytes)?;
     }
     bytes.is_empty().then_some(()).ok_or(INVALID)

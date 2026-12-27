@@ -79,6 +79,7 @@ pub(super) struct Inputs<'a> {
     skin_params: Option<&'a [(u16, UiValue)]>,
     skin: Option<&'a rom::Skin>,
     cascade: Cascade,
+    inherited_tier: u16,
     container: [Option<f32>; 2],
     scroll: ScrollSample,
     scroll_values: Option<(&'a super::scroll_queries::Values, u64)>,
@@ -88,6 +89,23 @@ pub(super) struct Inputs<'a> {
     override_guards: Option<&'a std::collections::BTreeMap<u32, rom::OverrideGuard>>,
 }
 
+const LAYERS: [Cascade; 4] = [
+    Cascade::Resting,
+    Cascade::Response(1),
+    Cascade::Response(2),
+    Cascade::Response(3),
+];
+impl Cascade {
+    fn includes(self, tier: u16) -> bool {
+        self == Self::All
+            || self
+                == if tier == 0 {
+                    Self::Resting
+                } else {
+                    Self::Response(tier)
+                }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cascade {
     All,
@@ -133,6 +151,7 @@ impl<'a> Inputs<'a> {
             skin_params: None,
             skin: None,
             cascade: Cascade::All,
+            inherited_tier: 0,
             default_root_font_size: false,
             viewport_override: None,
             override_guards: None,
@@ -190,17 +209,7 @@ impl<'a> Inputs<'a> {
         tree: &mut vm::Scratch<'_>,
         apply: impl FnOnce(vm::ValueRef<'_>, &mut vm::Scratch<'_>) -> R,
     ) -> vm::VmResult<R> {
-        let mut scoped = *self;
-        if let Some(index) = self.node
-            && self.layer.is_none()
-            && self.skin.is_none()
-        {
-            let next = self
-                .mount
-                .scope_bits(index, id, tree.tree(), self.pseudo.state);
-            scoped.pseudo = apply_scope_bits(self.pseudo, next);
-        }
-        scoped.evaluate_projected(bundle, id, tree, apply)
+        self.evaluate_projected(bundle, id, tree, apply)
     }
     fn evaluate_projected<R>(
         &self,
@@ -289,8 +298,8 @@ impl MountedBundle {
         &'a self,
         image: Image<'a>,
         mut index: Option<usize>,
-        schema: u16,
-        slot: u16,
+        mut schema: u16,
+        mut slot: u16,
     ) -> Option<(pools::Token, &'a FretBundle, &'a pools::Pools)> {
         while let Some(node) = index.and_then(|index| self.nodes.get(index)) {
             for &name in node.themes.iter().rev() {
@@ -311,6 +320,10 @@ impl MountedBundle {
                     .filter(|theme| theme.schema == schema)
                     .and_then(|theme| theme.values.get(&slot))
                 {
+                    if let Some(address) = value.reference() {
+                        (schema, slot) = address;
+                        continue;
+                    }
                     return Some((*value, image.bundle, image.pools));
                 }
             }
@@ -423,6 +436,9 @@ impl vm::VmInputs for Inputs<'_> {
         None
     }
 
+    fn watched_pseudo(&self, slot: u16, mask: u32, tree: &UiTree) -> Option<bool> {
+        self.mount.watched_pseudo(self.node?, slot, mask, tree)
+    }
     fn load(&self, source: vm::Source) -> Option<vm::InputValue<'_>> {
         let vm::Source {
             opcode, a, b, ty, ..
@@ -548,6 +564,14 @@ impl vm::VmInputs for Inputs<'_> {
             OP_LOAD_TOKEN => {
                 let (token, bundle, _) = self.token(a, b)?;
                 match token.tag {
+                    pools::INK_SENTINEL => {
+                        match fret_loader::InkSlotId(token.words[0]).as_sentinel()? {
+                            fret_loader::RomInkSentinel::Inherit => vm::Input::InheritInk,
+                            fret_loader::RomInkSentinel::Transparent => {
+                                vm::Input::PremultipliedColor([0.; 4])
+                            }
+                        }
+                    }
                     0 => vm::Input::PremultipliedColor(token.words.map(f32::from_bits)),
                     9 => vm::Input::Text(bundle.string(token.words[0])?),
                     _ => vm::Input::Bits(token.bits()),
@@ -684,7 +708,7 @@ fn visual_source_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
 }
 
 fn visual_state_bits(mask: u16) -> PseudoState {
-    const MAP: [(u16, PseudoState); 13] = [
+    const MAP: [(u16, PseudoState); 14] = [
         (1 << 0, PseudoState::HOVERED),
         (1 << 1, PseudoState::ACTIVE),
         (1 << 2, PseudoState::FOCUS_WITHIN),
@@ -695,6 +719,7 @@ fn visual_state_bits(mask: u16) -> PseudoState {
         (1 << 8, PseudoState::CHECKED),
         (1 << 9, PseudoState::INDETERMINATE),
         (1 << 10, PseudoState::OPEN),
+        (1 << 11, PseudoState::ENGAGED),
         (1 << 12, PseudoState::DRAGGING),
         (1 << 13, PseudoState::DRAG_OVER),
         (1 << 14, PseudoState::INVALID),
@@ -709,7 +734,7 @@ fn visual_state_bits(mask: u16) -> PseudoState {
 }
 
 fn canonical_from_packed(mask: u16) -> PseudoState {
-    const MAP: [(u16, PseudoState); 13] = [
+    const MAP: [(u16, PseudoState); 14] = [
         (1 << 0, PseudoState::HOVERED),
         (1 << 1, PseudoState::ACTIVE),
         (1 << 2, PseudoState::FOCUSED),
@@ -720,6 +745,7 @@ fn canonical_from_packed(mask: u16) -> PseudoState {
         (1 << 8, PseudoState::CHECKED),
         (1 << 9, PseudoState::INDETERMINATE),
         (1 << 10, PseudoState::OPEN),
+        (1 << 11, PseudoState::ENGAGED),
         (1 << 12, PseudoState::DRAGGING),
         (1 << 13, PseudoState::DRAG_OVER),
         (1 << 14, PseudoState::INVALID),
@@ -731,18 +757,6 @@ fn canonical_from_packed(mask: u16) -> PseudoState {
         }
     }
     states
-}
-
-fn apply_scope_bits(pseudo: PseudoBits, next: PseudoState) -> PseudoBits {
-    if next == pseudo.state {
-        return pseudo;
-    }
-    let added = next - pseudo.state;
-    let removed = pseudo.state - next;
-    PseudoBits {
-        packed: (pseudo.packed & !pseudo_mask(removed)) | pseudo_mask(added),
-        state: next,
-    }
 }
 
 /// Freeze A selector ordinals differ from the canonical core flags.
@@ -867,7 +881,7 @@ fn pseudo_mask(state: PseudoState) -> u16 {
         P::CHECKED,
         P::INDETERMINATE,
         P::OPEN,
-        P::empty(),
+        P::ENGAGED,
         P::DRAGGING,
         P::DRAG_OVER,
         P::INVALID,
@@ -1145,8 +1159,6 @@ pub(super) fn plain_gates_pass(
         .all(|gate| {
             let mut scoped = inputs;
             scoped.instance = Some(gate.instance);
-            let next = mount.scope_bits(index, gate.dag, tree, inputs.pseudo.state);
-            scoped.pseudo = apply_scope_bits(inputs.pseudo, next);
             vm::evaluate_with(&mount.bundle, gate.dag, &scoped, tree, |output, _| {
                 output.value().as_bool()
             })

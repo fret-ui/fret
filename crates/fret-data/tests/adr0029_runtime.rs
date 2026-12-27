@@ -89,7 +89,15 @@ export component Main() {
     rom.truncate(32);
     let mut ink = 0;
     let mut radius = false;
+    let mut watch_dag = None;
     for (i, r) in records.iter_mut().enumerate() {
+        if (first + 1..last).contains(&i) && short(r, 0) == T::WhenBlock as u16 {
+            assert!(
+                watch_dag
+                    .replace(word(r, 20 + 4 * usize::from(short(r, 2))))
+                    .is_none()
+            );
+        }
         for j in 0..usize::from(short(r, 2)) {
             let offset = word(r, 20 + j * 4) * 20;
             let name = bundle.string(word(&tail, offset) as u32).unwrap();
@@ -111,6 +119,7 @@ export component Main() {
             }
         }
     }
+    let dag = watch_dag.unwrap();
     assert_eq!(ink, 2);
     assert!(radius);
     let wire = abi::WireAttachment::from_present(26, role).unwrap();
@@ -138,6 +147,18 @@ export component Main() {
         }
     }
     rom.extend(tail);
+    let dags = &mut sections
+        .iter_mut()
+        .find(|s| s.0 == K::FlatExprDag)
+        .unwrap()
+        .2;
+    let descriptor = 16 + dag * 16;
+    let ops = 16 + word(dags, 0) * 16 + word(dags, descriptor) * 8;
+    assert_eq!(short(dags, descriptor + 4), 1);
+    assert_eq!(dags[ops], abi::OP_LOAD_PSEUDO_STATE);
+    assert_eq!(short(dags, ops + 2), abi::PseudoStateMask::HOVERED as u16);
+    assert_eq!(short(dags, ops + 6), 0);
+    dags[ops + 6..ops + 8].copy_from_slice(&1u16.to_le_bytes());
     let mut wires = vec![0; 24];
     wires[0] = 1;
     wires[16..18].copy_from_slice(&owner.to_le_bytes());

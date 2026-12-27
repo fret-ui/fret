@@ -993,7 +993,8 @@ fn static_drop_shadow_blur(bundle: &FretBundle, id: u32) -> Option<f32> {
 
 #[derive(Debug, Clone, Copy)]
 struct Guard {
-    tier: u16,
+    tier: u8,
+    auto_disabled_gate: bool,
     instance: usize,
     dag: u32,
     sense: bool,
@@ -3019,11 +3020,12 @@ impl MountedBundle {
             &self.profile,
         )?;
         let rom = Templates::read(bundle)?;
-        let pools = Pools::read(bundle, &rom, &[], self.profile.allow_mod_hdr_headroom)?;
+        let mut pools = Pools::read(bundle, &rom, &[], self.profile.allow_mod_hdr_headroom)?;
         let imports = pools.relocate_imports(&self.pools, bundle)?;
         let mut overrides = rom::overrides(bundle)?;
         let mut stale_parts = 0;
         for entry in &overrides {
+            pools.index_contrast_body(&entry.owner, 0);
             if let Some(&caps) = self.rom.caps.get(&entry.part) {
                 if entry.caps & !caps != 0 {
                     return Err(mount_error(

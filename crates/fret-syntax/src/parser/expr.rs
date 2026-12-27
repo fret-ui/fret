@@ -461,7 +461,7 @@ impl<'a> Parser<'a> {
             } else {
                 if p.eat_cont(K::BindForward) {
                     p.expr();
-                } else if p.expect_cont(K::Bind) {
+                } else if p.eat_cont(K::ColonEq) || p.expect_cont(K::Bind) {
                     p.writable();
                 }
                 if p.at("using") {

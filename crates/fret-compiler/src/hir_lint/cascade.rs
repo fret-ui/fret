@@ -96,7 +96,7 @@ pub(super) struct Styles<'a> {
     pub axes: BTreeMap<String, u64>,
     pub skinned: bool,
     pub transition: Option<(OwnerId, Handle<Attachment>, u64)>,
-    tier: u8,
+    cascade: sema::lut::Cascade,
     pub uncertain: bool,
     budget: usize,
 }
@@ -351,32 +351,47 @@ impl<'a> Styles<'a> {
                 HirStmt::Rule(h) => {
                     if let Some(rule) = b.rules().get(h) {
                         let mut remaining = mask;
-                        let parent = self.tier;
+                        let parent = self.cascade;
+                        let mut previous = parent;
                         for (condition, block) in sema::rule_branches(b, rule) {
                             let mut g = ALL;
+                            self.cascade = parent.otherwise(previous);
                             if let Some(e) = condition {
                                 g = self.guard(b, e, env);
-                                let mut tier = 0;
-                                sema::expr::visit_expr(b, e, |_, x| {
-                                    if let HirExpr::DotMember { name, .. } = x {
-                                        let n = b.text(name).unwrap_or_default();
-                                        tier = tier.max(match n {
-                                            "high_contrast" | "reduced_motion" => 3,
-                                            "disabled" if !sema::lut::enabled_only(b, e) => 2,
-                                            "rtl" => 1,
-                                            _ if sema::lut::pseudo::<u32>(n).is_some() => 1,
-                                            _ => 0,
-                                        });
-                                    }
+                                let mut axes = 0;
+                                sema::expr::visit_expr(b, e, |id, x| {
+                                    let name = match x {
+                                        HirExpr::DotMember { name, .. } => b.text(name),
+                                        HirExpr::Field { field, .. }
+                                            if b.state_receiver(id).is_some()
+                                                || (sema::component::state_receiver(b, id)
+                                                    .is_some()
+                                                    && u.resolve(owner.file, "scope")
+                                                        .is_none()) =>
+                                        {
+                                            b.text(field)
+                                        }
+                                        _ => None,
+                                    };
+                                    axes |= match name {
+                                        Some("high_contrast" | "reduced_motion") => {
+                                            sema::lut::PREFERENCE
+                                        }
+                                        Some(n) => sema::lut::pseudo::<u32>(n).unwrap_or_default(),
+                                        None => 0,
+                                    };
                                     false
                                 });
+                                self.cascade = parent.child(axes, sema::lut::enabled_only(b, e));
                                 // Inline model guards share the authored ordering of interactive
                                 // rules. Static skin parameters belong to the variant layer.
-                                if tier == 0 && !self.skinned && b.root().kind != ItemKind::Skin {
-                                    tier = 1;
+                                if self.cascade.tier == 0
+                                    && !self.skinned
+                                    && b.root().kind != ItemKind::Skin
+                                {
+                                    self.cascade.tier = 1;
                                 }
-                                self.tier = parent.max(tier);
-                                if self.tier == 1
+                                if self.cascade.auto_disabled_gate
                                     && g != ALL
                                     && (self.axes.len() < 6 || self.axes.contains_key(".disabled"))
                                 {
@@ -389,7 +404,8 @@ impl<'a> Styles<'a> {
                                 self.guards.push(g);
                                 self.read(u, owner, b, block, g, env, depth + 1);
                             }
-                            self.tier = parent;
+                            previous = self.cascade;
+                            self.cascade = parent;
                         }
                     }
                 }
@@ -443,7 +459,7 @@ impl<'a> Styles<'a> {
                     {
                         self.props.push(Prop {
                             order: self.props.len(),
-                            tier: self.tier,
+                            tier: self.cascade.tier,
                             key,
                             val: Value { b, owner, e },
                             id,

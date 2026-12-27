@@ -250,7 +250,7 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         let next = depth + 1;
         let read = self.read;
         let value = match slot.get()? {
-            Payload::Null => return Ok(UiValue::Null),
+            Payload::Null | Payload::InheritInk => return Ok(UiValue::Null),
             Payload::SecretNull => UiValue::Null,
             Payload::Bool(n) => UiValue::Bool(n),
             Payload::Int(n) => UiValue::I64(n),

@@ -64,6 +64,16 @@ fn ownership() {
         "component Child(inout value: Bool) { row } export component App() { Child() }",
         Some("E407"),
     );
+    let (mut db, _, file) = project(
+        "component Child(inout value: Bool) { state local: Bool = false; toggle(value <=>? value ?? local) } export component App() { Child() }",
+    );
+    let diagnostics = &db.module_semantics(file).unwrap().diagnostics;
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == "E407" && d.message == "value requires a writable binding"),
+        "{diagnostics:?}"
+    );
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(
         "relay/fret.toml",
@@ -211,6 +221,10 @@ fn scopes() {
 fn radius_and_group() {
     check(
         "export component App(){row(radius_start: .concentric, radius_bottom: .parent_radius) @item_group}",
+        Some("E205"),
+    );
+    check(
+        "export component App(){row(radius:.concentric,radius_start:4px) @item_group}",
         None,
     );
     check(
@@ -589,7 +603,16 @@ fn all_pseudo_receivers_use_rom_bit_order() {
         let bit = 1u32 << index;
         assert_eq!(
             table.pseudo_mask,
-            bit | fret_loader::PseudoStateMask::DISABLED
+            if index >= 22 {
+                bit
+            } else {
+                bit | fret_loader::PseudoStateMask::DISABLED
+            }
+        );
+        assert_eq!(
+            table.row_for(0, bit | 16).unwrap().is_empty(),
+            index < 22 && index != 4,
+            "{name}"
         );
         assert_eq!(table.row_for(0, bit).unwrap(), [(0, false)], "{name}");
         assert!(table.row_for(0, 0).unwrap().is_empty());
@@ -645,6 +668,118 @@ fn preference_contrast_checks_both_host_palettes() {
                 .iter()
                 .any(|p| p.owner() == app && p.status() == status),
             "{src}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn explicit_disabled_and_structural_tiers() {
+    for expr in [
+        "!.disabled",
+        ".disabled == false",
+        "false == .disabled",
+        ".disabled != true",
+        "true != .disabled",
+    ] {
+        let src = format!(
+            "skin S {{when {expr} {{opacity:0.1}} when .rtl {{opacity:0.2}} when .first_item {{opacity:0.3}} when .hover && .high_contrast {{opacity:0.4}} when .disabled {{when .focus_visible {{opacity:0.5}}}} }} export component App(){{row}}"
+        );
+        let (mut db, p, _) = project(&src);
+        let lut = db.theme_skin_lut(p).unwrap();
+        let table = lut.states.values().next().unwrap();
+        assert_eq!(table.tiers, [1, 0, 1, 3, 2, 2], "{expr}");
+        assert_eq!(
+            table.auto_disabled_gate,
+            [false, false, false, true, false, false]
+        );
+    }
+}
+#[test]
+fn receiver_ownership_and_forwarded_contracts() {
+    for src in [
+        "struct Inner { label:String } struct Model { inner:Inner } export component App(scope:Model){text(scope.inner.label)}",
+        r#"struct Inner { label:String } struct Model { inner:Inner } export component App(){let scope:Model={inner:{label:"x"}};text(scope.inner.label)}"#,
+        "export component Content() wraps headless::Menu::Content {col {frame @wire(headless::Menu::Arrow)}} export component App(){row}",
+        "export component App(){text_input {export on {change}}}",
+        "component Child(inout value:Bool){row} export component App(inout open:Bool=state(false)){Child(value := open)}",
+        "component Child(inout value:Bool){row} export component App(inout open:Bool=state(false)){Child(value <=>? open)}",
+        "enum Mode {Slow,Fast} skin S(mode:Mode=Mode::Fast){match mode { Mode::Fast => {opacity:0.5}, _ => {opacity:1} }} export component App(inout mode: Mode = state(Mode::Fast)){row}",
+    ] {
+        check(src, None);
+    }
+    let separated_scopes = r#"
+struct Inner { hover: Bool }
+struct Model { inner: Inner }
+export component App(flag: Bool) {
+    col state_scope panel {
+        if flag {
+            let scope: Model = {inner: {hover: true}}
+            frame {when scope.inner.hover {opacity: 0.3}}
+        }
+        frame {when scope.panel.hover {opacity: 0.5}}
+    }
+}"#;
+    check(separated_scopes, None);
+    check(
+        &separated_scopes.replace(" state_scope panel", ""),
+        Some("E310"),
+    );
+    for (src, code) in [
+        (
+            "export component App(){col {row &peer; frame {when &peer.hover {opacity:0.5}}}}",
+            "E310",
+        ),
+        (
+            "export component App() wraps headless::Typo::Trigger {row}",
+            "E205",
+        ),
+        (
+            "export component App() wraps fake::Tabs::Trigger {row}",
+            "E205",
+        ),
+        (
+            "component Leaf(){slot} export component App(){col state_scope card {Leaf(){fill => slot {frame @portal(to: &host) {frame {when scope::card.hover {opacity:0.5}}}}}}}",
+            "E310",
+        ),
+        (
+            "export component C() wraps headless::Menu::Content {row @wire(headless::Menu::Content)} export component App(){row}",
+            "E205",
+        ),
+        (
+            "component Child(...root:Props<Layout - pad>){row(...root)} export component App(...root:Props<Layout>){Child(...root<Layout>)}",
+            "E412",
+        ),
+        (
+            "struct Form {note:String?} component Child(inout form:Form){text(form.note ?? \"empty\")} export component App(){Child()}",
+            "E407",
+        ),
+        (
+            "component Child(inout value:Bool){row} export component App(inout? value:Bool){Child(value <=>? value)}",
+            "E407",
+        ),
+    ] {
+        check(src, Some(code));
+    }
+}
+#[test]
+fn theme_apply_patch_and_ink_domains() {
+    let src = "tokens Palette as ui {fg:Color=#fff} theme Dark for Palette {fg=#000} export component App(){row @theme(apply: Dark,patch: {$ui.fg:false})}";
+    check(src, Some("E205"));
+    check(&src.replace("false", ".inherit()"), Some("E205"));
+    check(&src.replace("fg:false", "missing:#fff"), Some("E413"));
+    for prop in [
+        "radius_start:.concentric",
+        "radius_top_end:.parent_radius",
+        "bg:.inherit",
+        "outline:.transparent",
+        "outline:.inherit",
+        "color:.transparent()",
+        "radius: true ? .concentric : 2px",
+        "color:true ? .inherit : #fff",
+    ] {
+        check(
+            &format!("export component App(){{row({prop})}}"),
+            Some("E205"),
         );
     }
 }

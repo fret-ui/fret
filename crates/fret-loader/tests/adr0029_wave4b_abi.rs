@@ -641,10 +641,13 @@ fn g08_u32_pseudo_state_mask_alignment_reserved_bits_and_item_group_flag() {
             check_dag(role, owner, 0, 1 << 8, 0),
             Err(LoadError::ModPolicyOrBoundsViolation)
         );
-        // Non-zero arg_c rejected.
         assert_eq!(
             check_dag(role, owner, 1, 0, 1),
-            Err(LoadError::ModPolicyOrBoundsViolation)
+            if role == BundleRole::Mod {
+                Err(LoadError::ModPolicyOrBoundsViolation)
+            } else {
+                Ok(())
+            }
         );
     }
 

@@ -1837,6 +1837,13 @@ impl<'a> PackageGraphLoader<'a> {
             let snapshot = match snapshot {
                 Ok(snapshot) => snapshot,
                 Err(_) if editor => continue,
+                Err(QueryError::Frontend(..)) if package.manifest.role == PackageRole::Mod => {
+                    return Err(QueryError::PackageLoad(db.syntax_diagnostics(
+                        file,
+                        &path,
+                        package.manifest.role,
+                    )?));
+                }
                 Err(err) => return Err(err),
             };
             for (item, import) in snapshot.items().imports() {

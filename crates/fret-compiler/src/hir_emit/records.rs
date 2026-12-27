@@ -32,6 +32,16 @@ pub(super) struct BuiltOverride {
     pub records: Vec<Record>,
 }
 
+fn portal(b: &BodyHir, st: HirStmt) -> Option<Handle<Attachment>> {
+    let HirStmt::Attach(id) = st else { return None };
+    matches!(
+        b.attachments().get(id)?.kind,
+        AttachmentKind::Directive(fret_syntax::BuiltinDirective::Portal)
+    )
+    .then_some(id)
+}
+type StyleArm = (Option<ExprId>, Option<Handle<HirPattern>>, Block);
+
 type NodeContext<'a> = (&'a str, &'a mut BTreeMap<String, u32>, Option<Block>);
 type DelayedHandler = (usize, Block, BTreeMap<String, Expr>, usize);
 struct NodeRecord {
@@ -565,14 +575,15 @@ impl Owner<'_, '_> {
             self.rec_mut(idx)?.flags = (u16::from(p.default.is_some()) << 2)
                 | match p.inout {
                     None => 0,
-                    Some(InoutMode::Required) => 2,
+                    Some(_) if sema::component::controlled(b, p) => 2,
                     _ => 1,
                 };
             self.rec_mut(idx)?.payload.push(slot.into());
         }
         for entry in entries {
-            let flags = (u8::from(p.default.is_none() && p.inout_kind != Some(InoutKind::Relay))
-                * ENTRY_PORT_FLAG_REQUIRED)
+            let flags = (u8::from(
+                p.default.is_none() && (p.inout.is_none() || sema::component::controlled(b, p)),
+            ) * ENTRY_PORT_FLAG_REQUIRED)
                 | (u8::from(p.inout.is_some()) * ENTRY_PORT_FLAG_INOUT);
             self.image.bus.entry_ports.insert(
                 (entry.clone(), name.into()),
@@ -588,6 +599,13 @@ impl Owner<'_, '_> {
         }
         if let Some(e) = p.state_initializer.or(p.default) {
             let mut value = self.expr(e, Some(ty))?;
+            // Preserve the declared nullable backing type separately from the
+            // initializer. Null is a singleton in the expression ABI.
+            if p.state_initializer.is_some() && ty & NULLABLE_TYPE_BIT != 0 {
+                let rec = self.rec_mut(idx)?;
+                rec.type_patches.push((rec.payload.len(), ty));
+                rec.payload.push(0);
+            }
             if ty == TY_NUMBER_ID && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
                 value = crate::model::tokens::fold(Expr {
                     ty,
@@ -648,6 +666,9 @@ impl Owner<'_, '_> {
                         .is_none()
         });
         for &st in b.block(block).ok_or(INVALID)? {
+            if tag == Tag::NodeBody && portal(b, st).is_some() {
+                continue;
+            }
             self.block_stmt(st, tag, &mut node, native, &mut delayed)?;
         }
         if !delayed.is_empty() {
@@ -843,9 +864,16 @@ impl Owner<'_, '_> {
                 r.flags = sema::resolve_caps(b, caps).0.into();
                 for cap in caps.get(b.caps().values()).ok_or(INVALID)? {
                     for &k in cap.exclusions.get(b.names()).ok_or(INVALID)? {
-                        r.symbols
-                            .push((r.payload.len(), b.text(k).ok_or(INVALID)?.to_owned()));
-                        r.payload.push(0);
+                        let name = b.text(k).ok_or(INVALID)?;
+                        let aliases = sema::root_keys(name);
+                        for key in aliases
+                            .iter()
+                            .copied()
+                            .chain(aliases.is_empty().then_some(name))
+                        {
+                            r.symbols.push((r.payload.len(), key.to_owned()));
+                            r.payload.push(0);
+                        }
                     }
                 }
             }
@@ -1133,6 +1161,42 @@ impl Owner<'_, '_> {
                 }
             }
         }
+        if actual
+            && !is_param
+            && matches!(
+                label,
+                "border" | "border_start" | "border_end" | "border_top" | "border_bottom"
+            )
+            && node.as_ref().is_some_and(|(tag, _, _)| {
+                self.resolver
+                    .universe
+                    .resolve(self.origin.file, tag)
+                    .is_some_and(|s| s.kind == ItemKind::Component)
+            })
+            && let E::Composite { slots } = &expr.kind
+        {
+            // Width and ink travel through different root capabilities. Keep each
+            // authored atomic field on exactly one forwarding path.
+            for (i, (_, field)) in slots
+                .iter()
+                .filter(|(_, v)| v.ty != TY_NULL_LITERAL)
+                .enumerate()
+            {
+                let key = match field.ty & !NULLABLE_TYPE_BIT {
+                    TY_LENGTH_ID => format!("{label}_width"),
+                    TY_COLOR_ID => format!("{label}_color"),
+                    _ => "border_style".to_owned(),
+                };
+                let idx = if i == 0 {
+                    self.rec_mut(r)?.name = Some(key.clone());
+                    r
+                } else {
+                    self.start(Tag::Actual, Some(&key))
+                };
+                self.bind_ex(idx, &key, field.clone(), None, Some(key.clone()))?;
+            }
+            return Ok(());
+        }
         if !is_param && crate::model::nodes::radius(label) {
             let mode = match e.and_then(|id| sema::dot_member_name(b, id)) {
                 Some("concentric") => Some(RomCornerRadiusMode::Concentric),
@@ -1231,9 +1295,9 @@ impl Owner<'_, '_> {
     }
 
     #[inline(never)]
-    fn style_rule(&mut self, st: HirStmt, node: &mut Option<NodeContext<'_>>) -> Result<()> {
+    fn rule_arms(&self, st: HirStmt) -> Result<Vec<StyleArm>> {
         let b = self.body;
-        let arms = match st {
+        Ok(match st {
             HirStmt::Rule(id) => sema::rule_branches(b, b.rules().get(id).ok_or(INVALID)?)
                 .map(|(e, body)| (e, None, body))
                 .collect::<Vec<_>>(),
@@ -1260,86 +1324,109 @@ impl Owner<'_, '_> {
                     .collect()
             }
             _ => return Err(INVALID),
-        };
-        let ladder = arms.len() > 1;
-        let mut remaining: Option<Expr> = None;
-        let mut watches = BTreeMap::<String, u32>::new();
-        let mut previous_tier = 0;
-        for (condition, pattern, effects) in arms {
-            let mut tier = previous_tier;
-            let mut negated = false;
-            let value = if let Some(e) = condition {
-                if let Some(p) = pattern {
-                    let input = self.expr(e, None)?;
-                    self.pattern(p, &input)?
-                } else {
-                    tier = guards::tier(b, e);
-                    sema::expr::visit_expr(b, e, |id, _| {
-                        if let Some((name, mask)) = self.guard_read(id) {
-                            *watches.entry(name.into()).or_default() |= mask;
-                        }
-                        false
-                    });
-                    if !ladder
-                        && let Some(&HirExpr::Unary {
-                            op: UnaryOp::Not,
-                            expr,
-                        }) = b.exprs().get(sema::unwrap_group(b, e))
-                        && let Some((_, mask)) = self.guard_read(sema::unwrap_group(b, expr))
-                    {
-                        negated = true;
-                        guards::pseudo(mask)
-                    } else {
-                        self.expr(e, Some(TY_BOOL_ID))?
-                    }
-                }
+        })
+    }
+
+    #[inline(never)]
+    fn start_style_arm(
+        &mut self,
+        condition: Option<ExprId>,
+        pattern: Option<Handle<HirPattern>>,
+        ladder: bool,
+        previous: &mut sema::lut::Cascade,
+        remaining: &mut Option<Expr>,
+    ) -> Result<usize> {
+        let parent = self.style.cascade;
+        let (value, cascade) = if let Some(e) = condition {
+            if let Some(p) = pattern {
+                let input = self.expr(e, None)?;
+                (self.pattern(p, &input)?, parent)
             } else {
-                guards::literal(true)
-            };
-            previous_tier = tier;
-            let value = if ladder {
-                let next = guards::not(value.clone());
-                if let Some(prev) = remaining.take() {
-                    remaining = Some(guards::and(prev.clone(), next));
-                    guards::and(prev, value)
-                } else {
-                    remaining = Some(next);
-                    value
-                }
-            } else {
-                value
-            };
-            for (name, &mask) in &watches {
-                self.leaf(
-                    Tag::StateScope,
-                    0,
-                    attachments::Leaf::Consumer(name.clone(), mask, negated),
-                )?;
+                let value = self.expr(e, Some(TY_BOOL_ID))?;
+                let cascade =
+                    parent.child(guards::axes(&value), sema::lut::enabled_only(self.body, e));
+                (value, cascade)
             }
-            let r = self.start(Tag::WhenBlock, None);
-            self.rec_mut(r)?.flags = tier;
-            let dag = self.bind(r, "when", value, None)?;
-            self.guards.push(dag);
-            self.rec_mut(r)?.payload.push(dag);
+        } else {
+            (guards::literal(true), parent.otherwise(*previous))
+        };
+        *previous = cascade;
+        let value = if ladder {
+            let effective = if cascade.auto_disabled_gate {
+                guards::and(
+                    value.clone(),
+                    guards::not(guards::pseudo(PseudoStateMask::DISABLED)),
+                )
+            } else {
+                value.clone()
+            };
+            let next = guards::not(effective);
+            if let Some(prev) = remaining.take() {
+                *remaining = Some(guards::and(prev.clone(), next));
+                guards::and(prev, value)
+            } else {
+                *remaining = Some(next);
+                value
+            }
+        } else {
+            value
+        };
+        for (name, mask) in std::mem::take(&mut self.style.watches) {
+            self.style.count = self.style.count.checked_add(1).ok_or(CAP)?;
+            self.leaf(
+                Tag::StateScope,
+                0,
+                attachments::Leaf::Consumer(name, mask, false),
+            )?;
+        }
+        let r = self.start(Tag::WhenBlock, None);
+        self.rec_mut(r)?.flags =
+            u16::from(cascade.tier) | (u16::from(cascade.auto_disabled_gate) * WHEN_AUTO_DISABLED);
+        self.style.cascade = cascade;
+        let dag = self.bind(r, "when", value, None)?;
+        self.guards.push(dag);
+        self.rec_mut(r)?.payload.push(dag);
+        Ok(r)
+    }
+
+    #[inline(never)]
+    fn style_rule(&mut self, st: HirStmt, node: &mut Option<NodeContext<'_>>) -> Result<()> {
+        let arms = self.rule_arms(st)?;
+        let ladder = arms.len() > 1;
+        let mut remaining = None;
+        let parent = self.style.cascade;
+        let mut previous = parent;
+        for (condition, pattern, effects) in arms {
+            let r =
+                self.start_style_arm(condition, pattern, ladder, &mut previous, &mut remaining)?;
             let mut conditional = BTreeMap::new();
             let child_ctx = node
                 .as_ref()
                 .map(|(n, _, children)| (*n, &mut conditional, *children));
             self.block(effects, Tag::WhenBlock, child_ctx)?;
-            if let Some((_, values, _)) = node {
-                for (key, dag) in conditional {
-                    if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
-                        && self.image.dags.get(dag as usize).is_some_and(|d| {
-                            self.image.types.taint(d.root.ty) == crate::model::Taint::OuterSecret
-                        })
-                    {
-                        values.insert("@secret".into(), dag);
-                    }
-                }
-            }
+            self.style.cascade = parent;
+            self.inherit_secret_style(node, conditional);
             self.end(r)?;
         }
         Ok(())
+    }
+
+    fn inherit_secret_style(
+        &self,
+        node: &mut Option<NodeContext<'_>>,
+        conditional: BTreeMap<String, u32>,
+    ) {
+        if let Some((_, values, _)) = node {
+            for (key, dag) in conditional {
+                if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
+                    && self.image.dags.get(dag as usize).is_some_and(|d| {
+                        self.image.types.taint(d.root.ty) == crate::model::Taint::OuterSecret
+                    })
+                {
+                    values.insert("@secret".into(), dag);
+                }
+            }
+        }
     }
 
     // Native event types depend on all body properties. Check handlers last,
@@ -1446,6 +1533,7 @@ impl Owner<'_, '_> {
             params: Vec::new(),
             records: Vec::new(),
             depth: rec_depth,
+            style: Default::default(),
             pruned_ifs,
         };
         owner.build(base_name, &[], false)?;
@@ -1458,10 +1546,12 @@ impl Owner<'_, '_> {
     }
 
     fn node(&mut self, node: Handle<HirNode>, n: &HirNode) -> Result<()> {
+        let parent_count = std::mem::take(&mut self.style.count);
         let mut record = self.start_node(node, n)?;
         for &s in self.body.block(n.children).ok_or(INVALID)? {
             self.node_child(node, n, &mut record, s)?;
         }
+        self.style.count = parent_count;
         self.finish_node(node, n, record)
     }
 
@@ -1547,6 +1637,13 @@ impl Owner<'_, '_> {
     ) -> Result<()> {
         let b = self.body;
         if matches!(s, HirStmt::Control(Control::Scope, _)) {
+            if let HirStmt::Control(_, block) = s {
+                for &item in b.block(block).ok_or(INVALID)? {
+                    if let Some(id) = portal(b, item) {
+                        self.directive(id)?;
+                    }
+                }
+            }
             self.providers(record.idx, n)?;
             record.providers = true;
         }
@@ -2005,7 +2102,9 @@ impl Owner<'_, '_> {
             }
         }
         let key = d.name();
-        let wrap = (a.container == Container::Standalone).then(|| self.start(Tag::Directive, None));
+        // A node-level portal is hoisted out of its body and attaches directly to the node.
+        let wrap = (a.container == Container::Standalone && d != D::Portal)
+            .then(|| self.start(Tag::Directive, None));
         let idx = self.start(Tag::DirectiveAttachment, Some(key));
         let payload = self.start(Tag::DirectivePayload, None);
         if key == "shortcut" {
@@ -2595,6 +2694,7 @@ impl Image {
                 params: Vec::new(),
                 records: Vec::new(),
                 depth: 0,
+                style: Default::default(),
                 pruned_ifs: HashMap::new(),
             };
             owner.block(block, Tag::ModPartBody, None)?;
@@ -2679,6 +2779,7 @@ impl Image {
                 params: Vec::new(),
                 records: part.records,
                 depth: 0,
+                style: Default::default(),
                 pruned_ifs: HashMap::new(),
             }
             .write(&part.name, &mut bytes)?;

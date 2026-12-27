@@ -73,7 +73,16 @@ impl<'a> Parser<'a> {
         self.expect_word(constructor);
         self.node(K::TypeArgs, |p| {
             p.angle_list(|p| {
-                p.symbol(type_name);
+                if constructor == "Props" && p.peek(1).kind == K::Minus {
+                    p.node(K::RootCapability, |p| {
+                        p.symbol(type_name);
+                        while p.eat(K::Minus) {
+                            p.key();
+                        }
+                    });
+                } else {
+                    p.symbol(type_name);
+                }
             });
         });
     }
@@ -148,7 +157,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn state_scope(&mut self) {
+    pub(super) fn state_scope(&mut self) {
         self.bump();
         self.symbol(id);
     }

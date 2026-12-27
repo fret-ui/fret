@@ -32,7 +32,12 @@ pub(super) struct Token {
     pub(super) words: [u32; 4],
 }
 
+pub(super) const INK_SENTINEL: u8 = 254;
+pub(super) const TOKEN_REF: u8 = 255;
 impl Token {
+    pub(super) fn reference(self) -> Option<Address> {
+        (self.tag == TOKEN_REF).then_some((self.words[0] as u16, (self.words[0] >> 16) as u16))
+    }
     pub(super) fn bits(self) -> u64 {
         u64::from(self.words[0]) | u64::from(self.words[1]) << 32
     }
@@ -109,7 +114,7 @@ impl Pools {
     }
     // Index the full body, including guards nested under an inactive parent.
     // The cascade then needs only one lookup per skin or caller override.
-    fn index_contrast_body(&mut self, owner: &rom::Owner, root: usize) {
+    pub(super) fn index_contrast_body(&mut self, owner: &rom::Owner, root: usize) {
         let Some(body) = owner.records.get(root) else {
             return;
         };
@@ -153,12 +158,22 @@ impl Pools {
     }
 
     pub(super) fn theme_override(&self, names: &[u64], (schema, slot): Address) -> Option<Token> {
-        names.iter().rev().find_map(|name| {
-            let theme = self.themes.get(name)?;
-            (theme.schema == schema)
-                .then(|| theme.values.get(&slot).copied())
-                .flatten()
-        })
+        let mut address = (schema, slot);
+        for name in names.iter().rev() {
+            if let Some(theme) = self.themes.get(name)
+                && theme.schema == address.0
+                && let Some(&value) = theme.values.get(&address.1)
+            {
+                if let Some(next) = value.reference() {
+                    address = next;
+                } else {
+                    return Some(value);
+                }
+            }
+        }
+        (address != (schema, slot))
+            .then(|| self.tokens.get(&address).copied())
+            .flatten()
     }
 
     pub(super) fn theme_delta(
@@ -276,22 +291,19 @@ impl Pools {
         pools.read_schema(bundle, schema_names)?;
         // The compiler pairs a zero-mask pseudo read with the host preference.
         // Index the verified guards once, including bundles without token tables.
-        if bundle.header().role != BundleRole::Mod {
-            for id in 0..bundle.dag_count() as u32 {
-                if let Some(dag) = bundle.dag(id)
-                    && dag
-                        .ops
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .any(|op| op[0] == fret_loader::OP_LOAD_PSEUDO_STATE && op[2..6] == [0; 4])
-                    && dag.sources().any(|source| {
-                        source.opcode == fret_loader::OP_LOAD_TOKEN
-                            && (source.a, source.b) == (1, 3)
-                    })
-                {
-                    pools.contrast_guards.insert(id);
-                }
+        for id in 0..bundle.dag_count() as u32 {
+            if let Some(dag) = bundle.dag(id)
+                && dag
+                    .ops
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .any(|op| op[0] == fret_loader::OP_LOAD_PSEUDO_STATE && op[2..6] == [0; 4])
+                && dag.sources().any(|source| {
+                    source.opcode == fret_loader::OP_LOAD_TOKEN && (source.a, source.b) == (1, 3)
+                })
+            {
+                pools.contrast_guards.insert(id);
             }
         }
         if !pools.contrast_guards.is_empty() {
@@ -404,18 +416,37 @@ impl Pools {
                         tag,
                         words: entry.payload,
                     },
-                    Kind::StaticUserTokenRef => *self
-                        .tokens
-                        .get(&(raw as u16, (raw >> 16) as u16))
-                        .ok_or(TOKEN_ABI)?,
+                    Kind::StaticUserTokenRef => {
+                        if self
+                            .tokens
+                            .get(&(raw as u16, (raw >> 16) as u16))
+                            .is_none_or(|t| t.tag != tag)
+                        {
+                            return Err(TOKEN_ABI);
+                        }
+                        Token {
+                            tag: TOKEN_REF,
+                            words: entry.payload,
+                        }
+                    }
                     Kind::StaticInkSlot => {
                         let ink = fret_loader::InkSlotId(raw);
                         if let Some((schema, slot)) = ink.as_token() {
-                            *self.tokens.get(&(schema.into(), slot)).ok_or(TOKEN_ABI)?
-                        } else if let Some(sentinel) = ink.as_sentinel() {
+                            if self
+                                .tokens
+                                .get(&(schema.into(), slot))
+                                .is_none_or(|t| t.tag != tag)
+                            {
+                                return Err(TOKEN_ABI);
+                            }
                             Token {
-                                tag,
-                                words: [u32::from(sentinel.encode_u8()), 0, 0, 0],
+                                tag: TOKEN_REF,
+                                words: [u32::from(schema) | (u32::from(slot) << 16), 0, 0, 0],
+                            }
+                        } else if ink.as_sentinel().is_some() {
+                            Token {
+                                tag: INK_SENTINEL,
+                                words: entry.payload,
                             }
                         } else {
                             if let Some((dynamic, index)) = ink.gradient_slot() {
@@ -441,9 +472,9 @@ impl Pools {
                         }
                     }
                 };
-                if token.tag != tag
+                if (token.tag != tag && !matches!(token.tag, INK_SENTINEL | TOKEN_REF))
                     || self.tokens.get(&(schema, entry.target_slot)).map(|t| t.tag) != Some(tag)
-                    || (tag == 9 && bundle.string(token.words[0]).is_none())
+                    || (token.tag == 9 && bundle.string(token.words[0]).is_none())
                 {
                     return Err(TOKEN_ABI);
                 }

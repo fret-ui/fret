@@ -1,9 +1,13 @@
 //! Compile both sides of the controller and visual part boundary from source.
 use fret_base::{BaseRuntime, CONTROL_TAGS, ControlEvent, ControlInput};
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package_with_host_tags};
-use fret_core::{ChangeSource, SeatId, UiTree};
+use fret_core::{
+    ChangeSource, PointerButton, PointerId, SeatId, UiTree,
+    input::PointerPhase,
+    layout::{LayoutPass, ViewportMetrics},
+};
 use fret_data::{
-    DataStore,
+    DataStore, SurfaceEnvironment,
     runtime::{BundleMountOptions, FretBundle, ModArchive},
 };
 
@@ -29,8 +33,8 @@ component Outside(inout? selected:String) wraps headless::Tabs {
 }
 component Popup() wraps headless::Menu {
     menu(key:"popup") {
-        row(key:"delegated",display:.contents) @wire(headless::Menu::Trigger) {button(key:"button",value:"Open")}
-        col @wire(headless::Menu::Content)
+        row(key:"delegated",display:.contents) @wire(headless::Menu::Trigger) {button(key:"button",value:"Open",w:80px,h:30px)}
+        col(key:"menu_body",w:80px,h:30px) @wire(headless::Menu::Content)
     }
 }
 export component Main(){col{Outside();Popup()}}
@@ -80,8 +84,9 @@ target_version='>=1.0, <2.0'
 fn nested_tabs_and_visual_mod() {
     let tags = CONTROL_TAGS.iter().map(|s| s.tag).collect::<Vec<_>>();
     let options = CompileOptions::default().with_pack_mod(true);
-    let fs =
-        packages("@mod override Card {part content {bg:#0000ff;when .first_item {opacity:0.45}}}");
+    let fs = packages(
+        "@mod override Card {part content {bg:#0000ff;when .high_contrast {opacity:0.9} when .disabled {opacity:0.7} when .first_item {opacity:0.45}}}",
+    );
     let result = compile_package_with_host_tags(&fs, "host", None, &Default::default(), &tags);
     let bundle = FretBundle::from_fretb(
         &result
@@ -169,6 +174,16 @@ fn nested_tabs_and_visual_mod() {
         .unwrap();
     assert_eq!(tree.style(visual).unwrap().background.b, 1.);
     assert_eq!(tree.style(visual).unwrap().opacity, 0.45);
+    tree.set_pseudo_state(visual, fret_core::PseudoState::DISABLED, true);
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert_eq!(tree.style(visual).unwrap().opacity, 0.7);
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([300., 200.]), 1., 1.);
+    environment.high_contrast = true;
+    mount.set_surface_environment(environment);
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert_eq!(tree.style(visual).unwrap().opacity, 0.9);
     base.handle(
         &mut tree,
         &mut store,
@@ -191,12 +206,70 @@ fn nested_tabs_and_visual_mod() {
             .as_str(),
         Some("b")
     );
-    let rejected = compile_package_with_host_tags(
-        &packages("component Evil(){row @wire(headless::Tabs::Tab)}"),
-        "patch",
-        None,
-        &options,
-        &tags,
-    );
-    assert!(rejected.fretb.is_none());
+    let [popup, content] = ["popup", "menu_body"].map(|k| tree.find_by_key(root, k).unwrap());
+    let options_reload = BundleMountOptions::default()
+        .with_tags(CONTROL_TAGS)
+        .with(|o| o.package = Some("host"));
+    base.reload_bundle(
+        &mut tree,
+        &mut store,
+        &mut mount,
+        &bundle,
+        "Main",
+        options_reload,
+    )
+    .unwrap();
+    assert_eq!(mount.wire_owner(panel), Some(outer));
+    assert_eq!(mount.wire_owner(inner_panel), Some(inner));
+    assert_eq!(mount.wire_owner(content), Some(popup));
+    assert_eq!(tree.layer_surface(content), None);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([300., 200.])));
+    base.sync_layout(&mut tree);
+    let bounds = tree.visual_bounds(button).unwrap();
+    let point = [
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    ];
+    for phase in [
+        PointerPhase::Down(PointerButton::Primary),
+        PointerPhase::Up(PointerButton::Primary),
+    ] {
+        base.dispatch(
+            &mut tree,
+            &mut store,
+            root,
+            phase.at(PointerId::Mouse, point),
+            Default::default(),
+        );
+        base.flush_bundle(&mut tree, &mut store, &mut mount)
+            .unwrap();
+    }
+    assert_eq!(tree.layer_surface(content), Some(root));
+}
+#[test]
+fn mod_cannot_attach_behavior_or_lexical_contexts() {
+    let tags = CONTROL_TAGS.iter().map(|s| s.tag).collect::<Vec<_>>();
+    for src in [
+        "@mod override Card {part content {@wire(headless::Menu::Trigger)}}",
+        "@mod override Card {part content {state_scope card}}",
+        "@mod override Card {part content {@theme(patch: {$ui.fg:#fff})}}",
+        "skin S {@theme(apply:Dark,patch: {$ui.fg:#fff})}",
+    ] {
+        let rejected = compile_package_with_host_tags(
+            &packages(src),
+            "patch",
+            None,
+            &CompileOptions::default().with_pack_mod(true),
+            &tags,
+        );
+        assert!(rejected.fretb.is_none() && rejected.fretpak.is_none());
+        assert!(
+            rejected
+                .diagnostics
+                .iter()
+                .any(|d| matches!(d.code.as_str(), "E507" | "E610")),
+            "{src} {:?}",
+            rejected.diagnostics
+        );
+    }
 }

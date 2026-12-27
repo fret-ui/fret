@@ -177,6 +177,7 @@ impl Mode {
                 | K::Event
                 | K::Out
                 | K::PartSpec
+                | K::StateScope
                 | K::RootSpread => Contract,
                 _ => Search,
             },
@@ -492,6 +493,19 @@ impl<'a> LowerScratch<'a> {
             match child {
                 GreenElementRef::Token(t) => self.lower_token(b, n, parent, mode, frame, t)?,
                 GreenElementRef::Node(node) => {
+                    // The parser reports duplicate patch arguments. Discard the
+                    // repeated subtree before it can allocate unreachable arena rows.
+                    if k == K::DirectivePayload
+                        && ck == K::Arg
+                        && self.stack[frame.start..]
+                            .iter()
+                            .any(|c| matches!(c.v, Value::Patch(_)))
+                        && node
+                            .children_with_tokens()
+                            .any(|child| child.kind() == K::ThemePatch)
+                    {
+                        continue;
+                    }
                     let checkpoint = self.before_child(frame, k, ck)?;
                     let v = self.walk(b, node, k, mode.child(k, ck))?;
                     self.after_child(frame, k, parent, node, checkpoint)?;
@@ -1109,6 +1123,10 @@ impl<'a> LowerScratch<'a> {
             }
             0xffu8.hash(&mut self.flow_shape);
         }
+        if k == K::StateScope {
+            k.hash(&mut self.flow_shape);
+            self.tokens[offset..].hash(&mut self.flow_shape);
+        }
         if k == K::DirectiveAttachment
             && children
                 .iter()
@@ -1228,7 +1246,8 @@ impl<'a> LowerScratch<'a> {
                 }
             }
         }
-        let value = b.reduce(k, parent, children, span)?;
+        let scope_shadowed = k == K::PostfixField && self.locals.iter().any(|l| l.name == "scope");
+        let value = b.reduce(k, parent, children, span, scope_shadowed)?;
         if let Some(site) = match k {
             K::ForSource => Some(DigestSite::LoopHeader),
             K::ForNode => Some(DigestSite::Loop),
@@ -1631,6 +1650,7 @@ impl<'a> Builder<'a> {
         parent: K,
         c: &[Child<'a>],
         span: TextRange,
+        scope_shadowed: bool,
     ) -> Result<Value<'a>, ArenaError> {
         use Value as V;
         let mut exprs = c.iter().filter_map(Child::expr);
@@ -1741,6 +1761,7 @@ impl<'a> Builder<'a> {
                             .unwrap_or_default(),
                     )?,
                     optional: has(c, K::QuestionDot),
+                    scope_shadowed,
                 },
                 K::PostfixIndex => E::Index {
                     base: needed()?,
@@ -1774,7 +1795,7 @@ impl<'a> Builder<'a> {
             }
             return Ok(V::Stmt(S::Expr(expr)));
         }
-        let binding = if has(c, K::Bind) {
+        let binding = if has(c, K::Bind) || has(c, K::ColonEq) {
             BindOp::Writable
         } else if has(c, K::BindForward) {
             BindOp::Forward
@@ -1786,6 +1807,7 @@ impl<'a> Builder<'a> {
                 if matches!(
                     parent,
                     K::Arg
+                        | K::ThemePatchEntry
                         | K::Actual
                         | K::Binding
                         | K::Property

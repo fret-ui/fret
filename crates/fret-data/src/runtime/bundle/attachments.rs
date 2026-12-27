@@ -80,9 +80,12 @@ impl Tables {
             tables.contexts = rows(n, |i| view.context(i))?;
             tables.entries = rows(view.total_entry_count(), |i| view.entry(i))?;
         }
-        tables.wide |= section(K::SkinAndKeyframe)
+        tables.wide |= section(K::TemplateRom)
             .and_then(|(b, _)| SafeBytes(b).u32_le(12))
-            .is_some_and(|word| word & rom::SKIN_AND_KEYFRAME_WIDE_LUT_BIT != 0)
+            .is_some_and(|word| word & rom::TEMPLATE_WIDE_PSEUDO != 0)
+            || section(K::SkinAndKeyframe)
+                .and_then(|(b, _)| SafeBytes(b).u32_le(12))
+                .is_some_and(|word| word & rom::SKIN_AND_KEYFRAME_WIDE_LUT_BIT != 0)
             || section(K::ModOverrides)
                 .and_then(|(b, _)| SafeBytes(b).u32_le(4))
                 .is_some_and(|word| word & rom::MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK != 0);

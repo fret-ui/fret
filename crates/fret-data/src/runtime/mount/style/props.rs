@@ -614,7 +614,10 @@ impl Projection<'_> {
                 self.semantics.invalid = Some(invalid);
                 self.project_pseudo(PseudoState::INVALID, invalid);
             }
-            Color => {
+            Color | Fill => {
+                if prop == Fill && node.tag != "icon" {
+                    return Ok(());
+                }
                 let flag = fret_core::runtime::LayoutNodeFlags::OVERRIDE_COLOR;
                 let sentinel = binding
                     .filter(|b| b.pool == 3)
@@ -626,7 +629,9 @@ impl Projection<'_> {
                     Some(fret_loader::RomInkSentinel::Transparent) => {
                         Some(fret_core::TextColorSpec::Transparent)
                     }
-                    None if variant(value, "inherit") => Some(fret_core::TextColorSpec::Inherit),
+                    None if value.inherits_ink() || variant(value, "inherit") => {
+                        Some(fret_core::TextColorSpec::Inherit)
+                    }
                     None if variant(value, "transparent") => {
                         Some(fret_core::TextColorSpec::Transparent)
                     }
@@ -1361,17 +1366,6 @@ impl Projection<'_> {
             Src | Image | Icon => self
                 .media
                 .project_asset(prop, value, bundle, input, &node.tag),
-            Fill => {
-                if node.tag == "icon"
-                    && let Some(color) = value.as_color()
-                {
-                    self.style.tint = color;
-                    self.style.text_color = color;
-                    self.typography
-                        .overrides
-                        .insert(fret_core::runtime::LayoutNodeFlags::OVERRIDE_COLOR);
-                }
-            }
             Path | ViewBox | StrokeWidth | FillRule | StrokeLinecap | StrokeLinejoin => {
                 if node.tag == "icon" {
                     self.media

@@ -221,10 +221,7 @@ impl HirFlow<'_> {
     }
 }
 
-pub(in crate::sema) fn node_items<'a>(
-    b: &'a BodyHir,
-    node: &HirNode,
-) -> impl Iterator<Item = HirStmt> + 'a {
+pub(crate) fn node_items<'a>(b: &'a BodyHir, node: &HirNode) -> impl Iterator<Item = HirStmt> + 'a {
     [
         Some(node.children),
         node_actuals_block(b, node),
@@ -305,12 +302,21 @@ impl StyleUse {
                     && let Some(k) = b.text(*k)
                     && params.is_none_or(|c| !c.parameters.contains_key(k))
                 {
-                    if params.is_some_and(|c| c.root_exclusions.contains(k)) {
+                    if params.is_some_and(|c| {
+                        c.root_exclusions.contains(k)
+                            || crate::sema::root_keys(k)
+                                .iter()
+                                .any(|key| c.root_exclusions.contains(*key))
+                    }) {
                         self.excluded.insert(k.into());
                     }
                     self.push(
                         format!("property `{k}`"),
-                        crate::sema::property_caps_hir(b, k, Some(*e)),
+                        if params.is_some() && crate::sema::root_caps(k).count_ones() == 1 {
+                            crate::sema::root_caps(k)
+                        } else {
+                            crate::sema::property_caps_hir(b, k, Some(*e))
+                        },
                     );
                 }
             }

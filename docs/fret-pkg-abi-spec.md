@@ -1691,9 +1691,10 @@ pub fn verify_single_flat_expr_dag(
                 TY_COLOR_ID
             }
             OP_LOAD_PSEUDO_STATE => {
-                if a_is_reg || b_is_reg || c_is_reg || arg_b != 0 || arg_c != 0 || (arg_a & !0x7FFF) != 0 {
+                if a_is_reg || b_is_reg || c_is_reg || (role == BundleRole::Mod && arg_c != 0) {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
+                PseudoStateMask::from_split_u16(arg_a, arg_b)?;
                 TY_BOOL_ID
             }
             OP_LOAD_TOKEN => {
@@ -1701,8 +1702,8 @@ pub fn verify_single_flat_expr_dag(
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 if role == BundleRole::Mod {
-                    // Mod forbids $view(0); $env(1) permits slots 0..=1 only with HDR grant (forbids pointer_coarse/keyboard_inset)
-                    if arg_a == 0 || (arg_a == 1 && (!allow_mod_hdr_headroom || arg_b > 1)) {
+                    // Mod admits the two accessibility preferences and grant-controlled HDR.
+                    if arg_a == 0 || (arg_a == 1 && (arg_b > 3 || (arg_b < 2 && !allow_mod_hdr_headroom))) {
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
                 }
