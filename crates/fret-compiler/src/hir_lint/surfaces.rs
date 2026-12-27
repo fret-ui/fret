@@ -1,0 +1,450 @@
+//! Visible content, labels and surface placement through component calls.
+use super::*;
+use sema::component::{node_body_block as body, node_prop_expr as prop};
+fn copy_count(b: &BodyHir, a: Block, branches: bool) -> usize {
+    let mut count = 0;
+    for s in b.block(a).unwrap_or_default() {
+        let n = match *s {
+            HirStmt::Node(h) => b.nodes().get(h).map_or(0, |n| content_count(b, n)),
+            HirStmt::Slot(h) => usize::from(!matches!(
+                b.slots()
+                    .get(h)
+                    .and_then(|s| s.name)
+                    .and_then(|k| b.text(k)),
+                Some("actions" | "icon" | "trigger")
+            )),
+            HirStmt::Control(c, a) => copy_count(
+                b,
+                a,
+                matches!(c, Control::If | Control::IfLet | Control::Match),
+            ),
+            _ => 0,
+        };
+        count = if branches { count.max(n) } else { count + n };
+    }
+    count
+}
+pub(super) fn content_count(b: &BodyHir, n: &HirNode) -> usize {
+    if prop(b, n, "a11y").and_then(|e| sema::dot_member_name(b, e)) == Some("decorative")
+        || matches!(
+            prop(b, n, "visible").and_then(|e| b.exprs().get(e)),
+            Some(HirExpr::Literal(Literal::Bool(false)))
+        )
+    {
+        return 0;
+    }
+    if matches!(
+        sema::nominal_name(b, n.tag).as_deref(),
+        Some("text" | "rich_text")
+    ) {
+        return usize::from(
+            !matches!(first_arg(b,n).and_then(|e|b.exprs().get(e)),Some(HirExpr::Literal(Literal::Str(k)|Literal::RawStr(k))) if b.text(*k).and_then(sema::decode_literal_string).is_some_and(|s|s.trim().is_empty())),
+        );
+    }
+    body(b, n).map_or(0, |a| copy_count(b, a, false))
+}
+fn unlabelled(
+    u: &sema::SemaUniverse<'_>,
+    owner: OwnerId,
+    b: &BodyHir,
+    n: &HirNode,
+    depth: u8,
+) -> bool {
+    if depth >= 12
+        || content_count(b, n) > 0
+        || [
+            "label",
+            "a11y_label",
+            "aria_label",
+            "labelled_by",
+            "aria_labelled_by",
+            "a11y_labelled_by",
+        ]
+        .iter()
+        .any(|k| prop(b, n, k).is_some())
+    {
+        return false;
+    }
+    let tag = sema::nominal_name(b, n.tag).unwrap_or_default();
+    if matches!(tag.as_str(), "button" | "toggle" | "base_button") {
+        return !body_nodes(b, n).iter().any(|&h| {
+            b.nodes()
+                .get(h)
+                .and_then(|n| sema::nominal_name(b, n.tag))
+                .is_some_and(|tag| Controller::for_node_tag(&tag).is_some())
+        });
+    }
+    u.resolve(owner.file, &tag)
+        .and_then(|s| Some((s.owner, u.body(s.owner)?.2)))
+        .is_some_and(|(o, b)| root_node(b).is_some_and(|n| unlabelled(u, o, b, n, depth + 1)))
+}
+impl Walk<'_> {
+    pub(super) fn surfaces(
+        &mut self,
+        id: NodeId,
+        n: &HirNode,
+        callee: Option<&sema::ComponentContract>,
+        parent: layout::Context,
+        cx: &layout::Context,
+        r: &mut HirResolver<'_>,
+    ) {
+        let b = self.b;
+        let u = r.universe;
+        let effective = effective_node(u, self.owner, b, n);
+        let s = &effective.styles;
+        let tag = sema::nominal_name(b, n.tag).unwrap_or_default();
+        let name = callee.map_or(tag.as_str(), |c| &c.name);
+        let dot = |k: &str| s.get(k).and_then(Value::dot);
+        let role = dot("role")
+            .or_else(|| dot("a11y_role"))
+            .or_else(|| dot("layer"));
+        let spread = forwards_props(b, n);
+        if !parent.interactive && !spread && unlabelled(u, self.owner, b, n, 0) {
+            self.lint(
+                id,
+                "icon_only_control_missing_a11y_label",
+                "give this control visible text, a11y_label or a labelled_by relation",
+            );
+        }
+        let popup =
+            sema::component::node_has_directive(b, n, fret_syntax::BuiltinDirective::AnchorTo)
+                || matches!(
+                    name,
+                    "popup" | "popover" | "dialog" | "Popup" | "Popover" | "Dialog"
+                )
+                || matches!(role, Some("dialog" | "alertdialog" | "popover" | "popup"));
+        let content = parent.popup
+            || matches!(role, Some("listbox" | "menu" | "dialog"))
+            || part(b, n) == Some("content")
+                && matches!(
+                    self.wrapped_controller,
+                    Some(RootController::Native(
+                        Controller::Overlay
+                            | Controller::Menu
+                            | Controller::Select
+                            | Controller::Combobox
+                    ))
+                );
+        if let Some(w) = s.axis("w") {
+            let fixed = |v: Value<'_>| {
+                v.number()
+                    .is_some_and(|(n, u)| n > 0. && matches!(u, "dp" | "rem" | "px"))
+            };
+            if popup && fixed(w)
+                || content && (!popup && fixed(w) || w.clamp().is_some_and(|[lo, _, _]| fixed(lo)))
+            {
+                let code = if popup && fixed(w) {
+                    "unbounded_popup_width"
+                } else {
+                    "unbounded_popup_content_width"
+                };
+                let message = "bound the popup with w: clamp(0dp, preferred, 100vw)";
+                if w.owner == self.owner {
+                    self.lint(w.e, code, message)
+                } else {
+                    self.lint(id, code, message)
+                }
+            }
+        }
+        let component = self
+            .snapshot
+            .item_id(self.owner.local)
+            .and_then(|id| self.snapshot.items().name(id))
+            .unwrap_or_default();
+        if !cx.portal
+            && !is_root(b, id)
+            && ["Panel", "Pane", "Bar"]
+                .iter()
+                .any(|suffix| component.ends_with(suffix))
+        {
+            let backdrop = ["w", "h"]
+                .iter()
+                .all(|k| s.axis(k).and_then(Value::dot) == Some("fill"))
+                && body(b, n).and_then(|a| b.block(a)).is_some_and(|stmts| {
+                    stmts.iter().any(|s|{
+                matches!(*s,HirStmt::Control(Control::On(_),a) if block_name(b,a)==Some("press"))
+            })
+                });
+            let command = callee.is_some_and(|c| {
+                c.wraps
+                    .as_ref()
+                    .is_some_and(|w| w.path.ends_with("CommandPalette"))
+                    && !c.parts.contains_key("trigger")
+            }) && !b
+                .nodes()
+                .values()
+                .iter()
+                .any(|child| part(b, child) == Some("trigger"));
+            if matches!(name, "dialog" | "Dialog" | "Modal" | "Overlay" | "overlay")
+                || backdrop
+                || command
+            {
+                self.lint(
+                    id,
+                    "overlay_in_pane_surface",
+                    "move this overlay or dismiss backdrop to an overlay root or @portal",
+                );
+            }
+        }
+        if callee.is_none()
+            && !matches!(tag.as_str(), "render_slot" | "canvas")
+            && let Some(cursor) = s.get("cursor")
+        {
+            self.resize_handle(id, n, s, cursor, r);
+        }
+        let side = if dot("direction") == Some("rtl") {
+            "right"
+        } else {
+            "left"
+        };
+        let edge = |suffix: &str| {
+            [
+                "border_start",
+                &format!("border_{side}"),
+                "border_x",
+                "border",
+            ]
+            .iter()
+            .find_map(|k| {
+                s.get(&format!("{k}_{suffix}")).or_else(|| {
+                    let v = s.get(k)?;
+                    Some(Value {
+                        e: states::field(v.b, v.e, suffix)?,
+                        ..v
+                    })
+                })
+            })
+        };
+        if callee.is_none()
+            && edge("width")
+                .and_then(Value::number)
+                .is_some_and(|(n, _)| n > 0.)
+            && edge("color").is_some_and(|v| {
+                v.literal()
+                    .and_then(sema::parse_color_literal)
+                    .is_none_or(|c| c[3] != 0)
+            })
+            && !matches!(dot("align_x"), Some("center" | "end"))
+        {
+            let pad = s.get("pad_start").or_else(|| s.get("pad_x")).or_else(|| {
+                s.get("pad").and_then(|v| {
+                    if matches!(v.b.exprs().get(v.e), Some(HirExpr::Record(_))) {
+                        ["start", side, "x"].iter().find_map(|k| {
+                            Some(Value {
+                                e: states::field(v.b, v.e, k)?,
+                                ..v
+                            })
+                        })
+                    } else {
+                        Some(v)
+                    }
+                })
+            });
+            let flush = pad.is_none_or(|v| {
+                v.number()
+                    .or_else(|| {
+                        let name = sema::body_path_string(v.b, v.e)?;
+                        let p =
+                            v.b.params()
+                                .values()
+                                .iter()
+                                .find(|p| v.b.text(p.name) == Some(&name))?;
+                        numeric(v.b, p.default?)
+                    })
+                    .is_some_and(|(n, _)| n <= 0.)
+            });
+            let label = body(b, n).and_then(|a| b.block(a)).and_then(|stmts| {
+                stmts.iter().find_map(|s| match *s {
+                    HirStmt::Node(h) => Some(b.nodes().get(h).is_some_and(|n| {
+                        sema::nominal_name(b, n.tag).as_deref() == Some("text")
+                            && ![
+                                "pad_start",
+                                "pad",
+                                "pad_x",
+                                "margin",
+                                "margin_start",
+                                "offset_x",
+                            ]
+                            .iter()
+                            .any(|k| prop(b, n, k).is_some())
+                    })),
+                    HirStmt::Slot(h) => Some(b.slots().get(h).is_some_and(|s| s.has_fallback)),
+                    _ => None,
+                })
+            });
+            if flush && label == Some(true) {
+                self.lint(id,"border_start_text_clearance","container declares a visible inline-start border while hosting text without positive inline-start padding; add a non-zero pad_start, pad_x, or pad floor");
+            }
+        }
+    }
+}
+
+fn hidden(s: &Styles<'_>) -> bool {
+    s.get("display").and_then(Value::dot) == Some("none")
+        || s.get("visible").is_some_and(|v| {
+            matches!(
+                v.b.exprs().get(v.e),
+                Some(HirExpr::Literal(Literal::Bool(false)))
+            )
+        })
+}
+fn invisible(s: &Styles<'_>, r: &mut HirResolver<'_>) -> bool {
+    if hidden(s)
+        || s.get("opacity")
+            .and_then(Value::number)
+            .is_some_and(|(n, _)| n == 0.)
+    {
+        return true;
+    }
+    !s.props.iter().any(|p| {
+        p.mask == u64::MAX
+            && (p.key.starts_with("border")
+                || matches!(p.key, "gradient" | "bg_image" | "material"))
+    }) && s.get("bg").is_none_or(|v| {
+        v.variants().all(|x| {
+            x.dot() == Some("transparent")
+                || r.eval_const_expr(x.owner, x.b, x.e, &BTreeMap::new(), None)
+                    .and_then(|v| v.as_linear_rgba())
+                    .is_some_and(|c| c[3] == 0.)
+        })
+    })
+}
+impl Walk<'_> {
+    fn resize_handle(
+        &mut self,
+        id: NodeId,
+        node: &HirNode,
+        s: &Styles<'_>,
+        cursor: Value<'_>,
+        r: &mut HirResolver<'_>,
+    ) {
+        const RULE: &str = "resize_handle_discoverability";
+        let b = self.b;
+        let mut narrow = None;
+        let mut zero = false;
+        let mut handle = false;
+        if hidden(s) {
+            return;
+        }
+        for v in cursor.variants() {
+            let axes = match v.dot() {
+                Some("col_resize") => [true, false],
+                Some("row_resize") => [false, true],
+                Some("grab" | "grabbing") => [true, true],
+                _ => continue,
+            };
+            handle = true;
+            for (i, axis) in ["w", "h"].iter().enumerate() {
+                let Some(size) = s.axis(axis) else { continue };
+                let slop = if let Some(v) = s.get("hit_slop") {
+                    if let Some((n, _)) = v.number() {
+                        Some(2. * n)
+                    } else if matches!(v.b.exprs().get(v.e), Some(HirExpr::Record(_))) {
+                        Some(
+                            if i == 0 {
+                                ["start", "end"]
+                            } else {
+                                ["top", "bottom"]
+                            }
+                            .iter()
+                            .filter_map(|k| {
+                                states::field(v.b, v.e, k)
+                                    .and_then(|e| numeric(v.b, e))
+                                    .map(|v| v.0)
+                            })
+                            .sum(),
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(0.)
+                };
+                let size = skin_argument(r.universe, self.owner, b, node, size).unwrap_or(size);
+                for v in size.variants() {
+                    let v = v.clamp().map_or(
+                        v,
+                        |[_, pref, hi]| if pref.dot() == Some("fit") { hi } else { pref },
+                    );
+                    let Some((extent, "dp" | "px")) = v.number() else {
+                        continue;
+                    };
+                    if extent <= 0. {
+                        zero = true
+                    } else if axes[i]
+                        && let Some(slop) = slop
+                        && extent + slop < 10.
+                    {
+                        narrow = Some(extent + slop)
+                    }
+                }
+            }
+        }
+        if !handle {
+            return;
+        }
+        if zero {
+            self.lint(id,RULE,"resize/drag handle has non-positive (0dp) layout extent on an axis and cannot receive pointer hits even with hit_slop");
+        } else if let Some(extent) = narrow {
+            self.lint(id,RULE,&format!("resize/drag handle hit target is {extent:.1}dp (< 10dp); widen the handle or increase hit_slop to at least 10dp"));
+        }
+        if invisible(s, r)
+            && !body(b, node).and_then(|a| b.block(a)).is_some_and(|items| {
+                items.iter().any(|s| {
+                    matches!(
+                        s,
+                        HirStmt::Slot(_)
+                            | HirStmt::Control(
+                                Control::If | Control::IfLet | Control::Match | Control::For,
+                                _
+                            )
+                    )
+                })
+            })
+            && body_nodes(b, node)
+                .into_iter()
+                .filter_map(|h| b.nodes().get(h))
+                .all(|n| invisible(&effective_node(r.universe, self.owner, b, n).styles, r))
+        {
+            self.lint(id,RULE,"resize/drag handle is invisible at rest; render a subtle resting hairline or grip indicator so it is discoverable");
+        }
+    }
+}
+
+// A handle skin may take its hit extent from a length parameter. Resolve it
+// at the attachment site while retaining the caller as the diagnostic site.
+fn skin_argument<'a>(
+    u: &sema::SemaUniverse<'_>,
+    owner: OwnerId,
+    b: &'a BodyHir,
+    node: &HirNode,
+    v: Value<'a>,
+) -> Option<Value<'a>> {
+    if v.owner.local.kind != ItemKind::Skin {
+        return None;
+    }
+    let name = sema::body_path_string(v.b, v.e)?;
+    let param =
+        v.b.params()
+            .values()
+            .iter()
+            .find(|p| v.b.text(p.name) == Some(&name))?;
+    let skin = prop(b, node, "skin")?;
+    if let Some(HirExpr::Call { callee, args }) = b.exprs().get(skin)
+        && u.resolve(owner.file, &sema::body_path_string(b, *callee)?)?
+            .owner
+            == v.owner
+    {
+        for arg in args.get(b.args())? {
+            if let HirArg::Named(k, e) = *arg
+                && b.text(k) == Some(&name)
+            {
+                return Some(Value { owner, b, e });
+            }
+        }
+    }
+    Some(Value {
+        e: param.default?,
+        ..v
+    })
+}

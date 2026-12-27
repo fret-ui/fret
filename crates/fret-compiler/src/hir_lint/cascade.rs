@@ -1,0 +1,443 @@
+//! Ordered effective properties at an attachment site, with a bounded boolean truth table.
+use super::*;
+use fret_syntax::BuiltinDirective as D;
+const ALL: u64 = u64::MAX;
+type Bindings = BTreeMap<String, String>;
+#[derive(Clone, Copy)]
+pub(super) struct Value<'a> {
+    pub b: &'a BodyHir,
+    pub e: ExprId,
+    pub owner: OwnerId,
+}
+impl<'a> Value<'a> {
+    pub fn dot(self) -> Option<&'a str> {
+        sema::dot_member_name(self.b, self.e)
+    }
+    pub fn number(self) -> Option<(f64, &'a str)> {
+        numeric(self.b, self.e)
+    }
+    pub fn literal(self) -> Option<&'a str> {
+        match *self.b.exprs().get(sema::unwrap_group(self.b, self.e))? {
+            HirExpr::Literal(
+                Literal::Color(k) | Literal::Length(k) | Literal::Int(k) | Literal::Str(k),
+            ) => self.b.text(k),
+            _ => None,
+        }
+    }
+    pub fn same(self, other: Self) -> bool {
+        if self.owner == other.owner && self.e == other.e {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (self.literal(), other.literal()) {
+            return a == b;
+        }
+        if let (Some(&HirExpr::TokenRef(a, _)), Some(&HirExpr::TokenRef(b, _))) =
+            (self.b.exprs().get(self.e), other.b.exprs().get(other.e))
+        {
+            return self.owner.file == other.owner.file
+                && a.get(self.b.names())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&k| self.b.text(k))
+                    .eq(b
+                        .get(other.b.names())
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|&k| other.b.text(k)));
+        }
+        false
+    }
+    pub fn clamp(self) -> Option<[Self; 3]> {
+        let HirExpr::Call { callee, args } =
+            *self.b.exprs().get(sema::unwrap_group(self.b, self.e))?
+        else {
+            return None;
+        };
+        if sema::body_path_string(self.b, callee)? != "clamp" {
+            return None;
+        }
+        let [a, b, c] = args.get(self.b.args())? else {
+            return None;
+        };
+        Some([
+            Self {
+                e: arg_value(a)?,
+                ..self
+            },
+            Self {
+                e: arg_value(b)?,
+                ..self
+            },
+            Self {
+                e: arg_value(c)?,
+                ..self
+            },
+        ])
+    }
+    pub fn variants(self) -> impl Iterator<Item = Self> {
+        branches(self.b, self.e)
+            .into_iter()
+            .map(move |e| Self { e, ..self })
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Prop<'a> {
+    pub key: &'a str,
+    pub val: Value<'a>,
+    pub id: Handle<HirAttr>,
+    pub mask: u64,
+}
+#[derive(Default)]
+pub(super) struct Styles<'a> {
+    pub props: Vec<Prop<'a>>,
+    pub guards: Vec<u64>,
+    pub axes: BTreeMap<String, u64>,
+    pub skinned: bool,
+    pub transition: Option<(OwnerId, Handle<Attachment>, u64)>,
+    budget: usize,
+}
+fn discrete(b: &BodyHir, e: ExprId, env: &Bindings) -> Option<String> {
+    match *b.exprs().get(sema::unwrap_group(b, e))? {
+        HirExpr::Ident(k) => env.get(b.text(k)?).cloned(),
+        HirExpr::Literal(Literal::Bool(v)) => Some(v.to_string()),
+        HirExpr::DotMember { name, .. } => Some(format!(".{}", b.text(name)?)),
+        _ => None,
+    }
+}
+impl<'a> Styles<'a> {
+    pub fn get(&self, name: &str) -> Option<Value<'a>> {
+        self.props
+            .iter()
+            .rev()
+            .find(|p| p.mask == ALL && p.key == name)
+            .map(|p| p.val)
+    }
+    pub fn axis(&self, name: &str) -> Option<Value<'a>> {
+        self.props
+            .iter()
+            .rev()
+            .find(|p| {
+                p.mask == ALL && (p.key == name || p.key == "size" && p.val.dot() != Some("Icon"))
+            })
+            .map(|p| p.val)
+    }
+    pub fn mask(&self, k: &str) -> u64 {
+        self.axes.get(k).copied().unwrap_or_default()
+    }
+    pub fn requires(&self, g: u64, k: &str) -> bool {
+        g != 0 && g & !self.mask(k) == 0
+    }
+    pub fn state_change(&self, g: u64) -> bool {
+        self.axes.iter().any(|(k, &mask)| {
+            k.starts_with('.')
+                && k != ".high_contrast"
+                && g & mask & !((g & !mask) << mask.trailing_zeros()) != 0
+        })
+    }
+    pub fn visual(&self, g: u64) -> bool {
+        self.axes
+            .iter()
+            .any(|(k, m)| k.starts_with('.') && (g & m == 0 || g & !m == 0))
+    }
+    fn guard(&mut self, b: &BodyHir, e: ExprId, env: &Bindings) -> u64 {
+        let e = sema::unwrap_group(b, e);
+        let mut negate = false;
+        let key = match b.exprs().get(e) {
+            Some(&HirExpr::Unary {
+                op: UnaryOp::Not,
+                expr,
+            }) => return !self.guard(b, expr, env),
+            Some(&HirExpr::Binary {
+                op: BinaryOp::And,
+                lhs,
+                rhs,
+            }) => return self.guard(b, lhs, env) & self.guard(b, rhs, env),
+            Some(&HirExpr::Binary {
+                op: BinaryOp::Or,
+                lhs,
+                rhs,
+            }) => return self.guard(b, lhs, env) | self.guard(b, rhs, env),
+            Some(&HirExpr::Binary {
+                op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+                lhs,
+                rhs,
+            }) => {
+                negate = op == BinaryOp::NotEqual;
+                if let (Some(a), Some(z)) = (discrete(b, lhs, env), discrete(b, rhs, env))
+                    && (a.starts_with('.') || matches!(a.as_str(), "true" | "false"))
+                {
+                    return if (a == z) == (op == BinaryOp::Equal) {
+                        ALL
+                    } else {
+                        0
+                    };
+                }
+                format!(
+                    "{:?}={:?}",
+                    sema::body_path_string(b, lhs),
+                    discrete(b, rhs, env)
+                )
+            }
+            Some(&HirExpr::TokenRef(s, _))
+                if s.get(b.names())
+                    .and_then(|s| s.last())
+                    .and_then(|k| b.text(*k))
+                    == Some("prefers_high_contrast") =>
+            {
+                ".high_contrast".into()
+            }
+            _ => discrete(b, e, env)
+                .or_else(|| sema::body_path_string(b, e))
+                .unwrap_or_else(|| format!("?{}", e.index())),
+        };
+        match key.as_str() {
+            "true" => return ALL,
+            "false" => return 0,
+            _ => {}
+        }
+        let n = self.axes.len();
+        if n >= 6 && !self.axes.contains_key(&key) {
+            return ALL;
+        }
+        let result = *self.axes.entry(key).or_insert_with(|| {
+            (0..64)
+                .filter(|i| i & (1 << n) != 0)
+                .fold(0, |m, i| m | (1 << i))
+        });
+        if negate { !result } else { result }
+    }
+    pub fn collect(
+        u: &sema::SemaUniverse<'a>,
+        owner: OwnerId,
+        b: &'a BodyHir,
+        block: Block,
+        skin: Option<ExprId>,
+    ) -> Self {
+        let mut s = Self {
+            budget: 512,
+            skinned: skin.is_some(),
+            ..Self::default()
+        };
+        if let Some(e) = skin {
+            s.selector(u, Value { owner, b, e }, ALL, 0)
+        }
+        s.read(u, owner, b, block, ALL, &Bindings::new(), 0);
+        s
+    }
+    fn selector(&mut self, u: &sema::SemaUniverse<'a>, v: Value<'a>, mask: u64, depth: u8) {
+        if depth > 32 || mask == 0 {
+            return;
+        }
+        let Value { owner, b, e } = v;
+        let env = Bindings::new();
+        match b.exprs().get(sema::unwrap_group(b, e)) {
+            Some(&HirExpr::List(args)) => {
+                for e in args
+                    .get(b.args())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(arg_value)
+                {
+                    self.selector(u, Value { e, ..v }, mask, depth + 1)
+                }
+            }
+            Some(&HirExpr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            }) => {
+                let g = self.guard(b, cond, &env);
+                self.selector(u, Value { e: then_expr, ..v }, mask & g, depth + 1);
+                self.selector(u, Value { e: else_expr, ..v }, mask & !g, depth + 1)
+            }
+            Some(&HirExpr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            }) => {
+                self.selector(u, Value { e: lhs, ..v }, mask, depth + 1);
+                if branches(b, lhs)
+                    .iter()
+                    .any(|&i| matches!(b.exprs().get(i), Some(HirExpr::Literal(Literal::Null))))
+                {
+                    self.selector(u, Value { e: rhs, ..v }, mask, depth + 1)
+                }
+            }
+            Some(&HirExpr::Match { input, arms }) => {
+                for arm in b.block(arms).unwrap_or_default() {
+                    if let HirStmt::ValueArm(a) = *arm
+                        && let Some(e) = result(b, a)
+                    {
+                        if let Some(HirExpr::Literal(Literal::Bool(cond)))=b.exprs().get(input) && b.block(a).unwrap_or_default().iter().any(|s| {
+                            let HirStmt::Pattern(p)=*s else{return false};
+                            matches!(b.patterns().get(p),Some(HirPattern::Literal(Literal::Bool(c),_)) if c!=cond)
+                        }){continue;}
+                        self.selector(u, Value { e, ..v }, mask, depth + 1)
+                    }
+                }
+            }
+            other => {
+                let (name, args) = match other {
+                    Some(&HirExpr::Call { callee, args }) => {
+                        (callee, args.get(b.args()).unwrap_or_default())
+                    }
+                    _ => (sema::unwrap_group(b, e), &[][..]),
+                };
+                if let Some(n) = sema::body_path_string(b, name)
+                    && let Some(s) = u.resolve(owner.file, &n)
+                {
+                    self.skin(u, s.owner, bindings(b, args.iter(), &env), mask, depth + 1)
+                }
+            }
+        }
+    }
+    fn skin(
+        &mut self,
+        u: &sema::SemaUniverse<'a>,
+        owner: OwnerId,
+        mut env: Bindings,
+        mask: u64,
+        depth: u8,
+    ) {
+        if owner.local.kind != ItemKind::Skin {
+            return;
+        }
+        let Some((_, _, b)) = u.body(owner) else {
+            return;
+        };
+        for p in b.params().values() {
+            if let Some(k) = b.text(p.name)
+                && let Some(v) = p.default.and_then(|e| discrete(b, e, &env))
+            {
+                env.entry(k.to_owned()).or_insert(v);
+            }
+        }
+        self.read(u, owner, b, b.root().fields, mask, &env, depth);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn read(
+        &mut self,
+        u: &sema::SemaUniverse<'a>,
+        owner: OwnerId,
+        b: &'a BodyHir,
+        block: Block,
+        mask: u64,
+        env: &Bindings,
+        depth: u8,
+    ) {
+        if depth > 48 || mask == 0 || self.budget == 0 {
+            return;
+        }
+        self.budget -= 1;
+        for &s in b.block(block).unwrap_or_default() {
+            match s {
+                HirStmt::Control(Control::Scope | Control::Actuals, a) => {
+                    self.read(u, owner, b, a, mask, env, depth + 1)
+                }
+                HirStmt::Skin(h) => {
+                    if let Some(s) = b.skins().get(h) {
+                        self.read(u, owner, b, s.effects, mask, env, depth + 1)
+                    }
+                }
+                HirStmt::Rule(h) => {
+                    if let Some(rule) = b.rules().get(h) {
+                        let g = mask & self.guard(b, rule.condition, env);
+                        if g != 0 {
+                            self.guards.push(g);
+                            self.read(u, owner, b, rule.effects, g, env, depth + 1)
+                        }
+                    }
+                }
+                HirStmt::Control(Control::Spread(_), a) => {
+                    if let Some(n) = block_name(b, a)
+                        .map(str::to_owned)
+                        .or_else(|| result(b, a).and_then(|e| sema::body_path_string(b, e)))
+                        && let Some(s) = u.resolve(owner.file, &n)
+                    {
+                        let args = b.block(a).unwrap_or_default().iter().filter_map(|x| {
+                            if let HirStmt::Argument(h) = *x {
+                                b.args().get(h.index())
+                            } else {
+                                None
+                            }
+                        });
+                        self.skin(u, s.owner, bindings(b, args, env), mask, depth + 1)
+                    }
+                }
+                HirStmt::Attr(id) => {
+                    if let Some(&HirAttr::Property(Some(k), e)) = b.attrs().get(id)
+                        && let Some(key) = b.text(k)
+                    {
+                        self.props.push(Prop {
+                            key,
+                            val: Value { b, owner, e },
+                            id,
+                            mask,
+                        })
+                    }
+                }
+                HirStmt::Attach(h) => {
+                    if let Some(a) = b.attachments().get(h)
+                        && a.kind == AttachmentKind::Directive(D::Transition)
+                    {
+                        let arg = |name: &str| {
+                            a.args.get(b.args())?.iter().find_map(|v| match *v {
+                                HirArg::Named(k, e) if b.text(k) == Some(name) => Some(e),
+                                _ => None,
+                            })
+                        };
+                        if arg("prop").and_then(|e| sema::dot_member_name(b, e)) == Some("bg") {
+                            if arg("duration").is_some_and(|e| {
+                                branches(b, e)
+                                    .iter()
+                                    .all(|&e| zero_duration(u, owner, b, e, 0))
+                            }) {
+                                if let Some(t) = self.transition.as_mut() {
+                                    t.2 &= !mask;
+                                }
+                            } else {
+                                self.transition = Some((owner, h, mask))
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+fn bindings<'a>(b: &BodyHir, args: impl Iterator<Item = &'a HirArg>, env: &Bindings) -> Bindings {
+    args.filter_map(|a| match *a {
+        HirArg::Named(k, e) => Some((
+            b.text(k)?.to_owned(),
+            // A supplied dynamic argument still replaces the parameter default.
+            discrete(b, e, env)
+                .or_else(|| sema::body_path_string(b, e))
+                .unwrap_or_else(|| format!("?{}", e.index())),
+        )),
+        _ => None,
+    })
+    .collect()
+}
+
+fn zero_duration(
+    u: &sema::SemaUniverse<'_>,
+    owner: OwnerId,
+    b: &BodyHir,
+    e: ExprId,
+    depth: u8,
+) -> bool {
+    if let Some((n, _)) = numeric(b, e) {
+        return n == 0.;
+    }
+    if depth < 12
+        && let Some(path) = sema::body_path_string(b, e)
+        && let Some(sym) = u.resolve(owner.file, &path)
+        && sym.kind == ItemKind::Const
+        && let Some((_, _, b)) = u.body(sym.owner)
+        && let Some(e) = result(b, b.root().fields)
+    {
+        return zero_duration(u, sym.owner, b, e, depth + 1);
+    }
+    false
+}

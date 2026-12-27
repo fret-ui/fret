@@ -1,6 +1,5 @@
 //! Local guards and cascade order over lowered properties.
 use super::*;
-use fret_syntax::BuiltinDirective as D;
 
 pub(super) fn field(b: &BodyHir, e: ExprId, name: &str) -> Option<ExprId> {
     let HirExpr::Record(args) = b.exprs().get(sema::unwrap_group(b, e))? else {
@@ -10,16 +9,6 @@ pub(super) fn field(b: &BodyHir, e: ExprId, name: &str) -> Option<ExprId> {
         HirArg::Named(k, e) if b.text(k) == Some(name) => Some(e),
         _ => None,
     })
-}
-fn fixed(b: &BodyHir, e: ExprId) -> bool {
-    matches!(b.exprs().get(e),Some(&HirExpr::Literal(Literal::Length(k))) if b.text(k).is_some_and(|s|s.ends_with("dp")||s.ends_with("rem")||s.ends_with("px")))
-}
-fn key<'b>(b: &'b BodyHir, k: &'b str, e: ExprId) -> &'b str {
-    if k == "border" && field(b, e, "color").is_some() {
-        "border_color"
-    } else {
-        k
-    }
 }
 impl Walk<'_> {
     pub(super) fn node_contract(
@@ -31,31 +20,6 @@ impl Walk<'_> {
         r: &mut HirResolver<'_>,
     ) {
         let b = self.b;
-        let dot = |k: &str| sema::dot_member_name(b, props.get(k)?.1);
-        let role = dot("role")
-            .or_else(|| dot("a11y_role"))
-            .or_else(|| dot("layer"));
-        let anchor=b.block(node.children).unwrap_or_default().iter().any(|s|matches!(s,HirStmt::Attach(a) if b.attachments().get(*a).is_some_and(|v|v.kind==AttachmentKind::Directive(D::AnchorTo))));
-        let popup = anchor
-            || matches!(
-                tag,
-                "popup" | "popover" | "dialog" | "Popup" | "Popover" | "Dialog"
-            )
-            || matches!(role, Some("dialog" | "alertdialog" | "popover" | "popup"));
-        if let Some(&(_, w)) = props.get("w").or_else(|| props.get("size"))
-            && fixed(b, w)
-            && (popup || matches!(role, Some("listbox" | "menu")))
-        {
-            self.lint(
-                w,
-                if popup {
-                    "unbounded_popup_width"
-                } else {
-                    "unbounded_popup_content_width"
-                },
-                "bound the popup with w: clamp(0dp, preferred, 100vw)",
-            );
-        }
         if let Some(sym) = r.universe.resolve(self.owner.file, tag)
             && sym.name == "Icon"
             && let Some((_, _, callee)) = r.universe.body(sym.owner)
@@ -108,7 +72,12 @@ impl Walk<'_> {
                 | "box"
                 | "text"
                 | "icon"
-        ) && !b.stmts().iter().any(|s| matches!(s, HirStmt::Wraps(..)))
+        ) && !(matches!(
+            self.wrapped_controller,
+            Some(RootController::Native(
+                Controller::Button | Controller::HoldButton
+            ))
+        ) && (is_root(b, id) || part(b, node) == Some("trigger")))
             && let Some(item) = self.snapshot.item_id(self.owner.local)
         {
             for stmt in b.block(node.children).unwrap_or_default() {
@@ -138,182 +107,288 @@ impl Walk<'_> {
             }
         }
     }
-    pub(super) fn state_rules(&mut self, root: Block, icon: bool) {
-        let b = self.b;
-        let mut work = vec![(root, Vec::<String>::new())];
-        let mut props = Vec::new();
-        let mut transitions = Vec::new();
-        while let Some((block, guards)) = work.pop() {
-            let guard = (!guards.is_empty()).then(|| guards.join("&&"));
-            for s in b.block(block).unwrap_or_default().iter().rev() {
-                match *s {
-                    HirStmt::Control(Control::Actuals | Control::Scope, inner) => {
-                        work.push((inner, guards.clone()))
+
+    pub(super) fn state_rules(&mut self, s: &Styles<'_>, icon: bool) {
+        for (i, &p) in s.props.iter().enumerate() {
+            let g = p.mask;
+            let k = p.key;
+            let v = p.val;
+            let emit = |this: &mut Self, code: &str, msg: &str| {
+                if v.owner == this.owner {
+                    this.lint(p.id, code, msg)
+                } else if let Some(snap) = this.inputs.snapshots.get(&v.owner.file) {
+                    let span = sema::checked_span(snap, v.owner, p.id);
+                    let path = this
+                        .inputs
+                        .paths
+                        .get(&v.owner.file)
+                        .map_or(this.path, String::as_str);
+                    if let Some(host) = sema::owner_span(snap, v.owner)
+                        && matches!(
+                            code,
+                            "hover_overrides_selection_state"
+                                | "pressed_shadowed_by_selection"
+                                | "pressed_shadowed_by_state"
+                                | "border_color_masked_by_gradient"
+                        )
+                    {
+                        this.order
+                            .insert((path.to_owned(), code.to_owned(), span), host);
                     }
-                    HirStmt::Attach(id) => {
-                        if let Some(a) = b.attachments().get(id)
-                            && a.kind == AttachmentKind::Directive(D::Transition)
-                        {
-                            let mut bg = false;
-                            let mut positive = false;
-                            for arg in a.args.get(b.args()).unwrap_or_default() {
-                                if let HirArg::Named(k, e) = *arg {
-                                    match b.text(k) {
-                                        Some("prop") => {
-                                            bg = sema::dot_member_name(b, e) == Some("bg")
-                                        }
-                                        Some("duration") => {
-                                            positive = matches!(b.exprs().get(e),Some(HirExpr::Literal(Literal::Length(k))) if b.text(*k).is_some_and(|s|!is_identity(s)))
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            if bg && positive {
-                                transitions.push(id);
-                            }
-                        }
-                    }
-                    HirStmt::Skin(id) => {
-                        if let Some(s) = b.skins().get(id) {
-                            work.push((s.effects, guards.clone()));
-                        }
-                    }
-                    HirStmt::Rule(id) => {
-                        if let Some(rule) = b.rules().get(id) {
-                            let mut nested = guards.clone();
-                            nested.push(sema::dot_member_name(b, rule.condition).map_or_else(
-                                || format!("expr:{}", rule.condition.index()),
-                                str::to_owned,
-                            ));
-                            work.push((rule.effects, nested));
-                        }
-                    }
-                    HirStmt::Attr(id) => {
-                        if let Some(&HirAttr::Property(Some(k), e)) = b.attrs().get(id) {
-                            props.push((id, b.text(k).unwrap_or_default(), e, guard.clone()));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if props.iter().any(|(_, key, _, g)| {
-            *key == "bg"
-                && g.is_some()
-                && props
-                    .iter()
-                    .any(|(_, name, _, guard)| *name == "color" && guard == g)
-        }) && let Some(&transition) = transitions.first()
-        {
-            self.lint(transition,"desynced_bg_color_transition","this non-zero `.bg` transition lags behind a simultaneous conditional `bg` and `color` change; remove the `.bg` transition or override it unconditionally to `0ms` so background and foreground switch on the same frame");
-        }
-        props.sort_by_key(|(id, ..)| id.index());
-        for (i, item) in props.iter().enumerate() {
-            let (id, k, e) = (item.0, item.1, item.2);
-            let Some(g) = item.3.as_deref() else { continue };
-            let member = |name: &str| {
-                if k == "border" {
-                    field(b, e, name)
-                } else if k.strip_prefix("border_") == Some(name) {
-                    Some(e)
-                } else {
-                    None
+                    this.report.diagnostics.extend(Diagnostic::from_lint(
+                        this.levels,
+                        code,
+                        path,
+                        span,
+                        msg,
+                    ));
                 }
             };
-            let state = g.rsplit("&&").next().unwrap_or(g);
-            if state == "disabled"
-                && !guards_are_high_contrast(g)
-                && member("style").and_then(|v| sema::dot_member_name(b, v)) == Some("dashed")
-            {
-                self.lint(
-                    id,
-                    "non_hc_disabled_dashed_border",
-                    "guard the disabled dashed border with `when .high_contrast`",
-                );
-            }
             if icon
-                && state == "rtl"
-                && k == "transform"
-                && field(b, e, "scale_x").is_some_and(|v| {
-                    matches!(
-                        b.exprs().get(v),
-                        Some(HirExpr::Unary {
-                            op: UnaryOp::Negate,
-                            ..
-                        })
-                    )
+                && s.requires(g, ".rtl")
+                && (if k == "transform" {
+                    field(v.b, v.e, "scale_x")
+                } else {
+                    (k == "scale_x").then_some(v.e)
                 })
+                .and_then(|e| numeric(v.b, e))
+                .is_some_and(|(n, _)| n < 0.)
             {
-                self.lint(
-                    id,
+                emit(
+                    self,
                     "manual_rtl_scale_flip_on_icon",
                     "use mirror_rtl: true on the icon",
                 );
             }
-            if !matches!(
-                state,
-                "pressed"
-                    | "checked"
-                    | "disabled"
-                    | "selected"
-                    | "hover"
-                    | "focus_visible"
-                    | "focused"
-                    | "active"
-                    | "invalid"
-            ) {
+            if let Some(style) = member(p, "style")
+                && style.dot() == Some("dashed")
+                && s.requires(g, ".disabled")
+                && !s.requires(g, ".high_contrast")
+            {
+                emit(
+                    self,
+                    "non_hc_disabled_dashed_border",
+                    "guard the disabled dashed border with `when .high_contrast`",
+                );
+            }
+            if let Some(width) = member(p, "width")
+                && s.state_change(g)
+            {
+                let rest = s.props[..i].iter().rev().find_map(|&prev| {
+                    (!s.state_change(prev.mask)
+                        && g & !prev.mask == 0
+                        && edges(prev.key) & edges(k) != 0)
+                        .then(|| member(prev, "width"))
+                        .flatten()
+                });
+                if width.variants().any(|x| {
+                    x.number().is_some_and(|(n, u)| {
+                        rest.and_then(Value::number)
+                            .map_or(n != 0., |r| r != (n, u))
+                    })
+                }) {
+                    emit(
+                        self,
+                        "state_border_width_shift",
+                        "changing border width shifts layout. Reserve the width at rest and vary border_color or use an outline",
+                    );
+                }
+            }
+            let border = member(p, "color").is_some();
+            if border {
+                let mut remaining = [g; 4];
+                let mut visible = false;
+                for &other in s.props.iter().rev() {
+                    if let Some(w) = member(other, "width") {
+                        for (j, mask) in remaining.iter_mut().enumerate() {
+                            if edges(k) & edges(other.key) & (1 << j) != 0 {
+                                visible |= *mask & other.mask != 0
+                                    && w.number().is_none_or(|(n, _)| n > 0.);
+                                *mask &= !other.mask;
+                            }
+                        }
+                    }
+                }
+                if !visible {
+                    emit(
+                        self,
+                        "border_color_without_border_width",
+                        "this border color has no visible width. Reserve a non-zero border width at rest or remove the color",
+                    );
+                }
+                if g != u64::MAX
+                    && !s.props[i + 1..].iter().any(|q| {
+                        member(*q, "color").is_some() && q.mask != u64::MAX && q.mask & g != 0
+                    })
+                    && s.get("border_gradient")
+                        .is_some_and(|v| matches!(v.b.exprs().get(v.e), Some(HirExpr::Call { .. })))
+                    && s.props
+                        .iter()
+                        .filter(|q| q.key == "border_gradient" && q.mask != u64::MAX)
+                        .fold(g, |m, q| m & !q.mask)
+                        != 0
+                {
+                    emit(
+                        self,
+                        "border_color_masked_by_gradient",
+                        "the resting border_gradient takes precedence over this state border color. Clear it with border_gradient: null or supply a state gradient",
+                    );
+                }
+            }
+            if g == u64::MAX || !border && !matches!(k, "bg" | "color" | "gradient") {
                 continue;
             }
-            if let Some(w) = member("width")
-                && let Some(HirExpr::Literal(Literal::Length(n))) = b.exprs().get(w)
-                && b.text(*n).is_some_and(|s| !is_identity(s))
-                && !props.iter().any(|(_, k, _, g)| {
-                    g.is_none() && matches!(*k, "border" | "border_width" | "skin")
-                })
-            {
-                self.lint(id,"state_border_width_shift","changing border width shifts layout. Reserve the width at rest and vary border_color or use an outline");
-            }
-            if member("color").is_some()
-                && props.iter().any(|(_, k, e, g)| {
-                    g.is_none()
-                        && *k == "border_gradient"
-                        && matches!(b.exprs().get(*e), Some(HirExpr::Call { .. }))
-                })
-                && !props
-                    .iter()
-                    .any(|(_, k, _, state)| *k == "border_gradient" && state.as_deref() == Some(g))
-            {
-                self.lint(id,"border_color_masked_by_gradient","the resting border_gradient takes precedence over this state border color. Clear it with border_gradient: null or supply a state gradient");
-            }
-            let paint = key(b, k, e);
-            if !matches!(paint, "bg" | "color" | "border_color" | "gradient") {
-                continue;
-            }
-            for previous in props.get(..i).unwrap_or_default() {
-                let (_, prev, v, prior) = previous;
-                if key(b, prev, *v) != paint {
+            let compatible = |q: Prop<'_>| {
+                if border {
+                    member(q, "color").is_some() && edges(k) & edges(q.key) != 0
+                } else {
+                    k == q.key
+                }
+            };
+            let selected = |m| m & !(s.mask(".selected") | s.mask(".checked")) == 0;
+            for &q in &s.props[..i] {
+                if !compatible(q) || g & q.mask == 0 || q.mask == u64::MAX {
                     continue;
                 }
-                let code = match (prior.as_deref(), state) {
-                    (Some("selected" | "checked"), "hover")
-                    | (Some("hover"), "selected" | "checked") => "hover_overrides_selection_state",
-                    (Some("pressed"), "selected" | "checked") => "pressed_shadowed_by_selection",
-                    (Some("pressed"), "hover" | "focus_visible" | "focused" | "active")
-                        if k == "bg" =>
+                let mut uncovered = g & q.mask;
+                for &next in &s.props[i + 1..] {
+                    if compatible(next)
+                        && (!border
+                            || edges(next.key) & edges(k) & edges(q.key) == edges(k) & edges(q.key))
                     {
-                        self.lint(id,"pressed_shadowed_by_state","this background masks pressed feedback. Add `&& !.pressed` or restore the pressed background after this rule");
-                        break;
+                        uncovered &= !next.mask
                     }
-                    _ => continue,
+                }
+                if uncovered == 0 {
+                    continue;
+                }
+                fn paint(p: Prop<'_>) -> Value<'_> {
+                    member(p, "color").unwrap_or(p.val)
+                }
+                if paint(p).same(paint(q)) {
+                    continue;
+                }
+                let selection =
+                    selected(g) && !s.requires(g, ".hover") && !s.requires(g, ".pressed");
+                let code = if selected(q.mask)
+                    && !s.requires(q.mask, ".hover")
+                    && s.requires(g, ".hover")
+                    && !selected(g)
+                    || s.requires(q.mask, ".hover")
+                        && !selected(q.mask)
+                        && !s.requires(q.mask, ".pressed")
+                        && selection
+                {
+                    "hover_overrides_selection_state"
+                } else if s.requires(q.mask, ".pressed") && !s.requires(g, ".pressed") {
+                    if selection {
+                        "pressed_shadowed_by_selection"
+                    } else if k == "bg"
+                        && (!s.skinned || s.visual(g))
+                        && !(v.literal().is_some() && v.literal() == q.val.literal())
+                    {
+                        emit(
+                            self,
+                            "pressed_shadowed_by_state",
+                            "this background masks pressed feedback. Add `&& !.pressed` or restore the pressed background after this rule",
+                        );
+                        continue;
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
                 };
-                self.lint(id,code,&format!("`{k}` masks earlier feedback. Add an intersection rule after both states or exclude the overlapping state"));
-                break;
+                emit(
+                    self,
+                    code,
+                    &format!(
+                        "`{k}` masks earlier feedback. Add an intersection rule after both states or exclude the overlapping state"
+                    ),
+                );
             }
+        }
+        if let Some((owner, h, live)) = s.transition
+            && live != 0
+            && s.get("a11y").and_then(Value::dot) != Some("decorative")
+            && desynced(s)
+            && let Some(snap) = self.inputs.snapshots.get(&owner.file)
+        {
+            let path = self
+                .inputs
+                .paths
+                .get(&owner.file)
+                .map_or(self.path, String::as_str);
+            self.report.diagnostics.extend(Diagnostic::from_lint(self.levels,"desynced_bg_color_transition",path,sema::checked_span(snap,owner,h),"this non-zero `.bg` transition lags behind a simultaneous conditional `bg` and `color` change; remove the `.bg` transition or override it unconditionally to `0ms` so background and foreground switch on the same frame"));
         }
     }
 }
-
-fn guards_are_high_contrast(guard: &str) -> bool {
-    guard.split("&&").any(|state| state == "high_contrast")
+fn desynced(s: &Styles<'_>) -> bool {
+    let changes = |key: &str| {
+        let mut covered = 0;
+        let mut changes = Vec::new();
+        let rest = s.get(key);
+        for p in s.props.iter().rev().filter(|p| p.key == key) {
+            let live = p.mask & !covered;
+            covered |= p.mask;
+            if live == 0 {
+                continue;
+            }
+            if p.mask == u64::MAX {
+                let mut variants = p.val.variants().map(Value::literal);
+                if let Some(first) = variants.next()
+                    && variants.any(|v| v != first)
+                {
+                    changes.push((live, p.mask))
+                }
+            } else if rest.is_none_or(|v| !v.same(p.val)) {
+                changes.push((live, p.mask))
+            }
+        }
+        changes
+    };
+    let colors = changes("color");
+    let transition = s.transition.map_or(0, |t| t.2);
+    changes("bg").iter().any(|&(x, bg)| {
+        colors.iter().any(|&(y, color)| {
+            let common = x & y;
+            if common == 0 {
+                return false;
+            }
+            if bg == u64::MAX && color == u64::MAX {
+                return common & transition != 0;
+            }
+            // Both assignments must change across the same guard boundary. The
+            // transition can run on entry or on exit from that region.
+            s.axes.values().any(|&axis| {
+                let step = axis.trailing_zeros();
+                let flip = |m: u64| ((m & axis) >> step) | ((m & !axis) << step);
+                common & !flip(bg | color) & (transition | flip(transition)) != 0
+            })
+        })
+    })
+}
+fn edges(key: &str) -> u8 {
+    match key.split('_').nth(1) {
+        Some("top") => 1,
+        Some("bottom") => 2,
+        Some("start" | "left") => 4,
+        Some("end" | "right") => 8,
+        Some("x") => 12,
+        Some("y") => 3,
+        _ => 15,
+    }
+}
+fn member<'a>(p: Prop<'a>, name: &str) -> Option<Value<'a>> {
+    if !p.key.starts_with("border") {
+        return None;
+    }
+    if p.key.ends_with(name) {
+        Some(p.val)
+    } else {
+        Some(Value {
+            e: field(p.val.b, p.val.e, name)?,
+            ..p.val
+        })
+    }
 }

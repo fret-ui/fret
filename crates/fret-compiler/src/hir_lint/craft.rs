@@ -2,7 +2,7 @@
 use super::*;
 use crate::lint_facts::{builtin_role, conditional_human_copy, human_copy, logical_length};
 impl Walk<'_> {
-    fn public(&self) -> bool {
+    pub(super) fn public(&self) -> bool {
         self.snapshot
             .item_id(self.owner.local)
             .and_then(|id| self.snapshot.items().items().get(id))
@@ -110,20 +110,82 @@ impl Walk<'_> {
                     );
                 }
             }
-            Some(&HirExpr::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            }) if conditional => {
-                self.copy(then_expr, true, true, budget);
-                self.copy(else_expr, true, true, budget);
-            }
-            Some(&HirExpr::Match { arms, .. }) if conditional => {
-                for stmt in b.block(arms).unwrap_or_default() {
-                    if let HirStmt::ValueArm(a) = *stmt
-                        && let Some(HirStmt::Expr(e)) = b.block(a).unwrap_or_default().last()
-                    {
-                        self.copy(*e, true, true, budget);
+            _ if conditional => {
+                let u = self.inputs.universe();
+                let mut stack = vec![(self.owner, e, indirect, BTreeMap::new())];
+                while let Some((owner, e, indirect, params)) = stack.pop() {
+                    if *budget == 0 {
+                        break;
+                    }
+                    *budget -= 1;
+                    let Some((snap, _, b)) = u.body(owner) else {
+                        continue;
+                    };
+                    for i in branches(b, e) {
+                        let indirect = indirect || i != sema::unwrap_group(b, e);
+                        match b.exprs().get(i) {
+                            Some(&HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k)))
+                                if indirect =>
+                            {
+                                let text = b.text(k).and_then(sema::decode_literal_string);
+                                if text.as_deref().is_some_and(conditional_human_copy) {
+                                    self.report.diagnostics.extend(Diagnostic::from_lint(
+                                        self.levels, "conditional_builtin_copy",u.path(owner.file),
+                                        sema::checked_span(snap,owner,i),
+                                        "localize this built-in text or accessible label with t(...) or pass it in from the caller",
+                                    ));
+                                }
+                            }
+                            Some(&HirExpr::Ident(k)) => {
+                                let Some(name) = b.text(k) else { continue };
+                                if let Some(e) = local_value(b, name) {
+                                    stack.push((owner, e, indirect, params.clone()));
+                                } else if let Some(&(caller, arg)) = params.get(name) {
+                                    stack.push((caller, arg, indirect, BTreeMap::new()));
+                                } else if let Some(sym) = u.resolve(owner.file, name)
+                                    && sym.kind == ItemKind::Const
+                                    && let Some((_, _, body)) = u.body(sym.owner)
+                                    && let Some(e) = result(body, body.root().fields)
+                                {
+                                    stack.push((sym.owner, e, indirect, BTreeMap::new()));
+                                }
+                            }
+                            Some(&HirExpr::Call { callee, args }) => {
+                                let Some(name) = sema::body_path_string(b, callee) else {
+                                    continue;
+                                };
+                                if name == "t" {
+                                    continue;
+                                }
+                                let Some(sym) = u
+                                    .resolve(owner.file, &name)
+                                    .filter(|s| s.kind == ItemKind::Fn)
+                                else {
+                                    continue;
+                                };
+                                let Some((_, _, body)) = u.body(sym.owner) else {
+                                    continue;
+                                };
+                                let Some(e) = result(body, body.root().fields) else {
+                                    continue;
+                                };
+                                let args = args.get(b.args()).unwrap_or_default();
+                                let mut bindings = BTreeMap::new();
+                                for (pos, p) in body.params().values().iter().enumerate() {
+                                    let Some(k) = body.text(p.name) else { continue };
+                                    let named = args.iter().find(
+                                        |a| matches!(**a,HirArg::Named(n,_) if b.text(n)==Some(k)),
+                                    );
+                                    if let Some(arg) =
+                                        named.or_else(|| args.get(pos)).and_then(arg_value)
+                                    {
+                                        bindings.insert(k.to_owned(), (owner, arg));
+                                    }
+                                }
+                                stack.push((sym.owner, e, true, bindings));
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -191,7 +253,6 @@ impl Walk<'_> {
         controller: Option<&str>,
         props: &BTreeMap<&str, (Handle<HirAttr>, ExprId)>,
         pointer: bool,
-        (children, has_slot, spread, nested): (usize, bool, bool, bool),
     ) {
         let b = self.b;
         let dot = |name: &str| sema::dot_member_name(b, props.get(name)?.1);
@@ -201,27 +262,6 @@ impl Walk<'_> {
             };
             sema::split_numeric(b.text(k)?)
         };
-        let icon_button =
-            tag == "button" && children == 0 && !props.contains_key("label") && !has_slot;
-        if icon_button
-            && !nested
-            && !spread
-            && ![
-                "a11y_label",
-                "labelled_by",
-                "aria_label",
-                "aria_labelled_by",
-                "a11y_labelled_by",
-            ]
-            .iter()
-            .any(|n| props.contains_key(n))
-        {
-            self.lint(
-                id,
-                "icon_only_control_missing_a11y_label",
-                "give this control visible text, a11y_label or a labelled_by relation",
-            );
-        }
         let role = dot("role").or(controller).and_then(builtin_role);
         if !matches!(dot("hit"), Some("none" | "passthrough"))
             && (pointer || role.is_some() && dot("a11y") != Some("decorative"))
@@ -233,16 +273,6 @@ impl Walk<'_> {
                 id,
                 "small_coarse_touch_target",
                 "this interactive target is smaller than 44dp on at least one axis",
-            );
-        }
-        if icon_button
-            && !props.contains_key("size")
-            && props.contains_key("w") != props.contains_key("h")
-        {
-            self.lint(
-                id,
-                "non_square_icon_button",
-                "set both w and h on an icon button or inherit both dimensions",
             );
         }
         if tag == "tree_view"
@@ -259,15 +289,21 @@ impl Walk<'_> {
                 "use a text-scale-aware tree row height",
             );
         }
-        if children > 1
+        if b.nodes()
+            .get(id)
+            .is_some_and(|n| super::surfaces::content_count(b, n) > 1)
             && dot("a11y") != Some("decorative")
-            && (matches!(
-                dot("role").or_else(|| dot("a11y_role")),
-                Some("alert" | "status")
-            ) || matches!(
-                dot("aria_live").or_else(|| dot("a11y_live")),
-                Some("polite" | "assertive")
-            ))
+            && ["role", "a11y_role", "aria_live", "a11y_live"]
+                .iter()
+                .filter_map(|&k| props.get(k))
+                .any(|&(_, e)| {
+                    branches(b, e).iter().any(|&i| {
+                        matches!(
+                            sema::dot_member_name(b, i),
+                            Some("status" | "alert" | "polite" | "assertive")
+                        )
+                    })
+                })
             && let Some(&(_, e)) = props.get("a11y_label").or_else(|| props.get("aria_label"))
             && !matches!(b.exprs().get(e), Some(HirExpr::Literal(Literal::Null)))
         {

@@ -9,12 +9,6 @@ fn arg(b: &BodyHir, a: &Attachment, key: &str) -> Option<ExprId> {
         _ => None,
     })
 }
-fn literal(b: &BodyHir, e: ExprId) -> Option<&str> {
-    match b.exprs().get(e)? {
-        HirExpr::Literal(Literal::Length(k) | Literal::Int(k)) => b.text(*k),
-        _ => None,
-    }
-}
 impl Walk<'_> {
     pub(super) fn structure(&mut self) {
         let b = self.b;
@@ -25,11 +19,36 @@ impl Walk<'_> {
             HirStmt::Wraps(e, _) => Controller::for_tag(&sema::body_path_string(b, e)?),
             _ => None,
         });
+        let portal = b
+            .attachments()
+            .values()
+            .iter()
+            .any(|a| a.kind == AttachmentKind::Directive(D::Portal));
+        let config = |c: Controller, fields| {
+            b.block(fields).unwrap_or_default().iter().any(|s| {
+                let HirStmt::Binder(k) = *s else { return false };
+                let Some(name) = b.text(k) else { return false };
+                c.output_type(name).is_none()
+                    && (c.property(name).is_some()
+                        || matches!((c, name), (Controller::HoldButton, "hold_duration"))
+                        || crate::model::nodes::controller_stale_config_alias(c, name).is_some())
+            })
+        };
         for (index, range) in self.snapshot.source_map().statements(item, b) {
-            let (code,msg)=match b.stmts()[index]{
-                HirStmt::Declare(Declaration::MaxDepth,_) if !b.attachments().values().iter().any(|a|a.kind==AttachmentKind::Directive(D::Portal))=>("recursive_component_without_portal","bounded recursive component has no @portal; use a flat @virtual list for scrolling trees"),
-                HirStmt::Declare(Declaration::Output,fields) if wrapped.is_some_and(|c|b.block(fields).unwrap_or_default().iter().any(|s|matches!(s,HirStmt::Binder(k) if b.text(*k).is_some_and(|n|c.output_type(n).is_none() && (c.property(n).is_some()||matches!((c,n),(Controller::HoldButton,"hold_duration")))))))=>("misplaced_controller_config","pass controller configuration properties on the wrapped root node instead of declaring an out port"),
-                _=>continue,
+            let (code, msg) = match b.stmts()[index] {
+                HirStmt::Declare(Declaration::MaxDepth, _) if !portal => (
+                    "recursive_component_without_portal",
+                    "bounded recursive component has no @portal; use a flat @virtual list for scrolling trees",
+                ),
+                HirStmt::Declare(Declaration::Output, fields)
+                    if wrapped.is_some_and(|c| config(c, fields)) =>
+                {
+                    (
+                        "misplaced_controller_config",
+                        "pass controller configuration properties on the wrapped root node instead of declaring an out port",
+                    )
+                }
+                _ => continue,
             };
             self.report.diagnostics.extend(Diagnostic::from_lint(
                 self.levels,
@@ -78,7 +97,7 @@ impl Walk<'_> {
                     && (states::field(b, e, "min").is_none()
                         || max.is_none_or(|m| {
                             sema::dot_member_name(b, m) == Some("unbounded")
-                                || literal(b, m).is_some_and(|s| s.ends_with('%'))
+                                || numeric(b, m).is_some_and(|(_, u)| u == "%")
                         }))
             {
                 self.lint(e,"split_scope_unbounded_lead","give the split scope explicit bounds and avoid nesting split scopes on the same layout spine");
@@ -86,7 +105,7 @@ impl Walk<'_> {
             cx.split = true;
         }
         let mut portal = false;
-        let mut projected = false;
+
         for s in b.block(node.children).unwrap_or_default() {
             let HirStmt::Attach(h) = *s else { continue };
             let Some(a) = b.attachments().get(h) else {
@@ -94,7 +113,8 @@ impl Walk<'_> {
             };
             match a.kind {
                 AttachmentKind::Directive(D::Portal) => portal = true,
-                AttachmentKind::Directive(D::VisualFrom) => projected = true,
+                AttachmentKind::Directive(D::PortalHost) => cx.portal = true,
+
                 AttachmentKind::ThemeApply(e)
                     if matches!(
                         b.exprs().get(e),
@@ -117,21 +137,6 @@ impl Walk<'_> {
             }
         }
         cx.portal |= portal;
-        if !cx.portal
-            && !root
-            && matches!(tag, "dialog" | "Modal" | "Dialog" | "Overlay" | "overlay")
-            && self
-                .snapshot
-                .item_id(self.owner.local)
-                .and_then(|item| self.snapshot.items().name(item))
-                .is_some_and(|n| n.ends_with("Pane") || n.ends_with("Panel"))
-        {
-            self.lint(
-                id,
-                "overlay_in_pane_surface",
-                "move this overlay or dismiss backdrop to an overlay root or @portal",
-            );
-        }
         if cx.repeated {
             for (&name, &(_, e)) in p {
                 if let Some(h) = cx.dynamic_theme
@@ -171,61 +176,23 @@ impl Walk<'_> {
             .unwrap_or_default();
         let mut dismiss = false;
         let mut children = 0;
-        let mut text = false;
+
         for s in body {
             match *s {
                 HirStmt::Node(child) => {
                     if let Some(n) = b.nodes().get(child) {
-                        text|=sema::nominal_name(b,n.tag).as_deref()==Some("text") && !b.block(n.children).unwrap_or_default().iter().any(|s|matches!(s,HirStmt::Control(Control::Actuals,args) if b.block(*args).unwrap_or_default().iter().any(|s|matches!(s,HirStmt::Attr(a) if matches!(b.attrs().get(*a),Some(HirAttr::Property(Some(k),_)) if matches!(b.text(*k),Some("pad"|"pad_start"|"pad_x"|"margin_start"|"offset_x")))))));
-                        if !b.block(n.children).unwrap_or_default().iter().any(|s|match *s{
-                    HirStmt::Part(_)|HirStmt::Attach(_)=>true,
-                    HirStmt::Control(Control::Actuals,args)=>b.block(args).unwrap_or_default().iter().any(|s|matches!(s,HirStmt::Attr(a) if matches!(b.attrs().get(*a),Some(HirAttr::Property(Some(k),_)) if matches!(b.text(*k),Some("anchor"|"position"|"x"|"y"|"inset"|"offset_x"|"offset_y"|"display"))))),_=>false
-                }){children+=1;}
-                    }
-                }
-                HirStmt::Rule(h) => {
-                    if let Some(rule) = b.rules().get(h)
-                        && let Some(state) = sema::dot_member_name(b, rule.condition)
-                    {
-                        let passive = matches!(
-                            tag,
-                            "text" | "rich_text" | "icon" | "image" | "spacer" | "divider"
-                        ) && bool_value("selectable") != Some(true)
-                            && !["bg", "bg_image", "material", "hit", "skin"]
-                                .iter()
-                                .any(|k| p.contains_key(k));
-                        if !projected && passive && matches!(state, "hover" | "pressed") {
-                            self.lint(id,"unprojected_control_pseudo",&format!("`when .{state}` needs a pseudo-state unavailable here. Style the projecting part or use @visual_from"));
-                        }
-                        if !projected
-                            && root
-                            && wrapped.is_none()
-                            && matches!(tag, "row" | "col" | "frame" | "stack" | "text")
-                            && matches!(
-                                state,
-                                "checked" | "indeterminate" | "expanded" | "selected"
-                            )
-                            && b.parts().is_empty()
-                        {
-                            self.lint(id,"unprojected_control_pseudo",&format!("`when .{state}` needs a pseudo-state unavailable here. Style the projecting part or use @visual_from"));
-                        }
-                        if state == "disabled" && Controller::for_node_tag(tag).is_some() {
-                            cx.disabled_ink = b
-                                .block(rule.effects)
-                                .unwrap_or_default()
-                                .iter()
-                                .find_map(|s| match *s {
-                                    HirStmt::Attr(a) => match *b.attrs().get(a)? {
-                                        HirAttr::Property(Some(k), e)
-                                            if b.text(k) == Some("color") =>
-                                        {
-                                            Some(e)
-                                        }
-                                        _ => None,
-                                    },
-                                    _ => None,
-                                });
-                        }
+                        let attached = b
+                            .block(n.children)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|s| matches!(s, HirStmt::Part(_) | HirStmt::Attach(_)));
+                        let positioned = [
+                            "anchor", "position", "x", "y", "inset", "offset_x", "offset_y",
+                            "display",
+                        ]
+                        .iter()
+                        .any(|k| sema::component::node_prop_expr(b, n, k).is_some());
+                        children += usize::from(!attached && !positioned);
                     }
                 }
                 HirStmt::Control(Control::On(_), block) => {
@@ -235,20 +202,6 @@ impl Walk<'_> {
                         _ => None,
                     });
                     dismiss |= matches!(name, Some("dismiss" | "close" | "open_change"));
-                    if matches!(name, Some("change" | "value_change" | "input" | "select")) {
-                        for stmt in fields {
-                            if let HirStmt::Control(Control::Emit, emit) = *stmt {
-                                self.check_forward(emit, p);
-                            }
-                            if let HirStmt::Control(Control::Handler, handler) = *stmt {
-                                for stmt in b.block(handler).unwrap_or_default() {
-                                    if let HirStmt::Control(Control::Emit, emit) = *stmt {
-                                        self.check_forward(emit, p);
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
                 _ => {}
             }
@@ -266,35 +219,31 @@ impl Walk<'_> {
                 "give this control visible text, a11y_label or a labelled_by relation",
             );
         }
-        if children > 1
-            && matches!(
-                tag,
-                "listbox"
-                    | "button"
-                    | "toggle"
-                    | "checkbox"
-                    | "slider"
-                    | "switch"
-                    | "tabs"
-                    | "radio_group"
-                    | "text_input"
-                    | "meter"
-            )
-            && dot("display").is_none()
+        if root
+            && matches!(wrapped, Some(Controller::Overlay | Controller::EdgeOverlay))
+            && body_nodes(b, node)
+                .into_iter()
+                .filter(|&h| b.nodes().get(h).and_then(|n| part(b, n)) == Some("close"))
+                .count()
+                > 1
         {
-            let span = sema::checked_span(self.snapshot, self.owner, id);
-            if let Some(d) = Diagnostic::from_lint(
-                self.levels,
-                "stacked_frame_control_children",
-                self.path,
-                span,
-                format!("unpositioned children of `{tag}` share one frame cell"),
-            ) {
-                self.report.diagnostics.push(d.with_suggestion(
-                    "wrap the children in `row` or `col`, or position them explicitly",
-                ));
-            }
+            self.lint(
+                id,
+                "overlay_dismiss_deadlock",
+                "multiple close actions can be visible at the same time",
+            );
         }
+        dismiss |= body_nodes(b, node).iter().any(|&h| {
+            b.nodes().get(h).is_some_and(|n| {
+                sema::nominal_name(b, n.tag).as_deref() == Some("button")
+                    && sema::component::node_body_block(b, n)
+                        .and_then(|a| b.block(a))
+                        .is_some_and(|s| {
+                            s.iter()
+                                .any(|s| matches!(s, HirStmt::Control(Control::On(_), _)))
+                        })
+            })
+        });
         if portal
             && !dismiss
             && get("open").is_some()
@@ -308,67 +257,6 @@ impl Walk<'_> {
                 "overlay_dismiss_deadlock",
                 "portal binds read-only open without a dismiss handler or close action",
             );
-        }
-        if text
-            && get("border_start")
-                .and_then(|e| states::field(b, e, "width"))
-                .or_else(|| get("border_start_width"))
-                .and_then(|e| literal(b, e))
-                .is_some_and(|s| !is_identity(s))
-            && !["pad", "pad_x", "pad_start", "skin"]
-                .iter()
-                .any(|k| get(k).is_some())
-        {
-            self.lint(id,"border_start_text_clearance","container declares a visible inline-start border while hosting text without positive inline-start padding; add a non-zero pad_start, pad_x, or pad floor");
-        }
-        if let Some(axis) = match dot("cursor") {
-            Some("col_resize") => Some("w"),
-            Some("row_resize") => Some("h"),
-            _ => None,
-        } && let Some(extent) = get(axis)
-            .and_then(|e| literal(b, e))
-            .and_then(|s| s.strip_suffix("dp"))
-            .and_then(|s| s.parse::<f32>().ok())
-        {
-            if extent <= 0. {
-                self.lint(id,"resize_handle_discoverability","resize/drag handle has non-positive (0dp) layout extent on an axis and cannot receive pointer hits even with hit_slop");
-            } else if extent < 10. && get("hit_slop").is_none() {
-                self.lint(id,"resize_handle_discoverability",&format!("resize/drag handle hit target is {extent:.1}dp (< 10dp); widen the handle or increase hit_slop to at least 10dp"));
-            }
-        }
-    }
-    fn check_forward(&mut self, emit: Block, props: &Props<'_>) {
-        let b = self.b;
-        for s in b.block(emit).unwrap_or_default() {
-            if let HirStmt::Argument(h) = *s
-                && let Some(&HirArg::Value(e) | &HirArg::Named(_, e)) = b.args().get(h.index())
-                && let Some(name) = sema::body_path_string(b, e)
-                && b.params()
-                    .values()
-                    .iter()
-                    .any(|p| b.text(p.name) == Some(&name) && p.inout.is_none())
-                && [
-                    "value",
-                    "text",
-                    "query",
-                    "checked",
-                    "selected",
-                    "selection",
-                    "page",
-                    "key",
-                    "keys",
-                ]
-                .iter()
-                .any(|k| {
-                    props
-                        .get(k)
-                        .and_then(|(_, v)| sema::body_path_string(b, *v))
-                        .as_deref()
-                        == Some(name.as_str())
-                })
-            {
-                self.lint(e,"stale_change_prop_emit","bind and forward the event payload instead of the enclosing component's previous input");
-            }
         }
     }
 }

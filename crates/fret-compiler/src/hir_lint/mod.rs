@@ -7,12 +7,23 @@ use crate::{
     sema::{self, ConstValue as V, HirResolver, lut::ThemeSkinLut},
 };
 use std::collections::BTreeMap;
+mod cascade;
 mod controls;
+mod events;
+mod frame;
+mod keys;
+mod projection;
+mod surfaces;
+use cascade::{Prop, Styles, Value};
 mod craft;
 mod layout;
 mod rtl;
 mod security;
+mod slots;
 mod states;
+mod usage;
+mod values;
+use values::*;
 
 /// A static contrast check can fail, pass, or require a preview oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +130,8 @@ struct Walk<'a> {
     wrapped: bool,
     wrapped_controller: Option<RootController>,
     report: &'a mut LintReport,
+    blocked: Vec<bool>,
+    lut: &'a ThemeSkinLut,
     themed_tokens: bool,
 }
 impl Walk<'_> {
@@ -142,20 +155,35 @@ impl Walk<'_> {
             self.report.diagnostics.push(diagnostic);
         }
     }
+    fn keyword(&mut self, e: ExprId, key: &str, dot: &str, cases: &[&str]) {
+        let choices = cases
+            .iter()
+            .map(|name| format!(".{name}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.report.diagnostics.push(Diagnostic::error(
+            "E205",
+            self.path,
+            sema::checked_span(self.snapshot, self.owner, e),
+            format!("invalid .{dot} for `{key}`; expected one of {choices}"),
+        ));
+    }
+    fn unknown_prop(&mut self, id: Handle<HirAttr>, name: &str) {
+        let mut d = Diagnostic::error(
+            "E205",
+            self.path,
+            sema::checked_span(self.snapshot, self.owner, id),
+            format!("unknown built-in property `{name}`"),
+        );
+        if let Some(hint) = fret_loader::schema::AuthoringSchema::css_migration_hint(name) {
+            d = d.with_suggestion(hint);
+        }
+        self.report.diagnostics.push(d);
+    }
     fn property(&mut self, id: Handle<HirAttr>, name: &str, expr: ExprId) {
         let b = self.b;
         self.craft_property(name, expr);
-        if matches!(
-            b.exprs().get(expr),
-            Some(HirExpr::Call { .. } | HirExpr::Record(_) | HirExpr::Ternary { .. })
-        ) && raw_color(b, expr)
-        {
-            self.lint(
-                id,
-                "no_raw_color",
-                "use a color token for component and skin paint",
-            );
-        }
+        self.design_value(id, name, expr);
         if matches!(
             name,
             "labelled_by"
@@ -165,16 +193,20 @@ impl Walk<'_> {
                 | "aria_labelledby"
                 | "aria_describedby"
                 | "aria_errormessage"
-        ) && (matches!(
-            b.exprs().get(expr),
-            Some(HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) | HirExpr::FmtString(_))
-        ) || self
+        ) && (branches(b, expr).iter().any(|&e| {
+            matches!(
+                b.exprs().get(e),
+                Some(
+                    HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) | HirExpr::FmtString(_)
+                )
+            )
+        }) || self
             .inputs
             .typed
             .get(&self.owner)
             .and_then(|t| t.expr_type_labels.get(expr.index()))
             .and_then(Option::as_deref)
-            == Some("String"))
+            .is_some_and(|t| matches!(t, "String" | "String?")))
         {
             self.lint(
                 expr,
@@ -182,39 +214,10 @@ impl Walk<'_> {
                 "accessibility relations require a scoped &handle reference",
             );
         }
-        match b.exprs().get(sema::unwrap_group(b, expr)) {
-            Some(HirExpr::Literal(Literal::Color(s)))
-                if b.text(*s)
-                    .and_then(sema::parse_color_literal)
-                    .is_some_and(|c| c.get(3).is_some_and(|alpha| *alpha != 0)) =>
-            {
-                self.lint(
-                    id,
-                    "no_raw_color",
-                    "use a color token for component and skin paint",
-                )
-            }
-            Some(HirExpr::Literal(Literal::Length(s)))
-                if !is_identity(b.text(*s).unwrap_or_default()) =>
-            {
-                if name == "font_size" {
-                    self.lint(
-                        id,
-                        "no_raw_font_size",
-                        "use a typography token for font_size",
-                    );
-                }
-                if name == "radius" || name.starts_with("radius_") {
-                    self.lint(
-                        id,
-                        "no_raw_radius",
-                        "use a radius token or zero for corner geometry",
-                    );
-                }
-            }
-            _ => {}
-        }
-        if self.rtl && rtl::physical_edge(b, name, expr) {
+        if self.rtl
+            && (self.owner.local.kind != ItemKind::Skin || self.public())
+            && rtl::physical_edge(b, name, expr)
+        {
             self.lint(
                 id,
                 "physical_edge_in_rtl_project",
@@ -236,17 +239,22 @@ impl Walk<'_> {
             .universe
             .resolve(self.owner.file, &tag)
             .and_then(|s| resolver.universe.component_contract(s.owner));
+        if let Some(target) = resolver.universe.resolve(self.owner.file, &tag)
+            && callee.is_some()
+        {
+            self.slot_fills(node, target.owner, resolver);
+        }
         let mut props = BTreeMap::new();
         let mut property_occurrences = Vec::new();
         let mut rule_property_occurrences = Vec::new();
         let mut click = false;
         let mut pointer = false;
-        let mut children = 0;
+
         let mut has_slot = false;
         let mut spread = false;
         let mut content = None;
         let mut routed = false;
-        let mut predicates = Vec::new();
+
         let mut actual_value = None;
         for top in b.block(node.children).unwrap_or_default() {
             let (in_actuals, slice) = match *top {
@@ -260,7 +268,6 @@ impl Walk<'_> {
             };
             for &st in slice {
                 match st {
-                    HirStmt::Node(_) => children += 1,
                     HirStmt::Slot(_) => has_slot = true,
                     HirStmt::Attr(a) => {
                         spread |= matches!(b.attrs().get(a), Some(HirAttr::Spread(_)));
@@ -268,6 +275,9 @@ impl Walk<'_> {
                             let name = k.and_then(|k| b.text(k)).unwrap_or(&tag);
                             if matches!(name, "text" | "content" | "value") {
                                 content = Some(e);
+                            }
+                            if k.is_none() && tag == "spacer" {
+                                self.craft_property("w", e);
                             }
                             if name == "text" || crate::lint_facts::UI_COPY_ARGS.contains(&name) {
                                 self.copy(
@@ -286,6 +296,10 @@ impl Walk<'_> {
                                 }
                                 props.insert(name, (a, e));
                                 property_occurrences.push((name, a, e));
+                            } else if let Some(sym) =
+                                resolver.universe.resolve(self.owner.file, &tag)
+                            {
+                                self.param_value(a, sym.owner, name, e, resolver);
                             }
                         }
                     }
@@ -296,12 +310,17 @@ impl Walk<'_> {
                                     fret_syntax::BuiltinDirective::VisualFrom,
                                 )
                         {
-                            routed |= a.args.get(b.args()).unwrap_or_default().iter().any(|arg|matches!(*arg,HirArg::Value(e) if matches!(sema::dot_member_name(b,e),Some("hover"|"focus_visible"|"pressed"))));
+                            routed |= a.args.get(b.args()).unwrap_or_default().iter().any(|arg| {
+                                let HirArg::Value(e) = *arg else { return false };
+                                matches!(
+                                    sema::dot_member_name(b, e),
+                                    Some("hover" | "focus_visible" | "pressed")
+                                )
+                            });
                         }
                     }
                     HirStmt::Rule(r) => {
                         if let Some(rule) = b.rules().get(r) {
-                            predicates.push(rule.condition);
                             let mut rules = vec![rule.effects];
                             while let Some(effects) = rules.pop() {
                                 for stmt in b.block(effects).unwrap_or_default() {
@@ -348,34 +367,21 @@ impl Walk<'_> {
                 }
             }
         }
-        self.rtl = package_rtl
-            && !props
-                .get("direction")
-                .is_some_and(|(_, expr)| sema::dot_member_name(b, *expr) == Some("ltr"));
-        if matches!(tag.as_str(), "row" | "frame" | "col" | "stack")
-            && let Some((_, e)) = props.get("skin")
-            && let Some(name) = sema::body_path_string(b, *e)
-            && let Some(sym) = resolver.universe.resolve(self.owner.file, &name)
-            && let Some((_, _, skin)) = resolver.universe.body(sym.owner)
-            && !self.wrapped
-            && b.parts().is_empty()
-            && !routed
-        {
-            for rule in skin.rules().values() {
-                if let Some(state @ ("checked" | "indeterminate" | "expanded" | "selected")) =
-                    sema::dot_member_name(skin, rule.condition)
-                {
-                    self.lint(id,"unprojected_control_pseudo",&format!("`when .{state}` needs a pseudo-state unavailable here. Style the projecting part or use @visual_from"));
-                }
-            }
-        }
+
         let controller = callee.map_or(Some(tag.as_str()), |c| {
             c.wraps.as_ref().map(|w| w.path.as_str())
         });
         self.host = sema::checked_span(self.snapshot, self.owner, id);
-        self.state_rules(node.children, tag == "icon");
+        let styles = Styles::collect(
+            resolver.universe,
+            self.owner,
+            b,
+            node.children,
+            props.get("skin").map(|v| v.1),
+        );
+        self.state_rules(&styles, tag == "icon");
         self.node_contract(id, &tag, node, &props, resolver);
-        let mut context = self.layout(id, &tag, &props, parent, spread, resolver);
+        let mut context = self.layout(id, &tag, &props, parent, spread, pointer, resolver);
         self.rtl = package_rtl && !context.ltr;
         // A forwarded root without its own `wraps` can acquire its controller
         // from its caller. Closed native surfaces check properties against
@@ -399,12 +405,7 @@ impl Walk<'_> {
         if native {
             for (attribute, name) in rule_property_occurrences {
                 if native_property_allowed_for(&tag, node_wrapped, name) == Some(false) {
-                    self.report.diagnostics.push(Diagnostic::error(
-                        "E205",
-                        self.path,
-                        sema::checked_span(self.snapshot, self.owner, attribute),
-                        format!("unknown built-in property `{name}`"),
-                    ));
+                    self.unknown_prop(attribute, name);
                 }
             }
         }
@@ -425,6 +426,13 @@ impl Walk<'_> {
                     );
             self.property(a, name, e);
             if native {
+                if let Some(cases) = crate::model::nodes::builtin_property_keywords(name)
+                    && name != "dir"
+                    && let Some(dot) = sema::dot_member_name(b, e)
+                    && !cases.contains(&dot)
+                {
+                    self.keyword(e, name, dot, cases);
+                }
                 if matches!(
                     tag.as_str(),
                     "row" | "col" | "flow" | "grid" | "grid_lanes" | "stack" | "frame"
@@ -457,57 +465,18 @@ impl Walk<'_> {
         if !b.rules().is_empty() {
             uncertain_contrast = true;
         }
+        self.frame(id, &tag, node, resolver);
         self.control(id, &tag, &props, &mut context);
-        if context.disabled_ink.is_some()
-            && matches!(tag.as_str(), "text" | "icon")
-            && props.get("color").is_some_and(|(_, e)| {
-                !matches!(b.exprs().get(*e), Some(HirExpr::Literal(Literal::Null)))
-            })
-            && !predicates
-                .iter()
-                .any(|&e| sema::dot_member_name(b, e) == Some("disabled"))
-            && !props.contains_key("skin")
-        {
-            self.lint(id,"dead_disabled_child_color","inherit the disabled color from the control or give this leaf its own disabled color");
-        }
-        self.craft_node(
-            id,
-            &tag,
-            controller,
-            &props,
-            pointer,
-            (children, has_slot, spread, parent.interactive),
-        );
+        self.edits(node, callee, resolver);
+        self.projection(id, &tag, &styles, parent, &mut context, spread);
+        self.surfaces(id, node, callee, parent, &context, resolver);
+        self.virtual_rows(node, callee, resolver);
+        self.craft_node(id, &tag, controller, &props, pointer);
         let interactive = click
             || Controller::for_node_tag(&tag).is_some()
             || callee.is_some_and(|c| c.wraps.is_some());
         if routed && interactive {
             self.lint(id,"visual_from_shadows_interactive_pseudo","project the state onto a non-interactive container so this control retains its own hover, press and focus feedback");
-        }
-        if !routed {
-            let hit = props
-                .get("hit")
-                .and_then(|&(_, e)| sema::dot_member_name(b, e));
-            for &e in &predicates {
-                if let Some(state @ ("hover" | "pressed")) = sema::dot_member_name(b, e) {
-                    if matches!(hit, Some("none" | "passthrough")) {
-                        self.lint(id,"unprojected_control_pseudo",&format!("`when .{state}` needs a pseudo-state unavailable here. Style the projecting part or use @visual_from"));
-                    } else if parent.blocked && !(state == "pressed" && interactive) {
-                        self.lint(id,"dead_hit_none_pseudo",&format!("`when .{state}` cannot receive pointer feedback under hit: .none. Move it to a hit target or use @visual_from"));
-                    }
-                }
-            }
-        }
-        if let Some(&(a, _)) = props.get("border_color")
-            && !props.contains_key("skin")
-            && !props.contains_key("border")
-            && !props
-                .keys()
-                .any(|name| name.starts_with("border_") && name.ends_with("_width"))
-            && callee.is_none()
-            && predicates.is_empty()
-        {
-            self.lint(a,"border_color_without_border_width","this border color has no visible width. Reserve a non-zero border width at rest or remove the color");
         }
         let definite = |key: &str| {
             props.get(key).is_some_and(|&(_, e)| {
@@ -532,20 +501,48 @@ impl Walk<'_> {
                     Some(HirExpr::Literal(Literal::Bool(true)))
                 )
             }) || dot("truncate") == Some("ellipsis");
-            let multiline=props.get("max_lines").and_then(|&(_,e)|resolver.eval_const_expr(self.owner,b,e,&BTreeMap::new(),None)?.as_f64()).map_or_else(||{
-                !truncated && (content.is_some_and(|e|matches!(b.exprs().get(e),Some(HirExpr::Literal(Literal::Str(k)|Literal::RawStr(k))) if b.text(*k).and_then(sema::decode_literal_string).is_some_and(|s|s.contains(['\r','\n'])))) || dot("overflow").or_else(||dot("overflow_y"))==Some("clip") && dot("overflow_wrap")==Some("anywhere"))
-            },|n|n>1.);
-            if !multiline && dot("self_align_y") == Some("stretch") {
+            let multiline = props
+                .get("max_lines")
+                .and_then(|&(_, e)| {
+                    resolver
+                        .eval_const_expr(self.owner, b, e, &BTreeMap::new(), None)?
+                        .as_f64()
+                })
+                .map_or_else(
+                    || {
+                        let has_break = content.is_some_and(|e| match b.exprs().get(e) {
+                            Some(HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))) => b
+                                .text(*k)
+                                .and_then(sema::decode_literal_string)
+                                .is_some_and(|s| s.contains(['\r', '\n'])),
+                            _ => false,
+                        });
+                        !truncated
+                            && (has_break
+                                || dot("overflow").or_else(|| dot("overflow_y")) == Some("clip")
+                                    && dot("overflow_wrap") == Some("anywhere"))
+                    },
+                    |n| n > 1.,
+                );
+            if !multiline
+                && styles.props.iter().any(|p| {
+                    (p.key == "self_align_y"
+                        || parent.inline && matches!(p.key, "self_align" | "self_cross_align"))
+                        && p.val.dot() == Some("stretch")
+                })
+            {
                 self.lint(
                     id,
                     "stretched_text_leaf",
                     "use self_align_y: .center or center the intrinsic text in a parent container",
                 );
             }
-            if !multiline
-                && (definite("h")
-                    || definite("size")
-                    || dot("h").or_else(|| dot("size")) == Some("fill"))
+            if !multiline && styles.axis("h").is_some_and(layout::fixed_height)
+                || !multiline
+                    && styles
+                        .props
+                        .iter()
+                        .any(|p| p.key == "h" && p.mask != u64::MAX && layout::fixed_height(p.val))
             {
                 self.lint(
                     id,
@@ -554,19 +551,54 @@ impl Walk<'_> {
                 );
             }
         }
-        if tag.rsplit("::").next() == Some("IconButton")
-            && props.contains_key("w") != props.contains_key("h")
-        {
+        let resolved = callee.map_or(tag.as_str(), |c| c.name.as_str());
+        let icon = match resolved {
+            "button" => {
+                !has_slot && !props.contains_key("label") && surfaces::content_count(b, node) == 0
+            }
+            "IconButton" => true,
+            "Button" => styles.get("size").and_then(Value::dot) == Some("Icon"),
+            _ => false,
+        };
+        if icon && styles.axis("w").is_some() != styles.axis("h").is_some() {
             self.lint(
                 id,
                 "non_square_icon_button",
                 "set both w and h on an icon button or inherit both dimensions",
             );
         }
-        if click
-            && matches!(tag.as_str(), "row" | "col" | "frame")
-            && b.parts().is_empty()
-            && !self.wrapped
+        let component = self
+            .snapshot
+            .item_id(self.owner.local)
+            .and_then(|h| self.snapshot.items().name(h));
+        let disallowed = self.inputs.scopes.get(&self.owner.file).is_some_and(|s| {
+            self.inputs
+                .specs
+                .get(&s.package)
+                .is_some_and(|spec| spec.role == PackageRole::Library)
+                || s.resolve("Button").is_some()
+                || s.resolve("IconButton").is_some()
+        });
+        if (click && matches!(tag.as_str(), "row" | "col" | "frame")
+            || tag == "button" && disallowed)
+            && !matches!(component, Some("Button" | "IconButton"))
+            && matches!(part(b, node), None | Some("root"))
+            && !(is_root
+                && matches!(
+                    self.wrapped_controller,
+                    Some(RootController::Native(
+                        Controller::Button
+                            | Controller::HoldButton
+                            | Controller::Toggle
+                            | Controller::Checkbox
+                            | Controller::Switch
+                            | Controller::Rating
+                            | Controller::MenuItem
+                            | Controller::MenuItemCheckbox
+                            | Controller::MenuItemRadio
+                            | Controller::InputCapture
+                    ))
+                ))
         {
             self.lint(
                 id,
@@ -595,10 +627,56 @@ impl Walk<'_> {
                 status,
             });
         }
+        self.rtl = package_rtl;
         context
     }
     fn run(&mut self, resolver: &mut HirResolver<'_>) {
         self.security(resolver);
+        if self.owner.local.kind == ItemKind::Struct && self.public() {
+            let b = self.b;
+            for s in b.stmts() {
+                if let HirStmt::Declare(Declaration::Field, a) = *s
+                    && let Some(k) = block_name(b, a)
+                    && matches!(
+                        k,
+                        "variant"
+                            | "tone"
+                            | "size"
+                            | "severity"
+                            | "intent"
+                            | "placement"
+                            | "orientation"
+                            | "activation"
+                            | "kind"
+                            | "side"
+                            | "presentation"
+                            | "pattern"
+                            | "appearance"
+                    )
+                    && let Some(t) = b
+                        .block(a)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|x| match *x {
+                            HirStmt::Type(t) => Some(t),
+                            _ => None,
+                        })
+                    && let Ok(ty) = resolver.resolve_hir_type(self.owner, b, t, &BTreeMap::new())
+                    && matches!(
+                        resolver.types.as_primitive(resolver.types.strip_option(ty)),
+                        Some(sema::types::PrimitiveType::String)
+                    )
+                {
+                    self.report.diagnostics.extend(Diagnostic::from_lint(
+                        self.levels,
+                        "string_semantic_prop",
+                        self.path,
+                        self.statement_span(s),
+                        format!("type the public `{k}` choice with an `export enum`"),
+                    ));
+                }
+            }
+        }
         if matches!(
             self.owner.local.kind,
             ItemKind::Fn
@@ -611,10 +689,18 @@ impl Walk<'_> {
             return;
         }
         self.component_events();
+        self.shadow_state();
+        self.keys();
+        self.hit_paths(resolver);
         self.structure();
         let b = self.b;
         for (id, p) in b.params().iter() {
             self.semantic_choice(id, p, resolver);
+            if let Some(e) = p.default
+                && let Some(name) = b.text(p.name)
+            {
+                self.param_value(id, self.owner, name, e, resolver);
+            }
             if b.text(p.name) == Some("high_contrast")
                 && let Some(HirType::Named {
                     path,
@@ -631,16 +717,26 @@ impl Walk<'_> {
             }
         }
         if self.owner.local.kind == ItemKind::Skin {
-            self.state_rules(b.root().fields, false);
+            if self.public() {
+                self.host = sema::owner_span(self.snapshot, self.owner);
+                self.state_rules(
+                    &Styles::collect(resolver.universe, self.owner, b, b.root().fields, None),
+                    false,
+                );
+            }
             for (id, attr) in b.attrs().iter() {
                 if let HirAttr::Property(Some(name), expr) = *attr {
-                    self.property(id, b.text(name).unwrap_or_default(), expr);
+                    let key = b.text(name).unwrap_or_default();
+                    if matches!(key, "min_w" | "max_w" | "min_h" | "max_h") {
+                        self.unknown_prop(id, key);
+                    }
+                    self.property(id, key, expr);
                 }
             }
         }
         let mut stack = vec![(b.root().fields, layout::Context::default())];
         while let Some((block, parent)) = stack.pop() {
-            for &stmt in b.block(block).unwrap_or_default().iter().rev() {
+            for &stmt in b.block(block).unwrap_or_default() {
                 match stmt {
                     HirStmt::Node(id) => {
                         if let Some(node) = b.nodes().get(id) {
@@ -652,7 +748,22 @@ impl Walk<'_> {
                         self.list_loop(body, parent, resolver);
                         let mut child = parent;
                         child.repeated = true;
+                        let virtualized = b.block(body).unwrap_or_default().iter().any(|s| {
+                            let HirStmt::Control(Control::Source, src) = *s else {
+                                return false;
+                            };
+                            b.block(src)
+                                .unwrap_or_default()
+                                .iter()
+                                .any(|x| matches!(x, HirStmt::Attach(_)))
+                        });
+                        if virtualized {
+                            child.scroll = [false; 2];
+                        }
                         stack.push((body, child));
+                    }
+                    HirStmt::Control(Control::Fill(_), a) => {
+                        stack.push((a, self.fill_context(parent, a, resolver)))
                     }
                     HirStmt::Control(_, block) | HirStmt::ValueArm(block) => {
                         stack.push((block, parent))
@@ -674,6 +785,23 @@ impl Walk<'_> {
             .is_some_and(|package| package.role == PackageRole::Mod);
         for (id, a) in b.attachments().iter() {
             use fret_syntax::BuiltinDirective::{Animation, Transition};
+            if let AttachmentKind::Directive(d) = a.kind
+                && matches!(d, Animation | fret_syntax::BuiltinDirective::Container)
+                && let Some(schema) = fret_loader::schema::AuthoringSchema::directive(d.name())
+            {
+                for arg in a.args.get(b.args()).unwrap_or_default() {
+                    if let HirArg::Named(k, e) = *arg
+                        && let Some(key) = b.text(k)
+                        && let Some(spec) = schema.argument(key)
+                        && !spec.keywords.is_empty()
+                        && let Some(dot) = sema::dot_member_name(b, e)
+                        && !spec.keywords.contains(&dot)
+                        && !spec.aliases.contains(&dot)
+                    {
+                        self.keyword(e, key, dot, spec.keywords);
+                    }
+                }
+            }
             if !matches!(a.kind, AttachmentKind::Directive(Transition | Animation)) {
                 continue;
             }
@@ -720,6 +848,7 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
     if let Some(library) = i.libraries.get(&root) {
         report.diagnostics.extend_from_slice(&library.diagnostics);
     }
+    usage::check(spec, i, &resolver, &levels, &mut report);
     for (&file, spec_path) in &spec.files {
         let path = i.paths.get(&file).map(String::as_str).unwrap_or(spec_path);
         let Some(snapshot) = i.snapshots.get(&file) else {
@@ -768,6 +897,8 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
                 wrapped: wrapped_controller.is_some(),
                 wrapped_controller,
                 report: &mut report,
+                lut,
+                blocked: vec![false; b.nodes().values().len()],
                 themed_tokens: lut.tokens.keys().any(|(theme, _)| theme.is_some()),
             }
             .run(&mut resolver);
@@ -894,37 +1025,4 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
     });
     report.diagnostics.dedup();
     report
-}
-
-fn raw_color(b: &BodyHir, root: ExprId) -> bool {
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        match b.exprs().get(id) {
-            Some(HirExpr::Literal(Literal::Color(k)))
-                if b.text(*k)
-                    .and_then(sema::parse_color_literal)
-                    .is_some_and(|c| c.get(3).is_some_and(|alpha| *alpha != 0)) =>
-            {
-                return true;
-            }
-            Some(
-                HirExpr::Call { args, .. }
-                | HirExpr::Record(args)
-                | HirExpr::Tuple(args)
-                | HirExpr::List(args),
-            ) => stack.extend(args.get(b.args()).unwrap_or_default().iter().filter_map(
-                |a| match *a {
-                    HirArg::Named(_, e) | HirArg::Value(e) => Some(e),
-                    _ => None,
-                },
-            )),
-            Some(HirExpr::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            }) => stack.extend([*then_expr, *else_expr]),
-            _ => {}
-        }
-    }
-    false
 }
