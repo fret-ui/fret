@@ -163,7 +163,7 @@ skin CastButtonSkin {
     radius: $hud.radius
     bg: $hud.button
     color: $hud.on_button
-    when .hover { bg: $hud.hover }
+    when .hover && !.disabled { bg: $hud.hover }
     when .focus_visible {
         outline: { width: 2dp, color: $hud.focus }
     }
@@ -179,8 +179,8 @@ wraps headless::Button {
         disabled: disabled,
         align_y: .center,
         a11y_label: label,
-    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
-        text(label)
+    ) as export part trigger: Skin<Paint> {
+        text(label, selectable: false)
     }
 }
 
