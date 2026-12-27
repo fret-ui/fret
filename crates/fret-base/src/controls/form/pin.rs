@@ -132,6 +132,11 @@ impl PinInput {
     ) {
         let private = self.is_private(tree, control);
         let input = self.input(tree);
+        let invalid = control.issue().is_some()
+            || input.is_some_and(|node| {
+                tree.pseudo_state(node).contains(P::INVALID)
+                    || tree.semantic_flags(node).contains(SemanticsFlags::INVALID)
+            });
         let focus = input.is_some_and(|node| {
             tree.focused_seats().any(|(_, focused)| focused == node)
                 && tree.window_has_focus(tree.interaction_root(node))
@@ -164,6 +169,7 @@ impl PinInput {
             let ch = in_range.then(|| chars.next()).flatten();
             let mut projection = Projection::default();
             projection.semantics.inert = true;
+            projection.pseudo.set(P::INVALID, invalid && !private);
             if in_range && !private {
                 let active_caret_slot = focus && selection.is_empty() && i == caret_slot;
                 let show_caret = active_caret_slot && ch.is_none();
@@ -207,6 +213,7 @@ impl PinInput {
         for caret in control.parts.iter().filter(|part| part.owner.part == CARET) {
             let mut projection = Projection::default();
             projection.semantics.inert = true;
+            projection.pseudo.set(P::INVALID, invalid && !private);
             let visible = visible_caret_slot.is_some_and(|slot| {
                 std::iter::successors(tree.parent(caret.node), |&id| tree.parent(id))
                     .take_while(|&id| id != control.root)

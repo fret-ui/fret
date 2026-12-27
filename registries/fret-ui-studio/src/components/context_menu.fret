@@ -235,7 +235,7 @@ component CheckMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout? checked: Bool,
+    inout checked: Bool = state(item.default_checked),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemCheckbox {
     event change(checked: Bool)
@@ -285,7 +285,7 @@ component RadioMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout? checked: Bool,
+    inout checked: Bool = state(item.default_checked),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemRadio {
     event change(checked: Bool)

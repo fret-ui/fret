@@ -261,7 +261,7 @@ fn live_component_names<'a>(
         .collect();
     blueprint
         .declarations("component")
-        .filter(|component| component.exported)
+        .filter(|component| component.visibility() == fret_data::asset::Visibility::Public)
         .filter_map(|component| {
             let declaration = component.span;
             let uri = blueprint.source_snapshot(declaration.file_id)?.uri()?;
@@ -459,7 +459,7 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, AlertDialog, Collapsible, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, RadioGroup, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectItem, SelectRoot, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, TooltipContent, light } from "@fret_ui/app"
+import { AccordionContent, AccordionRoot, AccordionSection, AccordionTrigger, AlertDialog, Collapsible, ComboboxEmpty, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxSeparator, CommandGroup, CommandOption, CommandSeparator, ConfirmDialog, ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuLabel, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DialogClose, DialogContent, Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerFooter, DrawerHandle, DrawerHeader, DrawerTitle, DrawerTrigger, DropdownMenuArrow, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Empty, FieldError, HoldButton, HoverCard, HoverCardArrow, IconButton, InputGroupButton, Menu, NumberField, PaginationLink, PinInput, Popover, PopoverArrow, Progress, RadioGroup, RadioGroupIndicator, RadioGroupItem, RadioGroupRoot, RangeSlider, SecretPinInput, SegmentedControl, SegmentedControlItem, SegmentedControlRoot, Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectRoot, SelectSeparator, SelectTrigger, Sheet, SheetClose, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Submenu, TooltipArrow, TooltipContent, TooltipTrigger, light } from "@fret_ui/app"
 import { Icons } from "@fret_ui/icons"
 
 export component Story() {
@@ -470,6 +470,7 @@ export component Story() {
     state overlay_open: Bool = false
     state choice: RowKey? = 1u64
     state dm_open: Bool = false
+    state select_open: Bool? = true
     col(w: 640px, gap: 8px) @theme(apply: light) {
         HoldButton(label: "Hold to export")
         IconButton &close(icon: $Icons.close, a11y_label: "Close")
@@ -485,10 +486,17 @@ export component Story() {
         Progress &progress(label: "Export progress", value: 40)
         RangeSlider &range(label: "Export range", value <=> limits)
         Select &select(label: "Format", items: ["PNG", "JPEG"], value: "PNG")
-        SelectRoot::<String> &select_root(label: "Region", value: "us") {
+        SelectRoot::<String> &select_root(label: "Region", value: "us", open <=> select_open) {
             SelectTrigger(label: "Region")
-            SelectContent(label: "Region") {
-                SelectItem::<String>(value: "us", label: "US")
+            SelectContent(label: "Region", grouped: true) {
+                SelectGroup(heading: "Americas", show_separator: false) {
+                    SelectItem::<String>(value: "us", label: "US")
+                }
+                SelectGroup(show_separator: false) {
+                    SelectSeparator &select_sep()
+                    SelectLabel &select_label(label: "Europe")
+                    SelectItem::<String> &select_item(value: "eu", label: "EU")
+                }
             }
         }
         AccordionRoot::<String>(expanded <=> acc_open, reveal_duration: 0) {
@@ -504,9 +512,10 @@ export component Story() {
         }
         ConfirmDialog &confirm_dialog(open <=> overlay_open)
         AlertDialog &alert_dialog(open <=> overlay_open)
-        dialog {
+        dialog(open: true, modal: false) {
             DialogContent &dialog_content(w: 320dp, h: 120dp) {
                 text("Dialog body", selectable: false)
+                DialogClose &dialog_close(label: "Close")
             }
         }
         Sheet &sheet(open <=> overlay_open)
@@ -515,10 +524,18 @@ export component Story() {
         ContextMenu &context_menu(items: [{ id: 1u64, label: "Paste" }])
         Popover &popover(title: "Share")
         HoverCard &hover_card(title: "Preview")
-        tooltip { button @wire(headless::Tooltip::Trigger)
+        tooltip(open: true) {
+            TooltipTrigger &tooltip_trigger(label: "Help")
             TooltipContent &tooltip_content(message: "Tip")
         }
         RadioGroup &radio_group(label: "Quality", selected <=> choice, items: [{ id: 1u64, label: "Draft" }])
+        RadioGroupRoot::<RowKey>(label: "Preset", selected <=> choice) {
+            RadioGroupItem::<RowKey>(value: 1u64, label: "Standard") {
+                fill indicator {
+                    RadioGroupIndicator &radio_group_indicator()
+                }
+            }
+        }
         SegmentedControl &segmented_control(selected <=> choice, items: [{ id: 1u64, label: "Day" }])
         SegmentedControlRoot::<RowKey> &segmented_control_root(value <=> choice) {
             SegmentedControlItem::<RowKey>(value: 1u64, label: "Day")
@@ -530,20 +547,41 @@ export component Story() {
             }
         }
         Submenu &submenu(item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
-        command_palette { col @wire(headless::CommandPalette::Content) { text_input @wire(headless::CommandPalette::Input)
-            CommandGroup &command_group(heading: "Actions") {
-                CommandOption(item: { id: 1u64, label: "Export PNG" })
+        command_palette(open: true, presentation: .embedded, authored_results: true) {
+            col(w: 320dp, h: .fit) @wire(headless::CommandPalette::Content) {
+                text_input @wire(headless::CommandPalette::Input)
+                col(w: 100%, h: .fit) @wire(headless::CommandPalette::Results) {
+                    CommandGroup &command_group(heading: "Actions") {
+                        CommandOption(item: { id: 1u64, label: "Export PNG" })
+                    }
+                    CommandSeparator &command_sep()
+                    CommandGroup(heading: "View") {
+                        CommandOption(item: { id: 2u64, label: "Toggle grid" })
+                    }
+                }
             }
-            CommandSeparator &command_sep()
-        } }
-        combobox { text_input @wire(headless::Combobox::Input) col @wire(headless::Combobox::Content) {
-            ComboboxGroup &combo_group(show_separator: false) {
-                ComboboxSeparator &combo_sep()
-                ComboboxLabel &combo_label(label: "Formats")
-                ComboboxItem &combo_item(value: "png", label: "PNG")
+        }
+        combobox(open: true, w: 240dp) {
+            text_input(w: 240dp, h: 32dp) @wire(headless::Combobox::Input)
+            col(w: 240dp, h: .fit) @wire(headless::Combobox::Content) {
+                ComboboxGroup(show_separator: false) {
+                    ComboboxLabel(label: "Recent")
+                    ComboboxItem(value: "svg", label: "SVG")
+                }
+                ComboboxGroup &combo_group(show_separator: false) {
+                    ComboboxSeparator &combo_sep()
+                    ComboboxLabel &combo_label(label: "Formats")
+                    ComboboxItem &combo_item(value: "png", label: "PNG")
+                }
             }
-        } }
-        sheet {
+        }
+        combobox(open: true, w: 240dp) {
+            text_input(w: 240dp, h: 32dp) @wire(headless::Combobox::Input)
+            col(w: 240dp, h: .fit) @wire(headless::Combobox::Content) {
+                ComboboxEmpty &combo_empty()
+            }
+        }
+        sheet(open: true, modal: false) {
             col(w: 100%, gap: 8px) {
                 SheetTrigger &sheet_trigger(label: "Inspect")
                 SheetContent &sheet_content(w: 320dp, h: 180dp) {
@@ -557,10 +595,13 @@ export component Story() {
                 }
             }
         }
-        drawer {
+        drawer(open: true, modal: false) {
             col(w: 100%, gap: 8px) {
                 DrawerTrigger &drawer_trigger(label: "Open drawer")
-                DrawerContent &drawer_content(w: 320dp, h: 180dp, show_handle: false) {
+                DrawerContent &drawer_content(w: 320dp, h: 180dp) {
+                    fill handle {
+                        DrawerHandle &drawer_handle()
+                    }
                     DrawerHeader &drawer_header() {
                         DrawerTitle &drawer_title(title: "Quick actions")
                         DrawerDescription &drawer_desc(description: "Review recent updates")
@@ -572,21 +613,34 @@ export component Story() {
             }
         }
         row(w: 100%, gap: 8px) {
-            popover { button @wire(headless::Popover::Trigger) col @wire(headless::Popover::Content) {
-                PopoverArrow &popover_arrow()
-            } }
-            tooltip { button @wire(headless::Tooltip::Trigger) col @wire(headless::Tooltip::Content) {
-                TooltipArrow &tooltip_arrow()
-            } }
-            hover_card { button @wire(headless::HoverCard::Trigger) col @wire(headless::HoverCard::Content) {
-                HoverCardArrow &hover_card_arrow()
-            } }
-            menu { button @wire(headless::Menu::Trigger) col @wire(headless::Menu::Content) {
-                DropdownMenuArrow &dropdown_menu_arrow()
-            } }
+            popover(open: true) {
+                button(w: 80dp, h: 28dp) @wire(headless::Popover::Trigger)
+                col @wire(headless::Popover::Content) {
+                    PopoverArrow &popover_arrow()
+                }
+            }
+            tooltip(open: true) {
+                button(w: 80dp, h: 28dp) @wire(headless::Tooltip::Trigger)
+                col @wire(headless::Tooltip::Content) {
+                    TooltipArrow &tooltip_arrow()
+                }
+            }
+            hover_card(open: true) {
+                button(w: 80dp, h: 28dp) @wire(headless::HoverCard::Trigger)
+                col @wire(headless::HoverCard::Content) {
+                    HoverCardArrow &hover_card_arrow()
+                }
+            }
+            menu(open: true) {
+                button(w: 80dp, h: 28dp) @wire(headless::Menu::Trigger)
+                col @wire(headless::Menu::Content) {
+                    DropdownMenuArrow &dropdown_menu_arrow()
+                }
+            }
         }
         col(w: 100%, gap: 8px) {
-            menu {
+            menu(open: true) {
+                button(w: 80dp, h: 28dp) @wire(headless::Menu::Trigger)
                 DropdownMenuContent &dm_content() {
                     DropdownMenuLabel &dm_label(label: "Account")
                     DropdownMenuGroup &dm_group() {
@@ -599,7 +653,7 @@ export component Story() {
                     DropdownMenuRadioGroup &dm_radio_group(value: "top") {
                         DropdownMenuRadioItem &dm_radio_item(value: "top", label: "Top")
                     }
-                    menu @wire(headless::Menu::Entry) {
+                    menu(open: true) @wire(headless::Menu::Entry) {
                         DropdownMenuSubTrigger &dm_sub_trigger(label: "Invite")
                         DropdownMenuSubContent &dm_sub_content() {
                             DropdownMenuItem(label: "Email")
@@ -613,7 +667,8 @@ export component Story() {
                     }
                 }
             }
-            context_menu {
+            context_menu(open: true) {
+                frame(w: 80dp, h: 28dp) @wire(headless::ContextMenu::Trigger)
                 ContextMenuContent &cm_content() {
                     ContextMenuLabel &cm_label(label: "Actions")
                     ContextMenuGroup &cm_group() {
@@ -626,7 +681,7 @@ export component Story() {
                     ContextMenuRadioGroup &cm_radio_group(value: "a") {
                         ContextMenuRadioItem &cm_radio_item(value: "a", label: "Option A")
                     }
-                    menu @wire(headless::ContextMenu::Entry) {
+                    menu(open: true) @wire(headless::ContextMenu::Entry) {
                         ContextMenuSubTrigger &cm_sub_trigger(label: "More")
                         ContextMenuSubContent &cm_sub_content() {
                             ContextMenuItem(label: "Tools")
@@ -649,7 +704,7 @@ export component Story() {
         "app",
         "Story",
         catalog.clone(),
-        (720.0, 640.0),
+        (720.0, 2400.0),
         DataStore::new(),
     );
     ui.pump(Duration::ZERO).unwrap();
@@ -670,6 +725,26 @@ export component Story() {
         ("components/combobox.fret", "ComboboxSeparator", "combo_sep"),
         ("components/combobox.fret", "ComboboxLabel", "combo_label"),
         ("components/combobox.fret", "ComboboxItem", "combo_item"),
+        ("components/combobox.fret", "ComboboxEmpty", "combo_empty"),
+        ("components/dialog.fret", "DialogClose", "dialog_close"),
+        (
+            "components/edge_overlays.fret",
+            "DrawerHandle",
+            "drawer_handle",
+        ),
+        (
+            "components/radio_group.fret",
+            "RadioGroupIndicator",
+            "radio_group_indicator",
+        ),
+        ("components/select.fret", "SelectSeparator", "select_sep"),
+        ("components/select.fret", "SelectLabel", "select_label"),
+        ("components/select.fret", "SelectItem", "select_item"),
+        (
+            "components/tooltip.fret",
+            "TooltipTrigger",
+            "tooltip_trigger",
+        ),
         (
             "components/edge_overlays.fret",
             "SheetTrigger",
@@ -927,7 +1002,7 @@ export component Story() {
     // Several exported components share a file, so also check that each is used.
     let missing: Vec<_> = fixture
         .declarations("component")
-        .filter(|node| node.exported)
+        .filter(|node| node.visibility() == fret_data::asset::Visibility::Public)
         .filter_map(|component| {
             let source = fixture.source_snapshot(component.span.file_id)?;
             let path = pack.relative(source.uri()?.as_str())?;

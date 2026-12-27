@@ -81,7 +81,7 @@ export component StudioExtras() {
         )
         tree_view {
             col {
-                host_slot @wire(headless::TreeView::Content)
+                host_slot(key: "content") @wire(headless::TreeView::Content)
                 TreeOutlinerViewport(label: "Camera")
             }
         }

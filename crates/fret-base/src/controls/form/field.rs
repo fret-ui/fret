@@ -792,5 +792,6 @@ impl BaseRuntime {
             owner,
             (semantics != ControlSemantics::default()).then_some(semantics),
         );
+        self.project_pin_slots_at(tree, Some(owner));
     }
 }

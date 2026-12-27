@@ -218,7 +218,7 @@ component PinInputControl(
                             invalid: invalid,
                             digit_width: digit_width,
                             digit_height: digit_height,
-                        ) @visual_from(&pin_editor, .invalid) {
+                        ) {
                             export part slot = slot
                         }
                     }

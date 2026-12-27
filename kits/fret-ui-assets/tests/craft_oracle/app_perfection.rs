@@ -487,12 +487,19 @@ export component Scene() {
 }"#,[420,450]).pointer_coarse().mount();
     ui.pump_until_settled().unwrap();
     let mut entries = 0;
-    for id in package_fixtures::endpoints(&ui, "entry").filter(|&id| ui.tree.is_painted(id)) {
+    for (label, role) in [
+        ("A", SemanticsRole::MenuItem),
+        ("B", SemanticsRole::MenuItemCheckBox),
+        ("C", SemanticsRole::MenuItemRadio),
+        ("D", SemanticsRole::MenuItem),
+    ] {
+        let id = only(&ui, Finder::Label(label).and(Finder::Role(role)));
+        assert!(ui.tree.is_painted(id), "{label}");
         let r = required_bounds(&ui, id);
-        assert!(r.height >= 44. && r.width >= 44., "{r:?}");
+        assert!(r.height >= 44. && r.width >= 44., "{label}: {r:?}");
         entries += 1;
     }
-    assert!(entries >= 4, "{entries}");
+    assert_eq!(entries, 4);
     let mut ui = SceneBuilder::new(
         r#"@fret(1)
 import { ToastViewport, compact } from "@fret_ui/app"

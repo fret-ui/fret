@@ -150,11 +150,11 @@ import {
     WorkbenchTitlebarDocument,
     WorkbenchTitlebarTools,
     WorkbenchTitlebarActions,
-    AssetGrid, AssetGridList, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
+    AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
     CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
-    IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerInlineRows, OutlinerRow, PreviewAssetRow,
+    IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
     StudioScrollArea, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
     Vec4Row, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
@@ -249,23 +249,15 @@ export component RegistryStudio() {
                 }
             }
             TreeOutlinerRoot(mode: .Inline) {
-                fill viewport {
-                    OutlinerInlineRows(label: "Outliner", show_guides: false) {
-                        TreeOutlinerEntry(item: { id: 1u64, label: "Root" }) {
-                            TreeOutlinerColumns()
-                            TreeOutlinerAccessories()
-                        }
-                    }
+                TreeOutlinerEntry(item: { id: 1u64, label: "Root" }) {
+                    TreeOutlinerColumns()
+                    TreeOutlinerAccessories()
                 }
             }
-            AssetGridRoot() {
-                fill viewport {
-                    AssetGridList(label: "Assets", selection <=> selected_asset, multiple: false, view_height: 160dp) {
-                        AssetGridScroller() {
-                            AssetGridItems()
-                            AssetGridEmpty()
-                        }
-                    }
+            AssetGridRoot(selection <=> selected_asset) {
+                AssetGridScroller() {
+                    AssetGridItems()
+                    AssetGridEmpty()
                 }
             }
             AssetPickerPopoverRoot() {

@@ -88,7 +88,7 @@ fn command_palette_single_focus_owner_and_active_descendant() {
 fn popover_nested_asset_grid_and_tile_keep_trigger_and_content() {
     let mut ui = scene(
         r#"s::AssetPickerPopoverRoot(open <=> opened,items:[{id:1u64,label:"Clay"}]) {
-        fill tools {s::AssetGridRoot(view_height:140dp, selection <=> selected) {s::AssetTileRoot(asset_key:7u64,label:"Fired clay")}}
+        fill tools {s::AssetGridRoot(view_height:140dp, selection <=> selected) {s::AssetTileRoot(asset_key:7u64,label:"Fired clay") @wire(headless::Listbox::Option)}}
     }"#,
     );
     let panel = keyed(&ui, "asset-picker-panel");

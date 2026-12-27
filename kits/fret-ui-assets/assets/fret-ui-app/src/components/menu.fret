@@ -79,7 +79,7 @@ skin MenuEntrySkin(coarse: Bool, selected: Bool = false, validates: Bool = true)
     cursor: .default
     ...InteractiveSurfaceMotionSkin
     when (.hover || .focused || .focus_visible) && !.disabled { bg: $AppTokens.surface.elevated }
-    when .high_contrast && selected { bg: $AppTokens.accent.selection_subtle }
+    when .high_contrast && selected && !.pressed { bg: $AppTokens.accent.selection_subtle }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .default }
     when .focus_visible && .disabled {
@@ -152,7 +152,11 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
     }
 }
 
-component MenuCheckbox(item: MenuItem, inout? checked: Bool?, close_on_select: Bool?) wraps headless::MenuItemCheckbox {
+component MenuCheckbox(
+    item: MenuItem,
+    inout checked: Bool = state(item.default_checked == true),
+    close_on_select: Bool?,
+) wraps headless::MenuItemCheckbox {
     event select(RowKey)
     event check_request(MenuCheckRequest)
     row &entry(
@@ -193,7 +197,11 @@ component MenuCheckbox(item: MenuItem, inout? checked: Bool?, close_on_select: B
     }
 }
 
-component MenuRadio(item: MenuItem, inout? checked: Bool?, close_on_select: Bool?) wraps headless::MenuItemRadio {
+component MenuRadio(
+    item: MenuItem,
+    inout checked: Bool = state(item.default_checked == true),
+    close_on_select: Bool?,
+) wraps headless::MenuItemRadio {
     event select(RowKey)
     event check_request(MenuCheckRequest)
     row &entry(
@@ -258,7 +266,7 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
     event check_request(MenuCheckRequest)
     if item.kind == .Radio {
         if item.checked != null {
-            MenuRadio(item: item, checked: item.checked, close_on_select: close_on_select)
+            MenuRadio(item: item, checked: item.checked == true, close_on_select: close_on_select)
                 as export part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
@@ -272,8 +280,11 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
         }
     } else if item.kind == .Checkbox || item.checked != null || item.default_checked != null {
         if item.checked != null {
-            MenuCheckbox(item: item, checked: item.checked, close_on_select: close_on_select)
-                as export part entry = entry {
+            MenuCheckbox(
+                item: item,
+                checked: item.checked == true,
+                close_on_select: close_on_select,
+            ) as export part entry = entry {
                 on select(key) => emit self::select(key)
                 on check_request(request) => emit self::check_request(request)
                 export part { indicator, label }
@@ -344,7 +355,6 @@ component MenuBranch(
     let items = item.items
     let inherited_close = item.close_on_select ?? close_on_select
     col(w: 100%, ...root, item_key: item.id, disabled: item.disabled, safe_corridor: safe_corridor)
-        @wire(headless::Menu::Entry)
         as export part entry: Skin<Paint, Typography> {
         row(
             w: 100%,

@@ -589,15 +589,16 @@ export component Combobox(
                                 }
                             }
                         }
-                        slot loading {
-                            text(
-                                loading_label,
-                                role: .status,
-                                a11y_live: .polite,
-                                selectable: false,
-                            )
-                                @wire(headless::Combobox::Loading)
-                                as export part loading: Skin<Paint, Typography>
+                        col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                            @wire(headless::Combobox::Loading) {
+                            slot loading {
+                                text(
+                                    loading_label,
+                                    role: .status,
+                                    a11y_live: .polite,
+                                    selectable: false,
+                                ) as export part loading: Skin<Paint, Typography>
+                            }
                         }
                         if load_error != "" {
                             col(w: 100%, h: .fit, gap: $AppTokens.space.xs)
@@ -624,8 +625,11 @@ export component Combobox(
                                 }
                             }
                         }
-                        slot empty {
-                            ComboboxEmpty(label: empty_label) as export part empty = empty
+                        col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                            @wire(headless::Combobox::Empty) {
+                            slot empty {
+                                ChoiceEmpty(label: empty_label) as export part empty = empty
+                            }
                         }
                         if creatable {
                             ComboboxCreateItem() as export part create_option = create_option {
@@ -722,7 +726,6 @@ export component TagInput(
             fill loading(relay: true) {
                 slot loading {
                     text(loading_label, role: .status, a11y_live: .polite, selectable: false)
-                        @wire(headless::Combobox::Loading)
                         as export part loading: Skin<Paint, Typography>
                 }
             }
@@ -752,7 +755,7 @@ export component TagInput(
             }
             fill empty(relay: true) {
                 slot empty {
-                    ComboboxEmpty(label: empty_label) as export part empty = empty
+                    ChoiceEmpty(label: empty_label) as export part empty = empty
                 }
             }
         }
@@ -1083,7 +1086,10 @@ component TagEditor(
                         export part { option, option_label }
                     }
                 }
-                slot loading
+                col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                    @wire(headless::Combobox::Loading) {
+                    slot loading
+                }
                 if load_error != "" {
                     col(w: 100%, h: .fit, gap: $AppTokens.space.xs)
                         @wire(headless::Combobox::Failure) {
@@ -1091,7 +1097,10 @@ component TagEditor(
                         slot retry
                     }
                 }
-                slot empty
+                col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                    @wire(headless::Combobox::Empty) {
+                    slot empty
+                }
             }
         }
     }

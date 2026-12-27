@@ -86,7 +86,8 @@ fn app_bidirectional_exported_catalog_is_complete() {
 import {
     Accordion, ActionBar, AppTokens, Button, CardFrame, Collapsible, CommandGroup, CommandOption,
     CommandSeparator, ConfirmDialog, DataGrid, Drawer, FieldGroup, Frame, FramePanel, KbdSequence,
-    ListRow, PageHeader, PasswordInput, RadioGroup, SettingsRow, Sheet, Slider, Submenu, TextArea,
+    ListRow, PageHeader, PasswordInput, RadioGroup, RadioGroupIndicator, RadioGroupItem,
+    RadioGroupRoot, SettingsRow, Sheet, Slider, Submenu, TextArea,
     ToggleGroup, Toolbar, Tooltip, TooltipProvider, VirtualList, light,
 } from "@fret_ui/app"
 import { Gallery } from "@fret_ui/app/gallery"
@@ -118,6 +119,13 @@ export component CoreExtras() {
             selected <=> radio_sel,
             items: [{ id: 1u64, label: "Standard" }, { id: 2u64, label: "Pro" }],
         )
+        RadioGroupRoot::<RowKey>(label: "Tier", selected <=> radio_sel) {
+            RadioGroupItem::<RowKey>(value: 1u64, label: "Custom") {
+                fill indicator {
+                    RadioGroupIndicator()
+                }
+            }
+        }
         FieldGroup(title: "Credentials", description: "Account security") {
             PasswordInput(value <=> password, label: "Passphrase", allow_reveal: true, show_submit: true)
         }
@@ -162,10 +170,15 @@ export component CoreExtras() {
         Sheet(open <=> sheet_open, title: "Details sheet") {
             text("Sheet body")
         }
-        CommandGroup(heading: "Actions") {
-            CommandOption(item: { id: 1u64, label: "Export PNG" })
+        command_palette(open: true) {
+            col @wire(headless::CommandPalette::Content) {
+                text_input @wire(headless::CommandPalette::Input)
+                CommandGroup(heading: "Actions") {
+                    CommandOption(item: { id: 1u64, label: "Export PNG" })
+                }
+                CommandSeparator()
+            }
         }
-        CommandSeparator()
         VirtualList::<String>(adapter: null, label: "Dynamic virtual rows", empty: true, h: 96dp)
         KbdSequence(strokes: ["Primary+K", "Primary+S"], active_prefix: "Primary+K")
     }

@@ -38,13 +38,12 @@ skin ToggleSizeSkin(size: ButtonSize, coarse: Bool) {
 }
 
 skin ToggleSkin(invalid: Bool = false) {
-    ...InteractiveSurfaceMotionSkin
+    ...InstantPressMotionSkin
     color: $AppTokens.text.primary
     bg: #00000000
     border: { width: 1px, color: #00000000 }
     when .hover && !.disabled && !.checked { bg: $AppTokens.surface.hover }
     when .checked {
-        @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear)
         bg: $AppTokens.surface.elevated
         when .hover && !.disabled {
             bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.4)
@@ -176,7 +175,7 @@ context toggle_group_joined: Bool = true
 context toggle_group_invalid: Bool = false
 
 skin ToggleGroupItemSkin(variant: ToggleVariant) {
-    ...InteractiveSurfaceMotionSkin
+    ...InstantPressMotionSkin
     color: $AppTokens.text.primary
     bg: #00000000
     border: { width: 1px, color: variant == .Outline ? $AppTokens.border.input : #00000000 }
@@ -231,7 +230,7 @@ skin ToggleGroupItemSkin(variant: ToggleVariant) {
 }
 
 skin ToggleGroupJoinedItemSkin {
-    ...InteractiveSurfaceMotionSkin
+    ...InstantPressMotionSkin
     color: $AppTokens.text.primary
     bg: #00000000
     border: { width: 0px, color: #00000000 }

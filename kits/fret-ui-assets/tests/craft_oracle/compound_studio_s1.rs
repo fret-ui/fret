@@ -369,7 +369,7 @@ import "@fret_ui/studio" as s
 export component Scene() {{col(w:100vw,h:100vh,direction:.{name}){{
  tree_view {{
     col {{
-    host_slot @wire(headless::TreeView::Content)
+    host_slot(key: "content") @wire(headless::TreeView::Content)
     s::TreeOutlinerViewport(label:"Layer")
     s::TreeOutlinerViewport(label:"Mesh.obj",label_stem:"Mesh",label_suffix:".obj")
     }}

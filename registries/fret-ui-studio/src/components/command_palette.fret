@@ -9,7 +9,7 @@ import { StudioDensityTokens, stream_height } from "../themes/density.fret"
 
 import { IconButton, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
-import { StudioPopupSkin } from "./asset_picker_popover.fret"
+import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
 export struct CommandItem {
     id: RowKey
@@ -74,10 +74,6 @@ skin StudioCommandPanelSkin {
     gap: 0dp
     overflow: .clip
 }
-
-keyframes command_palette_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
-
-keyframes command_palette_enter { from { opacity: 0.0 } to { opacity: 1.0 } }
 
 export component CommandGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::CommandPalette::Group {
     col(w: 100%, h: .fit, gap: 2dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
@@ -282,11 +278,14 @@ export component CommandPalette(
             }
         }
         on back => emit self::back()
-        row(key: trigger_key, skin: StudioButtonSkin, align_y: .center, a11y_label: palette_label)
-            @wire(headless::CommandPalette::Trigger)
-            as export part trigger: Skin<Paint> {
-            on click => emit self::open()
-            slot trigger {
+        slot trigger {
+            row(
+                key: trigger_key,
+                skin: StudioButtonSkin,
+                align_y: .center,
+                a11y_label: palette_label,
+            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint> {
+                on click => emit self::open()
                 text(
                     t("fret-ui-studio-commands"),
                     color: $StudioTokens.text.primary,
@@ -307,14 +306,14 @@ export component CommandPalette(
             @wire(headless::CommandPalette::Content)
             as export part content: Skin<Paint>
             @animation(
-                frames: command_palette_enter,
+                frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
                 track: "studio.command_palette.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
-                frames: command_palette_exit,
+                frames: studio_popup_exit,
                 duration: $StudioTokens.motion.popup_exit,
                 track: "studio.command_palette.exit",
                 curve: .ease_out,

@@ -172,7 +172,7 @@ export(package) component AccordionTriggerRow<K>(
         as export part heading: Skin<Paint> {
         row &trigger(
             key: "accordion_toggle",
-            ...root,
+            ...root<Layout, Paint, Typography, Motion, A11y>,
             w: attached ? .auto : 100%,
             skin: attached ? null : DisclosureTriggerSkin,
             distribute: .space_between,

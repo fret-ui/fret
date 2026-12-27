@@ -147,7 +147,12 @@ pub(crate) const PIN_INPUT: ControlSpec = ControlSpec {
             &["data-pin-pattern", "data-pin-length"],
         ),
         project(Some(CARET), Role::Auto, P::empty(), &["data-active"]),
-        project(Some(SLOT), Role::Auto, P::SELECTED, PIN_SLOT_ATTRS),
+        project(
+            Some(SLOT),
+            Role::Auto,
+            P::SELECTED.union(P::INVALID),
+            PIN_SLOT_ATTRS,
+        ),
     ],
     focus_owner: Some(INPUT),
     active_descendant_target: None,
