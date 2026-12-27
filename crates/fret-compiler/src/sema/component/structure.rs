@@ -1,0 +1,564 @@
+//! Contract checks that depend on the effective flow of a call site.
+use super::*;
+use crate::hir::{Forward, Handle};
+use fret_loader::schema::{CAP_A11Y, CAP_COMPOSITE, CAP_HIT, CAP_LAYOUT, CAP_TRANSFORM};
+
+pub(super) fn exclusive(a: &[BranchCondition], b: &[BranchCondition]) -> bool {
+    use BranchCondition::*;
+    a.iter().any(|x| {
+        b.iter().any(|y| match (x, y) {
+            (WhenTrue(l), WhenFalse(r)) | (WhenFalse(l), WhenTrue(r)) => l == r,
+            (
+                MatchArm {
+                    input: l,
+                    arm_index: i,
+                },
+                MatchArm {
+                    input: r,
+                    arm_index: j,
+                },
+            ) => l == r && i != j,
+            _ => false,
+        })
+    })
+}
+
+fn label(body: &BodyHir, block: Block) -> Option<&str> {
+    body.block(block)?.iter().find_map(|s| match *s {
+        HirStmt::Label(n) | HirStmt::Binder(n) => body.text(n),
+        _ => None,
+    })
+}
+fn handle(body: &BodyHir, e: ExprId) -> Option<&str> {
+    if let HirExpr::HandleRef(n) = body.exprs().get(e)? {
+        body.text(*n)
+    } else {
+        None
+    }
+}
+
+impl HirFlow<'_> {
+    pub(super) fn validate_calls(&self, owner: OwnerId, r: &mut HirResolver<'_>) {
+        let b = self.body;
+        let mut hosts = BTreeMap::new();
+        let mut repeated = BTreeSet::new();
+        let mut uses = Vec::new();
+        let mut slot_handles = BTreeSet::new();
+        for slot in b.slots().values() {
+            for s in b.block(slot.contract).unwrap_or_default() {
+                if let HirStmt::Control(Control::Payload(true), p) = *s {
+                    for s in b.block(p).unwrap_or_default() {
+                        if let HirStmt::Control(Control::Payload(false), a) = *s {
+                            for s in b.block(a).unwrap_or_default() {
+                                if let HirStmt::Expr(e) = *s
+                                    && let Some(n) = handle(b, e)
+                                {
+                                    slot_handles.insert(n);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (id, node) in b.nodes().iter() {
+            let tag = nominal_name(b, node.tag).unwrap_or_default();
+            let callee = self
+                .scope
+                .resolve(&tag)
+                .and_then(|s| self.universe.component_contracts.get(&s.owner));
+            let block = node_body_block(b, node);
+            if tag == "frame"
+                && block.is_some_and(|x| {
+                    self.block(x).max > 1 && !matches!(b.block(x), Some([HirStmt::Slot(_)]))
+                })
+            {
+                r.error_at(owner, id, "E301", "frame accepts at most one flow child");
+            }
+            let native_host = node_has_directive(b, node, BuiltinDirective::PortalHost);
+            let own = node.handle.and_then(|e| handle(b, e));
+            if let Some(n) = own {
+                hosts.insert(
+                    n,
+                    native_host || callee.is_some_and(|c| !c.root_lacks_portal_host),
+                );
+            }
+            let portal = node_has_directive(b, node, BuiltinDirective::Portal);
+            if !portal && node_has_directive(b, node, BuiltinDirective::AnchorTo) {
+                r.error_at(owner, id, "E310", "@anchor_to requires @portal");
+            }
+            for s in node_items(b, node) {
+                if let HirStmt::Attach(a) = s
+                    && let Some(att) = b.attachments().get(a)
+                {
+                    for arg in att.args.get(b.args()).unwrap_or_default() {
+                        if let HirArg::Value(e) | HirArg::Named(_, e) = *arg
+                            && let Some(n) = handle(b, e)
+                        {
+                            uses.push((e, n, own, att.kind));
+                        }
+                    }
+                }
+            }
+            let mut seen = BTreeSet::new();
+            for s in block.and_then(|x| b.block(x)).unwrap_or_default() {
+                let name = match *s {
+                    HirStmt::Control(Control::Fill(_), f) => label(b, f).unwrap_or_default(),
+                    HirStmt::Forward(fid)
+                        if let Some(f) = b.forwards().get(fid)
+                            && f.kind == ForwardKind::Slot =>
+                    {
+                        f.inner.and_then(|n| b.text(n)).unwrap_or_default()
+                    }
+                    _ => continue,
+                };
+                if !seen.insert(name) || callee.is_none_or(|c| !c.slots.contains_key(name)) {
+                    r.error_at(
+                        owner,
+                        id,
+                        "E410",
+                        format!("unknown or duplicate fill for slot {name}"),
+                    );
+                }
+            }
+            let Some(c) = callee else {
+                continue;
+            };
+            for (name, slot) in &c.slots {
+                let supplied = self.find_fill_cardinality(node, name);
+                if supplied.map_or(slot.required, |card| {
+                    slot.cardinality == SlotCardinality::ExactOne && card != FlowCardinality::ONE
+                }) {
+                    r.error_at(
+                        owner,
+                        id,
+                        "E410",
+                        if supplied.is_none() {
+                            format!("slot {name} requires a fill")
+                        } else {
+                            format!("slot {name} requires exactly one flow root")
+                        },
+                    );
+                }
+                if supplied.is_none() || (!slot.repeatable && slot.parts.is_empty()) {
+                    continue;
+                }
+                let Some(mut content) = block else { continue };
+                for s in b.block(content).unwrap_or_default() {
+                    if let HirStmt::Control(Control::Fill(_), fb) = *s
+                        && label(b, fb).unwrap_or_default() == name
+                        && let Some(sc) =
+                            b.block(fb)
+                                .unwrap_or_default()
+                                .iter()
+                                .find_map(|s| match *s {
+                                    HirStmt::Control(Control::Scope, sc) => Some(sc),
+                                    _ => None,
+                                })
+                    {
+                        content = sc;
+                    }
+                }
+                for s in b.block(content).unwrap_or_default() {
+                    if let HirStmt::Node(child) = *s
+                        && let Some(n) = b.nodes().get(child)
+                    {
+                        if slot.repeatable
+                            && let Some(k) = n.handle.and_then(|e| handle(b, e))
+                        {
+                            repeated.insert(k);
+                        }
+                        if !slot.parts.is_empty()
+                            && let Some(t) = nominal_name(b, n.tag)
+                            && let Some(cc) = self
+                                .scope
+                                .resolve(&t)
+                                .and_then(|s| self.universe.component_contracts.get(&s.owner))
+                            && cc
+                                .root_capability_mask
+                                .is_none_or(|caps| slot.capability_mask & !caps != 0)
+                        {
+                            r.error_at(
+                                owner,
+                                child,
+                                "E412",
+                                "slot part requires explicit root capabilities",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (e, n, own, kind) in uses {
+            if repeated.contains(n) {
+                r.error_at(
+                    owner,
+                    e,
+                    "E_LOOP_SCOPED_HANDLE",
+                    "handle belongs to a repeated fill",
+                );
+            }
+            if kind == AttachmentKind::Directive(BuiltinDirective::Portal)
+                && (own == Some(n) || (!slot_handles.contains(n) && hosts.get(n) != Some(&true)))
+            {
+                r.error_at(
+                    owner,
+                    e,
+                    "E310",
+                    "@portal target requires an independent @portal_host",
+                );
+            }
+        }
+    }
+}
+
+pub(in crate::sema) fn node_items<'a>(
+    b: &'a BodyHir,
+    node: &HirNode,
+) -> impl Iterator<Item = HirStmt> + 'a {
+    [
+        Some(node.children),
+        node_actuals_block(b, node),
+        node_body_block(b, node),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|x| b.block(x).unwrap_or_default())
+    .copied()
+}
+
+fn names(mask: u8) -> String {
+    [
+        (CAP_LAYOUT, "Layout"),
+        (CAP_PAINT, "Paint"),
+        (CAP_TYPOGRAPHY, "Typography"),
+        (CAP_MOTION, "Motion"),
+        (CAP_A11Y, "A11y"),
+        (CAP_HIT, "Hit"),
+        (CAP_COMPOSITE, "Composite"),
+        (CAP_TRANSFORM, "Transform"),
+    ]
+    .into_iter()
+    .filter_map(|(bit, n)| (mask & bit != 0).then_some(n))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+fn grant(u: &SemaUniverse<'_>, owner: OwnerId, name: &str) -> Option<crate::RelatedSpan> {
+    let (snap, _, b) = u.body(owner)?;
+    let span = b
+        .parts()
+        .iter()
+        .find_map(|(id, p)| {
+            (p.exported && b.text(p.name) == Some(name))
+                .then(|| checked_span(snap, owner, id))
+                .flatten()
+        })
+        .or_else(|| {
+            b.forwards().iter().find_map(|(id, f)| {
+                (f.kind == ForwardKind::Part
+                    && f.effective_outer.and_then(|n| b.text(n)) == Some(name))
+                .then(|| checked_span(snap, owner, id))
+                .flatten()
+            })
+        })?;
+    Some(crate::RelatedSpan {
+        path: u.path(owner.file).into(),
+        span,
+        message: format!("export part `{name}` declared here"),
+    })
+}
+
+#[derive(Default)]
+struct StyleUse {
+    mask: u8,
+    labels: Vec<(String, u8)>,
+}
+impl StyleUse {
+    fn push(&mut self, name: String, bits: u8) {
+        if bits != 0 {
+            self.mask |= bits;
+            self.labels.push((name, bits));
+        }
+    }
+    fn collect(&mut self, b: &BodyHir, s: HirStmt, params: Option<&ComponentContract>) {
+        match s {
+            HirStmt::Attr(id) => {
+                if let Some(HirAttr::Property(Some(k), e)) = b.attrs().get(id)
+                    && let Some(k) = b.text(*k)
+                    && params.is_none_or(|c| !c.parameters.contains_key(k))
+                {
+                    self.push(
+                        format!("property `{k}`"),
+                        crate::sema::property_caps_hir(b, k, Some(*e)),
+                    );
+                }
+            }
+            HirStmt::Attach(id) => {
+                if let Some(a) = b.attachments().get(id)
+                    && let AttachmentKind::Directive(d) = a.kind
+                {
+                    let mask = match d.name() {
+                        "transition" | "animation" | "flip" => CAP_MOTION,
+                        "material" => CAP_PAINT,
+                        _ => 0,
+                    };
+                    self.push(format!("directive `@{}`", d.name()), mask);
+                }
+            }
+            HirStmt::Rule(id) => {
+                if let Some(rule) = b.rules().get(id) {
+                    if matches!(b.exprs().get(rule.condition),Some(HirExpr::Binary{lhs,..}) if matches!(b.exprs().get(*lhs),Some(HirExpr::Field{base,..}) if body_path_string(b,*base).as_deref()==Some("container")))
+                    {
+                        self.push("container condition".into(), CAP_LAYOUT);
+                    }
+                    self.block(b, rule.effects);
+                }
+            }
+            HirStmt::Control(Control::Scope, sc) => self.block(b, sc),
+            _ => {}
+        }
+    }
+    fn block(&mut self, b: &BodyHir, sc: Block) {
+        for s in b.block(sc).unwrap_or_default() {
+            self.collect(b, *s, None);
+        }
+    }
+    fn diagnostic(
+        &self,
+        u: &SemaUniverse<'_>,
+        owner: OwnerId,
+        target: OwnerId,
+        name: &str,
+        allowed: Option<u8>,
+    ) -> CompilerDiagnostic {
+        let mask = allowed.unwrap_or_default();
+        let violations = self
+            .labels
+            .iter()
+            .filter_map(|(n, b)| (*b & !mask != 0).then_some(n.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut d = CompilerDiagnostic::error(
+            "E412",
+            u.path(owner.file),
+            u.snapshot(owner.file).and_then(|s| owner_span(s, owner)),
+            format!(
+                "`{name}` grants capabilities [{}], but {violations} requires [{}]",
+                names(mask),
+                names(self.mask)
+            ),
+        );
+        if let Some(span) = grant(u, target, name) {
+            d.related_spans = span.into();
+        }
+        d
+    }
+}
+
+impl SlotWalkCtx<'_, '_> {
+    fn check_ancestor(&mut self, name: &str, allowed: Option<u8>) {
+        let mut used = StyleUse::default();
+        let mut count = 0;
+        for level in &self.ancestor_skins {
+            let mut active = false;
+            let mut seen = BTreeSet::new();
+            let mut pending = level.iter().collect::<Vec<_>>();
+            while let Some(skin) = pending.pop() {
+                if !seen.insert(skin.owner) {
+                    continue;
+                }
+                pending.extend(
+                    skin.spreads
+                        .iter()
+                        .filter_map(|o| self.universe.skins.get(o)),
+                );
+                if let Some(&caps) = skin.part_caps.get(name) {
+                    active = true;
+                    used.mask |= caps;
+                    if let Some((_, _, b)) = skin.owner.and_then(|o| self.universe.body(o)) {
+                        for s in b
+                            .skins()
+                            .values()
+                            .iter()
+                            .flat_map(|skin| b.block(skin.effects).unwrap_or_default())
+                        {
+                            if let HirStmt::Control(Control::Part, p) = *s
+                                && label(b, p) == Some(name)
+                            {
+                                used.block(b, p);
+                            }
+                        }
+                    }
+                }
+            }
+            count += usize::from(active);
+        }
+        if count > 1 {
+            self.resolver.error_owner(
+                self.owner,
+                "E416",
+                format!("overlapping ancestor skins style part {name}"),
+            );
+        }
+        if allowed.is_some_and(|mask| used.mask & !mask != 0) {
+            self.resolver.diagnostics.push(used.diagnostic(
+                self.universe,
+                self.owner,
+                self.owner,
+                name,
+                allowed,
+            ));
+        }
+    }
+    pub(super) fn check_part_forward(
+        &mut self,
+        id: Handle<Forward>,
+        outer: &str,
+        inner: &str,
+        requested: Option<u8>,
+        callee: Option<&ComponentContract>,
+    ) {
+        let Some(c) = callee else {
+            self.resolver.error_at(
+                self.owner,
+                id,
+                "E412",
+                "forwarding requires a component part",
+            );
+            return;
+        };
+        let allowed = c.parts.get(inner).copied();
+        if allowed.is_none() || requested.is_some_and(|m| m & !allowed.unwrap_or_default() != 0) {
+            let used = StyleUse {
+                mask: requested.unwrap_or_default(),
+                ..Default::default()
+            };
+            self.resolver.diagnostics.push(used.diagnostic(
+                self.universe,
+                self.owner,
+                c.owner,
+                inner,
+                allowed,
+            ));
+        }
+        self.check_ancestor(outer, requested.or(allowed));
+    }
+    pub(super) fn check_styles(
+        &mut self,
+        id: NodeId,
+        node: &HirNode,
+        callee: Option<&ComponentContract>,
+    ) {
+        let b = self.body;
+        let mut root = StyleUse::default();
+        for s in node_items(b, node) {
+            match s {
+                HirStmt::Part(p) => {
+                    if let Some(part) = b.parts().get(p)
+                        && let Some(name) = b.text(part.name)
+                    {
+                        let requested = part.caps.map(|caps| resolve_caps(b, caps).0);
+                        let inner = part.inner.and_then(|n| b.text(n));
+                        let allowed = match (callee, inner) {
+                            (Some(c), Some(n)) => c.parts.get(n).copied(),
+                            (Some(c), None) => c.root_capability_mask,
+                            (None, Some(_)) => None,
+                            (None, None) => Some(u8::MAX),
+                        };
+                        if allowed.is_none()
+                            || requested.is_some_and(|m| m & !allowed.unwrap_or_default() != 0)
+                        {
+                            let used = StyleUse {
+                                mask: requested.unwrap_or_default(),
+                                ..Default::default()
+                            };
+                            self.resolver.diagnostics.push(used.diagnostic(
+                                self.universe,
+                                self.owner,
+                                callee.map_or(self.owner, |c| c.owner),
+                                inner.unwrap_or(name),
+                                allowed,
+                            ));
+                        }
+                        self.check_ancestor(name, requested.or(allowed));
+                    }
+                }
+                HirStmt::Control(Control::Override, sc) => {
+                    if let Some(c) = callee
+                        && let Some(name) = label(b, sc)
+                    {
+                        let mut used = StyleUse::default();
+                        used.block(b, sc);
+                        let allowed = c.parts.get(name).copied();
+                        if allowed.is_none_or(|m| used.mask & !m != 0) {
+                            self.resolver.diagnostics.push(used.diagnostic(
+                                self.universe,
+                                self.owner,
+                                c.owner,
+                                name,
+                                allowed,
+                            ));
+                        }
+                    }
+                }
+                HirStmt::Control(_, _) => {}
+                _ if callee.is_some() => root.collect(b, s, callee),
+                _ => {}
+            }
+        }
+        if let Some(c) = callee
+            && root.mask & !c.root_capability_mask.unwrap_or_default() != 0
+        {
+            let mut d = root.diagnostic(
+                self.universe,
+                self.owner,
+                c.owner,
+                "root",
+                c.root_capability_mask,
+            );
+            d.span = checked_span(self.snapshot, self.owner, id);
+            self.resolver.diagnostics.push(d);
+        }
+    }
+}
+
+pub(in crate::sema) fn mod_parts(
+    u: &SemaUniverse<'_>,
+    owner: OwnerId,
+    contract: &ComponentContract,
+    diags: &mut Vec<CompilerDiagnostic>,
+) {
+    let Some((snap, _, b)) = u.body(owner) else {
+        return;
+    };
+    let mut pending = vec![b.root().fields];
+    while let Some(block) = pending.pop() {
+        for stmt in b.block(block).unwrap_or_default() {
+            match *stmt {
+                HirStmt::Control(Control::Part, p) => {
+                    if let Some(name) = label(b, p) {
+                        let mut used = StyleUse::default();
+                        used.block(b, p);
+                        let allowed = contract.parts.get(name).copied();
+                        if allowed.is_none_or(|m| used.mask & !m != 0) {
+                            diags.push(used.diagnostic(u, owner, contract.owner, name, allowed));
+                        }
+                    }
+                }
+                HirStmt::Control(Control::Scope, sc) => pending.push(sc),
+                _ => {}
+            }
+        }
+    }
+    for (_, rule) in b.rules().iter() {
+        if matches!(b.exprs().get(rule.condition), Some(HirExpr::TokenRef(..))) {
+            diags.push(CompilerDiagnostic::error(
+                "E412",
+                u.path(owner.file),
+                checked_span(snap, owner, rule.condition),
+                "Mod guards require pseudo states",
+            ));
+        }
+    }
+}

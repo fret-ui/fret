@@ -1,5 +1,10 @@
 //! Typed HIR expression and statement resolution with ADR-0006 `Secret<T>` taint firewall.
 
+mod controllers;
+mod directives;
+pub(super) mod domains;
+mod provenance;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Taint, expr::PSEUDO_STATES};
@@ -70,6 +75,7 @@ pub struct BodyCheckOutput {
     pub slot_payload_types: BTreeMap<String, Vec<(String, String, Taint)>>,
     /// Worst-case parent axes at each slot site inside this component.
     pub slot_parent_axes: BTreeMap<String, Axes>,
+    pub(super) controller_relays: BTreeSet<String>,
     pub(super) payloads: Option<std::sync::Arc<ContractPayloads>>,
     /// Diagnostics emitted during body checking.
     pub diagnostics: Vec<CompilerDiagnostic>,
@@ -163,7 +169,44 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
             checker.check_value_decl();
         }
         ItemKind::Skin => checker.check_skin_decl(),
-        ItemKind::Keyframes | ItemKind::Keymap | ItemKind::ModOverride => {
+        ItemKind::Keymap => {
+            let env = LocalEnv::default();
+            for (_, expr) in body.exprs().iter() {
+                let HirExpr::Call { callee, args } = *expr else {
+                    continue;
+                };
+                let Some(action) = body_path_string(body, callee)
+                    .and_then(|name| universe.resolve(owner.file, &name))
+                    .filter(|sym| sym.kind == ItemKind::Action)
+                else {
+                    continue;
+                };
+                let Some(fields) = checker.resolve_action_payload_fields(&action) else {
+                    continue;
+                };
+                for (index, arg) in args.get(body.args()).unwrap_or_default().iter().enumerate() {
+                    let (id, field) = match *arg {
+                        HirArg::Value(e) => (e, fields.get(index)),
+                        HirArg::Named(k, e) => {
+                            (e, fields.iter().find(|(n, _)| n.as_deref() == body.text(k)))
+                        }
+                        _ => continue,
+                    };
+                    if let Some((_, ty)) = field {
+                        checker.check_expr_assigned(id, &env, *ty);
+                        checker.host_size(id, &env);
+                    } else {
+                        checker.push_error(
+                            checker.expr_span(id),
+                            "E205",
+                            "unknown action payload argument",
+                        );
+                    }
+                }
+            }
+            checker.check_block_stmts(body.root().fields, &mut LocalEnv::default(), false);
+        }
+        ItemKind::Keyframes | ItemKind::ModOverride => {
             checker.check_block_stmts(body.root().fields, &mut LocalEnv::default(), false);
         }
         _ => {}
@@ -173,6 +216,8 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
 
 #[derive(Debug, Clone)]
 struct LocalBinding {
+    controller_payload: bool,
+    relay: bool,
     ty: TypeId,
     writable: bool,
     is_param: bool,
@@ -222,6 +267,15 @@ impl Payloads {
     }
 }
 
+// Keep the resolved terminal element for conditional properties as well as
+// actuals. Direct native names are diagnosed by the node walk in hir_lint.
+#[derive(Debug, Clone)]
+struct PropertyTarget {
+    tag: String,
+    element: String,
+    forwarded: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 struct LocalEnv {
     locals: BTreeMap<String, LocalBinding>,
@@ -233,6 +287,14 @@ struct LocalEnv {
     attached_axes: BTreeMap<String, Axes>,
     component_events: BTreeMap<String, Vec<(Option<String>, TypeId)>>,
     in_pseudo: bool,
+    property_target: Option<PropertyTarget>,
+    native_node: Option<NodeId>,
+    wrapped: Option<(NodeId, String)>,
+    immutable: BTreeMap<String, ExprId>,
+    scroll_guard: bool,
+    scroll_axis: Option<String>,
+    int_constants: BTreeMap<String, i64>,
+    optional_channel: BTreeSet<String>,
 }
 
 impl LocalEnv {
@@ -245,9 +307,14 @@ impl LocalEnv {
         is_param: bool,
     ) {
         if name != "_" && !name.is_empty() {
+            self.immutable.remove(&name);
+            self.int_constants.remove(&name);
+            self.optional_channel.remove(&name);
             self.locals.insert(
                 name,
                 LocalBinding {
+                    controller_payload: false,
+                    relay: false,
                     ty,
                     writable,
                     is_param,
@@ -269,6 +336,7 @@ struct ExprChecker<'a> {
     layout_requirements: (bool, bool),
     payloads: Payloads,
     slot_axes: BTreeMap<String, Axes>,
+    controller_relays: BTreeSet<String>,
     active_functions: BTreeSet<OwnerId>,
     instantiation_depth: usize,
 }
@@ -294,6 +362,7 @@ impl<'a> ExprChecker<'a> {
             layout_requirements: (false, false),
             payloads: Payloads::default(),
             slot_axes: BTreeMap::new(),
+            controller_relays: BTreeSet::new(),
             active_functions: BTreeSet::new(),
             instantiation_depth,
         }
@@ -313,6 +382,8 @@ impl<'a> ExprChecker<'a> {
     }
 
     fn finish(mut self) -> BodyCheckOutput {
+        self.check_directives();
+        self.check_static_styles();
         let expr_taints: Vec<Taint> = self
             .expr_types
             .iter()
@@ -363,6 +434,7 @@ impl<'a> ExprChecker<'a> {
             },
             slot_payload_types,
             payloads,
+            controller_relays: self.controller_relays,
             slot_parent_axes: self.slot_axes,
             diagnostics,
         }
@@ -532,6 +604,9 @@ impl<'a> ExprChecker<'a> {
             parent_axes,
             ..LocalEnv::default()
         };
+        if let (Some(w), Some(root)) = (wraps, verified_root) {
+            env.wrapped = Some((root, w.path.clone()));
+        }
         let mut accepts_secret = false;
         for (_, param) in extract_param_handles(self.body) {
             if is_root_props_param(&param) {
@@ -554,7 +629,18 @@ impl<'a> ExprChecker<'a> {
             }
             let writable = param.inout.is_some();
             let is_channel = param.inout.is_some();
-            env.bind(pname, ty, writable, is_channel, true);
+            env.bind(pname.clone(), ty, writable, is_channel, true);
+            if matches!(
+                param.inout,
+                Some(crate::hir::InoutMode::PureRelay | crate::hir::InoutMode::LocalState(_))
+            ) {
+                env.optional_channel.insert(pname.clone());
+            }
+            if matches!(param.inout, Some(crate::hir::InoutMode::PureRelay))
+                && let Some(local) = env.locals.get_mut(&pname)
+            {
+                local.relay = true;
+            }
         }
 
         if let Some(w) = wraps
@@ -674,7 +760,23 @@ impl<'a> ExprChecker<'a> {
                         None => self.check_expr(eid, env, None),
                     };
                     if let Some(p) = pat {
+                        let projections = self.projected_values(eid, env);
+                        let value = domains::integer(self.body, eid, env).or_else(|| {
+                            let first = domains::integer(self.body, *projections.first()?, env)?;
+                            projections
+                                .iter()
+                                .all(|v| domains::integer(self.body, *v, env) == Some(first))
+                                .then_some(first)
+                        });
                         self.bind_pattern(p, ty, env);
+                        if let Some(HirPattern::Bind(n)) = self.body.patterns().get(p)
+                            && let Some(name) = self.body.text(*n)
+                        {
+                            env.immutable.insert(name.into(), eid);
+                            if let Some(i) = value {
+                                env.int_constants.insert(name.into(), i);
+                            }
+                        }
                     }
                 }
             }
@@ -718,7 +820,7 @@ impl<'a> ExprChecker<'a> {
             HirStmt::Node(nid) => self.check_node(nid, env),
             HirStmt::Slot(sid) => self.check_slot_stmt(sid, env),
             HirStmt::Forward(fid) => self.check_forward_stmt(fid, env),
-            HirStmt::Control(Control::Fill(_), fb) => self.check_fill_stmt(fb, env),
+            HirStmt::Control(Control::Fill(parens), fb) => self.check_fill_stmt(fb, env, parens),
             HirStmt::Control(Control::If, ib) => self.check_if_stmt(ib, env, in_style),
             HirStmt::Control(Control::Match, mb) => self.check_match_stmt(mb, env, in_style),
             HirStmt::Control(Control::For, fb) => self.check_for_stmt(fb, env),
@@ -727,6 +829,12 @@ impl<'a> ExprChecker<'a> {
                 self.check_consume_stmt(is_inout, cb, env);
             }
             HirStmt::Control(Control::On(_), ob) => self.check_on_stmt(ob, env),
+            HirStmt::Control(Control::Emit | Control::WriteIntent, _)
+                if self.body.root().kind == ItemKind::Keyframes =>
+            {
+                self.resolver
+                    .error_owner(self.owner, "E504", "keyframes cannot emit events")
+            }
             HirStmt::Control(Control::Emit, eb) => self.check_emit_stmt(eb, env),
             HirStmt::Control(Control::WriteIntent, wb) => self.check_write_intent_stmt(wb, env),
             HirStmt::Control(Control::Set, sb) => self.check_set_stmt(sb, env),
@@ -747,6 +855,21 @@ impl<'a> ExprChecker<'a> {
                     }
                 }
             }
+            HirStmt::Control(Control::Spread(_), sc) if self.body.root().kind == ItemKind::Skin => {
+                for s in self.body.block(sc).unwrap_or_default() {
+                    if let HirStmt::Argument(a) = *s
+                        && let Some(HirArg::Named(_, x) | HirArg::Value(x)) =
+                            self.body.args().get(a.index())
+                        && matches!(self.body.exprs().get(*x), Some(HirExpr::TokenRef(..)))
+                    {
+                        self.push_error(
+                            self.expr_span(*x),
+                            "E416",
+                            "skin spread arguments require discrete parameters or constants",
+                        );
+                    }
+                }
+            }
             HirStmt::Rule(rid) => {
                 if let Some(rule) = self.body.rules().get(rid) {
                     let mut cond_env = env.clone();
@@ -762,6 +885,7 @@ impl<'a> ExprChecker<'a> {
                         &mut self.resolver.diagnostics,
                     );
                     let mut body_env = env.clone();
+                    body_env.scroll_guard |= self.reads_scroll(rule.condition, env);
                     self.check_block_stmts(rule.effects, &mut body_env, true);
                 }
             }
@@ -775,7 +899,14 @@ impl<'a> ExprChecker<'a> {
                         let ty = self.check_expr(*eid, env, Some(expected));
                         self.check_secret_sink_type(*eid, ty, expected);
                     } else {
-                        let ty = self.check_property(prop, *eid, env);
+                        let ty = self.check_domain(
+                            env.property_target.as_ref(),
+                            aid,
+                            prop,
+                            *eid,
+                            env,
+                            in_style,
+                        );
                         TaintFirewall::check_sink(
                             &self.resolver.types,
                             ty,
@@ -798,6 +929,7 @@ impl<'a> ExprChecker<'a> {
                 let mut nested = env.clone();
                 self.check_block_stmts(b, &mut nested, in_style);
             }
+            HirStmt::Motion(crate::hir::Motion::Frame, b) => self.check_block_stmts(b, env, true),
             HirStmt::Motion(crate::hir::Motion::Choreography, cb) => {
                 for s in self.body.block(cb).unwrap_or_default() {
                     if let HirStmt::Expr(eid) = *s {
@@ -828,6 +960,31 @@ impl<'a> ExprChecker<'a> {
             .filter(|s| s.kind == ItemKind::Component);
         let callee_owner = callee_sym.as_ref().map(|s| s.owner);
 
+        let contract = callee_owner.and_then(|o| self.universe.component_contracts.get(&o));
+        let native_tag = env
+            .wrapped
+            .as_ref()
+            .filter(|(id, _)| *id == nid)
+            .map(|(_, t)| t.clone())
+            .or_else(|| {
+                contract.and_then(|c| {
+                    c.wraps
+                        .as_ref()
+                        .map(|w| w.path.clone())
+                        .or_else(|| c.forwarded_root.as_ref().map(|r| r.tag.clone()))
+                })
+            })
+            .unwrap_or_else(|| tag.clone());
+        let target = PropertyTarget {
+            tag: native_tag,
+            element: contract
+                .and_then(|c| c.forwarded_root.as_ref())
+                .map_or_else(|| tag.clone(), |r| r.tag.clone()),
+            forwarded: callee_owner.is_some()
+                || (env.wrapped.is_none()
+                    && crate::sema::component::node_has_root_spread(self.body, node)),
+        };
+        self.forwarded_modes(nid, node, contract, env);
         // Prepare callee parameter info & generic substitution.
         let mut callee_params: BTreeMap<String, (Option<Handle<HirType>>, bool, bool)> =
             BTreeMap::new();
@@ -858,6 +1015,45 @@ impl<'a> ExprChecker<'a> {
             }
         }
 
+        if let Some(c_body) = callee_body_ref {
+            let mut supplied = BTreeMap::new();
+            if let Some(a) = node_actuals_block(self.body, node) {
+                for s in self.body.block(a).unwrap_or_default() {
+                    if let HirStmt::Attr(id) = *s {
+                        let (key, op) = match self.body.attrs().get(id) {
+                            Some(HirAttr::Property(Some(k), _)) => (*k, BindOp::Value),
+                            Some(HirAttr::Binding(k, op, _)) => (*k, *op),
+                            _ => continue,
+                        };
+                        supplied.insert(self.body.text(key).unwrap_or_default(), op);
+                    }
+                }
+            }
+            for (_, p) in extract_param_handles(c_body) {
+                if is_root_props_param(&p) {
+                    continue;
+                }
+                let key = c_body.text(p.name).unwrap_or_default();
+                let actual = supplied.get(key);
+                if matches!(p.inout, Some(crate::hir::InoutMode::Required))
+                    && actual != Some(&BindOp::Writable)
+                {
+                    self.resolver.error_at(
+                        self.owner,
+                        nid,
+                        "E407",
+                        format!("{key} requires a writable binding"),
+                    );
+                } else if p.inout.is_none() && p.default.is_none() && actual.is_none() {
+                    self.resolver.error_at(
+                        self.owner,
+                        nid,
+                        "E205",
+                        format!("missing required property {key}"),
+                    );
+                }
+            }
+        }
         // Check node actuals.
         let mut seen_props: BTreeMap<String, (ExprId, TypeId)> = BTreeMap::new();
         let mut saw_secret_text_prop = false;
@@ -928,6 +1124,7 @@ impl<'a> ExprChecker<'a> {
                                 } else if let Some(sink_ty) = secret_sink_node.and_then(|n| {
                                     secret_sink_type_for(n, &k, &mut self.resolver.types)
                                 }) {
+                                    self.reject_scroll(eid, env);
                                     let ty = self.check_expr(eid, env, Some(sink_ty));
                                     self.check_secret_sink_type(eid, ty, sink_ty);
                                     if self.resolver.types.taint(ty) == Taint::OuterSecret {
@@ -937,7 +1134,8 @@ impl<'a> ExprChecker<'a> {
                                 } else if k == "skin" {
                                     self.check_skin_prop_expr(eid, env)
                                 } else {
-                                    let ty = self.check_property(&k, eid, env);
+                                    let ty =
+                                        self.check_domain(Some(&target), aid, &k, eid, env, false);
                                     TaintFirewall::check_sink(
                                         &self.resolver.types,
                                         ty,
@@ -964,7 +1162,7 @@ impl<'a> ExprChecker<'a> {
                                             .iter()
                                             .find_map(|stmt| match *stmt {
                                                 HirStmt::Expr(e) => {
-                                                    Some(self.check_expr(e, env, None))
+                                                    Some(self.channel_operand(e, env, None).0)
                                                 }
                                                 HirStmt::Control(Control::Place, b) => {
                                                     Some(self.check_place_block(b, env))
@@ -1048,7 +1246,14 @@ impl<'a> ExprChecker<'a> {
                 sub.check_component_with_subst(
                     &sub_subst,
                     c_wraps.as_ref(),
-                    None,
+                    component_body_block(c_body)
+                        .and_then(|sc| c_body.block(sc))
+                        .and_then(|ss| {
+                            ss.iter().find_map(|s| match *s {
+                                HirStmt::Node(id) => Some(id),
+                                _ => None,
+                            })
+                        }),
                     (Axis::Parent, Axis::Parent),
                 );
                 attached = sub
@@ -1111,6 +1316,18 @@ impl<'a> ExprChecker<'a> {
         // Recurse into NodeBody with updated child axes & attached component context.
         if let Some(body_b) = node_body_block(self.body, node) {
             let mut child_env = env.clone();
+            if matches!(tag.as_str(), "scroll_view" | "scroll") {
+                child_env.scroll_axis = Some(
+                    seen_props
+                        .get("axis")
+                        .map_or("y", |(e, _)| {
+                            dot_member_name(self.body, *e).unwrap_or("dynamic")
+                        })
+                        .into(),
+                );
+            }
+            child_env.native_node = Some(nid);
+            child_env.property_target = Some(target);
             child_env.secret_sink_node = secret_sink_node;
             child_env.attached = attached;
             child_env.attached_axes = attached_axes
@@ -1216,7 +1433,10 @@ impl<'a> ExprChecker<'a> {
                 self.check_skin_prop_expr(else_expr, env);
                 self.prim(PrimitiveType::U64)
             }
-            _ => self.check_expr(eid, env, None),
+            _ => {
+                self.check_skin_args(eid, env);
+                self.check_expr(eid, env, None)
+            }
         }
     }
 
@@ -1255,6 +1475,17 @@ impl<'a> ExprChecker<'a> {
                                     _ => None,
                                 }),
                             ) {
+                                if let Some(HirExpr::Ident(symbol)) = self.body.exprs().get(eid)
+                                    && let Some(name) = self.body.text(*symbol)
+                                    && !env.locals.contains_key(name)
+                                    && self.universe.resolve(self.owner.file, name).is_none()
+                                {
+                                    self.push_error(
+                                        self.expr_span(eid),
+                                        "E202",
+                                        format!("unknown slot payload value {name}"),
+                                    );
+                                }
                                 let ty = self.check_expr(eid, env, None);
                                 payload.push((k.to_owned(), ty));
                             }
@@ -1290,7 +1521,7 @@ impl<'a> ExprChecker<'a> {
                 } else {
                     self.resolver.error_owner(
                         self.owner,
-                        "E205",
+                        "E410",
                         "incompatible slot payload fields",
                     );
                 }
@@ -1312,9 +1543,20 @@ impl<'a> ExprChecker<'a> {
             .effective_outer
             .and_then(|s| self.body.text(s))
             .unwrap_or(inner);
-        if fwd.kind == ForwardKind::Event
-            && let Some(fields) = env.attached.events.get(inner)
-        {
+        if fwd.kind == ForwardKind::Event {
+            let Some(fields) = env.attached.events.get(inner) else {
+                self.resolver
+                    .error_at(self.owner, fid, "E408", format!("unknown event {inner}"));
+                return;
+            };
+            if self
+                .payloads
+                .events
+                .get(outer)
+                .is_some_and(|prev| prev != fields)
+            {
+                self.resolver.error_at(self.owner,fid,"E408",format!("forwarded event {outer} must match payload names, types and Secret qualifiers"));
+            }
             self.payloads
                 .events
                 .insert(outer.to_owned(), fields.clone());
@@ -1349,6 +1591,7 @@ impl<'a> ExprChecker<'a> {
         }
 
         // Bind fill arguments.
+        self.check_fill_fields(fill_name, callee_fields, stmts);
         let mut pos_idx = 0usize;
         for s in stmts {
             if let HirStmt::Control(Control::Bind(is_relay), arg_b) = *s {
@@ -1383,7 +1626,7 @@ impl<'a> ExprChecker<'a> {
         fill_env
     }
 
-    fn check_fill_stmt(&mut self, fb: Block, env: &LocalEnv) {
+    fn check_fill_stmt(&mut self, fb: Block, env: &LocalEnv, parens: bool) {
         let stmts = self.body.block(fb).unwrap_or_default();
         let fill_name = stmts
             .iter()
@@ -1393,6 +1636,19 @@ impl<'a> ExprChecker<'a> {
             })
             .unwrap_or_default();
 
+        // Omitting the binder list ignores the payload. An explicit list,
+        // including the relay form, must account for its declared arity.
+        if parens
+            && !stmts
+                .iter()
+                .any(|s| matches!(s, HirStmt::Control(Control::Bind(_), _)))
+        {
+            self.resolver.error_owner(
+                self.owner,
+                "E410",
+                "an explicit fill binder list cannot be empty",
+            );
+        }
         let mut fill_env = self.fill_environment(env, fill_name, stmts);
         for s in stmts {
             if let HirStmt::Control(Control::Scope, body_b) = *s {
@@ -1411,12 +1667,16 @@ impl<'a> ExprChecker<'a> {
             })
             .collect();
         let mut yes_env = env.clone();
+        let mut no_env = env.clone();
         if let Some(&cond_b) = scopes.first() {
             for cs in self.body.block(cond_b).unwrap_or_default() {
                 match *cs {
                     HirStmt::Expr(eid) => {
                         let bool_ty = self.prim(PrimitiveType::Bool);
                         let ty = self.check_expr(eid, env, Some(bool_ty));
+                        self.reject_scroll(eid, env);
+                        self.assume(eid, true, &mut yes_env);
+                        self.assume(eid, false, &mut no_env);
                         TaintFirewall::check_sink(
                             &self.resolver.types,
                             ty,
@@ -1477,7 +1737,6 @@ impl<'a> ExprChecker<'a> {
         }
         for s in stmts {
             if let HirStmt::Control(Control::Else, eb) = *s {
-                let mut no_env = env.clone();
                 for es in self.body.block(eb).unwrap_or_default() {
                     match *es {
                         HirStmt::Control(Control::Scope | Control::Handler, body_b) => {
@@ -1501,6 +1760,7 @@ impl<'a> ExprChecker<'a> {
         });
         let scr_ty = match scrutinee_id {
             Some(eid) => {
+                self.reject_scroll(eid, env);
                 let ty = self.check_expr(eid, env, None);
                 TaintFirewall::check_sink(
                     &self.resolver.types,
@@ -1565,6 +1825,26 @@ impl<'a> ExprChecker<'a> {
                 _ => None,
             });
             let iter_expr = if let Some(att) = virtual_att {
+                for arg in att.args.get(self.body.args()).unwrap_or_default() {
+                    if let HirArg::Named(k, x) = *arg
+                        && matches!(self.body.text(k), Some("rows" | "cols"))
+                    {
+                        let count = self.prim(PrimitiveType::Int);
+                        self.check_expr_assigned(x, env, count);
+                    }
+                }
+                if let Some(axis) = env.scroll_axis.as_deref() {
+                    let two = att.args.get(self.body.args()).unwrap_or_default().iter().any(|x| {
+                        matches!(x,HirArg::Named(k,_) if matches!(self.body.text(*k),Some("row_extent"|"col_extent")))
+                    });
+                    if axis != "dynamic" && two != (axis == "both") {
+                        self.resolver.error_owner(
+                            self.owner,
+                            "E307",
+                            "virtual extent must match static viewport axes",
+                        );
+                    }
+                }
                 att.args
                     .get(self.body.args())
                     .unwrap_or_default()
@@ -1578,6 +1858,7 @@ impl<'a> ExprChecker<'a> {
             };
             key_expr = expr_iter.next();
             if let Some(eid) = iter_expr {
+                self.reject_scroll(eid, env);
                 let iter_ty = self.check_expr(eid, env, None);
                 if TaintFirewall::check_sink(
                     &self.resolver.types,
@@ -1760,6 +2041,19 @@ impl<'a> ExprChecker<'a> {
                     HirStmt::Control(Control::Place, b) => Some(b),
                     _ => None,
                 }) {
+                    if self.body.block(pb).unwrap_or_default().iter().any(|s| {
+                        let HirStmt::Expr(e) = *s else {
+                            return false;
+                        };
+                        body_path_string(self.body, e)
+                            .is_some_and(|n| env.optional_channel.contains(&n))
+                    }) {
+                        self.resolver.error_owner(
+                            self.owner,
+                            "E407",
+                            "an unbacked relay requires a forwarding binding",
+                        );
+                    }
                     let place_ty = self.check_place_block(pb, env);
                     if let Some(exp) = expected {
                         TaintFirewall::check_channel_taint(
@@ -1802,49 +2096,70 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
         expected: Option<TypeId>,
     ) {
-        // In `a ?? b` channel forwarding, every channel arm must match the exact expected taint.
-        let mut cur = unwrap_group(self.body, eid);
-        loop {
+        // Forwarding operands are channel references. Only a final fallback is a value read.
+        let mut pending = vec![eid];
+        while let Some(id) = pending.pop() {
+            let id = unwrap_group(self.body, id);
             if let Some(HirExpr::Binary {
                 op: crate::hir::BinaryOp::Coalesce,
                 lhs,
                 rhs,
-            }) = self.body.exprs().get(cur)
+            }) = self.body.exprs().get(id)
             {
-                let lhs_ty = self.check_expr(*lhs, env, None);
-                if let Some(exp) = expected {
+                pending.extend([*rhs, *lhs]);
+                continue;
+            }
+            let (ty, relay) = self.channel_operand(id, env, expected);
+            if !pending.is_empty()
+                && !relay
+                && !body_path_string(self.body, id)
+                    .is_some_and(|n| env.optional_channel.contains(&n))
+            {
+                self.push_error(
+                    self.expr_span(id),
+                    "E407",
+                    "an unconditional place must end the forwarding chain",
+                );
+            }
+            if let Some(exp) = expected {
+                if self.is_writable_expr(id, env) || relay {
                     TaintFirewall::check_channel_taint(
                         &self.resolver.types,
-                        lhs_ty,
+                        ty,
                         exp,
                         self.universe.path(self.owner.file),
-                        checked_span(self.snapshot, self.owner, *lhs),
+                        self.expr_span(id),
                         &mut self.resolver.diagnostics,
                     );
+                } else {
+                    self.assign_value(id, ty, exp);
                 }
-                cur = unwrap_group(self.body, *rhs);
-            } else {
-                let tail_ty = self.check_expr(cur, env, expected);
-                if let Some(exp) = expected {
-                    // If the tail is a writable place (variable/field) on `provide`, exact taint must match;
-                    // if it's a literal fallback like `"idle"` for `Reader(value <=>? upstream.value ?? "idle")`,
-                    // assign_value lifts public literal to `Secret<String>` cleanly.
-                    let is_place = self.is_writable_expr(cur, env);
-                    if is_place {
-                        TaintFirewall::check_channel_taint(
-                            &self.resolver.types,
-                            tail_ty,
-                            exp,
-                            self.universe.path(self.owner.file),
-                            checked_span(self.snapshot, self.owner, cur),
-                            &mut self.resolver.diagnostics,
-                        );
-                    } else {
-                        self.assign_value(cur, tail_ty, exp);
-                    }
-                }
-                break;
             }
+        }
+    }
+
+    fn channel_operand(
+        &mut self,
+        id: ExprId,
+        env: &LocalEnv,
+        hint: Option<TypeId>,
+    ) -> (TypeId, bool) {
+        let mut root = unwrap_group(self.body, id);
+        while let Some(HirExpr::Field { base, .. } | HirExpr::Index { base, .. }) =
+            self.body.exprs().get(root)
+        {
+            root = unwrap_group(self.body, *base);
+        }
+        if let Some(n) = body_path_string(self.body, root)
+            && env.locals.get(&n).is_some_and(|l| l.relay)
+        {
+            let mut channel_env = env.clone();
+            if let Some(l) = channel_env.locals.get_mut(&n) {
+                l.relay = false;
+            }
+            (self.check_expr(id, &channel_env, hint), true)
+        } else {
+            (self.check_expr(id, env, hint), false)
         }
     }
 
@@ -1865,6 +2180,19 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
+    fn place_is_relay(&self, b: Block, env: &LocalEnv) -> bool {
+        self.body
+            .block(b)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Expr(e) => body_path_string(self.body, e),
+                _ => None,
+            })
+            .and_then(|n| env.locals.get(&n))
+            .is_some_and(|l| l.relay)
+    }
+
     fn check_place_block(&mut self, pblock: Block, env: &LocalEnv) -> TypeId {
         let stmts = self.body.block(pblock).unwrap_or_default();
         let root_expr = stmts.iter().find_map(|s| match *s {
@@ -1872,12 +2200,32 @@ impl<'a> ExprChecker<'a> {
             _ => None,
         });
         let mut ty = match root_expr {
-            Some(e) => self.check_expr(e, env, None),
+            Some(e) => {
+                if let Some(name) = body_path_string(self.body, e)
+                    && env.locals.get(&name).is_some_and(|l| !l.writable)
+                {
+                    self.push_error(self.expr_span(e), "E407", "expected a writable place");
+                }
+                self.channel_operand(e, env, None).0
+            }
             None => self.resolver.types.unknown(),
         };
         for s in stmts {
             match *s {
                 HirStmt::Control(Control::Field, fb) => {
+                    if let Some(base) = root_expr
+                        && let Some(member) = self
+                            .body
+                            .block(fb)
+                            .unwrap_or_default()
+                            .iter()
+                            .find_map(|s| match *s {
+                                HirStmt::Modifier(n) => self.body.text(n),
+                                _ => None,
+                            })
+                    {
+                        self.check_bus_dot(base, member, env);
+                    }
                     if let Some(member) =
                         self.body
                             .block(fb)
@@ -1943,10 +2291,19 @@ impl<'a> ExprChecker<'a> {
             })
             .unwrap_or_default();
 
+        let has_binders = stmts
+            .iter()
+            .any(|s| matches!(s, HirStmt::Control(Control::Bind(false), _)));
+        let native = if has_binders && !env.attached.events.contains_key(event_name) {
+            self.controller_event(env, event_name)
+        } else {
+            None
+        };
         let fields = env
             .attached
             .events
             .get(event_name)
+            .or(native.as_ref())
             .map(Vec::as_slice)
             .unwrap_or_default();
         let mut handler_env = env.clone();
@@ -1965,6 +2322,14 @@ impl<'a> ExprChecker<'a> {
                     HirStmt::Binder(sym) => self.body.text(sym),
                     _ => None,
                 });
+                if native.is_some()
+                    && key.map_or(pos_idx >= fields.len(), |k| {
+                        !fields.iter().any(|(n, _)| n.as_deref() == Some(k))
+                    })
+                {
+                    self.resolver
+                        .error_owner(self.owner, "E205", "unknown payload field");
+                }
                 let ty = if let Some(k) = key {
                     fields
                         .iter()
@@ -1977,6 +2342,15 @@ impl<'a> ExprChecker<'a> {
                 pos_idx += 1;
                 if let Some(bname) = binder {
                     handler_env.bind(bname.to_owned(), ty, false, false, false);
+                    if matches!(event_name, "change" | "select")
+                        && env
+                            .wrapped
+                            .as_ref()
+                            .is_some_and(|(id, _)| Some(*id) == env.native_node)
+                        && let Some(local) = handler_env.locals.get_mut(bname)
+                    {
+                        local.controller_payload = true;
+                    }
                 }
             }
         }
@@ -2083,7 +2457,24 @@ impl<'a> ExprChecker<'a> {
                     };
                     if let Some((idx, (_, expected_ty))) = matched {
                         written.insert(idx);
+                        // Retain only direct payload relays. A wrapper may declare
+                        // unrelated single-field events with independent types.
+                        if let Some(event) = target_name.strip_prefix("self::")
+                            && body_path_string(self.body, eid)
+                                .and_then(|n| env.locals.get(&n))
+                                .is_some_and(|local| local.controller_payload)
+                        {
+                            self.controller_relays.insert(event.to_owned());
+                        }
                         self.check_expr_assigned(eid, env, *expected_ty);
+                        if !target_name.starts_with("self::")
+                            && self
+                                .universe
+                                .resolve(self.owner.file, &target_name)
+                                .is_some_and(|s| s.kind == ItemKind::Action)
+                        {
+                            self.host_size(eid, env);
+                        }
                     } else {
                         self.push_error(
                             self.expr_span(eid),
@@ -2128,10 +2519,19 @@ impl<'a> ExprChecker<'a> {
     fn check_write_intent_stmt(&mut self, wb: Block, env: &LocalEnv) {
         let stmts = self.body.block(wb).unwrap_or_default();
         let mut first_ty = None;
+        let mut unconditional = false;
         for s in stmts {
             if let HirStmt::Control(Control::Targets, tb) = *s {
                 for ts in self.body.block(tb).unwrap_or_default() {
                     if let HirStmt::Control(Control::Place, pb) = *ts {
+                        if unconditional {
+                            self.resolver.error_owner(
+                                self.owner,
+                                "E407",
+                                "an unconditional place must end the write_intent chain",
+                            );
+                        }
+                        unconditional = !self.place_is_relay(pb, env);
                         let ty = self.check_place_block(pb, env);
                         if let Some(expected) = first_ty {
                             TaintFirewall::check_channel_taint(
@@ -2250,7 +2650,7 @@ impl<'a> ExprChecker<'a> {
             self.expr_span(expr_id),
             "E205",
             format!(
-                "expected {}, found {}",
+                "expression type does not match its destination: expected {}, found {}",
                 self.resolver.types.label(slot),
                 self.resolver.types.label(source)
             ),
@@ -2282,15 +2682,74 @@ impl<'a> ExprChecker<'a> {
         let Some(&expr) = self.body.exprs().get(expr_id) else {
             return self.resolver.types.unknown();
         };
+        if let HirExpr::Literal(Literal::Length(n)) = expr
+            && let Some((_, unit)) = self.body.text(n).and_then(split_numeric)
+        {
+            if !matches!(
+                unit,
+                "dp" | "px"
+                    | "rem"
+                    | "vw"
+                    | "vh"
+                    | "vmin"
+                    | "vmax"
+                    | "%"
+                    | "fr"
+                    | "ms"
+                    | "s"
+                    | "deg"
+                    | "rad"
+                    | "turn"
+                    | "x"
+            ) {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E104",
+                    format!("unknown numeric unit {unit}"),
+                );
+            }
+            if self.body.root().kind == ItemKind::ModOverride
+                && matches!(unit, "vw" | "vh" | "vmin" | "vmax")
+            {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E613",
+                    "viewport units are forbidden in Mods",
+                );
+            }
+        }
         let ty = match expr {
             HirExpr::Error => self.resolver.types.unknown(),
             HirExpr::Group(inner) => self.check_expr(inner, env, expected),
             HirExpr::Literal(lit) => self.check_literal(lit, want),
             HirExpr::Ident(sym) => self.check_ident(expr_id, sym, env),
             HirExpr::Path(_) | HirExpr::Specialized(_) => self.check_path_expr(expr_id, env),
-            HirExpr::TokenRef(segs, ns) => self.check_token_ref(expr_id, segs, ns),
+            HirExpr::TokenRef(segs, ns) => {
+                if self.body.root().kind == ItemKind::Computed {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E413",
+                        "module computed values cannot read scoped theme tokens",
+                    );
+                }
+                self.check_token_ref(expr_id, segs, ns)
+            }
             HirExpr::HandleRef(_) => self.prim(PrimitiveType::U64),
-            HirExpr::DotMember { name, args, .. } => self.check_dot_member(name, args, env, want),
+            HirExpr::DotMember { name, args, .. } => {
+                if matches!(
+                    self.body.text(name),
+                    Some("high_contrast" | "reduced_motion")
+                ) && (!env.in_pseudo
+                    || args.get(self.body.args()).is_some_and(|a| !a.is_empty()))
+                {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E211",
+                        "environment preferences require an argumentless when condition",
+                    );
+                }
+                self.check_dot_member(name, args, env, want)
+            }
             HirExpr::Unary { op, expr: sub } => self.check_unary(expr_id, op, sub, env, want),
             HirExpr::Binary { op, lhs, rhs } => self.check_binary(expr_id, op, lhs, rhs, env, want),
             HirExpr::Ternary {
@@ -2407,11 +2866,46 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
+    fn assume(&self, id: ExprId, truth: bool, env: &mut LocalEnv) {
+        use crate::hir::{BinaryOp, UnaryOp};
+        match self.body.exprs().get(unwrap_group(self.body, id)).copied() {
+            Some(HirExpr::Unary {
+                op: UnaryOp::Not,
+                expr,
+            }) => self.assume(expr, !truth, env),
+            Some(HirExpr::Binary { op, lhs, rhs })
+                if matches!((op, truth), (BinaryOp::And, true) | (BinaryOp::Or, false)) =>
+            {
+                self.assume(lhs, truth, env);
+                self.assume(rhs, truth, env);
+            }
+            Some(HirExpr::Call { callee, args })
+                if truth
+                    && body_path_string(self.body, callee).as_deref() == Some("is_provided") =>
+            {
+                if let Some([HirArg::Value(e)]) = args.get(self.body.args())
+                    && let Some(n) = body_path_string(self.body, *e)
+                    && let Some(l) = env.locals.get_mut(&n)
+                {
+                    l.relay = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn check_ident(&mut self, expr_id: ExprId, sym: crate::hir::Symbol, env: &LocalEnv) -> TypeId {
         let Some(name) = self.body.text(sym) else {
             return self.resolver.types.unknown();
         };
         if let Some(local) = env.locals.get(name) {
+            if local.relay {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E415",
+                    format!("guard the unbacked inout parameter `{name}` with is_provided"),
+                );
+            }
             self.binding_targets.insert(
                 expr_id.index(),
                 if local.is_param {
@@ -2434,6 +2928,21 @@ impl<'a> ExprChecker<'a> {
 
     fn resolve_global_value(&mut self, expr_id: ExprId, name: &str, env: &LocalEnv) -> TypeId {
         if let Some(sym) = self.universe.resolve(self.owner.file, name) {
+            if matches!(
+                sym.kind,
+                ItemKind::Extern | ItemKind::State | ItemKind::Computed | ItemKind::Context
+            ) && matches!(self.body.root().kind, ItemKind::Keyframes | ItemKind::Skin)
+            {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    if self.body.root().kind == ItemKind::Skin {
+                        "E416"
+                    } else {
+                        "E417"
+                    },
+                    "live reads are forbidden in static styles",
+                );
+            }
             self.binding_targets.insert(
                 expr_id.index(),
                 BindingTarget::Declaration(sym.owner, sym.kind),
@@ -2743,7 +3252,9 @@ impl<'a> ExprChecker<'a> {
                 checked_span(self.snapshot, self.owner, lhs),
                 &mut self.resolver.diagnostics,
             );
-            let r = self.check_expr(rhs, env, Some(bool_ty));
+            let mut right_env = env.clone();
+            self.assume(lhs, op == Op::And, &mut right_env);
+            let r = self.check_expr(rhs, &right_env, Some(bool_ty));
             TaintFirewall::check_sink(
                 &self.resolver.types,
                 r,
@@ -2885,8 +3396,12 @@ impl<'a> ExprChecker<'a> {
             checked_span(self.snapshot, self.owner, cond),
             &mut self.resolver.diagnostics,
         );
-        let yes = self.check_expr(then_expr, env, want);
-        let no = self.check_expr(else_expr, env, want);
+        let mut branch = env.clone();
+        self.assume(cond, true, &mut branch);
+        let yes = self.check_expr(then_expr, &branch, want);
+        branch.clone_from(env);
+        self.assume(cond, false, &mut branch);
+        let no = self.check_expr(else_expr, &branch, want);
         self.join_values(expr_id, yes, no)
     }
 
@@ -2914,6 +3429,28 @@ impl<'a> ExprChecker<'a> {
         false
     }
 
+    fn check_bus_dot(&mut self, base: ExprId, member: &str, env: &LocalEnv) {
+        if let Some(path) = body_path_string(self.body, base)
+            && !env.locals.contains_key(&path)
+            && self
+                .universe
+                .resolve(self.owner.file, &path)
+                .is_some_and(|s| s.kind == ItemKind::Bus)
+        {
+            self.resolver.diagnostics.push(
+                CompilerDiagnostic::error(
+                    "E202",
+                    self.universe.path(self.owner.file),
+                    self.expr_span(base),
+                    "a bus is a namespace",
+                )
+                .with_suggestion(&format!(
+                    "Use `{path}::{member}` (with `::`) to access a `bus` member."
+                )),
+            );
+        }
+    }
+
     fn check_field(
         &mut self,
         expr_id: ExprId,
@@ -2922,12 +3459,18 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
     ) -> TypeId {
         let member = self.body.text(field_sym).unwrap_or_default();
+        self.check_bus_dot(base, member, env);
         if let Some(HirExpr::Ident(sym)) = self.body.exprs().get(unwrap_group(self.body, base)) {
             match self.body.text(*sym) {
                 Some("scroll") => {
                     if let Some(f) = AuthoringSchema::query_field(QueryRoot::Scroll, member) {
                         return self.type_from_abi_id(f.type_id);
                     }
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E202",
+                        format!("unknown scroll field {member}"),
+                    );
                     return self.resolver.types.unknown();
                 }
                 Some("container") => {
@@ -2939,8 +3482,9 @@ impl<'a> ExprChecker<'a> {
                 _ => {}
             }
         }
-        if let Some(HirExpr::HandleRef(_)) = self.body.exprs().get(unwrap_group(self.body, base)) {
-            return self.resolver.types.unknown();
+        if let Some(HirExpr::HandleRef(sym)) = self.body.exprs().get(unwrap_group(self.body, base))
+        {
+            return self.controller_output(*sym, member, env);
         }
         let mut recv_ty = self.check_expr(base, env, None);
         if !self.check_receiver(expr_id, recv_ty) {
@@ -3264,6 +3808,16 @@ impl<'a> ExprChecker<'a> {
         let name = body_path_string(self.body, callee).unwrap_or_default();
         let arg_slice: Vec<HirArg> = args.get(self.body.args()).unwrap_or_default().to_vec();
 
+        if name == "clamp"
+            && let Some(HirArg::Value(mid)) = arg_slice.get(1)
+            && self.nested_size(*mid, env)
+        {
+            self.push_error(
+                self.expr_span(expr_id),
+                "E611",
+                "nested Size clamp operands cannot be represented",
+            );
+        }
         // Special built-in calls.
         match name.as_str() {
             "is_provided" => {
@@ -3291,7 +3845,9 @@ impl<'a> ExprChecker<'a> {
                         TaintFirewall::check_sink(
                             &self.resolver.types,
                             ty,
-                            TaintSink::StyleOrGeometryProp("localization"),
+                            TaintSink::StyleOrGeometryProp(
+                                "localization. A `.ftl` translation can choose what to display based on its inputs. Pass only public values to `t(...)`",
+                            ),
                             self.universe.path(self.owner.file),
                             checked_span(self.snapshot, self.owner, e),
                             &mut self.resolver.diagnostics,
@@ -3315,7 +3871,7 @@ impl<'a> ExprChecker<'a> {
                 return target;
             }
             "find_key" | "contains" => {
-                return self.check_bounded_lookup(expr_id, &name, &arg_slice, env);
+                return self.check_bounded_lookup(expr_id, &name, &arg_slice, env, want);
             }
             _ => {}
         }
@@ -3372,12 +3928,26 @@ impl<'a> ExprChecker<'a> {
 
     fn check_span_call(&mut self, expr_id: ExprId, args: &[HirArg], env: &LocalEnv) -> TypeId {
         let mut text_ty = None;
+        let mut seen = BTreeSet::new();
         for (i, arg) in args.iter().enumerate() {
             let (key, eid) = match *arg {
                 HirArg::Named(k, e) => (self.body.text(k).unwrap_or_default(), e),
                 HirArg::Value(e) => (if i == 0 { "text" } else { "" }, e),
                 _ => continue,
             };
+            if key != "text" && !fret_loader::schema::rich_span_fields::STYLE_KEYS.contains(&key) {
+                self.push_error(
+                    self.expr_span(eid),
+                    "E205",
+                    format!("unknown span field `{key}`"),
+                );
+            } else if !seen.insert(key) {
+                self.push_error(
+                    self.expr_span(eid),
+                    "E_DUPLICATE_PROP",
+                    format!("duplicate span field `{key}`"),
+                );
+            }
             if key == "text" {
                 let ty = self.check_expr(eid, env, None);
                 let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
@@ -3461,49 +4031,107 @@ impl<'a> ExprChecker<'a> {
         name: &str,
         args: &[HirArg],
         env: &LocalEnv,
+        want: Option<TypeId>,
     ) -> TypeId {
-        let mut arg_exprs = Vec::new();
-        for arg in args {
-            if let HirArg::Value(e) = *arg {
-                arg_exprs.push(e);
-            }
+        let span = self.expr_span(expr_id);
+        if matches!(
+            self.body.root().kind,
+            ItemKind::Skin | ItemKind::Keyframes | ItemKind::ModOverride
+        ) {
+            self.push_error(span, "E610", format!("{name} requires an App component"));
         }
-        let list_ty = arg_exprs
-            .first()
-            .map(|&e| {
-                let t = self.check_expr(e, env, None);
-                TaintFirewall::check_sink(
-                    &self.resolver.types,
-                    t,
-                    TaintSink::CollectionStructure("bounded lookup"),
-                    self.universe.path(self.owner.file),
-                    checked_span(self.snapshot, self.owner, e),
-                    &mut self.resolver.diagnostics,
+        let (list, selector, target) = match (name, args) {
+            ("contains", [HirArg::Value(l), HirArg::Value(k)]) => (*l, None, *k),
+            ("find_key", [HirArg::Value(l), HirArg::Value(s), HirArg::Value(k)]) => {
+                (*l, Some(*s), *k)
+            }
+            _ => {
+                self.push_error(span, "E205", format!("invalid arguments for {name}"));
+                return self.resolver.types.unknown();
+            }
+        };
+        let empty = matches!(self.body.exprs().get(unwrap_group(self.body,list)),Some(HirExpr::List(a)) if a.get(self.body.args()).is_some_and(<[_]>::is_empty));
+        let inferred = (empty && selector.is_none()).then(|| self.check_expr(target, env, None));
+        let hint = empty.then(|| inferred.or(want)).flatten().map(|t| {
+            self.resolver
+                .types
+                .list(self.resolver.types.strip_option(t))
+        });
+        let list_ty = self.check_expr(list, env, hint);
+        TaintFirewall::check_sink(
+            &self.resolver.types,
+            list_ty,
+            TaintSink::CollectionStructure("bounded lookup"),
+            self.universe.path(self.owner.file),
+            self.expr_span(list),
+            &mut self.resolver.diagnostics,
+        );
+        let Some(elem) = self
+            .resolver
+            .types
+            .list_elem(list_ty)
+            .filter(|_| !self.resolver.types.is_option(list_ty))
+        else {
+            self.push_error(
+                self.expr_span(list),
+                "E205",
+                "bounded lookup requires a non-null list",
+            );
+            return self.resolver.types.unknown();
+        };
+        let key = if let Some(s) = selector {
+            if self.resolver.types.taint(elem) == Taint::OuterSecret {
+                self.push_error(
+                    self.expr_span(s),
+                    "E501",
+                    "find_key cannot inspect a secret record",
                 );
-                t
-            })
-            .unwrap_or_else(|| self.resolver.types.unknown());
-        if let Some(&key_e) = arg_exprs.last() {
-            let kty = self.check_expr(key_e, env, None);
-            TaintFirewall::check_sink(
-                &self.resolver.types,
-                kty,
-                TaintSink::KeyOrIndex("a bounded lookup key"),
-                self.universe.path(self.owner.file),
-                checked_span(self.snapshot, self.owner, key_e),
-                &mut self.resolver.diagnostics,
+            }
+            let field = match self.body.exprs().get(unwrap_group(self.body, s)) {
+                Some(HirExpr::DotMember {
+                    name,
+                    has_argument_list: false,
+                    ..
+                }) if !self.resolver.types.is_option(elem) => self
+                    .body
+                    .text(*name)
+                    .and_then(|n| self.resolver.types.field(elem, n)),
+                _ => None,
+            };
+            let Some((_, key)) = field else {
+                self.push_error(
+                    self.expr_span(s),
+                    "E205",
+                    "find_key requires a field of a non-null record",
+                );
+                return self.resolver.types.unknown();
+            };
+            key
+        } else {
+            elem
+        };
+        let actual = inferred.unwrap_or_else(|| self.check_expr(target, env, Some(key)));
+        if self.resolver.types.taint(key) != Taint::Public
+            || self.resolver.types.taint(actual) != Taint::Public
+        {
+            self.push_error(span, "E501", "a bounded lookup key must be public");
+        } else if actual != key
+            || self.resolver.types.is_option(key)
+            || !(matches!(
+                self.resolver.types.as_primitive(key),
+                Some(PrimitiveType::Int | PrimitiveType::U64 | PrimitiveType::String)
+            ) || self.resolver.types.is_unit_enum(key))
+        {
+            self.push_error(
+                span,
+                "E205",
+                "lookup keys must match and be non-null Int, u64, String, or unit enum values",
             );
         }
-        let _ = expr_id;
-        if name == "contains" {
-            self.prim(PrimitiveType::Bool)
-        } else {
-            let elem = self
-                .resolver
-                .types
-                .list_elem(list_ty)
-                .unwrap_or_else(|| self.resolver.types.unknown());
+        if selector.is_some() {
             self.resolver.types.option(elem)
+        } else {
+            self.prim(PrimitiveType::Bool)
         }
     }
 
@@ -3618,10 +4246,16 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
         want: Option<TypeId>,
     ) -> TypeId {
+        // Preserve the Size context down to the operands. This keeps nested
+        // length expressions visible to the host payload portability check.
+        let operand = want.filter(|&ty| {
+            matches!(name, "min" | "max")
+                && self.resolver.types.as_primitive(ty) == Some(PrimitiveType::Size)
+        });
         let mut val_tys = Vec::new();
         for arg in args {
             if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
-                val_tys.push(self.check_expr(e, env, None));
+                val_tys.push(self.check_expr(e, env, operand));
             }
         }
         let any_tainted = val_tys
@@ -3775,9 +4409,48 @@ impl<'a> ExprChecker<'a> {
             self.push_error(
                 self.expr_span(scrutinee),
                 "E213",
-                "non-exhaustive match: add a catch-all arm",
+                self.missing_pattern(scr_ty, pats).map_or_else(
+                    || "non-exhaustive match: add a catch-all arm".into(),
+                    |p| format!("non-exhaustive match: missing {p}"),
+                ),
             );
         }
+    }
+
+    fn missing_pattern(&self, ty: TypeId, pats: &[Handle<HirPattern>]) -> Option<String> {
+        let TypeKind::Nominal(def) = self.resolver.types.get(ty) else {
+            return None;
+        };
+        for (name, payload) in &def.members {
+            let mut fields = Vec::new();
+            for &p in pats {
+                match self.body.patterns().get(p)? {
+                    HirPattern::Variant(e, b, _)
+                        if dot_member_name(self.body, *e) == Some(name) =>
+                    {
+                        fields.push(self.pattern_args(*b))
+                    }
+                    HirPattern::Variant(..) => {}
+                    _ => return None,
+                }
+            }
+            if fields.is_empty() {
+                return Some(format!(".{name}"));
+            }
+            if payload
+                .is_some_and(|t| self.resolver.types.as_primitive(t) == Some(PrimitiveType::Bool))
+            {
+                for v in [false, true] {
+                    if !fields.iter().any(|fs| match fs.first() {
+                        Some(HirPattern::Literal(Literal::Bool(b), _)) => *b == v,
+                        _ => true,
+                    }) {
+                        return Some(format!(".{name}({v})"));
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn pattern_args(&self, block: Block) -> Vec<HirPattern> {
@@ -4040,6 +4713,7 @@ impl<'a> ExprChecker<'a> {
 
     fn check_property(&mut self, prop: &str, e: ExprId, env: &LocalEnv) -> TypeId {
         let hint = self.property_hint(prop);
+
         if let Some(expected) = hint
             && self.resolver.types.as_primitive(expected) == Some(PrimitiveType::NonPercentLength)
         {
@@ -4136,8 +4810,10 @@ impl<'a> ExprChecker<'a> {
             "aspect_ratio" | "visible_ratio" | "radial_fill" | "backdrop_saturation" => {
                 (PrimitiveType::Number, true)
             }
-            "opacity" | "scale" | "scale_x" | "scale_y" | "inset_scale" | "origin_x"
-            | "origin_y" => (PrimitiveType::Number, false),
+            "opacity" => (PrimitiveType::Ratio, false),
+            "scale" | "scale_x" | "scale_y" | "inset_scale" | "origin_x" | "origin_y" => {
+                (PrimitiveType::Number, false)
+            }
             "ratio" | "corner_smoothing" => (PrimitiveType::Ratio, false),
             "line_height" => (PrimitiveType::RatioScale, false),
             "rotate" | "radial_start_angle" => (PrimitiveType::Angle, false),

@@ -237,6 +237,19 @@ impl<'a> StreamingCompiler<'a> {
     }
 
     fn compile(&self, source: &str) -> CompileOutput {
+        if let Some(context) = &self.context
+            && context.fs.is_symlink_escape(context.source_path)
+        {
+            return CompileOutput {
+                diagnostics: vec![CompilerDiagnostic::error(
+                    "E604",
+                    context.source_path,
+                    None,
+                    "streaming source escapes the package through a symlink",
+                )],
+                ..CompileOutput::default()
+            };
+        }
         match &self.context {
             Some(StreamingCompileContext {
                 fs,

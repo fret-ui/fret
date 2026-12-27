@@ -31,6 +31,8 @@ use crate::{
 use fret_loader::schema::{CAP_MOTION, CAP_PAINT, CAP_TYPOGRAPHY};
 use fret_syntax::BuiltinDirective;
 
+pub(super) mod structure;
+
 const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 const MAX_RECURSION_CLONES: usize = 32;
 
@@ -233,6 +235,8 @@ impl SlotContractSummary {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ForwardedRootSummary {
+    /// Wrapped controller and its forwarded event signatures at the terminal root.
+    pub(super) controller: Option<(String, Vec<String>)>,
     /// File declaring the terminal native tag.
     pub file: FileId,
     /// Terminal native tag spelling.
@@ -783,6 +787,7 @@ pub fn compute_component_summary(
         flow_roots = flow.block(comp_body);
         root_slot = flow.root_slot(comp_body);
 
+        flow.validate_calls(owner, &mut resolver);
         // 4d. Verified single root node, forwarded root, and portal host tracking.
         let flow_items: Vec<HirStmt> = body
             .block(comp_body)
@@ -821,6 +826,7 @@ pub fn compute_component_summary(
                             && let Some(inner) = &callee_contract.forwarded_root
                         {
                             forwarded_root = Some(ForwardedRootSummary {
+                                controller: inner.controller.clone(),
                                 file: inner.file,
                                 tag: inner.tag.clone(),
                                 capability_mask: inner.capability_mask & root_caps,
@@ -828,6 +834,7 @@ pub fn compute_component_summary(
                         }
                     } else if !root_tag.is_empty() {
                         forwarded_root = Some(ForwardedRootSummary {
+                            controller: None,
                             file: owner.file,
                             tag: root_tag,
                             capability_mask: root_caps,
@@ -838,6 +845,35 @@ pub fn compute_component_summary(
         }
     }
 
+    if wraps.is_some() && verified_root_node.is_none() {
+        resolver.error_owner(
+            owner,
+            "E411",
+            "wrapped components require a single concrete flow root",
+        );
+    }
+    let spreads = body
+        .attrs()
+        .values()
+        .iter()
+        .filter(|a| matches!(a, HirAttr::Spread(_)))
+        .count();
+    if root_capability_mask.is_some() && spreads == 0 {
+        resolver.error_owner(
+            owner,
+            "E_UNUSED_ROOT_SPREAD",
+            "declared root props are unused",
+        );
+    }
+    if spreads > 0
+        && (root_capability_mask.is_none()
+            || spreads != 1
+            || verified_root_node
+                .and_then(|n| body.nodes().get(n))
+                .is_none_or(|n| !node_has_root_spread(body, n)))
+    {
+        resolver.error_owner(owner, "E411", "spread root props exactly once at the root");
+    }
     // 5. Finalize slots & SlotHostProjection / SlotSurfaceContract
     let mut slots = BTreeMap::new();
     let mut slot_host_projections = BTreeMap::new();
@@ -846,6 +882,13 @@ pub fn compute_component_summary(
     for (slot_name, acc) in slots_acc {
         let branches = host_branches.remove(&slot_name).unwrap_or_default();
         let (projection, host_semantics) = build_host_projection(branches);
+        if acc.exact && acc.has_fallback && acc.fallback_cardinality != FlowCardinality::ONE {
+            resolver.error_owner(
+                owner,
+                "E410",
+                format!("slot {slot_name} fallback requires exactly one flow root"),
+            );
+        }
         if let Some(sid) = slot_decl_handles.get(&slot_name)
             && let Some(qualified_slot) = owner.qualify(snapshot, *sid)
         {
@@ -895,11 +938,15 @@ pub fn compute_component_summary(
     // 6. Run typed expression & taint check for this component to obtain exact
     // `secret_layout_requirements` and refined slot payload types.
     let mut diags = resolver.diagnostics;
+    let inherited =
+        (wraps.is_none() && forwarded_root.is_some() && !scope.package_surface.contains_key(&name))
+            .then(|| delegated_controller(universe, owner))
+            .flatten();
     let body_out = crate::sema::expr::check_component_body(
         universe,
         owner,
         &param_types,
-        wraps.as_ref(),
+        wraps.as_ref().or(inherited.as_ref()),
         verified_root_node,
     );
     taint_surface.secret_layout_requirements = body_out.taint.layout_requirements;
@@ -953,6 +1000,23 @@ pub fn compute_component_summary(
     }
     diags.extend(body_out.diagnostics);
 
+    if let (Some(w), Some(root)) = (&wraps, &mut forwarded_root) {
+        root.controller = Some((
+            w.path.clone(),
+            body_out
+                .controller_relays
+                .iter()
+                .filter_map(|name| events.get(name))
+                .filter_map(|fs| {
+                    if let [f] = fs.as_slice() {
+                        Some(f.ty_label.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+        ));
+    }
     let contract = ComponentContract {
         payloads: body_out.payloads,
         owner,
@@ -1029,6 +1093,13 @@ fn digest_component_summary(
         bytes.push(1);
         bytes.extend_from_slice(fr.tag.as_bytes());
         bytes.push(fr.capability_mask);
+        if let Some((tag, events)) = &fr.controller {
+            bytes.extend_from_slice(tag.as_bytes());
+            for event in events {
+                bytes.extend_from_slice(event.as_bytes());
+                bytes.push(0);
+            }
+        }
     } else {
         bytes.push(0);
     }
@@ -1136,6 +1207,52 @@ fn digest_component_summary(
         }
     }
     hash_bytes_64(&bytes)
+}
+
+// A private root helper can implement a wrapper's controller. Only inherit
+// the controller when every local call delegates the root to that helper.
+fn delegated_controller(
+    universe: &SemaUniverse<'_>,
+    owner: OwnerId,
+) -> Option<WrappedControllerSummary> {
+    use crate::sema::resolve::ResolvedBinding;
+    let scope = universe.scope(owner.file)?;
+    let mut inherited: Option<WrappedControllerSummary> = None;
+    for binding in scope.local.values() {
+        let ResolvedBinding::Symbol(sym) = binding else {
+            continue;
+        };
+        if sym.kind != ItemKind::Component || sym.owner.file != owner.file {
+            continue;
+        }
+        let (_, _, body) = universe.body(sym.owner)?;
+        for (id, node) in body.nodes().iter() {
+            let Some(tag) = nominal_name(body, node.tag) else {
+                continue;
+            };
+            if scope.resolve(&tag).is_none_or(|s| s.owner != owner) {
+                continue;
+            }
+            let mut roots = body
+                .block(component_body_block(body)?)?
+                .iter()
+                .copied()
+                .filter(|s| is_flow_stmt(*s));
+            if !matches!(roots.next(), Some(HirStmt::Node(n)) if n == id) || roots.next().is_some()
+            {
+                return None;
+            }
+            let controller = extract_wraps(body)?;
+            if inherited
+                .as_ref()
+                .is_some_and(|w| w.path != controller.path)
+            {
+                return None;
+            }
+            inherited = Some(controller);
+        }
+    }
+    inherited
 }
 
 fn extract_wraps(body: &BodyHir) -> Option<WrappedControllerSummary> {
@@ -1440,6 +1557,7 @@ impl SlotWalkCtx<'_, '_> {
             .map(|s| s.owner);
         let callee_contract = callee_owner.and_then(|c| self.universe.component_contracts.get(&c));
 
+        self.check_styles(nid, node, callee_contract.map(Arc::as_ref));
         // 1. Collect `as [export] part` declarations on this node.
         for stmt in self.body.block(node.children).unwrap_or_default() {
             if let HirStmt::Part(pid) = *stmt
@@ -1462,7 +1580,18 @@ impl SlotWalkCtx<'_, '_> {
                 } else {
                     requested.unwrap_or(NATIVE_PART_CAPS)
                 };
-                self.parts.entry(pname.to_owned()).or_insert(caps);
+                if self
+                    .parts
+                    .insert(pname.to_owned(), caps)
+                    .is_some_and(|old| old != caps)
+                {
+                    self.resolver.error_at(
+                        self.owner,
+                        pid,
+                        "E417",
+                        "export part capabilities differ across branches",
+                    );
+                }
             }
         }
 
@@ -1540,6 +1669,7 @@ impl SlotWalkCtx<'_, '_> {
                 };
                 let inner = fwd.inner.and_then(|s| self.body.text(s)).unwrap_or(outer);
                 let requested = fwd.caps.map(|c| resolve_caps(self.body, c).0);
+                self.check_part_forward(fid, outer, inner, requested, callee);
                 if let Some(&inner_caps) = callee.and_then(|c| c.parts.get(inner)) {
                     let caps = requested.unwrap_or(inner_caps);
                     self.parts.entry(outer.to_owned()).or_insert(caps);
@@ -1600,6 +1730,7 @@ impl SlotWalkCtx<'_, '_> {
                                     acc.parts.extend(explicit.parts);
                                 }
                                 HirStmt::Control(Control::Scope, fb_b) => {
+                                    acc.fallback_seen = false;
                                     acc.has_fallback = true;
                                     acc.can_omit = true;
                                     explicit_fallback_block = Some(fb_b);
@@ -1720,6 +1851,18 @@ impl SlotWalkCtx<'_, '_> {
             .and_then(|n| self.body.text(n))
             .unwrap_or_default()
             .to_owned();
+        if self.host_branches.get(&slot_name).is_some_and(|sites| {
+            sites
+                .iter()
+                .any(|(path, _)| !structure::exclusive(path, &self.branch_stack))
+        }) {
+            self.resolver.error_at(
+                self.owner,
+                sid,
+                "E410",
+                format!("slot {slot_name} sites must be mutually exclusive"),
+            );
+        }
         self.slot_decl_handles
             .entry(slot_name.clone())
             .or_insert(sid);
@@ -1756,6 +1899,21 @@ impl SlotWalkCtx<'_, '_> {
             .push((self.branch_stack.clone(), self.enclosing_host));
 
         if let Some(existing) = self.slots.get_mut(&slot_name) {
+            if existing.anchored != acc.anchored
+                || existing.exact != acc.exact
+                || existing
+                    .fields
+                    .iter()
+                    .map(|x| &x.0)
+                    .ne(acc.fields.iter().map(|x| &x.0))
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    sid,
+                    "E410",
+                    "slot sites must have matching signatures",
+                );
+            }
             existing.merge(acc);
         } else {
             self.slots.insert(slot_name, acc);
@@ -1881,7 +2039,7 @@ fn node_visual_resets(body: &BodyHir, node: &HirNode) -> (bool, bool) {
     (typo_reset, backdrop_reset)
 }
 
-fn collect_attached_skins(
+pub(super) fn collect_attached_skins(
     universe: &SemaUniverse<'_>,
     file: FileId,
     body: &BodyHir,
@@ -2010,7 +2168,7 @@ fn is_flow_stmt(stmt: HirStmt) -> bool {
     )
 }
 
-fn node_has_root_spread(body: &BodyHir, node: &HirNode) -> bool {
+pub(super) fn node_has_root_spread(body: &BodyHir, node: &HirNode) -> bool {
     let Some(actuals) = node_actuals_block(body, node) else {
         return false;
     };
@@ -2515,6 +2673,7 @@ fn collect_surviving_nodes(
     remaining: i64,
     out: &mut Vec<NodeId>,
 ) {
+    let mut binder = binder;
     for &stmt in body.block(block).unwrap_or_default() {
         match stmt {
             HirStmt::Node(nid) => {
@@ -2556,6 +2715,11 @@ fn collect_surviving_nodes(
                     collect_surviving_nodes(body, *eb, binder, remaining, out);
                 }
             }
+            HirStmt::Declare(_, b) if binder.is_some() && body.block(b).unwrap_or_default().iter().any(|s|match *s {
+                HirStmt::Binder(n)=>body.text(n)==binder,
+                HirStmt::Pattern(p)=>matches!(body.patterns().get(p),Some(crate::hir::HirPattern::Bind(n)) if body.text(*n)==binder),
+                _=>false,
+            }) => binder=None,
             HirStmt::Control(_, b) => {
                 collect_surviving_nodes(body, b, binder, remaining, out);
             }
@@ -2598,6 +2762,13 @@ fn eval_depth_val(
         },
         HirExpr::Binary { op, lhs, rhs } => {
             let l = eval_depth_val(body, lhs, binder, remaining)?;
+            if matches!(
+                (op, &l),
+                (crate::hir::BinaryOp::And, ConstValue::Bool(false))
+                    | (crate::hir::BinaryOp::Or, ConstValue::Bool(true))
+            ) {
+                return Some(l);
+            }
             let r = eval_depth_val(body, rhs, binder, remaining)?;
             use crate::hir::BinaryOp as Op;
             match (op, l, r) {

@@ -361,7 +361,7 @@ pub fn build_module_scope(
                                     .insert(local_name.to_owned(), pub_binding.clone());
                             } else {
                                 scope.diagnostics.push(CompilerDiagnostic::error(
-                                    "E603",
+                                    if matches!(binding,ResolvedBinding::Symbol(sym) if sym.kind==ItemKind::Bus){"E109"}else{"E603"},
                                     path_label,
                                     owner_span(snapshot, owner),
                                     format!("cannot re-export non-public symbol `{imported_name}`"),
@@ -2245,18 +2245,33 @@ impl<'a> HirResolver<'a> {
                     table.actions.insert(owner, m);
                 }
                 ItemKind::Bus => {
+                    if header.visibility == Visibility::Public {
+                        self.error_owner(owner, "E109", "a bus may only be package-visible");
+                    }
                     let bus_name = name;
                     for stmt in body.block(body.root().fields).unwrap_or_default() {
                         match *stmt {
                             HirStmt::Declare(Declaration::Extern, b) => {
                                 let m =
                                     self.resolve_extern_summary(owner, Some(&bus_name), body, b);
-                                table.bus_members.insert((owner, m.name.clone()), m);
+                                if table
+                                    .bus_members
+                                    .insert((owner, m.name.clone()), m)
+                                    .is_some()
+                                {
+                                    self.error_owner(owner, "E207", "duplicate bus member");
+                                }
                             }
                             HirStmt::Declare(Declaration::Action, b) => {
                                 let m =
                                     self.resolve_action_summary(owner, Some(&bus_name), body, b);
-                                table.bus_members.insert((owner, m.name.clone()), m);
+                                if table
+                                    .bus_members
+                                    .insert((owner, m.name.clone()), m)
+                                    .is_some()
+                                {
+                                    self.error_owner(owner, "E207", "duplicate bus member");
+                                }
                             }
                             _ => {}
                         }
@@ -2266,6 +2281,21 @@ impl<'a> HirResolver<'a> {
             }
         }
 
+        let mut wires = BTreeSet::new();
+        for (&owner, m) in table
+            .externs
+            .iter()
+            .chain(&table.actions)
+            .chain(table.bus_members.iter().map(|((o, _), m)| (o, m)))
+        {
+            if !wires.insert(&m.host_key) {
+                self.error_owner(
+                    owner,
+                    "E207",
+                    format!("duplicate host wire key {}", m.host_key),
+                );
+            }
+        }
         table.diagnostics = std::mem::take(&mut self.diagnostics);
         table
     }

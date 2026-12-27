@@ -1,4 +1,6 @@
 //! Static style values and the variant-major, masked pseudo-state index used by ABI v1.
+mod package;
+
 use super::{
     ConstValue as V, HirResolver, SkinSummary, TypeId, TypeKind,
     resolve::{eval_binary_const, extract_fn_params, is_root_props_param},
@@ -1188,6 +1190,7 @@ fn collect_binding_owners(binding: &super::ResolvedBinding, out: &mut Vec<OwnerI
 }
 
 pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut, QueryError> {
+    package::validate(root, i)?;
     let u = i.universe();
     let mut lut = ThemeSkinLut::default();
     let mut themes = vec![None];

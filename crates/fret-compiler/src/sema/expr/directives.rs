@@ -1,0 +1,537 @@
+//! Static attachment validation uses the same keyword table as the loader.
+use super::domains::number;
+use super::*;
+use crate::hir::AttachmentKind;
+
+fn curve(b: &BodyHir, e: ExprId) -> bool {
+    let Some(HirExpr::DotMember { name, args, .. }) = b.exprs().get(unwrap_group(b, e)) else {
+        return false;
+    };
+    match (b.text(*name), args.get(b.args()).unwrap_or_default()) {
+        (Some("linear" | "ease" | "ease_in" | "ease_out" | "ease_in_out"), []) => true,
+        (Some("cubic_bezier"), [a, x, c, y]) => {
+            [a, x, c, y].into_iter().enumerate().all(|(i, a)| {
+                let HirArg::Value(e) = *a else { return false };
+                number(b, e)
+                    .is_some_and(|(v, u)| u.is_empty() && (i % 2 == 1 || (0.0..=1.0).contains(&v)))
+            })
+        }
+        (Some("spring"), [HirArg::Value(d), HirArg::Value(k)]) => {
+            number(b, *d).is_none_or(|(v, u)| matches!(u, "s" | "ms") && v > 0.0)
+                && number(b, *k).is_none_or(|(v, u)| u.is_empty() && v > 0.0)
+        }
+        (Some("steps"), [HirArg::Value(n), HirArg::Value(side)]) => {
+            matches!(number(b,*n),Some((v,"")) if (1.0..=65535.0).contains(&v) && v.fract()==0.0)
+                && matches!(dot_member_name(b, *side), Some("start" | "end"))
+        }
+        _ => false,
+    }
+}
+
+fn anchor_size(b: &BodyHir, e: ExprId) -> Option<u64> {
+    use fret_loader::schema::AnchorSizeKeyword;
+    let choice = |x| AnchorSizeKeyword::from_name(dot_member_name(b, unwrap_group(b, x))?);
+    if let Some(HirExpr::List(args)) = b.exprs().get(unwrap_group(b, e)) {
+        let values = args.get(b.args())?;
+        if values.is_empty() {
+            return None;
+        }
+        values.iter().try_fold(0, |flags, arg| {
+            let HirArg::Value(value) = *arg else {
+                return None;
+            };
+            choice(value)?.combine(flags)
+        })
+    } else {
+        Some(choice(e)?.flags())
+    }
+}
+
+impl ExprChecker<'_> {
+    pub(super) fn check_directives(&mut self) {
+        let b = self.body;
+        for (id, a) in b.attachments().iter() {
+            let AttachmentKind::Directive(d) = a.kind else {
+                continue;
+            };
+            let d = d.name();
+            if matches!(b.root().kind, ItemKind::Skin | ItemKind::ModOverride)
+                && !matches!(d, "animation" | "transition" | "material")
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E505",
+                    "directive not allowed in static style",
+                );
+            }
+            let args = a.args.get(b.args()).unwrap_or_default();
+            if d == "flip"
+                && (a.container == crate::hir::Container::Standalone
+                    || args
+                        .iter()
+                        .filter(|a| matches!(a,HirArg::Named(n,_) if b.text(*n)==Some("duration")))
+                        .count()
+                        != 1
+                    || arg(b, args, "key").is_some_and(|e| {
+                        self.resolver
+                            .eval_const_expr(self.owner, b, e, &Default::default(), None)
+                            .is_none()
+                    }))
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E205",
+                    "@flip requires a duration and a non-empty public constant key when specified",
+                );
+            }
+            for argument in args {
+                let HirArg::Named(k, e) = *argument else {
+                    continue;
+                };
+                let Some(k) = b.text(k) else {
+                    continue;
+                };
+                let n = dot_member_name(b, e);
+                let val = number(b, e);
+                let err = match (d, k) {
+                    ("transition", "prop")
+                        if !fret_loader::schema::AnimProp::ALL
+                            .iter()
+                            .any(|p| Some(p.as_str()) == n) =>
+                    {
+                        Some(("E212", "property is not animatable"))
+                    }
+                    ("flip", "duration")
+                        if val.is_some_and(|(v, u)| {
+                            v < 0.0
+                                || v > match u {
+                                    "ms" => 60000.0,
+                                    "s" => 60.0,
+                                    _ => -1.0,
+                                }
+                        }) =>
+                    {
+                        Some(("E205", "expected a finite Duration"))
+                    }
+                    ("flip", "curve") if !curve(b, e) => Some(("E205", "invalid curve")),
+                    ("flip", "key") if matches!(b.exprs().get(e),Some(HirExpr::Literal(Literal::Str(s))) if b.text(*s)==Some("\"\"")) => {
+                        Some(("E205", "expected a non-empty public constant"))
+                    }
+                    ("virtual", "extent" | "row_extent" | "col_extent")
+                        if val.is_some_and(|(v, u)| v <= 0.0 || u == "%") || percent_expr(b, e) =>
+                    {
+                        Some((
+                            "E205",
+                            "virtual extent must be a positive non-percent length",
+                        ))
+                    }
+                    ("anchor_to", "size") if anchor_size(b, e).is_none() => {
+                        Some(("E205", "invalid anchor sizing flags"))
+                    }
+                    ("anchor_to", "gap" | "cross_offset" | "margin")
+                        if matches!(
+                            b.exprs().get(e),
+                            Some(HirExpr::Record(_) | HirExpr::Literal(_))
+                        ) && !matches!(val, Some((_, "dp" | "px" | "rem"))) =>
+                    {
+                        Some(("E205", "expected a length"))
+                    }
+                    ("anchor_to", "limit_shift") if matches!(b.exprs().get(e),Some(HirExpr::Literal(l)) if !matches!(l,Literal::Bool(_))) => {
+                        Some(("E205", "expected a boolean"))
+                    }
+                    _ if AuthoringSchema::directive(d)
+                        .and_then(|s| s.argument(k))
+                        .is_some_and(|arg| {
+                            !arg.keywords.is_empty()
+                                && !arg.keyword_list
+                                && n.is_none_or(|x| {
+                                    !arg.keywords.contains(&x) && !arg.aliases.contains(&x)
+                                })
+                        }) =>
+                    {
+                        Some(("E205", "invalid keyword"))
+                    }
+                    _ => None,
+                };
+                if let Some((code, message)) = err {
+                    self.push_error(self.expr_span(e), code, format!("@{d} {k}: {message}"));
+                }
+            }
+        }
+    }
+}
+fn percent_expr(b: &BodyHir, e: ExprId) -> bool {
+    match b.exprs().get(unwrap_group(b, e)) {
+        Some(HirExpr::Call { callee, .. }) => {
+            body_path_string(b, *callee).as_deref() == Some("pct")
+        }
+        Some(HirExpr::Binary { lhs, rhs, .. }) => percent_expr(b, *lhs) || percent_expr(b, *rhs),
+        _ => matches!(number(b, e), Some((_, "%"))),
+    }
+}
+
+fn arg(b: &BodyHir, a: &[HirArg], key: &str) -> Option<ExprId> {
+    a.iter().find_map(|x| match *x {
+        HirArg::Named(k, v) if b.text(k) == Some(key) => Some(v),
+        _ => None,
+    })
+}
+#[derive(Default)]
+struct Effects {
+    mask: bool,
+    blend: bool,
+    flips: usize,
+    conflict: bool,
+}
+impl Effects {
+    fn collect(&mut self, b: &BodyHir, s: HirStmt) {
+        match s {
+            HirStmt::Attr(id) => {
+                if let Some(HirAttr::Property(Some(k), e)) = b.attrs().get(id) {
+                    match b.text(*k) {
+                        Some("mask") => self.mask |= dot_member_name(b, *e) != Some("none"),
+                        Some("blend_mode") => self.blend = true,
+                        _ => {}
+                    }
+                }
+            }
+            HirStmt::Attach(id) => {
+                if let Some(a) = b.attachments().get(id)
+                    && let AttachmentKind::Directive(d) = a.kind
+                {
+                    match d.name() {
+                        "flip" => self.flips += 1,
+                        "animation" => {
+                            let args = a.args.get(b.args()).unwrap_or_default();
+                            let kw = |k| arg(b, args, k).and_then(|e| dot_member_name(b, e));
+                            self.conflict |= matches!(kw("phase"), Some("enter" | "exit"))
+                                || kw("iterations") == Some("infinite")
+                                || kw("reduced_motion") == Some("keep");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            HirStmt::Rule(r) => {
+                if let Some(rule) = b.rules().get(r) {
+                    self.block(b, rule.effects);
+                }
+            }
+            HirStmt::Control(Control::Scope, sc) => self.block(b, sc),
+            _ => {}
+        }
+    }
+    fn block(&mut self, b: &BodyHir, sc: Block) {
+        for s in b.block(sc).unwrap_or_default() {
+            self.collect(b, *s);
+        }
+    }
+    fn node(
+        &mut self,
+        u: &SemaUniverse<'_>,
+        o: OwnerId,
+        b: &BodyHir,
+        node: &HirNode,
+        visited: &mut BTreeSet<OwnerId>,
+    ) {
+        use crate::sema::component::{collect_attached_skins, structure::node_items};
+        let contract = nominal_name(b, node.tag)
+            .and_then(|n| u.resolve(o.file, &n))
+            .and_then(|s| u.component_contracts.get(&s.owner));
+        for s in node_items(b, node) {
+            if let HirStmt::Attr(id) = s
+                && let Some(HirAttr::Property(Some(k), _)) = b.attrs().get(id)
+                && let Some(name) = b.text(*k)
+                && contract.is_some_and(|c| c.parameters.contains_key(name))
+            {
+                continue;
+            }
+            if !matches!(s, HirStmt::Control(..)) {
+                self.collect(b, s);
+            }
+        }
+        let mut pending = collect_attached_skins(u, o.file, b, node)
+            .into_iter()
+            .filter_map(|s| s.owner)
+            .collect::<Vec<_>>();
+        while let Some(owner) = pending.pop() {
+            if visited.insert(owner)
+                && let Some((_, _, skin)) = u.body(owner)
+            {
+                if let Some(sum) = u.skins.get(&owner) {
+                    pending.extend(sum.spreads.iter().copied());
+                }
+                for sk in skin.skins().values() {
+                    self.block(skin, sk.effects);
+                }
+            }
+        }
+        if visited.len() < 32
+            && let Some(target) = nominal_name(b, node.tag).and_then(|tag| u.resolve(o.file, &tag))
+            && target.kind == ItemKind::Component
+            && visited.insert(target.owner)
+            && let Some((_, _, cb)) = u.body(target.owner)
+            && let Some(sc) = component_body_block(cb)
+        {
+            for s in cb.block(sc).unwrap_or_default() {
+                if let HirStmt::Node(n) = *s
+                    && let Some(root) = cb.nodes().get(n)
+                {
+                    self.node(u, target.owner, cb, root, visited);
+                }
+            }
+        }
+    }
+}
+impl ExprChecker<'_> {
+    pub(super) fn check_skin_args(&mut self, e: ExprId, env: &LocalEnv) {
+        let b = self.body;
+        let (head, args) = match b.exprs().get(e) {
+            Some(HirExpr::Call { callee, args }) => {
+                (*callee, args.get(b.args()).unwrap_or_default())
+            }
+            Some(HirExpr::Literal(Literal::Null)) => return,
+            _ => (e, &[][..]),
+        };
+        let Some(sym) = body_path_string(b, head)
+            .and_then(|n| self.universe.resolve(self.owner.file, &n))
+            .filter(|s| s.kind == ItemKind::Skin)
+        else {
+            if matches!(b.exprs().get(e), Some(HirExpr::Literal(_))) {
+                self.push_error(self.expr_span(e), "E416", "expected a skin");
+            }
+            return;
+        };
+        let Some((_, _, skin)) = self.universe.body(sym.owner) else {
+            return;
+        };
+        let mut supplied = BTreeSet::new();
+        for a in args {
+            let HirArg::Named(k, x) = *a else {
+                continue;
+            };
+            let name = b.text(k).unwrap_or_default();
+            if let Some(p) = skin
+                .params()
+                .values()
+                .iter()
+                .find(|p| skin.text(p.name) == Some(name))
+                && supplied.insert(name)
+            {
+                if let Some(t) = p.ty
+                    && let Ok(expected) = self
+                        .resolver
+                        .resolve_hir_type(sym.owner, skin, t, &env.subst)
+                {
+                    let ty = self.check_expr(x, env, Some(expected));
+                    if !self.resolver.types.assignable_direct(ty, expected) {
+                        self.push_error(
+                            self.expr_span(x),
+                            "E416",
+                            format!("invalid skin parameter {name}"),
+                        );
+                    }
+                }
+            } else {
+                self.push_error(
+                    self.expr_span(x),
+                    "E416",
+                    format!("duplicate or unknown skin parameter {name}"),
+                );
+            }
+        }
+        for p in skin.params().values() {
+            if p.default.is_none()
+                && let Some(name) = skin.text(p.name)
+                && !supplied.contains(name)
+            {
+                self.push_error(
+                    self.expr_span(e),
+                    "E416",
+                    format!("missing skin parameter {name}"),
+                );
+            }
+        }
+    }
+    pub(super) fn check_static_styles(&mut self) {
+        let b = self.body;
+        for sk in b.skins().values() {
+            let mut fx = Effects::default();
+            fx.block(b, sk.effects);
+            if fx.mask && fx.blend {
+                self.resolver.error_owner(
+                    self.owner,
+                    "E205",
+                    "mask conflicts with an explicit blend_mode",
+                );
+            }
+        }
+        for (id, n) in b.nodes().iter() {
+            let mut fx = Effects::default();
+            fx.node(self.universe, self.owner, b, n, &mut BTreeSet::new());
+            if fx.mask && fx.blend {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E205",
+                    "mask conflicts with an explicit blend_mode",
+                );
+            }
+            if fx.flips > 1 {
+                self.resolver
+                    .error_at(self.owner, id, "E205", "only one @flip is allowed");
+            }
+            if fx.flips > 0 && fx.conflict {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E212",
+                    "@flip conflicts with the animation lifecycle",
+                );
+            }
+            if fx.flips > 0
+                && let Some(h) = n.handle
+                && let Some(HirExpr::HandleRef(name)) = b.exprs().get(h)
+                && b.exprs()
+                    .iter()
+                    .any(|(e, x)| e != h && matches!(x,HirExpr::HandleRef(k) if name==k))
+                && component_body_block(b)
+                    .and_then(|sc| b.block(sc))
+                    .is_some_and(|ss| {
+                        ss.iter().any(|s| {
+                            matches!(s, HirStmt::Motion(crate::hir::Motion::Choreography, _))
+                        })
+                    })
+            {
+                self.resolver
+                    .error_at(self.owner, id, "E212", "@flip conflicts with choreography");
+            }
+            let mut variants = 1usize;
+            for skin in
+                crate::sema::component::collect_attached_skins(self.universe, self.owner.file, b, n)
+            {
+                if let Some(o) = skin.owner
+                    && let Some((_, _, sb)) = self.universe.body(o)
+                {
+                    for p in sb.params().values() {
+                        if let Some(t) = p.ty
+                            && let Ok(t) =
+                                self.resolver
+                                    .resolve_hir_type(o, sb, t, &Default::default())
+                        {
+                            let size = match self
+                                .resolver
+                                .types
+                                .get(self.resolver.types.strip_option(t))
+                            {
+                                TypeKind::Nominal(d) => d.members.len(),
+                                _ => 2,
+                            };
+                            variants = variants.saturating_mul(
+                                size + usize::from(self.resolver.types.is_option(t)),
+                            );
+                        }
+                    }
+                }
+            }
+            if variants > 64 {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E416",
+                    format!("skin combination requires {variants} variants (limit 64 variants)"),
+                );
+            }
+        }
+        if b.root().kind == ItemKind::ModOverride {
+            self.check_mod_bounds();
+        }
+    }
+    fn check_mod_bounds(&mut self) {
+        let b = self.body;
+        let mut tracks = BTreeSet::new();
+        for (id, a) in b.attachments().iter() {
+            let AttachmentKind::Directive(d) = a.kind else {
+                continue;
+            };
+            if d.name() != "animation" {
+                continue;
+            }
+            let args = a.args.get(b.args()).unwrap_or_default();
+            let kw = |k| arg(b, args, k).and_then(|e| dot_member_name(b, e));
+            let mut value = |key, default| {
+                arg(b, args, key)
+                    .and_then(|e| {
+                        self.resolver
+                            .eval_const_expr(self.owner, b, e, &BTreeMap::new(), None)
+                    })
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(default)
+            };
+            let duration = value("duration", 0.0);
+            let delay = value("delay", 0.0);
+            let iterations = value("iterations", 1.0);
+            if let Some(e) = arg(b, args, "track")
+                && let Some(HirExpr::Literal(Literal::Str(key))) = b.exprs().get(e)
+            {
+                tracks.insert(*key);
+            }
+            if delay < 0.0
+                || duration < 0.0
+                || !(1.0..=16.0).contains(&iterations)
+                || (duration == 0.0 && iterations > 1.0)
+                || delay + duration * iterations
+                    > if kw("phase") == Some("exit") {
+                        500.0
+                    } else {
+                        2000.0
+                    }
+                || kw("iterations") == Some("infinite")
+                || kw("reduced_motion") == Some("keep")
+            {
+                self.resolver
+                    .error_at(self.owner, id, "E613", "animation exceeds Mod limits");
+            }
+        }
+        if tracks.len() > 4 && b.rules().values().is_empty() {
+            self.resolver.error_owner(
+                self.owner,
+                "E613",
+                "at most four concurrent Mod animation tracks",
+            );
+        }
+        for (id, a) in b.attrs().iter() {
+            if let HirAttr::Property(Some(k), e) = *a
+                && let Some(key) = b.text(k)
+            {
+                let invalid = match (key, b.exprs().get(unwrap_group(b, e))) {
+                    ("filter_blur", _) => number(b, e).is_some_and(|(v, _)| v > 64.0),
+                    ("drop_shadow" | "text_shadow", Some(HirExpr::Record(fields))) => {
+                        fields.get(b.args()).unwrap_or_default().iter().any(|a| {
+                            let HirArg::Named(k, x) = *a else {
+                                return false;
+                            };
+                            let limit = match (key, b.text(k)) {
+                                (_, Some("blur")) => 64.0,
+                                ("text_shadow", _) => 8.0,
+                                _ => 32.0,
+                            };
+                            number(b, x).is_some_and(|(v, _)| v.abs() > limit)
+                        })
+                    }
+                    _ => false,
+                };
+                if invalid {
+                    self.resolver.error_at(
+                        self.owner,
+                        id,
+                        "E613",
+                        format!("`{key}` exceeds Mod bounds"),
+                    );
+                }
+            }
+        }
+    }
+}

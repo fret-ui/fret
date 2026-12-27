@@ -1,0 +1,753 @@
+//! Closed property domains and bounded structural values.
+use super::*;
+use crate::hir::{BinaryOp, UnaryOp};
+use crate::model::nodes::{
+    self, Controller, NativeProperty as Native, PropertyAuthoringContext as Context,
+};
+
+pub(in crate::sema) fn number(b: &BodyHir, e: ExprId) -> Option<(f64, &str)> {
+    match *b.exprs().get(unwrap_group(b, e))? {
+        HirExpr::Literal(Literal::Length(n) | Literal::Int(n) | Literal::Float(n)) => {
+            let (v, u) = split_numeric(b.text(n)?)?;
+            Some((v.replace('_', "").parse().ok()?, u))
+        }
+        HirExpr::Unary {
+            op: UnaryOp::Negate,
+            expr,
+        } => number(b, expr).map(|(v, u)| (-v, u)),
+        _ => None,
+    }
+}
+pub(super) fn integer(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<i64> {
+    match *b.exprs().get(unwrap_group(b, e))? {
+        HirExpr::Literal(Literal::Int(n)) => b.text(n)?.replace('_', "").parse().ok(),
+        HirExpr::Ident(n) => env.int_constants.get(b.text(n)?).copied(),
+        HirExpr::Unary {
+            op: UnaryOp::Negate,
+            expr,
+        } => integer(b, expr, env)?.checked_neg(),
+        HirExpr::Binary { op, lhs, rhs } => {
+            let x = integer(b, lhs, env)?;
+            let y = integer(b, rhs, env)?;
+            match op {
+                BinaryOp::Add => x.checked_add(y),
+                BinaryOp::Subtract => x.checked_sub(y),
+                BinaryOp::Multiply => x.checked_mul(y),
+                BinaryOp::Divide => x.checked_div(y),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn branches(b: &BodyHir, e: ExprId) -> Vec<ExprId> {
+    let mut out = Vec::new();
+    let mut stack = vec![e];
+    while let Some(id) = stack.pop() {
+        let id = unwrap_group(b, id);
+        match b.exprs().get(id) {
+            Some(HirExpr::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            }) => stack.extend([*then_expr, *else_expr]),
+            Some(HirExpr::Match { arms, .. }) => {
+                for a in b.block(*arms).unwrap_or_default() {
+                    if let HirStmt::ValueArm(sc) = *a
+                        && let Some(HirStmt::Expr(e)) = b.block(sc).and_then(|s| s.last())
+                    {
+                        stack.push(*e);
+                    }
+                }
+            }
+            _ => out.push(id),
+        }
+    }
+    out
+}
+impl ExprChecker<'_> {
+    pub(super) fn check_fill_fields(
+        &mut self,
+        name: &str,
+        fields: &[(String, TypeId)],
+        stmts: &[HirStmt],
+    ) {
+        let mut seen = BTreeSet::new();
+        let mut binds = Vec::new();
+        let mut bad = false;
+        let mut full_arity = stmts
+            .iter()
+            .any(|s| matches!(s, HirStmt::Control(Control::Bind(true), _)));
+        for s in stmts {
+            if let HirStmt::Control(Control::Bind(false), sc) = *s {
+                let mut key = None;
+                let mut binder = "_";
+                for t in self.body.block(sc).unwrap_or_default() {
+                    match *t {
+                        HirStmt::Label(n) => key = self.body.text(n),
+                        HirStmt::Binder(n) => binder = self.body.text(n).unwrap_or("_"),
+                        _ => {}
+                    }
+                }
+                if let Some(k) = key {
+                    bad |= !fields.iter().any(|(n, _)| n == k) || !seen.insert(k);
+                } else {
+                    full_arity = true;
+                }
+                binds.push((key, binder));
+            }
+        }
+        if bad || (full_arity && binds.len() != fields.len()) {
+            let signature = fields
+                .iter()
+                .map(|(name, ty)| {
+                    let mut label = self.resolver.types.label(*ty);
+                    if let TypeKind::Nominal(def) = self.resolver.types.get(*ty)
+                        && let Some(origin) = def.origin
+                        && !label.contains("::")
+                        && let Some(root) = self
+                            .universe
+                            .path(origin.owner.file)
+                            .split('/')
+                            .next()
+                            .filter(|p| !p.contains('.') && !p.is_empty())
+                    {
+                        label = format!("{root}::{label}");
+                    }
+                    format!("{name}: {label}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let available = fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>();
+            let remaining = available
+                .iter()
+                .copied()
+                .filter(|k| !seen.contains(k))
+                .collect::<Vec<_>>();
+            let hints = binds
+                .iter()
+                .map(|(key, binder)| {
+                    let k = key
+                        .filter(|k| available.contains(k))
+                        .or_else(|| remaining.contains(binder).then_some(*binder))
+                        .or({
+                            if let [one] = remaining.as_slice() {
+                                Some(*one)
+                            } else {
+                                None
+                            }
+                        })?;
+                    Some(format!("{k}: {binder}"))
+                })
+                .collect::<Option<Vec<_>>>();
+            let mut msg = format!(
+                "expected slot {name}({signature}). Available fields: {}",
+                available.join(", ")
+            );
+            if let Some(h) = hints {
+                msg.push_str(&format!(". Try named binders: ({})", h.join(", ")));
+            }
+            self.resolver.error_owner(self.owner, "E410", msg);
+        }
+    }
+    fn record_domain(&mut self, key: &str, e: ExprId) {
+        use fret_loader::schema::{
+            border_edge_record, insets_record, split_scope_record, text_shadow_record,
+        };
+        let fields = match key {
+            "pad" | "padding" | "margin" | "inset" | "hit_slop" => insets_record::ALL_FIELDS,
+            "text_shadow" => text_shadow_record::FIELDS,
+            "drop_shadow" => text_shadow_record::FIELDS_4,
+            "split_scope" => split_scope_record::FIELDS,
+            "border" | "border_start" | "border_end" | "border_top" | "border_bottom" => {
+                border_edge_record::FIELDS
+            }
+            _ => return,
+        };
+        let b = self.body;
+        for value in branches(b, e) {
+            match b.exprs().get(value) {
+                Some(HirExpr::Record(args)) => {
+                    for arg in args.get(b.args()).unwrap_or_default() {
+                        if let HirArg::Named(k, x) = *arg
+                            && let Some(name) = b.text(k)
+                            && !fields.contains(&name)
+                        {
+                            self.push_error(
+                                self.expr_span(x),
+                                "E205",
+                                format!("unknown record field `{name}`"),
+                            );
+                        }
+                    }
+                }
+                Some(HirExpr::Literal(l))
+                    if *l != Literal::Null && matches!(key, "drop_shadow" | "text_shadow") =>
+                {
+                    self.push_error(
+                        self.expr_span(value),
+                        "E205",
+                        "expression type does not match its destination: expected a shadow record",
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    pub(super) fn check_domain(
+        &mut self,
+        target: Option<&PropertyTarget>,
+        attribute: Handle<HirAttr>,
+        key: &str,
+        e: ExprId,
+        env: &LocalEnv,
+        conditional: bool,
+    ) -> TypeId {
+        let b = self.body;
+        let span = self.expr_span(e);
+        let tag = target.map(|t| t.tag.as_str());
+        let element = target.map(|t| t.element.as_str());
+        let context = if tag.is_none() {
+            Context::Skin
+        } else if conditional {
+            Context::ConditionalNode
+        } else {
+            Context::Node
+        };
+        let ctrl = tag.and_then(Controller::for_tag);
+        let native = ctrl.and_then(|c| c.property(key));
+        // The lint walk owns native node name errors, including CSS migration
+        // hints. Only skins and forwarded surfaces need a separate name check.
+        let unknown = match target {
+            None => !nodes::NodeProperties::STYLES.accepts_with(key, || false),
+            Some(t) if t.forwarded => {
+                nodes::native_property_allowed(&t.tag, key) == Some(false)
+                    && nodes::native_property_allowed(&t.element, key) != Some(true)
+            }
+            Some(_) => false,
+        };
+        if unknown && !key.is_empty() && !matches!(key, "value" | "default_value" | "aria_selected")
+        {
+            let mut diagnostic = CompilerDiagnostic::error(
+                "E205",
+                self.universe.path(self.owner.file),
+                checked_span(self.snapshot, self.owner, attribute),
+                format!("unknown built-in property `{key}`"),
+            );
+            if let Some(hint) = fret_loader::schema::AuthoringSchema::css_migration_hint(key) {
+                diagnostic = diagnostic.with_suggestion(hint);
+            }
+            self.resolver.diagnostics.push(diagnostic);
+        }
+        if !matches!(
+            key,
+            "bg" | "color" | "opacity" | "transform" | "x" | "y" | "rotate" | "scale" | "material"
+        ) && (key == "visible"
+            || key == "text"
+            || crate::sema::property_caps_hir(b, key, Some(e))
+                & (fret_loader::schema::CAP_LAYOUT | fret_loader::schema::CAP_TYPOGRAPHY)
+                != 0)
+        {
+            self.reject_scroll(e, env);
+        }
+        if key == "display" && self.invalid_display(e, env) {
+            self.push_error(span, "E205", "display expects .auto, .none or .contents");
+        }
+        self.record_domain(key, e);
+        if key == "box_shadow" {
+            return self.check_shadows(e, env);
+        }
+        if matches!(key, "cols" | "rows" | "columns")
+            && (tag.is_none() || matches!(tag, Some("grid" | "grid_lanes")))
+        {
+            self.grid(e, env, tag == Some("grid_lanes"));
+        }
+        if matches!(key, "grid_col" | "grid_row" | "col_span" | "row_span")
+            && integer(b, e, env).is_some_and(|n| !(1..=64).contains(&n))
+        {
+            self.push_error(span, "E309", format!("{key} must be in 1..=64"));
+        }
+        if key == "scroll_bounce" {
+            self.bounce(e);
+        }
+        if key == "corner_smoothing" {
+            if let Some((v, "%")) = number(b, e)
+                && !(0.0..=100.0).contains(&v)
+            {
+                self.push_error(span, "E214", "percentage must be in 0..=100%");
+            } else if number(b, e)
+                .is_some_and(|(v, u)| u != "%" && (!u.is_empty() || !(0.0..=1.0).contains(&v)))
+                || matches!(b.exprs().get(e), Some(HirExpr::Literal(Literal::Null)))
+            {
+                self.push_error(span, "E205", "corner_smoothing expects a ratio");
+            }
+        }
+        if matches!(key, "text_gradient" | "border_gradient" | "bg_gradient") {
+            self.gradient(e);
+        }
+        if let Some(choices) =
+            nodes::property_keywords(if native.is_some() { tag } else { element }, key, context)
+                .filter(|c| !c.is_empty())
+        {
+            for leaf in branches(b, e) {
+                let invalid = match b.exprs().get(leaf) {
+                    Some(HirExpr::DotMember { name, .. }) => {
+                        b.text(*name).is_none_or(|n| !choices.contains(&n))
+                    }
+                    Some(HirExpr::Literal(Literal::Str(n) | Literal::RawStr(n))) => {
+                        if matches!(native, Some(Native::Keyword(_))) {
+                            b.text(*n)
+                                .and_then(crate::sema::decode_literal_string)
+                                .is_none_or(|s| !choices.contains(&s.as_str()))
+                        } else {
+                            matches!(
+                                key,
+                                "display" | "font_style" | "sampling" | "mask" | "blend_mode"
+                            )
+                        }
+                    }
+                    Some(HirExpr::Literal(Literal::Int(_) | Literal::Float(_))) => {
+                        !matches!(key, "w" | "h" | "len" | "size")
+                    }
+                    _ => false,
+                };
+                if invalid {
+                    self.push_error(
+                        self.expr_span(leaf),
+                        "E205",
+                        if key == "display" {
+                            "display expects .auto, .none or .contents".into()
+                        } else {
+                            format!("invalid keyword for {key}")
+                        },
+                    );
+                }
+            }
+        }
+        let ty = if matches!(native, Some(Native::Scalar | Native::ScalarOr(_))) {
+            self.check_expr(e, env, None)
+        } else {
+            self.check_property(key, e, env)
+        };
+        let t = &self.resolver.types;
+        let base = t.strip_option(ty);
+        let prim = t.as_primitive(base);
+        let scalar = matches!(
+            prim,
+            Some(PrimitiveType::Number | PrimitiveType::Int | PrimitiveType::Ratio)
+        );
+        let valid = if t.is_null(ty) || t.is_unknown(ty) {
+            true
+        } else {
+            match native {
+                Some(Native::Exact(id)) => {
+                    let want = self.type_from_abi_id(id);
+                    self.resolver.types.is_unknown(want)
+                        || base == self.resolver.types.strip_option(want)
+                        || (scalar
+                            && self.resolver.types.as_primitive(want)
+                                == Some(PrimitiveType::Number))
+                }
+                Some(Native::Scalar) => scalar,
+                Some(Native::ScalarOr(id)) => scalar || base == self.type_from_abi_id(id),
+                Some(Native::NumberList) => t.list_elem(base).is_some_and(|el| {
+                    matches!(
+                        t.as_primitive(el),
+                        Some(PrimitiveType::Number | PrimitiveType::Int)
+                    )
+                }),
+                Some(Native::Keyword(_)) => {
+                    !matches!(
+                        prim,
+                        Some(
+                            PrimitiveType::Bool
+                                | PrimitiveType::Number
+                                | PrimitiveType::Int
+                                | PrimitiveType::Length
+                        )
+                    ) && (!t.is_enum(base)
+                        || matches!(
+                            (key, t.label(base).as_str()),
+                            ("side", "AnchorSide")
+                                | ("align" | "snap_align", "AnchorAlign")
+                                | ("orientation", "Orientation")
+                                | ("placement", "Placement")
+                        ))
+                }
+                _ if matches!(key, "gap" | "column_gap" | "row_gap" | "min" | "max") => {
+                    !scalar
+                        || (matches!(key, "min" | "max")
+                            && !matches!(b.exprs().get(e), Some(HirExpr::Literal(_))))
+                }
+                _ => true,
+            }
+        };
+        if !valid {
+            self.push_error(span, "E205", format!("invalid expression type for {key}"));
+        }
+        ty
+    }
+    fn bounce(&mut self, e: ExprId) {
+        let b = self.body;
+        let Some(HirExpr::Record(args)) = b.exprs().get(e) else {
+            return;
+        };
+        let mut seen = BTreeSet::new();
+        for a in args.get(b.args()).unwrap_or_default() {
+            if let HirArg::Named(k, v) = *a
+                && let Some(key) = b.text(k)
+            {
+                seen.insert(key);
+                let valid = match key {
+                    "enabled" => matches!(
+                        b.exprs().get(v),
+                        Some(HirExpr::Literal(Literal::Bool(_)) | HirExpr::Ident(_))
+                    ),
+                    "resistance" => {
+                        matches!(number(b,v),Some((x,"")) if (0.0..=1.0).contains(&x))
+                            || matches!(b.exprs().get(v),Some(HirExpr::Call{args,..}) if matches!(args.get(b.args()),Some([HirArg::Value(x)]) if number(b,*x).is_none_or(|(v,_)|(0.0..=1.0).contains(&v))))
+                    }
+                    "max_overscroll" => number(b, v)
+                        .is_none_or(|(v, u)| u != "%" && v >= 0.0 && (u != "px" || v <= 4096.0)),
+                    "response" => number(b, v).is_none_or(|(v, _)| v > 0.0 && v <= 1000.0),
+                    "damping" => number(b, v).is_none_or(|(v, _)| (0.0..=16.0).contains(&v)),
+                    _ => false,
+                };
+                if !valid {
+                    self.push_error(
+                        self.expr_span(v),
+                        "E205",
+                        format!("invalid scroll_bounce {key}"),
+                    );
+                }
+            }
+        }
+        if seen.len() != 5 {
+            self.push_error(self.expr_span(e), "E205", "missing field in scroll_bounce");
+        }
+    }
+    fn gradient(&mut self, e: ExprId) {
+        let b = self.body;
+        match b.exprs().get(e) {
+            Some(HirExpr::Call { args, .. }) => {
+                for a in args.get(b.args()).unwrap_or_default() {
+                    if let HirArg::Named(_, v) | HirArg::Value(v) = *a
+                        && let Some(HirExpr::List(stops)) = b.exprs().get(v)
+                    {
+                        let stops = stops.get(b.args()).unwrap_or_default();
+                        if !(2..=8).contains(&stops.len()) {
+                            self.push_error(
+                                self.expr_span(v),
+                                "E205",
+                                "gradient requires 2 to 8 stops",
+                            );
+                        }
+                        for stop in stops {
+                            if let HirArg::Value(x) = *stop
+                                && let Some(HirExpr::Tuple(pair)) = b.exprs().get(x)
+                                && let Some(HirArg::Value(p)) =
+                                    pair.get(b.args()).and_then(|s| s.last())
+                                && number(b, *p).is_some_and(|(v, u)| u == "%" && v > 100.0)
+                            {
+                                self.push_error(
+                                    self.expr_span(*p),
+                                    "E214",
+                                    "invalid gradient stop percentage",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Some(HirExpr::Literal(l)) if *l != Literal::Null => {
+                self.push_error(self.expr_span(e), "E205", "expected a gradient")
+            }
+            _ => {}
+        }
+    }
+
+    fn check_shadows(&mut self, e: ExprId, env: &LocalEnv) -> TypeId {
+        let b = self.body;
+        let list = self.property_hint("box_shadow").expect("shadow domain");
+        let elem = self.resolver.types.list_elem(list).expect("shadow list");
+        match b.exprs().get(unwrap_group(b, e)).copied() {
+            Some(HirExpr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            }) => {
+                let boolean = self.prim(PrimitiveType::Bool);
+                let ty = self.check_expr_assigned(cond, env, boolean);
+                TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    ty,
+                    TaintSink::ControlFlowCondition,
+                    self.universe.path(self.owner.file),
+                    self.expr_span(cond),
+                    &mut self.resolver.diagnostics,
+                );
+                self.check_shadows(then_expr, env);
+                self.check_shadows(else_expr, env);
+            }
+            Some(HirExpr::Match { input, arms }) => {
+                let ty = self.check_expr(input, env, None);
+                TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    ty,
+                    TaintSink::DiscriminantOrNullCheck("a match scrutinee"),
+                    self.universe.path(self.owner.file),
+                    self.expr_span(input),
+                    &mut self.resolver.diagnostics,
+                );
+                let mut pats = Vec::new();
+                for a in b.block(arms).unwrap_or_default() {
+                    if let HirStmt::ValueArm(sc) = *a
+                        && let Some([HirStmt::Pattern(p), HirStmt::Expr(v)]) = b.block(sc)
+                    {
+                        let mut local = env.clone();
+                        self.bind_match_pattern(*p, ty, &mut local);
+                        self.check_shadows(*v, &local);
+                        pats.push(*p);
+                    }
+                }
+                self.check_match_exhaustiveness(input, ty, &pats);
+            }
+            Some(HirExpr::List(args)) => {
+                let a = args.get(b.args()).unwrap_or_default();
+                if a.len() > 4 {
+                    self.push_error(
+                        self.expr_span(e),
+                        "E205",
+                        "box_shadow supports at most 4 layers",
+                    );
+                }
+                for arg in a {
+                    if let HirArg::Value(v) = *arg {
+                        self.shadow_layer(v, elem, env);
+                    }
+                }
+            }
+            Some(HirExpr::Record(_)) => self.shadow_layer(e, elem, env),
+            Some(HirExpr::Literal(Literal::Null)) => {
+                self.check_expr(e, env, None);
+            }
+            _ => {
+                let ty = self.check_expr(e, env, None);
+                let inner = self.resolver.types.list_elem(ty).unwrap_or(ty);
+                if !self.shadow_record(inner) {
+                    self.push_error(
+                        self.expr_span(e),
+                        "E205",
+                        "box_shadow requires shadow records",
+                    );
+                }
+                return ty;
+            }
+        }
+        if let Some(slot) = self.expr_types.get_mut(e.index()) {
+            *slot = Some(list);
+        }
+        list
+    }
+    fn shadow_layer(&mut self, e: ExprId, elem: TypeId, env: &LocalEnv) {
+        let b = self.body;
+        let ty = self.check_expr(e, env, Some(elem));
+        let valid = if let Some(HirExpr::Record(a)) = b.exprs().get(unwrap_group(b, e)) {
+            let keys = a.get(b.args()).unwrap_or_default();
+            let mut color = false;
+            keys.iter().all(|a| {
+                let HirArg::Named(n, _) = *a else {
+                    return false;
+                };
+                let Some(k) = b.text(n) else {
+                    return false;
+                };
+                color |= k == "color";
+                self.resolver.types.field(elem, k).is_some()
+            }) && color
+        } else {
+            self.shadow_record(ty)
+        };
+        if !valid {
+            self.push_error(self.expr_span(e), "E205", "invalid box_shadow layer");
+        }
+    }
+    fn shadow_record(&self, ty: TypeId) -> bool {
+        let t = &self.resolver.types;
+        let TypeKind::Nominal(def) = t.get(ty) else {
+            return false;
+        };
+        def.kind == NominalKind::Struct
+            && def.members.iter().any(|(n, _)| n == "color")
+            && def.members.iter().all(|(n, v)| {
+                let expected = match n.as_str() {
+                    "color" => PrimitiveType::Color,
+                    "inset" => PrimitiveType::Bool,
+                    "blur" | "offset_x" | "offset_y" | "spread" => PrimitiveType::Length,
+                    _ => return false,
+                };
+                v.is_some_and(|v| !t.is_option(v) && t.as_primitive(v) == Some(expected))
+            })
+    }
+    fn grid(&mut self, e: ExprId, env: &LocalEnv, lanes: bool) {
+        let b = self.body;
+        if let Some(HirExpr::Ident(s)) = b.exprs().get(unwrap_group(b, e))
+            && let Some(local) = b.text(*s).and_then(|n| env.locals.get(n))
+            && self.resolver.types.list_elem(local.ty).is_some_and(|t| {
+                self.resolver.types.as_primitive(t) != Some(PrimitiveType::TrackSize)
+            })
+        {
+            self.push_error(self.expr_span(e), "E205", "expected a list of TrackSize");
+        }
+        if matches!(
+            b.exprs().get(unwrap_group(b, e)),
+            Some(HirExpr::Ternary { .. } | HirExpr::Match { .. })
+        ) {
+            for leaf in branches(b, e) {
+                self.grid(leaf, env, lanes);
+            }
+            return;
+        }
+        let n = if let Some(HirExpr::List(args)) = b.exprs().get(unwrap_group(b, e)) {
+            args.get(b.args())
+                .unwrap_or_default()
+                .iter()
+                .fold(0i64, |acc, a| {
+                    acc.saturating_add(match *a {
+                        HirArg::Value(x) => self.grid_track(x, env, lanes, true),
+                        _ => 1,
+                    })
+                })
+        } else {
+            self.grid_track(e, env, lanes, true)
+        };
+        if !(1..=64).contains(&n) {
+            self.push_error(self.expr_span(e), "E309", "grid requires 1..=64 tracks");
+        }
+    }
+    fn grid_track(&mut self, e: ExprId, env: &LocalEnv, lanes: bool, repeat: bool) -> i64 {
+        let b = self.body;
+        let mut max = 0;
+        for id in branches(b, e) {
+            let mut n = 1;
+            let valid = match b.exprs().get(id).copied() {
+                Some(HirExpr::Call { callee, args }) => match (
+                    body_path_string(b, callee).as_deref(),
+                    args.get(b.args()).unwrap_or_default(),
+                ) {
+                    (Some("repeat"), [HirArg::Value(count), HirArg::Value(track)]) if repeat => {
+                        self.grid_track(*track, env, lanes, false);
+                        if matches!(dot_member_name(b, *count), Some("auto_fill" | "auto_fit")) {
+                            if !fixed_bound(b, *track, lanes) {
+                                self.push_error(
+                                    self.expr_span(*track),
+                                    "E205",
+                                    "auto-repeat requires a positive fixed bound",
+                                );
+                            }
+                            true
+                        } else if let Some(count) = integer(b, *count, env) {
+                            n = count;
+                            if !(1..=64).contains(&count) {
+                                self.push_error(
+                                    self.expr_span(id),
+                                    "E309",
+                                    "repeat must expand to 1..=64 tracks",
+                                );
+                            }
+                            true
+                        } else {
+                            !matches!(b.exprs().get(*count), Some(HirExpr::Literal(_)))
+                        }
+                    }
+                    (Some("fr"), [HirArg::Value(_)]) => true,
+                    (Some("fit_content"), [HirArg::Value(x)]) => {
+                        let source = body_path_string(b, *x)
+                            .and_then(|name| env.immutable.get(&name))
+                            .copied()
+                            .unwrap_or(*x);
+                        if has_relative_unit(b, *x, env)
+                            || self
+                                .projected_values(source, env)
+                                .iter()
+                                .any(|v| has_relative_unit(b, *v, env))
+                        {
+                            self.push_error(
+                                self.expr_span(*x),
+                                "E205",
+                                "fit_content expects a non-percent Length",
+                            );
+                        }
+                        true
+                    }
+                    (Some("minmax"), [HirArg::Value(lo), HirArg::Value(hi)]) => {
+                        self.grid_track(*lo, env, lanes, false);
+                        self.grid_track(*hi, env, lanes, false);
+                        !matches!(number(b, *lo), Some((_, "fr")))
+                            && !matches!(b.exprs().get(*lo),Some(HirExpr::Call{callee,..}) if matches!(body_path_string(b,*callee).as_deref(),Some("fr"|"fit_content")))
+                    }
+                    _ => false,
+                },
+                Some(HirExpr::Literal(Literal::Length(_))) => true,
+                Some(HirExpr::Literal(_)) => integer(b, id, env) == Some(0),
+                Some(HirExpr::DotMember {
+                    name,
+                    has_argument_list,
+                    ..
+                }) => !has_argument_list && b.text(name) == Some("fit"),
+                Some(HirExpr::Ident(s)) => {
+                    b.text(s).and_then(|n| env.locals.get(n)).is_none_or(|l| {
+                        self.resolver.types.as_primitive(l.ty) != Some(PrimitiveType::Size)
+                    })
+                }
+                Some(HirExpr::List(_) | HirExpr::Record(_)) => false,
+                _ => true,
+            };
+            if !valid {
+                self.push_error(self.expr_span(id), "E205", "invalid grid track");
+            }
+            max = max.max(n);
+        }
+        max
+    }
+}
+fn fixed_bound(b: &BodyHir, id: ExprId, lanes: bool) -> bool {
+    if let Some((v, unit)) = number(b, id) {
+        return v > 0.0 && unit != "fr";
+    }
+    if let Some(HirExpr::Call { callee, args }) = b.exprs().get(id) {
+        return match body_path_string(b, *callee).as_deref() {
+            Some("minmax") => {
+                let args = args.get(b.args()).unwrap_or_default();
+                args.iter()
+                    .any(|a| matches!(*a,HirArg::Value(x) if fixed_bound(b,x,false)))
+                    || (lanes
+                        && args.iter().all(
+                            |a| matches!(*a,HirArg::Value(x) if dot_member_name(b,x)==Some("fit")),
+                        ))
+            }
+            Some("fit_content") => lanes,
+            _ => false,
+        };
+    }
+    lanes && dot_member_name(b, id) == Some("fit")
+}
+fn has_relative_unit(b: &BodyHir, id: ExprId, env: &LocalEnv) -> bool {
+    let mut pending = vec![id];
+    let mut seen = BTreeSet::new();
+    while let Some(e) = pending.pop() {
+        if !seen.insert(e) {
+            continue;
+        }
+        match b.exprs().get(unwrap_group(b, e)) {
+            Some(HirExpr::Binary { lhs, rhs, .. }) => pending.extend([*lhs, *rhs]),
+            Some(HirExpr::Ident(s)) => {
+                pending.extend(b.text(*s).and_then(|n| env.immutable.get(n)).copied())
+            }
+            _ if matches!(number(b, e), Some((_, "%" | "fr"))) => return true,
+            _ => {}
+        }
+    }
+    false
+}
