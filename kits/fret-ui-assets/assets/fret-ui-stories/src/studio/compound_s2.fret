@@ -321,41 +321,36 @@ export component Story() {
             }
             col(w: 1fr, h: 1fr, pad: 12dp, gap: 12dp, bg: $studio::StudioTokens.surface.panel) {
                 MaterialCommands(pending: pending)
-                studio::AssetGridRoot(label: "Ceramics") {
-                    fill viewport {
-                        studio::AssetGridList(
-                            label: "Ceramics",
-                            selection <=> selected,
-                            multiple: false,
-                            view_height: $view.text_a11y_scale > 1.0 ? 188dp : 154dp,
-                        ) {
-                            studio::AssetGridItems() {
-                                MaterialTile(
-                                    id: 1u64,
-                                    label: "Celadon",
-                                    tint: $Glazes.celadon,
-                                    selected: selected,
-                                ) @wire(headless::Listbox::Option)
-                                MaterialTile(
-                                    id: 2u64,
-                                    label: "Ember",
-                                    tint: $Glazes.ember,
-                                    selected: selected,
-                                ) @wire(headless::Listbox::Option)
-                                MaterialTile(
-                                    id: 3u64,
-                                    label: "Cobalt",
-                                    tint: $Glazes.cobalt,
-                                    selected: selected,
-                                ) @wire(headless::Listbox::Option)
-                                MaterialTile(
-                                    id: 4u64,
-                                    label: "Porcelain",
-                                    tint: $Glazes.porcelain,
-                                    selected: selected,
-                                ) @wire(headless::Listbox::Option)
-                            }
-                        }
+                studio::AssetGridRoot(
+                    label: "Ceramics",
+                    selection <=> selected,
+                    view_height: $view.text_a11y_scale > 1.0 ? 188dp : 154dp,
+                ) {
+                    studio::AssetGridItems() {
+                        MaterialTile(
+                            id: 1u64,
+                            label: "Celadon",
+                            tint: $Glazes.celadon,
+                            selected: selected,
+                        ) @wire(headless::Listbox::Option)
+                        MaterialTile(
+                            id: 2u64,
+                            label: "Ember",
+                            tint: $Glazes.ember,
+                            selected: selected,
+                        ) @wire(headless::Listbox::Option)
+                        MaterialTile(
+                            id: 3u64,
+                            label: "Cobalt",
+                            tint: $Glazes.cobalt,
+                            selected: selected,
+                        ) @wire(headless::Listbox::Option)
+                        MaterialTile(
+                            id: 4u64,
+                            label: "Porcelain",
+                            tint: $Glazes.porcelain,
+                            selected: selected,
+                        ) @wire(headless::Listbox::Option)
                     }
                 }
                 scroll_view(

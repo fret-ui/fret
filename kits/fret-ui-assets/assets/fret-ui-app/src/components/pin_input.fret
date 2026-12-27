@@ -177,7 +177,9 @@ component PinInputControl(
     event complete(String)
     let split = separator_at ?? 0
     let has_separator = split > 0 && split < slot_count && separator != ""
-    let row_width: Length = has_separator ? 100% : digit_width * slot_count
+    let row_width: Length = has_separator && separator != "–" ? 100% : digit_width * slot_count + (
+        has_separator ? 1rem + 8dp : 0dp
+    )
     col(
         w: 100%,
         gap: 0dp,
@@ -348,7 +350,9 @@ export component SecretPinInput(
     let digit_width = max($env.pointer_coarse ? 44dp : 36dp, 1.5rem)
     let split = separator_at ?? 0
     let has_separator = split > 0 && split < slot_count && separator != ""
-    let row_width: Length = has_separator ? 100% : digit_width * slot_count
+    let row_width: Length = has_separator && separator != "–" ? 100% : digit_width * slot_count + (
+        has_separator ? 1rem + 8dp : 0dp
+    )
     let digit_height = max(
         digit_width,
         $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs,

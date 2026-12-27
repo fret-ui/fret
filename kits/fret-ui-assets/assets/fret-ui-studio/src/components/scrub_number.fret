@@ -233,7 +233,7 @@ export(package) component ScrubField<Value>(
                         align_x: .center,
                         align_y: .center,
                         skin: ScrubHandleSkin(axis: axis, compact: settings.compact),
-                    ) @wire(headless::DragNumber::Handle) {
+                    ) @wire(headless::DragNumber::Handle) as export part handle: Skin<Paint> {
                         text(
                             label,
                             w: 1fr,
@@ -271,7 +271,8 @@ export(package) component ScrubField<Value>(
                     }
                     if settings.soft_min != null && settings.soft_max != null {
                         stack(h: 1fr, anchor: .top_start, hit: .none, a11y: .decorative)
-                            @wire(headless::DragNumber::Fill) {
+                            @wire(headless::DragNumber::Fill)
+                            as export part fill: Skin<Paint> {
                             frame(
                                 w: 1fr,
                                 h: settings.dense || $StudioTokens.high_contrast ? 2px : 1fr,

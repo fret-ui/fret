@@ -375,7 +375,7 @@ component PickerHueSlider(hue_label: String = t("fret-ui-studio-hue"), hue: Numb
             h: 12dp,
             bg: hue_ramp(),
             radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
-        ) @wire(headless::Slider::Track) {}
+        ) @wire(headless::Slider::Track) as export part track: Skin<Paint> {}
         frame(
             w: 12dp,
             h: 12dp,
@@ -383,7 +383,7 @@ component PickerHueSlider(hue_label: String = t("fret-ui-studio-hue"), hue: Numb
             skin: ColorMarkerSkin,
             a11y_label: hue_label,
             aria_valuetext: f"{round(hue):.0}°",
-        ) @wire(headless::Slider::Thumb) {
+        ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
             when .focus_visible {
                 outline: { width: $StudioTokens.focus.width, color: $StudioTokens.focus.color }
             }
@@ -399,7 +399,7 @@ component PickerAlphaSlider(
     event change(value: Number)
 
     stack(w: 1fr, h: 12dp, direction: .ltr, value: alpha * 100.0, step: 1.0, disabled: disabled) {
-        frame(w: 1fr, h: 12dp) @wire(headless::Slider::Track) {}
+        frame(w: 1fr, h: 12dp) @wire(headless::Slider::Track) as export part track: Skin<Paint> {}
         frame(
             w: 12dp,
             h: 12dp,
@@ -407,7 +407,7 @@ component PickerAlphaSlider(
             skin: ColorMarkerSkin,
             a11y_label: opacity_label,
             aria_valuetext: f"{round(alpha * 100.0):.0}%",
-        ) @wire(headless::Slider::Thumb) {
+        ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
             when .focus_visible {
                 outline: { width: $StudioTokens.focus.width, color: $StudioTokens.focus.color }
             }
@@ -747,7 +747,7 @@ export component ColorPickerPopover(
                             align_x: .center,
                             align_y: .center,
                             a11y_label: close_label,
-                        ) @wire(headless::Popover::Close) {
+                        ) @wire(headless::Popover::Close) as export part close: Skin<Paint> {
                             on click => {
                                 set previewing = false
                                 emit write_intent(open, false)

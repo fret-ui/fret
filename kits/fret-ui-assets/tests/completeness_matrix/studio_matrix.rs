@@ -63,7 +63,7 @@ fn studio_bidirectional_exported_catalog_is_complete() {
 
     let extra_source = r#"@fret(1)
 import {
-    CommandGroup, CommandOption, CommandSeparator, CurveEditor, DopeSheet, StudioTokens, TreeOutliner, studio_dark,
+    CommandGroup, CommandOption, CommandSeparator, CurveEditor, DopeSheet, StudioTokens, TreeOutliner, TreeOutlinerViewport, studio_dark,
 } from "@fret_ui/studio"
 
 export component StudioExtras() {
@@ -79,6 +79,12 @@ export component StudioExtras() {
                 { id: 2u64, label: "Camera", branch: false, expanded: false, selected: false, indent: 16dp },
             ],
         )
+        tree_view {
+            col {
+                host_slot @wire(headless::TreeView::Content)
+                TreeOutlinerViewport(label: "Camera")
+            }
+        }
         DopeSheet(
             h: 120dp,
             rows: [{ id: "pos", label: "Position", top: 0dp, height: 24dp }],
@@ -591,7 +597,7 @@ fn studio_dim4_all_density_tiers_scale_monotonically() {
     let source = r#"@fret(1)
 import {
     DockTabBar, IconButton, InspectorSection, PropertyRow, ScrubNumber,
-    StatusBar, StudioTokens, TreeOutliner, studio_dark, DENSITY,
+    StatusBar, StudioTokens, TreeOutliner, TreeOutlinerViewport, studio_dark, DENSITY,
 } from "@fret_ui/studio"
 import { Icons } from "@fret_ui/icons"
 
@@ -758,7 +764,7 @@ export component Scene() {
 fn studio_dim7_a11y_and_live_locale_switching_en_fr_de_and_ar_rtl() {
     let source = r#"@fret(1)
 import {
-    CommandPalette, LogConsole, StatusBar, StudioTokens, TreeOutliner, studio_dark,
+    CommandPalette, LogConsole, StatusBar, StudioTokens, TreeOutliner, TreeOutlinerViewport, studio_dark,
 } from "@fret_ui/studio"
 
 export component Scene() {

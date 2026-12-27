@@ -270,7 +270,7 @@ export component ColorPickerPopoverRoot(
                                 align_x: .center,
                                 align_y: .center,
                                 a11y_label: t("fret-ui-studio-close-picker"),
-                            ) @wire(headless::Popover::Close) {
+                            ) @wire(headless::Popover::Close) as export part close: Skin<Paint> {
                                 on click => {
                                     set previewing = false
                                     emit write_intent(open, false)

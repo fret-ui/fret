@@ -193,7 +193,7 @@ export component AssetPickerPopoverRoot(
             disabled: disabled,
             aria_expanded: open,
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
-        ) @wire(headless::Popover::Trigger) {
+        ) @wire(headless::Popover::Trigger) as export part trigger: Skin<Paint> {
             on click => {
                 if !disabled && !open {
                     emit self::open()
@@ -211,6 +211,7 @@ export component AssetPickerPopoverRoot(
             key: "asset-picker-panel",
         )
             @wire(headless::Popover::Content)
+            as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,

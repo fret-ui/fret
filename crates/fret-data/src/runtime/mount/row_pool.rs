@@ -506,8 +506,10 @@ impl MountedBundle {
 
     pub(crate) fn row_theme_names(&self, container: NodeId) -> SmallVec<[SmolStr; 4]> {
         let nearest = self.node_index(container);
-        let mut scopes: SmallVec<[_; 4]> =
-            successors(nearest, |&index| self.nodes[index].theme_parent).collect();
+        // Layout wrappers add ancestry, but only theme providers affect pooled rows.
+        let mut scopes: SmallVec<[_; 4]> = successors(nearest, |&index| self.nodes[index].theme_parent)
+            .filter(|&index| !self.nodes[index].themes.is_empty())
+            .collect();
         scopes.reverse();
         self.inherited_row_themes
             .iter()

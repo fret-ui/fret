@@ -63,7 +63,7 @@ skin SidebarButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
         font_weight: 600
         when .hover && !.disabled { border_color: $AppTokens.border.default }
     }
-    when current && .high_contrast {
+    when current && .high_contrast && !.pressed && !.disabled {
         bg: $AppTokens.accent.selection_subtle
         border_color: $AppTokens.accent.selection
         box_shadow: null
@@ -272,7 +272,7 @@ skin SidebarMenuButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
         font_weight: 600
         when .hover && !.disabled { bg: $AppTokens.surface.hover }
     }
-    when current && .high_contrast {
+    when current && .high_contrast && !.pressed && !.disabled {
         bg: $AppTokens.accent.selection_subtle
         border_color: $AppTokens.accent.selection
         box_shadow: null

@@ -58,7 +58,7 @@ component AssetTileGrid<Selection>(
     }
 }
 
-export component AssetGridList<Selection>(
+export(package) component AssetGridList<Selection>(
     assets: List<AssetItem> = [],
     tile_width: Length = 112dp,
     tile_height: Length = 74dp,

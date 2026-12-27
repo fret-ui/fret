@@ -74,7 +74,7 @@ skin StudioCommandPanelSkin {
 
 keyframes command_palette_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
-keyframes command_palette_enter { from { opacity: 0.0 } to { opacity: 1.0 } }
+keyframes command_palette_enter { from { y: -3dp } to { y: 0dp } }
 
 export component CommandPaletteRoot(
     palette_label: String = t("fret-ui-studio-command-palette"),

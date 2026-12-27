@@ -56,6 +56,7 @@ export component Switch(
         when .disabled {
             color: $AppTokens.text.disabled
             cursor: .auto
+            when aria_invalid || .invalid { border_color: $AppTokens.status.danger }
             when .high_contrast {
                 border_style: .dashed
                 when !aria_invalid && !.invalid { border_color: $AppTokens.border.default }
@@ -143,7 +144,10 @@ export component Switch(
                         $AppTokens.motion.spring_snappy_damping,
                     ),
                 ) {
-                when .high_contrast { bg: $AppTokens.text.muted; box_shadow: null }
+                when .high_contrast {
+                    box_shadow: null;
+                    when !.checked && !.disabled { bg: $AppTokens.text.muted }
+                }
                 when .checked {
                     bg: $AppTokens.text.on_selection
                     transform: { x: thumb_travel }
@@ -160,7 +164,13 @@ export component Switch(
                         transform: { x: 0dp - thumb_travel, scale_x: 1.12, pivot: (0.25, 0.5) }
                     }
                 }
-                when .disabled { bg: $AppTokens.text.disabled }
+                when .disabled {
+                    bg: $AppTokens.text.disabled;
+                    when .checked {
+                        transform: { x: thumb_travel };
+                        when .rtl { transform: { x: 0dp - thumb_travel } }
+                    }
+                }
             }
         }
     }

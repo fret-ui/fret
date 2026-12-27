@@ -76,7 +76,7 @@ export skin SelectTriggerSkin(invalid: Bool = false) {
     when .hover && !.disabled && !.pressed && !.focus_visible {
         bg: $AppTokens.surface.hover
         border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
-        when .high_contrast { border_color: $AppTokens.border.strong }
+        when .high_contrast && !invalid && !.invalid { border_color: $AppTokens.border.strong }
     }
     when invalid || .invalid {
         border_color: $AppTokens.status.danger
@@ -136,7 +136,7 @@ export(package) skin OptionSkin {
     line_height: 1.4x
     when .active && !.disabled { bg: $AppTokens.surface.elevated }
     when .high_contrast {
-        when .selected { bg: $AppTokens.accent.selection_subtle }
+        when .selected && !.pressed { bg: $AppTokens.accent.selection_subtle }
         when .active && !.disabled {
             border_color: $AppTokens.border.strong
             border_start_color: $AppTokens.accent.selection
@@ -416,7 +416,8 @@ export(package) component ChoiceRow<K>(
             hit: .none,
             a11y: .decorative,
         ) @visual_from(&option, .selected, .disabled) {
-            when .selected { opacity: 1.0 }
+            when .selected { opacity: 1.0 };
+            when .disabled && .selected { opacity: 1.0 }
             when .disabled { color: $AppTokens.text.disabled }
         }
     }

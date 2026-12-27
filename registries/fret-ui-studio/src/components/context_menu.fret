@@ -333,7 +333,7 @@ component CheckableMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout? checked: Bool,
+    inout checked: Bool = state(item.default_checked),
 ) {
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
@@ -790,7 +790,15 @@ export component ContextMenu(
                 for entry, index in items key entry.id {
                     let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
                     col(w: 1fr, h: .fit, key: f"entry-{len(plugin_menus) + index}") {
-                        if len(entry.items) > 0 {
+                        if entry.separator {
+                            frame(
+                                w: 1fr,
+                                h: $StudioTokens.border.divider_width,
+                                margin_y: $StudioTokens.space.xs,
+                                bg: $StudioTokens.border.separator,
+                                role: .separator,
+                            )
+                        } else if len(entry.items) > 0 {
                             MenuFlyout(
                                 item: leaf(entry),
                                 presentation: presentation,

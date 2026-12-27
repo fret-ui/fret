@@ -255,7 +255,7 @@ fn estimated_windows_recycle_without_allocations_or_reading_anchor_drift() {
         ),
         (
             "CommandItem",
-            "command_palette(open:true) { col @wire(headless::CommandPalette::Content) { text_input @wire(headless::CommandPalette::Input) s::CommandPaletteResults(virtualized:true,adapter:window) } }",
+            "command_palette(open:true) { col @wire(headless::CommandPalette::Content) { text_input @wire(headless::CommandPalette::Input); s::CommandPaletteResults(virtualized:true,adapter:window) } }",
         ),
     ] {
         let source = format!(

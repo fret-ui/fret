@@ -343,7 +343,7 @@ export(package) component WorkbenchOutlinerSwipePoolRow() wraps headless::TreeVi
     }
 }
 
-export component OutlinerInlineRows(
+export(package) component OutlinerInlineRows(
     show_guides: Bool,
     label: String,
     inout selection: List<RowKey> = state([]),

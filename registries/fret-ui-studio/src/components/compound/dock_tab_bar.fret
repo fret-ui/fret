@@ -120,6 +120,7 @@ export component DockTabBarTab<K>(
                             display: closable && $env.pointer_coarse ? .none : .auto,
                         )
                             @wire(headless::Tabs::DirtyIndicator)
+                            as export part dirty_indicator: Skin<Paint>
                             @visual_from(&dock_tab, .hover, .focused) {
                             when .hover || .focused { display: closable ? .none : .auto }
                         }

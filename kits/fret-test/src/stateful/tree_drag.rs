@@ -39,7 +39,7 @@ export component Scene() {
         ) {
             on drop(sources: sources, target: target, zone: zone) => emit move_rows({ sources: sources, target: target, zone: zone })
             scroll_view(w: 200px, h: 80px, axis: .y) {
-                host_slot &content(key: "content") @wire(headless::TreeView::Content) as part content
+                host_slot &content(key: "content") @wire(headless::TreeView::Content)
             }
         }
         button(key: "peer", w: 80px, h: 24px) {
@@ -51,7 +51,7 @@ export component Scene() {
 export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    frame(w: 200px, h: 20px, a11y_label: label) as part item
+    frame(w: 200px, h: 20px, a11y_label: label)
 }
 "#;
 
@@ -375,8 +375,8 @@ fn invalidate(scene: &mut Scene, mode: u8, frames: &mut FrameAudit<'_>) {
         ),
         4 => {
             let source = SOURCE.replace(
-                r#"&content(key: "content") as part content"#,
-                r#"&replacement(key: "replacement") as part content"#,
+                r#"&content(key: "content")"#,
+                r#"&replacement(key: "replacement")"#,
             );
             scene.ui.reload(parse_blueprint(&source).unwrap()).unwrap();
             assert_eq!(

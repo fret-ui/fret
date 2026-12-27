@@ -17,7 +17,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
         { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
     ]
     when .hover && !.disabled { border_color: $AppTokens.accent.hover }
-    when .high_contrast {
+    when .high_contrast && !.disabled && !invalid && !.invalid && !.focus_visible {
         bg: $AppTokens.surface.raised
         border_color: $AppTokens.border.strong
         box_shadow: null
@@ -32,7 +32,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
         bg: mix_color($AppTokens.slider.thumb, $AppTokens.surface.pressed, 0.35)
         border_color: $AppTokens.accent.selection_active
         @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear)
-        when .high_contrast {
+        when .high_contrast && !.disabled && !invalid && !.invalid && !.focus_visible {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }

@@ -104,7 +104,10 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         }
     }
     ...FocusSkin
-    when .focus_visible && !.disabled { box_shadow: null }
+    when .focus_visible && !.disabled {
+        box_shadow: null
+        outline: { width: 2px, color: $AppTokens.border.focus }
+    }
 }
 
 skin TabSelectionSkin {

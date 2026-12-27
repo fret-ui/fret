@@ -1957,7 +1957,7 @@ fn popover_contract_on_official_and_minimal_skins() {
             r#"
 state open: Bool = false
 official::Popover(open <=> open) {
-            fill footer { button(a11y_label: "Close", w: 100px, h: 34px) as part close }
+            fill footer { official::PopoverClose(label: "Close", w: 100px, h: 34px) }
         }
 "#,
         ),

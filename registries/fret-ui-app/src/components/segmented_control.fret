@@ -70,12 +70,13 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
     color: $AppTokens.text.primary
     border: { width: 1px, color: #00000000 }
     cursor: .default
-    when .high_contrast { color: $AppTokens.text.primary }
     when .hover && !.checked && !.disabled && !.pressed {
         bg: $AppTokens.surface.hover
         color: $AppTokens.text.primary
         border_color: $AppTokens.border.default
-        when .high_contrast { border_color: $AppTokens.border.strong }
+        when .high_contrast && !.focus_visible && !invalid && !.invalid {
+            border_color: $AppTokens.border.strong
+        }
     }
     when .checked && !.pressed && !.disabled {
         bg: $AppTokens.surface.tab_tray
@@ -83,7 +84,9 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
         when !.reduced_motion && !.high_contrast { z_index: -1 }
         when .reduced_motion {
             bg: $AppTokens.surface.tab_active
-            border_color: calm ? $AppTokens.border.tab_active : $AppTokens.accent.selection_mark
+            when !.focus_visible && !invalid && !.invalid {
+                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.accent.selection_mark
+            }
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
                 { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
@@ -95,7 +98,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
         when .high_contrast {
             bg: $AppTokens.accent.primary
             color: $AppTokens.text.on_accent
-            border_color: $AppTokens.border.strong
+            when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.strong }
             box_shadow: null
             when .hover { bg: $AppTokens.accent.hover }
         }
@@ -151,7 +154,9 @@ skin SegmentItemIndicatorSkin(invalid: Bool, calm: Bool = false) {
         display: .auto
         when !.pressed && !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.tab_active
-            border_color: calm ? $AppTokens.border.tab_active : $AppTokens.accent.selection_mark
+            when !.focus_visible && !invalid && !.invalid {
+                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.accent.selection_mark
+            }
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
                 { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },

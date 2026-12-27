@@ -557,7 +557,7 @@ fn replays_workspace_checkbox_and_craft_switch_with_independent_skins() {
 export component Story() wraps headless::{controller} {{
     state {path}: {value_type} = false
     frame(key: "alternate_trigger", w: 236px, h: 48px, a11y_label: "{label}", value <=> {path})
-        as part trigger
+        @wire(headless::Checkbox::Trigger) as part trigger
 }}
 "#,
             controller = if control == "switch" {

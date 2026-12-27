@@ -388,55 +388,46 @@ export component Story() {
                                     mode: .Inline,
                                     label: "Scene hierarchy",
                                     view_height: 384dp,
+                                    selection <=> selection,
                                 ) {
-                                    fill viewport {
-                                        studio::OutlinerInlineRows(
-                                            show_guides: false,
-                                            selection <=> selection,
-                                            label: "Scene hierarchy",
+                                    for obj in objects key obj.id {
+                                        if obj.branch || obj.id == 9u64 || (
+                                            obj.id < 6u64 ? rig_open : lights_open
                                         ) {
-                                            for obj in objects key obj.id {
-                                                if obj.branch || obj.id == 9u64 || (
-                                                    obj.id < 6u64 ? rig_open : lights_open
-                                                ) {
-                                                    studio::TreeOutlinerEntry(
-                                                        item: {
-                                                            id: obj.id,
-                                                            label: obj.label,
-                                                            glyph: obj.glyph,
-                                                            branch: obj.branch,
-                                                            indent: obj.indent,
-                                                            expanded: obj.id == 1u64 ? rig_open : lights_open,
-                                                        },
-                                                    ) {
-                                                        on expand(key: k, expanded: next) => {
-                                                            if k == 1u64 {
-                                                                set rig_open = next
-                                                            } else {
-                                                                set lights_open = next
-                                                            }
-                                                        }
-                                                        studio::TreeOutlinerColumns(pad_end: 8dp) {
-                                                            text(
-                                                                obj.branch ? "Group" : (
-                                                                    obj.id == 9u64 ? "50 mm" : "3D"
-                                                                ),
-                                                                color: $studio::StudioTokens.text.muted,
-                                                                selectable: false,
-                                                            )
-                                                        }
-                                                        studio::TreeOutlinerAccessories(
-                                                            pad_end: 6dp,
-                                                        ) {
-                                                            icon(
-                                                                $Icons.eye,
-                                                                size: 14dp,
-                                                                color: $studio::StudioTokens.text.secondary,
-                                                                hit: .none,
-                                                                a11y: .decorative,
-                                                            )
-                                                        }
+                                            studio::TreeOutlinerEntry(
+                                                item: {
+                                                    id: obj.id,
+                                                    label: obj.label,
+                                                    glyph: obj.glyph,
+                                                    branch: obj.branch,
+                                                    indent: obj.indent,
+                                                    expanded: obj.id == 1u64 ? rig_open : lights_open,
+                                                },
+                                            ) {
+                                                on expand(key: k, expanded: next) => {
+                                                    if k == 1u64 {
+                                                        set rig_open = next
+                                                    } else {
+                                                        set lights_open = next
                                                     }
+                                                }
+                                                studio::TreeOutlinerColumns(pad_end: 8dp) {
+                                                    text(
+                                                        obj.branch ? "Group" : (
+                                                            obj.id == 9u64 ? "50 mm" : "3D"
+                                                        ),
+                                                        color: $studio::StudioTokens.text.muted,
+                                                        selectable: false,
+                                                    )
+                                                }
+                                                studio::TreeOutlinerAccessories(pad_end: 6dp) {
+                                                    icon(
+                                                        $Icons.eye,
+                                                        size: 14dp,
+                                                        color: $studio::StudioTokens.text.secondary,
+                                                        hit: .none,
+                                                        a11y: .decorative,
+                                                    )
                                                 }
                                             }
                                         }
