@@ -258,7 +258,7 @@ component CheckMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout checked: Bool = item.default_checked,
+    inout checked: Bool = state(item.default_checked),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemCheckbox {
     event change(checked: Bool)
@@ -303,7 +303,7 @@ component RadioMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout checked: Bool = item.default_checked,
+    inout checked: Bool = state(item.default_checked),
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemRadio {
     event change(checked: Bool)
@@ -344,7 +344,7 @@ component CheckableMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout checked: Bool = item.default_checked,
+    inout checked: Bool = state(item.default_checked),
 ) {
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
@@ -474,7 +474,7 @@ component MenuFlyout(
                 )
             ),
             disabled: item.disabled,
-        ) as export part trigger: Skin<Paint> {
+        ) @wire(headless::Menu::Trigger) as export part trigger: Skin<Paint> {
             slot trigger {
                 MenuOptionCaption(
                     item: item,
@@ -492,7 +492,7 @@ component MenuFlyout(
             skin: StudioPopupSkin,
             a11y_label: item.label,
         )
-            as export part content: Skin<Paint>
+            @wire(headless::Menu::Content) as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -660,7 +660,7 @@ export component ContextMenu(
     ) {
         if show_trigger {
             row(skin: MenuTriggerSkin, align_y: .center, a11y_label: label, disabled: disabled)
-                as export part trigger: Skin<Paint> {
+                @wire(headless::ContextMenu::Trigger) as export part trigger: Skin<Paint> {
                 on context_menu => {
                     if !disabled {
                         emit self::open()
@@ -684,7 +684,7 @@ export component ContextMenu(
             font_family: $StudioTokens.font.ui,
             a11y_label: label,
         )
-            as export part content: Skin<Paint>
+            @wire(headless::ContextMenu::Content) as export part content: Skin<Paint>
             @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,

@@ -36,7 +36,7 @@ component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?, feedback
         selected: quest.tracked,
         a11y_label: f"{label}: {quest.label}",
         color: cue == HudCueProfile::Click && quest.tracked ? $HudCueTokens.click : $GameTokens.ink,
-    ) as export part trigger: Skin<Paint, Typography, Motion> {
+    ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         on change => emit self::toggle()
         text(label, selectable: false, a11y: .decorative)
     }

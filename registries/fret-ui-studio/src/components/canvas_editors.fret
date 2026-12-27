@@ -85,7 +85,7 @@ component CanvasModeButton(label: String, selected: Bool, disabled: Bool) wraps 
         aria_pressed: selected,
         disabled: disabled,
         a11y_label: label,
-    ) as part trigger {
+    ) @wire(headless::Button::Trigger) {
         on press => emit self::activate()
         text(
             label,
@@ -420,8 +420,8 @@ component CanvasHandle(
         disabled: disabled,
     ) {
         on change(next) => emit self::change(next)
-        stack(w: 100%, h: 100%, hit: .opaque) as part track {
-            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) as part fill {}
+        stack(w: 100%, h: 100%, hit: .opaque) @wire(headless::Slider::Track) {
+            frame(w: 0px, h: 0px, hit: .none, a11y: .decorative) @wire(headless::Slider::Fill) {}
             frame(
                 anchor: .center,
                 w: vertical ? 10dp : 16dp,
@@ -432,7 +432,7 @@ component CanvasHandle(
                 border: { width: 2px, color: $StudioTokens.text.primary },
                 bg: ink,
                 a11y_label: label,
-            ) as export part thumb: Skin<Paint> {
+            ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint> {
                 on click => emit self::select()
                 when .hover && !.pressed { border_color: $StudioTokens.accent.text }
                 when .pressed { border_color: $StudioTokens.focus.color }

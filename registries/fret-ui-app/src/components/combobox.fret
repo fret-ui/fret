@@ -86,8 +86,8 @@ skin ComboboxInlineAffordanceSkin(coarse: Bool) {
 
 export component ComboboxRoot<K>(
     label: String = t("fret-ui-app-option"),
-    inout value: K? = null,
-    inout open: Bool? = null,
+    inout? value: K?,
+    inout? open: Bool?,
     multiple: Bool = false,
     local_filter: Bool = true,
     creatable: Bool = false,
@@ -387,7 +387,7 @@ export component Combobox(
     adapter: VirtualAdapter<ChoiceItem>? = null,
     rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
     variable_height: Bool = false,
-    inout value: RowKey? = null,
+    inout? value: RowKey?,
     label: String = t("fret-ui-app-option"),
     description: String = "",
     error: String = "",
@@ -407,7 +407,7 @@ export component Combobox(
     query_revision: Int? = null,
     empty_label: String = t("fret-ui-app-no-matching-options"),
     results_height: Int = 144,
-    inout open: Bool? = null,
+    inout? open: Bool?,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -536,7 +536,7 @@ export component TagInput(
     /// Restrict visible chips to items while retaining selected_items metadata.
     local_chips: Bool = false,
     remove_prefix: String? = null,
-    inout value: List<RowKey> = [],
+    inout value: List<RowKey> = state([]),
     label: String = t("fret-ui-app-tags"),
     description: String = "",
     error: String = "",
@@ -552,7 +552,7 @@ export component TagInput(
     query_revision: Int? = null,
     empty_label: String = t("fret-ui-app-no-matching-tags"),
     results_height: Length? = null,
-    inout open: Bool? = null,
+    inout? open: Bool?,
     disabled: Bool = false,
     required: Bool = false,
     required_message: String = "",
@@ -655,7 +655,7 @@ export component TagInput(
                 font_size: $AppTokens.font.size_sm,
                 overflow_wrap: .anywhere,
                 selectable: true,
-            ) as export part error: Skin<Paint, Typography> @visual_from(&field, .invalid) {
+            ) @wire(headless::Field::Error) as export part error: Skin<Paint, Typography> @visual_from(&field, .invalid) {
                 when .invalid { display: .auto }
             }
         }
@@ -666,7 +666,7 @@ component TagEditor(
     items: List<ChoiceItem>,
     remote: Bool = false,
     remove_prefix: String? = null,
-    inout value: List<RowKey> = [],
+    inout value: List<RowKey> = state([]),
     label: String = t("fret-ui-app-tags"),
     description: String = "",
     error: String = "",
@@ -680,7 +680,7 @@ component TagEditor(
     results_revision: Int? = null,
     query_revision: Int? = null,
     results_height: Length? = null,
-    inout open: Bool? = null,
+    inout? open: Bool?,
     disabled: Bool = false,
     required: Bool = false,
     local_filter: Bool = true,
@@ -780,13 +780,13 @@ component TagEditor(
                                 w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
                                 truncate: true,
                                 selectable: false,
-                            ) as export part chip: Skin<Paint, Typography>
+                            ) @wire(headless::Combobox::Chip) as export part chip: Skin<Paint, Typography>
                             stack &remove_remote(
                                 skin: ChipCloseSkin,
                                 size: close_size,
                                 item_key: tag,
                                 a11y_label: remote_prefix,
-                            ) as export part chip_remove: Skin<Paint> {
+                            ) @wire(headless::Combobox::ChipRemove) as export part chip_remove: Skin<Paint> {
                                 icon(
                                     $Icons.close,
                                     key: "remove_icon",
@@ -840,7 +840,7 @@ component TagEditor(
                                     curve: .ease_out,
                                     phase: .exit,
                                 )
-                                as export part chip: Skin<Paint, Typography> {
+                                @wire(headless::Combobox::Chip) as export part chip: Skin<Paint, Typography> {
                                 when .active && !.disabled {
                                     border_color: $AppTokens.border.focus
                                     outline: { width: 2px, color: $AppTokens.border.focus }
@@ -859,7 +859,7 @@ component TagEditor(
                                         "fret-ui-app-remove-tag",
                                         args: { label: label },
                                     ) : f"{remove_prefix ?? ""} {label}",
-                                ) as export part chip_remove: Skin<Paint> {
+                                ) @wire(headless::Combobox::ChipRemove) as export part chip_remove: Skin<Paint> {
                                     Icon(
                                         glyph: $Icons.close,
                                         size: 12dp,
@@ -894,7 +894,7 @@ component TagEditor(
                         $AppTokens.motion.spring_snappy_damping,
                     ),
                 )
-                as export part input: Skin<Paint, Typography> {
+                @wire(headless::Combobox::Input) as export part input: Skin<Paint, Typography> {
                 when .active { caret_color: #00000000 }
             }
         }
@@ -950,20 +950,20 @@ component TagEditor(
             frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
         col(w: clamp(0dp, .fit, 100vw), skin: PopupPanelSkin(combo: true), pad: $AppTokens.space.xs)
-            as export part content: Skin<Paint>
+            @wire(headless::Combobox::Content) as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
             ComboboxList(max_height: results_height ?? 240dp) {
                 for item in items key item.id {
                     ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled)
-                        as export part option = option {
+                        @wire(headless::Combobox::Option) as export part option = option {
                         export part option_label = option_label
                     }
                 }
                 slot loading(part: loading)
                 if load_error != "" {
-                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) @wire(headless::Combobox::Failure) {
                         slot load_error
                         slot retry
                     }
@@ -1005,7 +1005,7 @@ export component Autocomplete<T>(
     // Bind the live query token alongside versioned results. The initial query is revision zero.
     query_revision: Int? = null,
     results_height: Int = 140,
-    inout open: Bool? = null,
+    inout? open: Bool?,
     disabled: Bool = false,
     empty_label: String = t("fret-ui-app-no-matching-options"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -1036,11 +1036,11 @@ export component Autocomplete<T>(
         when results_revision != null { results_revision: results_revision }
         text(label, selectable: false)
         AutocompleteInput &input(label: label, placeholder: placeholder)
-            as export part input = input {
+            @wire(headless::Autocomplete::Input) as export part input = input {
             on edited => set edits = edits + 1
         }
         col(w: clamp(0dp, .fit, 100vw), skin: PopupPanelSkin(combo: true), pad: $AppTokens.space.xs)
-            as export part content: Skin<Paint>
+            @wire(headless::Autocomplete::Content) as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
@@ -1065,7 +1065,7 @@ export component Autocomplete<T>(
                             key_value: option.value,
                             label: option.label,
                             disabled: option.disabled,
-                        ) as export part option = option {
+                        ) @wire(headless::Autocomplete::Option) as export part option = option {
                             export part option_label = option_label
                         }
                     }
@@ -1088,7 +1088,7 @@ export component Autocomplete<T>(
                         selectable: true,
                     ) as export part failure: Skin<Paint, Typography>
                 }
-                ComboboxEmpty(label: empty_label) as export part empty = empty
+                ComboboxEmpty(label: empty_label) @wire(headless::Autocomplete::Empty) as export part empty = empty
             }
         }
     }

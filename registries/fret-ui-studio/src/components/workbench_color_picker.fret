@@ -16,10 +16,10 @@ import {
 export component WorkbenchColorPicker(
     color: Color? = null,
     label: String = t("fret-ui-studio-color"),
-    inout picker_view: ColorPickerView = {},
+    inout picker_view: ColorPickerView = state({}),
     confirmed_view: ColorPickerView? = null,
-    inout swatches: ColorPickerSwatches = {},
-    inout open: Bool = false,
+    inout swatches: ColorPickerSwatches = state({}),
+    inout open: Bool = state(false),
     inout hex: String,
     read_only: Bool = false,
     disabled: Bool = false,

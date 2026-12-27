@@ -75,7 +75,7 @@ export(package) component ReorderRow() {
 export component ReorderableList(
     label: String = t("fret-ui-studio-reorder"),
     icon_name: String? = null,
-    inout selection: List<RowKey> = [],
+    inout selection: List<RowKey> = state([]),
     drag_kind: Int = 1,
     row_capacity: Int = 32,
     view_height: Size = 160dp,

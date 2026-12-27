@@ -167,7 +167,7 @@ component AssetPickerResults(
             focusable: false,
         ) as export part viewport: Skin<Layout, Paint> {
             host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
-                as export part content: Skin<Layout, Paint> {
+                @wire(headless::TreeView::Content) as export part content: Skin<Layout, Paint> {
                 slot
             }
         }
@@ -212,7 +212,7 @@ component InlinePickerResults(
             axis: .y,
             overscroll: .contain,
             focusable: false,
-        ) as export part content: Skin<Layout, Paint> {
+        ) @wire(headless::Listbox::Content) as export part content: Skin<Layout, Paint> {
             if adapter != null {
                 text(
                     t("fret-ui-studio-no-matching-assets"),
@@ -220,7 +220,7 @@ component InlinePickerResults(
                     selectable: false,
                     role: .status,
                     a11y_live: .polite,
-                ) as part empty
+                ) @wire(headless::Listbox::Empty)
             }
             for candidate in windows key 0 {
                 if let window = candidate {
@@ -259,10 +259,10 @@ export component AssetPickerPopover(
     matches_label: String = t("fret-ui-studio-matching-assets"),
     choose_label: String? = null,
     search_label: String = t("fret-ui-studio-search-assets"),
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     delegate_open: Bool? = null,
     delegate_dismiss: Bool = false,
-    inout query: String = "",
+    inout query: String = state(""),
     items: List<AssetPickerItem>? = null,
     empty: Bool? = null,
     label: String = t("fret-ui-studio-asset"),
@@ -297,7 +297,7 @@ export component AssetPickerPopover(
                 disabled: disabled,
                 aria_expanded: open,
                 a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
-            ) as export part trigger: Skin<Paint> {
+            ) @wire(headless::Popover::Trigger) as export part trigger: Skin<Paint> {
                 on click => {
                     if !disabled && !open {
                         emit self::open()
@@ -333,7 +333,7 @@ export component AssetPickerPopover(
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",
         )
-            as export part content: Skin<Paint>
+            @wire(headless::Popover::Content) as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,

@@ -101,7 +101,7 @@ export component StudioScrollArea(
         h: 240dp,
         skin: StudioPaneTypography,
         ...root,
-        visibility: visibility == .Always ? "always" : visibility == .Scrolling ? "scrolling" : "hover",
+        visibility: visibility == .Always ? .always : visibility == .Scrolling ? .scrolling : .hover,
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
         isolation: .isolate,
     ) @scroll_scope {
@@ -120,7 +120,7 @@ export component StudioScrollArea(
                 align_x: .stretch,
                 pad: content_padding,
                 a11y_label: label,
-            ) as export part viewport: Skin<Paint> {
+            ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
                 flow(
                     w: orientation == .Vertical ? 100% : .fit,
                     h: orientation == .Horizontal ? 100% : .fit,
@@ -155,7 +155,7 @@ export component StudioScrollArea(
                 anchor: .top_end,
                 hit: .opaque,
                 skin: StudioScrollTrackSkin,
-            ) as export part vertical_track: Skin<Paint> {
+            ) @wire(headless::ScrollArea::VerticalTrack) as export part vertical_track: Skin<Paint> {
                 frame(
                     key: "studio_scroll_area_thumb",
                     w: $StudioTokens.scrollbar.thumb_width,
@@ -163,7 +163,7 @@ export component StudioScrollArea(
                     hit_slop: $StudioTokens.scrollbar.hit_slop,
                     skin: StudioScrollThumbSkin,
                     a11y_label: label,
-                ) as export part vertical_thumb: Skin<Paint>
+                ) @wire(headless::ScrollArea::VerticalThumb) as export part vertical_thumb: Skin<Paint>
             }
         }
         if orientation != .Vertical {
@@ -174,7 +174,7 @@ export component StudioScrollArea(
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: StudioScrollTrackSkin,
-            ) as export part horizontal_track: Skin<Paint> {
+            ) @wire(headless::ScrollArea::HorizontalTrack) as export part horizontal_track: Skin<Paint> {
                 frame(
                     key: "studio_scroll_area_horizontal_thumb",
                     w: $StudioTokens.scrollbar.min_thumb_length,
@@ -182,7 +182,7 @@ export component StudioScrollArea(
                     hit_slop: $StudioTokens.scrollbar.hit_slop,
                     skin: StudioScrollThumbSkin,
                     a11y_label: label,
-                ) as export part horizontal_thumb: Skin<Paint>
+                ) @wire(headless::ScrollArea::HorizontalThumb) as export part horizontal_thumb: Skin<Paint>
             }
         }
     }
@@ -205,7 +205,7 @@ export(package) component StudioCollectionScrollBar(label: String, visibility: S
             size: 100%,
             hit: .opaque,
             skin: StudioScrollTrackSkin,
-        ) as part track {
+        ) @wire(headless::ScrollBar::Track) {
             frame(
                 key: "studio_scroll_area_thumb",
                 w: $StudioTokens.scrollbar.thumb_width,
@@ -213,7 +213,7 @@ export(package) component StudioCollectionScrollBar(label: String, visibility: S
                 hit_slop: $StudioTokens.scrollbar.hit_slop,
                 skin: StudioScrollThumbSkin,
                 a11y_label: label,
-            ) as part thumb
+            ) @wire(headless::ScrollBar::Thumb)
         }
     }
 }
@@ -225,7 +225,7 @@ export(package) component TableScrollBar(label: String, height: Size) wraps head
         w: 1fr,
         h: height,
         orientation: .vertical,
-        visibility: "hover",
+        visibility: .hover,
         min_thumb_length: $StudioTokens.scrollbar.min_thumb_length / 1dp * $view.hud_scale,
     ) {
         slot viewport(part: viewport)
@@ -236,7 +236,7 @@ export(package) component TableScrollBar(label: String, height: Size) wraps head
             anchor: .top_end,
             hit: .opaque,
             skin: StudioScrollTrackSkin,
-        ) as part track {
+        ) @wire(headless::ScrollBar::Track) {
             frame(
                 key: "studio_scroll_area_thumb",
                 w: $StudioTokens.scrollbar.thumb_width,
@@ -244,7 +244,7 @@ export(package) component TableScrollBar(label: String, height: Size) wraps head
                 hit_slop: $StudioTokens.scrollbar.hit_slop,
                 skin: StudioScrollThumbSkin,
                 a11y_label: label,
-            ) as part thumb
+            ) @wire(headless::ScrollBar::Thumb)
         }
     }
 }

@@ -2,7 +2,7 @@
 
 component MissingThumb() wraps headless::Slider {
     row(w: 80dp, h: 12dp, value: 3) {
-        box(w: 80dp, h: 6dp) as part track
+        box(w: 80dp, h: 6dp) @wire(headless::Slider::Track)
     }
 }
 export component Main() {

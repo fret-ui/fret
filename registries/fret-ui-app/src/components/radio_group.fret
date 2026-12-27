@@ -65,7 +65,7 @@ export(package) skin RadioDotSkin {
 
 export component RadioGroup(
     items: List<ChoiceItem>,
-    inout selected: RowKey? = null,
+    inout? selected: RowKey?,
     label: String = t("fret-ui-app-options"),
     orientation: LayoutOrientation = .Vertical,
     activation: ActivationMode = .Automatic,
@@ -83,7 +83,7 @@ export component RadioGroup(
         ...root,
         value <=>? selected,
         orientation: orientation == .Vertical ? .vertical : .horizontal,
-        activation: activation == .Manual ? "manual" : "automatic",
+        activation: activation == .Manual ? .manual : .automatic,
         enter_activates: enter_activates,
         disabled: disabled,
         aria_invalid: aria_invalid,
@@ -146,7 +146,7 @@ export component RadioGroupRoot<K>(
         value <=>? selected,
         default_value: default_selected,
         orientation: vertical ? .vertical : .horizontal,
-        activation: activation == .Manual ? "manual" : "automatic",
+        activation: activation == .Manual ? .manual : .automatic,
         enter_activates: enter_activates,
         disabled: disabled,
         aria_invalid: aria_invalid,

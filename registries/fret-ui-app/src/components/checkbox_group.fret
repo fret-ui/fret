@@ -16,7 +16,7 @@ skin GroupCheckboxSkin(coarse: Bool, invalid: Bool = false) {
 
 export component CheckboxGroup(
     items: List<ChoiceItem>,
-    inout selected: List<RowKey> = [],
+    inout selected: List<RowKey> = state([]),
     label: String = t("fret-ui-app-options"),
     select_all_label: String = "",
     disabled: Bool = false,
@@ -42,7 +42,7 @@ export component CheckboxGroup(
                 skin: GroupCheckboxSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
                 a11y_label: select_all_label,
                 aria_invalid: aria_invalid,
-            ) as export part trigger: Skin<Paint, Typography> {
+            ) @wire(headless::CheckboxGroup::Trigger) as export part trigger: Skin<Paint, Typography> {
                 CheckboxMark(invalid: aria_invalid)
                     @visual_from(
                         &all,
@@ -67,7 +67,7 @@ export component CheckboxGroup(
                 disabled: item.disabled,
                 a11y_label: item.label,
                 aria_invalid: aria_invalid,
-            ) as export part item: Skin<Paint, Typography> {
+            ) @wire(headless::CheckboxGroup::Item) as export part item: Skin<Paint, Typography> {
                 CheckboxMark(invalid: aria_invalid)
                     @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
                     CheckboxGlyph() @visual_from(&option, .checked)

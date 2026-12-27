@@ -204,7 +204,7 @@ export component StepperTrigger(
         selected: is_active,
         disabled: is_disabled,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         when .hover && !.disabled && !.pressed { bg: $AppTokens.surface.hover }
         when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
         when .disabled { color: $AppTokens.text.disabled; cursor: .auto }

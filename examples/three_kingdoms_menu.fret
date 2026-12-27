@@ -364,7 +364,7 @@ skin HudButton {
 component MenuButton(...root: Props<Layout, Paint, A11y>) wraps headless::Button {
     event press()
 
-    stack(skin: MenuFocus, ...root, hit: .opaque) as part trigger {
+    stack(skin: MenuFocus, ...root, hit: .opaque) @wire(headless::Button::Trigger) {
         on press => emit self::press()
         slot
     }
@@ -395,7 +395,7 @@ component PartyMenuItem(
         a11y_label: label,
         skin: MenuFocus,
         hit: .opaque,
-    ) as part trigger {
+    ) @wire(headless::Button::Trigger) {
         on press => emit self::pick()
 
         stack(w: .fill, h: .fill, rotate: tilt, scale: is_active ? pop_scale : 1.0, hit: .none) {
@@ -478,7 +478,7 @@ component HeroCardButton(
     event pick()
 
     row(skin: HeroCard(active: active), align_y: .center, gap: 5px, a11y_label: label)
-        as part trigger {
+        @wire(headless::Button::Trigger) {
         on press => emit self::pick()
         image(portrait, size: portrait_size, hit: .none)
         text(label, font_size: label_size, font_weight: 800, color: active ? $tk.gold : $tk.ivory)
@@ -496,7 +496,7 @@ component SubMenuRow(
     event pick()
 
     row(skin: MenuRow(active: active), align_y: .center, gap: 14px, a11y_label: label)
-        as part trigger {
+        @wire(headless::Button::Trigger) {
         on press => emit self::pick()
         image(icon, size: 40px, hit: .none)
         col(w: 1fr, gap: 3px) {

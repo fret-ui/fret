@@ -179,7 +179,7 @@ component FileRow(name: String, current: Bool) wraps headless::Button {
         a11y_label: name,
         aria_pressed: current,
         color: $AppTokens.text.primary,
-    ) as part trigger {
+    ) @wire(headless::Button::Trigger) {
         on press => emit self::pick()
         when .hover { bg: $AppTokens.surface.hover }
         when current { bg: $AppTokens.accent.selection_subtle; font_weight: 600 }
@@ -336,8 +336,8 @@ component ProjectSettings() {
 }
 
 export component AppShellPreview(
-    inout collapsed: Bool = false,
-    inout expanded_width: Number = 204.0,
+    inout collapsed: Bool = state(false),
+    inout expanded_width: Number = state(204.0),
 ) {
     state active: RowKey? = 2u64
     state inset: Bool = true

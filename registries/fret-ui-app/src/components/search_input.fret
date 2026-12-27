@@ -12,7 +12,7 @@ import { FieldSkin, SingleLineEditorInk } from "./field.fret"
 import { FocusSkin } from "./button.fret"
 
 export component SearchInput(
-    inout query: String = "",
+    inout query: String = state(""),
     label: String = t("fret-ui-app-search"),
     placeholder: String = t("fret-ui-app-search-placeholder"),
     match_label: String? = null,

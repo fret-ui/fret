@@ -49,7 +49,7 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
                 width: $StudioTokens.border.control_width,
                 color: $StudioTokens.border.control,
             },
-        ) as part trigger {
+        ) @wire(headless::Checkbox::Trigger) {
             when .checked || value == true || value == null {
                 bg: $StudioTokens.accent.primary
                 color: $StudioTokens.text.on_accent
@@ -68,14 +68,14 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
                     size: $StudioTokens.control.icon_size,
                     hit: .none,
                     a11y: .decorative,
-                ) as part glyph
+                ) @wire(headless::Checkbox::Glyph)
             } else if value == null {
                 icon(
                     $Icons.minus,
                     size: $StudioTokens.control.icon_size,
                     hit: .none,
                     a11y: .decorative,
-                ) as part glyph
+                ) @wire(headless::Checkbox::Glyph)
             }
         }
     }
@@ -110,14 +110,14 @@ component InspectorChoiceField(
             skin: StudioInputSkin,
             a11y_label: label,
             a11y_description: reason,
-        ) as part trigger {
+        ) @wire(headless::Select::Trigger) {
             text(
                 t("fret-ui-studio-choose-value"),
                 w: 1fr,
                 truncate: true,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                 selectable: false,
-            ) as part value_label {
+            ) @wire(headless::Select::ValueLabel) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
             icon(
@@ -140,7 +140,7 @@ component InspectorChoiceField(
             },
             pad: $StudioTokens.space.xs,
         )
-            as part content
+            @wire(headless::Select::Content)
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -162,14 +162,14 @@ component InspectorChoiceField(
                     skin: InspectorOptionSkin,
                     item_key: choice.id,
                     a11y_label: choice.label,
-                ) as part option {
+                ) @wire(headless::Select::Option) {
                     text(
                         choice.label,
                         w: 1fr,
                         truncate: true,
                         color: $StudioTokens.text.primary,
                         selectable: false,
-                    ) as part option_label {
+                    ) @wire(headless::Select::OptionLabel) {
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }
@@ -198,7 +198,7 @@ component InspectorTextField(
             a11y_label: label,
             a11y_description: reason,
             placeholder: mixed ? t("fret-ui-studio-mixed") : "",
-        ) as part input
+        ) @wire(headless::Field::Input)
     }
 }
 

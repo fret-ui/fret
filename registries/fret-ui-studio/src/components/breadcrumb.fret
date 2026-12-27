@@ -43,7 +43,7 @@ component BreadcrumbSegment(label: String, icon_name: String?, disabled: Bool, l
         align_y: .center,
         a11y_label: label,
         disabled: disabled,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         when links { role: .link }
         when links && !.disabled { cursor: .pointer }
         on press => emit self::activate()

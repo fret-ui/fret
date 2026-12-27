@@ -158,7 +158,7 @@ component PinSlot(
 }
 
 component PinInputControl(
-    inout value: String = "",
+    inout value: String = state(""),
     label: String,
     invalid: Bool,
     slot_count: Int,
@@ -175,9 +175,9 @@ component PinInputControl(
         value <=>? value,
         length: slot_count,
         pattern: match pattern {
-            .Numeric => "numeric",
-            .Alphanumeric => "alphanumeric",
-            .Text => "any",
+            .Numeric => .numeric,
+            .Alphanumeric => .alphanumeric,
+            .Text => .any,
         },
         mask: mask,
         disabled: disabled,
@@ -206,13 +206,13 @@ component PinInputControl(
                 input_mode: pattern == .Numeric ? .numeric : .text,
                 a11y_label: label,
                 aria_invalid: invalid,
-            ) as export part input: Skin<Paint>
+            ) @wire(headless::PinInput::Input) as export part input: Skin<Paint>
         }
     }
 }
 
 export component PinInput(
-    inout value: String = "",
+    inout value: String = state(""),
     label: String = t("fret-ui-app-pin"),
     description: String = "",
     error: String = "",
@@ -308,9 +308,9 @@ component SecretPinControl(
         overflow: .clip,
         length: slot_count,
         pattern: match pattern {
-            .Numeric => "numeric",
-            .Alphanumeric => "alphanumeric",
-            .Text => "any",
+            .Numeric => .numeric,
+            .Alphanumeric => .alphanumeric,
+            .Text => .any,
         },
         mask: true,
         disabled: disabled,

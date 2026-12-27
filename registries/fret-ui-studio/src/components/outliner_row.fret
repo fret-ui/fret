@@ -105,7 +105,7 @@ component OutlinerDisclosure(expanded: Bool, compact: Bool, disabled: Bool) wrap
         align_y: .center,
         skin: OutlinerDisclosureSkin,
         a11y_label: t("fret-ui-studio-tree-outliner-toggle"),
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::toggle()
         icon(
             expanded ? $Icons.chevron_down : $Icons.chevron_right,

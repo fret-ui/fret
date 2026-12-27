@@ -81,7 +81,7 @@ export component CommandPaletteRoot(
     search_label: String = t("fret-ui-studio-command-search"),
     back_label: String = t("fret-ui-studio-previous-page"),
     inout open: Bool,
-    inout query: String = "",
+    inout query: String = state(""),
     commands: List<CommandItem>? = null,
     sequences: List<CommandStrokes> = [],
     groups: List<CommandGroupSection>? = null,
@@ -120,7 +120,7 @@ export component CommandPaletteRoot(
         has_parent_page: len(pages) > 0,
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
-        presentation: embedded ? "embedded" : "modal",
+        presentation: embedded ? .embedded : .modal,
     ) as export part studio_command_palette_root: Skin<Paint> {
         provide command_sequences: sequences
         when results_revision != null { results_revision: results_revision }
@@ -159,7 +159,7 @@ export component CommandPaletteRoot(
                     a11y_live: .polite,
                     color: $StudioTokens.text.secondary,
                     selectable: false,
-                ) as part loading
+                ) @wire(headless::CommandPalette::Loading)
                 text(
                     error,
                     pad_x: $StudioTokens.space.md,
@@ -168,7 +168,7 @@ export component CommandPaletteRoot(
                     color: $StudioTokens.status.danger,
                     overflow_wrap: .anywhere,
                     selectable: true,
-                ) as part failure
+                ) @wire(headless::CommandPalette::Failure)
                 text(
                     t("fret-ui-studio-command-empty"),
                     pad_x: $StudioTokens.space.md,
@@ -176,7 +176,7 @@ export component CommandPaletteRoot(
                     color: $StudioTokens.text.secondary,
                     selectable: false,
                     a11y_role: .status,
-                ) as part empty
+                ) @wire(headless::CommandPalette::Empty)
                 CommandPaletteResults(
                     palette_label: palette_label,
                     virtualized: virtualized,
@@ -262,7 +262,7 @@ export component CommandPaletteContent(
 }
 
 export component CommandPaletteInput(
-    inout query: String = "",
+    inout query: String = state(""),
     search_label: String = t("fret-ui-studio-command-search"),
     back_label: String = t("fret-ui-studio-previous-page"),
     pages: List<String> = [],

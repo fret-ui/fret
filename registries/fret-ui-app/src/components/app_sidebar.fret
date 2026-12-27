@@ -92,7 +92,7 @@ component SidebarButton(
         aria_current: current ? .page : null,
         aria_expanded: expanded,
         disabled: disabled,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
         Icon(glyph: glyph, size: 16dp, color: null, a11y: .decorative, hit: .none)
         text(
@@ -117,7 +117,7 @@ component SidebarHint(label: String, collapsed: Bool) wraps headless::Tooltip {
         delay: 500ms,
         placement: .right,
     ) {
-        row(w: 100%, h: .fit, hit: .passthrough) as part trigger {
+        row(w: 100%, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
             slot
         }
         text(
@@ -130,7 +130,7 @@ component SidebarHint(label: String, collapsed: Bool) wraps headless::Tooltip {
             overflow_wrap: .anywhere,
             hit: .none,
             selectable: false,
-        ) as part content
+        ) @wire(headless::Tooltip::Content)
     }
 }
 
@@ -140,8 +140,8 @@ export component AppSidebar(
     items: List<AppSidebarItem>,
     active: RowKey? = null,
     label: String = t("fret-ui-app-sidebar-navigation"),
-    inout collapsed: Bool = false,
-    inout expanded_width: Number = 240.0,
+    inout collapsed: Bool = state(false),
+    inout expanded_width: Number = state(240.0),
     min_width: Number = 168.0,
     max_width: Number = 360.0,
     reset_width: Number = 240.0,
@@ -177,7 +177,7 @@ export component AppSidebar(
             color: $AppTokens.text.primary,
             role: .navigation,
             a11y_label: label,
-        ) as export part first: Skin<Paint, Typography> {
+        ) @wire(headless::SplitPane::First) as export part first: Skin<Paint, Typography> {
             row(w: 100%, h: .fit, gap: 4dp, align_x: .center, align_y: .center) {
                 text(
                     label,
@@ -222,14 +222,14 @@ export component AppSidebar(
             display: collapsed ? .none : .auto,
             with_handle: !inset,
             quiet: inset,
-        ) as export part handle = root
+        ) @wire(headless::SplitPane::Handle) as export part handle = root
         col(
             w: 1fr,
             h: 1fr,
             pad: inset ? $AppTokens.space.sm : 0dp,
             overflow: .clip,
             hit: .passthrough,
-        ) as export part second: Skin<Paint> {
+        ) @wire(headless::SplitPane::Second) as export part second: Skin<Paint> {
             col(
                 w: 100%,
                 h: 1fr,
@@ -301,7 +301,7 @@ component SidebarMenuTrigger(
         aria_current: active ? .page : null,
         disabled: disabled,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
         slot {
             if let glyph = icon {
@@ -536,7 +536,7 @@ export component SidebarTrigger(
         aria_expanded: !collapsed,
         disabled: disabled,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
         slot {
             Icon(glyph: $Icons.menu, size: 16dp, color: null, a11y: .decorative, hit: .none)

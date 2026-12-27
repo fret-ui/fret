@@ -30,7 +30,7 @@ skin ToggleIconSkin(disabled: Bool = false) {
 export component ToggleButton(
     label: String,
     icon: AssetRef<Icon>,
-    inout checked: Bool = false,
+    inout checked: Bool = state(false),
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Toggle {
@@ -45,7 +45,7 @@ export component ToggleButton(
         value <=>? checked,
         disabled: disabled,
         a11y_label: label,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint> {
         on click => emit self::activate()
         on change(value) => emit self::change(value)
         slot {
@@ -56,7 +56,7 @@ export component ToggleButton(
                 skin: ToggleIconSkin(disabled: disabled),
                 a11y: .decorative,
                 hit: .none,
-            ) as export part icon = root: Skin<Paint> @visual_from(&trigger, .hover, .checked)
+            ) @wire(headless::Toggle::Icon) as export part icon = root: Skin<Paint> @visual_from(&trigger, .hover, .checked)
         }
     }
 }

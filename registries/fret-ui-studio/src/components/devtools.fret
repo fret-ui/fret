@@ -241,7 +241,7 @@ export enum DevToolsOverlay { BoxModel, Clips, Dirty, Batches }
 
 export enum DevToolsState { Hover, FocusVisible, Pressed, Disabled }
 
-component DevToolsToggle(label: String, inout checked: Bool = false, disabled: Bool = false) wraps headless::Toggle {
+component DevToolsToggle(label: String, inout checked: Bool = state(false), disabled: Bool = false) wraps headless::Toggle {
     event activate()
 
     row(
@@ -250,7 +250,7 @@ component DevToolsToggle(label: String, inout checked: Bool = false, disabled: B
         a11y_label: label,
         value <=>? checked,
         disabled: disabled,
-    ) as part trigger {
+    ) @wire(headless::Toggle::Trigger) {
         @transition(prop: .bg, duration: 0ms, curve: .linear)
         when .checked && !.pressed {
             bg: $StudioTokens.accent.subtle
@@ -300,10 +300,10 @@ export component DevTools(
     nodes_label: String = t("fret-ui-studio-find-nodes"),
     overlays_label: String = t("fret-ui-studio-inspection-overlays"),
     states_label: String = t("fret-ui-studio-preview-states"),
-    inout view: RowKey? = 1u64,
-    inout element_query: String = "",
-    inout store_query: String = "",
-    inout store_draft: String = "",
+    inout view: RowKey? = state(1u64),
+    inout element_query: String = state(""),
+    inout store_query: String = state(""),
+    inout store_draft: String = state(""),
     elements: List<DevToolsNode> = [],
     accessibility: List<StudioDataTableRow> = [],
     cascade: List<StudioDataTableRow> = [],
@@ -315,7 +315,7 @@ export component DevTools(
     can_page_forward: Bool = false,
     events: List<LogEntry> = [],
     paused: Bool = false,
-    inout event_filter: String = all_events,
+    inout event_filter: String = state(all_events),
     overlays: List<Bool>? = null,
     previews: List<Bool>? = null,
     can_reset_state: Bool = true,

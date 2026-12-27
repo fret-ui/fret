@@ -580,7 +580,7 @@ component EdgeFooter(...root: Props<Layout, Paint, Typography, A11y>) {
 }
 
 export component SheetRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     attached: Bool = false,
     side: OverlayEdge = .End,
     swipe: Bool = false,
@@ -701,7 +701,7 @@ export component SheetClose(
 }
 
 export component DrawerRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     attached: Bool = false,
     side: OverlayEdge = .Bottom,
     swipe: Bool = true,

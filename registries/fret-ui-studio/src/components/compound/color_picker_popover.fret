@@ -136,16 +136,16 @@ export component ColorPickerPopoverRoot(
     plane_label: String = t("fret-ui-studio-saturation-value"),
     exposure_label: String = t("fret-ui-studio-exposure"),
     hex_label: String = t("fret-ui-studio-hex-color"),
-    inout wide_view: WideColorView = {},
-    inout open: Bool = false,
+    inout wide_view: WideColorView = state({}),
+    inout open: Bool = state(false),
     inout hex: String,
     request_open: Bool = false,
     label: String = t("fret-ui-studio-color"),
     reason: String = "",
-    inout picker_view: ColorPickerView = {},
+    inout picker_view: ColorPickerView = state({}),
     confirmed_view: ColorPickerView? = null,
     confirmed_wide: WideColorView? = null,
-    inout swatches: ColorPickerSwatches = {},
+    inout swatches: ColorPickerSwatches = state({}),
     sample_scope: String? = null,
     read_only: Bool = false,
     disabled: Bool = false,
@@ -188,7 +188,7 @@ export component ColorPickerPopoverRoot(
         trigger_wrapper: attached,
     ) as export part studio_color_picker_popover_root: Skin<Paint> {
         if attached {
-            row(w: 1fr, hit: .passthrough) as part trigger {
+            row(w: 1fr, hit: .passthrough) @wire(headless::Popover::Trigger) {
                 slot trigger
             }
         } else {
@@ -199,7 +199,7 @@ export component ColorPickerPopoverRoot(
                 a11y_label: label,
                 a11y_description: reason,
                 disabled: locked && !open,
-            ) as part trigger {
+            ) @wire(headless::Popover::Trigger) {
                 on click => {
                     if !open && !locked {
                         emit self::open()
@@ -222,7 +222,7 @@ export component ColorPickerPopoverRoot(
             key: "color-picker-panel",
             a11y_label: label,
         )
-            as part content
+            @wire(headless::Popover::Content)
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -270,7 +270,7 @@ export component ColorPickerPopoverRoot(
                                 align_x: .center,
                                 align_y: .center,
                                 a11y_label: t("fret-ui-studio-close-picker"),
-                            ) as part close {
+                            ) @wire(headless::Popover::Close) {
                                 on click => {
                                     set previewing = false
                                     emit write_intent(open, false)
@@ -360,9 +360,9 @@ export component ColorPickerPopoverContent() {
 }
 
 export component ColorPickerPopoverControls(
-    inout wide_view: WideColorView = {},
-    inout picker_view: ColorPickerView = {},
-    inout swatches: ColorPickerSwatches = {},
+    inout wide_view: WideColorView = state({}),
+    inout picker_view: ColorPickerView = state({}),
+    inout swatches: ColorPickerSwatches = state({}),
     read_only: Bool = false,
 ) wraps headless::ColorPicker {
     event preview(color: Color)

@@ -32,7 +32,7 @@ export(package) fn anchor_align(align: PopupAlign) -> AnchorAlign {
 context popover_open_state: Bool = false
 
 export component PopoverRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     side: PopupSide = .Bottom,
     align: PopupAlign = .Center,
     placement_gap: Int = 4,
@@ -253,7 +253,7 @@ export component PopoverArrow() {
 }
 
 export component Popover(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-show-details"),

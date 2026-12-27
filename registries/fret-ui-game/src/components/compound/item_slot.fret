@@ -107,7 +107,7 @@ component ItemSlotButton(
         disabled: !activation.enabled,
         a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",
         ...root,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         provide item_label: label
         provide item_fraction: fraction

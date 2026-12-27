@@ -112,7 +112,7 @@ component FaceSlotButton(
         a11y_label: f"{glyph}, {name}, {label}{description}",
         role: .button,
         disabled: !activation.enabled,
-    ) as export part trigger: Skin<Paint, Typography, Motion> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         when container.w < 285dp { h: clamp(44dp * $GameViewportTokens.scale, .fit, .unbounded) }
         on press => {
             if activation.enabled {

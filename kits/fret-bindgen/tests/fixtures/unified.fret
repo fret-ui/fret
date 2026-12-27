@@ -19,7 +19,7 @@ export struct Credentials { label: String, pin: Secret<Int> }
 extern credentials: Credentials
 action reset()
 action login(Secret<String>)
-export component App(inout selection: Int = 0) {
+export component App(inout selection: Int = state(0)) {
     event changed(Int)
     out result: Int = selection
     frame &panel(bg: $Palette.ink)

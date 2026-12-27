@@ -154,7 +154,7 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
 
 component MenuCheckbox(
     item: MenuItem,
-    inout checked: Bool? = item.default_checked ?? false,
+    inout checked: Bool? = state(item.default_checked ?? false),
     close_on_select: Bool?,
 ) wraps headless::MenuItemCheckbox {
     event select(RowKey)
@@ -184,7 +184,7 @@ component MenuCheckbox(
             opacity: 0.0,
             a11y: .decorative,
             hit: .none,
-        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
+        ) @wire(headless::MenuItemCheckbox::Indicator) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
             when .checked { opacity: 1.0 }
             when .disabled { color: $AppTokens.text.disabled }
         }
@@ -196,7 +196,7 @@ component MenuCheckbox(
 
 component MenuRadio(
     item: MenuItem,
-    inout checked: Bool? = item.default_checked ?? false,
+    inout checked: Bool? = state(item.default_checked ?? false),
     close_on_select: Bool?,
 ) wraps headless::MenuItemRadio {
     event select(RowKey)
@@ -222,7 +222,7 @@ component MenuRadio(
         }
         on click => emit self::select(item.id)
         frame(w: 16dp, h: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
-            as export part indicator: Skin<Paint>
+            @wire(headless::MenuItemRadio::Indicator) as export part indicator: Skin<Paint>
             @visual_from(&entry, .checked) {
             when .checked { opacity: 1.0 }
             frame(
@@ -335,7 +335,7 @@ component SubmenuPopup(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Menu {
     col(w: 100%, ...root, item_key: item.id, disabled: item.disabled, safe_corridor: safe_corridor)
-        as export part entry: Skin<Paint, Typography> {
+        @wire(headless::Menu::Entry) as export part entry: Skin<Paint, Typography> {
         row(
             w: 100%,
             skin: MenuEntrySkin(coarse: $env.pointer_coarse),
@@ -343,21 +343,21 @@ component SubmenuPopup(
             a11y_label: item.label,
             aria_keyshortcuts: item.shortcut,
             hit: .opaque,
-        ) as export part trigger: Skin<Paint, Typography> {
+        ) @wire(headless::Menu::Trigger) as export part trigger: Skin<Paint, Typography> {
             when .open && !.pressed && !.disabled { bg: $AppTokens.accent.selection_subtle }
             slot trigger {
                 SubmenuCaption(item: item)
             }
         }
         col(skin: MenuPanelSkin, a11y_label: item.label)
-            as export part content: Skin<Paint, Typography> {
+            @wire(headless::Menu::Content) as export part content: Skin<Paint, Typography> {
             provide menu_show_arrow: show_arrow
             provide menu_safe_corridor: safe_corridor
             MenuViewport() {
                 slot items
             }
             if show_arrow {
-                PopupArrow() as export part arrow = arrow
+                PopupArrow() @wire(headless::Menu::Arrow) as export part arrow = arrow
             }
         }
     }
@@ -621,7 +621,7 @@ export component ContextMenu(
     attached: Bool = false,
     placement_point: (Number, Number)? = null,
     menu_group: String? = null,
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(RowKey)
@@ -877,7 +877,7 @@ component CompoundMenuRadioItem<K>(
             }
         }
         frame(w: 16dp, h: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
-            as export part indicator: Skin<Paint>
+            @wire(headless::MenuItemRadio::Indicator) as export part indicator: Skin<Paint>
             @visual_from(&entry, .checked) {
             when .checked { opacity: 1.0 }
             frame(
@@ -1066,7 +1066,7 @@ component CompoundMenuCheckboxItem(
             opacity: 0.0,
             a11y: .decorative,
             hit: .none,
-        ) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
+        ) @wire(headless::MenuItemCheckbox::Indicator) as export part indicator: Skin<Paint> @visual_from(&entry, .checked, .disabled) {
             when .checked { opacity: 1.0 }
             when .disabled { color: $AppTokens.text.disabled }
         }
@@ -1102,7 +1102,7 @@ component CompoundMenuSub(
         disabled: disabled,
         close_on_select: close_on_select,
         safe_corridor: resolved_corridor,
-    ) as export part entry: Skin<Paint, Typography> {
+    ) @wire(headless::Menu::Entry) as export part entry: Skin<Paint, Typography> {
         provide menu_show_arrow: show_arrow ?? inherited_show_arrow
         provide menu_safe_corridor: resolved_corridor
         provide menu_radio_group: ""

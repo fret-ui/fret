@@ -91,7 +91,7 @@ export struct ColumnLabels {
 component ColumnPicker(
     labels: ColumnLabels,
     options: List<TableColumnOption>,
-    inout open: Bool = false,
+    inout open: Bool = state(false),
 ) wraps headless::Popover {
     event visibility(id: RowKey, visible: Bool)
     event move_column(id: RowKey, index: Int)
@@ -103,7 +103,7 @@ component ColumnPicker(
             skin: StudioButtonSkin,
             align_y: .center,
             a11y_label: labels.configure == "" ? t("fret-ui-studio-configure-columns") : labels.configure,
-        ) as part trigger {
+        ) @wire(headless::Popover::Trigger) {
             icon(
                 $Icons.settings,
                 size: 16dp,
@@ -124,7 +124,7 @@ component ColumnPicker(
             skin: StudioPopupSkin,
             a11y_label: labels.settings == "" ? t("fret-ui-studio-column-settings") : labels.settings,
         )
-            as part content
+            @wire(headless::Popover::Content)
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -285,7 +285,7 @@ export component DataTable(
     remove_prefix: String? = null,
     clear_filters_label: String = t("fret-ui-studio-clear-all"),
     column_options: List<TableColumnOption> = [],
-    inout columns_open: Bool = false,
+    inout columns_open: Bool = state(false),
     rows: List<StudioDataTableRow>? = null,
     selected: RowKey? = null,
     empty: Bool = false,

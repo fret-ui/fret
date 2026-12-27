@@ -65,7 +65,7 @@ component AssetPickerResults(
             focusable: false,
         ) as export part studio_asset_picker_popover_viewport: Skin<Paint> {
             host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
-                as part content {
+                @wire(headless::TreeView::Content) {
                 slot
             }
         }
@@ -110,7 +110,7 @@ component InlinePickerResults(
             axis: .y,
             overscroll: .contain,
             focusable: false,
-        ) as part content {
+        ) @wire(headless::Listbox::Content) {
             if adapter != null {
                 text(
                     t("fret-ui-studio-no-matching-assets"),
@@ -118,7 +118,7 @@ component InlinePickerResults(
                     selectable: false,
                     role: .status,
                     a11y_live: .polite,
-                ) as part empty
+                ) @wire(headless::Listbox::Empty)
             }
             for candidate in windows key 0 {
                 if let window = candidate {
@@ -153,10 +153,10 @@ export component AssetPickerPopoverRoot(
     matches_label: String = t("fret-ui-studio-matching-assets"),
     choose_label: String? = null,
     search_label: String = t("fret-ui-studio-search-assets"),
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     delegate_open: Bool? = null,
     delegate_dismiss: Bool = false,
-    inout query: String = "",
+    inout query: String = state(""),
     host_tree: Bool = false,
     items: List<AssetPickerItem>? = null,
     empty: Bool? = null,
@@ -193,7 +193,7 @@ export component AssetPickerPopoverRoot(
             disabled: disabled,
             aria_expanded: open,
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
-        ) as part trigger {
+        ) @wire(headless::Popover::Trigger) {
             on click => {
                 if !disabled && !open {
                     emit self::open()
@@ -210,7 +210,7 @@ export component AssetPickerPopoverRoot(
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",
         )
-            as part content
+            @wire(headless::Popover::Content)
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -301,7 +301,7 @@ export component AssetPickerPopoverContent() {
 
 export component AssetPickerPopoverSearch(
     autofocus: Bool = true,
-    inout query: String = "",
+    inout query: String = state(""),
     label: String = t("fret-ui-studio-asset"),
     search_label: String = t("fret-ui-studio-search-assets"),
     disabled: Bool = false,

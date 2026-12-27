@@ -150,7 +150,7 @@ export component ContextMenuSubmenu(
     event dismiss()
     event select(RowKey)
     col(w: 1fr, h: .fit, ...root, value: item_key, open <=>? open, disabled: disabled)
-        as export part entry: Skin<Paint> {
+        @wire(headless::Menu::Entry) as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()
         on select(key) => {
@@ -164,7 +164,7 @@ export component ContextMenuSubmenu(
             skin: MenuTriggerSkin(nested: true),
             item_key: item_key,
             a11y_label: label,
-        ) as export part menu_sub_trigger: Skin<Paint> {
+        ) @wire(headless::Menu::MenuSubTrigger) as export part menu_sub_trigger: Skin<Paint> {
             text(label, w: 1fr, truncate: true, selectable: false)
                 as export part studio_context_menu_submenu: Skin<Paint, Typography>
             icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, hit: .none, a11y: .decorative)

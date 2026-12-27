@@ -30,7 +30,7 @@ context carousel_page_count: Int = 0
 context carousel_autoplay: Number = 0.0
 
 export component CarouselRoot(
-    inout page: Int = 1,
+    inout page: Int = state(1),
     orientation: Orientation = .horizontal,
     align: AnchorAlign = .start,
     wrap: Bool = false,

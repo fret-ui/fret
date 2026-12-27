@@ -45,7 +45,7 @@ component FrameSample(bar: FrameColumn, summary: String, plot_height: Length, se
         aria_pressed: selected,
         focusable: false,
         tab_index: -1,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         when selected { border_top: { width: 2px, color: $StudioTokens.accent.text } }
         when .pressed { bg: $StudioTokens.surface.pressed }

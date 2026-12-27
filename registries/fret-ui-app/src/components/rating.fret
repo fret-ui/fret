@@ -52,7 +52,7 @@ skin RatingItemSkin {
 }
 
 export component Rating(
-    inout value: Number = 0.0,
+    inout value: Number = state(0.0),
     count: Number = 5.0,
     allow_half: Bool = false,
     allow_clear: Bool = false,
@@ -90,7 +90,7 @@ export component Rating(
                     h: extent,
                     hit: .none,
                     a11y: .decorative,
-                ) as export part item: Skin<Paint, Typography> {
+                ) @wire(headless::Rating::Item) as export part item: Skin<Paint, Typography> {
                     text(
                         "☆",
                         anchor: .center,
@@ -138,7 +138,7 @@ export component Rating(
                 selectable: false,
                 hit: .none,
                 a11y: .decorative,
-            ) as export part readout: Skin<Paint, Typography>
+            ) @wire(headless::Rating::Readout) as export part readout: Skin<Paint, Typography>
         }
     }
 }

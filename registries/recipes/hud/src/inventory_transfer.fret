@@ -137,7 +137,7 @@ export component InventoryTransfer(
                     cell_width: cell_width,
                     cell_height: cell_height,
                     enabled: enabled,
-                ) as export part slot = slot: Skin<Paint, Typography, Motion> {
+                ) @wire(headless::SlotTransfer::Slot) as export part slot = slot: Skin<Paint, Typography, Motion> {
                     fill face(item: cell_view) {
                         slot face(item: cell_view) {
                             text(
@@ -160,7 +160,7 @@ export component InventoryTransfer(
                     cell_width: cell_width,
                     cell_height: cell_height,
                     enabled: enabled,
-                ) as export part slot = slot: Skin<Paint, Typography, Motion> {
+                ) @wire(headless::SlotTransfer::Slot) as export part slot = slot: Skin<Paint, Typography, Motion> {
                     fill face(item: cell_view) {
                         slot face(item: cell_view) {
                             text(

@@ -227,7 +227,7 @@ export component CommandPalette(
     search_label: String = t("fret-ui-studio-command-search"),
     back_label: String = t("fret-ui-studio-previous-page"),
     inout open: Bool,
-    inout query: String = "",
+    inout query: String = state(""),
     commands: List<CommandItem>? = null,
     groups: List<CommandGroupSection>? = null,
     pages: List<String> = [],
@@ -275,7 +275,7 @@ export component CommandPalette(
         on back => emit self::back()
         slot trigger(part: trigger) {
             row(skin: StudioButtonSkin, align_y: .center, a11y_label: palette_label)
-                as export part trigger: Skin<Paint> {
+                @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint> {
                 on click => emit self::open()
                 text(
                     t("fret-ui-studio-commands"),
@@ -294,7 +294,7 @@ export component CommandPalette(
             font_family: $StudioTokens.font.ui,
             a11y_label: palette_label,
         )
-            as export part content: Skin<Paint>
+            @wire(headless::CommandPalette::Content) as export part content: Skin<Paint>
             @animation(
                 frames: command_palette_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -353,7 +353,7 @@ export component CommandPalette(
                     value <=>? query using .change,
                     a11y_label: search_label,
                     placeholder: t("fret-ui-studio-command-placeholder"),
-                ) as export part input: Skin<Paint, Typography> {
+                ) @wire(headless::CommandPalette::Input) as export part input: Skin<Paint, Typography> {
                     on submit => emit self::submit()
                 }
             }
@@ -365,7 +365,7 @@ export component CommandPalette(
                 a11y_live: .polite,
                 color: $StudioTokens.text.secondary,
                 selectable: false,
-            ) as part loading
+            ) @wire(headless::CommandPalette::Loading)
             text(
                 error,
                 pad_x: $StudioTokens.space.md,
@@ -374,7 +374,7 @@ export component CommandPalette(
                 color: $StudioTokens.status.danger,
                 overflow_wrap: .anywhere,
                 selectable: true,
-            ) as part failure
+            ) @wire(headless::CommandPalette::Failure)
             text(
                 t("fret-ui-studio-command-empty"),
                 pad_x: $StudioTokens.space.md,
@@ -382,7 +382,7 @@ export component CommandPalette(
                 color: $StudioTokens.text.secondary,
                 selectable: false,
                 a11y_role: .status,
-            ) as part empty
+            ) @wire(headless::CommandPalette::Empty)
 
             StudioCommandResults(
                 palette_label: palette_label,
@@ -393,7 +393,7 @@ export component CommandPalette(
                 fill results(relay: true) {
                     if let sections = groups {
                         for section in sections key section.id {
-                            CommandGroup(heading: section.heading) as export part group = group {
+                            CommandGroup(heading: section.heading) @wire(headless::CommandPalette::Group) as export part group = group {
                                 export part group_label = group_label
                                 for command in section.items key command.id @bounded(max: 256) {
                                     CommandOption(item_key: command.id, command: command)

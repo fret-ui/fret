@@ -241,7 +241,7 @@ component AssetTileGrid<Selection>(
     tile_height: Length,
     multiple: Bool,
     initial: Selection,
-    inout selection: Selection = initial,
+    inout selection: Selection = state(initial),
     truncate_caption: Bool = false,
 ) wraps headless::DataGrid {
     event select(value: Selection)
@@ -278,7 +278,7 @@ component AssetListbox<Selection>(
     content_height: Size,
     multiple: Bool,
     initial: Selection,
-    inout selection: Selection = initial,
+    inout selection: Selection = state(initial),
 ) wraps headless::Listbox {
     event change(value: Selection)
 
@@ -305,7 +305,7 @@ component AssetListbox<Selection>(
             overscroll: .contain,
             focusable: false,
             bg: $StudioTokens.surface.track,
-        ) as export part content: Skin<Layout, Paint> {
+        ) @wire(headless::Listbox::Content) as export part content: Skin<Layout, Paint> {
             host_slot &assets_content(w: 1fr, h: content_height, key: "assets-content")
                 as export part grid: Skin<Layout, Paint> {
                 slot
@@ -323,7 +323,7 @@ component AssetGridViewport<Selection>(
     virtualized: Bool,
     content_height: Size,
     initial: Selection,
-    inout selection: Selection = initial,
+    inout selection: Selection = state(initial),
     truncate_caption: Bool = false,
 ) {
     event change(selection: Selection)
@@ -383,8 +383,8 @@ export component AssetGrid(
     multiple: Bool = false,
     virtualized: Bool = false,
     content_height: Size = .fit,
-    inout selection: RowKey? = null,
-    inout selected_keys: List<RowKey> = [],
+    inout selection: RowKey? = state(null),
+    inout selected_keys: List<RowKey> = state([]),
     empty: Bool = false,
     empty_label: String = t("fret-ui-studio-no-assets"),
     truncate_caption: Bool = false,

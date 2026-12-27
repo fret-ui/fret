@@ -95,7 +95,7 @@ export component MenuBarMenu(
         default_open: default_open,
         disabled: disabled,
         close_on_select: close_on_select,
-    ) as export part entry: Skin<Paint> {
+    ) @wire(headless::Menu::Entry) as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()
         on select(key) => {

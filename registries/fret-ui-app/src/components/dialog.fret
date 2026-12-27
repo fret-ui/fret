@@ -36,7 +36,7 @@ export(package) context dialog_has_close_button: Bool = false
 context dialog_role: DialogRole = .Dialog
 
 export component DialogRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     modal: Bool = true,
     role: DialogRole = .Dialog,
     attached: Bool = false,
@@ -340,7 +340,7 @@ component DialogEmbeddedCancelButton(label: String) wraps headless::Button {
 
 export component Dialog(
     close_label: String = t("fret-ui-app-close"),
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     presentation: DialogPresentation = .Modal,
     modal: Bool = true,
     role: DialogRole = .Dialog,

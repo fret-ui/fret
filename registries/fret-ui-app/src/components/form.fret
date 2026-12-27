@@ -36,7 +36,7 @@ export component Form(
         on submit => emit self::submit()
         on reset => emit self::reset()
         if show_label {
-            col(display: .contents) as part label {
+            col(display: .contents) @wire(headless::Form::Label) {
                 slot label
             }
         }
@@ -56,7 +56,7 @@ export component Form(
                         h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
                         a11y_label: reset_label,
                         disabled: disabled,
-                    ) as export part reset: Skin<Paint, Typography> {
+                    ) @wire(headless::Form::Reset) as export part reset: Skin<Paint, Typography> {
                         text(reset_label, skin: ButtonInkSkin(variant: .Outline), selectable: false)
                             @visual_from(&reset_button, .disabled)
                     }
@@ -69,7 +69,7 @@ export component Form(
                         h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
                         a11y_label: submit_label,
                         disabled: disabled,
-                    ) as export part trigger: Skin<Paint, Typography> {
+                    ) @wire(headless::Form::Trigger) as export part trigger: Skin<Paint, Typography> {
                         text(submit_label, skin: ButtonInkSkin(variant: .Solid), selectable: false)
                             @visual_from(&submit_button, .disabled)
                     }

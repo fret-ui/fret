@@ -177,7 +177,7 @@ component SampleNumber(inout! value: Number, min: Number = 1.0, max: Number = 64
         integer: true,
         align_y: .center,
     ) {
-        frame(skin: ScrubHandleSkin, align_x: .center, align_y: .center) as part handle {
+        frame(skin: ScrubHandleSkin, align_x: .center, align_y: .center) @wire(headless::DragNumber::Handle) {
             text("↔", font_weight: 600, selectable: false, hit: .none)
         }
         text_input(
@@ -186,7 +186,7 @@ component SampleNumber(inout! value: Number, min: Number = 1.0, max: Number = 64
             font_numeric: .tabular,
             skin: AppField,
             a11y_label: "Samples",
-        ) as export part input: Skin<Paint, Typography>
+        ) @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography>
     }
 }
 
@@ -194,7 +194,7 @@ component SampleChip(label: String, active: Bool) wraps headless::Button {
     event activate()
 
     row(skin: PresetChipSkin(active: active), align_y: .center, a11y_label: f"{label} samples")
-        as export part trigger: Skin<Paint> {
+        @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(
             label,

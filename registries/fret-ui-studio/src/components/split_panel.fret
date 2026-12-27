@@ -30,7 +30,7 @@ skin SplitHandleSkin(vertical: Bool) {
 }
 
 export component SplitPanel(
-    inout value: Number = 0.5,
+    inout value: Number = state(0.5),
     reset_ratio: Number = 0.5,
     orientation: SplitOrientation = .Horizontal,
     min_first: Number = 0,
@@ -62,7 +62,7 @@ export component SplitPanel(
         max_second: max_second,
         collapse_when_empty: collapse_when_empty,
     ) {
-        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as export part first: Skin<Paint> {
+        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) @wire(headless::SplitPane::First) as export part first: Skin<Paint> {
             slot first
         }
         stack &handle(
@@ -72,11 +72,11 @@ export component SplitPanel(
             cursor: vertical ? .row_resize : .col_resize,
             a11y_label: label,
             skin: SplitHandleSkin(vertical: vertical),
-        ) as export part handle: Skin<Paint> {
+        ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {
             when quiet_handle { opacity: 0.0 }
             when .hover || .active || .pressed || .focus_visible { opacity: 1.0 }
         }
-        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as export part second: Skin<Paint> {
+        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) @wire(headless::SplitPane::Second) as export part second: Skin<Paint> {
             slot second
         }
     }

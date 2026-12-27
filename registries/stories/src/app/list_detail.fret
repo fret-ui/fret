@@ -83,7 +83,7 @@ component LibraryRow(item: LibraryItem, ...root: Props<Layout>) {
 }
 
 component LibraryList(
-    inout selected: RowKey? = null,
+    inout? selected: RowKey?,
     items: List<LibraryItem>,
     query: String,
     busy: Bool,
@@ -106,7 +106,7 @@ component LibraryList(
             bg: $app::AppTokens.surface.raised,
             border: { width: $app::AppTokens.space.hairline, color: $app::AppTokens.border.default },
             radius: $app::AppTokens.radius.md,
-        ) as part content {
+        ) @wire(headless::Listbox::Content) {
             if let window = library {
                 for item in @virtual(
                     window,
@@ -214,7 +214,7 @@ component ItemEditor(
     }
 }
 
-component LibraryWorkspace(hosted: Bool, inout selected: RowKey? = 1u64) {
+component LibraryWorkspace(hosted: Bool, inout selected: RowKey? = state(1u64)) {
     state query: String = ""
     state submitted_query: String = ""
     state items: List<LibraryItem> = examples

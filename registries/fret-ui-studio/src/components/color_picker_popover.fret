@@ -268,8 +268,8 @@ component ColorChannelField(
 }
 
 component ColorPickerControls(
-    inout picker_view: ColorPickerView = {},
-    inout swatches: ColorPickerSwatches = {},
+    inout picker_view: ColorPickerView = state({}),
+    inout swatches: ColorPickerSwatches = state({}),
     read_only: Bool,
 ) wraps headless::ColorPicker {
     event preview(color: Color)
@@ -375,7 +375,7 @@ component PickerHueSlider(hue_label: String = t("fret-ui-studio-hue"), hue: Numb
             h: 12dp,
             bg: hue_ramp(),
             radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
-        ) as part track {}
+        ) @wire(headless::Slider::Track) {}
         frame(
             w: 12dp,
             h: 12dp,
@@ -383,7 +383,7 @@ component PickerHueSlider(hue_label: String = t("fret-ui-studio-hue"), hue: Numb
             skin: ColorMarkerSkin,
             a11y_label: hue_label,
             aria_valuetext: f"{round(hue):.0}°",
-        ) as part thumb {
+        ) @wire(headless::Slider::Thumb) {
             when .focus_visible {
                 outline: { width: $StudioTokens.focus.width, color: $StudioTokens.focus.color }
             }
@@ -399,7 +399,7 @@ component PickerAlphaSlider(
     event change(value: Number)
 
     stack(w: 1fr, h: 12dp, direction: .ltr, value: alpha * 100.0, step: 1.0, disabled: disabled) {
-        frame(w: 1fr, h: 12dp) as part track {}
+        frame(w: 1fr, h: 12dp) @wire(headless::Slider::Track) {}
         frame(
             w: 12dp,
             h: 12dp,
@@ -407,7 +407,7 @@ component PickerAlphaSlider(
             skin: ColorMarkerSkin,
             a11y_label: opacity_label,
             aria_valuetext: f"{round(alpha * 100.0):.0}%",
-        ) as part thumb {
+        ) @wire(headless::Slider::Thumb) {
             when .focus_visible {
                 outline: { width: $StudioTokens.focus.width, color: $StudioTokens.focus.color }
             }
@@ -422,14 +422,14 @@ export component ColorPickerPopover(
     exposure_label: String = t("fret-ui-studio-exposure"),
     hex_label: String = t("fret-ui-studio-hex-color"),
     close_label: String = t("fret-ui-studio-close-picker"),
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     inout hex: String,
     request_open: Bool = false,
     label: String = t("fret-ui-studio-color"),
     reason: String = "",
-    inout picker_view: ColorPickerView = {},
+    inout picker_view: ColorPickerView = state({}),
     confirmed_view: ColorPickerView? = null,
-    inout swatches: ColorPickerSwatches = {},
+    inout swatches: ColorPickerSwatches = state({}),
     sample_scope: String? = null,
     read_only: Bool = false,
     disabled: Bool = false,
@@ -473,7 +473,7 @@ export component ColorPickerPopover(
         trigger_wrapper: attached,
     ) {
         if attached {
-            row(w: 1fr, hit: .passthrough) as export part trigger: Skin<Paint> {
+            row(w: 1fr, hit: .passthrough) @wire(headless::Popover::Trigger) as export part trigger: Skin<Paint> {
                 slot trigger
             }
         } else {
@@ -484,7 +484,7 @@ export component ColorPickerPopover(
                 a11y_label: label,
                 a11y_description: reason,
                 disabled: locked && !open,
-            ) as export part trigger: Skin<Paint> {
+            ) @wire(headless::Popover::Trigger) as export part trigger: Skin<Paint> {
                 on click => {
                     if !open && !locked {
                         emit self::open()
@@ -510,7 +510,7 @@ export component ColorPickerPopover(
             key: "color-picker-panel",
             a11y_label: label,
         )
-            as export part content: Skin<Paint>
+            @wire(headless::Popover::Content) as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -744,7 +744,7 @@ export component ColorPickerPopover(
                             align_x: .center,
                             align_y: .center,
                             a11y_label: close_label,
-                        ) as part close {
+                        ) @wire(headless::Popover::Close) {
                             on click => {
                                 set previewing = false
                                 emit write_intent(open, false)

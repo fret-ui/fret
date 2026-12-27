@@ -11,7 +11,7 @@ fn resolved_track_radius(radius_md: Length, radius_full: Length, track_height: L
 )
 
 export component Switch(
-    inout checked: Bool = false,
+    inout checked: Bool = state(false),
     label: String = t("fret-ui-app-auto-save"),
     block: Bool = false,
     aria_invalid: Bool = false,
@@ -43,7 +43,7 @@ export component Switch(
         enter_activates: enter_activates,
         a11y_label: label,
         aria_invalid: aria_invalid,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Switch::Trigger) as export part trigger: Skin<Paint, Typography> {
         on change(value: next) => emit self::change(next)
         when .high_contrast {
             when .hover && !.disabled { bg: $AppTokens.surface.hover }
@@ -79,7 +79,7 @@ export component Switch(
             a11y: .decorative,
             hit: .none,
         )
-            as export part track: Skin<Paint>
+            @wire(headless::Switch::Track) as export part track: Skin<Paint>
             @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
             // The first checked projection arrives after mount. Keep the fill in sync
             // with the thumb ink and animate only the thumb's travel.
@@ -123,7 +123,7 @@ export component Switch(
                 a11y: .decorative,
                 hit: .none,
             )
-                as export part thumb: Skin<Paint>
+                @wire(headless::Switch::Thumb) as export part thumb: Skin<Paint>
                 @visual_from(&trigger, .checked, .pressed, .disabled)
                 @transition(
                     prop: .x,

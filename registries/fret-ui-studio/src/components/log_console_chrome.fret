@@ -12,7 +12,7 @@ import { LogSeverityCount, LogTimeSkin } from "./log_console_rows.fret"
 export(package) component LogFilter(
     show_prefix: String? = null,
     label: String,
-    inout checked: Bool = true,
+    inout checked: Bool = state(true),
     counts: LogSeverityCount? = null,
     collapse: Bool = false,
 ) wraps headless::Checkbox {
@@ -23,7 +23,7 @@ export(package) component LogFilter(
         align_y: .center,
         a11y_label: show_prefix == null ? t("fret-ui-studio-show-label", args: { label: label }) : f"{show_prefix ?? ""} {label}",
         value <=>? checked,
-    ) as part trigger {
+    ) @wire(headless::Checkbox::Trigger) {
         on change => emit self::change()
         when .checked && !.disabled { border_color: $StudioTokens.border.strong }
         text(label, color: $StudioTokens.text.primary, selectable: false) {
@@ -107,7 +107,7 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
         max_second: open ? null : 0dp,
         collapse_when_empty: true,
     ) {
-        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) as part first {
+        col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough) @wire(headless::SplitPane::First) {
             slot list
         }
         frame(
@@ -118,7 +118,7 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
             cursor: .row_resize,
             bg: $StudioTokens.border.separator,
             a11y_label: resize_label,
-        ) as export part handle: Skin<Paint> {
+        ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {
             when .hover { bg: $StudioTokens.accent.text }
             when .pressed || .active { bg: $StudioTokens.focus.color }
             when .focus_visible {
@@ -130,7 +130,7 @@ component LogSplit(resize_label: String, open: Bool, height: Size) wraps headles
             }
         }
         col(w: 1fr, h: 1fr, display: open ? .auto : .none, overflow: .clip, hit: .passthrough)
-            as part second {
+            @wire(headless::SplitPane::Second) {
             if open {
                 slot details
             }

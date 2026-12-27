@@ -148,7 +148,7 @@ export(package) skin OptionSkin {
 
 component SelectShell<K>(
     label: String = t("fret-ui-app-option"),
-    inout value: K? = null,
+    inout? value: K?,
     query: String? = null,
     disabled: Bool = false,
     read_only: Bool = false,
@@ -177,12 +177,12 @@ component SelectShell<K>(
 
 export component SelectRoot<K>(
     label: String = t("fret-ui-app-option"),
-    inout value: K? = null,
+    inout? value: K?,
     query: String? = null,
     disabled: Bool = false,
     read_only: Bool = false,
     multiple: Bool = false,
-    inout open: Bool? = null,
+    inout? open: Bool?,
     close_on_select: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -521,7 +521,7 @@ export(package) component ChoiceRows(
 export component Select<K>(
     label: String = t("fret-ui-app-option"),
     show_label: Bool = true,
-    inout value: K? = null,
+    inout? value: K?,
     options: List<ChoiceItem> = [],
     groups: List<ChoiceGroupSection> = [],
     query: String? = null,

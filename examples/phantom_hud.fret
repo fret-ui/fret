@@ -204,7 +204,7 @@ component RiftCharge() wraps headless::HoldButton {
         cue_haptic: .heavy,
     ) {
         row &ult_trigger(key: "ult-trigger", skin: RiftChargeKey, a11y_label: "Sever the rift")
-            as part trigger {
+            @wire(headless::HoldButton::Trigger) {
             on press => emit phantom_ultimate()
             text("SEVER THE RIFT", selectable: false, hit: .none)
         }

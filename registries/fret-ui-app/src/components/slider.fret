@@ -137,7 +137,7 @@ export component Slider<T>(
                 // The outer box reserves the expanded target and clips slop at adjacent controls.
                 hit_slop: coarse ? (app_target(coarse, 0dp) - track_thickness) / 2 : 8dp,
                 anchor: .center,
-            ) as export part track: Skin<Paint> {
+            ) @wire(headless::Slider::Track) as export part track: Skin<Paint> {
                 frame(
                     key: "slider_track",
                     size: 100%,
@@ -154,7 +154,7 @@ export component Slider<T>(
                     bg: $AppTokens.slider.fill,
                     a11y: .decorative,
                     hit: .none,
-                ) as export part fill: Skin<Paint> {
+                ) @wire(headless::Slider::Fill) as export part fill: Skin<Paint> {
                     when .high_contrast && !.disabled {
                         box_shadow: { color: $AppTokens.surface.base, spread: 1px, inset: true }
                     }
@@ -169,7 +169,7 @@ export component Slider<T>(
                     anchor: .center,
                     a11y_label: range ? lower_label : label,
                     aria_invalid: aria_invalid,
-                ) as export part thumb: Skin<Paint>
+                ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
                 if range {
                     frame(
                         key: "slider_upper_thumb",
@@ -180,7 +180,7 @@ export component Slider<T>(
                         anchor: .center,
                         a11y_label: upper_label,
                         aria_invalid: aria_invalid,
-                    ) as export part thumb: Skin<Paint>
+                    ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
                 }
             }
         }

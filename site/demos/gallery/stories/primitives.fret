@@ -49,7 +49,7 @@ skin Action {
 
 component Choice(label: String) wraps headless::Button {
     event activate()
-    row(skin: Action, align_y: .center, a11y_label: label) as part trigger {
+    row(skin: Action, align_y: .center, a11y_label: label) @wire(headless::Button::Trigger) {
         on press => emit self::activate()
         text(label, selectable: false)
     }

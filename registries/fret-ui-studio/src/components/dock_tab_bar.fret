@@ -67,7 +67,7 @@ export component DockTabBar(
     /// Parallel to tabs, like icon_names. The host owns pinning and close policy.
     pinned: List<Bool> = [],
     tabs: List<DockTab> = [],
-    inout active: RowKey? = null,
+    inout active: RowKey? = state(null),
     group_focused: Bool = true,
     show_dirty_close: Bool = $StudioDensityTokens.density.input >= 30dp,
     ...root: Props<Layout, Paint, A11y>,
@@ -106,7 +106,7 @@ export component DockTabBar(
                 key: "dock_strip",
             ) as export part viewport: Skin<Paint> {
                 row(w: .fit, h: 100%, gap: 0dp, a11y_label: label)
-                    as export part strip: Skin<Paint> {
+                    @wire(headless::Tabs::Strip) as export part strip: Skin<Paint> {
                     for tab, index in tabs key tab.id {
                         stack &dock_tab(
                             w: clamp(48dp, .fit, 240dp),
@@ -125,7 +125,7 @@ export component DockTabBar(
                                     $StudioTokens.motion.spring_snappy_damping,
                                 ),
                             )
-                            as export part tab: Skin<Paint> {
+                            @wire(headless::Tabs::Tab) as export part tab: Skin<Paint> {
                             when container.w < 320dp { w: 134dp }
                             when container.w < 276dp { w: 124dp }
                             when container.w < 240dp { w: clamp(48dp, .fit, 168dp) }
@@ -192,7 +192,7 @@ export component DockTabBar(
                                                 hit: .none,
                                                 a11y: .decorative,
                                             )
-                                                as part dirty_indicator
+                                                @wire(headless::Tabs::DirtyIndicator)
                                                 @visual_from(&dock_tab, .hover, .focused) {
                                                 when .hover || .focused {
                                                     display: tab.closable ? .none : .auto
@@ -227,7 +227,7 @@ export component DockTabBar(
                                                         "fret-ui-studio-close-label",
                                                         args: { label: tab.label },
                                                     ),
-                                                ) as export part close: Skin<Paint> {
+                                                ) @wire(headless::Tabs::Close) as export part close: Skin<Paint> {
                                                     Icon(
                                                         glyph: $Icons.dock_close,
                                                         size: $StudioTokens.control.icon_size,

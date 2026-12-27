@@ -6,7 +6,7 @@ action request_relay() = "request_relay"
 export component Instrument() wraps headless::Toggle {
     col(value: relay) {
         on change => emit request_relay()
-        row(a11y_label: "Relay") as part trigger {
+        row(a11y_label: "Relay") @wire(headless::Toggle::Trigger) {
             text("Relay", selectable: false)
         }
     }

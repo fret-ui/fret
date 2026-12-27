@@ -68,7 +68,7 @@ component GuideSwitch(inout! value: Bool) wraps headless::Toggle {
         align_y: .center,
         gap: 8dp,
         a11y_label: "Show guides",
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint> {
         frame(
             w: 10dp,
             h: 10dp,
@@ -90,7 +90,7 @@ skin RangeThumb {
 
 component SampleRange(inout! value: List<Number>, min: Number = 0.0, max: Number = 100.0) wraps headless::Slider {
     stack(w: .fill, h: 44dp, value <=> value, min: min, max: max, a11y_label: "Sample window")
-        as export part track: Skin<Paint> {
+        @wire(headless::Slider::Track) as export part track: Skin<Paint> {
         frame(
             w: .fill,
             h: 4dp,
@@ -105,20 +105,20 @@ component SampleRange(inout! value: List<Number>, min: Number = 0.0, max: Number
             self_align_x: .start,
             self_align_y: .center,
             a11y_label: "Minimum samples",
-        ) as export part thumb: Skin<Paint>
+        ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
         frame &upper(
             skin: RangeThumb,
             self_align_x: .end,
             self_align_y: .center,
             a11y_label: "Maximum samples",
-        ) as export part thumb: Skin<Paint>
+        ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
     }
 }
 
 component SaveButton() wraps headless::Button {
     event activate()
 
-    row(skin: SettingsControl, align_y: .center) as export part trigger: Skin<Paint> {
+    row(skin: SettingsControl, align_y: .center) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text("Save settings", selectable: false)
     }

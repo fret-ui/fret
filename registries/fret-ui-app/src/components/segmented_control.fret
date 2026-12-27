@@ -15,7 +15,7 @@ import { FocusSkin } from "./button.fret"
 
 export component SegmentedControl(
     items: List<ChoiceItem>,
-    inout selected: RowKey? = null,
+    inout? selected: RowKey?,
     label: String = t("fret-ui-app-view"),
     activation: ActivationMode = .Automatic,
     disabled: Bool = false,
@@ -199,7 +199,7 @@ component SegmentedControlShell<K>(
         corner_smoothing: $AppTokens.radius.smoothing,
         ...root,
         orientation: .horizontal,
-        activation: activation == .Manual ? "manual" : "automatic",
+        activation: activation == .Manual ? .manual : .automatic,
         value <=>? value,
         default_value: default_value,
         disabled: disabled,

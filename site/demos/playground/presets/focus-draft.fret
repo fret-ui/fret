@@ -197,7 +197,7 @@ component PriorityToggle(label: String, selected: Bool, urgent: Bool = false) wr
         skin: PriorityPillSkin(selected: selected, urgent: urgent),
         align_y: .center,
         a11y_label: label,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, font_size: $desk.label_size, font_weight: 600, selectable: false)
     }
@@ -207,7 +207,7 @@ component AcknowledgeButton(count: Int) wraps headless::Button {
     event activate()
 
     row(w: 1fr, skin: PrimaryActionSkin, align_y: .center, a11y_label: "Acknowledge dispatch")
-        as export part trigger: Skin<Paint> {
+        @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text("Acknowledge", w: 1fr, font_weight: 600, selectable: false)
         frame(pad_x: 8dp, pad_y: 3dp, radius: $desk.radius_pill, bg: $desk.surface) {

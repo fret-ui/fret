@@ -145,7 +145,7 @@ component BlurButton(label: String, disabled: Bool = false) wraps headless::Butt
         align_y: .center,
         disabled: disabled,
         a11y_label: label,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, font_weight: 600, selectable: false)
     }
@@ -161,7 +161,7 @@ component IntensityButton(label: String, disabled: Bool = false) wraps headless:
         align_y: .center,
         disabled: disabled,
         a11y_label: label,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, font_weight: 600, selectable: false)
     }

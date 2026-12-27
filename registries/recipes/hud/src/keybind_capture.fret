@@ -70,7 +70,7 @@ export component KeybindCapture(
             emit self::cancel()
         }
         row(w: .fill, gap: $GameTokens.space_sm, align_y: .center, wrap: true) {
-            HudLabel(label: action_label, w: 1fr) as export part label: Skin<Paint, Typography>
+            HudLabel(label: action_label, w: 1fr) @wire(headless::InputCapture::Label) as export part label: Skin<Paint, Typography>
             row &trigger(
                 skin: HudActionSurfaceSkin,
                 w: clamp(96dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
@@ -79,7 +79,7 @@ export component KeybindCapture(
                 read_only: read_only,
                 a11y_label: f"{action_label}: {binding}",
                 described_by: feedback == "" ? null : &status,
-            ) as export part trigger: Skin<Paint, Typography, Motion> {
+            ) @wire(headless::InputCapture::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
                 when .active || capturing {
                     when !.pressed { bg: $GameTokens.local_row }
                     a11y_label: f"{action_label}: {instruction}"

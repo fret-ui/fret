@@ -27,7 +27,7 @@ export enum AlertDialogSize { Default, Sm }
 context alert_dialog_size: AlertDialogSize = .Default
 
 export component AlertDialogRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     attached: Bool = false,
     request_open: Bool = false,
     request_cancel: Bool = false,
@@ -314,7 +314,7 @@ export component AlertDialogAction(
 
 /// Confirmation of irreversible actions. The controller owns focus and dismissal.
 export component ConfirmDialog(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     title: String = t("fret-ui-app-confirm-title"),
     description: String = "",
     impact: String = "",
@@ -414,7 +414,7 @@ export component ConfirmDialog(
 }
 
 export component AlertDialog(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     title: String = t("fret-ui-app-confirm-title"),
     description: String = "",
     impact: String = "",

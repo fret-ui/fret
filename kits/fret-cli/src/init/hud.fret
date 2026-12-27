@@ -16,7 +16,7 @@ component ChargeShield() wraps headless::HoldButton {
             color: $ShieldTokens.label,
             role: .button,
             a11y_label: "Charge shield",
-        ) as export part trigger: Skin<Paint> {
+        ) @wire(headless::HoldButton::Trigger) as export part trigger: Skin<Paint> {
             text(charged ? "Shield ready" : "Hold to charge shield", selectable: false)
         }
     }

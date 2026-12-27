@@ -36,8 +36,8 @@ export component PreviewInspector(
     inventory: PreviewInventory = {},
     windowed: Bool = false,
     empty: Bool? = null,
-    inout open: Bool = false,
-    inout query: String = "",
+    inout open: Bool = state(false),
+    inout query: String = state(""),
     feedback: String = "",
     ...root: Props<Layout, Paint, A11y>,
 ) {

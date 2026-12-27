@@ -129,7 +129,7 @@ export component CommandSeparator(...root: Props<Layout, Paint, A11y>) {
 }
 
 export component CommandRoot(
-    inout query: String = "",
+    inout query: String = state(""),
     pages: List<String> = [],
     title: String = t("fret-ui-app-command-palette"),
     local_filter: Bool = true,
@@ -152,7 +152,7 @@ export component CommandRoot(
         ...root,
         open: true,
         query: query,
-        presentation: "embedded",
+        presentation: .embedded,
         authored_results: authored_results,
         loading: loading,
         error: error,
@@ -175,7 +175,7 @@ export component CommandRoot(
             h: clamp(0dp, .fit, 1fr),
             skin: CommandPalettePanelSkin,
             a11y_label: title,
-        ) as export part content: Skin<Paint, Typography> {
+        ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()
             slot
         }
@@ -183,8 +183,8 @@ export component CommandRoot(
 }
 
 export component CommandDialog(
-    inout open: Bool = false,
-    inout query: String = "",
+    inout open: Bool = state(false),
+    inout query: String = state(""),
     pages: List<String> = [],
     title: String = t("fret-ui-app-command-palette"),
     description: String = "",
@@ -213,7 +213,7 @@ export component CommandDialog(
         open <=>? open,
         query: query,
         placement_inset: effective_inset,
-        presentation: "modal",
+        presentation: .modal,
         authored_results: authored_results,
         scrim_color: scrim.color,
         backdrop_blur: scrim.blur,
@@ -246,7 +246,7 @@ export component CommandDialog(
             a11y_label: title,
             a11y_description: description != "" ? description : null,
             anchor: .center,
-        ) as export part content: Skin<Paint, Typography> {
+        ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()
             slot
         }
@@ -305,7 +305,7 @@ export component CommandTrigger(
 }
 
 export component CommandInput(
-    inout query: String = "",
+    inout query: String = state(""),
     placeholder: String = t("fret-ui-app-command-search"),
     show_close: Bool? = null,
     back_label: String = t("fret-ui-app-previous"),
@@ -648,7 +648,7 @@ component CommandBackButton(label: String) wraps headless::Button {
         key: "command_palette_back",
         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
         a11y_label: label,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on click => emit self::activate()
         Icon(
             glyph: $Icons.chevron_left,
@@ -869,7 +869,7 @@ component CommandPaletteSurface(
 
 component CommandPalettePanel(
     modal: Bool,
-    inout query: String = "",
+    inout query: String = state(""),
     pages: List<String> = [],
     back_label: String,
     close_label: String,
@@ -1016,7 +1016,7 @@ component CommandPalettePanel(
 }
 
 export component CommandPalette(
-    inout query: String = "",
+    inout query: String = state(""),
     items: List<CommandOptionData>? = null,
     // Supply the current query's matches when filling the results slot.
     matches: List<CommandOptionData>? = null,
@@ -1025,7 +1025,7 @@ export component CommandPalette(
     virtualized: Bool = false,
     variable_height: Bool = false,
     adapter: VirtualAdapter<CommandOptionData>? = null,
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     presentation: DialogPresentation = .Modal,
     show_trigger: Bool = true,
     title: String = t("fret-ui-app-command-palette"),
@@ -1088,7 +1088,7 @@ export component CommandPalette(
                 align_y: .center,
                 a11y_label: trigger_label,
                 display: show_trigger ? .auto : .none,
-            ) as export part trigger: Skin<Paint, Typography> {
+            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
                 on click => emit self::open()
                 slot trigger {
                     Icon(
@@ -1138,11 +1138,11 @@ export component CommandPalette(
                         if let sections = groups {
                             for section in sections key section.id {
                                 CommandGroup(heading: section.heading)
-                                    as export part group = group {
+                                    @wire(headless::CommandPalette::Group) as export part group = group {
                                     export part group_label = group_label
                                     for item in section.items key item.id {
                                         CommandOption(item: item, modal: presentation != .Embedded)
-                                            as export part option = option {
+                                            @wire(headless::CommandPalette::Option) as export part option = option {
                                             export part { option_label, shortcut, disabled_reason }
                                         }
                                     }
@@ -1151,14 +1151,14 @@ export component CommandPalette(
                         } else {
                             for item in matches ?? rows key item.id {
                                 CommandOption(item: item, modal: presentation != .Embedded)
-                                    as export part option = option {
+                                    @wire(headless::CommandPalette::Option) as export part option = option {
                                     export part { option_label, shortcut, disabled_reason }
                                 }
                             }
                             if items == null && matches == null {
                                 for index in [0, 1, 2, 3, 4, 5] key index {
                                     RegisteredCommandRow(modal: presentation != .Embedded)
-                                        as export part option = option {
+                                        @wire(headless::CommandPalette::Option) as export part option = option {
                                         export part { option_label, shortcut }
                                     }
                                 }

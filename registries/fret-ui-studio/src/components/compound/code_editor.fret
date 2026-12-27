@@ -91,10 +91,10 @@ export component CodeEditorHeader(
 
 export component CodeEditorFindBar(
     open: Bool = true,
-    inout query: String = "",
-    inout replacement: String = "",
-    inout case_sensitive: Bool = false,
-    inout whole_word: Bool = false,
+    inout query: String = state(""),
+    inout replacement: String = state(""),
+    inout case_sensitive: Bool = state(false),
+    inout whole_word: Bool = state(false),
     current: Int = 0,
     total: Int = 0,
 ) {
@@ -328,7 +328,7 @@ export component CodeEditorLineNumber(number: Int, active: Bool = false) {
     ) as export part editor_number: Skin<Paint, Typography>
 }
 
-export component CodeEditorFoldToggle(inout folded: Bool = false) wraps headless::Toggle {
+export component CodeEditorFoldToggle(inout folded: Bool = state(false)) wraps headless::Toggle {
     event change(folded: Bool)
     row(
         skin: StudioIconButtonSkin,
@@ -339,7 +339,7 @@ export component CodeEditorFoldToggle(inout folded: Bool = false) wraps headless
         value <=>? folded,
         aria_expanded: !folded,
         a11y_label: folded ? t("fret-ui-studio-editor-expand") : t("fret-ui-studio-editor-fold"),
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint> {
         on change(next) => emit self::change(next)
         Icon(
             glyph: folded ? $Icons.chevron_right : $Icons.chevron_down,

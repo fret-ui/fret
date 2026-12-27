@@ -68,7 +68,7 @@ skin ToggleSkin(invalid: Bool = false) {
 }
 
 export component Toggle(
-    inout checked: Bool = false,
+    inout checked: Bool = state(false),
     label: String = t("fret-ui-app-toggle"),
     size: ToggleSize = .Md,
     disabled: Bool = false,
@@ -87,7 +87,7 @@ export component Toggle(
         aria_invalid: aria_invalid,
         a11y_label: label,
         align_y: .center,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography> {
         on change(value: next) => emit self::change(next)
         slot prefix {
             if size == .Icon {

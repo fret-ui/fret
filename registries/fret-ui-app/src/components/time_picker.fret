@@ -72,11 +72,11 @@ component TimeSlotList(slots: List<TimePickerSlot>, selected: String, label: Str
         pad: $AppTokens.space.xs,
         value: selected,
         a11y_label: label,
-    ) as export part content: Skin<Paint> {
+    ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
         on change(key: time) => emit self::change(time)
         for item in slots key item.time {
             ChoiceRow(key_value: item.time, label: item.label)
-                as export part option = option: Skin<Paint, Typography>
+                @wire(headless::Listbox::Option) as export part option = option: Skin<Paint, Typography>
         }
     }
 }

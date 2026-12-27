@@ -23,7 +23,7 @@ import { StudioTokens } from "../../themes/dark.fret"
 export component TreeOutlinerRoot(
     label: String = t("fret-ui-studio-outliner"),
     mode: TreeOutlinerMode = .Virtual,
-    inout selection: List<RowKey> = [],
+    inout selection: List<RowKey> = state([]),
     items: List<OutlinerItem>? = null,
     view_height: Size = 144dp,
     row_capacity: Int = 32,

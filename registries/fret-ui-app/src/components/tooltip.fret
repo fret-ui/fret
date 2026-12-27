@@ -42,7 +42,7 @@ export component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 30
 }
 
 export component TooltipRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     delay: Duration? = null,
     close_delay: Duration = 0ms,
     attached: Bool = false,
@@ -311,7 +311,7 @@ export component Tooltip(
 }
 
 export component HoverCardRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     delay: Duration = 400ms,
     close_delay: Duration = 0ms,
     attached: Bool = false,

@@ -138,7 +138,7 @@ export(package) component OutlinerActionToggle(
         a11y_label: label,
         disabled: disabled,
         value: pressed,
-    ) as part trigger {
+    ) @wire(headless::Toggle::Trigger) {
         on change => emit self::activate()
         OutlinerActionGlyph(glyph: glyph, ink: disabled ? $StudioTokens.text.disabled : ink)
     }
@@ -346,7 +346,7 @@ export(package) component WorkbenchOutlinerSwipePoolRow() {
 export(package) component OutlinerInlineRows(
     show_guides: Bool,
     label: String,
-    inout selection: List<RowKey> = [],
+    inout selection: List<RowKey> = state([]),
 ) wraps headless::Listbox {
     event change(keys: List<RowKey>)
     event select(keys: List<RowKey>)
@@ -358,7 +358,7 @@ export(package) component OutlinerInlineRows(
         value <=>? selection,
         multiple: true,
         a11y_label: label,
-    ) as export part content: Skin<Layout, Paint> {
+    ) @wire(headless::Listbox::Content) as export part content: Skin<Layout, Paint> {
         on change(keys) => emit self::change(keys)
         on select(keys) => emit self::select(keys)
         frame(
@@ -379,7 +379,7 @@ export enum TreeOutlinerMode { Virtual, Inline }
 export component TreeOutliner(
     label: String = t("fret-ui-studio-outliner"),
     items: List<OutlinerItem>? = null,
-    inout selection: List<RowKey> = [],
+    inout selection: List<RowKey> = state([]),
     view_height: Size = 144dp,
     drag_kind: Int? = null,
     external_drop_kind: Int? = null,

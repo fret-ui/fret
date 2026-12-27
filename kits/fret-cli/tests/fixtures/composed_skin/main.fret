@@ -6,15 +6,15 @@ component BandSelector() wraps headless::Select {
     consume inout cabinet_band as band
     col &picker(key: "band_picker", value <=>? band, w: 164px, a11y_label: "Receiver band")
         @portal_host(space: .local, clip: .surface, modal: .none) {
-        row &trigger(key: "frequency_dial", h: 32px, a11y_label: "Receiver band") as part trigger {
+        row &trigger(key: "frequency_dial", h: 32px, a11y_label: "Receiver band") @wire(headless::Select::Trigger) {
             slot dial {
                 text("Band", selectable: false)
             }
         }
-        col(key: "band_options", w: 164px) as part content @portal(to: &picker)
+        col(key: "band_options", w: 164px) @wire(headless::Select::Content) @portal(to: &picker)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
-            text("Longwave", key: "longwave", item_key: "longwave", h: 26px) as part option
-            text("Shortwave", key: "shortwave", item_key: "shortwave", h: 26px) as part option
+            text("Longwave", key: "longwave", item_key: "longwave", h: 26px) @wire(headless::Select::Option)
+            text("Shortwave", key: "shortwave", item_key: "shortwave", h: 26px) @wire(headless::Select::Option)
         }
     }
 }

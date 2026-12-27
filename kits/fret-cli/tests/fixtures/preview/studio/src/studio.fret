@@ -33,7 +33,7 @@ export component Dark() {
 
 export component Outliner() wraps headless::TreeView {
     col(w: 1fr, a11y_label: "Scene outliner") {
-        col(w: 1fr, h: .fit) as part content {
+        col(w: 1fr, h: .fit) @wire(headless::TreeView::Content) {
             OutlinerRow(row_key: 1u64, label: "Scene", indent: 0dp, h: 24dp) as part item = item
         }
     }

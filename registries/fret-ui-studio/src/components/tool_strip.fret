@@ -144,7 +144,7 @@ component ToolButton(
         a11y_label: item.label,
         a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         ToolCaption(
             binding: binding,
@@ -185,7 +185,7 @@ component ToolToggle(
             a11y_label: item.label,
             a11y_description: item.shortcut,
             a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
-        ) as export part trigger: Skin<Paint> {
+        ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint> {
             ToolCaption(
                 binding: binding,
                 item: item,
@@ -206,7 +206,7 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
         trigger_wrapper: true,
         side: .bottom,
     ) {
-        row(w: .fit, h: .fit, hit: .passthrough) as part trigger {
+        row(w: .fit, h: .fit, hit: .passthrough) @wire(headless::Tooltip::Trigger) {
             slot
         }
         flow(
@@ -224,7 +224,7 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
                 color: $StudioTokens.border.control,
             },
             hit: .none,
-        ) as part content {
+        ) @wire(headless::Tooltip::Content) {
             text(item.label, color: $StudioTokens.text.primary, selectable: false)
             if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(binding) {
                 if shortcut != "" {
@@ -487,7 +487,7 @@ export(package) component ToolOverflow(
             align_x: .center,
             align_y: .center,
             a11y_label: label,
-        ) as part trigger {
+        ) @wire(headless::Menu::Trigger) {
             // The source glyph uses three 0.02-unit segments. Give their round caps
             // enough coverage to retain a solid center at normal desktop density.
             icon(
@@ -508,7 +508,7 @@ export(package) component ToolOverflow(
             overscroll: .contain,
             skin: StudioPopupSkin,
             a11y_label: label,
-        ) as part content {
+        ) @wire(headless::Menu::Content) {
             for item, index in tools key item.id {
                 if index >= first {
                     if exclusive {
@@ -517,7 +517,7 @@ export(package) component ToolOverflow(
                             binding: index < len(bindings) ? bindings[index] : {},
                             icon_name: index < len(icon_names) ? icon_names[index] : null,
                             selected: tool_selected(item, exclusive, active_key),
-                        ) as part entry {
+                        ) @wire(headless::Menu::Entry) {
                             on activate => emit self::activate(item.id)
                         }
                     } else if item.checked != null {
@@ -526,7 +526,7 @@ export(package) component ToolOverflow(
                             binding: index < len(bindings) ? bindings[index] : {},
                             icon_name: index < len(icon_names) ? icon_names[index] : null,
                             selected: tool_selected(item, exclusive, active_key),
-                        ) as part entry {
+                        ) @wire(headless::Menu::Entry) {
                             on activate => emit self::activate(item.id)
                         }
                     } else {
@@ -535,7 +535,7 @@ export(package) component ToolOverflow(
                             binding: index < len(bindings) ? bindings[index] : {},
                             icon_name: index < len(icon_names) ? icon_names[index] : null,
                             selected: tool_selected(item, exclusive, active_key),
-                        ) as part entry {
+                        ) @wire(headless::Menu::Entry) {
                             on activate => emit self::activate(item.id)
                         }
                     }
@@ -585,7 +585,7 @@ export component ToolStrip(
                         vertical: vertical,
                         separator_before: separator_before,
                         first: index == 0,
-                    ) as part item {
+                    ) @wire(headless::Toolbar::Item) {
                         on activate => emit self::activate(item.id)
                     }
                 }
@@ -612,7 +612,7 @@ export component ToolStrip(
                                 vertical: false,
                                 separator_before: separator_before,
                                 first: index == 0,
-                            ) as part item {
+                            ) @wire(headless::Toolbar::Item) {
                                 on activate => emit self::activate(item.id)
                             }
                         }
@@ -628,7 +628,7 @@ export component ToolStrip(
                                 first: priority_count,
                                 exclusive: exclusive,
                                 active_key: active_key,
-                            ) as part item {
+                            ) @wire(headless::Toolbar::Item) {
                                 on activate(key) => emit self::activate(key)
                             }
                         }

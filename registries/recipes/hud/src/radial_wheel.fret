@@ -175,7 +175,7 @@ component RadialMenuView(
                     ) : item.label,
                     role: .menu_item,
                     hit: .none,
-                ) as export part item: Skin<Paint, Typography, Motion> {
+                ) @wire(headless::RadialMenu::Item) as export part item: Skin<Paint, Typography, Motion> {
                     slot chip(item: item, dense: dense) {
                         text(
                             dense && index < len(short_labels) ? short_labels[index] : item.label,
