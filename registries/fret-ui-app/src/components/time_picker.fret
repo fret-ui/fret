@@ -7,7 +7,7 @@ import { AppTextSkin, FocusSkin } from "./button.fret"
 
 import { FieldSkin } from "./field.fret"
 
-import { ChoiceRow } from "./select.fret"
+import { ChoiceRow, ChoiceCaption } from "./select.fret"
 
 export struct TimePickerSegment {
     key: String,
@@ -76,7 +76,12 @@ component TimeSlotList(slots: List<TimePickerSlot>, selected: String, label: Str
         on change(key: time) => emit self::change(time)
         for item in slots key item.time {
             ChoiceRow(key_value: item.time, label: item.label)
-                @wire(headless::Listbox::Option) as export part option = option: Skin<Paint, Typography>
+                @wire(headless::Listbox::Option)
+                as export part option = option: Skin<Paint, Typography> {
+                fill caption {
+                    ChoiceCaption(label: item.label) @wire(headless::Listbox::OptionLabel)
+                }
+            }
         }
     }
 }

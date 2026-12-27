@@ -62,7 +62,7 @@ export component AlertDialogTrigger(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::AlertDialog::Trigger {
     event open()
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
@@ -99,7 +99,7 @@ export component AlertDialogTrigger(
 export component AlertDialogContent(
     size: AlertDialogSize = .Default,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
-) {
+) wraps headless::AlertDialog::Content {
     event dismiss()
     col(
         key: "dialog_panel",
@@ -159,7 +159,7 @@ export component AlertDialogMedia(...root: Props<Layout, Paint, Typography, A11y
 export component AlertDialogTitle(
     title: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::AlertDialog::OverlayTitle {
     consume alert_dialog_size as dialog_size
     text(
         title,
@@ -175,7 +175,7 @@ export component AlertDialogTitle(
 export component AlertDialogDescription(
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::AlertDialog::OverlayDescription {
     consume alert_dialog_size as dialog_size
     text(
         description,
@@ -208,7 +208,7 @@ export component AlertDialogCancel(
     variant: ButtonVariant = .Outline,
     size: ButtonSize = .Md,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::AlertDialog::SafeAction {
     event cancel()
     consume alert_dialog_size as dialog_size
     let coarse = $env.pointer_coarse
@@ -398,13 +398,15 @@ export component ConfirmDialog(
                                 }
                             }
                         }
-                        AlertDialogAction(
-                            label: confirm_label,
-                            destructive: destructive,
-                            hold_ms: confirm_hold_ms,
-                            auto_close: false,
-                        ) {
-                            on activate => emit self::confirm()
+                        slot actions {
+                            AlertDialogAction(
+                                label: confirm_label,
+                                destructive: destructive,
+                                hold_ms: confirm_hold_ms,
+                                auto_close: false,
+                            ) {
+                                on activate => emit self::confirm()
+                            }
                         }
                     }
                 }
@@ -449,32 +451,13 @@ export component AlertDialog(
         dismiss_on_backdrop: dismiss_on_backdrop,
         ...root,
     ) {
-        export part { root, trigger, content, body, footer }
+        export part { root, trigger, content, body, footer, safe_action }
         on open => emit self::open()
         on cancel => emit self::cancel()
         on open_change => emit self::open_change()
         on confirm => emit self::confirm()
         fill trigger => slot trigger
         fill body => slot body
-        fill footer {
-            AlertDialogCancel(key: "confirm_dialog_cancel", label: cancel_label) {
-                export part safe_action = safe_action
-                on cancel => {
-                    if request_cancel {
-                        emit self::cancel()
-                    }
-                }
-            }
-            slot actions {
-                AlertDialogAction(
-                    label: confirm_label,
-                    destructive: destructive,
-                    hold_ms: confirm_hold_ms,
-                    auto_close: false,
-                ) {
-                    on activate => emit self::confirm()
-                }
-            }
-        }
+        fill actions => slot actions
     }
 }

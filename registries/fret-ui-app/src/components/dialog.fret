@@ -76,7 +76,7 @@ export component DialogTrigger(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Dialog::Trigger {
     event open()
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
@@ -111,13 +111,10 @@ export component DialogTrigger(
 }
 
 component DialogPinnedPanel(
-    close_label: String = t("fret-ui-app-close"),
     role: DialogRole? = null,
-    show_close_button: Bool = true,
     animated: Bool = true,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
 ) {
-    event close()
     event dismiss()
     consume dialog_role as inherited_role
     let resolved_role = role ?? inherited_role
@@ -141,16 +138,7 @@ component DialogPinnedPanel(
             col(w: 1fr, h: .fit) {
                 slot header
             }
-            if show_close_button {
-                button &dialog_close(
-                    key: "dialog_close",
-                    skin: CloseButtonSkin(coarse: $env.pointer_coarse),
-                    a11y_label: close_label,
-                ) as export part close: Skin<Paint> {
-                    on click => emit self::close()
-                    icon($Icons.close, size: 14dp, hit: .none, a11y: .decorative, anchor: .center)
-                }
-            }
+            slot dismiss_button
         }
         scroll_view(
             w: 100%,
@@ -170,7 +158,7 @@ export component DialogContent(
     role: DialogRole? = null,
     show_close_button: Bool = true,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
-) {
+) wraps headless::Dialog::Content {
     event close()
     event dismiss()
     consume dialog_role as inherited_role
@@ -205,7 +193,7 @@ export component DialogContent(
                 margin_end: $env.pointer_coarse ? 0dp : -8dp,
                 skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                 a11y_label: close_label,
-            ) as export part close: Skin<Paint> {
+            ) @wire(headless::Dialog::Close) as export part close: Skin<Paint> {
                 on click => emit self::close()
                 icon($Icons.close, size: 14dp, hit: .none, a11y: .decorative, anchor: .center)
             }
@@ -227,7 +215,7 @@ export component DialogHeader(...root: Props<Layout, Paint, Typography, A11y>) {
     }
 }
 
-export component DialogTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+export component DialogTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Dialog::OverlayTitle {
     text(title, key: "dialog_title", w: 100%, skin: DialogTitleSkin, selectable: false, ...root)
         as export part overlay_title: Skin<Paint, Typography>
 }
@@ -235,7 +223,7 @@ export component DialogTitle(title: String = "", ...root: Props<Layout, Paint, T
 export component DialogDescription(
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::Dialog::OverlayDescription {
     text(
         description,
         key: "dialog_description",
@@ -263,14 +251,14 @@ export component DialogFooter(
     ) as export part footer: Skin<Paint> {
         slot
         if show_close_button {
-            DialogClose(label: close_label) as export part close = close {
+            DialogCloseFace(label: close_label) as export part close = close {
                 on close => emit self::close()
             }
         }
     }
 }
 
-export component DialogClose(
+component DialogCloseFace(
     label: String = t("fret-ui-app-close"),
     variant: ButtonVariant = .Outline,
     size: ButtonSize = .Md,
@@ -310,6 +298,21 @@ export component DialogClose(
     }
 }
 
+export component DialogClose(
+    label: String = t("fret-ui-app-close"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Dialog::Close {
+    event close()
+    DialogCloseFace(label: label, attached: attached, variant: variant, size: size, ...root)
+        as export part close = close {
+        on close => emit self::close()
+        fill => slot
+    }
+}
+
 component DialogCancelButton(label: String) {
     event close()
     button(
@@ -332,7 +335,7 @@ component DialogEmbeddedCancelButton(label: String) wraps headless::Button {
         h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
         a11y_label: label,
         autofocus: true,
-    ) as export part close: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part close: Skin<Paint> {
         on press => emit self::close()
         text(label, selectable: false)
     }
@@ -391,8 +394,9 @@ export component Dialog(
                     }
                     fill => slot trigger
                 }
-                DialogPinnedPanel(close_label: close_label, role: role, labelled_by: &modal_title) {
-                    export part { content, close, body }
+                DialogPinnedPanel(role: role, labelled_by: &modal_title)
+                    @wire(headless::Dialog::Content) {
+                    export part { content, body }
                     on dismiss => {
                         if request_dismiss {
                             emit self::dismiss()
@@ -400,11 +404,26 @@ export component Dialog(
                             emit self::close()
                         }
                     }
-                    on close => {
-                        if !delegate_explicit_close {
-                            emit write_intent(open, false)
+                    fill dismiss_button {
+                        button &dialog_close(
+                            key: "dialog_close",
+                            skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+                            a11y_label: close_label,
+                        ) @wire(headless::Dialog::Close) as export part close: Skin<Paint> {
+                            on click => {
+                                if !delegate_explicit_close {
+                                    emit write_intent(open, false)
+                                }
+                                emit self::close()
+                            }
+                            icon(
+                                $Icons.close,
+                                size: 14dp,
+                                hit: .none,
+                                a11y: .decorative,
+                                anchor: .center,
+                            )
                         }
-                        emit self::close()
                     }
                     fill header {
                         DialogHeader() {
@@ -424,6 +443,7 @@ export component Dialog(
                             slot footer {
                                 if show_cancel {
                                     DialogCancelButton(label: cancel_label)
+                                        @wire(headless::Dialog::AuthoredClose)
                                         as export part authored_close = close: Skin<Paint> {
                                         on close => {
                                             if !delegate_explicit_close {
@@ -455,7 +475,6 @@ export component Dialog(
             }
             if open {
                 DialogPinnedPanel(
-                    close_label: close_label,
                     role: role,
                     animated: false,
                     w: 100%,
@@ -464,7 +483,7 @@ export component Dialog(
                     labelled_by: &embedded_title,
                     described_by: &embedded_description,
                 ) {
-                    export part { content, close, body }
+                    export part { content, body }
                     on dismiss => {
                         if request_dismiss {
                             emit self::dismiss()
@@ -472,21 +491,47 @@ export component Dialog(
                             emit self::close()
                         }
                     }
-                    on close => {
-                        if !delegate_explicit_close {
-                            emit write_intent(open, false)
+                    fill dismiss_button {
+                        button &dialog_close(
+                            key: "dialog_close",
+                            skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+                            a11y_label: close_label,
+                        ) as export part close: Skin<Paint> {
+                            on click => {
+                                if !delegate_explicit_close {
+                                    emit write_intent(open, false)
+                                }
+                                emit self::close()
+                            }
+                            icon(
+                                $Icons.close,
+                                size: 14dp,
+                                hit: .none,
+                                a11y: .decorative,
+                                anchor: .center,
+                            )
                         }
-                        emit self::close()
                     }
                     fill header {
                         DialogHeader() {
-                            DialogTitle &embedded_title(title: title)
-                                as export part title = overlay_title
+                            text &embedded_title(
+                                title,
+                                key: "dialog_title",
+                                w: 100%,
+                                skin: DialogTitleSkin,
+                                selectable: false,
+                            ) as export part title: Skin<Paint, Typography>
                         }
                     }
                     fill {
                         if description != "" && description != title {
-                            DialogDescription &embedded_description(description: description)
+                            text &embedded_description(
+                                description,
+                                key: "dialog_description",
+                                w: 100%,
+                                skin: OverlayDescriptionSkin,
+                                selectable: true,
+                            )
                         }
                         slot body
                     }

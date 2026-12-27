@@ -141,7 +141,9 @@ export component ResizablePanelGroup(
                     with_handle: with_handle,
                 ) @wire(headless::ResizablePanelGroup::Handle) as export part handle = root
             }
-            ResizablePanel(id: spec.id) @wire(headless::ResizablePanelGroup::Panel) as export part panel = root {
+            ResizablePanel(id: spec.id)
+                @wire(headless::ResizablePanelGroup::Panel)
+                as export part panel = root {
                 slot panel(panel: spec)
             }
         }

@@ -151,6 +151,8 @@ export component Tabs(
 ) {
     event change(RowKey)
     event close(RowKey)
+    let underline = variant == .Underline
+    let vertical = orientation == .Vertical
     TabsRoot::<RowKey>(
         selected <=>? selected,
         label: label,
@@ -167,32 +169,23 @@ export component Tabs(
         export part root = root
         on change(next) => emit self::change(next)
         on close(key) => emit self::close(key)
-        ScrollableTabsList(label: label, scroll_bounce: scroll_bounce) {
-            export part { strip, indicator }
-            slot tabs {
-                for tab in items key tab.id {
-                    TabsTrigger::<RowKey>(
-                        value: tab.id,
-                        label: tab.label,
-                        disabled: tab.disabled,
-                        closable: tab.closable,
-                        dirty: tab.dirty,
-                    ) {
-                        export part { tab, dirty_indicator }
-                        fill close {
-                            if tab.closable {
-                                TabsClose::<RowKey>(
-                                    value: tab.id,
-                                    label: tab.label,
-                                    disabled: tab.disabled,
-                                ) {
-                                    export part close = close
-                                }
-                            }
-                        }
-                    }
-                }
+        stack(
+            key: "tabs_content",
+            w: vertical ? clamp(
+                $env.pointer_coarse ? app_target(true, 0dp) + 2 * $AppDensityTokens.control.tray_pad + 2dp + 2px : 0dp,
+                .fit,
+                50%,
+            ) : underline ? 100% : clamp(0dp, .fit, 100%),
+            h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
+            isolation: .isolate,
+        ) @scroll_scope {
+            ScrollableTabsList &strip(items: items, label: label, scroll_bounce: scroll_bounce) {
+                export part { strip, indicator }
+                export part { tab, dirty_indicator, close }
+                fill => slot tabs
             }
+            ScrollEdgeFade(key: "tabs_fade", vertical: vertical)
+                @visual_from(&strip, .focus_visible)
         }
         for tab in items key tab.id {
             TabsContent::<RowKey>(value: tab.id, label: tab.label) {
@@ -214,7 +207,7 @@ context tabs_orientation: LayoutOrientation = .Horizontal
 context tabs_close_prefix: String? = null
 
 export component TabsRoot<K>(
-    inout selected: K?,
+    inout? selected: K?,
     default_selected: K? = null,
     label: String = t("fret-ui-app-tabs"),
     indicator_duration: Int = 160,
@@ -251,10 +244,7 @@ export component TabsRoot<K>(
             .Release => .release,
             .Destroy => .destroy,
         },
-        selection_fallback: match selection_fallback {
-            .Adjacent => .adjacent,
-            .Recent => .recent,
-        },
+        selection_fallback: match selection_fallback { .Adjacent => .adjacent, .Recent => .recent },
         indicator_duration: !underline || contrast || $env.prefers_reduced_motion ? 0 : indicator_duration,
         disabled: disabled,
         a11y_label: label,
@@ -320,67 +310,80 @@ component TabsListInner(underline: Bool, vertical: Bool) {
         ) {
             slot
         }
-        slot indicator {
-            TabsIndicator() {
-                export part indicator = indicator
-            }
-        }
+        slot indicator
     }
 }
 
-component ScrollableTabsList(
-    label: String = t("fret-ui-app-tabs"),
-    scroll_bounce: ScrollBounce? = null,
-) {
+export(package) component ScrollableTabsList(
+    items: List<TabItem>,
+    label: String,
+    scroll_bounce: ScrollBounce?,
+) wraps headless::Tabs::Strip {
     consume tabs_variant as variant
     consume tabs_orientation as orientation
     let underline = variant == .Underline
     let vertical = orientation == .Vertical
     let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
-    stack(
-        key: "tabs_content",
-        w: vertical ? clamp(
-            $env.pointer_coarse ? app_target(true, 0dp) + 2 * $AppDensityTokens.control.tray_pad + 2dp + 2px : 0dp,
-            .fit,
-            50%,
-        ) : underline ? 100% : clamp(0dp, .fit, 100%),
+    scroll_view(
+        key: "tabs_list",
+        w: 100%,
         h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
-        isolation: .isolate,
-    ) @scroll_scope {
-        scroll_view &strip(
-            key: "tabs_list",
-            w: 100%,
-            h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
-            axis: vertical ? .y : .x,
-            scroll_bounce: scroll_bounce,
-            pad: underline ? 0dp : $AppDensityTokens.control.tray_pad,
-            bg: underline ? #00000000 : $AppTokens.surface.tab_tray,
-            border: {
-                width: underline || !contrast ? 0px : 1px,
-                color: contrast ? $AppTokens.border.subtle : #00000000,
-            },
-            radius: underline ? 0dp : $AppTokens.radius.lg,
-            focusable: false,
-            a11y_label: label,
-        ) as export part strip: Skin<Paint> {
-            when underline && !vertical {
-                border_bottom_width: 1px
-                border_bottom_color: $AppTokens.border.subtle
+        axis: vertical ? .y : .x,
+        scroll_bounce: scroll_bounce,
+        pad: underline ? 0dp : $AppDensityTokens.control.tray_pad,
+        bg: underline ? #00000000 : $AppTokens.surface.tab_tray,
+        border: {
+            width: underline || !contrast ? 0px : 1px,
+            color: contrast ? $AppTokens.border.subtle : #00000000,
+        },
+        radius: underline ? 0dp : $AppTokens.radius.lg,
+        focusable: false,
+        a11y_label: label,
+    ) as export part strip: Skin<Paint> {
+        when underline && !vertical {
+            border_bottom_width: 1px
+            border_bottom_color: $AppTokens.border.subtle
+        }
+        TabsListInner(underline: underline, vertical: vertical) {
+            fill {
+                slot {
+                    for tab in items key tab.id {
+                        TabsTrigger::<RowKey>(
+                            value: tab.id,
+                            label: tab.label,
+                            disabled: tab.disabled,
+                            closable: tab.closable,
+                            dirty: tab.dirty,
+                        ) {
+                            export part { tab, dirty_indicator }
+                            fill close {
+                                if tab.closable {
+                                    TabsClose::<RowKey>(
+                                        value: tab.id,
+                                        label: tab.label,
+                                        disabled: tab.disabled,
+                                    ) {
+                                        export part close = close
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            TabsListInner(underline: underline, vertical: vertical) {
-                export part indicator = indicator
-                fill => slot
-                fill indicator => slot indicator
+            fill indicator {
+                TabsIndicator() {
+                    export part indicator = indicator
+                }
             }
         }
-        ScrollEdgeFade(key: "tabs_fade", vertical: vertical) @visual_from(&strip, .focus_visible)
     }
 }
 
 export component TabsList(
     label: String = t("fret-ui-app-tabs"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Tabs::Strip {
     consume tabs_variant as variant
     consume tabs_orientation as orientation
     let underline = variant == .Underline
@@ -409,9 +412,14 @@ export component TabsList(
             border_bottom_color: $AppTokens.border.subtle
         }
         TabsListInner(underline: underline, vertical: vertical) {
-            export part indicator = indicator
             fill => slot
-            fill indicator => slot indicator
+            fill indicator {
+                slot indicator {
+                    TabsIndicator() {
+                        export part indicator = indicator
+                    }
+                }
+            }
         }
     }
 }
@@ -423,7 +431,7 @@ export component TabsTrigger<K>(
     closable: Bool = false,
     dirty: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Tabs::Tab {
     consume tabs_variant as variant
     consume tabs_orientation as orientation
     let underline = variant == .Underline
@@ -473,6 +481,7 @@ export component TabsTrigger<K>(
                     hit: .none,
                     a11y: .decorative,
                 )
+                    @wire(headless::Tabs::DirtyIndicator)
                     as export part dirty_indicator: Skin<Paint>
                     @visual_from(&tab_row, .selected, .pressed, .disabled) {
                     when .selected && !.pressed && !.disabled {
@@ -490,7 +499,7 @@ export component TabsContent<K>(
     value: K,
     label: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Tabs::Panel {
     consume tabs_orientation as orientation
     let vertical = orientation == .Vertical
     col(
@@ -508,7 +517,7 @@ export component TabsContent<K>(
     }
 }
 
-export component TabsIndicator(...root: Props<Layout, Paint, Motion, A11y>) {
+export component TabsIndicator(...root: Props<Layout, Paint, Motion, A11y>) wraps headless::Tabs::Indicator {
     consume tabs_variant as variant
     consume tabs_orientation as orientation
     let underline = variant == .Underline
@@ -532,7 +541,7 @@ export component TabsClose<K>(
     label: String = "",
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Motion, A11y>,
-) {
+) wraps headless::Tabs::Close {
     consume tabs_variant as variant
     consume tabs_close_prefix as close_prefix
     let underline = variant == .Underline

@@ -726,7 +726,10 @@ export component HoldButton(
             selectable: false,
             a11y: .decorative,
             hit: .none,
-        ) @visual_from(&trigger, .checked) @wire(headless::HoldButton::HoldReady) as export part hold_ready: Skin<Paint, Typography> {
+        )
+            @visual_from(&trigger, .checked)
+            @wire(headless::HoldButton::HoldReady)
+            as export part hold_ready: Skin<Paint, Typography> {
             when .checked { display: .auto }
         }
     }

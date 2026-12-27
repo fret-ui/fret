@@ -90,7 +90,7 @@ export component HudButton(
     disabled: Bool = false,
     selected: Bool = false,
     cue_asset: AssetRef<Cue>? = null,
-    cue_haptic: String = "light",
+    cue_haptic: CueHaptic = .light,
     ...root: Props<Layout, Paint, Typography, A11y, Motion>,
 ) wraps headless::Button {
     event press()

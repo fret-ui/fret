@@ -138,7 +138,8 @@ export component Field(
                 overflow_wrap: .anywhere,
                 selectable: false,
             )
-                @wire(headless::Field::Label) as export part label: Skin<Paint, Typography>
+                @wire(headless::Field::Label)
+                as export part label: Skin<Paint, Typography>
                 @visual_from(&field, .invalid, .disabled) {
                 when .invalid { color: $AppTokens.status.danger_ink }
                 when .disabled { color: $AppTokens.text.disabled }
@@ -180,7 +181,10 @@ export component Field(
                 opacity: has_error ? 1.0 : 0.0,
                 hit: has_error ? .auto : .none,
                 aria_hidden: !has_error,
-            ) @wire(headless::Field::Error) as export part error: Skin<Paint, Typography> @visual_from(&field, .invalid) {
+            )
+                @wire(headless::Field::Error)
+                as export part error: Skin<Paint, Typography>
+                @visual_from(&field, .invalid) {
                 when .invalid {
                     opacity: 1.0
                     hit: .auto
@@ -195,7 +199,9 @@ export component Field(
                         line_height: 1.2x,
                         overflow_wrap: .anywhere,
                         selectable: true,
-                    ) @wire(headless::Field::ErrorText) as export part error_text: Skin<Paint, Typography>
+                    )
+                        @wire(headless::Field::ErrorText)
+                        as export part error_text: Skin<Paint, Typography>
                 }
             }
         }
@@ -253,7 +259,7 @@ export component FieldLabel(
     disabled: Bool = false,
     invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::Field::Label {
     consume field_invalid as ctx_invalid
     consume field_disabled as ctx_disabled
     let is_invalid = invalid || ctx_invalid
@@ -281,7 +287,7 @@ export component FieldLabel(
     }
 }
 
-export component FieldContent(...root: Props<Layout, Paint, Typography, A11y>) {
+export component FieldContent(...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Field::Input {
     consume field_orientation as orientation
     col(
         key: "field_content",
@@ -320,7 +326,7 @@ export component FieldError(
     message: String = "",
     errors: List<String> = [],
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::Field::Error {
     let has_custom = message != "" || len(errors) > 0
     col(
         key: "field_error",
@@ -359,7 +365,9 @@ export component FieldError(
                         w: 100%,
                         overflow_wrap: .anywhere,
                         selectable: true,
-                    ) as export part error_text: Skin<Paint, Typography>
+                    )
+                        @wire(headless::Field::ErrorText)
+                        as export part error_text: Skin<Paint, Typography>
                 }
             }
         }
@@ -539,7 +547,7 @@ export component InputGroupButton(
 }
 
 export component InputGroupInput(
-    inout value: String,
+    inout? value: String,
     default_value: String? = null,
     label: String? = null,
     placeholder: String = "",

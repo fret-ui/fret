@@ -123,7 +123,7 @@ context radio_group_orientation: LayoutOrientation = .Vertical
 context radio_group_invalid: Bool = false
 
 export component RadioGroupRoot<K>(
-    inout selected: K?,
+    inout? selected: K?,
     default_selected: K? = null,
     label: String = t("fret-ui-app-options"),
     orientation: LayoutOrientation = .Vertical,
@@ -183,7 +183,7 @@ export component RadioGroupItem<K>(
     disabled: Bool = false,
     show_indicator: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::RadioGroup::Item {
     consume radio_group_orientation as orientation
     consume radio_group_invalid as invalid
     row &option(
@@ -204,9 +204,17 @@ export component RadioGroupItem<K>(
                 a11y: .decorative,
             ) {
                 slot indicator {
-                    RadioGroupIndicator()
+                    frame(
+                        key: "radio_indicator",
+                        skin: RadioIndicatorSkin(invalid: invalid),
+                        anchor: .center,
+                    )
+                        @wire(headless::RadioGroup::RadioIndicator)
+                        as export part radio_indicator: Skin<Paint>
                         @visual_from(&option, .hover, .pressed, .disabled, .invalid) {
-                        export part { radio_indicator, radio_dot }
+                        frame(key: "radio_dot", skin: RadioDotSkin)
+                            @wire(headless::RadioGroup::RadioDot)
+                            as export part radio_dot: Skin<Paint>
                     }
                 }
             }
@@ -225,14 +233,16 @@ export component RadioGroupItem<K>(
     }
 }
 
-export component RadioGroupIndicator(...root: Props<Layout, Paint, Motion, A11y>) {
+export component RadioGroupIndicator(...root: Props<Layout, Paint, Motion, A11y>) wraps headless::RadioGroup::RadioIndicator {
     consume radio_group_invalid as invalid
-    frame(
+    frame &indicator(
         key: "radio_indicator",
         skin: RadioIndicatorSkin(invalid: invalid),
         anchor: .center,
         ...root,
     ) as export part radio_indicator: Skin<Paint> {
-        frame(key: "radio_dot", skin: RadioDotSkin) as export part radio_dot: Skin<Paint>
+        frame(key: "radio_dot", skin: RadioDotSkin)
+            as export part radio_dot: Skin<Paint>
+            @visual_from(&indicator, .checked, .invalid, .disabled)
     }
 }

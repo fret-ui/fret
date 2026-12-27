@@ -103,7 +103,7 @@ export component Toggle(
 
 export component ToggleGroup<T>(
     items: List<ChoiceItem>,
-    inout selected: T,
+    inout? selected: T,
     label: String = t("fret-ui-app-options"),
     spaced: Bool = false,
     multiple: Bool = false,
@@ -283,7 +283,7 @@ skin ToggleGroupRootSkin(
 }
 
 export component ToggleGroupRoot<T>(
-    inout selected: T?,
+    inout? selected: T?,
     default_selected: T? = null,
     label: String = t("fret-ui-app-options"),
     variant: ToggleVariant = .Default,
@@ -341,7 +341,7 @@ export component ToggleGroupItem<K>(
     disabled: Bool = false,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::ToggleGroup::Item {
     consume toggle_group_variant as inherited_variant
     consume toggle_group_size as inherited_size
     consume toggle_group_orientation as orientation

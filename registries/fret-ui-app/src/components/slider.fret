@@ -66,7 +66,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
 }
 
 export component Slider<T>(
-    inout value: T,
+    inout? value: T,
     min: Number = 0.0,
     max: Number = 100.0,
     step: Number = 1.0,
@@ -78,7 +78,7 @@ export component Slider<T>(
     range: Bool = false,
     lower_label: String = t("fret-ui-app-minimum"),
     upper_label: String = t("fret-ui-app-maximum"),
-    collision: String = "none",
+    collision: Collision = .none,
     min_steps_between_values: Int = 0,
     large_step: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -188,7 +188,7 @@ export component Slider<T>(
 }
 
 export component RangeSlider(
-    inout value: List<Number>,
+    inout? value: List<Number>,
     min: Number = 0.0,
     max: Number = 100.0,
     step: Number = 1.0,
@@ -196,7 +196,7 @@ export component RangeSlider(
     aria_invalid: Bool = false,
     lower_label: String = t("fret-ui-app-minimum"),
     upper_label: String = t("fret-ui-app-maximum"),
-    collision: String = "none",
+    collision: Collision = .none,
     min_steps_between_values: Int = 0,
     label: String = t("fret-ui-app-range"),
     show_value: Bool = true,

@@ -97,7 +97,7 @@ export component CommandGroup(
     heading: String = "",
     show_separator: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::CommandPalette::Group {
     col(w: 100%, h: .fit, gap: 0dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if show_separator {
@@ -115,13 +115,15 @@ export component CommandGroup(
                 font_weight: 500,
                 truncate: true,
                 selectable: false,
-            ) as export part group_label: Skin<Paint, Typography>
+            )
+                @wire(headless::CommandPalette::GroupLabel)
+                as export part group_label: Skin<Paint, Typography>
         }
         slot
     }
 }
 
-export component CommandSeparator(...root: Props<Layout, Paint, A11y>) {
+export component CommandSeparator(...root: Props<Layout, Paint, A11y>) wraps headless::CommandPalette::GroupSeparator {
     col(w: 100%, h: .fit, pad_y: 4dp, a11y: .decorative, ...root)
         as export part group_separator: Skin<Paint> {
         frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative, hit: .none)
@@ -259,7 +261,7 @@ export component CommandTrigger(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::CommandPalette::Trigger {
     event open()
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
@@ -383,7 +385,7 @@ export component CommandList(
     max_height: Length = 300dp,
     virtualized: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::CommandPalette::Results {
     let results_limit = min(480dp, max(command_row_extent, max_height))
     scroll_view(
         key: "command_list",
@@ -409,7 +411,7 @@ export component CommandList(
 export component CommandEmpty(
     label: String = t("fret-ui-app-command-empty"),
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::CommandPalette::Empty {
     col(
         key: "command_empty",
         w: 100%,
@@ -443,7 +445,7 @@ export component CommandItem<K>(
     always_visible: Bool = false,
     has_submenu: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::CommandPalette::Option {
     event select(K)
     consume command_palette_ctx as ctx
     let modal = ctx.modal
@@ -483,7 +485,9 @@ export component CommandItem<K>(
                 line_height: 1.4x,
                 truncate: true,
                 selectable: false,
-            ) as export part option_label: Skin<Paint, Typography>
+            )
+                @wire(headless::CommandPalette::OptionLabel)
+                as export part option_label: Skin<Paint, Typography>
             if let desc = detail {
                 if desc != "" {
                     text(
@@ -510,7 +514,9 @@ export component CommandItem<K>(
                             max_lines: 2,
                             truncate: true,
                             selectable: false,
-                        ) as export part disabled_reason: Skin<Paint, Typography>
+                        )
+                            @wire(headless::CommandPalette::DisabledReason)
+                            as export part disabled_reason: Skin<Paint, Typography>
                     }
                 }
             }
@@ -518,11 +524,13 @@ export component CommandItem<K>(
         if let kw = keywords {
             if kw != "" {
                 text(kw, display: .none, a11y: .decorative, hit: .none)
+                    @wire(headless::CommandPalette::OptionKeywords)
                     as export part option_keywords: Skin<Paint>
             }
         }
         if always_visible {
             frame(display: .none, a11y: .decorative, hit: .none)
+                @wire(headless::CommandPalette::OptionAlwaysVisible)
                 as export part option_always_visible: Skin<Paint>
         }
         slot
@@ -549,7 +557,7 @@ export component CommandShortcut(
     active_prefix: String? = null,
     platform: ShortcutPlatform? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::CommandPalette::Shortcut {
     row(w: .fit, align_y: .center, direction: .ltr, ...root)
         as export part shortcut: Skin<Paint, Typography> {
         if len(strokes) > 0 || chord != null {
@@ -570,7 +578,7 @@ export component CommandShortcut(
 export component CommandLoading(
     label: String = t("fret-ui-app-loading"),
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::CommandPalette::Loading {
     col(
         key: "command_loading",
         w: 100%,
@@ -592,10 +600,7 @@ export component CommandLoading(
     }
 }
 
-export component CommandError(
-    message: String = "",
-    ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+export component CommandError(message: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::CommandPalette::Failure {
     col(
         key: "command_error",
         w: 100%,
@@ -665,7 +670,7 @@ export component CommandOption(
     compact_secondary: Bool = false,
     modal: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::CommandPalette::Option {
     event select(RowKey)
     let show_disabled_reason = item.disabled && item.disabled_reason != null
     row &option(
@@ -703,7 +708,9 @@ export component CommandOption(
                 line_height: 1.4x,
                 truncate: true,
                 selectable: false,
-            ) as export part option_label: Skin<Paint, Typography>
+            )
+                @wire(headless::CommandPalette::OptionLabel)
+                as export part option_label: Skin<Paint, Typography>
             if !(compact_secondary && show_disabled_reason) {
                 if let detail = item.detail {
                     text(
@@ -729,7 +736,9 @@ export component CommandOption(
                         max_lines: 2,
                         truncate: true,
                         selectable: false,
-                    ) as export part disabled_reason: Skin<Paint, Typography>
+                    )
+                        @wire(headless::CommandPalette::DisabledReason)
+                        as export part disabled_reason: Skin<Paint, Typography>
                 }
             }
         }
@@ -748,6 +757,7 @@ export component CommandOption(
                     font_size: $AppTokens.font.size_xs,
                     selectable: false,
                 )
+                    @wire(headless::CommandPalette::Shortcut)
                     as export part shortcut: Skin<Paint, Typography>
                     @visual_from(&option, .disabled) {
 
@@ -771,11 +781,12 @@ export component CommandOption(
     }
 }
 
-component RegisteredCommandRow(modal: Bool) {
+export(package) component RegisteredCommandRow(modal: Bool) wraps headless::CommandPalette::Option {
     row(w: 100%, skin: CommandOptionSkin(modal: modal), align_y: .center, gap: $AppTokens.space.sm)
         as export part option: Skin<Paint, Typography>
         @container(axis: .inline) {
         text("", w: 1fr, truncate: true, selectable: false)
+            @wire(headless::CommandPalette::OptionLabel)
             as export part option_label: Skin<Paint, Typography> {
             when .disabled { color: $AppTokens.text.disabled }
         }
@@ -785,7 +796,9 @@ component RegisteredCommandRow(modal: Bool) {
             direction: .ltr,
             font_size: $AppTokens.font.size_xs,
             selectable: false,
-        ) as export part shortcut: Skin<Paint, Typography> {
+        )
+            @wire(headless::CommandPalette::Shortcut)
+            as export part shortcut: Skin<Paint, Typography> {
             when container.w < 360dp { display: .none }
             when .disabled { color: $AppTokens.text.disabled }
         }
@@ -804,215 +817,6 @@ skin CommandPalettePanelSkin {
 skin CommandPaletteModalSkin {
     ...CommandPalettePanelSkin
     ...ModalMotionSkin
-}
-
-component CommandPaletteSurface(
-    embedded: Bool,
-    title: String,
-    backdrop_blur: Length,
-    loading: Bool = false,
-    error: Bool = false,
-    results_revision: Int? = null,
-    groups: List<CommandGroupSection>? = null,
-    flat_items: List<CommandOptionData> = [],
-    wrap_navigation: Bool = true,
-    local_filter: Bool = true,
-    has_parent_page: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
-    event dismiss()
-    event back()
-    col(
-        w: 100%,
-        gap: $AppTokens.space.sm,
-        skin: AppTextSkin,
-        ...root,
-        backdrop_blur: backdrop_blur,
-        loading: loading,
-        error: error,
-        wrap_navigation: wrap_navigation,
-        local_filter: local_filter,
-        has_parent_page: has_parent_page,
-    ) as export part root: Skin<Paint> {
-        on back => emit self::back()
-        when results_revision != null { results_revision: results_revision }
-        when groups != null { item_metadata: groups }
-        when groups == null { item_metadata: flat_items }
-        when embedded { h: clamp(0dp, .fit, 100vh) }
-        slot trigger
-        if embedded {
-            col(
-                key: "command_palette_panel",
-                h: clamp(0dp, .fit, 1fr),
-                w: 100%,
-                skin: CommandPalettePanelSkin,
-                a11y_label: title,
-            ) as export part content: Skin<Paint, Typography> {
-                on dismiss => emit self::dismiss()
-                slot panel
-            }
-        } else {
-            col(
-                key: "command_palette_panel",
-                h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)),
-                w: clamp(0dp, 512dp, max(0dp, 100vw - 32dp)),
-                skin: CommandPaletteModalSkin,
-                a11y_label: title,
-                anchor: .center,
-            ) as export part content: Skin<Paint, Typography> {
-                on dismiss => emit self::dismiss()
-                slot panel
-            }
-        }
-    }
-}
-
-component CommandPalettePanel(
-    modal: Bool,
-    inout query: String = state(""),
-    pages: List<String> = [],
-    back_label: String,
-    close_label: String,
-    search_label: String,
-    empty_label: String,
-    loading_label: String,
-    error: String,
-    show_close: Bool,
-    results_height: Int,
-    virtualized: Bool,
-    variable_height: Bool,
-    adapter: VirtualAdapter<CommandOptionData>?,
-) {
-    event back()
-    let results_limit = min(480dp, max(command_row_extent, results_height * 1dp))
-    // Instantiate the virtual loop only when its adapter is enabled.
-    let active_adapters: List<VirtualAdapter<CommandOptionData>?> = virtualized && adapter != null ? [
-        adapter,
-    ] : []
-    row(
-        w: 100%,
-        h: clamp(modal ? 48dp : 36dp, .fit, .unbounded),
-        pad_x: $AppTokens.space.md,
-        pad_y: $AppTokens.space.xs,
-        gap: $AppTokens.space.sm,
-        align_y: .center,
-        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
-    ) {
-        if len(pages) > 0 {
-            CommandBackButton(label: back_label) {
-                on activate => emit self::back()
-            }
-            for page in pages key page {
-                text(
-                    page,
-                    w: clamp(0dp, .fit, 120dp),
-                    pad_x: 6dp,
-                    pad_y: 2dp,
-                    radius: $AppTokens.radius.xs,
-                    bg: $AppTokens.surface.hover,
-                    border: { width: 1px, color: $AppTokens.border.subtle },
-                    color: $AppTokens.text.secondary,
-                    font_size: $AppTokens.font.size_xs,
-                    font_weight: 540,
-                    truncate: true,
-                    selectable: false,
-                )
-            }
-        } else {
-            Icon(
-                glyph: $Icons.search,
-                size: modal ? 20dp : 16dp,
-                color: $AppTokens.text.muted,
-                a11y: .decorative,
-            )
-        }
-        text_input(
-            key: "command_palette_search",
-            w: 1fr,
-            skin: CommandSearchSkin,
-            value <=>? query using .change,
-            placeholder: search_label,
-            a11y_label: search_label,
-            autofocus: true,
-        ) as export part input: Skin<Paint, Typography>
-        if show_close {
-            frame(
-                key: "command_palette_close",
-                skin: CloseButtonSkin(coarse: $env.pointer_coarse),
-                a11y_label: close_label,
-            ) as export part close: Skin<Paint> {
-                Icon(glyph: $Icons.close, size: 14dp, color: null, a11y: .decorative)
-            }
-        }
-    }
-    scroll_view(
-        w: 100%,
-        h: clamp(0dp, .fit, 480dp),
-        pad: $AppTokens.space.xs,
-        gap: 0dp,
-        axis: .y,
-        overscroll: .contain,
-        focusable: false,
-    ) as export part results: Skin<Paint> {
-        when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
-        when !virtualized && 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
-        when virtualized { h: results_limit }
-        when virtualized && 100vh < results_limit + 8rem {
-            h: max(command_row_extent, 100vh - 8rem)
-        }
-        text(
-            loading_label,
-            pad_x: $AppTokens.space.sm,
-            pad_y: $AppTokens.space.sm,
-            role: .status,
-            a11y_live: .polite,
-            selectable: false,
-        ) as export part loading: Skin<Paint, Typography>
-        text(
-            error,
-            pad_x: $AppTokens.space.sm,
-            pad_y: $AppTokens.space.sm,
-            role: .alert,
-            color: $AppTokens.status.danger_ink,
-            overflow_wrap: .anywhere,
-            selectable: true,
-        ) as export part failure: Skin<Paint, Typography>
-        text(
-            empty_label,
-            pad_x: $AppTokens.space.sm,
-            pad_y: $AppTokens.space.lg,
-            role: .status,
-            color: $AppTokens.text.muted,
-            selectable: false,
-        ) as export part empty: Skin<Paint, Typography>
-        for candidate in active_adapters key 0 {
-            if let window = candidate {
-                for item in @virtual(
-                    window,
-                    extent: command_row_extent,
-                    capacity: 64,
-                    overscan: 4,
-                ) {
-                    CommandOption(
-                        item: item,
-                        modal: modal,
-                        compact_secondary: !variable_height,
-                        h: variable_height ? clamp(
-                            modal ? 44dp : $AppDensityTokens.control.row_height,
-                            .fit,
-                            .unbounded,
-                        ) : command_row_extent,
-                    ) as export part option = option {
-                        export part { option_label, shortcut, disabled_reason }
-                    }
-                }
-            }
-        }
-        if !virtualized {
-            slot results
-        }
-    }
-    slot footer
 }
 
 export component CommandPalette(
@@ -1057,15 +861,18 @@ export component CommandPalette(
     let result_matches = matches ?? (query == "" ? rows : empty_items)
     let effective_local_filter = local_filter ?? (matches == null)
     let effective_inset = min(placement_inset, max(12dp, $view.h / 8))
-    CommandPaletteSurface(
-        embedded: presentation == .Embedded,
-        title: title,
+    let modal = presentation != .Embedded
+    let active_adapters: List<VirtualAdapter<CommandOptionData>?> = virtualized && adapter != null ? [
+        adapter,
+    ] : []
+    let results_limit = min(480dp, max(command_row_extent, results_height * 1dp))
+    col(
+        w: 100%,
+        gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         backdrop_blur: scrim.blur,
         loading: loading,
         error: error != "" && !loading,
-        results_revision: results_revision,
-        groups: groups,
-        flat_items: matches ?? rows,
         wrap_navigation: wrap_navigation,
         local_filter: effective_local_filter,
         has_parent_page: len(pages) > 0,
@@ -1073,118 +880,223 @@ export component CommandPalette(
         open <=>? open,
         query: query,
         placement_inset: effective_inset,
-        presentation: presentation == .Embedded ? "embedded" : "modal",
+        presentation: modal ? .modal : .embedded,
         authored_results: virtualized || items != null || matches != null || groups != null,
         scrim_color: scrim.color,
-    ) as export part root = root: Skin<Paint> {
-        export part content = content
-        on dismiss => emit self::dismiss()
+    ) as export part root: Skin<Paint> {
         on back => emit self::back()
-        fill trigger {
-            row &palette_trigger(
-                key: "command_palette_trigger",
-                skin: AppControl,
-                w: .fit,
-                align_y: .center,
-                a11y_label: trigger_label,
-                display: show_trigger ? .auto : .none,
-            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
-                on click => emit self::open()
-                slot trigger {
-                    Icon(
-                        glyph: $Icons.search,
-                        size: 16dp,
-                        color: $AppTokens.text.secondary,
-                        a11y: .decorative,
-                    ) @visual_from(&palette_trigger, .disabled) {
-                        when .disabled { color: $AppTokens.text.disabled }
-                    }
-                    text(trigger_label, selectable: false)
+        when results_revision != null { results_revision: results_revision }
+        when groups != null { item_metadata: groups }
+        when groups == null { item_metadata: matches ?? rows }
+        when !modal { h: clamp(0dp, .fit, 100vh) }
+        row &palette_trigger(
+            key: "command_palette_trigger",
+            skin: AppControl,
+            w: .fit,
+            align_y: .center,
+            a11y_label: trigger_label,
+            display: show_trigger ? .auto : .none,
+        ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint, Typography> {
+            on click => emit self::open()
+            slot trigger {
+                Icon(
+                    glyph: $Icons.search,
+                    size: 16dp,
+                    color: $AppTokens.text.secondary,
+                    a11y: .decorative,
+                ) @visual_from(&palette_trigger, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
                 }
+                text(trigger_label, selectable: false)
             }
         }
-        fill panel {
-            CommandPalettePanel(
-                modal: presentation != .Embedded,
-                query <=>? query,
-                pages: pages,
-                back_label: back_label,
-                close_label: close_label,
-                search_label: search_label,
-                empty_label: empty_label,
-                loading_label: loading_label,
-                error: error,
-                show_close: show_close,
-                results_height: results_height,
-                virtualized: virtualized,
-                variable_height: variable_height,
-                adapter: adapter,
+        col(
+            key: "command_palette_panel",
+            h: modal ? clamp(0dp, .fit, max(0dp, 100vh - 24dp)) : clamp(0dp, .fit, 1fr),
+            w: modal ? clamp(0dp, 512dp, max(0dp, 100vw - 32dp)) : 100%,
+            skin: modal ? CommandPaletteModalSkin : CommandPalettePanelSkin,
+            a11y_label: title,
+        ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
+            when modal { anchor: .center }
+            on dismiss => emit self::dismiss()
+            row(
+                w: 100%,
+                h: clamp(modal ? 48dp : 36dp, .fit, .unbounded),
+                pad_x: $AppTokens.space.md,
+                pad_y: $AppTokens.space.xs,
+                gap: $AppTokens.space.sm,
+                align_y: .center,
+                border_bottom: { width: 1px, color: $AppTokens.border.subtle },
             ) {
-                export part {
-                    close,
-                    input,
-                    results,
-                    loading,
-                    failure,
-                    empty,
-                    option,
-                    option_label,
-                    shortcut,
-                    disabled_reason,
+                if len(pages) > 0 {
+                    CommandBackButton(label: back_label) {
+                        on activate => emit self::back()
+                    }
+                    for page in pages key page {
+                        text(
+                            page,
+                            w: clamp(0dp, .fit, 120dp),
+                            pad_x: 6dp,
+                            pad_y: 2dp,
+                            radius: $AppTokens.radius.xs,
+                            bg: $AppTokens.surface.hover,
+                            border: { width: 1px, color: $AppTokens.border.subtle },
+                            color: $AppTokens.text.secondary,
+                            font_size: $AppTokens.font.size_xs,
+                            font_weight: 540,
+                            truncate: true,
+                            selectable: false,
+                        )
+                    }
+                } else {
+                    Icon(
+                        glyph: $Icons.search,
+                        size: modal ? 20dp : 16dp,
+                        color: $AppTokens.text.muted,
+                        a11y: .decorative,
+                    )
                 }
-                on back => emit self::back()
-                fill results(relay: true) {
+                text_input(
+                    key: "command_palette_search",
+                    w: 1fr,
+                    skin: CommandSearchSkin,
+                    value <=>? query using .change,
+                    placeholder: search_label,
+                    a11y_label: search_label,
+                    autofocus: true,
+                )
+                    @wire(headless::CommandPalette::Input)
+                    as export part input: Skin<Paint, Typography>
+                if show_close {
+                    frame(
+                        key: "command_palette_close",
+                        skin: CloseButtonSkin(coarse: $env.pointer_coarse),
+                        a11y_label: close_label,
+                    ) @wire(headless::CommandPalette::Close) as export part close: Skin<Paint> {
+                        Icon(glyph: $Icons.close, size: 14dp, color: null, a11y: .decorative)
+                    }
+                }
+            }
+            scroll_view(
+                w: 100%,
+                h: clamp(0dp, .fit, 480dp),
+                pad: $AppTokens.space.xs,
+                gap: 0dp,
+                axis: .y,
+                overscroll: .contain,
+                focusable: false,
+            ) @wire(headless::CommandPalette::Results) as export part results: Skin<Paint> {
+                when !virtualized && results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+                when !virtualized && 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
+                when virtualized { h: results_limit }
+                when virtualized && 100vh < results_limit + 8rem {
+                    h: max(command_row_extent, 100vh - 8rem)
+                }
+                text(
+                    loading_label,
+                    pad_x: $AppTokens.space.sm,
+                    pad_y: $AppTokens.space.sm,
+                    role: .status,
+                    a11y_live: .polite,
+                    selectable: false,
+                )
+                    @wire(headless::CommandPalette::Loading)
+                    as export part loading: Skin<Paint, Typography>
+                text(
+                    error,
+                    pad_x: $AppTokens.space.sm,
+                    pad_y: $AppTokens.space.sm,
+                    role: .alert,
+                    color: $AppTokens.status.danger_ink,
+                    overflow_wrap: .anywhere,
+                    selectable: true,
+                )
+                    @wire(headless::CommandPalette::Failure)
+                    as export part failure: Skin<Paint, Typography>
+                text(
+                    empty_label,
+                    pad_x: $AppTokens.space.sm,
+                    pad_y: $AppTokens.space.lg,
+                    role: .status,
+                    color: $AppTokens.text.muted,
+                    selectable: false,
+                )
+                    @wire(headless::CommandPalette::Empty)
+                    as export part empty: Skin<Paint, Typography>
+                for candidate in active_adapters key 0 {
+                    if let window = candidate {
+                        for item in @virtual(
+                            window,
+                            extent: command_row_extent,
+                            capacity: 64,
+                            overscan: 4,
+                        ) {
+                            CommandOption(
+                                item: item,
+                                modal: modal,
+                                compact_secondary: !variable_height,
+                                h: variable_height ? clamp(
+                                    modal ? 44dp : $AppDensityTokens.control.row_height,
+                                    .fit,
+                                    .unbounded,
+                                ) : command_row_extent,
+                            ) {
+                                export part { option, option_label, shortcut, disabled_reason }
+                            }
+                        }
+                    }
+                }
+                if !virtualized {
                     slot results(search_query: query, matches: result_matches) {
                         if let sections = groups {
                             for section in sections key section.id {
-                                CommandGroup(heading: section.heading)
-                                    @wire(headless::CommandPalette::Group) as export part group = group {
-                                    export part group_label = group_label
+                                CommandGroup(heading: section.heading) {
+                                    export part { group, group_label }
                                     for item in section.items key item.id {
-                                        CommandOption(item: item, modal: presentation != .Embedded)
-                                            @wire(headless::CommandPalette::Option) as export part option = option {
-                                            export part { option_label, shortcut, disabled_reason }
+                                        CommandOption(item: item, modal: modal) {
+                                            export part {
+                                                option,
+                                                option_label,
+                                                shortcut,
+                                                disabled_reason,
+                                            }
                                         }
                                     }
                                 }
                             }
                         } else {
                             for item in matches ?? rows key item.id {
-                                CommandOption(item: item, modal: presentation != .Embedded)
-                                    @wire(headless::CommandPalette::Option) as export part option = option {
-                                    export part { option_label, shortcut, disabled_reason }
+                                CommandOption(item: item, modal: modal) {
+                                    export part { option, option_label, shortcut, disabled_reason }
                                 }
                             }
                             if items == null && matches == null {
                                 for index in [0, 1, 2, 3, 4, 5] key index {
-                                    RegisteredCommandRow(modal: presentation != .Embedded)
-                                        @wire(headless::CommandPalette::Option) as export part option = option {
-                                        export part { option_label, shortcut }
+                                    RegisteredCommandRow(modal: modal) {
+                                        export part { option, option_label, shortcut }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                fill footer {
-                    slot footer {
-                        if show_footer_hints && footer_hint != "" {
-                            row(
-                                w: 100%,
-                                pad_x: $AppTokens.space.md,
-                                pad_y: $AppTokens.space.sm,
-                                bg: $AppTokens.surface.raised,
-                                border_top: { width: 1px, color: $AppTokens.border.subtle },
-                                align_y: .center,
-                            ) {
-                                text(
-                                    footer_hint,
-                                    color: $AppTokens.text.muted,
-                                    font_size: $AppTokens.font.size_xs,
-                                    selectable: false,
-                                )
-                            }
-                        }
+            }
+            slot footer {
+                if show_footer_hints && footer_hint != "" {
+                    row(
+                        w: 100%,
+                        pad_x: $AppTokens.space.md,
+                        pad_y: $AppTokens.space.sm,
+                        bg: $AppTokens.surface.raised,
+                        border_top: { width: 1px, color: $AppTokens.border.subtle },
+                        align_y: .center,
+                    ) {
+                        text(
+                            footer_hint,
+                            color: $AppTokens.text.muted,
+                            font_size: $AppTokens.font.size_xs,
+                            selectable: false,
+                        )
                     }
                 }
             }

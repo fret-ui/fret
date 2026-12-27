@@ -42,7 +42,9 @@ export component CheckboxGroup(
                 skin: GroupCheckboxSkin(invalid: aria_invalid, coarse: $env.pointer_coarse),
                 a11y_label: select_all_label,
                 aria_invalid: aria_invalid,
-            ) @wire(headless::CheckboxGroup::Trigger) as export part trigger: Skin<Paint, Typography> {
+            )
+                @wire(headless::CheckboxGroup::Trigger)
+                as export part trigger: Skin<Paint, Typography> {
                 CheckboxMark(invalid: aria_invalid)
                     @visual_from(
                         &all,
@@ -81,7 +83,7 @@ export component CheckboxGroup(
 context checkbox_group_invalid: Bool = false
 
 export component CheckboxGroupRoot<K>(
-    inout value: List<K>,
+    inout? value: List<K>,
     default_value: List<K>? = null,
     label: String = t("fret-ui-app-options"),
     disabled: Bool = false,
@@ -111,7 +113,7 @@ export component CheckboxGroupSelectAll(
     disabled: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::CheckboxGroup::Trigger {
     consume checkbox_group_invalid as group_invalid
     let invalid = aria_invalid || group_invalid
     row &all(
@@ -146,7 +148,7 @@ export component CheckboxGroupItem<K>(
     disabled: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::CheckboxGroup::Item {
     consume checkbox_group_invalid as group_invalid
     let invalid = aria_invalid || group_invalid
     row &option(

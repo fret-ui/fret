@@ -117,7 +117,7 @@ component RadialMenuView(
         confirm_radius: confirm_radius,
         disabled: disabled,
         cue_asset: feedback?.asset,
-        cue_haptic: feedback?.haptic ?? "light",
+        cue_haptic: feedback?.haptic ?? .light,
     )
         @animation(
             frames: hud_fade_in,
@@ -175,7 +175,9 @@ component RadialMenuView(
                     ) : item.label,
                     role: .menu_item,
                     hit: .none,
-                ) @wire(headless::RadialMenu::Item) as export part item: Skin<Paint, Typography, Motion> {
+                )
+                    @wire(headless::RadialMenu::Item)
+                    as export part item: Skin<Paint, Typography, Motion> {
                     slot chip(item: item, dense: dense) {
                         text(
                             dense && index < len(short_labels) ? short_labels[index] : item.label,
@@ -363,7 +365,7 @@ export component RadialWheel(
                 label: cancel_label,
                 disabled: disabled,
                 cue_asset: feedback?.asset,
-                cue_haptic: feedback?.haptic ?? "light",
+                cue_haptic: feedback?.haptic ?? .light,
             ) as export part cancel = trigger: Skin<Paint, Typography, Motion> {
                 on press => emit self::cancel()
             }

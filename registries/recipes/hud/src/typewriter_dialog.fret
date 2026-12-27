@@ -56,16 +56,21 @@ export component TypewriterDialog(
             text(speaker, color: $GameTokens.accent, font_weight: 700, selectable: false)
         }
         text(line, w: .fill, overflow_wrap: .anywhere, selectable: false)
-            @wire(headless::Typewriter::Text) as export part text: Skin<Paint, Typography>
+            @wire(headless::Typewriter::Text)
+            as export part text: Skin<Paint, Typography>
         row &advance(
             skin: HudActionSurfaceSkin,
             role: .button,
             disabled: disabled,
             a11y_label: revealing == null ? null : prompt,
-        ) @wire(headless::Typewriter::Advance) as export part advance: Skin<Paint, Typography, Motion> {
+        )
+            @wire(headless::Typewriter::Advance)
+            as export part advance: Skin<Paint, Typography, Motion> {
             if revealing == null {
-                text(skip_label, selectable: false, a11y: .decorative) @wire(headless::Typewriter::SkipLabel)
-                text(advance_label, selectable: false, a11y: .decorative) @wire(headless::Typewriter::ContinueLabel)
+                text(skip_label, selectable: false, a11y: .decorative)
+                    @wire(headless::Typewriter::SkipLabel)
+                text(advance_label, selectable: false, a11y: .decorative)
+                    @wire(headless::Typewriter::ContinueLabel)
             } else {
                 text(prompt, selectable: false, a11y: .decorative)
             }

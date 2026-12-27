@@ -58,7 +58,7 @@ skin ChatInputSkin {
     radius: $GameTokens.radius / 2
 }
 
-component ChatInput(inout! value: String, label: String, placeholder: String) {
+component ChatInput(inout value: String, label: String, placeholder: String) {
     event submit()
 
     text_input &input(
@@ -79,7 +79,7 @@ component ChatInput(inout! value: String, label: String, placeholder: String) {
 /// The host can supply its normalized draft and clears the bound draft after accepting a send.
 export component ChatOverlay(
     messages: List<ChatMessage> = [],
-    inout! draft: String,
+    inout draft: String,
     open: Bool = false,
     opacity: Number = 1.0,
     label: String = t("fret-ui-hud-chat"),

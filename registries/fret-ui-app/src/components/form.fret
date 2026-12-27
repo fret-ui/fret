@@ -69,7 +69,9 @@ export component Form(
                         h: clamp(action_button_height($env.pointer_coarse), .fit, 80dp),
                         a11y_label: submit_label,
                         disabled: disabled,
-                    ) @wire(headless::Form::Trigger) as export part trigger: Skin<Paint, Typography> {
+                    )
+                        @wire(headless::Form::Trigger)
+                        as export part trigger: Skin<Paint, Typography> {
                         text(submit_label, skin: ButtonInkSkin(variant: .Solid), selectable: false)
                             @visual_from(&submit_button, .disabled)
                     }

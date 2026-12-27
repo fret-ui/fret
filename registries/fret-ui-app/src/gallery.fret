@@ -625,11 +625,11 @@ component GalleryCollections(hosted_collections: Bool) {
                 }
                 Toolbar(label: "Export actions") {
                     Button(label: "Export PNG", size: .Sm, variant: .Outline)
-                        as part item = trigger {
+                        @wire(headless::Toolbar::Item) {
                         on activate => emit fret_ui_app_command_export_png()
                     }
                     Button(label: "Export JPEG", size: .Sm, variant: .Outline)
-                        as part item = trigger {
+                        @wire(headless::Toolbar::Item) {
                         on activate => emit fret_ui_app_command_export_jpeg()
                     }
                 }

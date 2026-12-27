@@ -25,11 +25,12 @@ import {
     ChoiceRow,
     ChoiceRows,
     OptionSkin,
-    SelectGroup,
-    SelectItem,
-    SelectLabel,
+    ChoiceCaption,
+    choice_row_extent,
+    choice_rich_row_extent,
+    ChoiceLabel,
     SelectOption,
-    SelectSeparator,
+    ChoiceSeparator,
     SelectTriggerSkin,
     choice_results_limit,
 } from "./select.fret"
@@ -130,7 +131,7 @@ export component ComboboxRoot<K>(
 export component ComboboxValue(
     placeholder: String = t("fret-ui-app-choose-option"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Combobox::ValueLabel {
     text(placeholder, w: 1fr, truncate: true, selectable: false, ...root)
         as export part value_label: Skin<Paint, Typography>
 }
@@ -143,7 +144,7 @@ export component ComboboxTrigger(
     read_only: Bool = false,
     show_icon: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Combobox::Trigger {
     row &trigger(
         w: 100%,
         skin: SelectTriggerSkin(invalid: invalid),
@@ -175,7 +176,7 @@ export component ComboboxClear(
     label: String = t("fret-ui-app-search-clear"),
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Combobox::Clear {
     frame &clear(
         key: "combobox_clear",
         skin: ComboboxInlineAffordanceSkin(coarse: $env.pointer_coarse),
@@ -203,7 +204,7 @@ export component ComboboxInput(
     show_clear: Bool = false,
     clear_label: String = t("fret-ui-app-search-clear"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Combobox::Anchor {
     row &anchor(
         key: "combobox_anchor",
         w: 100%,
@@ -227,7 +228,7 @@ export component ComboboxInput(
             read_only: read_only,
             a11y_label: label,
             aria_invalid: invalid,
-        ) as export part input: Skin<Paint, Typography>
+        ) @wire(headless::Combobox::Input) as export part input: Skin<Paint, Typography>
         if show_clear {
             ComboboxClear(label: clear_label, disabled: disabled || read_only)
                 as export part clear = clear
@@ -239,7 +240,7 @@ export component ComboboxInput(
                 hit: .opaque,
                 disabled: disabled,
                 a11y_label: trigger_label,
-            ) as export part trigger: Skin<Paint> {
+            ) @wire(headless::Combobox::Trigger) as export part trigger: Skin<Paint> {
                 Icon(
                     glyph: $Icons.chevron_down,
                     size: 16dp,
@@ -254,7 +255,7 @@ export component ComboboxInput(
     }
 }
 
-export component ComboboxContent(...root: Props<Layout, Paint, Typography, Motion, A11y>) {
+export component ComboboxContent(...root: Props<Layout, Paint, Typography, Motion, A11y>) wraps headless::Combobox::Content {
     event dismiss()
     col(
         w: clamp(0dp, .fit, 100vw),
@@ -295,20 +296,26 @@ export component ComboboxItem<K>(
     disabled: Bool = false,
     icon: AssetRef<Icon>? = null,
     description: String? = null,
+    variable_height: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
-    SelectItem::<K>(
-        value: value,
+) wraps headless::Combobox::Option {
+    ChoiceRow::<K>(
+        key_value: value,
         label: label,
         disabled: disabled,
         icon: icon,
         description: description,
+        variable_height: variable_height,
         ...root,
     ) as export part option = option {
-        export part option_label = option_label
         fill icon => slot icon
         fill description => slot description
         fill => slot
+        fill caption {
+            ChoiceCaption(label: label, variable_height: variable_height)
+                @wire(headless::Combobox::OptionLabel)
+                as export part option_label = option_label
+        }
     }
 }
 
@@ -316,23 +323,78 @@ export component ComboboxGroup(
     heading: String = "",
     show_separator: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
-    SelectGroup(heading: heading, show_separator: show_separator, ...root)
-        as export part group = group {
-        export part { group_label, group_separator }
-        fill => slot
+) wraps headless::Combobox::Group {
+    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
+        as export part group: Skin<Paint> {
+        if show_separator {
+            ComboboxSeparator() as export part group_separator = group_separator
+        }
+        if heading != "" {
+            ComboboxLabel(label: heading) as export part group_label = group_label
+        }
+        slot
     }
 }
 
-export component ComboboxLabel(label: String, ...root: Props<Layout, Paint, Typography, A11y>) {
-    SelectLabel(label: label, ...root) as export part group_label = group_label
+export(package) component AutocompleteGroup(
+    heading: String = "",
+    show_separator: Bool = true,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Autocomplete::Group {
+    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
+        as export part group: Skin<Paint> {
+        if show_separator {
+            ChoiceSeparator()
+                @wire(headless::Autocomplete::GroupSeparator)
+                as export part group_separator = group_separator
+        }
+        if heading != "" {
+            ChoiceLabel(label: heading)
+                @wire(headless::Autocomplete::GroupLabel)
+                as export part group_label = group_label
+        }
+        slot
+    }
 }
 
-export component ComboboxSeparator(...root: Props<Layout, Paint, A11y>) {
-    SelectSeparator(...root) as export part group_separator = group_separator
+export(package) component AutocompleteItem<K>(
+    value: K,
+    label: String,
+    disabled: Bool = false,
+    icon: AssetRef<Icon>? = null,
+    description: String? = null,
+    variable_height: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Autocomplete::Option {
+    ChoiceRow::<K>(
+        key_value: value,
+        label: label,
+        disabled: disabled,
+        icon: icon,
+        description: description,
+        variable_height: variable_height,
+        ...root,
+    ) as export part option = option {
+        fill icon => slot icon
+        fill description => slot description
+        fill => slot
+        fill caption {
+            ChoiceCaption(label: label, variable_height: variable_height)
+                @wire(headless::Autocomplete::OptionLabel)
+                as export part option_label = option_label
+        }
+    }
 }
 
-export component ComboboxEmpty(
+export component ComboboxLabel(label: String, ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Combobox::GroupLabel {
+    ChoiceLabel(label: label, ...root) as export part group_label = group_label
+}
+
+export component ComboboxSeparator(...root: Props<Layout, Paint, A11y>) wraps headless::Combobox::GroupSeparator {
+    ChoiceSeparator(...root) as export part group_separator = group_separator
+}
+
+component ChoiceEmpty(
     label: String = t("fret-ui-app-no-matching-options"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
@@ -351,7 +413,14 @@ export component ComboboxEmpty(
     ) as export part empty: Skin<Paint, Typography>
 }
 
-export component ComboboxCreateItem(...root: Props<Layout, Paint, Typography, Motion, A11y>) {
+export component ComboboxEmpty(
+    label: String = t("fret-ui-app-no-matching-options"),
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Combobox::Empty {
+    ChoiceEmpty(label: label, ...root) as export part empty = empty
+}
+
+export component ComboboxCreateItem(...root: Props<Layout, Paint, Typography, Motion, A11y>) wraps headless::Combobox::CreateOption {
     row &option(w: 100%, skin: OptionSkin, align_y: .center, hit: .opaque, ...root)
         as export part create_option: Skin<Paint, Typography> {
         Icon(glyph: $Icons.plus, size: 16dp, color: $AppTokens.text.secondary, a11y: .decorative)
@@ -359,23 +428,8 @@ export component ComboboxCreateItem(...root: Props<Layout, Paint, Typography, Mo
             when .disabled { color: $AppTokens.text.disabled }
         }
         text(w: 1fr, truncate: true, selectable: false, a11y: .decorative)
+            @wire(headless::Combobox::CreateLabel)
             as export part create_label: Skin<Paint, Typography>
-    }
-}
-
-component ComboboxStatusSlots(load_error: String, creatable: Bool) {
-    slot loading(part: loading)
-    if load_error != "" {
-        col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
-            slot load_error
-            slot retry
-        }
-    }
-    slot empty(part: empty)
-    if creatable {
-        ComboboxCreateItem() as export part create_option = create_option {
-            export part create_label = create_label
-        }
     }
 }
 
@@ -458,7 +512,7 @@ export component Combobox(
                         skin: ComboboxSearchSkin,
                         a11y_label: search_label,
                         placeholder: search_label,
-                    ) as export part input: Skin<Paint, Typography>
+                    ) @wire(headless::Combobox::Input) as export part input: Skin<Paint, Typography>
                     ComboboxList(
                         max_height: results_height * 1dp,
                         grouped: grouped,
@@ -470,29 +524,84 @@ export component Combobox(
                             virtualized: virtualized,
                             adapter: adapter,
                             rich_adapter: rich_adapter,
-                            variable_height: variable_height,
                         ) {
-                            export part {
-                                group,
-                                group_label,
-                                group_separator,
-                                option,
-                                option_label,
-                            }
-                        }
-                        ComboboxStatusSlots(load_error: load_error, creatable: creatable) {
-                            export part { create_option, create_label }
-                            fill loading(relay: true) {
-                                slot loading {
-                                    text(
-                                        loading_label,
-                                        role: .status,
-                                        a11y_live: .polite,
-                                        selectable: false,
-                                    ) as export part loading: Skin<Paint, Typography>
+                            fill rich(choice: item) {
+                                ComboboxItem(
+                                    value: item.id,
+                                    label: item.label,
+                                    disabled: item.disabled,
+                                    pad_x: $AppTokens.space.sm,
+                                    icon: item.icon,
+                                    description: item.description,
+                                    variable_height: variable_height,
+                                    h: variable_height ? clamp(
+                                        $AppDensityTokens.control.row_height,
+                                        .fit,
+                                        .unbounded,
+                                    ) : choice_rich_row_extent(),
+                                    overflow: variable_height ? .visible : .clip,
+                                ) {
+                                    export part { option, option_label }
                                 }
                             }
-                            fill load_error(relay: true) {
+                            fill simple(choice: item) {
+                                ComboboxItem(
+                                    value: item.id,
+                                    label: item.label,
+                                    disabled: item.disabled,
+                                    pad_x: $AppTokens.space.sm,
+                                    variable_height: variable_height,
+                                    h: variable_height ? clamp(
+                                        $AppDensityTokens.control.row_height,
+                                        .fit,
+                                        .unbounded,
+                                    ) : choice_row_extent(),
+                                    overflow: variable_height ? .visible : .clip,
+                                ) {
+                                    export part { option, option_label }
+                                }
+                            }
+                            fill grouped(group: section) {
+                                ComboboxGroup(heading: section.heading) {
+                                    export part { group, group_label, group_separator }
+                                    for item in section.items key item.id {
+                                        ComboboxItem(
+                                            value: item.id,
+                                            label: item.label,
+                                            disabled: item.disabled,
+                                            pad_x: $AppTokens.space.sm,
+                                            icon: item.icon,
+                                            description: item.description,
+                                        ) {
+                                            export part { option, option_label }
+                                        }
+                                    }
+                                }
+                            }
+                            fill flat(choice: item) {
+                                ComboboxItem(
+                                    value: item.id,
+                                    label: item.label,
+                                    disabled: item.disabled,
+                                    pad_x: $AppTokens.space.sm,
+                                ) {
+                                    export part { option, option_label }
+                                }
+                            }
+                        }
+                        slot loading {
+                            text(
+                                loading_label,
+                                role: .status,
+                                a11y_live: .polite,
+                                selectable: false,
+                            )
+                                @wire(headless::Combobox::Loading)
+                                as export part loading: Skin<Paint, Typography>
+                        }
+                        if load_error != "" {
+                            col(w: 100%, h: .fit, gap: $AppTokens.space.xs)
+                                @wire(headless::Combobox::Failure) {
                                 slot load_error {
                                     text(
                                         load_error,
@@ -502,8 +611,6 @@ export component Combobox(
                                         selectable: true,
                                     ) as export part load_error: Skin<Paint, Typography>
                                 }
-                            }
-                            fill retry(relay: true) {
                                 slot retry {
                                     button(
                                         a11y_label: retry_label,
@@ -516,10 +623,13 @@ export component Combobox(
                                     }
                                 }
                             }
-                            fill empty(relay: true) {
-                                slot empty {
-                                    ComboboxEmpty(label: empty_label) as export part empty = empty
-                                }
+                        }
+                        slot empty {
+                            ComboboxEmpty(label: empty_label) as export part empty = empty
+                        }
+                        if creatable {
+                            ComboboxCreateItem() as export part create_option = create_option {
+                                export part create_label = create_label
                             }
                         }
                     }
@@ -596,7 +706,7 @@ export component TagInput(
             loading: loading,
             local_filter: local_filter,
             close_on_select: close_on_select,
-        ) as part input = host {
+        ) @wire(headless::Field::Input) {
             export on { retry, dismiss, create }
             export part {
                 error_banner = error_banner,
@@ -612,6 +722,7 @@ export component TagInput(
             fill loading(relay: true) {
                 slot loading {
                     text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+                        @wire(headless::Combobox::Loading)
                         as export part loading: Skin<Paint, Typography>
                 }
             }
@@ -655,7 +766,10 @@ export component TagInput(
                 font_size: $AppTokens.font.size_sm,
                 overflow_wrap: .anywhere,
                 selectable: true,
-            ) @wire(headless::Field::Error) as export part error: Skin<Paint, Typography> @visual_from(&field, .invalid) {
+            )
+                @wire(headless::Field::Error)
+                as export part error: Skin<Paint, Typography>
+                @visual_from(&field, .invalid) {
                 when .invalid { display: .auto }
             }
         }
@@ -780,13 +894,17 @@ component TagEditor(
                                 w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
                                 truncate: true,
                                 selectable: false,
-                            ) @wire(headless::Combobox::Chip) as export part chip: Skin<Paint, Typography>
+                            )
+                                @wire(headless::Combobox::Chip)
+                                as export part chip: Skin<Paint, Typography>
                             stack &remove_remote(
                                 skin: ChipCloseSkin,
                                 size: close_size,
                                 item_key: tag,
                                 a11y_label: remote_prefix,
-                            ) @wire(headless::Combobox::ChipRemove) as export part chip_remove: Skin<Paint> {
+                            )
+                                @wire(headless::Combobox::ChipRemove)
+                                as export part chip_remove: Skin<Paint> {
                                 icon(
                                     $Icons.close,
                                     key: "remove_icon",
@@ -840,7 +958,8 @@ component TagEditor(
                                     curve: .ease_out,
                                     phase: .exit,
                                 )
-                                @wire(headless::Combobox::Chip) as export part chip: Skin<Paint, Typography> {
+                                @wire(headless::Combobox::Chip)
+                                as export part chip: Skin<Paint, Typography> {
                                 when .active && !.disabled {
                                     border_color: $AppTokens.border.focus
                                     outline: { width: 2px, color: $AppTokens.border.focus }
@@ -859,7 +978,9 @@ component TagEditor(
                                         "fret-ui-app-remove-tag",
                                         args: { label: label },
                                     ) : f"{remove_prefix ?? ""} {label}",
-                                ) @wire(headless::Combobox::ChipRemove) as export part chip_remove: Skin<Paint> {
+                                )
+                                    @wire(headless::Combobox::ChipRemove)
+                                    as export part chip_remove: Skin<Paint> {
                                     Icon(
                                         glyph: $Icons.close,
                                         size: 12dp,
@@ -894,7 +1015,8 @@ component TagEditor(
                         $AppTokens.motion.spring_snappy_damping,
                     ),
                 )
-                @wire(headless::Combobox::Input) as export part input: Skin<Paint, Typography> {
+                @wire(headless::Combobox::Input)
+                as export part input: Skin<Paint, Typography> {
                 when .active { caret_color: #00000000 }
             }
         }
@@ -950,25 +1072,26 @@ component TagEditor(
             frame(w: 100%, h: clamp(1.375rem, .fit, .unbounded), a11y: .decorative)
         }
         col(w: clamp(0dp, .fit, 100vw), skin: PopupPanelSkin(combo: true), pad: $AppTokens.space.xs)
-            @wire(headless::Combobox::Content) as export part content: Skin<Paint>
+            @wire(headless::Combobox::Content)
+            as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
             ComboboxList(max_height: results_height ?? 240dp) {
                 for item in items key item.id {
-                    ChoiceRow(key_value: item.id, label: item.label, disabled: item.disabled)
-                        @wire(headless::Combobox::Option) as export part option = option {
-                        export part option_label = option_label
+                    ComboboxItem(value: item.id, label: item.label, disabled: item.disabled) {
+                        export part { option, option_label }
                     }
                 }
-                slot loading(part: loading)
+                slot loading
                 if load_error != "" {
-                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) @wire(headless::Combobox::Failure) {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs)
+                        @wire(headless::Combobox::Failure) {
                         slot load_error
                         slot retry
                     }
                 }
-                slot empty(part: empty)
+                slot empty
             }
         }
     }
@@ -995,7 +1118,7 @@ export component Autocomplete<T>(
     adapter: VirtualAdapter<ChoiceItem>? = null,
     rich_adapter: VirtualAdapter<ChoiceGroupItem>? = null,
     variable_height: Bool = false,
-    inout! value: T,
+    inout value: T,
     label: String = t("fret-ui-app-search"),
     placeholder: String? = null,
     loading: Bool = false,
@@ -1036,11 +1159,13 @@ export component Autocomplete<T>(
         when results_revision != null { results_revision: results_revision }
         text(label, selectable: false)
         AutocompleteInput &input(label: label, placeholder: placeholder)
-            @wire(headless::Autocomplete::Input) as export part input = input {
+            @wire(headless::Autocomplete::Input)
+            as export part input = input {
             on edited => set edits = edits + 1
         }
         col(w: clamp(0dp, .fit, 100vw), skin: PopupPanelSkin(combo: true), pad: $AppTokens.space.xs)
-            @wire(headless::Autocomplete::Content) as export part content: Skin<Paint>
+            @wire(headless::Autocomplete::Content)
+            as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
@@ -1055,18 +1180,79 @@ export component Autocomplete<T>(
                     virtualized: virtualized,
                     adapter: adapter,
                     rich_adapter: rich_adapter,
-                    variable_height: variable_height,
                 ) {
-                    export part { group, group_label, group_separator, option, option_label }
+                    fill rich(choice: item) {
+                        AutocompleteItem(
+                            value: item.id,
+                            label: item.label,
+                            disabled: item.disabled,
+                            pad_x: $AppTokens.space.sm,
+                            icon: item.icon,
+                            description: item.description,
+                            variable_height: variable_height,
+                            h: variable_height ? clamp(
+                                $AppDensityTokens.control.row_height,
+                                .fit,
+                                .unbounded,
+                            ) : choice_rich_row_extent(),
+                            overflow: variable_height ? .visible : .clip,
+                        ) {
+                            export part { option, option_label }
+                        }
+                    }
+                    fill simple(choice: item) {
+                        AutocompleteItem(
+                            value: item.id,
+                            label: item.label,
+                            disabled: item.disabled,
+                            pad_x: $AppTokens.space.sm,
+                            variable_height: variable_height,
+                            h: variable_height ? clamp(
+                                $AppDensityTokens.control.row_height,
+                                .fit,
+                                .unbounded,
+                            ) : choice_row_extent(),
+                            overflow: variable_height ? .visible : .clip,
+                        ) {
+                            export part { option, option_label }
+                        }
+                    }
+                    fill grouped(group: section) {
+                        AutocompleteGroup(heading: section.heading) {
+                            export part { group, group_label, group_separator }
+                            for item in section.items key item.id {
+                                AutocompleteItem(
+                                    value: item.id,
+                                    label: item.label,
+                                    disabled: item.disabled,
+                                    pad_x: $AppTokens.space.sm,
+                                    icon: item.icon,
+                                    description: item.description,
+                                ) {
+                                    export part { option, option_label }
+                                }
+                            }
+                        }
+                    }
+                    fill flat(choice: item) {
+                        AutocompleteItem(
+                            value: item.id,
+                            label: item.label,
+                            disabled: item.disabled,
+                            pad_x: $AppTokens.space.sm,
+                        ) {
+                            export part { option, option_label }
+                        }
+                    }
                 }
                 if !virtualized {
                     for option in options key option.id {
-                        ChoiceRow(
-                            key_value: option.value,
+                        AutocompleteItem(
+                            value: option.value,
                             label: option.label,
                             disabled: option.disabled,
-                        ) @wire(headless::Autocomplete::Option) as export part option = option {
-                            export part option_label = option_label
+                        ) {
+                            export part { option, option_label }
                         }
                     }
                 }
@@ -1088,7 +1274,9 @@ export component Autocomplete<T>(
                         selectable: true,
                     ) as export part failure: Skin<Paint, Typography>
                 }
-                ComboboxEmpty(label: empty_label) @wire(headless::Autocomplete::Empty) as export part empty = empty
+                ChoiceEmpty(label: empty_label)
+                    @wire(headless::Autocomplete::Empty)
+                    as export part empty = empty
             }
         }
     }

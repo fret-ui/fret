@@ -79,7 +79,8 @@ export component Switch(
             a11y: .decorative,
             hit: .none,
         )
-            @wire(headless::Switch::Track) as export part track: Skin<Paint>
+            @wire(headless::Switch::Track)
+            as export part track: Skin<Paint>
             @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
             // The first checked projection arrives after mount. Keep the fill in sync
             // with the thumb ink and animate only the thumb's travel.
@@ -123,7 +124,8 @@ export component Switch(
                 a11y: .decorative,
                 hit: .none,
             )
-                @wire(headless::Switch::Thumb) as export part thumb: Skin<Paint>
+                @wire(headless::Switch::Thumb)
+                as export part thumb: Skin<Paint>
                 @visual_from(&trigger, .checked, .pressed, .disabled)
                 @transition(
                     prop: .x,
