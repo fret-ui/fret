@@ -230,9 +230,6 @@ export component EditorWorkspace() {
                     on close => emit editor_palette_close()
                     on select(key) => emit editor_palette_select(key)
                     on submit => emit editor_palette_submit()
-                    fill trigger {
-                        text("Commands", selectable: false)
-                    }
                 }
             }
             studio::SplitPanel &workspace_split(

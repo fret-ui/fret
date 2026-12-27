@@ -5,7 +5,7 @@ import { app_target } from "../themes/comfortable.fret"
 
 import { LayoutOrientation } from "./separator.fret"
 
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { ChoiceItem } from "./select.fret"
 
@@ -38,7 +38,8 @@ skin ToggleSizeSkin(size: ButtonSize, coarse: Bool) {
 }
 
 skin ToggleSkin(invalid: Bool = false) {
-    ...InstantPressMotionSkin
+    ...InteractiveSurfaceMotionSkin
+    when .checked { @transition(prop: .bg, duration: motion_instant, curve: .linear) }
     color: $AppTokens.text.primary
     bg: #00000000
     border: { width: 1px, color: #00000000 }
@@ -62,13 +63,14 @@ skin ToggleSkin(invalid: Bool = false) {
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     when .disabled {
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
         opacity: 1.0
         color: $AppTokens.text.disabled
-        when .checked {
-            bg: $AppTokens.surface.elevated
-            when .high_contrast {
-                box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
-            }
+    }
+    when .disabled && .checked {
+        bg: $AppTokens.surface.elevated
+        when .high_contrast {
+            box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         }
     }
     ...FocusSkin(invalid: invalid)

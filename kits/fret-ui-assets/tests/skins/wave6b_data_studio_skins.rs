@@ -300,9 +300,15 @@ fn studio_command_palette_custom_trigger_is_the_only_tab_stop() {
         r#"
         import "@fret_ui/studio/themes"
         import "@fret_ui/studio"
+        state opened: Bool = false
         "#,
         r#"
-CommandPalette(open: false, query: "") {
+CommandPalette(
+    open <=> opened,
+    query: "",
+    commands: [{ id: 1u64, label: "Save scene" }],
+) {
+    on close => set opened = false
     fill trigger {
         button(value: "Commands", a11y_label: "Commands", key: "custom-trigger", w: 96px, h: 24px)
     }
@@ -316,6 +322,25 @@ button(value: "Next", a11y_label: "Next", key: "after-trigger", w: 96px, h: 24px
     assert_eq!(ui.tree.focused(), Some(trigger));
     press_key(&mut ui, KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(after));
+
+    // Custom trigger still connects through the Display::Contents Trigger proxy:
+    // pointer click, Enter, and Space all open the palette, focus search, and Escape restores trigger focus.
+    let search = keyed(&ui, "studio_command_palette_search");
+    ui.click(&Finder::Label("Commands"), true).unwrap();
+    ui.pump(Duration::from_millis(80)).unwrap();
+    assert_eq!(ui.tree.focused(), Some(search));
+    press_key(&mut ui, KeyCode::Escape);
+    ui.pump(Duration::from_millis(80)).unwrap();
+    assert_eq!(ui.tree.focused(), Some(trigger));
+
+    for key in [KeyCode::Enter, KeyCode::Space] {
+        press_key(&mut ui, key);
+        ui.pump(Duration::from_millis(80)).unwrap();
+        assert_eq!(ui.tree.focused(), Some(search));
+        press_key(&mut ui, KeyCode::Escape);
+        ui.pump(Duration::from_millis(80)).unwrap();
+        assert_eq!(ui.tree.focused(), Some(trigger));
+    }
 }
 
 #[test]

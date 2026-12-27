@@ -167,12 +167,11 @@ export(package) component AccordionTriggerRow<K>(
 ) {
     consume accordion_section_disabled as inherited_disabled
     let resolved_disabled = disabled || inherited_disabled
-    frame(w: 100%, role: .heading)
+    frame(w: 100%, role: .heading, ...root)
         @wire(headless::Accordion::Heading)
         as export part heading: Skin<Paint> {
         row &trigger(
             key: "accordion_toggle",
-            ...root<Layout, Paint, Typography, Motion, A11y>,
             w: attached ? .auto : 100%,
             skin: attached ? null : DisclosureTriggerSkin,
             distribute: .space_between,

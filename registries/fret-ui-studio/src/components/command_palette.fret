@@ -278,20 +278,22 @@ export component CommandPalette(
             }
         }
         on back => emit self::back()
-        slot trigger {
-            row(
-                key: trigger_key,
-                skin: StudioButtonSkin,
-                align_y: .center,
-                a11y_label: palette_label,
-            ) @wire(headless::CommandPalette::Trigger) as export part trigger: Skin<Paint> {
-                on click => emit self::open()
-                text(
-                    t("fret-ui-studio-commands"),
-                    color: $StudioTokens.text.primary,
-                    selectable: false,
-                ) {
-                    when .disabled { color: $StudioTokens.text.disabled }
+        row(display: .contents) @wire(headless::CommandPalette::Trigger) {
+            slot trigger {
+                button(
+                    key: trigger_key,
+                    skin: StudioButtonSkin,
+                    align_y: .center,
+                    a11y_label: palette_label,
+                ) as export part trigger: Skin<Paint> {
+                    on click => emit self::open()
+                    text(
+                        t("fret-ui-studio-commands"),
+                        color: $StudioTokens.text.primary,
+                        selectable: false,
+                    ) {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }

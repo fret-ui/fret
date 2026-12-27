@@ -208,9 +208,19 @@ impl HeadlessEditor {
             return Err("Outliner context menu did not close".into());
         }
         let palette = super::palette::control(scene).ok_or("Missing palette control")?;
-        let palette_trigger = palette
+        let mut palette_trigger = palette
             .part(fret_base::PartId("trigger"))
             .ok_or("Missing palette trigger")?;
+        if scene.tree.style(palette_trigger).map(|s| s.display_mode)
+            == Some(fret_core::layout::DisplayMode::Contents)
+            && let Some(&wrapped) = scene
+                .tree
+                .children(palette_trigger)
+                .iter()
+                .find(|&&child| scene.tree.focus_mode(child) != fret_core::FocusMode::None)
+        {
+            palette_trigger = wrapped;
+        }
         let palette_panel = palette
             .part(fret_base::PartId("content"))
             .ok_or("Missing palette panel")?;

@@ -52,12 +52,20 @@ impl Kind {
             .find(|state| state.spec().tag == tag)
             .unwrap();
         let part = |name| state.part(fret_base::PartId(name)).unwrap();
-        (
-            state
-                .part(fret_base::PartId(launcher))
-                .unwrap_or_else(|| part(owner)),
-            part(owner),
-        )
+        let mut launcher_node = state
+            .part(fret_base::PartId(launcher))
+            .unwrap_or_else(|| part(owner));
+        if ui.tree.style(launcher_node).map(|s| s.display_mode)
+            == Some(fret_core::layout::DisplayMode::Contents)
+            && let Some(&wrapped) = ui
+                .tree
+                .children(launcher_node)
+                .iter()
+                .find(|&&child| ui.tree.focus_mode(child) != fret_core::FocusMode::None)
+        {
+            launcher_node = wrapped;
+        }
+        (launcher_node, part(owner))
     }
 
     fn source(self, official: bool) -> String {

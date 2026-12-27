@@ -13,7 +13,6 @@ import { AppTokens, ChoiceGroupSection, Combobox, Select, light, dark, high_cont
 import { Icons } from "@fret_ui/icons"
 
 extern show_formats: Bool?
-extern show_projects: Bool?
 action create_project(String) = "project.create"
 
 const formats: List<ChoiceGroupSection> = [
@@ -42,6 +41,7 @@ const projects: List<ChoiceGroupSection> = [
 export component Scene() {
     state format: RowKey? = 10u64
     state project: RowKey? = null
+    state show_projects: Bool? = false
     row(w: 100vw, h: 100vh, pad: 32dp, gap: 32dp, align_y: .start,
         bg: $AppTokens.surface.base, color: $AppTokens.text.primary, text_style: $AppTokens.font.body)
         @theme(apply: THEME) {
@@ -59,9 +59,7 @@ export component Scene() {
 pub fn mount(theme: &str, direction: Direction, scale: f32) -> FretTester {
     let mut store = DataStore::new();
     let show_formats = store.path("show_formats");
-    let show_projects = store.path("show_projects");
     assert!(store.set(show_formats, false.into()));
-    assert!(store.set(show_projects, false.into()));
     let mut ui = SceneBuilder::new(
         &SOURCE
             .replace("THEME", theme)
@@ -73,8 +71,11 @@ pub fn mount(theme: &str, direction: Direction, scale: f32) -> FretTester {
     .font_scale(scale)
     .high_contrast(theme == "high_contrast")
     .mount();
-    assert!(ui.store.set(show_projects, true.into()));
-    ui.pump(Duration::ZERO).unwrap();
+    ui.click(
+        &Finder::Role(SemanticsRole::ComboBox).and(Finder::Label("Project")),
+        true,
+    )
+    .unwrap();
     let editor = only(
         &ui,
         Finder::Label("Filter projects").and(Finder::Role(SemanticsRole::ComboBox)),
