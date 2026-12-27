@@ -22,6 +22,11 @@ pub const CAP_MOTION: u8 = 1 << 5;
 pub const CAP_A11Y: u8 = 1 << 6;
 /// Style capability bit for pointer hit-testing and focus policies (`Props<Hit>`).
 pub const CAP_HIT: u8 = 1 << 7;
+/// Visual surface capabilities shared by root props and spread filters.
+pub const CAP_SURFACE: u8 =
+    CAP_LAYOUT | CAP_PAINT | CAP_COMPOSITE | CAP_TYPOGRAPHY | CAP_TRANSFORM | CAP_MOTION;
+/// Full interactive control surface.
+pub const CAP_CONTROL: u8 = CAP_SURFACE | CAP_A11Y | CAP_HIT;
 
 /// Maximum capability mask permitted for `@mod override part` styling.
 pub const MOD_ALLOWED_CAPS: u8 =

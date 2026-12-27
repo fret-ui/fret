@@ -266,3 +266,63 @@ fn same_structure(left: &Layout<'_>, lhs: &GreenNode, right: &Layout<'_>, rhs: &
         right.trailing_commas(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0029_preserves_comments_and_reconstructs_verified_layout() -> Result<(), FormatError> {
+        let rules = "match (variant, active) { (.Soft,true) => { radius_start:.concentric }, _ => { radius:.parent_radius } }
+        when .first_item { bg:.inherit } /* join */ else when .last_item { opacity:1 } else { opacity:0 }";
+        let source = format!(
+            r#"@fret(1)
+// Card 🦀
+export component Card(inout? active:Bool,inout count:Int=state(/* init */ 1),...root:Props<Control>) wraps headless::Tabs::Trigger {{
+ row &card(...root<Layout-pad,/* split */ Paint,Motion>) state_scope panel @item_group @wire(headless::Tabs::Trigger) @theme(patch:{{ $Ui.bg:.transparent,ink:.inherit,nested{{fg:#fff}} }}) {{
+ state_scope group;
+ export slot @deprecated(note: "old")
+ export slot {{title,caption=label}}
+ export on {{press,change=updated}}
+ when &card.hover {{bg:.inherit}} else when scope::Card.focused {{opacity:1}} else {{ {rules} }}
+ {rules}
+ text("你好",...root<Typography,A11y>)
+ }}
+}}
+component Other(...root: Props<Surface>) {{ row(@item_group,@wire(headless::Tabs::Panel)) }}
+skin A {{ {rules} part label {{ {rules} }} }}
+@mod override A {{ part label {{ {rules} }} }}"#
+        );
+        for line_width in [40, 56, 100] {
+            let options = FormatOptions {
+                line_width,
+                ..Default::default()
+            };
+            let formatted = format_source_with_options(&source, options)?;
+            for fragment in [
+                "inout? active: Bool",
+                "Layout - pad",
+                "/* split */",
+                "/* init */",
+                "// Card 🦀",
+                "else when scope::Card.focused",
+                "headless::Tabs::Trigger",
+                "caption = label",
+                "state_scope panel",
+            ] {
+                assert!(formatted.contains(fragment), "{fragment} in {formatted}");
+            }
+            assert_eq!(format_source_with_options(&formatted, options)?, formatted);
+            let mut applied = source.clone();
+            for edit in format_edits_with_options(&source, options)?
+                .into_iter()
+                .rev()
+            {
+                applied.replace_range(edit.start as usize..edit.end as usize, &edit.replacement);
+            }
+            assert_eq!(applied, formatted);
+            assert!(format_edits_with_options(&formatted, options)?.is_empty());
+        }
+        Ok(())
+    }
+}

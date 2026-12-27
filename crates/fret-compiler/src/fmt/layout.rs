@@ -184,8 +184,10 @@ impl<'a> Layout<'a> {
                         }
                         if matches!(
                             (owner, child.kind()),
-                            (K::Node, K::DirectiveAttachment | K::PartSpec)
-                                | (K::Skin, K::DeclSuffix)
+                            (
+                                K::Node,
+                                K::DirectiveAttachment | K::PartSpec | K::StateScope
+                            ) | (K::Skin, K::DeclSuffix)
                         ) && let Some(last) = self.last_code
                         {
                             suffixes.push(head);
@@ -195,6 +197,11 @@ impl<'a> Layout<'a> {
                             && matches!(child.kind(), K::TrackField | K::TrackOffset)
                         {
                             track_fields.push(head);
+                        }
+                        // Each alternative is a sibling. Keep else and when together
+                        // without allowing a long ladder to run past the margin.
+                        if child.kind() == K::WhenElse {
+                            self.atoms[head].before = Gap::Lines(1);
                         }
                     }
                 }
@@ -256,7 +263,7 @@ impl<'a> Layout<'a> {
             force_break: style == Style::Block
                 && !matches!(
                     owner,
-                    K::WhenBlock | K::Keyframes | K::Frame | K::MotionTarget
+                    K::WhenBlock | K::WhenElse | K::Keyframes | K::Frame | K::MotionTarget
                 ),
         });
         id
@@ -488,7 +495,7 @@ impl<'a> Layout<'a> {
             (K::Bom, _) => false,
             (K::FretHeader, _) => true,
             (_, K::Colon) => right.owner == K::TernaryExpr,
-            (_, K::Question) if right.owner == K::TypeExpr => false,
+            (_, K::Question) if matches!(right.owner, K::TypeExpr | K::Param) => false,
             (_, K::Bang) if right.owner == K::Param => false,
             (_, K::Lt | K::Gt) if matches!(right.owner, K::TypeArgs | K::TypeParams) => false,
             (K::Lt, _) if matches!(left.owner, K::TypeArgs | K::TypeParams) => false,
@@ -744,7 +751,7 @@ fn group_style(node: &GreenNode, token: K) -> Option<(K, Style)> {
     };
     match (owner, token) {
         (
-            K::Enum | K::ImportList | K::RecordExpr | K::MatchExpr | K::ExportPartGroup | K::ExportOnGroup,
+            K::Enum | K::ImportList | K::RecordExpr | K::MatchExpr | K::ExportPartGroup | K::ExportOnGroup | K::ExportSlotGroup | K::ThemePatch,
             K::LBrace,
         ) => list(K::RBrace, 1, true),
         (_, K::LBrace) => Some((K::RBrace, Style::Block)),

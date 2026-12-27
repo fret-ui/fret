@@ -7,6 +7,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum Anchor {
+    /// Documentation comments, kept out of body fingerprints.
+    DocComment,
     /// Whole props expansion.
     Spread,
     /// Property, parameter or contract key.
@@ -31,6 +33,7 @@ pub enum Anchor {
     DeclBinder,
 }
 const ANCHORS: usize = Anchor::DeclBinder as usize + 1;
+const _: () = assert!(COLUMNS + ANCHORS <= u32::BITS as usize);
 /// Parallel offset index for one record family.
 pub trait Mapped {
     #[doc(hidden)]
@@ -216,6 +219,7 @@ fn structural(s: HirStmt) -> bool {
             | HirStmt::Declare(..)
             | HirStmt::Motion(..)
             | HirStmt::ValueArm(_)
+            | HirStmt::StateScope(_)
             | HirStmt::Binder(_)
             | HirStmt::Generic(_)
     )
@@ -528,7 +532,8 @@ columns! {
     exprs:HirExpr=24, nodes:HirNode=200, types:HirType=240, patterns:HirPattern=900,
     params:HirParam=300, attrs:HirAttr=50, parts:VisualPart=800, forwards:Forward=0,
     slots:Slot=0, attachments:Attachment=0, rules:RuleArm=0, caps:CapRef=400,
-    paths:GenericPath=0, skins:HirSkin=0;
+    paths:GenericPath=0, skins:HirSkin=0, branches:WhenElse=0,
+    patches:ThemePatch=0, patch_entries:ThemePatchEntry=0, skin_matches:SkinMatch=0;
     dependencies:BodyDependency=0, long_blocks:Slice<HirStmt>=0, bytes:u8=3, names:Symbol=55, stmts:HirStmt=20,
     args:HirArg=80, candidates:Candidate=0, digests:FrozenSite=400, exact:ExactDigest=400
 }
@@ -845,8 +850,9 @@ mod negative_tests {
     fn reject(edit: impl FnOnce(&mut Storage)) {
         let parsed = fret_syntax::parse(
             r#"@fret(1)
-export component Panel(x: Int = 1) {
- row @theme(apply: dark) as export part panel: Skin<Paint> {
+export component Panel(x: Int = 1, inout n: Int = state(2), ...root: Props<Surface>) {
+ row(...root<Layout - pad>) @theme(apply: dark, patch: { ink { fg: #fff } }) as export part panel: Skin<Paint> {
+  when .hover { opacity: 1 } else { opacity: 0 }
   slot item
   Child {
    export part caption
@@ -879,5 +885,15 @@ export component Panel(x: Int = 1) {
         reject(|s| s.forwards[0].has_binder_list = true);
         reject(|s| s.forwards[1].explicit_outer = true);
         reject(|s| s.forwards[1].has_binder_list = false);
+    }
+    #[test]
+    fn rejects_detached_adr0029_operands() {
+        reject(|s| s.params[1].state_initializer = Handle::new(99999));
+        reject(|s| s.caps[1].exclusions = Slice::default());
+        reject(|s| s.rules[0].branches = Slice::default());
+        reject(|s| s.branches[0].condition = Handle::new(99999));
+        reject(|s| s.attachments[0].patch = None);
+        reject(|s| s.patches[0].entries = Slice::default());
+        reject(|s| s.patch_entries[0].value = ThemePatchValue::Group(Handle::new(0).unwrap()));
     }
 }

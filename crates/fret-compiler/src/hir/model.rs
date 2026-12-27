@@ -297,6 +297,10 @@ pub enum AttachmentKind {
 pub struct Attachment {
     /// Kind.
     pub kind: AttachmentKind,
+    /// Inline patch, independent of an optional theme application.
+    pub patch: Option<Handle<ThemePatch>>,
+    /// Resolved role of a wire directive. Its authored path remains in the arguments.
+    pub wire: Option<WireRole>,
     /// Container.
     pub container: Container,
     /// Has argument list.
@@ -305,7 +309,36 @@ pub struct Attachment {
     pub args: Slice<HirArg>,
 }
 
-/// Inout mode.
+/// A braced token map. Nested maps occupy independent contiguous ranges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ThemePatch {
+    /// Entries in source order, including duplicate keys.
+    pub entries: Slice<ThemePatchEntry>,
+}
+
+/// One authored token path and its value or sub-map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ThemePatchEntry {
+    /// Token path with namespace depth and quoted segments intact.
+    pub path: ExprId,
+    /// Whether the path starts with an explicit dollar sign.
+    pub has_dollar: bool,
+    /// Colon expressions (including records) are distinct from groups.
+    pub value: ThemePatchValue,
+}
+
+/// Right side of a theme patch entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThemePatchValue {
+    /// Unchecked static value.
+    Expr(ExprId),
+    /// Nested patch.
+    Group(Handle<ThemePatch>),
+}
+
+/// Freeze A direction used by existing semantic and emission passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InoutMode {
     /// Required.
@@ -322,6 +355,8 @@ pub enum InoutMode {
 pub struct CapRef {
     /// Name.
     pub name: Symbol,
+    /// Properties removed from this capability only.
+    pub exclusions: Slice<Symbol>,
 }
 
 /// Whole root or an unresolved partition.
@@ -473,6 +508,19 @@ pub enum HirPattern {
     Error,
 }
 
+/// Syntactic ownership of a writable parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InoutKind {
+    /// Required channel.
+    Controlled,
+    /// Optional channel without implicit storage.
+    Relay,
+    /// Explicit state initializer.
+    LocalState,
+    /// Legacy default expression.
+    RawDefault,
+}
+
 /// Authored parameter with unresolved capability names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -483,8 +531,12 @@ pub struct HirParam {
     pub ty: Option<Handle<HirType>>,
     /// Default.
     pub default: Option<ExprId>,
-    /// Inout.
+    /// Compatibility view for Freeze A consumers.
     pub inout: Option<InoutMode>,
+    /// Authored ownership independent of nullability.
+    pub inout_kind: Option<InoutKind>,
+    /// Inner expression of an explicit local state default.
+    pub state_initializer: Option<ExprId>,
     /// Caps.
     pub caps: Option<Slice<CapRef>>,
     /// Suffixes.
@@ -508,8 +560,30 @@ pub struct GenericPath {
 pub struct RuleArm {
     /// Condition.
     pub condition: ExprId,
+    /// Ordered alternatives following this guard.
+    pub branches: Slice<WhenElse>,
     /// Effects.
     pub effects: Block,
+}
+
+/// One alternative in a flat when ladder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct WhenElse {
+    /// Absent only on the terminal unconditional branch.
+    pub condition: Option<ExprId>,
+    /// Rule items, including nested matches and ladders.
+    pub effects: Block,
+}
+
+/// Rule selection with ordered pattern and body arms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct SkinMatch {
+    /// Scrutinee.
+    pub input: ExprId,
+    /// Each arm contains a pattern and a rule scope.
+    pub arms: Block,
 }
 
 /// Hir skin.
@@ -676,6 +750,10 @@ pub enum HirStmt {
     Attach(Handle<Attachment>),
     /// Suffix.
     Suffix(Handle<Attachment>),
+    /// Nominal state scope on a node header or inside its body.
+    StateScope(Symbol),
+    /// Rule selection with ordered pattern and body arms.
+    SkinMatch(Handle<SkinMatch>),
     /// Rule.
     Rule(Handle<RuleArm>),
     /// Skin.
@@ -914,20 +992,42 @@ pub struct SlotSurfaceContract {
     pub rendered: SlotHostProjection,
 }
 
-/// Unresolved ADR-0029 extension points. Never produced by the v1 parser.
+/// A non-optional pseudo-state receiver before name resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FutureAttachment {
-    /// Wire.
-    Wire(Slice<Symbol>),
-    /// Theme patch.
-    ThemePatch(Slice<HirArg>),
-    /// State scope.
-    StateScope(Symbol),
-    /// Item group.
-    ItemGroup,
+pub enum StateReceiver {
+    /// Explicit node handle.
+    Handle(Symbol),
+    /// Nominal scope.
+    Scope(Symbol),
+}
+
+impl BodyHir {
+    /// Distinguish direct state reads from ordinary fields and optional chains.
+    pub fn state_receiver(&self, id: ExprId) -> Option<StateReceiver> {
+        let HirExpr::Field {
+            base,
+            field,
+            optional: false,
+        } = *self.exprs().get(id)?
+        else {
+            return None;
+        };
+        if self.text(field)?.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        match *self.exprs().get(base)? {
+            HirExpr::HandleRef(name) => Some(StateReceiver::Handle(name)),
+            HirExpr::Path(path) => match *path.get(self.names())? {
+                [ns, name] if self.text(ns)? == "scope" => Some(StateReceiver::Scope(name)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 const _: () = assert!(size_of::<HirExpr>() <= 16);
+const _: () = assert!(size_of::<HirStmt>() <= 8);
 const _: () = assert!(size_of::<HirNode>() <= 24);
 
 impl SlotSurfaceContract {

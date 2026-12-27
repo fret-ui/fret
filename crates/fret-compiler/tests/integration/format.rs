@@ -417,6 +417,7 @@ col &root(... root,w:1fr,h:1fr,skin:[VeryLongGallerySkin(disabled:phase==.Cold),
         }
     }
     Panel &bound(value<=>value using .blur|.enter,next<=>?secondary??fallback) as export part badge:Skin<Paint> {}
+    row @item_group { frame @wire(headless::Button::Trigger) }
     icon &popup( #123456 , size:36dp ) @portal(to:&root) @anchor_to(&root,collision:.flip_shift,offscreen:.clamp_rect,gap:4dp,cross_offset:-2dp,margin:3dp,size:[.match_anchor_width,.fit_main],fallback:.best_fit,limit_shift:true,hide_when_clipped:.report)
     frame @attach_to(&root,route:.hover) @visual_from(&root,.hover,.pressed) @flip(key:"selection",duration:160ms,curve:.ease_out,mode:.redraw)
 }
@@ -481,10 +482,11 @@ fn all_directives_and_v1_syntax_are_stable_at_each_width() {
             expected_tokens
         );
         for directive in BuiltinDirective::ALL {
-            assert!(
-                formatted.contains(&format!("@{}(", directive.name())),
-                "{directive:?}"
-            );
+            let needle = match directive {
+                BuiltinDirective::ItemGroup => format!("@{}", directive.name()),
+                _ => format!("@{}(", directive.name()),
+            };
+            assert!(formatted.contains(&needle), "{directive:?}");
         }
         for fragment in [
             "Secret<String?>",

@@ -172,6 +172,7 @@ impl Mode {
                 K::Slot
                 | K::SlotDelegation
                 | K::ExportPart
+                | K::ExportSlot
                 | K::ExportOn
                 | K::Event
                 | K::Out
@@ -230,9 +231,13 @@ enum Value<'a> {
     Arg(HirArg),
     Group(Block),
     Caps(Slice<CapRef>),
+    Cap(CapRef),
+    Branch(WhenElse),
+    Patch(Handle<ThemePatch>),
+    Entry(ThemePatchEntry),
     Binding(BindOp, Block),
     Delegate(Option<Symbol>, Block),
-    Payload(Slice<HirArg>, bool),
+    Payload(Slice<HirArg>, bool, Option<Handle<ThemePatch>>),
     Empty,
 }
 #[derive(Clone, Copy)]
@@ -543,6 +548,9 @@ impl<'a> LowerScratch<'a> {
         for child in n.children_with_tokens() {
             let ck = child.kind();
             if ck.is_trivia() {
+                if ck == K::DocComment {
+                    b.map.anchor(Anchor::DocComment, child.range());
+                }
                 continue;
             }
             let v = match child {
@@ -618,7 +626,7 @@ impl<'a> LowerScratch<'a> {
                     if matches!(text, "export" | "package" | "inout" | "readonly" | "secret")
                         && ck == K::Ident
                         && !matches!(k, K::Name | K::SurfaceKey)
-                        || ck == K::Bang && k == K::Param
+                        || matches!(ck, K::Bang | K::Question) && k == K::Param
                     {
                         b.map.anchor(Anchor::Modifier, t.range())
                     }
@@ -638,9 +646,10 @@ impl<'a> LowerScratch<'a> {
                         // Include the authored name and payload binders only for delegation.
                         self.tokens[offset..from].hash(&mut self.contract);
                     }
-                    // An if-let pattern is visible only to the successful arm.
-                    if matches!(k, K::IfNode | K::IfHandler)
-                        && matches!(ck, K::ElseNode | K::ElseHandler)
+                    // Branch-local bindings are invisible to sibling alternatives.
+                    if k == K::WhenBlock && ck == K::WhenElse
+                        || matches!(k, K::IfNode | K::IfHandler)
+                            && matches!(ck, K::ElseNode | K::ElseHandler)
                     {
                         self.locals.truncate(scope);
                     }
@@ -884,7 +893,13 @@ impl<'a> LowerScratch<'a> {
             self.references.truncate(ref_start);
         } else if matches!(
             k,
-            K::Slot | K::SlotDelegation | K::RootSpread | K::ExportPart | K::ExportOn | K::PartSpec
+            K::Slot
+                | K::SlotDelegation
+                | K::RootSpread
+                | K::ExportPart
+                | K::ExportOn
+                | K::ExportSlot
+                | K::PartSpec
         ) {
             for a in &self.ancestors {
                 a.tag.hash(&mut self.contract);
@@ -963,6 +978,8 @@ impl<'a> LowerScratch<'a> {
             k,
             K::PureBlock
                 | K::ComponentBody
+                | K::WhenBlock
+                | K::WhenElse
                 | K::NodeBody
                 | K::Body
                 | K::NodeArm
@@ -1417,6 +1434,37 @@ impl<'a> Builder<'a> {
             }
         }))
     }
+    fn wire_role(&self, path: ExprId) -> Option<WireRole> {
+        let E::Path(range) = self.cols.exprs[self.cols.base::<E>() + path.index()] else {
+            return None;
+        };
+        let &[ns, controller, role] = range.get(&self.cols.names[self.cols.base::<Symbol>()..])?
+        else {
+            return None;
+        };
+        if self.cols.text(ns) != "headless" {
+            return None;
+        }
+        WireRole::lookup(self.cols.text(controller), self.cols.text(role))
+    }
+
+    // Green-cursor equivalent of Param::state_initializer. Keep the outer call
+    // as the digest owner, and borrow its sole positional operand for sema.
+    fn state_initializer(&self, id: ExprId) -> Option<ExprId> {
+        let exprs = &self.cols.exprs[self.cols.base::<E>()..];
+        let E::Call { callee, args } = exprs[id.index()] else {
+            return None;
+        };
+        let E::Ident(name) = exprs[callee.index()] else {
+            return None;
+        };
+        let &[HirArg::Value(value)] = args.get(&self.cols.args[self.cols.base::<HirArg>()..])?
+        else {
+            return None;
+        };
+        (self.cols.text(name) == "state").then_some(value)
+    }
+
     fn reduce(
         &mut self,
         k: K,
@@ -1441,6 +1489,10 @@ impl<'a> Builder<'a> {
             .iter()
             .find_map(|x| if let V::Caps(s) = x.v { Some(s) } else { None });
         let parens = has(c, K::LParen);
+        let patch = || {
+            c.iter()
+                .find_map(|x| if let V::Patch(p) = x.v { Some(p) } else { None })
+        };
         let group = c
             .iter()
             .find_map(|x| if let V::Group(s) = x.v { Some(s) } else { None });
@@ -1626,6 +1678,7 @@ impl<'a> Builder<'a> {
                         | K::NameExpr
                         | K::WrapsClause
                         | K::Query
+                        | K::ThemePatchEntry
                         | K::SkinSpread
                         | K::Case
                         | K::Writable
@@ -1674,6 +1727,21 @@ impl<'a> Builder<'a> {
                 }
                 S::Declare(D::Parameter, self.finish_block(begin)?)
             }
+            K::RootCapability => {
+                let start = self.cols.names.len();
+                self.cols.names.extend(
+                    c.iter()
+                        .filter(|x| x.k == K::SurfaceKey)
+                        .filter_map(Child::name),
+                );
+                return Ok(V::Cap(CapRef {
+                    name: first.ok_or(ArenaError)?,
+                    exclusions: Slice::new(
+                        self.cols.local::<Symbol>(start),
+                        self.cols.names.len() - start,
+                    )?,
+                }));
+            }
             K::TypeArgs
                 if matches!(
                     parent,
@@ -1682,8 +1750,17 @@ impl<'a> Builder<'a> {
             {
                 let begin = self.cols.caps.len();
                 for x in c {
-                    if let Some(name) = x.name() {
-                        self.cols.caps(&mut self.map, CapRef { name }, x.span)?;
+                    if let V::Cap(cap) = x.v {
+                        self.cols.caps(&mut self.map, cap, x.span)?;
+                    } else if let Some(name) = x.name() {
+                        self.cols.caps(
+                            &mut self.map,
+                            CapRef {
+                                name,
+                                exclusions: Slice::default(),
+                            },
+                            x.span,
+                        )?;
                     }
                 }
                 return Ok(V::Caps(Slice::new(
@@ -1712,6 +1789,35 @@ impl<'a> Builder<'a> {
                 };
                 S::Type(self.cols.types(&mut self.map, t, span)?)
             }
+            K::ThemePatchEntry => {
+                let value = match patch() {
+                    Some(p) => ThemePatchValue::Group(p),
+                    None => ThemePatchValue::Expr(exprs.next().ok_or(ArenaError)?),
+                };
+                return Ok(V::Entry(ThemePatchEntry {
+                    path: expr.ok_or(ArenaError)?,
+                    has_dollar: has(c, K::Dollar),
+                    value,
+                }));
+            }
+            K::ThemePatch => {
+                let start = self.cols.patch_entries.len();
+                for x in c {
+                    if let V::Entry(entry) = x.v {
+                        self.cols.patch_entries(&mut self.map, entry, x.span)?;
+                    }
+                }
+                let entries = Slice::new(
+                    self.cols.local::<ThemePatchEntry>(start),
+                    self.cols.patch_entries.len() - start,
+                )?;
+                return Ok(V::Patch(self.cols.patches(
+                    &mut self.map,
+                    ThemePatch { entries },
+                    span,
+                )?));
+            }
+            K::Arg if let Some(p) = patch() => return Ok(V::Patch(p)),
             K::Arg
             | K::RecordField
             | K::ListSpread
@@ -1738,14 +1844,14 @@ impl<'a> Builder<'a> {
                     _ => first.map_or(HirArg::Value(e), |n| HirArg::Named(n, e)),
                 }));
             }
-            K::DirectivePayload => return Ok(V::Payload(self.args(c)?, parens)),
+            K::DirectivePayload => return Ok(V::Payload(self.args(c)?, parens, patch())),
             K::DirectiveAttachment | K::DeclSuffix => {
                 let name = first.ok_or(ArenaError)?;
-                let (args, has_argument_list) = c
+                let (args, has_argument_list, patch) = c
                     .iter()
                     .find_map(|x| {
-                        if let V::Payload(a, p) = x.v {
-                            Some((a, p))
+                        if let V::Payload(a, p, patch) = x.v {
+                            Some((a, p, patch))
                         } else {
                             None
                         }
@@ -1762,9 +1868,18 @@ impl<'a> Builder<'a> {
                                 _ => None,
                             })
                         })
-                        .unwrap_or(AttachmentKind::Unknown(name)),
+                        .unwrap_or(AttachmentKind::Directive(BuiltinDirective::Theme)),
                     Some(d) => AttachmentKind::Directive(d),
                     None => AttachmentKind::Unknown(name),
+                };
+                let wire = match kind {
+                    AttachmentKind::Directive(BuiltinDirective::Wire) => {
+                        match args.get(&self.cols.args[self.cols.base::<HirArg>()..]) {
+                            Some(&[HirArg::Value(id)]) => self.wire_role(id),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
                 };
                 let container = match parent {
                     K::Actuals => Container::InsideActuals,
@@ -1777,6 +1892,8 @@ impl<'a> Builder<'a> {
                     &mut self.map,
                     Attachment {
                         kind,
+                        patch,
+                        wire,
                         container,
                         args,
                         has_argument_list,
@@ -1862,7 +1979,26 @@ impl<'a> Builder<'a> {
                 )?)
             }
             K::Param | K::SkinParam | K::FnParam => {
-                let inout = if word(c, "inout") {
+                let state_initializer =
+                    if word(c, "inout") && !has(c, K::Question) && !has(c, K::Bang) {
+                        expr.and_then(|e| self.state_initializer(e))
+                    } else {
+                        None
+                    };
+                let inout_kind = word(c, "inout").then(|| {
+                    if has(c, K::Question) {
+                        InoutKind::Relay
+                    } else if expr.is_none() {
+                        InoutKind::Controlled
+                    } else if state_initializer.is_some() {
+                        InoutKind::LocalState
+                    } else {
+                        InoutKind::RawDefault
+                    }
+                });
+                let inout = if inout_kind == Some(InoutKind::Relay) {
+                    Some(InoutMode::PureRelay)
+                } else if inout_kind.is_some() {
                     Some(if has(c, K::Bang) {
                         InoutMode::Required
                     } else {
@@ -1883,13 +2019,15 @@ impl<'a> Builder<'a> {
                         ty,
                         default: expr,
                         inout,
+                        inout_kind,
+                        state_initializer,
                         caps,
                         suffixes,
                     },
                     span,
                 )?)
             }
-            K::PartSpec | K::ExportPart | K::ExportOn => {
+            K::PartSpec | K::ExportPart | K::ExportOn | K::ExportSlot => {
                 let suffixes = self.sequence(
                     c.iter()
                         .filter(|x| x.k == K::DeclSuffix)
@@ -1911,14 +2049,10 @@ impl<'a> Builder<'a> {
                     S::Forward(self.cols.forwards(
                         &mut self.map,
                         Forward {
-                            kind: if k == K::ExportOn {
-                                ForwardKind::Event
-                            } else {
-                                ForwardKind::Part
-                            },
-                            inner: second.or(first),
+                            kind: forward_kind(k),
+                            inner: if has(c, K::Eq) { second } else { first },
                             effective_outer: first,
-                            explicit_outer: true,
+                            explicit_outer: first.is_some(),
                             has_binder_list: false,
                             caps,
                             payload: suffixes,
@@ -1927,14 +2061,9 @@ impl<'a> Builder<'a> {
                     )?)
                 }
             }
-            K::ExportPartGroup | K::ExportOnGroup => S::Control(
-                C::ExportGroup(if k == K::ExportOnGroup {
-                    ForwardKind::Event
-                } else {
-                    ForwardKind::Part
-                }),
-                self.block(c)?,
-            ),
+            K::ExportPartGroup | K::ExportOnGroup | K::ExportSlotGroup => {
+                S::Control(C::ExportGroup(forward_kind(k)), self.block(c)?)
+            }
             K::SlotDelegation => {
                 self.map.anchor(Anchor::SlotDelegation, span);
                 return Ok(V::Delegate(first, self.block(c)?));
@@ -1991,27 +2120,48 @@ impl<'a> Builder<'a> {
             }
             K::WrapsClause => {
                 let path = expr.ok_or(ArenaError)?;
-                let wire = if let E::Path(range) =
-                    self.cols.exprs[self.cols.base::<E>() + path.index()]
-                    && let Some(&[ns, controller, role]) =
-                        range.get(&self.cols.names[self.cols.base::<Symbol>()..])
-                    && self.cols.text(ns) == "headless"
-                {
-                    WireRole::lookup(self.cols.text(controller), self.cols.text(role))
-                } else {
-                    None
-                };
-                S::Wraps(path, wire)
+                S::Wraps(path, self.wire_role(path))
             }
-            K::WhenBlock => {
+            K::StateScope => S::StateScope(first.ok_or(ArenaError)?),
+            K::SkinMatch => {
+                let input = expr.ok_or(ArenaError)?;
+                let arms = self.sequence(
+                    c.iter()
+                        .filter(|x| x.k == K::NodeArm)
+                        .filter_map(Child::located),
+                )?;
+                S::SkinMatch(self.cols.skin_matches(
+                    &mut self.map,
+                    SkinMatch { input, arms },
+                    span,
+                )?)
+            }
+            K::WhenBlock | K::WhenElse => {
                 let effects = self.sequence(
                     c.iter()
                         .filter(|x| x.expr().is_none())
                         .filter_map(Child::located),
                 )?;
+                if k == K::WhenElse {
+                    return Ok(V::Branch(WhenElse {
+                        condition: expr,
+                        effects,
+                    }));
+                }
+                let start = self.cols.branches.len();
+                for x in c {
+                    if let V::Branch(branch) = x.v {
+                        self.cols.branches(&mut self.map, branch, x.span)?;
+                    }
+                }
+                let branches = Slice::new(
+                    self.cols.local::<WhenElse>(start),
+                    self.cols.branches.len() - start,
+                )?;
                 S::Rule(self.cols.rules(
                     &mut self.map,
                     RuleArm {
+                        branches,
                         condition: expr.ok_or(ArenaError)?,
                         effects,
                     },
@@ -2319,6 +2469,13 @@ impl<'a> Builder<'a> {
         )
     }
 }
+fn forward_kind(k: K) -> ForwardKind {
+    match k {
+        K::ExportSlot | K::ExportSlotGroup => ForwardKind::Slot,
+        K::ExportOn | K::ExportOnGroup => ForwardKind::Event,
+        _ => ForwardKind::Part,
+    }
+}
 fn pattern(c: &[Child]) -> Option<Handle<HirPattern>> {
     c.iter().find_map(|x| {
         if let S::Pattern(p) = x.stmt()? {
@@ -2452,5 +2609,164 @@ mod tests {
         }
         assert_eq!(frozen_token_tag!(K::Module, K), u16::MAX);
         assert_eq!(frozen_token_tag!(K::Choreo, K), u16::MAX);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod adr0029 {
+    use super::*;
+    use fret_syntax::{
+        ast::{self, AstNode},
+        parse,
+    };
+
+    #[test]
+    fn ownership_agrees_with_ast_including_recovered_relay_defaults() {
+        let parsed = parse("@fret(1)
+component P(inout x: Bool, inout? y: Bool?, inout? bad: Int = state(0), inout z: Int = state(/*init*/ inc(2)), inout old: Bool? = null, inout! required: Bool, inout: Bool, ordinary: Int = state(1), inout other: Int = pkg::state(1), inout pair: Int = state(1, 2), inout named: Int = state(x: 1)) {}");
+        assert_eq!(parsed.diagnostics().len(), 1);
+        let lowered = lower(parsed.cursor()).unwrap();
+        lowered.validate().unwrap();
+        let (id, _) = lowered.items.items().iter().next().unwrap();
+        let body = lowered.hir.body(id).unwrap();
+        let params = parsed
+            .root()
+            .descendants()
+            .filter_map(ast::Param::cast)
+            .collect::<Vec<_>>();
+        assert_eq!(body.params().len(), params.len());
+        for (hir, ast) in body.params().values().iter().zip(params) {
+            assert_eq!(
+                hir.inout_kind,
+                ast.inout_kind().map(|kind| match kind {
+                    ast::InoutKind::Controlled => InoutKind::Controlled,
+                    ast::InoutKind::Relay => InoutKind::Relay,
+                    ast::InoutKind::LocalState => InoutKind::LocalState,
+                    ast::InoutKind::RawDefault => InoutKind::RawDefault,
+                })
+            );
+            for (expr, source) in [
+                (hir.default, ast.default_value()),
+                (hir.state_initializer, ast.state_initializer()),
+            ] {
+                assert_eq!(
+                    expr.and_then(|e| lowered.source_map.range(id, e)),
+                    source.map(|e| e.syntax().range())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typed_rules_forwarding_scopes_and_nested_patch_ranges() {
+        let rules = "match (tone, active) { (.Soft, true) | (.Strong, _) => { radius_start: .concentric }, _ => { radius: .parent_radius } }
+        when .first_item { bg: .inherit } else when .last_item { match tone { _ => { bg: .transparent } } } else { when .focused { opacity: 1 } }";
+        let source = format!(
+            r#"@fret(1)
+component Card(...root: Props<Control>) wraps headless::Tabs::Trigger {{
+ row &card(...root<Layout - pad - gap, Paint, Motion>) state_scope panel @item_group @wire(headless::Tabs::Panel)
+ @theme(apply: light, patch: {{ $pkg::Ui.bg: .transparent, ink: .inherit, nested {{ fg: #fff, "2xl" {{ size: 4dp + 2dp }} }}, $Ui.scale["2xl"]: {{ ...$Ui.text.body, size: 16rem }} }}) {{
+ state_scope group;
+ export slot @deprecated(note: "old")
+ export slot {{ title, caption = label }}
+ export on {{ press, change = updated }}
+ when &card.hover || scope::Card.focused || model.hover || other::Card.hover || &card?.hover {{ {rules} }}
+ }}
+}}
+skin A {{ {rules} part label {{ {rules} }} }}
+@mod override A {{ part label {{ {rules} }} }}"#
+        );
+        let parsed = parse(&source);
+        assert!(parsed.is_ok(), "{:?}", parsed.diagnostics());
+        let lowered = lower(parsed.cursor()).unwrap();
+        lowered.validate().unwrap();
+        let (id, _) = lowered.items.items().iter().next().unwrap();
+        let body = lowered.hir.body(id).unwrap();
+        let caps = body.caps().values();
+        assert_eq!(
+            caps[1]
+                .exclusions
+                .get(body.names())
+                .unwrap()
+                .iter()
+                .map(|s| body.text(*s).unwrap())
+                .collect::<Vec<_>>(),
+            ["pad", "gap"]
+        );
+        assert!(caps[2].exclusions.is_empty());
+        let slots = body.forwards().values();
+        assert_eq!(slots.len(), 5);
+        assert!(
+            slots[0].inner.is_none()
+                && matches!(body.block(slots[0].payload), Some([S::Suffix(_)]))
+        );
+        assert_eq!(
+            body.text(slots[2].effective_outer.unwrap()),
+            Some("caption")
+        );
+        assert_eq!(body.text(slots[2].inner.unwrap()), Some("label"));
+        assert_eq!(body.text(slots[4].inner.unwrap()), Some("updated"));
+        assert_eq!(
+            body.stmts()
+                .iter()
+                .filter(|s| matches!(s, S::StateScope(_)))
+                .count(),
+            2
+        );
+        let fields = body
+            .exprs()
+            .iter()
+            .filter_map(|(i, _)| body.state_receiver(i))
+            .collect::<Vec<_>>();
+        assert!(
+            matches!(&fields[..],[StateReceiver::Handle(h), StateReceiver::Scope(s)] if body.text(*h)==Some("card") && body.text(*s)==Some("Card"))
+        );
+        let attachments = body.attachments().values();
+        assert_eq!(
+            attachments[0].kind,
+            AttachmentKind::Directive(BuiltinDirective::ItemGroup)
+        );
+        assert_eq!(
+            attachments[1].wire.unwrap(),
+            WireRole::lookup("Tabs", "Panel").unwrap()
+        );
+        assert!(matches!(attachments[2].kind, AttachmentKind::ThemeApply(_)));
+        let patch = body.patches().get(attachments[2].patch.unwrap()).unwrap();
+        let entries = patch.entries.get(body.patch_entries().values()).unwrap();
+        assert_eq!(entries.len(), 4);
+        assert!(entries[0].has_dollar && !entries[1].has_dollar);
+        assert!(matches!(
+            body.exprs().get(entries[0].path),
+            Some(E::TokenRef(_, 1))
+        ));
+        assert!(matches!(entries[2].value, ThemePatchValue::Group(_)));
+        assert_eq!(body.patch_entries().len(), 7);
+        for (i, entry) in body.patch_entries().iter() {
+            let span = lowered.source_map.range(id, i).unwrap();
+            if let ThemePatchValue::Expr(e) = entry.value {
+                let rhs = lowered.source_map.range(id, e).unwrap();
+                assert!(span.start < rhs.start && span.end == rhs.end);
+            }
+        }
+        for (body, count) in lowered.hir.bodies().iter().zip([1, 2, 1]) {
+            let body = body.as_ref();
+            assert_eq!(
+                body.stmts()
+                    .iter()
+                    .filter(|s| matches!(s, S::SkinMatch(_)))
+                    .count(),
+                2 * count
+            );
+            assert_eq!(body.branches().len(), 2 * count);
+            assert!(body.branches().values()[0].condition.is_some());
+            assert!(body.branches().values()[1].condition.is_none());
+            assert!(
+                body.patterns()
+                    .values()
+                    .iter()
+                    .any(|p| matches!(p, HirPattern::Tuple(_)))
+            );
+        }
     }
 }

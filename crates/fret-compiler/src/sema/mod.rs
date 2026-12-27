@@ -31,8 +31,8 @@ use crate::hir::{
     Nominal, OwnerId, Slice, wire_table::CONTROLLERS,
 };
 use fret_loader::schema::{
-    BuiltinProp, CAP_A11Y, CAP_COMPOSITE, CAP_HIT, CAP_LAYOUT, CAP_MOTION, CAP_PAINT,
-    CAP_TRANSFORM, CAP_TYPOGRAPHY,
+    BuiltinProp, CAP_A11Y, CAP_COMPOSITE, CAP_CONTROL, CAP_HIT, CAP_LAYOUT, CAP_MOTION, CAP_PAINT,
+    CAP_SURFACE, CAP_TRANSFORM, CAP_TYPOGRAPHY,
 };
 
 /// Deterministically sorts and deduplicates compiler diagnostics by
@@ -231,6 +231,8 @@ pub(crate) fn parse_color_literal(raw: &str) -> Option<[u32; 4]> {
 /// Maps a style capability identifier to its ABI bitmask.
 pub(crate) fn cap_bit(name: &str) -> Option<u8> {
     Some(match name {
+        "Surface" => CAP_SURFACE,
+        "Control" => CAP_CONTROL,
         "Layout" => CAP_LAYOUT,
         "Paint" => CAP_PAINT,
         "Composite" => CAP_COMPOSITE,

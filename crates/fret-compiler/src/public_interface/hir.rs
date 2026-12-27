@@ -25,7 +25,7 @@ use crate::{
     emit::dag::{Constant, Expr, ExprKind},
     hir::{
         BinaryOp, BodyHir, Declaration, ExactDigest, ExprId, Handle, HirArg, HirAttr, HirExpr,
-        HirStmt, HirType, InoutMode, ItemKind, Literal, OwnerId, UnaryOp, Visibility,
+        HirStmt, HirType, InoutKind, ItemKind, Literal, OwnerId, SpreadCaps, UnaryOp, Visibility,
     },
     library_api::{DependencyBinding, DependencyIdentity, DependencyPackage},
     model::{
@@ -108,9 +108,35 @@ pub(crate) fn root_prop_interfaces_hir(
     fs: &dyn crate::PackageFs,
     root: &str,
 ) -> Option<PublicInterfaceModel> {
-    use sema::component::{compute_component_summary, direct_component_callees};
+    use sema::component::compute_component_summary;
 
     let (mut inputs, root) = QueryDb::editor_inputs(fs, root)?;
+    let mut model = PublicInterfaceModel {
+        package: inputs.specs.get(&root)?.name.clone(),
+        modules: inputs
+            .paths
+            .iter()
+            .map(|(&file, path)| (path.clone(), file.raw() as usize))
+            .collect(),
+        ..PublicInterfaceModel::default()
+    };
+    let mut summaries = BTreeMap::new();
+    for owner in component_order(&inputs) {
+        let Some(summary) = compute_component_summary(&inputs.universe(), owner, &summaries) else {
+            continue;
+        };
+        project_root(&inputs, owner, &summary.contract, &mut model);
+        inputs
+            .contracts
+            .insert(owner, Arc::new(summary.contract.clone()));
+        summaries.insert(owner, Arc::new(summary));
+    }
+    model.index_facades();
+    Some(model)
+}
+
+// Resolve callees before callers and leave cycles unprojected in incomplete editor inputs.
+fn component_order(inputs: &Inputs) -> Vec<OwnerId> {
     let mut graph = BTreeMap::new();
     for (&file, scope) in &inputs.scopes {
         let snapshot = &inputs.snapshots[&file];
@@ -120,7 +146,7 @@ pub(crate) fn root_prop_interfaces_hir(
             {
                 graph.insert(
                     OwnerId::new(file, header.key),
-                    direct_component_callees(body, scope).0,
+                    sema::component::direct_component_callees(body, scope).0,
                 );
             }
         }
@@ -136,16 +162,7 @@ pub(crate) fn root_prop_interfaces_hir(
             callers.entry(callee).or_default().push(owner);
         }
     }
-    let mut model = PublicInterfaceModel {
-        package: inputs.specs.get(&root)?.name.clone(),
-        modules: inputs
-            .paths
-            .iter()
-            .map(|(&file, path)| (path.clone(), file.raw() as usize))
-            .collect(),
-        ..PublicInterfaceModel::default()
-    };
-    let mut summaries = BTreeMap::new();
+    let mut order = Vec::new();
     while let Some(owner) = ready.pop_first() {
         for caller in callers.remove(&owner).unwrap_or_default() {
             if let Some(callees) = graph.get_mut(&caller) {
@@ -155,45 +172,131 @@ pub(crate) fn root_prop_interfaces_hir(
                 }
             }
         }
-        let Some(mut summary) = compute_component_summary(&inputs.universe(), owner, &summaries)
+        order.push(owner);
+    }
+    order
+}
+
+// Keep exclusions attached to the capability that introduced them, even across
+// component boundaries. A caller can narrow an inner grant but cannot restore it.
+fn project_root(
+    inputs: &Inputs,
+    owner: OwnerId,
+    contract: &sema::component::ComponentContract,
+    model: &mut PublicInterfaceModel,
+) {
+    let Some(grant) = contract.root_capability_mask else {
+        return;
+    };
+    let snapshot = &inputs.snapshots[&owner.file];
+    let Some(body) = snapshot.body(owner.local) else {
+        return;
+    };
+    let Some(range) = snapshot.item_range(owner.local) else {
+        return;
+    };
+    let mut spreads = Vec::new();
+    for node in body.nodes().values() {
+        let Some(items) =
+            sema::component::node_actuals_block(body, node).and_then(|b| body.block(b))
         else {
             continue;
         };
-        let snapshot = &inputs.snapshots[&owner.file];
-        let Some(body) = snapshot.body(owner.local) else {
+        for stmt in items {
+            if let HirStmt::Attr(id) = *stmt
+                && let Some(HirAttr::Spread(caps)) = body.attrs().get(id)
+            {
+                spreads.push((id, node, *caps));
+            }
+        }
+    }
+    spreads.sort_unstable_by_key(|(id, ..)| *id);
+    let mut targets = Vec::new();
+    let mut claimed = 0;
+    for &(_, node, caps) in &spreads {
+        let mut exclusions = BTreeMap::<String, u8>::new();
+        let mask = match caps {
+            SpreadCaps::Whole if spreads.len() == 1 && contract.forwarded_root.is_some() => grant,
+            SpreadCaps::Whole => return,
+            SpreadCaps::Explicit(caps) => {
+                let mut mask = 0;
+                for cap in caps.get(body.caps().values()).unwrap_or_default() {
+                    let Some(bits) = body.text(cap.name).and_then(sema::cap_bit) else {
+                        return;
+                    };
+                    mask |= bits;
+                    for &key in cap.exclusions.get(body.names()).unwrap_or_default() {
+                        let Some(prop) = body
+                            .text(key)
+                            .and_then(fret_loader::schema::BuiltinProp::from_name)
+                        else {
+                            continue;
+                        };
+                        *exclusions.entry(prop.as_str().to_owned()).or_default() |= bits;
+                    }
+                }
+                mask & grant
+            }
+        };
+        if claimed & mask != 0 {
+            return;
+        }
+        claimed |= mask;
+        let Some(tag) = sema::nominal_name(body, node.tag) else {
             continue;
         };
-        if body
-            .attrs()
-            .values()
-            .iter()
-            .filter(|attr| matches!(attr, HirAttr::Spread(_)))
-            .count()
-            != 1
+        if let Some(callee) = inputs.scopes[&owner.file]
+            .resolve(&tag)
+            .filter(|s| s.kind == ItemKind::Component)
         {
-            summary.contract.forwarded_root = None;
-        }
-        if let Some(root) = &summary.contract.forwarded_root
-            && let Some(path) = inputs.paths.get(&root.file)
-            && let Some(range) = snapshot.item_range(owner.local)
-        {
-            model
-                .components
-                .entry((owner.file.raw() as usize, range.start))
-                .or_default()
-                .forwarded_root = Some(ForwardedRoot {
-                path: path.clone(),
-                tag: root.tag.clone(),
-                capability_mask: root.capability_mask,
+            let inner = inputs
+                .snapshots
+                .get(&callee.owner.file)
+                .and_then(|s| s.item_range(callee.owner.local))
+                .and_then(|r| {
+                    model
+                        .components
+                        .get(&(callee.owner.file.raw() as usize, r.start))
+                });
+            if let Some(inner) = inner {
+                for target in inner.root_targets() {
+                    let mut target = target.clone();
+                    target.capability_mask &= mask;
+                    if target.capability_mask == 0 {
+                        continue;
+                    }
+                    for (key, bits) in &exclusions {
+                        *target.exclusions.entry(key.clone()).or_default() |= bits;
+                    }
+                    target.exclusions.retain(|_, bits| {
+                        *bits &= target.capability_mask;
+                        *bits != 0
+                    });
+                    targets.push(target);
+                }
+            }
+        } else if mask != 0 {
+            targets.push(ForwardedRoot {
+                path: inputs.paths[&owner.file].clone(),
+                tag,
+                capability_mask: mask,
+                exclusions,
             });
         }
-        inputs
-            .contracts
-            .insert(owner, Arc::new(summary.contract.clone()));
-        summaries.insert(owner, Arc::new(summary));
     }
-    model.index_facades();
-    Some(model)
+    if !targets.is_empty() {
+        let interface = model
+            .components
+            .entry((owner.file.raw() as usize, range.start))
+            .or_default();
+        interface.root_capability_mask = Some(grant);
+        interface.forwarded_root = if targets.len() == 1 {
+            targets.pop()
+        } else {
+            None
+        };
+        interface.root_slices = targets;
+    }
 }
 
 fn compute_package_instances(
@@ -861,17 +964,10 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Also record forwarded_root for every component in active modules (matching model.record_forwarding).
-        for (&owner, contract) in &self.inputs.contracts {
-            if let Some(fr) = &contract.forwarded_root
-                && let Some(origin) = self.origin_of(owner)
-                && let Some(path) = self.inputs.paths.get(&fr.file)
-            {
-                model.components.entry(origin).or_default().forwarded_root = Some(ForwardedRoot {
-                    path: path.clone(),
-                    tag: fr.tag.clone(),
-                    capability_mask: fr.capability_mask,
-                });
+        // Private intermediaries can also restrict a public component's root grant.
+        for owner in component_order(self.inputs) {
+            if let Some(contract) = self.inputs.contracts.get(&owner) {
+                project_root(self.inputs, owner, contract, &mut model);
             }
         }
 
@@ -1014,6 +1110,7 @@ impl<'a> Builder<'a> {
 
         // 1. Parameters
         let mut parameters = BTreeMap::new();
+        let mut inout_kinds = BTreeMap::new();
         let mut param_tys = BTreeMap::new();
         let mut param_slots = BTreeMap::new();
         let mut port_order: Vec<(String, EntryPortKind)> = Vec::new();
@@ -1030,14 +1127,29 @@ impl<'a> Builder<'a> {
             else {
                 continue;
             };
+            if let Some(kind) = p.inout_kind {
+                inout_kinds.insert(name.clone(), kind);
+            }
+            // Freeze A clients still infer requiredness from the explicit bang.
+            // Expose the authored ownership separately during the migration.
             let direction = match p.inout {
                 None => ParameterDirection::In,
-                Some(InoutMode::Required) => ParameterDirection::RequiredInout,
-                Some(InoutMode::PureRelay | InoutMode::LocalState(_)) => ParameterDirection::Inout,
+                Some(crate::hir::InoutMode::Required) => ParameterDirection::RequiredInout,
+                Some(crate::hir::InoutMode::PureRelay | crate::hir::InoutMode::LocalState(_)) => {
+                    ParameterDirection::Inout
+                }
             };
-            let has_default = p.default.is_some();
-            let default_fingerprint = p.default.and_then(|expr| {
-                self.default_fingerprint(owner, body, expr, ty, &param_slots, api)
+            let default = p.default.filter(|_| p.inout_kind != Some(InoutKind::Relay));
+            let has_default = default.is_some();
+            let default_fingerprint = default.and_then(|expr| {
+                self.default_fingerprint(
+                    owner,
+                    body,
+                    (expr, p.state_initializer.unwrap_or(expr)),
+                    ty,
+                    &param_slots,
+                    api,
+                )
             });
             let slot = u16::try_from(param_slots.len()).unwrap_or(u16::MAX);
             param_slots.insert(name.clone(), (slot, ty));
@@ -1265,12 +1377,14 @@ impl<'a> Builder<'a> {
                 path: self.inputs.paths.get(&fr.file)?.clone(),
                 tag: fr.tag.clone(),
                 capability_mask: fr.capability_mask,
+                exclusions: BTreeMap::new(),
             })
         });
 
         Some(PublicEntryInterface {
             type_parameters: arity,
             parameters,
+            inout_kinds,
             outputs,
             events,
             slots,
@@ -1278,6 +1392,8 @@ impl<'a> Builder<'a> {
             root_capability_mask,
             single_flow_root,
             forwarded_root,
+            root_slices: Vec::new(),
+            wraps: contract.and_then(|c| c.wraps.clone()),
         })
     }
 
@@ -1366,7 +1482,7 @@ impl<'a> Builder<'a> {
                     let (ty, non_percent) =
                         self.resolve_hir_ty(owner, body, p.ty?, &sema_subst, &generic_tys)?;
                     let default_fingerprint = p.default.and_then(|expr| {
-                        self.default_fingerprint(owner, body, expr, ty, &param_slots, api)
+                        self.default_fingerprint(owner, body, (expr, expr), ty, &param_slots, api)
                     });
                     let slot = u16::try_from(param_slots.len()).unwrap_or(u16::MAX);
                     param_slots.insert(name.clone(), (slot, ty));
@@ -1438,7 +1554,7 @@ impl<'a> Builder<'a> {
                 let (ty, np) = self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)?;
                 let empty_params = BTreeMap::new();
                 let default_fingerprint = default.and_then(|expr| {
-                    self.default_fingerprint(owner, body, expr, ty, &empty_params, api)
+                    self.default_fingerprint(owner, body, (expr, expr), ty, &empty_params, api)
                 });
                 LibrarySymbol::Context {
                     value: LibraryParameter {
@@ -1476,7 +1592,7 @@ impl<'a> Builder<'a> {
                     let (ty, np) =
                         self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)?;
                     let default_fingerprint = default.and_then(|expr| {
-                        self.default_fingerprint(owner, body, expr, ty, &empty_params, api)
+                        self.default_fingerprint(owner, body, (expr, expr), ty, &empty_params, api)
                     });
                     fields.insert(
                         fname.to_owned(),
@@ -1582,7 +1698,7 @@ impl<'a> Builder<'a> {
                     let (ty, np) =
                         self.resolve_hir_ty(owner, body, p.ty?, &sema_subst, &generic_tys)?;
                     let default_fingerprint = p.default.and_then(|expr| {
-                        self.default_fingerprint(owner, body, expr, ty, &param_slots, api)
+                        self.default_fingerprint(owner, body, (expr, expr), ty, &param_slots, api)
                     });
                     let slot = u16::try_from(param_slots.len()).unwrap_or(u16::MAX);
                     param_slots.insert(name.clone(), (slot, ty));
@@ -1746,7 +1862,7 @@ impl<'a> Builder<'a> {
         &mut self,
         owner: OwnerId,
         body: &BodyHir,
-        expr: ExprId,
+        (expr, value): (ExprId, ExprId),
         ty: Ty,
         params: &BTreeMap<String, (u16, Ty)>,
         api: &mut ApiTypes,
@@ -1765,8 +1881,9 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         })?;
+        // The syntax digest includes state(...), but the value is its initializer.
         let checked = self
-            .eval_default_expr(owner, body, expr, Some(ty), params)
+            .eval_default_expr(owner, body, value, Some(ty), params)
             .map(|val| {
                 if base(ty) == TY_NUMBER_ID && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
                     Expr {
@@ -3593,6 +3710,121 @@ fn decl_kind_label(kind: ItemKind) -> &'static str {
 mod tests {
     use super::*;
     use crate::MemoryPackageFs;
+
+    // Exercise projection directly while the next stage still owns body diagnostics.
+    fn adr0029_model(source: &str) -> PublicInterfaceModel {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text("fret.toml", "[package]\nname='example'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/main.fret'");
+        fs.insert_text("src/main.fret", source);
+        let (mut inputs, root) = QueryDb::editor_inputs(&fs, "").unwrap();
+        let mut summaries = BTreeMap::new();
+        for owner in component_order(&inputs) {
+            let summary =
+                sema::component::compute_component_summary(&inputs.universe(), owner, &summaries)
+                    .unwrap();
+            inputs
+                .contracts
+                .insert(owner, Arc::new(summary.contract.clone()));
+            summaries.insert(owner, Arc::new(summary));
+        }
+        let model = build(&inputs, root);
+        let editor = fs.root_prop_interfaces("").unwrap();
+        assert_eq!(
+            model.forwarded_roots().collect::<Vec<_>>(),
+            editor.forwarded_roots().collect::<Vec<_>>()
+        );
+        model
+    }
+
+    #[test]
+    fn adr0029_ownership_and_wrapped_roles() {
+        let model = adr0029_model(
+            r#"@fret(1)
+export component Card(inout required: Bool, inout? active: Bool, inout count: Int = state(1), inout old: Bool? = null) wraps headless::Tabs::Panel { row }
+export component Parent() wraps headless::Tabs { row }
+export component Unresolved() wraps headless::Tabs::Trigger { row }"#,
+        );
+        let card = model.entry(".", "Card").unwrap();
+        let params = &card.parameters;
+        assert_eq!(card.inout_kinds["required"], InoutKind::Controlled);
+        assert_eq!(card.inout_kinds["active"], InoutKind::Relay);
+        assert_eq!(card.inout_kinds["count"], InoutKind::LocalState);
+        assert_eq!(card.inout_kinds["old"], InoutKind::RawDefault);
+        assert_eq!(params["active"].direction, ParameterDirection::Inout);
+        assert!(!params["active"].required() && !params["active"].has_default);
+        assert_eq!(params["active"].default_fingerprint, None);
+        assert!(params["count"].has_default && params["old"].has_default);
+        assert!(
+            !params["count"]
+                .default_fingerprint
+                .as_ref()
+                .unwrap()
+                .ends_with("expression-only")
+        );
+        let wraps = card.wraps.as_ref().unwrap();
+        assert_eq!(wraps.path, "headless::Tabs::Panel");
+        assert_eq!(
+            wraps.wire_role,
+            crate::hir::WireRole::lookup("Tabs", "Panel")
+        );
+        for (name, path) in [
+            ("Parent", "headless::Tabs"),
+            ("Unresolved", "headless::Tabs::Trigger"),
+        ] {
+            let wraps = model.entry(".", name).unwrap().wraps.as_ref().unwrap();
+            assert_eq!(wraps.path, path);
+            assert_eq!(wraps.wire_role, None);
+        }
+    }
+
+    #[test]
+    fn adr0029_slot_exports_keep_outer_names_and_inherit_fallbacks() {
+        let model = adr0029_model(
+            r#"@fret(1)
+component Leaf() { row { slot; slot title; slot label { text("fallback") } } }
+export component Card() { Leaf { export slot; export slot { title, caption = label } } }"#,
+        );
+        let slots = &model.entry(".", "Card").unwrap().slots;
+        assert_eq!(
+            slots.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["", "caption", "title"]
+        );
+        assert!(slots["caption"].has_fallback && !slots["title"].has_fallback);
+    }
+
+    #[test]
+    fn adr0029_root_aliases_partition_and_intersect_exclusions() {
+        use fret_loader::schema::*;
+        let model = adr0029_model(
+            r#"@fret(1)
+export component Leaf(...root: Props<Control>) {
+    row(...root<Layout - pad, Paint, Motion>) { text("hello", ...root<Typography, A11y>) }
+}
+export component Parent(...root: Props<Surface>) { Leaf(...root<Layout - gap, Paint>) }
+export component Outer(...root: Props<Surface>) { Parent(...root) }"#,
+        );
+        let leaf = model.entry(".", "Leaf").unwrap();
+        assert_eq!(leaf.root_capability_mask, Some(CAP_CONTROL));
+        let targets = leaf.root_targets().collect::<Vec<_>>();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].tag, "row");
+        assert_eq!(
+            targets[0].capability_mask,
+            CAP_LAYOUT | CAP_PAINT | CAP_MOTION
+        );
+        assert!(!targets[0].allows_property("pad") && targets[0].allows_property("gap"));
+        assert_eq!(targets[1].tag, "text");
+        assert_eq!(targets[1].capability_mask, CAP_TYPOGRAPHY | CAP_A11Y);
+        assert!(targets[1].allows_property("color") && !targets[1].allows_property("bg"));
+        for name in ["Parent", "Outer"] {
+            let parent = model.entry(".", name).unwrap();
+            assert_eq!(parent.root_capability_mask, Some(CAP_SURFACE));
+            let target = parent.forwarded_root.as_ref().unwrap();
+            assert_eq!(target.capability_mask, CAP_LAYOUT | CAP_PAINT);
+            assert!(!target.allows_property("pad") && !target.allows_property("gap"));
+            assert!(target.allows_property("w") && target.allows_property("bg"));
+        }
+    }
 
     #[test]
     fn editor_root_properties_follow_transitive_spreads_and_skip_cycles() {

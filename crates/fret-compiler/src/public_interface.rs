@@ -279,8 +279,10 @@ impl PublicInterfaceModel {
         self.modules.iter().flat_map(|(path, &module)| {
             self.components
                 .range((module, 0)..=(module, u32::MAX))
-                .filter_map(move |(&(_, start), interface)| {
-                    Some((path.as_str(), start, interface.forwarded_root.as_ref()?))
+                .flat_map(move |(&(_, start), interface)| {
+                    interface
+                        .root_targets()
+                        .map(move |root| (path.as_str(), start, root))
                 })
         })
     }
@@ -353,6 +355,8 @@ pub struct PublicEntryInterface {
     pub type_parameters: usize,
     /// Input ports and optional or required write channels.
     pub parameters: BTreeMap<String, LibraryParameter>,
+    /// Authored writable-port ownership, independent of the current ABI direction.
+    pub inout_kinds: BTreeMap<String, crate::hir::InoutKind>,
     /// Output ports, keyed by name and carrying their checked type IDs.
     pub outputs: BTreeMap<String, String>,
     /// Event ports and their ordered payload types.
@@ -367,9 +371,18 @@ pub struct PublicEntryInterface {
     pub single_flow_root: bool,
     /// Terminal node reached by forwarding `...root` through component calls.
     pub forwarded_root: Option<ForwardedRoot>,
+    /// Separate terminal targets when the grant is partitioned across nodes.
+    pub root_slices: Vec<ForwardedRoot>,
+    /// Nominal controller path and optional role endpoint.
+    pub wraps: Option<crate::sema::component::WrappedControllerSummary>,
 }
 
 impl PublicEntryInterface {
+    /// All projected spread destinations, including a single unsplit root.
+    pub fn root_targets(&self) -> impl Iterator<Item = &ForwardedRoot> {
+        self.forwarded_root.iter().chain(&self.root_slices)
+    }
+
     fn symbol(&self) -> LibrarySymbol {
         LibrarySymbol::Component {
             type_parameters: self.type_parameters,
@@ -395,9 +408,25 @@ pub struct ForwardedRoot {
     pub tag: String,
     /// The intersection of all `Props` grants in the chain.
     pub capability_mask: u8,
+    /// Capabilities from which each named property has been subtracted.
+    pub exclusions: BTreeMap<String, u8>,
 }
 
 impl ForwardedRoot {
+    /// Whether a property has all of its required capabilities at this target.
+    pub fn allows_property(&self, name: &str) -> bool {
+        let Some(prop) = fret_loader::schema::BuiltinProp::from_name(name) else {
+            return false;
+        };
+        let required = prop.mod_caps();
+        let excluded = self
+            .exclusions
+            .get(prop.as_str())
+            .copied()
+            .unwrap_or_default();
+        required != 0 && required & (self.capability_mask & !excluded) == required
+    }
+
     /// Iterates the authored names of the capabilities that reach this node.
     pub fn capabilities(&self) -> impl Iterator<Item = &'static str> {
         use fret_loader::schema::*;

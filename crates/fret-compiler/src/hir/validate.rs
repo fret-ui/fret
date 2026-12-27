@@ -35,6 +35,9 @@ impl BodyHir {
         let mut long = 0;
         let mut args = FxHashSet::default();
         let mut caps = FxHashSet::default();
+        let mut branches = FxHashSet::default();
+        let mut patches = FxHashSet::default();
+        let mut entries = FxHashSet::default();
         let mut names = FxHashSet::default();
         let mut paths = FxHashSet::default();
         let mut work = vec![S::Control(Control::Scope, self.root().fields)];
@@ -97,8 +100,13 @@ impl BodyHir {
             ($c:expr) => {
                 if let Some(range) = $c {
                     for (i, cap) in get!(range.get(self.caps().values())).iter().enumerate() {
-                        caps.insert(range.start() + i);
+                        check!(caps.insert(range.start() + i));
                         symbol!(cap.name);
+                        if !cap.exclusions.is_empty() {
+                            segments!(cap.exclusions);
+                        } else {
+                            check!(cap.exclusions.get(self.names()).is_some());
+                        }
                     }
                 }
             };
@@ -126,12 +134,28 @@ impl BodyHir {
                     | S::Attach(_)
                     | S::Suffix(_)
                     | S::Skin(_)
+                    | S::SkinMatch(_)
                     | S::Rule(_)
             ) && !seen.insert(stmt)
             {
                 return false;
             }
             match stmt {
+                S::StateScope(name) => symbol!(name),
+                S::SkinMatch(id) => {
+                    let SkinMatch { input, arms } = *get!(self.skin_matches().get(id));
+                    work.push(S::Expr(input));
+                    for arm in get!(self.block(arms)) {
+                        let S::Control(Control::Arm, b) = *arm else {
+                            return false;
+                        };
+                        check!(matches!(
+                            self.block(b),
+                            Some([S::Pattern(_), S::Control(Control::Scope, _)])
+                        ));
+                    }
+                    block!(arms)
+                }
                 S::Control(_, b) | S::Motion(_, b) | S::Declare(_, b) | S::ApplyAt(_, b) => {
                     block!(b)
                 }
@@ -297,6 +321,21 @@ impl BodyHir {
                     if let Some(InoutMode::LocalState(e)) = p.inout {
                         check!(p.default == Some(e))
                     }
+                    check!(p.inout.is_some() == p.inout_kind.is_some());
+                    check!(
+                        p.state_initializer.is_some()
+                            == (p.inout_kind == Some(InoutKind::LocalState))
+                    );
+                    if let Some(init) = p.state_initializer {
+                        let E::Call { callee, args } = *get!(self.exprs().get(get!(p.default)))
+                        else {
+                            return false;
+                        };
+                        check!(
+                            matches!(self.exprs().get(callee), Some(E::Ident(n)) if self.text(*n) == Some("state"))
+                        );
+                        check!(args.get(self.args()) == Some(&[HirArg::Value(init)][..]));
+                    }
                 }
                 S::Node(n) => {
                     let n = get!(self.nodes().get(n));
@@ -348,11 +387,57 @@ impl BodyHir {
                 S::Rule(r) => {
                     let r = get!(self.rules().get(r));
                     work.push(S::Expr(r.condition));
-                    block!(r.effects)
+                    block!(r.effects);
+                    for (i, branch) in get!(r.branches.get(self.branches().values()))
+                        .iter()
+                        .enumerate()
+                    {
+                        check!(branches.insert(r.branches.start() + i));
+                        if let Some(e) = branch.condition {
+                            work.push(S::Expr(e))
+                        } else {
+                            check!(i + 1 == r.branches.len());
+                        }
+                        block!(branch.effects);
+                    }
                 }
                 S::Skin(s) => block!(get!(self.skins().get(s)).effects),
                 S::Suffix(a) | S::Attach(a) => {
                     let a = get!(self.attachments().get(a));
+                    if let Some(role) = a.wire {
+                        check!(
+                            a.kind
+                                == AttachmentKind::Directive(fret_syntax::BuiltinDirective::Wire)
+                        );
+                        check!(role.spec().is_some());
+                    }
+                    if let Some(patch) = a.patch {
+                        check!(matches!(
+                            a.kind,
+                            AttachmentKind::ThemeApply(_)
+                                | AttachmentKind::Directive(fret_syntax::BuiltinDirective::Theme)
+                        ));
+                        let mut pending = vec![patch];
+                        while let Some(id) = pending.pop() {
+                            check!(patches.insert(id));
+                            let range = get!(self.patches().get(id)).entries;
+                            for (i, entry) in get!(range.get(self.patch_entries().values()))
+                                .iter()
+                                .enumerate()
+                            {
+                                check!(entries.insert(range.start() + i));
+                                check!(matches!(
+                                    self.exprs().get(entry.path),
+                                    Some(E::TokenRef(..))
+                                ));
+                                work.push(S::Expr(entry.path));
+                                match entry.value {
+                                    ThemePatchValue::Expr(e) => work.push(S::Expr(e)),
+                                    ThemePatchValue::Group(group) => pending.push(group),
+                                }
+                            }
+                        }
+                    }
                     if let AttachmentKind::ThemeApply(id) = a.kind {
                         let apply =
                             get!(a.args.get(self.args()))
@@ -387,6 +472,7 @@ impl BodyHir {
             + self.parts().len()
             + self.forwards().len()
             + self.rules().len()
+            + self.skin_matches().len()
             + self.attachments().len()
             + self.skins().len();
         self.valid_digests()
@@ -397,6 +483,9 @@ impl BodyHir {
             && args.len() == self.args().len()
             && names.len() == self.names().len()
             && caps.len() == self.caps().len()
+            && branches.len() == self.branches().len()
+            && patches.len() == self.patches().len()
+            && entries.len() == self.patch_entries().len()
             && self
                 .candidates()
                 .iter()
