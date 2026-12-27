@@ -536,8 +536,14 @@ export component Dialog(
                         slot body
                     }
                     fill footer {
-                        DialogFooter() {
-                            export part footer = footer
+                        flow(
+                            w: 100%,
+                            h: .fit,
+                            dir: .row,
+                            wrap: true,
+                            distribute: .end,
+                            gap: $AppTokens.space.sm,
+                        ) as export part footer: Skin<Paint> {
                             slot footer {
                                 if show_cancel {
                                     DialogEmbeddedCancelButton(label: cancel_label)

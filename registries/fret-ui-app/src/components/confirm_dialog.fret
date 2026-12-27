@@ -279,7 +279,9 @@ export component AlertDialogAction(
                 slot suffix
             }
         } else if hold_ms != null && auto_close {
-            col(display: .contents) @wire(headless::AlertDialog::Close) as export part close: Skin<Paint, Typography> {
+            col(display: .contents)
+                @wire(headless::AlertDialog::Close)
+                as export part close: Skin<Paint, Typography> {
                 Button(
                     key: "alert_dialog_action",
                     label: label,

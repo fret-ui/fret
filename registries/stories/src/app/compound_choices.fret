@@ -71,18 +71,8 @@ component ChoicePicker(label: String, inout value: String?, inline: Bool) {
     app::ComboboxRoot::<String>(label: label, value <=> value, creatable: inline) {
         if inline {
             app::ComboboxInput(label: label, placeholder: "Search stack...", show_clear: true)
-        } else {
-            app::ComboboxTrigger(label: label, placeholder: "Choose preset...") {
-                app::ComboboxValue(placeholder: "Choose preset...")
-            }
-        }
-        app::ComboboxContent() {
-            if !inline {
-                text_input(w: 100%, placeholder: "Filter presets...", a11y_label: "Filter presets")
-                    @wire(headless::Combobox::Input)
-            }
-            app::ComboboxList(max_height: inline ? 240dp : 200dp, grouped: inline) {
-                if inline {
+            app::ComboboxContent() {
+                app::ComboboxList(max_height: 240dp, grouped: true) {
                     app::ComboboxGroup(show_separator: false) {
                         app::ComboboxLabel(label: "Recommended")
                         app::ComboboxItem(value: "next", label: "Next.js") {
@@ -101,14 +91,21 @@ component ChoicePicker(label: String, inout value: String?, inline: Bool) {
                         app::ComboboxLabel(label: "Native")
                         app::ComboboxItem(value: "fret", label: "Fret UI")
                     }
-
-                } else {
+                    app::ComboboxEmpty()
+                    app::ComboboxCreateItem()
+                }
+            }
+        } else {
+            app::ComboboxTrigger(label: label, placeholder: "Choose preset...") {
+                app::ComboboxValue(placeholder: "Choose preset...")
+            }
+            app::ComboboxContent() {
+                text_input(w: 100%, placeholder: "Filter presets...", a11y_label: "Filter presets")
+                    @wire(headless::Combobox::Input)
+                app::ComboboxList(max_height: 200dp, grouped: false) {
                     app::ComboboxItem(value: "draft", label: "Draft")
                     app::ComboboxItem(value: "balanced", label: "Balanced")
-                }
-                app::ComboboxEmpty()
-                if inline {
-                    app::ComboboxCreateItem()
+                    app::ComboboxEmpty()
                 }
             }
         }
